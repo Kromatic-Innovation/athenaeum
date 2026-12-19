@@ -693,7 +693,7 @@ class TestRoutedCreateRefusesAReadOnlySurface:
 
     def test_page_recompile_reports_a_refusal(self, tmp_path: Path) -> None:
         from athenaeum.page_recompile_apply import write_apply
-        from tests.test_page_recompile_apply import _BODY, _simple_plan, _write_page
+        from tests.test_page_recompile_apply import _BODY, _simple_plan, _wiki_store, _write_page
 
         wiki = tmp_path / "knowledge" / "wiki"
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY, type="reference")
@@ -701,7 +701,7 @@ class TestRoutedCreateRefusesAReadOnlySurface:
         cfg = _config()
         cfg["storage"]["mapping"] = {"reference": "recipes"}
         before = sorted(p.name for p in wiki.iterdir())
-        outcome = write_apply(wiki, uid="page0001", client=None, config=cfg)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=cfg)
         assert not outcome.ok
         assert any(i.code == "read-only-surface" for i in outcome.issues)
         assert sorted(p.name for p in wiki.iterdir()) == before
@@ -711,18 +711,20 @@ class TestRoutedCreateRefusesAReadOnlySurface:
 class TestRelationsRefuseAReadOnlySurface:
     def test_set_and_remove_relation(self, kb: Path, ro_page: Path) -> None:
         from athenaeum.page_relations import remove_relation, set_relation
+        from tests.test_page_recompile_apply import _wiki_store
 
+        store = _wiki_store(kb / "wiki")
         cfg = _config()
         wiki_page = _page(kb / "wiki" / "p.md", "concept-p", "Parent", typ="concept")
         before = (ro_page.read_bytes(), wiki_page.read_bytes())
         with pytest.raises(ReadOnlySurfaceError):
             set_relation(
-                kb / "wiki", child_uid="recipe-loaf", parent_uid="concept-p",
+                store, child_uid="recipe-loaf", parent_uid="concept-p",
                 via="manual", config=cfg
             )
         with pytest.raises(ReadOnlySurfaceError):
             set_relation(
-                kb / "wiki", child_uid="concept-p", parent_uid="recipe-loaf",
+                store, child_uid="concept-p", parent_uid="recipe-loaf",
                 via="manual", config=cfg
             )
         # a child already attached to a read-only parent cannot be detached either
@@ -734,7 +736,7 @@ class TestRelationsRefuseAReadOnlySurface:
         )
         before = (ro_page.read_bytes(), wiki_page.read_bytes())
         with pytest.raises(ReadOnlySurfaceError):
-            remove_relation(kb / "wiki", child_uid="concept-p", config=cfg)
+            remove_relation(store, child_uid="concept-p", config=cfg)
         assert (ro_page.read_bytes(), wiki_page.read_bytes()) == before
 
 
@@ -779,7 +781,7 @@ class TestCrossSurfaceWritePathsRespectReadOnly:
         self, tmp_path: Path
     ) -> None:
         from athenaeum.page_recompile_apply import write_apply
-        from tests.test_page_recompile_apply import _BODY, _simple_plan, _write_page
+        from tests.test_page_recompile_apply import _BODY, _simple_plan, _wiki_store, _write_page
 
         wiki = tmp_path / "wiki"
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY, type="reference")
@@ -787,7 +789,7 @@ class TestCrossSurfaceWritePathsRespectReadOnly:
         # The whole wiki/ is declared read-only: the apply must write nothing.
         cfg = _config(root="wiki")
         before = {p.name: p.read_bytes() for p in wiki.iterdir() if p.is_file()}
-        outcome = write_apply(wiki, uid="page0001", client=None, config=cfg)
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=cfg)
         assert not outcome.ok
         assert "ReadOnlySurfaceError" in (outcome.reason or "")
         assert {p.name: p.read_bytes() for p in wiki.iterdir() if p.is_file()} == before

@@ -551,7 +551,8 @@ def run_nightly_page_recompile(
                 continue
             try:
                 outcome = write_apply(
-                    wiki_arg,
+                    store,
+                    location=location,
                     plan_id=result.plan_id,
                     # The SAME client already built for the `page_recompile`
                     # knob, reused for the merge-verify call `write_apply`
@@ -643,7 +644,7 @@ def run_nightly_page_recompile(
                 page_name=candidate.path.stem,
                 page_chars=candidate.chars,
                 never_merge_rulings=find_never_merge_rulings(
-                    plan, wiki_arg, page_meta or {}
+                    plan, store, page_meta or {}, location=location
                 ),
             )
             queue_plan_for_approval(

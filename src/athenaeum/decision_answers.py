@@ -2475,7 +2475,8 @@ def _apply_page_recompile_answer(
     from athenaeum.page_recompile_apply import write_apply
 
     outcome = write_apply(
-        wiki_arg,
+        res.store,
+        location=res.location,
         plan_id=answer.decision_id,
         config=config,
         client=_page_recompile_verify_client(item, config),

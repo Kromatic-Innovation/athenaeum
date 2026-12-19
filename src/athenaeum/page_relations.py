@@ -81,9 +81,8 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.models import (
     is_tombstone,
     parse_frontmatter,
@@ -97,6 +96,9 @@ from athenaeum.storage import (
     require_writable_paths,
     resolve_locator_surfaces,
 )
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: The four origins a relation can be set from (issue athenaeum#2535 AC1).
 VALID_VIA: frozenset[str] = frozenset({"split", "attach", "fold", "manual"})
@@ -233,26 +235,12 @@ def is_inactive_relation_target(meta: Mapping[str, object]) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _wiki_arg(res: storage.Resolved, wiki_path: Path) -> storage.StoreArg:
-    """What a caller that resolved its wiki to *res* hands a store-taking helper (athenaeum#3919).
-
-    The store when *res* names its default wiki; a surface's root stays a path, because
-    the store alone would drop that location.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_path
-
-
-def _discover_wiki_pages(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> list[Path]:
-    """Every ``.md`` page directly under *wiki_root*, infra ledgers
+def _discover_wiki_pages(store: StorageFacade, *, location: str | None = None) -> list[Path]:
+    """Every ``.md`` page directly under *store*'s wiki (or surface *location*), infra ledgers
     (``_``-prefixed) excluded -- the same shallow-scan convention several
     other domain modules each keep their own copy of (e.g.
     :func:`athenaeum.retire_pages.resolve_uids`)."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     if not local.probe(wiki_path).is_dir:
         return []
     return sorted(
@@ -263,20 +251,16 @@ def _discover_wiki_pages(
 
 
 def _surface_pages(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[Path]:
     """Pages on the indexed storage surfaces outside ``wiki/`` (athenaeum#2618).
 
     A page routed to a per-type surface is found by the same locator surfaces
     the read path uses; empty for a deployment with no extra surface.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     pages: list[Path] = []
-    for surface in resolve_locator_surfaces(wiki_path.parent, config):
+    for surface in resolve_locator_surfaces(store.directory("wiki").parent, config):
         if local.probe(surface.root).is_dir:
             pages.extend(
                 sorted(
@@ -288,21 +272,18 @@ def _surface_pages(
 
 
 def _index_pages_by_uid(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     config: dict[str, Any] | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Path]:
     """uid -> path for every page with a string uid, across ``wiki/`` and the
     indexed storage surfaces (athenaeum#2618). Wiki pages are listed first, so
     one wins a uid tie, then the first page found (sorted-path order) wins a
     duplicate uid -- an ambiguous uid is an existing-corpus problem outside
     this module's job to adjudicate."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    arg = _wiki_arg(res, wiki_path)
     index: dict[str, Path] = {}
-    for path in [*_discover_wiki_pages(arg), *_surface_pages(arg, config)]:
+    for path in [*_discover_wiki_pages(store, location=location), *_surface_pages(store, config)]:
         try:
             text = _read_text(path)
         except _READ_ERRORS:
@@ -511,13 +492,13 @@ def _write_both_or_rollback(path_a: Path, text_a: str, path_b: Path, text_b: str
 
 
 def set_relation(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     child_uid: str,
     parent_uid: str,
     via: str,
     config: dict[str, Any] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
     """Set the parent/child relation between *child_uid* and *parent_uid*
     (issue athenaeum#2535 AC1-AC3/AC5), writing both pages in one
@@ -541,9 +522,7 @@ def set_relation(
     if via not in VALID_VIA:
         raise ValueError(f"via must be one of {sorted(VALID_VIA)}, got {via!r}")
 
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    index = _index_pages_by_uid(_wiki_arg(res, wiki_path), config)
+    index = _index_pages_by_uid(store, config, location=location)
     child_path = index.get(child_uid)
     parent_path = index.get(parent_uid)
     if child_path is None:
@@ -553,7 +532,7 @@ def set_relation(
     # Issue athenaeum#2621: a relation rewrites BOTH pages; refuse whole when
     # either lives on a read-only surface.
     require_writable_paths(
-        [child_path, parent_path], wiki_path.parent, config, op="set relation"
+        [child_path, parent_path], store.directory("wiki").parent, config, op="set relation"
     )
 
     child_meta = _read_meta(child_path)
@@ -625,11 +604,11 @@ def set_relation(
 
 
 def remove_relation(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     child_uid: str,
     config: dict[str, Any] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
     """Remove the parent/child relation naming *child_uid* as the child
     (issue athenaeum#2535 AC2), writing both pages in one all-or-nothing
@@ -640,9 +619,7 @@ def remove_relation(
     longer exists on disk, only the child's dangling pointer is cleared --
     there is no second page left to keep in sync.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    index = _index_pages_by_uid(_wiki_arg(res, wiki_path), config)
+    index = _index_pages_by_uid(store, config, location=location)
     child_path = index.get(child_uid)
     if child_path is None:
         raise RelationError(f"unknown child uid: {child_uid!r}")
@@ -651,7 +628,7 @@ def remove_relation(
     _parent_page = index.get(_parent_ref.uid) if _parent_ref is not None else None
     require_writable_paths(
         [p for p in (child_path, _parent_page) if p is not None],
-        wiki_path.parent,
+        store.directory("wiki").parent,
         config,
         op="remove relation",
     )
@@ -704,15 +681,12 @@ def remove_relation(
 # ---------------------------------------------------------------------------
 
 
-def count_one_sided_relations(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> int:
+def count_one_sided_relations(store: StorageFacade, *, location: str | None = None) -> int:
     """Count pairs where only ONE side records the parent/child relation
     (issue athenaeum#2535 AC7): a ``parent:`` key with no matching
     ``related`` row on the named parent, or the reverse. Read-only --
     counts only, no further diagnosis."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    index = _index_pages_by_uid(_wiki_arg(res, storage.legacy_path(res, "wiki_root")))
+    index = _index_pages_by_uid(store, location=location)
     metas: dict[str, dict[str, object]] = {uid: _read_meta(path) for uid, path in index.items()}
 
     pairs: set[tuple[str, str]] = set()
@@ -748,11 +722,11 @@ def count_one_sided_relations(
 
 
 def resolve_page_meta_by_uid(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     uid: str,
     config: dict[str, Any] | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, object] | None:
     """Best-effort lookup of one page's frontmatter by its ``uid:`` field.
 
@@ -773,10 +747,10 @@ def resolve_page_meta_by_uid(
     outbound wikilink elsewhere in this codebase: never an error.
     """
     try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    except TypeError:
+        wiki_path = store.directory("wiki", location=location)
+        knowledge_root = store.directory("wiki").parent
+    except (AttributeError, TypeError, ValueError):
         return None  # a store the seam cannot resolve degrades like any other miss
-    wiki_path = storage.legacy_path(res, "wiki_root")
     if not uid or not local.probe(wiki_path).is_dir:
         return None
     try:
@@ -790,7 +764,7 @@ def resolve_page_meta_by_uid(
     # Only on a wiki miss, so the hot recall path pays nothing for a page that
     # lives in ``wiki/`` (athenaeum#2618: a page may live on a mapped surface).
     if not any(_is_uid_candidate(p, uid) for p in candidates):
-        for surface in resolve_locator_surfaces(wiki_path.parent, config):
+        for surface in resolve_locator_surfaces(knowledge_root, config):
             if local.probe(surface.root).is_dir:
                 candidates.extend(
                     sorted(

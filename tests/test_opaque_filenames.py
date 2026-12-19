@@ -34,6 +34,7 @@ from athenaeum.storage import (
     content_reader_for,
     load_entity_index,
     resolve_indexed_surfaces,
+    resolve_store_arg,
     store_opaque_filenames,
 )
 from athenaeum.uid_collision_lint import scan_uid_collisions
@@ -210,7 +211,8 @@ class TestRoundTrip:
 
     def test_link_target_resolves_by_uid(self, tmp_path: Path, content_reader) -> None:
         _compile(tmp_path, [_entity()], _cfg(True), content_reader=content_reader)
-        meta = resolve_page_meta_by_uid(tmp_path / "hr", UID)
+        hr = resolve_store_arg(tmp_path / "hr", "wiki_root")
+        meta = resolve_page_meta_by_uid(hr.store, UID, location=hr.location)
         assert meta is not None and meta["name"] == NAME
 
     def test_read_entity_resolves_an_opaque_page(self, tmp_path: Path, content_reader) -> None:
