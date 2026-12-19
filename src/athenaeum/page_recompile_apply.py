@@ -820,11 +820,10 @@ def _declared_types(
     against.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     from athenaeum.entity_schema import declared_entity_classes
     from athenaeum.schemas import KNOWN_TYPES
 
-    return frozenset(KNOWN_TYPES) | declared_entity_classes(_wiki_arg(res, wiki_path))
+    return frozenset(KNOWN_TYPES) | declared_entity_classes(res.store, location=res.location)
 
 
 def _schema_validation_issue(

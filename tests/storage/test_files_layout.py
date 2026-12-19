@@ -26,6 +26,7 @@ from athenaeum.quarantine import (
     quarantine_file,
     read_quarantine_ledger,
 )
+from athenaeum.storage import as_store
 from athenaeum.storage.backend import BackendKeyError, Key
 from athenaeum.storage.backends import files as files_mod
 from athenaeum.storage.backends.files import (
@@ -198,7 +199,7 @@ def test_the_real_pending_merge_writer_writes_a_queue_object(
 
 
 def test_the_real_state_writer_and_the_backend_agree(backend: FilesBackend, root: Path) -> None:
-    write_stuck_ledger(root / "wiki", {"raw/a.md": {"attempts": 1}})
+    write_stuck_ledger(as_store(root), {"raw/a.md": {"attempts": 1}})
     data = backend.read(Key("state", STUCK_MANIFEST_NAME))
     assert json.loads(data)["files"] == {"raw/a.md": {"attempts": 1}}
 

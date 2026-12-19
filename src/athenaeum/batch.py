@@ -1631,9 +1631,11 @@ def process_batch_run(
         # refusal -- and load (not overwrite) first, so a never-ingest raw
         # the SYNCHRONOUS transport recorded on a prior run is not clobbered
         # by this transport's own write.
-        _ni_ledger = stuck_ledger_mod.load_never_ingest_holdouts(wiki_arg)
+        _ni_ledger = stuck_ledger_mod.load_never_ingest_holdouts(wiki_res.store, wiki_res.location)
         _ni_ledger.update(ni_holdout_updates)
-        stuck_ledger_mod.write_never_ingest_holdouts(wiki_arg, _ni_ledger)
+        stuck_ledger_mod.write_never_ingest_holdouts(
+            wiki_res.store, _ni_ledger, wiki_res.location
+        )
 
     # --- Phase 1: tier-2 classification batch ---
     # Issue athenaeum#483: enforce the spend ceiling BEFORE submitting tier-2. Any

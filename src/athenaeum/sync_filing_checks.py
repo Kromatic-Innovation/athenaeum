@@ -46,7 +46,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from athenaeum import storage
 from athenaeum.filing_checks import (
     CHECK_HELD_ELSEWHERE,
     CHECK_NAMES_OTHER,
@@ -61,7 +60,7 @@ from athenaeum.filing_checks import (
 )
 from athenaeum.filing_checks import file_findings as _file_findings
 from athenaeum.page_merge import page_units
-from athenaeum.storage import HistoryError, Repository, repository
+from athenaeum.storage import HistoryError, Repository, StorageFacade, repository
 from athenaeum.sync_integrate import PageRoot, PushOutcome, SyncReport, _classify
 
 log = logging.getLogger(__name__)
@@ -176,14 +175,13 @@ def _check_unit(page: PageRecord, unit: str, text: str, store: _Store) -> Iterab
 
 
 def file_findings(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     store_id: str,
     findings: Iterable[FilingFinding],
     result: FilingResult,
     *,
     mounts: Mapping[str, Path] | None = None,
     asserter: Mapping[str, object] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Open one item in *store_id*'s queue per finding; an identical open one is not repeated.
 
@@ -191,9 +189,8 @@ def file_findings(
     check named; it never carries the contact value. Counts land on *result*. The
     queue item is :func:`athenaeum.filing_checks.file_findings`'s.
     """
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
     _file_findings(
-        res.store,
+        store,
         store_id,
         findings,
         result,
@@ -207,12 +204,11 @@ def run_after_push(
     outcome: PushOutcome,
     roots: tuple[PageRoot, ...],
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     store_id: str,
     report: SyncReport | None = None,
     mounts: Mapping[str, Path] | None = None,
     asserter: Mapping[str, object] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> FilingResult | None:
     """The post-push step. Never raises, never changes *outcome*, holds nothing.
 
@@ -233,7 +229,6 @@ def run_after_push(
                 result,
                 mounts=mounts,
                 asserter=asserter,
-                knowledge_root=knowledge_root,
             )
     except Exception as exc:  # noqa: BLE001 - the checks must never fail the sync
         log.warning("filing checks after push failed in %s: %s", repo, type(exc).__name__)

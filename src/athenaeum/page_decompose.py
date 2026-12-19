@@ -84,15 +84,18 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
-from athenaeum import storage
 from athenaeum.entity_resolution import normalize_name
 from athenaeum.footnote_markers import FOOTNOTE_DEF_RE, INLINE_MARKER_RE
 from athenaeum.models import EntityIndex, parse_frontmatter, render_frontmatter, slugify
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.storage import content_reader_for, dir_view, load_entity_index, local
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -719,13 +722,12 @@ class _PendingUnit:
 
 
 def build_report(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     source_uid: str,
     *,
     subject_until: str,
     index: EntityIndex | None = None,
     split_clauses: bool = False,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> DecomposeReport:
     """Classify every bullet on the page *source_uid* names. Writes nothing.
 
@@ -743,8 +745,7 @@ def build_report(
     if index is not None:
         idx = index
     else:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_path = storage.legacy_path(res, "wiki_root")
+        wiki_path = store.directory("wiki")
         idx = load_entity_index(wiki_path, reader=content_reader_for(wiki_path.parent))
     source_path = idx.get_by_uid(source_uid)
     if source_path is None:
@@ -1109,14 +1110,13 @@ def validate_rewrite(
 
 def apply_report(
     report: DecomposeReport,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     resolutions: dict[str, str],
     rewrite_body: str,
     description: str,
     index: EntityIndex | None = None,
     today: str | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ApplyResult:
     """Attach every ruled-and-resolved fact, then rewrite the source page.
 
@@ -1129,8 +1129,7 @@ def apply_report(
     if index is not None:
         idx = index
     else:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_path = storage.legacy_path(res, "wiki_root")
+        wiki_path = store.directory("wiki")
         idx = load_entity_index(wiki_path, reader=content_reader_for(wiki_path.parent))
     stamp = today if today is not None else date.today().isoformat()
 

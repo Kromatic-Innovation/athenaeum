@@ -2279,7 +2279,7 @@ def _recall_via_backend(
         # process; a one-shot CLI is unaffected (it resolves once either way).
         known_names = {
             c.name
-            for c in resolve_entity_classes_cached(wiki_path)
+            for c in resolve_entity_classes_cached(res.store, location=res.location)
         }
         unrecognized = [t for t in normalized_types if t not in known_names]
         if unrecognized:
@@ -4079,11 +4079,17 @@ def create_server(
         # audience was pinned.
         class_read_policy_unrestricted=True,
     )
-    # athenaeum#3919: the entity-class schema reads take this server store when the
-    # wiki is its default wiki folder; any other folder (a surface) stays a path.
-    _wiki_store_arg: Any = (
-        _server_store if _server_store.directory("wiki") == wiki_path else wiki_path
-    )
+    # athenaeum#3919: the entity-class schema reads and enumeration take this server
+    # store when the wiki is its default wiki folder, else the store the wiki resolved to
+    # and that store's location (a detached store over a wiki folder elsewhere, or a
+    # surface of a live store). ``wiki_path`` is the folder that pair names, by the
+    # definition of ``legacy_path``, so no folder is left without one.
+    _wiki_store_arg: StorageFacade
+    _wiki_location: str | None
+    if _server_store.directory("wiki") == wiki_path:
+        _wiki_store_arg, _wiki_location = _server_store, None
+    else:
+        _wiki_store_arg, _wiki_location = wiki_res.store, wiki_res.location
 
     # Issue athenaeum#964 wired the entity-class registry here, resolved ONCE at
     # construction, to back BOTH the ``recall``/``enumerate_entities`` tool
@@ -4114,7 +4120,9 @@ def create_server(
     # A ``types.md`` or corpus edit still takes effect on the NEXT server start
     # (unchanged from athenaeum#964; nothing here precludes wiring
     # `notifications/tools/list_changed` later for a live refresh).
-    _declared_class_names = sorted(declared_entity_classes(_wiki_store_arg))
+    _declared_class_names = sorted(
+        declared_entity_classes(_wiki_store_arg, location=_wiki_location)
+    )
     _entity_classes_str = (
         ", ".join(_declared_class_names) if _declared_class_names else "(none yet)"
     )
@@ -4126,7 +4134,7 @@ def create_server(
         per wiki_root for the life of the process, so the
         scan is paid at most once however many tools consult it.
         """
-        return resolve_entity_classes_cached(_wiki_store_arg)
+        return resolve_entity_classes_cached(_wiki_store_arg, location=_wiki_location)
 
     def _enumerate_known_classes():
         """Issue athenaeum#965's precomputed class set, now computed on first use.
@@ -5088,8 +5096,9 @@ def create_server(
                         f"{SENSITIVE_READS_WITHHELD_REASON}."
                     )
             result = _enumerate_entities(
-                wiki_path,
+                _wiki_store_arg,
                 _enumerate_cache_dir,
+                location=_wiki_location,
                 entity_type=entity_type,
                 predicates=parsed_predicates,
                 sort_key=sort_key,

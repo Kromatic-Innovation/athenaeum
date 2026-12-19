@@ -279,11 +279,18 @@ class TestNoEdges:
         env = build_context(QUERY, "s", cache_dir=s.cache, use_llm=False, store=s.facade)
         assert NEIGHBOUR_HEADER not in env["render"]["text"]
 
-    def test_no_wiki_root_means_no_block(self, tmp_path: Path) -> None:
+    def test_no_store_means_no_block(self, tmp_path: Path) -> None:
         s = Store(tmp_path)
         s.page("n1", "Neighbour")
         s.hit("a", "Alpha", related=["n1"])
         assert NEIGHBOUR_HEADER not in s.envelope(store=None)["render"]["text"]
+
+    def test_an_unusable_store_means_no_block_and_no_raise(self, tmp_path: Path) -> None:
+        s = Store(tmp_path)
+        s.page("n1", "Neighbour")
+        s.hit("a", "Alpha", related=["n1"])
+        env = s.envelope(store=s.wiki)  # a path, not a store: the per-turn hook stays fail-open
+        assert env["candidates"] and NEIGHBOUR_HEADER not in env["render"]["text"]
 
 
 # ---------------------------------------------------------------------------

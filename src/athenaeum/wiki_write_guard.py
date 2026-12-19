@@ -106,8 +106,7 @@ def resolve_admitted_wiki_types(
     boundary-guard admission rule.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(res, "wiki_root")
-    return declared_entity_classes(_wiki_arg(res, wiki_dir)) | KNOWN_TYPES
+    return declared_entity_classes(res.store, location=res.location) | KNOWN_TYPES
 
 
 def guard_entity_write_type(

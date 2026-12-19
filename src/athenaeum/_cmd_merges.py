@@ -930,7 +930,6 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
     from athenaeum.recompare import recompare_pending_merges
 
     knowledge_root = _resolved((getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser())
-    wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
     apply = getattr(args, "apply", False)
     limit = getattr(args, "limit", 0) or None
@@ -967,6 +966,16 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
+    # athenaeum#3919: the run reads the wiki through the root's store. A dry run opens
+    # none (a detached store over the root); an apply opens the root's store, and keeps
+    # the detached one when a configured wiki is not ``<root>/wiki``, the folder this
+    # command has always acted on.
+    store = storage.as_store(knowledge_root)
+    if apply:
+        kept = _store_if_its_wiki(facade_for(knowledge_root, config), knowledge_root / "wiki")
+        if isinstance(kept, storage.StorageFacade):
+            store = kept
+
     if apply:
         # Issue athenaeum#2456: a bare `with RunLock(knowledge_root)` had no
         # `LockHeld` handling, so a contended lock died with a traceback and
@@ -979,7 +988,7 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
             return lock
         try:
             result = recompare_pending_merges(
-                wiki_root,
+                store,
                 config=config,
                 client=client,
                 apply=True,
@@ -990,7 +999,7 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
             lock.release()
     else:
         result = recompare_pending_merges(
-            wiki_root, config=config, client=client, apply=False, limit=limit
+            store, config=config, client=client, apply=False, limit=limit
         )
 
     if getattr(args, "json", False):

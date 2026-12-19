@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import clusters, dedupe, entity_rename, merge, recompare, wiki_dedupe
+from athenaeum import clusters, dedupe, entity_rename, merge, wiki_dedupe
 from athenaeum import pending_merges as pm
 from athenaeum._cmd_merges import _resolve_page_by_uid, _resolve_wiki_page
 from athenaeum.cluster_comparator import run_cluster_comparator
@@ -191,17 +191,6 @@ def test_pending_merges_rewrite_and_resolve(store: Any, wiki: Path) -> None:
     merge_id = pm.parse_pending_merges(merges)[0].id
     result = pm.resolve_merge(merges, merge_id, "reject", store=store)
     assert result["ok"] is True, result
-
-
-def test_recompare_through_a_store(store: Any, wiki: Path) -> None:
-    _write(wiki / "a.md", "---\nname: A\ntype: concept\n---\na\n")
-    assert recompare.resolve_source_path("a.md", store) == recompare.resolve_source_path(
-        "a.md", wiki
-    )
-    by_store = recompare.recompare_pending_merges(store)
-    by_path = recompare.recompare_pending_merges(wiki)
-    by_keyword = recompare.recompare_pending_merges(wiki_root=wiki)
-    assert by_store == by_path == by_keyword
 
 
 def test_wiki_dedupe_through_a_store(store: Any, wiki: Path) -> None:

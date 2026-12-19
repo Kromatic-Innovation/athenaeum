@@ -6529,7 +6529,6 @@ class TestReresolveConflict:
 
 
 # --- store-form calls of the functions converted for athenaeum#3899 ---------------------------
-from athenaeum import entity_schema as _es  # noqa: E402
 from athenaeum import init as _in  # noqa: E402
 from athenaeum import schema_migrate as _sm  # noqa: E402
 from athenaeum import schema_text as _stx  # noqa: E402
@@ -6543,19 +6542,6 @@ def _seed_3899(tmp_path: Path) -> Path:
     (wiki / "_schema" / "observation-filter.md").write_text("keep it short", encoding="utf-8")
     (wiki / "a.md").write_text("---\nname: A\ntype: widget\n---\nbody\n", encoding="utf-8")
     return wiki
-
-
-def test_3899_entity_schema_store_form(store: Any, tmp_path: Path) -> None:
-    wiki = _seed_3899(tmp_path)
-    assert _es.declared_entity_classes(store) == _es.declared_entity_classes(
-        wiki
-    )
-    assert _es.resolve_entity_classes(store) == _es.resolve_entity_classes(wiki)
-    _es.clear_entity_class_cache()
-    assert _es.resolve_entity_classes_cached(
-        store
-    ) == _es.resolve_entity_classes_cached(wiki_root=wiki)
-    _es.clear_entity_class_cache()
 
 
 def test_3899_schema_text_and_fragment_state_store_form(store: Any, tmp_path: Path) -> None:

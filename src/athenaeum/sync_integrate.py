@@ -1405,11 +1405,10 @@ def make_held_filer(
     repo: Path,
     roots: tuple[PageRoot, ...],
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     store_id: str,
     mounts: Mapping[str, Path] | None = None,
     asserter: Mapping[str, object] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> HeldFiler:
     """The filer that opens a ``held-page`` decision in *store_id*'s own queue.
 
@@ -1420,8 +1419,7 @@ def make_held_filer(
     A refusal or a write error is logged and returns ``None``; it never stops a sync.
     """
     page_roots = {r.rel.strip("/") for r in roots}
-    # The queue helpers take the store: the one received, whichever name it came under.
-    queue_store = storage.merge_legacy(store, knowledge_root=knowledge_root).store
+    queue_store = store
 
     def relative_to_root(path: str) -> str:
         parent = _page_dir(path)
@@ -1495,7 +1493,7 @@ def make_held_filer(
 
 def answer_held_decision(
     repo: Path,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     *,
     store_id: str,
     decision_id: str,
@@ -1503,7 +1501,6 @@ def answer_held_decision(
     text: str | None = None,
     mounts: Mapping[str, Path] | None = None,
     asserter: Mapping[str, object] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """Apply a person's answer to a held page as one ordinary new commit; return its SHA.
 
@@ -1518,11 +1515,10 @@ def answer_held_decision(
     does not grant this install compile refuses it, as :class:`HeldDecisionRefused`
     with code ``no_compile``.
     """
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    with open_store_scope(storage.legacy_path(res, "knowledge_root")):
+    with open_store_scope(store.directory()):
         return _answer_held_decision(
             repo,
-            res.store,
+            store,
             store_id=store_id,
             decision_id=decision_id,
             answer=answer,
@@ -1773,10 +1769,8 @@ def _current_branch(repo: Path) -> str | None:
 
 
 def plan_repo_syncs(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[RepoSyncPlan]:
     """One plan per git repository that holds a writable surface and has a remote.
 
@@ -1789,9 +1783,7 @@ def plan_repo_syncs(
     declaration resolves to ``fast_forward``, so a caller acts only on the plans
     whose ``decision.integrate`` is true and reports ``decision.local_ignored``.
     """
-    root_path = storage.legacy_path(
-        storage.merge_legacy(store, knowledge_root=knowledge_root), "knowledge_root"
-    )
+    root_path = store.directory()
     opened = open_store(config, root_path)
     adapters = available_adapters(config)
     # The same remote and branch the fast-forward sync uses (review on PR

@@ -675,7 +675,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
         # Issue athenaeum#1194: memoized. A one-shot CLI resolves once either
         # way; this keeps the CLI and the MCP server on the SAME entry point.
         known_names = {
-            c.name for c in resolve_entity_classes_cached(wiki_arg)
+            c.name for c in resolve_entity_classes_cached(view_store)
         }
         unrecognized = [t for t in (normalized_types or ()) if t not in known_names]
         if unrecognized:
