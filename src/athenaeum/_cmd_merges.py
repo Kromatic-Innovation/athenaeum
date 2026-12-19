@@ -226,6 +226,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         filename_slug_by_uid,
         find_fold_target_collisions,
         find_merge_rejection_conflict,
+        fold_key_for_canonical,
         identity_slug,
         write_pending_merge,
     )
@@ -402,6 +403,31 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         )
         merge_target_name = stem
         display_name = str(name)
+    else:
+        # Issue athenaeum#4043: a SOURCE sharing the slug is excluded from the
+        # collision set above, but at approve time the target is still the
+        # first page that owns the slug, so a source that sorts first would
+        # be kept and the canonical page tombstoned into it. Key the fold on
+        # the canonical page's filename stem instead, and refuse where the
+        # stem does not resolve back to the canonical page.
+        key, shared = fold_key_for_canonical(
+            merge_target_name, _wiki_view(), canonical_path=into_path, source_paths=source_paths
+        )
+        if key is None:
+            return _fail(
+                f"canonical target {target_slug!r} is ambiguous: --source page(s) "
+                f"{', '.join(shared)} also resolve to it and the filename stem "
+                f"{into_path.stem!r} does not resolve to {into_path.name}; "
+                "refusing to guess which page is canonical."
+            )
+        if key != merge_target_name:
+            notes.append(
+                f"name collision: source page(s) {', '.join(shared)} also own slug "
+                f"{target_slug!r}; fold keyed on filename stem {key!r} so the "
+                f"fold keeps {into_path.name}."
+            )
+            merge_target_name = key
+            display_name = str(name)
 
     # Sources are [canonical, *folded] — the canonical reappears in its own
     # source set (harmless: the fold write path excludes it from deletion).

@@ -843,6 +843,81 @@ def find_fold_target_collisions(
     ]
 
 
+def fold_key_for_canonical(
+    merge_target_name: str,
+    store: storage.StoreArg | None = None,
+    *,
+    canonical_path: Path,
+    source_paths: list[Path],
+) -> tuple[str | None, list[str]]:
+    """The fold key that makes *canonical_path* the fold target, plus the source
+    page NAMES that share its slug (issue athenaeum#4043).
+
+    :func:`find_fold_target_collisions` leaves the sources out of the collision
+    set, so with two live pages sharing a slug and one of them a source, no
+    ambiguity is reported -- yet at approve time :func:`resolve_target_page`
+    takes the first of :func:`find_identity_pages`' candidates, and a source
+    that sorts first becomes the target while the canonical page is
+    tombstoned into it.
+
+    So when a source shares the slug the fold is keyed on the canonical page's
+    filename stem, as ``propose-fold`` already does when a third live page
+    collides. A bare-slug canonical's stem IS the slug, and the bare-slug file
+    is always :func:`find_identity_pages`' first candidate, so its key stays
+    *merge_target_name*.
+
+    Returns ``(merge_target_name, [])`` when no source shares the slug,
+    ``(key, names)`` when one does and *key* resolves to *canonical_path*, and
+    ``(None, names)`` when no key resolves to it: the caller must refuse.
+    """
+    source_resolved = {_resolved(p) for p in source_paths}
+    colliding = [
+        fpath.name
+        for fpath in find_identity_pages(merge_target_name, store)
+        if _resolved(fpath) in source_resolved
+    ]
+    if not colliding:
+        return merge_target_name, []
+    stem = canonical_path.stem
+    key = merge_target_name if slugify(stem) == slugify(merge_target_name) else stem
+    target = resolve_target_page(key, store)
+    if target is None or _resolved(target) != _resolved(canonical_path):
+        return None, colliding
+    return key, colliding
+
+
+def _fold_target_is_noncanonical_source(
+    merge_target_name: str,
+    sources: Sequence[str],
+    resolved_target: Path,
+    wiki: Any,
+    root: Path,
+) -> bool:
+    """Whether an approve would fold INTO a source other than the canonical page
+    (issue athenaeum#4043, the approve-time second line of defence).
+
+    The canonical page is ``sources[0]``, the order ``propose-fold`` and the
+    fold-question path write. Refuses only when *resolved_target* is a later
+    source AND at least two sources own the target slug: the target was picked
+    from an ambiguous set by sort order, not by the proposal. A proposal where
+    only one source owns the slug (an attribution fold lists its owner page
+    second) is unaffected.
+    """
+    if len(sources) < 2:
+        return False
+
+    def _abs(s: str) -> Path:
+        p = Path(s)
+        return _resolved(p if p.is_absolute() else root / p)
+
+    source_resolved = [_abs(s) for s in sources]
+    target = _resolved(resolved_target)
+    if target == source_resolved[0] or target not in source_resolved[1:]:
+        return False
+    owners = {_resolved(p) for p in find_identity_pages(merge_target_name, wiki)}
+    return sum(1 for s in set(source_resolved) if s in owners) >= 2
+
+
 def find_merge_rejection_conflict(paths: list[Path]) -> tuple[Path, Path] | None:
     """First pair of *paths* mutually linked by ``merge_rejected_with:``, or
     ``None`` (issue athenaeum#2546, "honoured everywhere" — ``propose-fold``'s
@@ -3913,6 +3988,36 @@ def resolve_merge(
         )
         if _ro_block is not None:
             return _ro_block
+
+        # Issue athenaeum#4043: a proposal queued before the source-collision
+        # fix can resolve to one of its own sources (the one that sorts first)
+        # instead of its canonical page. Refuse before any mutation, and leave
+        # the block open, rather than tombstone the canonical page.
+        if (
+            write_kind == "fold-into-existing"
+            and resolved_target is not None
+            and _fold_target_is_noncanonical_source(
+                target_pm.merge_target_name,
+                target_pm.sources,
+                resolved_target,
+                wiki_arg,
+                Path(root),
+            )
+        ):
+            return {
+                "ok": False,
+                "error_code": "fold_target_is_source",
+                "message": (
+                    f"fold target {target_pm.merge_target_name!r} resolves to "
+                    f"{resolved_target.name}, which is one of this proposal's "
+                    f"sources, not its canonical page {Path(target_pm.sources[0]).name}; "
+                    "more than one source owns that slug, so the target was "
+                    "picked by sort order. Refusing to fold. Reject this "
+                    "proposal and propose the fold again (athenaeum decisions "
+                    "propose-fold keys it on the canonical page's filename stem)."
+                ),
+                "resolved_block": None,
+            }
 
         if write_kind == "fold-into-existing":
             # Issue athenaeum#748: re-verify the fold target actually exists

@@ -264,6 +264,48 @@ class TestFoldAmbiguousTarget:
         assert not merges_path.exists()
 
 
+class TestFoldSameSlugPair:
+    """Issue athenaeum#4043: the two pages share a slug and the canonical page
+    sorts second, so approve must not keep the page that sorts first."""
+
+    def test_canonical_sorting_second_is_kept(self, wiki: Path, raw_root: Path) -> None:
+        canonical = wiki / "63c79893-orca.md"
+        other = wiki / "11f97c0c-orca.md"
+        canonical.write_text(
+            "---\nuid: 63c79893\nname: ORCA\ntype: concept\n---\nCANON body\n",
+            encoding="utf-8",
+        )
+        other.write_text(
+            "---\nuid: 11f97c0c\nname: ORCA\ntype: concept\n---\nother body\n",
+            encoding="utf-8",
+        )
+        init_git_repo(wiki)
+        pending_path = wiki / "_pending_questions.md"
+        pending_path.write_text(
+            "# Pending Questions\n\n"
+            + _fold_block(pair_key="11f97c0c-orca+63c79893-orca", canonical_id="63c79893-orca")
+        )
+        report = IngestAnswersReport()
+        count = ingest_answers(
+            pending_path,
+            raw_root,
+            report=report,
+            fold_applier=lambda pq: _resolve_fold_question(pq, wiki_root=wiki, config=None),
+        )
+
+        assert count == 1
+        assert report.folds_applied == 1
+        canonical_meta, _ = parse_frontmatter(canonical.read_text(encoding="utf-8"))
+        assert canonical_meta.get("status") != "folded"
+        assert "CANON body" in canonical.read_text(encoding="utf-8")
+        other_meta, _ = parse_frontmatter(other.read_text(encoding="utf-8"))
+        assert other_meta.get("status") == "folded"
+        assert other_meta.get("folded_into") == "63c79893-orca"
+        queued = parse_pending_merges(wiki / "_pending_merges.md")[0]
+        assert queued.merge_target_name == "63c79893-orca"
+        assert queued.display_name == "ORCA"
+
+
 # ---------------------------------------------------------------------------
 # AC4 — approve OR reject, never held
 # ---------------------------------------------------------------------------

@@ -211,6 +211,7 @@ def _resolve_fold_question(
         _wiki_store_of,
         filename_slug_by_uid,
         find_fold_target_collisions,
+        fold_key_for_canonical,
         identity_slug,
         resolve_merge,
         write_pending_merge,
@@ -348,6 +349,24 @@ def _resolve_fold_question(
                 f"{canonical_path.name} and {', '.join(collisions)} both resolve "
                 "to it; refusing to guess which page is canonical"
             )
+        # Issue athenaeum#4043: the other page is left out of the collision
+        # set above, but if it shares the slug and sorts first, approve would
+        # keep it and tombstone the canonical page. Key the fold on the
+        # canonical page's filename stem, as `merges propose-fold` does.
+        display_name: str | None = None
+        key, shared = fold_key_for_canonical(
+            merge_target_name, wiki_arg, canonical_path=canonical_path, source_paths=[other_path]
+        )
+        if key is None:
+            return "held", (
+                f"fold target {merge_target_name!r} is ambiguous: "
+                f"{canonical_path.name} and {', '.join(shared)} both resolve to it "
+                f"and the filename stem {canonical_path.stem!r} does not identify "
+                f"{canonical_path.name}; refusing to guess which page is canonical"
+            )
+        if key != merge_target_name:
+            display_name = str(name)
+            merge_target_name = key
 
         sources = [str(canonical_path), str(other_path)]
         merge_id = _make_id(sources, merge_target_name)
@@ -357,6 +376,7 @@ def _resolve_fold_question(
             write_pending_merge(
                 merges_path,
                 merge_target_name=merge_target_name,
+                display_name=display_name,
                 sources=sources,
                 rationale=(
                     f'Fold question {pq.id} (athenaeum#2518): operator answered '
