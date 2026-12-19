@@ -832,6 +832,7 @@ changes behaviour.
   `.venv.lock` are git-ignored. Both install through `.venv/bin/python -m pip`,
   and no path runs `-m venv` over an existing venv. The shared logic lives in
   `scripts/lib/deploy-venv.sh`.
+- A store opened for a block of writes is now closed explicitly instead of by a full garbage collection (athenaeum#4070). `open_store_scope` and the decay sweep's undo-copy step ended with `gc.collect()`, which cost about 2 seconds per librarian run in a large process and more than doubled CI time. `athenaeum.storage.close_facade(store)` removes the store from the open stores at once, also when the block raises; a closed store is gated exactly as a dropped one was, and neither step collects any more.
 
 ### Security
 

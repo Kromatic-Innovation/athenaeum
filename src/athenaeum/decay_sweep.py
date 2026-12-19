@@ -87,7 +87,6 @@ removal, one labeled commit pair on a git store).
 
 from __future__ import annotations
 
-import gc
 import json
 import logging
 import os
@@ -168,12 +167,12 @@ def _put_undo_copies(
     The copies are read through a store facade (athenaeum#3618), so a page on any
     storage medium has one. A failure here means the caller removes nothing.
 
-    The facade is private to this call and dropped before it returns: a live facade
+    The facade is private to this call and closed before it returns (athenaeum#4070): a live facade
     gates every repository operation that touches its locations, and the commits that
     follow must be gated exactly as they were before an undo copy existed, not by a
     handle this function happened to leave open.
     """
-    from athenaeum.storage import load_config, open_facade
+    from athenaeum.storage import close_facade, load_config, open_facade
 
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     base = os.path.abspath(storage.legacy_path(res, "knowledge_root"))
@@ -190,8 +189,7 @@ def _put_undo_copies(
                 )
                 break
     finally:
-        del opened
-        gc.collect()
+        close_facade(opened)
     return error
 
 

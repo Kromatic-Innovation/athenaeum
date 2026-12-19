@@ -722,6 +722,20 @@ _SERIAL = itertools.count()
 _OPEN_FACADES: weakref.WeakSet[StorageFacade] = weakref.WeakSet()
 
 
+def close_facade(facade: StorageFacade) -> None:
+    """Stop *facade* owning anything, without waiting for it to be garbage collected.
+
+    A dropped facade leaves :data:`_OPEN_FACADES` because that set is weak; this removes
+    it at once, so no owner lookup, ``place_file``, ``facade_for`` or repository gate
+    sees it afterwards, exactly as for a dropped one. Everything else (the
+    ``_DESCRIBED`` table, retained facades) is keyed by description, not by facade, and
+    a dropped facade never cleared it either. The object itself stays usable by whoever
+    still holds it, as a detached store is. Closing twice, or a store that was never
+    registered, does nothing (athenaeum#4070).
+    """
+    _OPEN_FACADES.discard(facade)
+
+
 def _owning_facade(text: str) -> StorageFacade | None:
     """The live facade whose location root is the longest prefix of *text*, by text alone."""
     best: tuple[int, StorageFacade] | None = None
