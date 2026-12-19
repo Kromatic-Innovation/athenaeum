@@ -818,6 +818,32 @@ class TestDryRun:
 # ---------------------------------------------------------------------------
 
 
+class TestRecordReconciliationFailsOpen:
+    def test_an_argument_that_is_not_a_store_loses_the_record_not_the_run(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """athenaeum#3919: a path is no longer converted, so ``store.directory`` raises
+        ``AttributeError``; the ledger write still fails open with a warning."""
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        not_a_store: Any = tmp_path / "kr"
+
+        with caplog.at_level(logging.WARNING, logger="athenaeum.batch_state"):
+            written = batch_state.record_reconciliation(
+                not_a_store,
+                batch_id="b-1",
+                knob="k",
+                reason="unretrievable",
+                refs=["raw/a.md"],
+                submitted_at="2026-01-01T00:00:00Z",
+                cache_dir=cache_dir,
+            )
+
+        assert written is False
+        assert "the record is lost" in caplog.text
+        assert not (cache_dir / batch_state.RECONCILE_LEDGER_FILENAME).exists()
+
+
 class TestReconcileLedgerPathMigration:
     @staticmethod
     def _roots(tmp_path: Path) -> tuple[Path, Path]:

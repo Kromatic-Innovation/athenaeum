@@ -671,8 +671,9 @@ def record_reconciliation(
     }
     try:
         path = reconcile_ledger_path(store, cache_dir=cache_dir)
-    except TypeError as exc:
-        # The store argument names no usable wiki: fail open like the append below.
+    except (AttributeError, TypeError, ValueError) as exc:
+        # The store argument names no usable wiki (not a store, or a location with no
+        # folder for ``directory()`` to name): fail open like the append below.
         log.warning(
             "could not resolve the batch-reconciliation ledger for %s (%s: %s) "
             "— the record is lost (issue athenaeum#1146)",
