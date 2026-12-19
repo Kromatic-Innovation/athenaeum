@@ -119,7 +119,11 @@ def find_config_reads(source: str) -> set[tuple[str, str]]:
 def scan_src() -> set[tuple[str, str, str]]:
     found: set[tuple[str, str, str]] = set()
     for file in sorted(SRC.rglob("*.py")):
-        if file == SRC / "config.py":
+        # ``config.py`` and the modules whose names it offers (``config_core``
+        # and every ``*_settings.py``, athenaeum#3335) are where resolvers live.
+        if file.parent == SRC and (
+            file.name in ("config.py", "config_core.py") or file.name.endswith("_settings.py")
+        ):
             continue
         rel = file.relative_to(SRC).as_posix()
         for fn, key in find_config_reads(file.read_text(encoding="utf-8")):

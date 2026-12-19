@@ -284,6 +284,7 @@ wa1-config,tests/test_config_local_accessors.py
 wa1-config,tests/test_config_malformed_env_policy.py
 wa1-config,tests/test_config_parity.py
 wa1-config,tests/test_config_reads_use_resolvers.py
+wa1-config,tests/test_config_reexports.py
 wa1-config,tests/test_config_resolver_parity_generic.py
 wa1-config,tests/test_config_resolvers_have_callers.py
 wa1-config,tests/test_config_unknown_keys.py

@@ -34,8 +34,9 @@ def _modules_containing_literal() -> list[str]:
 def test_tilde_literal_appears_in_exactly_one_module() -> None:
     """The ``Path("~/knowledge")`` literal must live in exactly one place."""
     hits = _modules_containing_literal()
-    assert hits == ["config.py"], (
-        "The default knowledge-root literal must live only in config.py "
+    # The literal moved from config.py into config_core.py (athenaeum#3335).
+    assert hits == ["config_core.py"], (
+        "The default knowledge-root literal must live only in config_core.py "
         f"(issue athenaeum#537); found it in: {hits}"
     )
 

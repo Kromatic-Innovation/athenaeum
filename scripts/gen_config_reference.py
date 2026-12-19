@@ -73,6 +73,25 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
 CONFIG_PY = SRC_DIR / "athenaeum" / "config.py"
+CONFIG_CORE_PY = SRC_DIR / "athenaeum" / "config_core.py"
+
+
+def settings_sources() -> list[Path]:
+    """Every file that defines resolvers: ``config.py``, ``config_core.py`` and
+    each ``*_settings.py`` next to them (athenaeum#3335).
+
+    Found by glob, not a hand-kept list, so a new settings module is documented
+    the moment it lands. :mod:`athenaeum.config` re-exports every name from
+    these, so the live-object lookups below still go through ``athenaeum.config``.
+    """
+    found = [CONFIG_PY, CONFIG_CORE_PY]
+    found.extend(sorted(CONFIG_PY.parent.glob("*_settings.py")))
+    return [p for p in found if p.exists()]
+
+
+#: Files whose text is the "config layer": an env var read there is reported as
+#: referenced in ``config.py``, the address the settings modules are offered under.
+_CONFIG_LAYER_NAMES = frozenset(p.name for p in (CONFIG_PY, CONFIG_CORE_PY))
 OUTPUT = REPO_ROOT / "docs" / "reference" / "configuration.md"
 
 if str(SRC_DIR) not in sys.path:
@@ -467,16 +486,16 @@ class _ResolverInfo:
 
 
 def _collect_resolvers() -> tuple[list[_ResolverInfo], dict[str, ast.FunctionDef]]:
-    src = CONFIG_PY.read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    all_funcs: dict[str, ast.FunctionDef] = {
-        n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)
-    }
-    resolvers = [
-        _ResolverInfo(n.name, n, None, ast.get_docstring(n) or "")
-        for n in tree.body
-        if isinstance(n, ast.FunctionDef) and n.name.startswith("resolve_")
-    ]
+    all_funcs: dict[str, ast.FunctionDef] = {}
+    resolvers: list[_ResolverInfo] = []
+    for source_path in settings_sources():
+        tree = ast.parse(source_path.read_text(encoding="utf-8"))
+        for n in tree.body:
+            if not isinstance(n, ast.FunctionDef):
+                continue
+            all_funcs[n.name] = n
+            if n.name.startswith("resolve_"):
+                resolvers.append(_ResolverInfo(n.name, n, None, ast.get_docstring(n) or ""))
     return resolvers, all_funcs
 
 
@@ -732,14 +751,19 @@ def _scan_env_vars_in_tree(root: Path) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     for path in sorted(root.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
-        if path.name == "config.py":
+        is_settings = path.name in _CONFIG_LAYER_NAMES or path.name.endswith("_settings.py")
+        if is_settings:
             text = _without_removed_settings_tables(text)
         names = set(_ENV_VAR_RE.findall(text))
         if not names:
             continue
-        rel = str(path.relative_to(REPO_ROOT))
+        # A settings module is part of the config layer: report it under
+        # ``config.py`` so moving a resolver does not change the page.
+        rel = str((path.with_name("config.py") if is_settings else path).relative_to(REPO_ROOT))
         for name in names:
-            found.setdefault(name, []).append(rel)
+            refs = found.setdefault(name, [])
+            if rel not in refs:
+                refs.append(rel)
     return found
 
 
