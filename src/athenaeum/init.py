@@ -41,9 +41,6 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from athenaeum import storage
-from athenaeum.schema_text import _MISSING
-
 if TYPE_CHECKING:
     from athenaeum.storage import HistoryUnavailable, Ref, StorageFacade
 
@@ -326,29 +323,20 @@ def _refuse_unaddressable(store: StorageFacade, dest: Path, names: list[str], wh
 
 def check_copy_destination(
     dest: Path,
-    store: storage.StoreArg = _MISSING,
+    store: StorageFacade,
     *,
     what: str = "templates",
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Refuse a templates or rules destination the knowledge directory cannot hold.
 
     For a caller to run BEFORE :func:`init_knowledge_dir`: nothing is read from or
     written to disk, so a refused destination leaves nothing behind. A destination
-    outside *knowledge_root* is always accepted. *what* names the destination in the
+    outside the store's directory is always accepted. *what* names the destination in the
     message (``"templates"`` or ``"rules"``).
     """
     from athenaeum.storage import local, open_facade
 
-    if store is _MISSING:
-        store = None
-    # A tilde is expanded before the seam, which would make it absolute under the cwd.
-    if isinstance(store, (str, Path)):
-        store = Path(store).expanduser()
-    if isinstance(knowledge_root, (str, Path)):
-        knowledge_root = Path(knowledge_root).expanduser()
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = local.probe(storage.legacy_path(res, "knowledge_root").expanduser()).resolved
+    root = local.probe(store.directory().expanduser()).resolved
     dest = local.probe(dest.expanduser()).resolved
     if not dest.is_relative_to(root):
         return

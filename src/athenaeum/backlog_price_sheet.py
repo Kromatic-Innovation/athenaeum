@@ -61,7 +61,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.drain_advisor import (
     DEFAULT_AVG_INPUT_TOKENS_PER_FILE,
@@ -76,7 +75,7 @@ from athenaeum.measurement_docs import get_git_sha as _get_git_sha
 from athenaeum.measurement_docs import get_version as _get_version
 from athenaeum.run_summary_log import entity_phase_wall_clock_per_file
 from athenaeum.spend import read_ledger, resolve_ledger_path
-from athenaeum.storage import content_reader_for, load_config
+from athenaeum.storage import StorageFacade, content_reader_for, load_config
 
 SECTION_HEADING = "## Backlog price sheet"
 REPRODUCE_COMMAND = "athenaeum measure backlog-price"
@@ -214,7 +213,7 @@ class PriceSheetResult:
 
 
 def build_price_sheet(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
@@ -227,13 +226,12 @@ def build_price_sheet(
     backlog_count: int | None = None,
     calls_per_file: float | None = None,
     wall_clock_per_file_seconds: float | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> PriceSheetResult:
     """Build the backlog price sheet.
 
     Args:
-        knowledge_root: Root of the knowledge directory (``raw/`` lives at
-            ``knowledge_root / "raw"``).
+        store: The knowledge store (``raw/`` lives at
+            ``<root>/raw``).
         config: Optional resolved config dict; loaded lazily otherwise.
         cache_dir: Spend-ledger cache dir override (test seam).
         summary_log_records: Pre-parsed :class:`athenaeum.run_summary_log.RunSummaryRecord`
@@ -263,8 +261,7 @@ def build_price_sheet(
             this override existed. When supplied, recorded as
             ``wall_clock_source == "operator-supplied"``.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    knowledge_dir = store.directory()
     from athenaeum.tiers import DEFAULT_WRITE_MODEL
 
     resolved_config = config if config is not None else load_config(knowledge_dir)
@@ -275,7 +272,7 @@ def build_price_sheet(
     else:
         backlog = len(
             discover_raw_files(
-                res.store,  # athenaeum#3919: the store, not a path to its raw namespace
+                store,  # athenaeum#3919: the store, not a path to its raw namespace
                 resolved_config,
                 reader=content_reader_for(knowledge_dir, resolved_config),
             )
@@ -283,7 +280,7 @@ def build_price_sheet(
         backlog_source = "re-counted, not copied"
 
     ledger = read_ledger(
-        resolve_ledger_path(resolved_config, cache_dir=cache_dir, store=res.store)
+        resolve_ledger_path(resolved_config, cache_dir=cache_dir, store=store)
     )
     resolved_calls_per_file: float | None
     if calls_per_file is not None:

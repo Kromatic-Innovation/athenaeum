@@ -566,10 +566,11 @@ def test_a_destination_the_knowledge_directory_cannot_hold_is_refused_before_ini
     """A custom destination inside the root but in none of its own directories is
     refused with one line, and the check itself creates nothing."""
     from athenaeum.init import check_copy_destination
+    from athenaeum.storage import as_store
 
     root = tmp_path / "knowledge"
     with pytest.raises(SystemExit) as excinfo:
-        check_copy_destination(root / relative, root, what=what)
+        check_copy_destination(root / relative, as_store(root), what=what)
     message = str(excinfo.value.code)
     assert message.startswith(f"athenaeum init: {what} destination must be outside")
     assert "\n" not in message
@@ -581,10 +582,11 @@ def test_a_destination_in_the_roots_own_directories_or_outside_it_is_accepted(
     tmp_path: Path, relative: str
 ) -> None:
     from athenaeum.init import check_copy_destination
+    from athenaeum.storage import as_store
 
     root = tmp_path / "knowledge"
-    check_copy_destination(root / relative, root)
-    check_copy_destination(tmp_path / "elsewhere", root, what="rules")
+    check_copy_destination(root / relative, as_store(root))
+    check_copy_destination(tmp_path / "elsewhere", as_store(root), what="rules")
     assert not root.exists() and not (tmp_path / "elsewhere").exists()
 
 

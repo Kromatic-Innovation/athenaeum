@@ -33,12 +33,12 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
-from athenaeum import storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.provenance import parse_source
 from athenaeum.raise_projection import is_raise_id
 from athenaeum.storage import (
     BackendError,
+    StorageFacade,
     content_reader_for,
     load_config,
     load_entity_index,
@@ -283,14 +283,11 @@ class RaisedFromReport:
 
 
 def scan_raised_from(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> RaisedFromReport:
     """Run :func:`lint_raised_from` over every page of every surface (read-only)."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
+    root = store.directory()
     if config is None:
         config = load_config(root)
     wiki_root = root / "wiki"

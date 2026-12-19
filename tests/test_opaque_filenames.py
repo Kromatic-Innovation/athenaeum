@@ -29,6 +29,7 @@ from athenaeum.push_metrics import opaque_push_id_from_filename
 from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,
+    as_store,
     available_adapters,
     content_reader_for,
     load_entity_index,
@@ -232,7 +233,7 @@ class TestUidCollisionLint:
         (tmp_path / "wiki").mkdir()
         (hr / f"{UID}.md").write_text(_entity().render(), encoding="utf-8")
         (hr / f"{UID}-jane-example.md").write_text(_entity().render(), encoding="utf-8")
-        report = scan_uid_collisions(tmp_path, config=_cfg(True))
+        report = scan_uid_collisions(as_store(tmp_path), config=_cfg(True))
         (c,) = report.collisions
         assert c.uid == UID and len(c.pages) == 2
 
@@ -243,6 +244,6 @@ class TestUidCollisionLint:
             _cfg(True),
             content_reader=content_reader,
         )
-        assert scan_uid_collisions(tmp_path, config=_cfg(True)).collisions == ()
+        assert scan_uid_collisions(as_store(tmp_path), config=_cfg(True)).collisions == ()
         text = (tmp_path / "hr" / f"{UID}.md").read_text(encoding="utf-8")
         assert parse_frontmatter(text)[0]["uid"] == UID

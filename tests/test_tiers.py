@@ -6580,23 +6580,6 @@ def test_3899_check_copy_destination_store_form(store: Any, tmp_path: Path) -> N
         _in.check_copy_destination(tmp_path / "my-templates", store)
 
 
-def test_3899_check_copy_destination_keyword_and_tilde(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    root = tmp_path / "kb"
-    root.mkdir()
-    _in.check_copy_destination(tmp_path / "elsewhere", knowledge_root=root)
-    _in.check_copy_destination(dest=tmp_path / "elsewhere", knowledge_root=root)
-    _in.check_copy_destination(tmp_path / "elsewhere", root)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    cwd = tmp_path / "cwd"
-    cwd.mkdir()
-    monkeypatch.chdir(cwd)
-    _in.check_copy_destination(tmp_path / "elsewhere", knowledge_root=Path("~/kb"))
-    with pytest.raises(SystemExit):
-        _in.check_copy_destination(Path("~/kb/my-templates"), knowledge_root=Path("~/kb"))
-
-
 def test_3899_retired_names_store_form(store: Any, tmp_path: Path) -> None:
     wiki = _seed_3899(tmp_path)
     record = _ti.RetiredNameRecord("u-1", "Old Name", ("alias",), "log/old.md", "2026-01-01")

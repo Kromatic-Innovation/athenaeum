@@ -423,12 +423,12 @@ def cmd_claims(args: argparse.Namespace) -> int:
     threshold = args.threshold if args.threshold is not None else DEFAULT_THRESHOLD
     # Scan the wiki ONCE: reuse the occurrence list for both the entity count
     # and the grouping pass instead of re-walking the tree (C6).
-    from athenaeum.storage import facade_for
+    from athenaeum.storage import as_store, facade_for
 
-    # athenaeum#3919: read-only, so the wiki path comes back, as before, when the
+    # athenaeum#3919: read-only, so a detached store over the root comes back when the
     # storage configuration is invalid.
     occurrences = extract_claim_occurrences(
-        read_store(lambda: facade_for(knowledge_root), wiki_root)
+        read_store(lambda: facade_for(knowledge_root), as_store(knowledge_root))
     )
     entities_scanned = len({o.entity_id for o in occurrences})
     groups = group_recurring_claims(
