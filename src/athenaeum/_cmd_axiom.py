@@ -60,15 +60,12 @@ def cmd_axiom(args: argparse.Namespace) -> int:
         print("usage: athenaeum axiom {promote,demote,list} [...]", file=sys.stderr)
         return 2
 
-    wiki_root = _resolve_wiki_root(args)
-
-    if sub in ("promote", "demote"):
-        # Open the store of the knowledge root so the ledger append is gated by it.
-        facade_for(wiki_root.parent)
+    # Open the store of the knowledge root so the ledger append is gated by it.
+    store = facade_for(_resolve_wiki_root(args).parent)
 
     if sub == "promote":
         record = record_promotion(
-            wiki_root,
+            store,
             slug=args.slug,
             reason=args.reason,
             by=args.by,
@@ -82,7 +79,7 @@ def cmd_axiom(args: argparse.Namespace) -> int:
 
     if sub == "demote":
         record = record_demotion(
-            wiki_root,
+            store,
             slug=args.slug,
             reason=args.reason,
             by=args.by,
@@ -94,7 +91,7 @@ def cmd_axiom(args: argparse.Namespace) -> int:
         return 0
 
     # sub == "list"
-    audit = list_axiom_audit(wiki_root)
+    audit = list_axiom_audit(store)
     if args.json:
         sys.stdout.write(json.dumps(audit) + "\n")
         return 0

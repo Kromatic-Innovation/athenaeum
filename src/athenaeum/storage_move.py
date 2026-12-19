@@ -43,7 +43,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.config import resolve_cache_dir
@@ -67,6 +67,9 @@ from athenaeum.storage import (
     routed_storage_mapping,
 )
 from athenaeum.store_links import LinkViolation, scan_links_after_move
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Where move records live under the cache directory.
 MOVE_RECORD_DIR_NAME = "storage_moves"
@@ -179,10 +182,8 @@ def _refuse_read_only_target(config: dict[str, Any] | None, target_name: str) ->
 
 def validate_move_target(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     target_name: str,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> MoveTarget:
     """Resolve *target_name* to a surface a type can be moved into, or raise
     :class:`MoveRefused`.
@@ -206,10 +207,9 @@ def validate_move_target(
             f"surface {target_name!r} is not indexed (embedded: false); moving pages "
             "to a surface recall cannot see is not supported"
         )
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    root_path = storage.legacy_path(res, "knowledge_root")
-    root = storage.location_destination(res.store, config, location=target_name).root
-    wiki_root = local.probe(storage.legacy_path(res, "wiki_root")).resolved
+    root_path = store.directory()
+    root = storage.location_destination(store, config, location=target_name).root
+    wiki_root = local.probe(root_path / "wiki").resolved
     resolved_root = local.probe(root).resolved
     if resolved_root == wiki_root or wiki_root in resolved_root.parents:
         raise MoveRefused(
@@ -234,21 +234,17 @@ def validate_move_target(
 
 def plan_move(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     entity_type: str,
     target_name: str,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> MovePlan:
     """Plan moving every wiki page of *entity_type* to *target_name* (read-only)."""
     entity_type = entity_type.strip()
     if not entity_type:
         raise MoveRefused("an entity type is required")
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    target = validate_move_target(config, res.store, target_name)
-    wiki_root = storage.legacy_path(res, "wiki_root")
+    target = validate_move_target(config, store, target_name)
     locator = PageLocator(
-        wiki_root, resolve_locator_surfaces(storage.legacy_path(res, "knowledge_root"), config)
+        store.directory() / "wiki", resolve_locator_surfaces(store.directory(), config)
     )
     moves: list[PlannedMove] = []
     for key, path in locator.iter_pages():
@@ -270,7 +266,7 @@ def plan_move(
     violations: tuple[LinkViolation, ...] = ()
     if moves:
         violations = scan_links_after_move(
-            storage.legacy_path(res, "knowledge_root"), {m.src: target_name for m in moves}, config
+            store.directory(), {m.src: target_name for m in moves}, config
         ).violations
     mapped = routed_storage_mapping(config).get(entity_type) == target_name
     return MovePlan(
@@ -291,10 +287,9 @@ def record_path(record_id: str, cache_dir: Path | None = None) -> Path:
 def apply_move(
     plan: MovePlan,
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     cache_dir: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> MoveRecord:
     """Apply *plan*: snapshot both repos, move the pages, commit both repos.
 

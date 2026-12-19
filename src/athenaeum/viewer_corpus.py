@@ -26,10 +26,12 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.storage import BackendKeyError, dir_view, local
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: A recorded push id: the 8- or 16-hex-char frontmatter ``uid`` every compiled page
 #: carries. Anchored and length-bounded because this value reaches
@@ -93,15 +95,13 @@ class PageInfo:
         }
 
 
-def build_uid_index(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> dict[str, list[str]]:
-    """Map every recorded id under *wiki_root* to its absolute path.
+def build_uid_index(store: StorageFacade) -> dict[str, list[str]]:
+    """Map every recorded id under the store's ``wiki/`` folder to its absolute path.
 
     Indexes BOTH id shapes the ledger uses: the frontmatter uid parsed out of
     ``<uid>-<slug>.md``, and the bare filename (see :data:`_FILENAME_RE`).
 
-    *wiki_root* is deliberately the ``wiki/`` subdirectory and not the
+    The walked folder is deliberately the ``wiki/`` subdirectory and not the
     knowledge root. Sibling surfaces — ``excluded/`` above all, which is where
     the operator routes material off-corpus — are therefore outside the tree
     this function walks AND outside the containment check in
@@ -115,9 +115,7 @@ def build_uid_index(
     the whole page over a corpus problem. A root that storage refuses is not a
     missing root: the refusal propagates and no partial index is built.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_dir = store.directory() / "wiki"
     index: dict[str, list[str]] = {}
     root = Path(wiki_dir)
     if not local.probe(root).is_dir:
@@ -226,19 +224,14 @@ def _auto_memory_parts(value: str) -> tuple[str, str] | None:
     return match.group(1), match.group(2)
 
 
-def _declared_auto_memory_links(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> set[str]:
+def _declared_auto_memory_links(store: StorageFacade) -> set[str]:
     """Places under ``raw/`` that ``storage.intake_roots`` declares AND that still lead there.
 
     Fails closed: a config that cannot be loaded declares nothing, so a symlinked
     auto-memory folder stays unresolved rather than being trusted by default.
     """
     try:
-        knowledge_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-            "knowledge_root",
-        )
+        knowledge_dir = store.directory()
         from athenaeum.storage import intake_roots_in_use, load_config
 
         roots = intake_roots_in_use(load_config(knowledge_dir), knowledge_dir)
@@ -247,12 +240,7 @@ def _declared_auto_memory_links(
     return {r.link.rstrip("/") for r in roots if not r.extra}
 
 
-def _auto_memory_file(
-    rid: str,
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> Path | None:
+def _auto_memory_file(rid: str, store: StorageFacade) -> Path | None:
     """Resolved path of the auto-memory page *rid* names, or ``None`` (athenaeum#3730).
 
     The id fully determines the path, so nothing is walked. Containment:
@@ -266,8 +254,7 @@ def _auto_memory_file(
     - without a symlink the scope directory must stay inside the knowledge
       root's ``raw/auto-memory``.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    knowledge_dir = store.directory()
     parts = _auto_memory_parts(rid)
     if parts is None:
         return None
@@ -284,7 +271,7 @@ def _auto_memory_file(
     if not (base_probe.exists and scope_probe.exists and scope_probe.is_dir):
         return None
     if base_probe.is_symlink or scope_probe.is_symlink:
-        declared = _declared_auto_memory_links(res.store)  # athenaeum#3919
+        declared = _declared_auto_memory_links(store)
         if base_probe.is_symlink and "raw/auto-memory" not in declared:
             return None
         if scope_probe.is_symlink and f"raw/auto-memory/{scope}" not in declared:
@@ -324,21 +311,15 @@ def _first_heading(path: Path) -> str:
     return ""
 
 
-def _load_auto_memory_info(
-    uid: str,
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> PageInfo:
+def _load_auto_memory_info(uid: str, store: StorageFacade | None = None) -> PageInfo:
     """:class:`PageInfo` for an ``auto-memory/<scope>/<file>.md`` id (athenaeum#3730).
 
     Unresolved (never an error) when the root is unknown or the file is absent
     or refused. ``name`` falls back to the file stem.
     """
-    if store is None and knowledge_root is None:
+    if store is None:
         return PageInfo(uid=uid)
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    path = _auto_memory_file(uid, res.store)  # athenaeum#3919: the store, not its path
+    path = _auto_memory_file(uid, store)
     if path is None:
         return PageInfo(uid=uid)
     lines = _read_frontmatter_block(path)
@@ -356,8 +337,7 @@ def load_page_info(
     uid: str,
     index: dict[str, list[str]],
     *,
-    store: storage.StoreArg | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: StorageFacade | None = None,
 ) -> PageInfo:
     """Resolve one recorded id to its name/description/related, via *index*.
 
@@ -367,15 +347,10 @@ def load_page_info(
     exotic. Falling back through frontmatter name -> first heading -> filename
     stem means a resolved page is never rendered as if it did not exist.
     """
-    knowledge_store = (
-        None
-        if store is None and knowledge_root is None
-        else storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root).store
-    )
     if not is_recorded_id(uid):
         return PageInfo(uid=uid or "")
     if _auto_memory_parts(uid) is not None:
-        return _load_auto_memory_info(uid, knowledge_store)
+        return _load_auto_memory_info(uid, store)
     candidates = index.get(uid) or []
     if not candidates:
         return PageInfo(uid=uid)
@@ -407,11 +382,10 @@ def load_page_info(
 def resolve_path(
     uid: str,
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     index: dict[str, list[str]] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> Path | None:
-    """Absolute path for *uid*, or ``None`` — confined to *wiki_root*.
+    """Absolute path for *uid*, or ``None`` — confined to the store's ``wiki/`` folder.
 
     This is the function behind the editor-open route, so it is the security
     boundary and not merely a lookup:
@@ -424,23 +398,13 @@ def resolve_path(
       the corpus pointing at ``/etc/passwd`` fails the check rather than
       passing it, which a purely textual prefix test would not catch.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(res, "wiki_root")
-    # athenaeum#3919: the store when it names the default wiki (and its root is the wiki's
-    # parent); a surface, or a bare wiki directory, stays a path.
-    on_default = res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-    wiki_arg: storage.StoreArg = res.store if on_default else wiki_dir
-    knowledge_arg: storage.StoreArg = (
-        res.store
-        if on_default and res.store.directory() == Path(wiki_dir).parent
-        else Path(wiki_dir).parent
-    )
+    wiki_dir = store.directory() / "wiki"
     if not is_recorded_id(uid):
         return None
     if _auto_memory_parts(uid) is not None:
         # The id fully determines the path; no index, no walk (athenaeum#3730).
-        return _auto_memory_file(uid, knowledge_arg)
-    lookup = build_uid_index(wiki_arg) if index is None else index
+        return _auto_memory_file(uid, store)
+    lookup = build_uid_index(store) if index is None else index
     # Resolve through the same preference order the display uses, so clicking a
     # row opens the page whose name is on that row rather than a prefix-sharing
     # sibling.

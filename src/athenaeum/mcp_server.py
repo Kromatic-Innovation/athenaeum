@@ -5960,7 +5960,7 @@ def create_server(
         """
         from athenaeum.axiom_governance import list_axiom_audit as _list_axiom_audit
 
-        return _list_axiom_audit(wiki_path)
+        return _list_axiom_audit(_server_store)
 
     @_register_tool(annotations=_APPEND_ONLY_IDEMPOTENT_TOOL_ANNOTATIONS)
     def scan_retraction_cascade() -> dict:

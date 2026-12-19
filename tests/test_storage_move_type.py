@@ -231,14 +231,14 @@ class TestApply:
     def test_nothing_to_move_is_refused(self, kb: Path) -> None:
         plan = storage_move.plan_move(_cfg(kb), _store(kb), "ghost", "recipes")
         with pytest.raises(storage_move.MoveRefused, match="no page of type"):
-            storage_move.apply_move(plan, _cfg(kb), kb)
+            storage_move.apply_move(plan, _cfg(kb), _store(kb))
 
     def test_destination_collision_is_refused(self, kb: Path) -> None:
         _page(_recipes(kb) / "loaf.md", "other", "recipe", "Other")
         plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         assert plan.collisions and not plan.can_apply
         with pytest.raises(storage_move.MoveRefused, match="already exist"):
-            storage_move.apply_move(plan, _cfg(kb), kb)
+            storage_move.apply_move(plan, _cfg(kb), _store(kb))
 
     def test_failure_midway_restores_both_repos(
         self, kb: Path, monkeypatch: pytest.MonkeyPatch
@@ -257,7 +257,7 @@ class TestApply:
         monkeypatch.setattr(pages, "put", flaky)
         plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         with pytest.raises(OSError):
-            storage_move.apply_move(plan, _cfg(kb), kb)
+            storage_move.apply_move(plan, _cfg(kb), _store(kb))
         assert (_tree_digest(kb / "wiki"), _tree_digest(_recipes(kb))) == digests
 
     def test_a_write_landing_during_the_move_is_not_lost(
@@ -275,7 +275,7 @@ class TestApply:
 
         monkeypatch.setattr(files, "put", put_then_concurrent_write)
         plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
-        record = storage_move.apply_move(plan, _cfg(kb), kb)
+        record = storage_move.apply_move(plan, _cfg(kb), _store(kb))
         assert record.skipped == ("loaf.md",)
         assert record.moved == ("soup.md",)
         assert (kb / "wiki" / "loaf.md").read_text() == "concurrent edit\n"
@@ -310,7 +310,7 @@ class TestApply:
         os.utime(source, (1_600_000_000, 1_600_000_123))
         before = source.stat()
         plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
-        storage_move.apply_move(plan, _cfg(kb), kb)
+        storage_move.apply_move(plan, _cfg(kb), _store(kb))
         after = (_recipes(kb) / "loaf.md").stat()
         assert stat.S_IMODE(after.st_mode) == stat.S_IMODE(before.st_mode) == 0o640
         assert after.st_mtime_ns == before.st_mtime_ns
@@ -326,7 +326,7 @@ class TestApply:
         _git(_recipes(kb), "commit", "-qm", "theirs")
         digests = (_tree_digest(kb / "wiki"), _tree_digest(_recipes(kb)))
         with pytest.raises(ConflictError):
-            storage_move.apply_move(plan, _cfg(kb), kb)
+            storage_move.apply_move(plan, _cfg(kb), _store(kb))
         assert (_tree_digest(kb / "wiki"), _tree_digest(_recipes(kb))) == digests
         assert (_recipes(kb) / "soup.md").read_text() == "theirs\n"
 
@@ -334,7 +334,7 @@ class TestApply:
         self, kb: Path, tmp_path: Path
     ) -> None:
         plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
-        record = storage_move.apply_move(plan, _cfg(kb), kb, cache_dir=tmp_path / "cache")
+        record = storage_move.apply_move(plan, _cfg(kb), _store(kb), cache_dir=tmp_path / "cache")
         written = storage_move.record_path(record.record_id, tmp_path / "cache")
         assert written.is_file()
         assert storage_move.MoveRecord.from_json(written.read_text()) == record
@@ -363,7 +363,7 @@ class TestApply:
         monkeypatch.setattr(Repository, "snapshot", flaky)
         plan = storage_move.plan_move(_cfg(kb), _store(kb), "recipe", "recipes")
         with pytest.raises(HistoryError):
-            storage_move.apply_move(plan, _cfg(kb), kb)
+            storage_move.apply_move(plan, _cfg(kb), _store(kb))
         assert calls["n"] == 4
         assert (_tree_digest(kb), _tree_digest(_recipes(kb))) == digests
         assert (_git(kb, "rev-parse", "HEAD"), _git(_recipes(kb), "rev-parse", "HEAD")) == heads
@@ -574,7 +574,7 @@ class TestReadOnlyTarget:
         (_recipes(kb) / "wip.txt").write_text("uncommitted\n")
         heads = (_git(kb, "rev-parse", "HEAD"), _git(_recipes(kb), "rev-parse", "HEAD"))
         with pytest.raises(ReadOnlySurfaceError):
-            storage_move.apply_move(plan, _cfg(kb), kb)
+            storage_move.apply_move(plan, _cfg(kb), _store(kb))
         assert (_git(kb, "rev-parse", "HEAD"), _git(_recipes(kb), "rev-parse", "HEAD")) == heads
         assert (kb / "wiki" / "loaf.md").exists()  # no commit_repo, no page moved
 
