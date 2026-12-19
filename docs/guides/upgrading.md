@@ -46,6 +46,48 @@ command line, or by editing the file on the machine that holds the store). Revie
 values on a multi-principal install that carry a `user:` or `witnessed:` source
 and were not written by you.
 
+## I want to upgrade to 0.36.0
+
+Run `athenaeum doctor` after the upgrade, then work through each section below that
+applies to you. Most of them can apply to a single-user install too, not only the
+access settings. The full list of steps is the 0.36.0
+"Upgrading from 0.35.0" block in the
+[CHANGELOG](../../CHANGELOG.md#0360---2026-12-19).
+
+**If you set `serve.audience`, `librarian.writer_identity_enforced` or
+`librarian.authority_grant_implications`, or `ATHENAEUM_AUDIENCE` or
+`ATHENAEUM_WRITER_IDENTITY_ENFORCED`.** `serve`, `run`, `ingest-answers`, `recall`,
+`resolve-handles` and `enumerate` refuse to run while any of them is set. Run
+`athenaeum access migrate` to see the policy it would write, then
+`athenaeum access migrate --apply`, and delete the old settings; see
+[Moving to an access policy](access-migration.md). Scripts that pass `--audience`
+must drop it.
+
+**If more than one principal can reach your deployment.** `athenaeum serve` refuses
+to start without an `access:` policy and an `access.contact_details` choice
+(`readable`, or `{protect: <location>}`). An HTTP server with an auth issuer counts,
+even for one user.
+
+**If a setting names several places for one piece of information.** A
+`storage.routes` rule with two or more names in `to` is refused at load: keep the
+first, which reads already used. Two settings that place the same information in
+different locations are refused with a `PlacementConflictError` naming both; keep one.
+
+**If you pass `--wiki-root` or `--raw-root`, or set `KNOWLEDGE_RAW_PATH`.** Each must
+point inside the knowledge directory (`raw/` or a folder in it for raw intake). Intake kept
+elsewhere is linked under `raw/` and listed in `storage.intake_roots`.
+
+**If your own Python code writes into a knowledge directory.** Open the store first
+(`athenaeum.storage.facade_for`, or a scoped open around the work). A write through
+an unbound directory view now raises `UnboundStoreWrite` and writes nothing.
+
+**If you write erasure-class content.** Configure an off-corpus location for it. A
+write of erasure-class content with no such location is now refused, not kept with
+a warning.
+
+**If `athenaeum.yaml` still sets `librarian.scope_aware_recall_enabled`.** Delete it.
+The key has been ignored since 0.34.0, and nothing warns about it any more.
+
 ## I want to upgrade to 0.35.0
 
 Most stores need no step beyond `athenaeum doctor` after the upgrade. One change needs

@@ -4,8 +4,9 @@
 What has to keep working after the removal:
 
 1. a configuration that still sets ``librarian.scope_aware_recall_enabled``
-   (or the environment that still sets its override) loads, with a
-   removed-key notice instead of a failure;
+   loads (its removed-key notice expired in 0.36.0, two minors after 0.34.0,
+   CONTRIBUTING.md "Removed-key notices expire"), and the environment that
+   still sets its override gets a removed-variable notice;
 2. ``recall`` returns every matching page whatever ``claimed_scope`` the pages
    carry, the same with the default configuration as with a stale config or
    environment that turns the old switch on; and ``recall_search`` no longer
@@ -27,11 +28,12 @@ from athenaeum import push_metrics
 from athenaeum.config import (
     find_removed_config_keys,
     find_removed_env_vars,
+    find_unknown_config_keys,
     parse_config,
 )
+from athenaeum.doctor import check_removed_config_keys
 from athenaeum.mcp_server import recall_search
 
-_KEY = "librarian.scope_aware_recall_enabled"
 _ENV = "ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED"
 
 _ACME = "Acme widget rule"
@@ -45,15 +47,24 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestStaleConfigStillLoads:
-    def test_yaml_setting_the_key_loads_with_a_notice(
+    def test_yaml_setting_the_key_still_loads(self, tmp_path: Path) -> None:
+        text = "librarian:\n  scope_aware_recall_enabled: true\n"
+        config = parse_config(text, tmp_path)
+        assert config["librarian"]["scope_aware_recall_enabled"] is True
+        assert find_removed_config_keys(config) == []
+
+    def test_yaml_setting_the_key_loads_silently(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
+        # ``librarian`` is a known section, so the top-level unknown-key check
+        # stays quiet too: no surface warns about the expired key any more.
         text = "librarian:\n  scope_aware_recall_enabled: true\n"
-        with caplog.at_level(logging.WARNING, logger="athenaeum.config"):
+        with caplog.at_level(logging.DEBUG, logger="athenaeum"):
             config = parse_config(text, tmp_path)
-        assert config["librarian"]["scope_aware_recall_enabled"] is True
-        assert [key for key, _ in find_removed_config_keys(config)] == [_KEY]
-        assert any(_KEY in r.getMessage() for r in caplog.records)
+        assert find_unknown_config_keys(config) == []
+        assert "scope_aware_recall_enabled" not in caplog.text
+        result = check_removed_config_keys(config)
+        assert result.status == "ok", result.detail
 
     def test_env_override_is_reported_as_removed(self) -> None:
         names = [name for name, _ in find_removed_env_vars({_ENV: "true"})]
