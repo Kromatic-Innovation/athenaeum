@@ -36,7 +36,7 @@ import argparse
 import json
 import sys
 
-from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args
+from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args, read_store
 from athenaeum.axiom_governance import list_axiom_audit, record_demotion, record_promotion
 from athenaeum.storage import facade_for
 
@@ -60,8 +60,15 @@ def cmd_axiom(args: argparse.Namespace) -> int:
         print("usage: athenaeum axiom {promote,demote,list} [...]", file=sys.stderr)
         return 2
 
-    # Open the store of the knowledge root so the ledger append is gated by it.
-    store = facade_for(_resolve_wiki_root(args).parent)
+    knowledge_root = _resolve_wiki_root(args).parent
+    if sub == "list":
+        # A read-only command: an invalid storage config did not stop it before, so it
+        # reads through a store over the default layout instead (athenaeum#3919).
+        opened = read_store(lambda: facade_for(knowledge_root), None)
+        store = facade_for(knowledge_root, {}) if opened is None else opened
+    else:
+        # Open the store of the knowledge root so the ledger append is gated by it.
+        store = facade_for(knowledge_root)
 
     if sub == "promote":
         record = record_promotion(

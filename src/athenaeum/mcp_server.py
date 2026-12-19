@@ -5958,9 +5958,14 @@ def create_server(
         optional ``scope``) in chronological order — so "when/why/by-whom
         promoted" is fully queryable without leaving the agent session.
         """
+        from athenaeum.axiom_governance import AXIOM_LEDGER_FILENAME
         from athenaeum.axiom_governance import list_axiom_audit as _list_axiom_audit
 
-        return _list_axiom_audit(_server_store)
+        # athenaeum#3919: the server store's own wiki, or the ledger beside the wiki
+        # the server was started on when that is another folder.
+        if _wiki_store_arg is _server_store:
+            return _list_axiom_audit(_server_store)
+        return _list_axiom_audit(_server_store, ledger_path=wiki_path / AXIOM_LEDGER_FILENAME)
 
     @_register_tool(annotations=_APPEND_ONLY_IDEMPOTENT_TOOL_ANNOTATIONS)
     def scan_retraction_cascade() -> dict:
