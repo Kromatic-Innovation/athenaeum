@@ -3214,12 +3214,13 @@ def _apply_fold_into_existing(
     # copy). A source that is not a regular file (it is never tombstoned) has nothing to
     # copy.
     fold_undo_ids: dict[str, str] = {}
+    fold_store = storage.as_store(wiki_path.parent)
     for src in folded_sources:
         src_file = Path(src)
         if _same_file(src_file, target_path) or not _is_file(src_file):
             continue
         try:
-            fold_undo_ids[src] = _stash_fold_source(wiki_arg, src_file, cache_dir)
+            fold_undo_ids[src] = _stash_fold_source(fold_store, src_file, cache_dir)
         except FoldBodyUndoError as exc:
             return {
                 "ok": False,
@@ -3428,7 +3429,7 @@ def _apply_fold_into_existing(
                     # copy the page as it is now; if that fails, keep its body.
                     try:
                         tombstone = _fold_stub_meta(
-                            tombstone, _stash_fold_source(wiki_arg, _src, cache_dir)
+                            tombstone, _stash_fold_source(fold_store, _src, cache_dir)
                         )
                         fresh_body = ""
                     except FoldBodyUndoError as exc:

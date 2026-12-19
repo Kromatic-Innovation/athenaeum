@@ -164,10 +164,11 @@ def _cmd_anchor(args: argparse.Namespace) -> int:
     if isinstance(acquired, int):
         return acquired
     try:
-        facade_for(knowledge_root, config)  # the anchor and mirror writes are gated
+        # the anchor and mirror writes are gated
+        store = facade_for(knowledge_root, config)
         report = run_nightly_anchor(
             resolve_default_witness_dir(),
-            _resolve_wiki_root(args),
+            store,
             config=config,
             lock=acquired,
         )

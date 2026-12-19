@@ -32,9 +32,8 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.config import (
     resolve_signal_mining_threshold,
     resolve_signal_mining_window_days,
@@ -43,6 +42,9 @@ from athenaeum.dimensions import MEMORY_CLASS, SCOPE, coordinate_value
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import BackendKeyError, dir_view, local, read_file
 from athenaeum.verdicts import list_by_verdict
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -111,25 +113,21 @@ def _within_window(entry: dict[str, Any], *, now: datetime, window_days: int) ->
 
 
 def _meta_for_page_id(
-    store: storage.StoreArg,
+    store: StorageFacade,
     page_id: str,
     cache: dict[str, dict[str, Any] | None],
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any] | None:
     """Resolve one comparator-side page id back to its frontmatter.
 
     Same reverse-lookup idiom as
     :func:`athenaeum.decision_answers._find_page_path_by_id` — walks
-    ``wiki_root`` once per *page_id* (memoized via *cache* across a single
+    the store's wiki once per *page_id* (memoized via *cache* across a single
     mining run) comparing :func:`athenaeum.verdicts.page_id_for_path`.
     Returns ``None`` on a miss (a page since moved/retired) rather than
     raising — a resolution miss just means that side contributes no
     memory_class/scope signal, not a mining failure.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_dir = store.directory() / "wiki"
     if page_id in cache:
         return cache[page_id]
     from athenaeum.verdicts import page_id_for_path
@@ -157,23 +155,15 @@ def _meta_for_page_id(
 def shape_key_for_entry(
     entry: dict[str, Any],
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     cache: dict[str, dict[str, Any] | None],
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ShapeKey:
     """Typed shape key for one underdetermined :class:`~athenaeum.verdicts.VerdictEntry` dict."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
-    wiki_arg = (
-        res.store
-        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else storage.legacy_path(res, "wiki_root")
-    )
     missing = tuple(sorted(str(m) for m in (entry.get("missing") or [])))
     pair = str(entry.get("pair") or "")
     id_a, _, id_b = pair.partition("+")
-    meta_a = _meta_for_page_id(wiki_arg, id_a, cache) if id_a else None
-    meta_b = _meta_for_page_id(wiki_arg, id_b, cache) if id_b else None
+    meta_a = _meta_for_page_id(store, id_a, cache) if id_a else None
+    meta_b = _meta_for_page_id(store, id_b, cache) if id_b else None
     mem_a = coordinate_value(MEMORY_CLASS, meta_a)
     mem_b = coordinate_value(MEMORY_CLASS, meta_b)
     scope_a = coordinate_value(SCOPE, meta_a)
@@ -189,11 +179,10 @@ def shape_key_for_entry(
 
 
 def mine_underdetermined_shapes(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[MinedShape]:
     """AC1's detector: recurring typed shapes among the live ``underdetermined``
     verdict-ledger entries, over :func:`athenaeum.config.resolve_signal_mining_window_days`.
@@ -205,27 +194,20 @@ def mine_underdetermined_shapes(
     highest-value shapes first; :attr:`MinedShape.triggered` tells the
     caller which ones actually crossed :func:`athenaeum.config.resolve_signal_mining_threshold`.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
-    wiki_arg = (
-        res.store
-        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else storage.legacy_path(res, "wiki_root")
-    )
     now = now or datetime.now(timezone.utc)
     threshold = resolve_signal_mining_threshold(config)
     window_days = resolve_signal_mining_window_days(config)
 
     entries = [
         e
-        for e in list_by_verdict(wiki_arg, UNDERDETERMINED)
+        for e in list_by_verdict(store, UNDERDETERMINED)
         if _within_window(e, now=now, window_days=window_days)
     ]
 
     cache: dict[str, dict[str, Any] | None] = {}
     grouped: dict[ShapeKey, list[dict[str, Any]]] = {}
     for entry in entries:
-        key = shape_key_for_entry(entry, store=wiki_arg, cache=cache)
+        key = shape_key_for_entry(entry, store=store, cache=cache)
         grouped.setdefault(key, []).append(entry)
 
     shapes: list[MinedShape] = []
@@ -326,11 +308,10 @@ def decision_shape_key(record: dict[str, Any]) -> ShapeKey:
 
 
 def mine_decision_shapes(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[MinedShape]:
     """AC2's detector: recurring typed shapes among ACTIVE (non-revoked)
     resolution claims (:mod:`athenaeum.resolution_claims`, issue athenaeum#2017
@@ -344,13 +325,6 @@ def mine_decision_shapes(
     without branching on which detector produced it (AC3: "mined by the same
     shape-clustering machinery ... feeding the same proposal drafter").
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
-    wiki_arg = (
-        res.store
-        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else storage.legacy_path(res, "wiki_root")
-    )
     from athenaeum.resolution_claims import list_active_resolution_claims
 
     now = now or datetime.now(timezone.utc)
@@ -359,7 +333,7 @@ def mine_decision_shapes(
 
     claims = [
         c
-        for c in list_active_resolution_claims(wiki_arg)
+        for c in list_active_resolution_claims(store)
         if _within_claim_window(c, now=now, window_days=window_days)
     ]
 
