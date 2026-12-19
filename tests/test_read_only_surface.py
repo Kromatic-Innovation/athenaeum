@@ -35,6 +35,7 @@ from athenaeum.storage import (
     ReadOnlySurfaceError,
     StorageAdapter,
     StorageConfigError,
+    as_store,
     available_adapters,
     is_read_only_path,
     load_entity_index,
@@ -455,7 +456,7 @@ class TestEveryWritePathRefuses:
             reslug=False,
         )
         with pytest.raises(ReadOnlySurfaceError):
-            apply_rename(kb / "wiki", preview, by="t")
+            apply_rename(as_store(kb), preview, by="t")
         # storage migration
         plan = NameEmailRenamePlan(
             page_path=ro_page,

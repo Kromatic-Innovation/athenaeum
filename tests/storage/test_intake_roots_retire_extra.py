@@ -22,7 +22,7 @@ from athenaeum.config import StorageConfigError
 from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.retire import run_retire_pass
-from athenaeum.storage import intake_roots, load_config, local
+from athenaeum.storage import as_store, intake_roots, load_config, local
 from athenaeum.storage.backend import BackendKeyError
 from athenaeum.storage.facade import open_store
 from tests.test_librarian_auto_memory import _write_am, _write_clusters
@@ -321,7 +321,7 @@ def test_doctor_names_an_extra_root_that_is_not_used(tmp_path: Path, root: Path)
 
     holder = root.parent  # an absolute entry that holds the knowledge directory is never used
     _write_config(root, recall={"extra_intake_roots": ["raw/auto-memory", str(holder)]})
-    result = doctor.check_intake_roots(load_config(root), root, tmp_path / "cache")
+    result = doctor.check_intake_roots(load_config(root), as_store(root), tmp_path / "cache")
     assert result.status == "warn"
     assert os.fspath(holder) in result.detail and "configured extra intake root" in result.detail
 
@@ -332,5 +332,5 @@ def test_doctor_counts_a_usable_extra_root_before_anything_is_recorded(
     from athenaeum import doctor
 
     config = _extra_config(root, extra)
-    result = doctor.check_intake_roots(config, root, tmp_path / "cache")
+    result = doctor.check_intake_roots(config, as_store(root), tmp_path / "cache")
     assert result.status == "ok" and "1 declared extra intake folder" in result.detail

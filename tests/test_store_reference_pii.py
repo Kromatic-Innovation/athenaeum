@@ -88,7 +88,7 @@ def test_pii_restore_reads_take_a_store(store: Any, wiki: Path, tmp_path: Path) 
     contacts = tmp_path / "contacts"
     contacts.mkdir()
     via_store = find_markers(store, contacts)
-    assert via_store and via_store == find_markers(wiki, contacts)
+    assert via_store and via_store[0].page_relpath == "wiki/marked.md"
 
 
 def test_pii_scans_and_roots_take_a_store(store: Any, wiki: Path, tmp_path: Path) -> None:

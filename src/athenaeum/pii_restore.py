@@ -98,8 +98,8 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from athenaeum import storage
 from athenaeum.pii import EMAIL_PATTERN, iter_contact_records
 from athenaeum.storage import (
     ConflictError,
@@ -110,6 +110,9 @@ from athenaeum.storage import (
     repository,
 )
 from athenaeum.storage_migrate import INLINE_REDACTION_MARKER
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: The migration marker this module restores tokens behind. Re-exported from
 #: :mod:`athenaeum.storage_migrate` (the module that writes it) so this file
@@ -164,14 +167,11 @@ _SAFE_EMAIL_PREFIX = ("noreply@", "no-reply@", "donotreply@", "admin@", "support
 _EMAIL_RE = re.compile(EMAIL_PATTERN)
 
 
-def safe_email_exact(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> frozenset[str]:
+def safe_email_exact(store: StorageFacade) -> frozenset[str]:
     """Resolve the exact-match safe-email allowlist: code defaults + live
-    config (issue athenaeum#1284). *knowledge_root* is required (never
-    defaulted) per this module's own no-default-root contract; callers
-    always have an explicit root (:func:`build_restore_plan`'s *repo_root*,
-    :func:`apply_restore_plan`'s ``wiki_root.parent``).
+    config (issue athenaeum#1284). *store* is required (never defaulted) per
+    this module's own no-default-root contract; its knowledge root is where
+    ``athenaeum.yaml`` is read from.
 
     Operator-specific addresses are read from ``athenaeum.yaml``::
 
@@ -186,12 +186,11 @@ def safe_email_exact(
     allowlist stays REDACTED, which is the safe direction (this codebase's
     governing rule is that over-restoring is worse than under-restoring).
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     values: set[str] = set(SAFE_EMAIL_EXACT_DEFAULT)
     try:
         from athenaeum.storage import load_config
 
-        config = load_config(storage.legacy_path(res, "knowledge_root"))
+        config = load_config(store.directory())
     except Exception:  # noqa: BLE001 - config is advisory; defaults still apply
         return frozenset(values)
     block = config.get("pii") if isinstance(config, dict) else None
@@ -544,12 +543,7 @@ def _universal_newlines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def find_markers(
-    store: storage.StoreArg | None,
-    contacts_root: Path,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
-) -> list[MarkerHit]:
+def find_markers(store: StorageFacade, contacts_root: Path) -> list[MarkerHit]:
     """Every :data:`MARKER` occurrence under the wiki, never under *contacts_root*.
 
     Sorted by (page, line, offset) for deterministic output. A page is
@@ -558,8 +552,7 @@ def find_markers(
     entry point both the dry-run and the apply path use, so an excluded page
     is never even a candidate.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki")
     hits: list[MarkerHit] = []
     files = dir_view(wiki_path).files
     for listed in files.list(pattern="*.md"):
@@ -645,30 +638,27 @@ class RestorePlan:
 
 
 def build_restore_plan(
-    repo_root: Path,
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     contacts_root: Path,
     *,
     limit: int | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> RestorePlan:
     """Scan the wiki for every marker and classify each as restorable or residue.
 
-    Pure -- never writes. *repo_root* is the git repository root the page
-    history is walked in (the ``wiki_root``'s parent in the normal
-    ``knowledge_root/wiki`` layout, but kept as an explicit parameter so a
-    test fixture's repo root and wiki subdirectory can be named separately).
-    It doubles as the knowledge root :func:`safe_email_exact` resolves
-    ``pii.restore.safe_email_exact`` from (issue athenaeum#1284) -- the same
-    ``athenaeum.yaml`` :func:`athenaeum._cmd_pii_restore.cmd_pii_restore`
-    already loads for ``contacts_surface_root``.
+    Pure -- never writes. The store's knowledge root is the git repository
+    root the page history is walked in. It doubles as the knowledge root
+    :func:`safe_email_exact` resolves ``pii.restore.safe_email_exact`` from
+    (issue athenaeum#1284) -- the same ``athenaeum.yaml``
+    :func:`athenaeum._cmd_pii_restore.cmd_pii_restore` already loads for
+    ``contacts_surface_root``.
     """
-    hits = find_markers(store, contacts_root, wiki_root=wiki_root)
+    repo_root = store.directory()
+    hits = find_markers(store, contacts_root)
     if limit is not None:
         hits = hits[:limit]
     pages_scanned = len({h.page_relpath for h in hits})
 
-    allowlist = safe_email_exact(repo_root)
+    allowlist = safe_email_exact(store)
     plan = RestorePlan(pages_scanned=pages_scanned)
     for hit in hits:
         retro_match = _RETRO_FRAGMENT_RE.search(hit.line_text)
@@ -792,9 +782,8 @@ def assert_excluded_population_unchanged(before: int, after: int) -> None:
 def apply_restore_plan(
     plan: RestorePlan,
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     contacts_root: Path,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ApplyResult:
     """Write every restoration in *plan* to disk. The only function in this
     module that touches disk.
@@ -811,10 +800,9 @@ def apply_restore_plan(
     token.
     """
     pre_count = len(iter_contact_records(contacts_root))
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    # The git repository root the page history is walked in: the wiki's parent.
-    repo_root = storage.legacy_path(res, "wiki_root").parent
-    allowlist = safe_email_exact(repo_root)
+    # The git repository root the page history is walked in: the knowledge root.
+    repo_root = store.directory()
+    allowlist = safe_email_exact(store)
 
     by_page: dict[str, list[Restoration]] = {}
     for r in plan.restorations:
@@ -834,7 +822,7 @@ def apply_restore_plan(
             raise PiiRestoreSafetyError(
                 f"refusing to write under the excluded surface: {page_path}"
             )
-        _rewrite_page(repo_root, relpath, restorations)
+        _rewrite_page(store, relpath, restorations)
         pages_changed += 1
 
     post_count = len(iter_contact_records(contacts_root))
@@ -852,9 +840,7 @@ def apply_restore_plan(
 _MAX_WRITE_ATTEMPTS = 5
 
 
-def _rewrite_page(
-    store: storage.StoreArg, relpath: str, restorations: list[Restoration]
-) -> None:
+def _rewrite_page(store: StorageFacade, relpath: str, restorations: list[Restoration]) -> None:
     """Replace every restoration's marker on one page, compare-and-swap.
 
     The page is read at a version and written back only while it still has that
@@ -865,8 +851,7 @@ def _rewrite_page(
     would damage the page. After ``_MAX_WRITE_ATTEMPTS`` conflicts the
     :class:`~athenaeum.storage.ConflictError` propagates.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root")
-    files = dir_view(storage.legacy_path(res, "knowledge_root")).files
+    files = dir_view(store.directory()).files
     for attempt in range(_MAX_WRITE_ATTEMPTS):
         found = files.meta(relpath)
         raw = files.read(relpath)

@@ -833,7 +833,7 @@ def test_doctor_lists_committed_raw_files_by_path_and_class_only(tmp_path: Path)
     kb = _kb(tmp_path, cfg)
     _put_raw(kb, f"Mail {ROUTED} and {DISCARDED}.\n")
     open_store(cfg, kb).snapshot("snap")  # hold off: committed as is
-    result = doctor.check_raw_values_in_history(cfg, kb)
+    result = doctor.check_raw_values_in_history(cfg, as_store(kb))
     assert result.status == "warn"
     assert RAW_REL in result.detail and "pii" in result.detail and "tokenish" in result.detail
     assert ROUTED not in result.detail and DISCARDED not in result.detail
@@ -848,8 +848,8 @@ def test_doctor_is_ok_when_no_committed_raw_file_holds_a_value(tmp_path: Path) -
     _put_raw(kb, f"Mail {ROUTED}.\n")
     raw_screening.screen_raw_intake(kb, cfg)
     open_store(cfg, kb).snapshot("snap")
-    assert doctor.check_raw_values_in_history(cfg, kb).status == "ok"
-    assert doctor.check_raw_values_in_history({}, kb).status == "ok"
+    assert doctor.check_raw_values_in_history(cfg, as_store(kb)).status == "ok"
+    assert doctor.check_raw_values_in_history({}, as_store(kb)).status == "ok"
 
 
 def test_config_reference_documents_the_setting() -> None:

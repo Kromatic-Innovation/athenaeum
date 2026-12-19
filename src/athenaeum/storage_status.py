@@ -30,9 +30,9 @@ Layering: L4 domain/pipeline. Imports :mod:`athenaeum.access` (L3),
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import pii, storage
+from athenaeum import pii
 from athenaeum.access import can
 from athenaeum.config import resolve_storage_history
 from athenaeum.raw_screening import (
@@ -51,6 +51,9 @@ from athenaeum.storage import (
 )
 from athenaeum.store_access import StoreDeclaration, StoreDeclarationInvalid, load_store_declaration
 from athenaeum.vault_declaration import undeclared_report
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 __all__ = ["build_status", "format_status", "format_suggest_routes"]
 
@@ -95,11 +98,11 @@ DISCARDED = "discarded"
 
 
 def _readers(
-    name: str, root: Path, config: dict[str, Any] | None, store: storage.StoreArg
+    name: str, root: Path, config: dict[str, Any] | None, store: StorageFacade
 ) -> dict[str, Any]:
     """Who holds read on the vault *name*, from its declaration and the predicate."""
     declaration = load_store_declaration(root)
-    knowledge_path = storage.legacy_path(storage.merge_legacy(store), "knowledge_root")
+    knowledge_path = store.directory()
     if declaration is None or isinstance(declaration, StoreDeclarationInvalid):
         return {
             "declaration": "none" if declaration is None else "invalid",
@@ -142,13 +145,10 @@ def _readers(
 
 def build_status(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: StorageFacade,
 ) -> dict[str, Any]:
     """The whole report as a plain dict (the ``--json`` payload). Read-only."""
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    root_path = storage.legacy_path(res, "knowledge_root")
+    root_path = store.directory()
     adapters = available_adapters(config)
     warnings: list[str] = []
 
@@ -175,7 +175,7 @@ def build_status(
             vaults.append(
                 {
                     "name": name,
-                    "readers": _readers(name, root, config, res.store),
+                    "readers": _readers(name, root, config, store),
                 }
             )
             if in_git:
@@ -213,7 +213,7 @@ def build_status(
             }
         )
 
-    undeclared = undeclared_report(config, res.store)
+    undeclared = undeclared_report(config, store)
     if undeclared["mappings"]:
         what = ", ".join(
             f"storage.mapping.{m['surface_class']} -> {m['location']} has no rule"
@@ -224,15 +224,15 @@ def build_status(
         warnings.append(UNCOVERED_WARNING.format(count=len(undeclared["uncovered_fields"])))
 
     history = resolve_storage_history(config)
-    unscreened = unscreened_raw_files(res.store, config)
-    in_tree = raw_in_git_tree(res.store)
-    messages = hold_messages(config, res.store)
+    unscreened = unscreened_raw_files(store, config)
+    in_tree = raw_in_git_tree(store)
+    messages = hold_messages(config, store)
     notices = [m.text for m in messages if m.kind == "notice"]
     warnings.extend(m.text for m in messages if m.kind == "warning" and m.text != REACH_TEXT)
     held = len(unscreened) if hold_active(config) else 0
     raw_intake = {
         "inside_git_working_tree": in_tree,
-        "knowledge_dir_is_git_repository": knowledge_dir_is_git_repo(res.store),
+        "knowledge_dir_is_git_repository": knowledge_dir_is_git_repo(store),
         "hold_on": hold_active(config),
         "unscreened": len(unscreened),
         "held": held,

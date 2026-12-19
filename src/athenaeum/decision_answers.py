@@ -1723,7 +1723,7 @@ def _apply_short_name_escalated_answer(
     from athenaeum.answers import resolve_by_id
     from athenaeum.entity_rename import apply_rename, build_rename_preview, resolve_rename_target
 
-    wiki_root = pending_path.parent
+    wiki_store = storage.resolve_store_arg(pending_path.parent, "wiki_root").store
     target_uid = answer.verdict.strip()
     if target_uid.lower() == DISMISS_VERDICT:
         # Issue athenaeum#3556: out of scope. Archive the parked observation
@@ -1745,7 +1745,7 @@ def _apply_short_name_escalated_answer(
                 else result.get("message", "")
             ),
         )
-    page_path = resolve_rename_target(wiki_root, target_uid)
+    page_path = resolve_rename_target(wiki_store, target_uid)
     if page_path is None:
         return DecisionAnswerOutcome(
             path=answer.path,
@@ -1758,7 +1758,7 @@ def _apply_short_name_escalated_answer(
 
     new_name = answer.name.strip()
     if new_name:
-        preview = build_rename_preview(wiki_root, target_uid, new_name)
+        preview = build_rename_preview(wiki_store, target_uid, new_name)
         if preview.error is not None:
             return DecisionAnswerOutcome(
                 path=answer.path,
@@ -1771,7 +1771,7 @@ def _apply_short_name_escalated_answer(
         if not preview.noop:
             by = _decided_by(answer, "pipeline:short-name-escalated-answer")
             apply_rename(
-                wiki_root,
+                wiki_store,
                 preview,
                 by=by,
                 reason=(

@@ -1009,7 +1009,7 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
     cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
 
     preview = build_rename_preview(
-        wiki_root,
+        storage.as_store(knowledge_root),
         args.uid,
         args.name,
         reslug=args.reslug,

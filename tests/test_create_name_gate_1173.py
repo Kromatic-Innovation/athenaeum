@@ -531,12 +531,13 @@ class TestValidateCreateNameShortNameAliasAware:
         resolves the actual shape that command produces, not an assumed
         one."""
         from athenaeum.entity_rename import apply_rename, build_rename_preview
+        from athenaeum.storage import as_store
 
         wiki = tmp_path / "wiki"
         _write_page(wiki, "develop.md", uid="u1", name="develop", type_="concept")
-        preview = build_rename_preview(wiki, "u1", "Development Branch Policy")
+        preview = build_rename_preview(as_store(tmp_path), "u1", "Development Branch Policy")
         assert preview.error is None
-        apply_rename(wiki, preview, by="tristan", reason="athenaeum#2527 fixture")
+        apply_rename(as_store(tmp_path), preview, by="tristan", reason="athenaeum#2527 fixture")
 
         # The rename primitive appended the old short name to aliases: —
         # confirm the fixture actually exercises that shape before relying

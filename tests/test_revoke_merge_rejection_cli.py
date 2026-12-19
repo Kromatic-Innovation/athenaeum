@@ -250,9 +250,11 @@ def test_revoke_resolves_via_alias_after_rename(tmp_path: Path) -> None:
     # Rename B -> "New B Name" through the real primitive. B's own
     # merge_rejected_with (naming "A") is untouched by a rename; its
     # `aliases:` gains the pre-rename name "B".
-    preview = build_rename_preview(wiki, "b-uid", "New B Name")
+    from athenaeum.storage import as_store
+
+    preview = build_rename_preview(as_store(tmp_path), "b-uid", "New B Name")
     assert preview.error is None
-    apply_rename(wiki, preview, by="tristan", reason="test rename")
+    apply_rename(as_store(tmp_path), preview, by="tristan", reason="test rename")
     b_meta_after_rename, _ = parse_frontmatter(page_b.read_text(encoding="utf-8"))
     assert b_meta_after_rename["name"] == "New B Name"
     assert "B" in b_meta_after_rename.get("aliases", [])

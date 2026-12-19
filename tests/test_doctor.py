@@ -153,6 +153,13 @@ def healthy_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     }
 
 
+def _store(root: Path):
+    """A store over *root* that opens nothing (the checks are read-only)."""
+    from athenaeum import storage
+
+    return storage.as_store(root)
+
+
 def _run_healthy(healthy_install: dict, **overrides) -> list[doctor.CheckResult]:
     from athenaeum import __version__ as installed_version
 
@@ -163,7 +170,7 @@ def _run_healthy(healthy_install: dict, **overrides) -> list[doctor.CheckResult]
         "home": healthy_install["home_dir"],
     }
     kwargs.update(overrides)
-    return doctor.run_checks(healthy_install["knowledge_root"], **kwargs)
+    return doctor.run_checks(_store(healthy_install["knowledge_root"]), **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -818,7 +825,7 @@ def test_schedule_scheduled_is_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
 
 def test_page_relations_missing_wiki_dir_is_ok(tmp_path: Path) -> None:
-    result = doctor.check_page_relations(tmp_path / "no-such-wiki")
+    result = doctor.check_page_relations(_store(tmp_path))
     assert result.status == "ok"
     assert "0" in result.detail
 
@@ -826,7 +833,7 @@ def test_page_relations_missing_wiki_dir_is_ok(tmp_path: Path) -> None:
 def test_page_relations_empty_wiki_is_ok(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
-    result = doctor.check_page_relations(wiki)
+    result = doctor.check_page_relations(_store(tmp_path))
     assert result.status == "ok"
 
 
@@ -843,7 +850,7 @@ def test_page_relations_one_sided_pair_fails_and_names_fix(tmp_path: Path) -> No
         encoding="utf-8",
     )
 
-    result = doctor.check_page_relations(wiki)
+    result = doctor.check_page_relations(_store(tmp_path))
     assert result.status == "fail"
     assert "1" in result.detail
     assert "athenaeum relate" in result.fix
@@ -855,7 +862,7 @@ def test_page_relations_one_sided_pair_fails_and_names_fix(tmp_path: Path) -> No
 
 
 def test_merge_rejected_with_missing_wiki_dir_is_ok(tmp_path: Path) -> None:
-    result = doctor.check_merge_rejected_with_targets(tmp_path / "no-such-wiki")
+    result = doctor.check_merge_rejected_with_targets(_store(tmp_path))
     assert result.status == "ok"
     assert "0" in result.detail
 
@@ -868,7 +875,7 @@ def test_merge_rejected_with_resolved_pair_is_ok(tmp_path: Path) -> None:
     )
     (wiki / "b.md").write_text("---\nname: B\n---\nbody\n", encoding="utf-8")
 
-    result = doctor.check_merge_rejected_with_targets(wiki)
+    result = doctor.check_merge_rejected_with_targets(_store(tmp_path))
     assert result.status == "ok"
     assert "0" in result.detail
 
@@ -880,7 +887,7 @@ def test_merge_rejected_with_dangling_entry_fails_and_names_both(tmp_path: Path)
         '---\nname: A\nmerge_rejected_with: ["Ghost Page"]\n---\nbody\n', encoding="utf-8"
     )
 
-    result = doctor.check_merge_rejected_with_targets(wiki)
+    result = doctor.check_merge_rejected_with_targets(_store(tmp_path))
     assert result.status == "fail"
     assert "1" in result.detail
     assert "Ghost Page" in result.detail
@@ -899,7 +906,7 @@ def test_merge_rejected_with_resolves_via_alias_after_rename(tmp_path: Path) -> 
         '---\nname: New B Name\naliases: ["Old B Name"]\n---\nbody\n', encoding="utf-8"
     )
 
-    result = doctor.check_merge_rejected_with_targets(wiki)
+    result = doctor.check_merge_rejected_with_targets(_store(tmp_path))
     assert result.status == "ok"
 
 
@@ -1243,7 +1250,7 @@ def test_fresh_install_first_run_checks_are_pending_warn_not_fail(
     # API provider + no key is the plain missing-key case.
     monkeypatch.setenv("ATHENAEUM_LLM_PROVIDER", "api")
     results = doctor.run_checks(
-        knowledge,
+        _store(knowledge),
         cache_dir=tmp_path / "cache",
         claude_config_dir=tmp_path / "claude",
         home=tmp_path / "home",
@@ -1342,7 +1349,7 @@ def test_storage_layout_fails_on_a_pending_migrate_and_writes_nothing(
 
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(layout_install["cache_dir"]))
     assert (
-        layout_migrate.refuse_if_migration_pending(layout_install["knowledge_root"])
+        layout_migrate.refuse_if_migration_pending(_store(layout_install["knowledge_root"]))
         == layout_migrate.EXIT_MIGRATION_PENDING
     )
 
@@ -1379,7 +1386,7 @@ def test_storage_layout_fails_when_the_cache_dir_is_inside_the_store(
 ) -> None:
     inside = layout_install["knowledge_root"] / "cache"
     inside.mkdir()
-    row = doctor.check_storage_layout(layout_install["knowledge_root"], inside)
+    row = doctor.check_storage_layout(_store(layout_install["knowledge_root"]), inside)
     assert row.status == "fail", row
     assert "ATHENAEUM_CACHE_DIR" in row.fix
 

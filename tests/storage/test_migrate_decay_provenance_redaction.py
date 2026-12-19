@@ -301,7 +301,7 @@ class TestInterruptedApply:
     def test_finish_keeps_the_cache_file_when_the_store_lacks_a_row(
         self, legacy: Path, cache: Path
     ) -> None:
-        ctx = layout_migrate.open_context(legacy)
+        ctx = layout_migrate.open_context(storage.as_store(legacy))
         assert STEP.finish is not None
         for location, name, _ in LEDGERS:
             pending = layout_migrate.PendingMove(location=location, summary="")

@@ -175,3 +175,34 @@ def test_clean_corpus_dry_run_returns_zero(tmp_path: Path) -> None:
     (root / "wiki" / "clean.md").write_text("---\nuid: 1\n---\nNothing redacted here.\n")
     rc = _run(root)
     assert rc == 0
+
+
+def test_apply_with_an_in_store_wiki_root_restores_through_the_store(tmp_path: Path) -> None:
+    """An explicit ``--wiki-root`` that IS ``<knowledge-root>/wiki`` acts as the default does
+    (athenaeum#3919): the apply runs under the knowledge root's open store."""
+    root = _build_fixture_repo(tmp_path)
+
+    rc = _run(root, "--wiki-root", str(root / "wiki"), "--apply")
+
+    assert rc == 0
+    restored = (root / "wiki" / "renamed-page-new-name.md").read_text()
+    assert MARKER not in restored
+    assert "2025-08-26 05:07:15 UTC" in restored
+    assert MARKER in (root / "wiki" / "person-a.md").read_text()
+
+
+def test_a_wiki_root_that_is_not_the_stores_wiki_is_refused(tmp_path: Path, capsys) -> None:
+    """A folder inside the store that is not its wiki is refused loudly, never acted on as
+    another wiki, and nothing is written."""
+    root = _build_fixture_repo(tmp_path)
+    other = root / "other-wiki"
+    other.mkdir()
+    (other / "page.md").write_text(f"---\nuid: 9\n---\nEmail: {MARKER}\n")
+    before = (root / "wiki" / "renamed-page-new-name.md").read_text()
+
+    rc = _run(root, "--wiki-root", str(other), "--apply")
+
+    assert rc == 1
+    assert "is not the store's wiki" in capsys.readouterr().err
+    assert (root / "wiki" / "renamed-page-new-name.md").read_text() == before
+    assert MARKER in (other / "page.md").read_text()
