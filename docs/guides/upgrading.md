@@ -74,10 +74,10 @@ first, which reads already used. Two settings that place the same information in
 different locations are refused with a `PlacementConflictError` naming both; keep one.
 
 **If you pass `--wiki-root` or `--raw-root`, or set `KNOWLEDGE_RAW_PATH`.** Each must
-point inside the knowledge root (`raw/` or a folder in it for raw intake). Intake kept
+point inside the knowledge directory (`raw/` or a folder in it for raw intake). Intake kept
 elsewhere is linked under `raw/` and listed in `storage.intake_roots`.
 
-**If your own Python code writes into a knowledge root.** Open the store first
+**If your own Python code writes into a knowledge directory.** Open the store first
 (`athenaeum.storage.facade_for`, or a scoped open around the work). A write through
 an unbound directory view now raises `UnboundStoreWrite` and writes nothing.
 
