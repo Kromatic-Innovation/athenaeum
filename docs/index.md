@@ -81,7 +81,7 @@ integrating anything.
   the decision queue.
 - [Retention](modules/retention.md) — decay, the `preserve` disposition, preserved logs.
 - [Recall](modules/recall.md) — the query path, FTS5 and vector backends, enumerate vs recall.
-- [Sensitivity](modules/sensitivity.md) — access levels, fail-closed audience scoping, PII exclusion.
+- [Sensitivity](modules/sensitivity.md) — access levels, sensitivity classes, PII exclusion.
 - [MCP surface](modules/mcp.md) — the 16 tools.
 - [Provider](modules/provider.md) — the `api` and `claude-cli` backends.
 
@@ -349,9 +349,10 @@ Stated plainly, and in one place.
 - **Anthropic only.** The provider seam has two backends, the Anthropic API and the `claude`
   CLI. There is no OpenAI, local-model, or Ollama backend. The seam is extensible; no other
   provider ships. → [provider](modules/provider.md)
-- **Single-owner, not multi-tenant.** Audience scoping is a read filter the operator pins at
-  serve time. It is not a multi-user ACL, and there is no per-user memory isolation.
-  → [sensitivity](modules/sensitivity.md)
+- **Single-owner by default, not multi-tenant.** Who may read what is decided by the
+  `access:` policy in `athenaeum.yaml`; with no policy, the install has one owner. Page
+  `access:` and `audience:` frontmatter no longer filters reads, and there is no per-user
+  memory isolation. → [Moving to an access policy](guides/access-migration.md)
 - **The librarian is a batch job.** Compilation is nightly by default; `session-end` closes
   the same-day gap. There is no streaming write path to the wiki.
   → [librarian](modules/librarian.md)
