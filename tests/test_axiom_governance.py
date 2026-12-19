@@ -342,6 +342,32 @@ class TestAuditListing:
         assert result[0]["active"] is True
         assert result[0]["history"][0]["by"] == "tristan"
 
+    def test_mcp_list_axiom_audit_reads_the_wiki_the_server_was_started_on(
+        self, tmp_path: Path, store
+    ) -> None:
+        """A server started on the ``excluded/`` surface, not its store's ``wiki/``, lists that
+        folder's ledger, not the store wiki's (athenaeum#3919)."""
+        pytest.importorskip("fastmcp")
+        import asyncio
+        import json
+
+        from athenaeum.axiom_governance import AXIOM_LEDGER_FILENAME, build_axiom_record
+        from athenaeum.mcp_server import create_server
+
+        record_promotion(store, slug="main-page", reason="bedrock", by="tristan")
+        other = tmp_path / "excluded"
+        other.mkdir(exist_ok=True)
+        record = build_axiom_record(slug="other-page", action="promote", reason="r", by="b")
+        (other / AXIOM_LEDGER_FILENAME).write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+        server = create_server(store, other)
+
+        async def _run() -> list[dict]:
+            tool = await server.get_tool("list_axiom_audit")
+            return tool.fn()
+
+        assert [entry["slug"] for entry in asyncio.run(_run())] == ["other-page"]
+
 
 # ---------------------------------------------------------------------------
 # AC4 — scoped axioms round-trip their scope through parse/serialize
