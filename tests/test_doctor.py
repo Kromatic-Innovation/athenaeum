@@ -1079,18 +1079,32 @@ def test_default_claude_config_dir_falls_back_to_home(
 # ---------------------------------------------------------------------------
 
 
-def test_removed_config_key_warns_in_doctor(healthy_install: dict) -> None:
+def _stand_in_removed_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Register an ignored-only removed key: none is left in the table since 0.36.0."""
+    from athenaeum import config as config_mod
+
+    monkeypatch.setitem(
+        config_mod._REMOVED_CONFIG_KEYS,
+        "librarian.example_removed_key",
+        "removed for this test; no longer read",
+    )
+
+
+def test_removed_config_key_warns_in_doctor(
+    healthy_install: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stand_in_removed_key(monkeypatch)
     cfg_path = healthy_install["knowledge_root"] / "athenaeum.yaml"
     existing = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
     cfg_path.write_text(
         existing
-        + "\nlibrarian:\n  scope_aware_recall_enabled: true\n",
+        + "\nlibrarian:\n  example_removed_key: true\n",
         encoding="utf-8",
     )
     results = _run_healthy(healthy_install)
     row = next(r for r in results if r.name == "removed_config_keys")
     assert row.status == "warn"
-    assert "librarian.scope_aware_recall_enabled" in row.detail
+    assert "librarian.example_removed_key" in row.detail
     assert "no longer read" in row.detail
     # A warning is not a failure: the exit code stays zero.
     assert doctor.exit_code(results) == 0
@@ -1122,13 +1136,16 @@ def test_refusing_removed_config_key_fails_in_doctor(healthy_install: dict) -> N
     assert doctor.exit_code(results) != 0
 
 
-def test_ignored_only_removed_key_is_still_a_warn_in_doctor(healthy_install: dict) -> None:
-    _append_yaml(healthy_install, "librarian:\n  scope_aware_recall_enabled: true\n")
+def test_ignored_only_removed_key_is_still_a_warn_in_doctor(
+    healthy_install: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stand_in_removed_key(monkeypatch)
+    _append_yaml(healthy_install, "librarian:\n  example_removed_key: true\n")
     row = next(
         r for r in _run_healthy(healthy_install) if r.name == "removed_config_keys"
     )
     assert row.status == "warn"
-    assert "librarian.scope_aware_recall_enabled" in row.detail
+    assert "librarian.example_removed_key" in row.detail
 
 
 def test_unknown_top_level_key_warns_in_doctor(healthy_install: dict) -> None:
