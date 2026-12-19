@@ -45,7 +45,8 @@ explicitly asks for it via one of the two sanctioned paths below does see it.
 
 ## What it writes
 
-- Nothing under normal recall — `access:`/`audience:` are read-only filters at query time.
+- Nothing under normal recall — `access:`/`audience:` are descriptive tags, not read filters;
+  reads are decided by the `access:` policy.
 - The medical screener, when enabled, stamps `access:` (default `personal`) on the incoming
   page's frontmatter at write time. It never deletes or rewrites body content.
 - `erasure.py`'s remediation path *builds* (never executes) a history-rewrite remediation
@@ -62,11 +63,11 @@ explicitly asks for it via one of the two sanctioned paths below does see it.
 
 ## What it refuses
 
-- **An untagged page is invisible to a restricted caller**, and so is a `confidential` or
-  `personal` page with no matching `audience:` role. Fail-closed is the only mode; there is
-  no "show me anyway" flag for a restricted process.
-- **The audience cannot be widened by the caller** — it is an operator decision made once, at
-  serve time, for the whole process.
+- **Page frontmatter does not decide who reads a page.** Who may read which location is
+  decided by the `access:` policy in the config, and the caller cannot widen it. There is no
+  audience pin any more: `--audience` no longer exists, and a leftover `serve.audience` or
+  `ATHENAEUM_AUDIENCE` makes `athenaeum serve` refuse to start rather than be silently
+  ignored. See [Moving to an access policy](../guides/access-migration.md).
 - **Excluded-surface fields (contact data, and whatever else is routed off-corpus) have
   exactly two sanctioned read paths: `recall(include_sensitive=True)` and `read_entity`.** Every other
   corpus consumer — recall's default path, merge, embedding — excludes them by construction.
