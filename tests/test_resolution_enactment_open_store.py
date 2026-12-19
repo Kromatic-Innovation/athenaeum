@@ -327,15 +327,17 @@ def test_decisions_answer_applies_a_queued_recompile_plan_bound(tmp_path: Path) 
 
     knowledge, wiki = _recompile_kb(tmp_path)
     plan_id = _simple_plan(wiki)
-    record = find_plan_record(plan_id, wiki)
-    assert record is not None
-    plan = record["plan"]
-    queue_plan_for_approval(
-        wiki,
-        plan_id=plan_id,
-        plan=SimpleNamespace(uid=plan["uid"], content_hash=plan["content_hash"], scope=None),  # type: ignore[arg-type]
-        outline={},
-    )
+    with _store_over(knowledge) as wiki_store:  # closed again: set-up leaves no store behind
+        record = find_plan_record(plan_id, wiki_store)
+        assert record is not None
+        plan = record["plan"]
+        queue_plan_for_approval(
+            wiki_store,
+            plan_id=plan_id,
+            plan=SimpleNamespace(uid=plan["uid"], content_hash=plan["content_hash"], scope=None),  # type: ignore[arg-type]
+            outline={},
+        )
+    del wiki_store
     (wiki / JOURNAL_FILENAME).write_text("not json\n", encoding="utf-8")
     argv = [
         "decisions", "answer", "--path", str(knowledge), "--id", plan_id,

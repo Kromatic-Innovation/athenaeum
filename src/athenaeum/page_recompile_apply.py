@@ -2226,9 +2226,10 @@ def _load_plan_for_apply(
     per plan id, applied here per uid instead).
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     if plan_id:
-        record = find_plan_record(plan_id, _wiki_arg(res, wiki_path), ledger_path=ledger_path)
+        record = find_plan_record(
+            plan_id, res.store, ledger_path=ledger_path, location=res.location
+        )
         if record is None:
             return None, plan_id, f"no plan with id {plan_id}"
         plan_dict = record.get("plan")
@@ -2241,7 +2242,9 @@ def _load_plan_for_apply(
 
     match: dict[str, Any] | None = None
     match_id = ""
-    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        res.store, ledger_path=ledger_path, location=res.location
+    ):
         if record.get("kind") != "plan":
             continue
         plan_dict = record.get("plan")
@@ -2452,7 +2455,6 @@ def _cross_page_approval_refusal(
     mode -- ``auto`` included.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     if verdict.strip().lower() not in APPROVING_VERDICTS:
         return (
             "cross-page plan: refused, because a plan that moves units to "
@@ -2460,7 +2462,9 @@ def _cross_page_approval_refusal(
             "moves an alias is only ever applied through an approved "
             f"page-recompile decision item (verdict given: {verdict!r})"
         )
-    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        res.store, ledger_path=ledger_path, location=res.location
+    ):
         if record.get("kind") == QUEUE_KIND and str(record.get("id") or "") == plan_id:
             return ""
     return (
@@ -3078,7 +3082,7 @@ def write_apply(
     target_ledger = (
         ledger_path
         if ledger_path is not None
-        else default_page_recompile_ledger_path(_wiki_arg(res, wiki_path))
+        else default_page_recompile_ledger_path(res.store, location=res.location)
     )
     _append_record(target_ledger, ledger_record)
 

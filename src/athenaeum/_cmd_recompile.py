@@ -289,7 +289,7 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
     Exit codes: 0 clean run; 1 wiki root missing.
     """
     from athenaeum.page_recompile import find_recompile_candidates
-    from athenaeum.storage import facade_for, load_config, local
+    from athenaeum.storage import facade_for, load_config, local, resolve_store_arg
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -299,7 +299,11 @@ def _cmd_candidates(args: argparse.Namespace) -> int:
 
     cfg = load_config(knowledge_root)
     scan = find_recompile_candidates(
-        read_store(lambda: facade_for(knowledge_root, cfg), wiki_root), cfg
+        read_store(
+            lambda: facade_for(knowledge_root, cfg),
+            resolve_store_arg(wiki_root, "wiki_root").store,
+        ),
+        cfg,
     )
 
     reason_counts: dict[str, int] = {}
@@ -343,7 +347,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     from athenaeum.page_recompile_plan import plan_page
     from athenaeum.provider import build_llm_client
     from athenaeum.provider_gate import store_allowed_providers
-    from athenaeum.storage import facade_for, load_config, local
+    from athenaeum.storage import facade_for, load_config, local, resolve_store_arg
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
@@ -366,7 +370,10 @@ def _cmd_plan(args: argparse.Namespace) -> int:
         return 1
 
     result = plan_page(
-        store=read_store(lambda: facade_for(knowledge_root, config), wiki_root),
+        store=read_store(
+            lambda: facade_for(knowledge_root, config),
+            resolve_store_arg(wiki_root, "wiki_root").store,
+        ),
         uid=args.uid,
         client=client,
         config=config,
@@ -397,13 +404,15 @@ def _cmd_show(args: argparse.Namespace) -> int:
     import json as _json
 
     from athenaeum.page_recompile_plan import find_plan_record
-    from athenaeum.storage import facade_for
+    from athenaeum.storage import facade_for, resolve_store_arg
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
         return 1
     knowledge_root = wiki_root.parent
-    store = read_store(lambda: facade_for(knowledge_root), wiki_root)
+    store = read_store(
+        lambda: facade_for(knowledge_root), resolve_store_arg(wiki_root, "wiki_root").store
+    )
 
     record = find_plan_record(args.plan_id, store)
     if record is None:
@@ -605,7 +614,7 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
     from athenaeum.page_recompile_apply import APPLY_KIND
     from athenaeum.page_recompile_plan import read_page_recompile_ledger
-    from athenaeum.storage import facade_for
+    from athenaeum.storage import facade_for, resolve_store_arg
 
     wiki_root = _wiki_root_or_error(args)
     if wiki_root is None:
@@ -619,7 +628,9 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
     rows: list[dict[str, object]] = []
     knowledge_root = wiki_root.parent
-    store = read_store(lambda: facade_for(knowledge_root), wiki_root)
+    store = read_store(
+        lambda: facade_for(knowledge_root), resolve_store_arg(wiki_root, "wiki_root").store
+    )
     for record in read_page_recompile_ledger(store):
         if record.get("kind") != APPLY_KIND:
             continue

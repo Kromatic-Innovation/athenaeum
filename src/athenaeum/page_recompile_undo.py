@@ -289,9 +289,10 @@ def find_apply_record(
     has to reverse.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     match: dict[str, Any] | None = None
-    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        res.store, ledger_path=ledger_path, location=res.location
+    ):
         if record.get("kind") == APPLY_KIND and str(record.get("id")) == plan_id:
             match = record
     return match
@@ -314,9 +315,10 @@ def last_action_for_plan(
     means "already undone".
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     last = ""
-    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(
+        res.store, ledger_path=ledger_path, location=res.location
+    ):
         if str(record.get("id")) != plan_id:
             continue
         kind = record.get("kind")
@@ -1335,7 +1337,7 @@ def write_undo(
     target_ledger = (
         ledger_path
         if ledger_path is not None
-        else default_page_recompile_ledger_path(_wiki_arg(res, wiki_path))
+        else default_page_recompile_ledger_path(res.store, location=res.location)
     )
     _append_record(target_ledger, _build_ledger_record(computed))
 

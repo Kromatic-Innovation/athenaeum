@@ -370,7 +370,7 @@ def run_nightly_page_recompile(
         # contract rather than planning under a mode that forbids it.
         return summary
 
-    scan = find_recompile_candidates(wiki_arg, config)
+    scan = find_recompile_candidates(store, config, location=location)
     summary.backlog = len(scan.candidates)
     summary.over_ceiling = sum(1 for c in scan.candidates if c.over_ceiling)
     budget, opening = page_budget(scan.candidates, config)
@@ -389,7 +389,7 @@ def run_nightly_page_recompile(
     open_plan_hashes: dict[str, str] = {}
     if queues_items:
         pending = list_pending_page_recompile_plans(
-            wiki_arg, ledger_path=ledger_path
+            store, ledger_path=ledger_path, location=location
         )
         for record in pending:
             uid = str(record.get("uid") or "")
@@ -457,7 +457,7 @@ def run_nightly_page_recompile(
             summary.errors.append(f"{candidate.uid}: page unreadable")
             continue
         suppressed = rejected_page_skip_reason(
-            wiki_arg, uid=candidate.uid, body=body, ledger_path=ledger_path
+            store, uid=candidate.uid, body=body, ledger_path=ledger_path, location=location
         )
         if suppressed:
             summary.skipped_suppressed += 1
@@ -469,7 +469,7 @@ def run_nightly_page_recompile(
         # mode, not only `auto`: the spend this avoids is the planner's,
         # which every mode in `_PLANNING_MODES` pays.
         invalid_reason = invalid_plan_skip_reason(
-            wiki_arg, uid=candidate.uid, body=body, ledger_path=ledger_path
+            store, uid=candidate.uid, body=body, ledger_path=ledger_path, location=location
         )
         if invalid_reason:
             summary.skipped_invalid += 1
@@ -492,7 +492,8 @@ def run_nightly_page_recompile(
         summary.input_chars += candidate.chars
         try:
             result = plan_page(
-                store=wiki_arg,
+                store=store,
+                location=location,
                 uid=candidate.uid,
                 client=client,
                 config=config,
@@ -625,12 +626,13 @@ def run_nightly_page_recompile(
                 summary.errors.append(f"{candidate.uid}: auto-apply refused: {outcome.reason}")
                 summary.apply_refused += 1
                 record_apply_refusal(
-                    wiki_arg,
+                    store,
                     plan_id=result.plan_id,
                     uid=candidate.uid,
                     content_hash=page_content_hash(body),
                     reason=outcome.reason,
                     ledger_path=ledger_path,
+                    location=location,
                 )
             continue
 
@@ -647,11 +649,12 @@ def run_nightly_page_recompile(
                 ),
             )
             queue_plan_for_approval(
-                wiki_arg,
+                store,
                 plan_id=result.plan_id,
                 plan=plan,
                 outline=outline,
                 ledger_path=ledger_path,
+                location=location,
             )
         except Exception as exc:  # noqa: BLE001 - the plan is already
             # recorded; failing to RAISE it must not lose the run.

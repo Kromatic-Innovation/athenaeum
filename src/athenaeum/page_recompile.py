@@ -65,11 +65,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from athenaeum import storage
 from athenaeum.config import (
     resolve_oversize_hard_ceiling_chars,
     resolve_page_size_threshold_chars,
@@ -82,6 +81,9 @@ from athenaeum.footnote_markers import (
 from athenaeum.models import parse_frontmatter, validity_bound_str
 from athenaeum.page_relations import is_inactive_relation_target
 from athenaeum.storage import AccessDenied, dir_view
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from athenaeum.storage import StorageFacade
 
 #: Frontmatter key :func:`athenaeum.tiers.check_page_size_gate` sets on a
 #: page it let a merge into while over the page-size threshold. Formerly
@@ -293,10 +295,10 @@ def decode_page_text(raw: bytes) -> str:
 
 
 def find_recompile_candidates(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     config: dict[str, Any] | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> CandidateScan:
     """Active pages over ``librarian.page_size_threshold_chars`` or flagged
     ``needs_split: true`` (issue athenaeum#2534 AC1), ordered per
@@ -307,8 +309,7 @@ def find_recompile_candidates(
     :func:`classify_page_text` above, so a caller already holding a page's
     text (issue athenaeum#2536) reuses them rather than re-deriving them.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     threshold = resolve_page_size_threshold_chars(config)
     ceiling = resolve_oversize_hard_ceiling_chars(config)
     candidates: list[RecompileCandidate] = []
