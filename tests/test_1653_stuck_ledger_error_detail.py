@@ -45,6 +45,7 @@ from athenaeum.librarian import (
     run,
 )
 from athenaeum.models import RawFile
+from athenaeum.storage import as_store
 from athenaeum.stuck_ledger import (
     STUCK_MANIFEST_NAME,
     error_detail,
@@ -297,7 +298,7 @@ class TestHardInvariantUnchanged:
             },
         }
         (wiki_root / STUCK_MANIFEST_NAME).write_text(json.dumps(payload), encoding="utf-8")
-        assert load_stuck_ledger(wiki_root) == {}
+        assert load_stuck_ledger(as_store(tmp_path)) == {}
 
 
 # ---------------------------------------------------------------------------
@@ -326,7 +327,7 @@ class TestPreChangeLedgerCompatibility:
         payload = {"updated": "2026-09-10T00:00:00+00:00", "files": {raw.ref: old_entry}}
         (wiki_root / STUCK_MANIFEST_NAME).write_text(json.dumps(payload), encoding="utf-8")
 
-        loaded = load_stuck_ledger(wiki_root)
+        loaded = load_stuck_ledger(as_store(tmp_path))
         assert loaded[raw.ref] == old_entry  # untouched, no field injected
 
         summary = held_stuck_summary(loaded, [raw])
@@ -395,7 +396,7 @@ class TestRunHarnessCallSites:
         assert STUCK_FILE_PREFIX in caplog.text
         assert "detail=" in caplog.text
 
-        ledger = _load_stuck_ledger(root / "wiki")
+        ledger = _load_stuck_ledger(as_store(root))
         ref = next(iter(ledger))
         assert ledger[ref]["last_error"] == "_FakeProviderError"
         assert "last_action" not in ledger[ref]
@@ -445,7 +446,7 @@ class TestRunHarnessCallSites:
             assert expected in detail
         assert _SECRET_PAYLOAD_MARKER not in detail
 
-        ledger = _load_stuck_ledger(root / "wiki")
+        ledger = _load_stuck_ledger(as_store(root))
         ref = next(iter(ledger))
         assert ledger[ref]["last_error"] == "TransientAPIError:_FakeProviderError"
         assert ledger[ref]["last_error_detail"] == detail

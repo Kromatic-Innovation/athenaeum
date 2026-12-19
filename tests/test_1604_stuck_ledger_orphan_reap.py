@@ -44,6 +44,7 @@ import pytest
 
 from athenaeum.librarian import _stuck_content_hash, run
 from athenaeum.models import RawFile
+from athenaeum.storage import as_store
 from athenaeum.stuck_ledger import (
     STUCK_MANIFEST_NAME,
     load_stuck_ledger,
@@ -111,7 +112,7 @@ class TestReapOrphanedEntriesUnit:
             },
         }
 
-        reaped, n_dropped = reap_orphaned_entries(ledger, raw_root)
+        reaped, n_dropped = reap_orphaned_entries(ledger, as_store(tmp_path))
 
         assert n_dropped == 1
         assert "drive/gone.md" not in reaped
@@ -127,7 +128,7 @@ class TestReapOrphanedEntriesUnit:
             "../escape/x.md": {"failures": 3, "escalated": True},
         }
 
-        reaped, n_dropped = reap_orphaned_entries(ledger, raw_root)
+        reaped, n_dropped = reap_orphaned_entries(ledger, as_store(tmp_path))
 
         assert n_dropped == 0
         assert reaped == ledger
@@ -196,7 +197,7 @@ class TestOrphanReapedOnLibrarianRun:
         # held its file out exactly as before this fix.
         assert seen == ["relationship-stub/workable.md"]
 
-        reloaded = load_stuck_ledger(root / "wiki")
+        reloaded = load_stuck_ledger(as_store(root))
         assert orphan_ref not in reloaded, "orphaned entry must not survive a run"
         assert "relationship-stub/held.md" in reloaded, (
             "a live, still-on-disk stuck entry must be preserved, not just "
@@ -261,6 +262,6 @@ class TestOrphanReapedOnLibrarianRun:
         assert rc == 0
         assert seen == []  # the only discoverable file was (correctly) held out
 
-        reloaded = load_stuck_ledger(root / "wiki")
+        reloaded = load_stuck_ledger(as_store(root))
         assert orphan_ref not in reloaded
         assert "relationship-stub/held.md" in reloaded

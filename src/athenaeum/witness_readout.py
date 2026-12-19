@@ -161,6 +161,8 @@ if TYPE_CHECKING:
     # function-locally at runtime; this block is for annotations only.
     import athenaeum_witness
 
+    from athenaeum.storage import StorageFacade
+
 __all__ = [
     "HOOK_ERROR_FILENAME",
     "NEVER_WITNESSED_KINDS",
@@ -433,10 +435,10 @@ def _receipt_key(entry: transcript_receipts.ReceiptEntry) -> tuple[str, str, str
 
 
 def _current_receipts(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     since: str | None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> tuple[list[transcript_receipts.ReceiptEntry], int]:
     """``(current receipt per memory, superseded line count)``.
 
@@ -451,12 +453,12 @@ def _current_receipts(
     receipt for this memory *within the window*" rather than a line that the
     window excluded.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     newest: dict[tuple[str, str, str | None], transcript_receipts.ReceiptEntry] = {}
     superseded = 0
     # athenaeum#3919: hand the ledger reader the store (a surface's root stays a path).
-    wiki = storage.legacy_path(res, "wiki_root")
-    ledger = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki
+    ledger: Any = store
+    if location not in (None, storage.DEFAULT_ADAPTER_NAME):
+        ledger = store.directory("wiki", location=location)
     for entry in transcript_receipts.iter_receipts(ledger):
         if not _in_window(entry.recorded_at[:7], since):
             continue
@@ -472,11 +474,11 @@ def _current_receipts(
 
 
 def _receipt_side(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     since: str | None,
     *,
     witness_available: bool = True,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> tuple[int, int, dict[str, int], dict[str, int], list[Incident], int]:
     """Receipt-ledger half: totals, tag split, miss breakdown, incidents.
 
@@ -493,7 +495,7 @@ def _receipt_side(
     miss_counts: dict[str, int] = {}
     incidents: list[Incident] = []
 
-    entries, superseded = _current_receipts(store, since, wiki_root=wiki_root)
+    entries, superseded = _current_receipts(store, since, location=location)
     for entry in entries:
         if entry.channel == "user-stated":
             user_stated += 1
@@ -638,18 +640,20 @@ def _hook_error_counts(cache_dir: Path, since: str | None) -> dict[str, int]:
 
 
 def build_readout(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     witness_dir: Path | None = None,
     cache_dir: Path | None = None,
     since: str | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> ReadoutSummary:
     """Build the readout over the receipt ledger and the witness index.
 
     Args:
-        store: the knowledge repo's store, or its ``wiki/`` directory — the receipt
-            ledger's root (:func:`athenaeum.transcript_receipts.ledger_dir`).
+        store: the knowledge repo's store; its wiki holds the receipt ledger
+            (:func:`athenaeum.transcript_receipts.ledger_dir`).
+        location: a surface of the store whose root holds the ledger instead of the
+            store's default wiki.
         witness_dir: the witness ledger directory; defaults to
             :func:`athenaeum.witness_attestation.resolve_default_witness_dir`.
         cache_dir: the athenaeum cache dir holding
@@ -672,7 +676,7 @@ def build_readout(
     # to read; report that instead of raising.
     witness_available = witness_attestation.witness_available()
     user_stated, witnessed, by_tag, miss_counts, incidents, superseded = _receipt_side(
-        store, since, witness_available=witness_available, wiki_root=wiki_root
+        store, since, witness_available=witness_available, location=location
     )
     (
         unsigned,

@@ -25,11 +25,12 @@ EXIT_TRACKED_FOUND = 2
 def _repos(args: argparse.Namespace) -> list[Path]:
     if args.repo is not None:
         return [args.repo]
-    from athenaeum.storage import load_config
+    from athenaeum.storage import as_store, load_config
     from athenaeum.sync_integrate import plan_repo_syncs
 
     root = _resolve_knowledge_root(args)
-    return [p.repo for p in plan_repo_syncs(root, load_config(root)) if p.decision.integrate]
+    plans = plan_repo_syncs(as_store(root), load_config(root))
+    return [p.repo for p in plans if p.decision.integrate]
 
 
 def cmd_machine_local_check(args: argparse.Namespace) -> int:

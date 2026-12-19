@@ -58,7 +58,7 @@ from athenaeum._cli_shared import (
     _resolve_wiki_root,
     add_path_json_args,
 )
-from athenaeum.storage import facade_for, load_config
+from athenaeum.storage import as_store, facade_for, load_config
 
 #: Exit code for `verify` when any seal failed or any range is unsealed. A
 #: distinct non-zero code (not 1) so a wrapper can tell "the ledger has a
@@ -222,7 +222,11 @@ def _cmd_attest_readout(args: argparse.Namespace) -> int:
     """
     from athenaeum.witness_readout import build_readout, render_text
 
-    summary = build_readout(_resolve_wiki_root(args), since=getattr(args, "since", None))
+    # Read-only: the root's detached store reads the ledger as the wiki path did, with no
+    # store opened (athenaeum#3919).
+    summary = build_readout(
+        as_store(_resolve_knowledge_root(args)), since=getattr(args, "since", None)
+    )
     if args.json:
         sys.stdout.write(json.dumps(summary.to_dict()) + "\n")
     else:

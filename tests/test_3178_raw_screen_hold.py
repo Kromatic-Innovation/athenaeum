@@ -19,7 +19,7 @@ import yaml
 from athenaeum import raw_screening, sensitivity
 from athenaeum.config import StorageConfigError, resolve_hold_unscreened_raw
 from athenaeum.init import init_knowledge_dir
-from athenaeum.storage import load_config, open_store
+from athenaeum.storage import as_store, load_config, open_store
 from tests.conftest import copy_git_tree, disable_git_background_work
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
@@ -594,9 +594,9 @@ def test_the_stuck_ledger_counts_a_rewritten_file_as_the_same_file(
     def _raw() -> RawFile:
         return RawFile(path=raw_path, source="src", timestamp="", uuid8="", reader=content_reader)
 
-    ledger = librarian._load_stuck_ledger(kb / "wiki")
+    ledger = librarian._load_stuck_ledger(as_store(kb))
     librarian._record_stuck_failure(ledger, _raw(), error="E", action="a", threshold=5)
-    librarian._write_stuck_ledger(kb / "wiki", ledger)
+    librarian._write_stuck_ledger(as_store(kb), ledger)
     quarantine = {"src/" + raw_path.name: {
         "hash": librarian._quarantine_content_hash(_raw(), bound="llm_calls"),
         "violations": 1,
@@ -605,9 +605,9 @@ def test_the_stuck_ledger_counts_a_rewritten_file_as_the_same_file(
 
     report = raw_screening.screen_raw_intake(kb, cfg)
     assert len(report.rewritten) == 1
-    librarian._rekey_content_records(kb / "wiki", report.rewritten)
+    librarian._rekey_content_records(as_store(kb), report.rewritten)
 
-    ledger = librarian._load_stuck_ledger(kb / "wiki")
+    ledger = librarian._load_stuck_ledger(as_store(kb))
     entry = librarian._record_stuck_failure(ledger, _raw(), error="E", action="a", threshold=2)
     assert ledger["src/" + raw_path.name]["failures"] == 2
     assert entry is not None  # crossed the threshold: it was counted as the same file

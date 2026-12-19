@@ -650,10 +650,10 @@ def test_end_to_end_a_raw_item_written_through_the_facade_is_checked_by_the_plan
     git(h.first.root, "commit", "-q", "-m", "facade write")
     h.first.commit("raw/people/unsigned.md", "- no label\n")
     assert h.first.push().ok
-    # The path form, kept: the knowledge root here is the clone the sync then integrates into,
-    # and a store opened over it for the planning leaves an untracked ``athenaeum.yaml`` in it
-    # (cause unestablished), which blocks the integrate (athenaeum#3919).
-    (plan,) = sync_integrate.plan_repo_syncs(h.second.root, config)
+    # A detached store, not an open one: the knowledge root here is the clone the sync then
+    # integrates into, and a store opened over it for the planning leaves an untracked
+    # ``athenaeum.yaml`` in it (cause unestablished), which blocks the integrate (athenaeum#3919).
+    (plan,) = sync_integrate.plan_repo_syncs(storage.as_store(h.second.root), config)
     assert plan.settings.arrival is not None
     result = integrate_remote(h.second.root, h.second.branch, plan.settings)
     assert result.status == "fast-forward"
