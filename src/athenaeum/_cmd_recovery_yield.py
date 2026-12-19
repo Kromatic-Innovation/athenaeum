@@ -46,13 +46,18 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from athenaeum import storage
+from athenaeum._cli_shared import read_store
 from athenaeum.auto_memory_prune import AUTO_MEMORY_TYPE, discover_auto_pages
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.models import parse_frontmatter
 from athenaeum.recovery_yield import evaluate, load_state, resolve_threshold
 from athenaeum.storage import dir_view, load_config, local
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 
 def add_recovery_yield_subparser(subparsers: argparse._SubParsersAction) -> None:
@@ -80,9 +85,7 @@ def add_recovery_yield_subparser(subparsers: argparse._SubParsersAction) -> None
     parser.set_defaults(func=cmd_recovery_yield)
 
 
-def _scan_corpus(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> dict[str, object]:
+def _scan_corpus(store: StorageFacade) -> dict[str, object]:
     """AC4: count compiled ``type: auto-memory`` pages and their ``sources: []`` share.
 
     Reuses :func:`athenaeum.auto_memory_prune.discover_auto_pages` (the SAME
@@ -92,9 +95,7 @@ def _scan_corpus(
     ``wiki/`` does not exist — distinct from a real zero, which is a
     legitimate corpus reading.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
-    wiki_root = knowledge_dir / "wiki"
+    wiki_root = store.directory("wiki")
     if not local.probe(wiki_root).is_dir:
         return {
             "auto_memory_pages": None,
@@ -104,7 +105,7 @@ def _scan_corpus(
     total = 0
     empty_sources = 0
     pages = dir_view(wiki_root).pages
-    for path in discover_auto_pages(res.store):
+    for path in discover_auto_pages(store):
         try:
             raw = pages.read(path.name)
             text = raw.decode("utf-8") if raw is not None else None
@@ -160,12 +161,10 @@ def cmd_recovery_yield(args: argparse.Namespace) -> int:
     }
     # athenaeum#3919: the scan reads through the knowledge root's store. A read-only readout
     # never opened one, so a storage configuration that will not open must not stop it:
-    # the path stands in and resolves as it did.
-    scan_store: storage.StoreArg = knowledge_root
-    try:
-        scan_store = storage.facade_for(knowledge_root, cfg)
-    except storage.StorageConfigError:
-        pass
+    # the root's detached store stands in and resolves as the path did.
+    scan_store = read_store(
+        lambda: storage.facade_for(knowledge_root, cfg), storage.as_store(knowledge_root)
+    )
     payload.update(_scan_corpus(scan_store))
 
     print(json.dumps(payload, indent=2, sort_keys=True))

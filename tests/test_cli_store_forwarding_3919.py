@@ -46,6 +46,7 @@ _READERS: dict[str, tuple[list[str], list[str]]] = {
 
 #: readers that take a store only: an invalid storage configuration hands them a detached store
 _DETACHED_ON_INVALID_CONFIG = {
+    "athenaeum._cmd_audit._cmd_audit_stale",
     "athenaeum._cmd_fold_lint.scan_fold_graph",
     "athenaeum._cmd_uid_collision_lint.scan_uid_collisions",
     "athenaeum.recurring_claims.extract_claim_occurrences",

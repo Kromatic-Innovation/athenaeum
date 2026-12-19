@@ -40,10 +40,13 @@ import logging
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from athenaeum import spend, storage
 from athenaeum.storage import local
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -188,9 +191,7 @@ def per_day_limit_warning(max_usd: float, config: dict[str, Any] | None) -> str 
 def per_day_limit_stop_note(
     config: dict[str, Any] | None,
     ledger_path: Path,
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: StorageFacade | None = None,
 ) -> str | None:
     """A sentence naming the per-day limit when it has been reached, else None.
 
@@ -207,9 +208,7 @@ def per_day_limit_stop_note(
             return None
         ledger_usd = spend.spend_today(ledger_path, config=config)["api_usd"]
         in_flight = (
-            spend.outstanding_reservation_usd(store, wiki_root=wiki_root)
-            if store is not None or wiki_root is not None
-            else 0.0
+            spend.outstanding_reservation_usd(store) if store is not None else 0.0
         )
     except Exception as exc:  # noqa: BLE001 — a hint must never break the drain
         log.debug("drain: per-day limit stop note skipped (%s): %s", type(exc).__name__, exc)
@@ -379,15 +378,16 @@ def run_drain(
         new_backlog = backlog_fn(raw_root)
         if new_backlog >= backlog:
             # athenaeum#3919: the stop note's lookup takes a store. The knowledge root's own
-            # store stands for its own wiki; any other wiki stays a path for the seam. The
-            # note is a hint that must never break the drain, so a store that will not open
-            # falls back to the path.
-            note_store: storage.StoreArg = wiki_root
+            # store stands for its own wiki; any other wiki has no store to read in-flight
+            # reservations from, so the note names the billed spend alone. The note is a
+            # hint that must never break the drain, so a store that will not open falls
+            # back to the root's detached store.
+            note_store: StorageFacade | None = None
             if wiki_root == knowledge_root / "wiki":
                 try:
                     note_store = storage.facade_for(knowledge_root, config)
                 except Exception:  # noqa: BLE001 - a hint must never break the drain
-                    note_store = wiki_root
+                    note_store = storage.as_store(knowledge_root)
             day_note = per_day_limit_stop_note(config, ledger_path, note_store)
             log.error(
                 "athenaeum drain: window %d made ZERO progress (backlog %d → "

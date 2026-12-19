@@ -58,7 +58,7 @@ import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum._cli_shared import (
@@ -80,6 +80,9 @@ from athenaeum.pending_merges import (
 )
 from athenaeum.provenance import read_merge_provenance
 from athenaeum.storage import BackendKeyError, facade_for, load_config, local
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Same shape as ``models._FM_RE``, re-declared rather than imported per the
 #: established convention in ``memory_class_backfill`` / ``page_description`` /
@@ -128,7 +131,7 @@ def _format_provenance_record(record: dict) -> str:
     return "\n".join(lines)
 
 
-def _resolve_wiki_page(store: storage.StoreArg, ref: str) -> Path | None:
+def _resolve_wiki_page(store: StorageFacade, ref: str) -> Path | None:
     """Resolve an operator-supplied page reference to an existing wiki file.
 
     Accepts a bare slug (``maria-springer``), a slugged filename
@@ -136,8 +139,7 @@ def _resolve_wiki_page(store: storage.StoreArg, ref: str) -> Path | None:
     root / cwd). Returns the resolved existing file, or ``None`` when no
     candidate exists (issue athenaeum#747).
     """
-    res = storage.merge_legacy(store, kind="wiki_root")
-    wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_root = store.directory("wiki")
     candidates: list[Path] = []
     p = Path(ref)
     if p.is_absolute():
@@ -153,15 +155,14 @@ def _resolve_wiki_page(store: storage.StoreArg, ref: str) -> Path | None:
     return None
 
 
-def _resolve_page_by_uid(store: storage.StoreArg, ref: str) -> list[Path]:
+def _resolve_page_by_uid(store: StorageFacade, ref: str) -> list[Path]:
     """Live pages whose own ``uid:`` equals *ref* (issue athenaeum#2082).
 
     Looks only at ``<ref>-*.md`` files and ignores tombstones (``status:
     folded``), so a bare uid names the one live page it identifies. Returns
     every live match so the caller can refuse a genuinely ambiguous uid.
     """
-    res = storage.merge_legacy(store, kind="wiki_root")
-    wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_root = store.directory("wiki")
     from athenaeum.models import is_tombstone, parse_frontmatter
 
     if not ref or "/" in ref or ref.endswith(".md"):
@@ -272,9 +273,9 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         (tombstones ignored). A tombstone named explicitly is refused — it
         is a redirect, never a fold participant.
         """
-        found = _resolve_wiki_page(wiki_root, ref)
+        found = _resolve_wiki_page(storage.as_store(wiki_root.parent), ref)
         if found is None:
-            by_uid = _resolve_page_by_uid(wiki_root, ref)
+            by_uid = _resolve_page_by_uid(storage.as_store(wiki_root.parent), ref)
             if len(by_uid) > 1:
                 return (
                     f"{flag} {ref!r} is ambiguous: uid matches "
@@ -586,9 +587,9 @@ def _cmd_revoke_merge_rejection(args: argparse.Namespace) -> int:
         return 2
 
     def _resolve(flag: str, ref: str) -> Path | str:
-        found = _resolve_wiki_page(wiki_root, ref)
+        found = _resolve_wiki_page(storage.as_store(wiki_root.parent), ref)
         if found is None:
-            by_uid = _resolve_page_by_uid(wiki_root, ref)
+            by_uid = _resolve_page_by_uid(storage.as_store(wiki_root.parent), ref)
             if len(by_uid) > 1:
                 return (
                     f"{flag} {ref!r} is ambiguous: uid matches "
@@ -1118,9 +1119,9 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             print(text, file=sys.stderr if code else sys.stdout)
         return code
 
-    path = _resolve_wiki_page(wiki_root, args.page)
+    path = _resolve_wiki_page(storage.as_store(wiki_root.parent), args.page)
     if path is None:
-        by_uid = _resolve_page_by_uid(wiki_root, args.page)
+        by_uid = _resolve_page_by_uid(storage.as_store(wiki_root.parent), args.page)
         path = by_uid[0] if len(by_uid) == 1 else None
     if path is None:
         msg = f"{args.page!r} is not an existing wiki page under {wiki_root}"

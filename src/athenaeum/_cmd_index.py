@@ -40,7 +40,7 @@ from athenaeum.storage import dir_view, facade_for, local
 if TYPE_CHECKING:
     from athenaeum.quiesce import QuiesceState
     from athenaeum.reasoning_triggers import TriggerDecision
-    from athenaeum.storage import RunLock
+    from athenaeum.storage import RunLock, StorageFacade
 
 #: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
 _MISSING: Any = object()
@@ -547,12 +547,10 @@ def cmd_registry(args: argparse.Namespace) -> int:
 
 def _rebuild_off_corpus_index_if_live(
     config: dict,
-    store: storage.StoreArg,
+    store: StorageFacade,
     cache_dir: Path,
     as_of: object,
     incremental: bool,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Keep the off-corpus index shard current alongside `athenaeum reindex`
     (issue athenaeum#984 Wiring AC) — the same hook `athenaeum.librarian.reindex`
@@ -564,10 +562,7 @@ def _rebuild_off_corpus_index_if_live(
     default) or *as_of* is set (a historical rewind index has no
     off-corpus-shard counterpart in this issue's scope).
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     if as_of is not None:
         return
     from athenaeum import off_corpus
@@ -716,7 +711,11 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                         f"(wiki + {len(indexed_roots)} extra root(s))"
                     )
                     _rebuild_off_corpus_index_if_live(
-                        cfg, store or knowledge_root, cache_dir, as_of, incremental
+                        cfg,
+                        store or storage.as_store(knowledge_root),
+                        cache_dir,
+                        as_of,
+                        incremental,
                     )
                     _reindex_summary(command, backend, mode, count, t0, 0)
                     return 0
@@ -734,7 +733,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     config=cfg,
                 )
                 _rebuild_off_corpus_index_if_live(
-                    cfg, store or knowledge_root, cache_dir, as_of, incremental
+                    cfg, store or storage.as_store(knowledge_root), cache_dir, as_of, incremental
                 )
                 print(
                     f"FTS5 index rebuilt{as_of_note} ({mode}): {count} pages "
@@ -819,7 +818,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             return 1
 
     if getattr(args, "evaluate_only", False):
-        return _cmd_ingest_evaluate_only(args, knowledge_root, raw_root)
+        return _cmd_ingest_evaluate_only(args, storage.as_store(knowledge_root))
 
     # Default incremental: neither flag → None → True; --full → False.
     incremental = True if args.incremental is None else args.incremental
@@ -1081,14 +1080,7 @@ def _evaluate_ingest_trigger(
     return decision, quiesce_state
 
 
-def _cmd_ingest_evaluate_only(
-    args: argparse.Namespace,
-    store: storage.StoreArg,
-    raw_store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-    raw_root: storage.LegacyRawRoot = None,
-) -> int:
+def _cmd_ingest_evaluate_only(args: argparse.Namespace, store: StorageFacade) -> int:
     """``ingest --evaluate-only`` (issue athenaeum#1001): lock-free public mode.
 
     Evaluates the SAME triggers, gathered the SAME way, against the SAME
@@ -1112,10 +1104,7 @@ def _cmd_ingest_evaluate_only(
     ``2`` - a trigger fired (a "found something" signal: the caller should
     now run ``ingest --if-triggered`` to actually compile).
     """
-    raw_res = storage.merge_legacy(raw_store, kind="raw_root", raw_root=raw_root)
-    raw_dir = storage.legacy_path(raw_res, "raw_root")
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    knowledge_dir = store.directory()
     import json
 
     from athenaeum.storage import load_config
@@ -1136,13 +1125,8 @@ def _cmd_ingest_evaluate_only(
         # JSON payload only ever reports `decision.reason` (already
         # "quiesced" when applicable, issue athenaeum#1898), never
         # holder/expiry detail — see this function's own docstring.
-        # athenaeum#3919: stores, not their paths (a surface raw root stays a path).
-        decision, _quiesce_state = _evaluate_ingest_trigger(
-            res.store,
-            raw_res.store if raw_res.location in (None, storage.DEFAULT_ADAPTER_NAME) else raw_dir,
-            cfg,
-            args.cache_dir,
-        )
+        # athenaeum#3919: the store's own raw intake, not a path.
+        decision, _quiesce_state = _evaluate_ingest_trigger(store, None, cfg, args.cache_dir)
     except Exception as exc:  # noqa: BLE001 — surface a clean JSON error line
         print(
             json.dumps(
@@ -1181,12 +1165,7 @@ SPEND_LIMIT_TRIGGER_REASON = "per-day-spend-limit"
 SPEND_LIMIT_NOTICE_STAMP_NAME = "spend-limit-notice.json"
 
 
-def _per_day_limit_reached(
-    store: storage.StoreArg,
-    config: dict[str, Any],
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> str | None:
+def _per_day_limit_reached(store: StorageFacade, config: dict[str, Any]) -> str | None:
     """The reason today's spend already meets a per-day limit, or ``None``.
 
     Asked the way the run itself asks: the global provider, the default
@@ -1194,10 +1173,6 @@ def _per_day_limit_reached(
     can compile and a reason is a run that would defer every file. A provider
     that cannot be resolved is not a spend limit; the run reports that itself.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
     from athenaeum import spend
     from athenaeum.provider import ProviderConfigError, resolve_provider
 
@@ -1206,7 +1181,7 @@ def _per_day_limit_reached(
     except ProviderConfigError:
         return None
     return spend.per_day_limit_reached(
-        provider=provider, config=config, wiki_root=knowledge_dir / "wiki"
+        provider=provider, config=config, wiki_root=store.directory("wiki")
     )
 
 
@@ -1266,12 +1241,8 @@ def _record_ingest_trigger_completion(cache_dir: Path | None) -> None:
 
 def _run_references_only(
     args: argparse.Namespace,
-    store: storage.StoreArg,
-    wiki_store: storage.StoreArg,
+    store: StorageFacade,
     inline_session: str,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> int:
     """``session-end --references-only`` — determination alone (issue athenaeum#1566).
 
@@ -1282,13 +1253,8 @@ def _run_references_only(
     *reported* status for it to log — the determination itself stays
     best-effort and never raises.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    wiki_dir = store.directory("wiki")
+    knowledge_dir = store.directory()
     import json
 
     from athenaeum import push_metrics
@@ -1354,7 +1320,6 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     knowledge_root = (
         local.probe(args.path.expanduser()).resolved if args.path else DEFAULT_KNOWLEDGE_ROOT
     )
-    wiki_root = knowledge_root / "wiki"
     incremental = True if args.incremental is None else args.incremental
 
     # Witness-ledger SessionEnd close + anchor step (issue athenaeum#2149,
@@ -1395,7 +1360,7 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     # else entirely.
     references_only = getattr(args, "references_only", None)
     if references_only is not None:
-        return _run_references_only(args, knowledge_root, wiki_root, references_only)
+        return _run_references_only(args, storage.as_store(knowledge_root), references_only)
 
     # Kill switch (athenaeum#379): the compile/detect pass is the expensive, unattended
     # ``claude -p`` fan-out — honour the disabled flag BEFORE the lock or any

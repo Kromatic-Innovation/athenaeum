@@ -15,6 +15,7 @@ import argparse
 import logging
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from athenaeum import storage
 from athenaeum._cli_shared import (
@@ -27,6 +28,9 @@ from athenaeum._cli_shared import (
     refresh_index_after_run,
 )
 from athenaeum.logconf import configure_logging
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: How long a real ``athenaeum run`` waits for a live holder of the run lock
 #: before exiting 75 (EXIT_LOCK_HELD) when neither ``--wait``, the
@@ -224,9 +228,7 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
     run_parser.set_defaults(func=cmd_run)
 
 
-def _warn_removed_config_keys(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> None:
+def _warn_removed_config_keys(store: StorageFacade) -> None:
     """Print one stderr line per removed config key still set (athenaeum#2686).
 
     ``load_config`` logs the same keys, but a log line is easy to miss in a
@@ -239,16 +241,13 @@ def _warn_removed_config_keys(
         removed_config_keys_in_file,
     )
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    for key, reason in removed_config_keys_in_file(storage.legacy_path(res, "knowledge_root")):
+    for key, reason in removed_config_keys_in_file(store.directory()):
         print(f"WARNING: {format_removed_key_notice(key, reason)}", file=sys.stderr)
     for name, reason in find_removed_env_vars():
         print(f"WARNING: {format_removed_env_notice(name, reason)}", file=sys.stderr)
 
 
-def _record_intake_roots(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> None:
+def _record_intake_roots(store: StorageFacade) -> None:
     """Record the linked ``raw/`` folders into ``storage.intake_roots``, once (athenaeum#3506).
 
     Only the first real run after upgrade writes anything. A configuration that
@@ -258,9 +257,8 @@ def _record_intake_roots(
     from athenaeum.config import StorageConfigError
     from athenaeum.storage import AccessDenied, BackendKeyError, local, record_intake_roots
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     try:
-        record_intake_roots(storage.legacy_path(res, "knowledge_root"))
+        record_intake_roots(store.directory())
     except (AccessDenied, local.LocalRefusal, BackendKeyError):
         raise
     except (StorageConfigError, OSError) as exc:
@@ -269,12 +267,7 @@ def _record_intake_roots(
         )
 
 
-def _purge_undo_area(
-    store: storage.StoreArg | None = None,
-    cache_dir: Path | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> None:
+def _purge_undo_area(store: StorageFacade, cache_dir: Path | None = None) -> None:
     """Purge undo entries older than the one undo window (athenaeum#3617).
 
     Runs once per real (non-dry-run) ``athenaeum run``, under the run lock, after the
@@ -286,10 +279,7 @@ def _purge_undo_area(
     from athenaeum.storage import load_config, purge_undo
 
     try:
-        res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-        purged = purge_undo(
-            load_config(storage.legacy_path(res, "knowledge_root")), cache_dir=cache_dir
-        )
+        purged = purge_undo(load_config(store.directory()), cache_dir=cache_dir)
     except Exception as exc:  # noqa: BLE001 - a purge failure must not fail the run
         logging.getLogger(__name__).warning("undo-area purge failed (non-fatal): %s", exc)
         return
@@ -338,7 +328,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     refused_raw = _refuse_external_raw_root("run", args.raw_root, knowledge_root)
     if refused_raw is not None:
         return refused_raw
-    _warn_removed_config_keys(knowledge_root)
+    _warn_removed_config_keys(storage.as_store(knowledge_root))
     # athenaeum#3305: a removed access setting still set refuses the run.
     from athenaeum.config import format_removed_access_refusal, removed_access_settings
     from athenaeum.storage import load_config as _load_config
@@ -399,7 +389,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
-        _record_intake_roots(knowledge_root)
+        _record_intake_roots(storage.as_store(knowledge_root))
         rc = run(
             raw_root=raw_root,
             wiki_root=wiki_root,
@@ -432,7 +422,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             lock=lock,
         )
         refresh_index_after_run(knowledge_root, wiki_root, cache_dir)
-        _purge_undo_area(knowledge_root, cache_dir)
+        _purge_undo_area(storage.as_store(knowledge_root), cache_dir)
         return rc
     finally:
         lock.release()

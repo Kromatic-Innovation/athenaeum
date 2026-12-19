@@ -59,10 +59,6 @@ def wiki(tmp_path: Path) -> Path:
 def test_cmd_merges_page_lookups(store: Any, wiki: Path) -> None:
     page = _person(wiki, "aaaa1111", "Alice Smith")
     assert _resolve_wiki_page(store, "aaaa1111-alice-smith") == page
-    assert _resolve_wiki_page(store, "aaaa1111-alice-smith") == _resolve_wiki_page(
-        wiki, "aaaa1111-alice-smith"
-    )
-    assert _resolve_page_by_uid(store, "aaaa1111") == _resolve_page_by_uid(wiki, "aaaa1111")
     assert _resolve_page_by_uid(store, "aaaa1111") == [page]
 
 

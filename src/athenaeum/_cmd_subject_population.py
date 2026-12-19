@@ -59,13 +59,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _positive_int
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local
 
 if TYPE_CHECKING:
-    from athenaeum.storage import RunLock
+    from athenaeum.storage import RunLock, StorageFacade
     from athenaeum.subject_population import PageDecision
 
 
@@ -107,25 +106,12 @@ def _read_report_rows(path: Path) -> list["PageDecision"]:
     return read_decision_report(path)
 
 
-def _has_history(
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> bool:
+def _has_history(store: StorageFacade) -> bool:
     """Whether the knowledge root's wiki location keeps a git history."""
-    from athenaeum.storage import facade_for
-
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    facade = facade_for(storage.legacy_path(res, "knowledge_root"))
-    return facade.has_history(facade.location_for(None))
+    return store.has_history(store.location_for(None))
 
 
-def _git_uncommitted_targets(
-    store: storage.StoreArg | None,
-    paths: list[Path],
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> list[Path]:
+def _git_uncommitted_targets(store: StorageFacade, paths: list[Path]) -> list[Path]:
     """Return the subset of *paths* with any local git change under
     the store's knowledge root.
 
@@ -139,8 +125,7 @@ def _git_uncommitted_targets(
     existing = [p for p in paths if local.probe(p).exists]
     if not existing:
         return []
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    repo = repository(storage.legacy_path(res, "knowledge_root"))
+    repo = repository(store.directory())
     if repo is None:
         return list(existing)
     try:

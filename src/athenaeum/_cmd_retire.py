@@ -21,7 +21,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum._cli_shared import (
@@ -31,6 +31,9 @@ from athenaeum._cli_shared import (
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for, local
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Recovery is git-only (issue athenaeum#1625 Plan step 7): no tombstone, no
 #: second store. Named here once and reused in both the ``--apply`` help
@@ -216,7 +219,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         if args.pageless:
             print("--pageless cannot be combined with --mode tombstone/--restore", file=sys.stderr)
             return 1
-        return _cmd_retire_reversible(args, knowledge_root, cfg)
+        return _cmd_retire_reversible(args, storage.as_store(knowledge_root), cfg)
     if not args.reason:
         print("--reason is required", file=sys.stderr)
         return 1
@@ -333,14 +336,11 @@ def cmd_retire(args: argparse.Namespace) -> int:
 
 def _cmd_retire_reversible(
     args: argparse.Namespace,
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     cfg: dict[str, Any],
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> int:
     """``--mode tombstone`` / ``--restore`` (athenaeum#3560). Same exit codes as above."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    knowledge_path = store.directory()
     from athenaeum.librarian import rebuild_index
     from athenaeum.retire_tombstone import (
         apply_restore,
@@ -358,9 +358,9 @@ def _cmd_retire_reversible(
         return 1
     tokens = _read_uids(args.uids)
     if restoring:
-        plan = plan_restore(res.store, tokens)
+        plan = plan_restore(store, tokens)
     else:
-        plan = plan_tombstone_retirement(res.store, tokens, cfg, force=args.force_retire)
+        plan = plan_tombstone_retirement(store, tokens, cfg, force=args.force_retire)
     for msg in (*plan.errors, *plan.refused):
         print(f"  ERR {msg}", file=sys.stderr)
     if plan.blocked:
@@ -399,7 +399,7 @@ def _cmd_retire_reversible(
                 print(f"    {line}")
     if not args.apply:
         return 2
-    lock = _acquire_or_exit(res.store, args, cfg)
+    lock = _acquire_or_exit(store, args, cfg)
     if isinstance(lock, int):
         return lock
     writer = facade_for(knowledge_path)  # athenaeum#3858: the tombstone and restore writes
