@@ -62,7 +62,6 @@ from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.comparator import (
     VERDICT_CONTRADICTION,
     VERDICT_DISTINCT,
@@ -115,7 +114,7 @@ from athenaeum.storage import BackendKeyError, local
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from athenaeum.provider import LLMBackend
-    from athenaeum.storage import RunLock
+    from athenaeum.storage import RunLock, StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -196,21 +195,18 @@ def can_auto_apply(proposal: ProposalRecompare) -> bool:
 
 def resolve_source_path(
     source: str,
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: StorageFacade,
 ) -> Path | None:
-    """Resolve one ``**Sources**:`` entry to a readable path under *wiki_root*.
+    """Resolve one ``**Sources**:`` entry to a readable path under the store's wiki.
 
     Existing blocks store ABSOLUTE paths from the machine that wrote them
     (``/Users/<someone>/knowledge/wiki/<file>.md``), which do not resolve on
     any other machine or against a scratch store. Resolution order: the path
-    as given if it exists, else its basename under *wiki_root*. Returns
+    as given if it exists, else its basename under the store's wiki. Returns
     ``None`` when neither exists -- the caller counts that rather than
     guessing at a rename.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki")
     candidate = Path(source)
     if candidate.is_absolute() and _is_file(candidate):
         return candidate
@@ -365,19 +361,8 @@ def _pair_key(page_a: ComparatorPage, page_b: ComparatorPage) -> str:
     return "|".join(sorted((page_a.id, page_b.id)))
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
-    """What a function that resolved its wiki to *res* hands its callees (athenaeum#3919).
-
-    The store, when *res* names its default wiki; a surface's root is not the store's
-    wiki directory and the store alone would drop that location, so *wiki_dir* stays.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
 def recompare_pending_merges(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     merges_path: Path | None = None,
     config: dict[str, Any] | None = None,
@@ -388,7 +373,6 @@ def recompare_pending_merges(
     limit: int | None = None,
     lock: "RunLock | None" = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> RecompareResult:
     """Re-run the comparator over every UNRESOLVED pending merge proposal.
 
@@ -403,9 +387,7 @@ def recompare_pending_merges(
     :class:`~athenaeum.storage.runlock.RunLock`); passing ``apply=True`` without one
     raises :class:`ValueError` rather than half-running.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    wiki_arg = _wiki_arg(res, wiki_path)
+    wiki_path = store.directory("wiki")
     if apply and lock is None:
         raise ValueError(
             "recompare_pending_merges(apply=True) requires an acquired RunLock -- "
@@ -433,7 +415,7 @@ def recompare_pending_merges(
     # identify_pii_hazards() already consults -- no second hazard-exclusion
     # path. The YAML allowlist (the operator's own explicit artifact) wins
     # on any value present in both.
-    for value, reason in load_not_pii_allowlist(wiki_arg).items():
+    for value, reason in load_not_pii_allowlist(store).items():
         if value not in existing_values:
             allowlist.append(PiiAllowlistEntry(value=value, reason=reason))
     all_proposals: list[PendingMerge] = parse_pending_merges(merges_path)
@@ -467,7 +449,7 @@ def recompare_pending_merges(
             prepass_paths = [
                 resolved
                 for resolved in (
-                    resolve_source_path(source, wiki_arg) for source in proposal.sources
+                    resolve_source_path(source, store) for source in proposal.sources
                 )
                 if resolved is not None
             ]
@@ -519,7 +501,7 @@ def recompare_pending_merges(
             notes: list[str] = []
             paths: list[Path] = []
             for source in proposal.sources:
-                resolved = resolve_source_path(source, wiki_arg)
+                resolved = resolve_source_path(source, store)
                 if resolved is None:
                     skipped_missing += 1
                     notes.append(f"source not found: {source}")

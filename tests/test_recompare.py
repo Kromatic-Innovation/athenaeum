@@ -483,11 +483,11 @@ class TestSourceResolution:
         # An absolute path recorded by whichever machine wrote the block --
         # deliberately NOT a real home-directory shape, so public-safe-lint
         # does not read the fixture as a leaked local path.
-        resolved = resolve_source_path("/other-machine/knowledge/wiki/a.md", wiki_root)
+        resolved = resolve_source_path("/other-machine/knowledge/wiki/a.md", _wiki_store(wiki_root))
         assert resolved == wiki_root / "a.md"
 
     def test_a_missing_source_resolves_to_none(self, wiki_root: Path) -> None:
-        assert resolve_source_path("/nowhere/gone.md", wiki_root) is None
+        assert resolve_source_path("/nowhere/gone.md", _wiki_store(wiki_root)) is None
 
     def test_a_missing_source_is_counted_not_guessed(self, wiki_root: Path) -> None:
         a = _write_page(wiki_root, "a")
@@ -532,7 +532,7 @@ class TestConfidenceIsReportedNeverUsed:
             b = _write_page(root, "b")
             _write_queue(root, [_block("clean", [a, b], confidence=confidence)])
             result = recompare_pending_merges(
-                root, client=_fake_client(_content_payload("equivalent"))
+                _wiki_store(root), client=_fake_client(_content_payload("equivalent"))
             )
             verdicts.append(result.proposals[0].aggregate)
         assert verdicts[0] == verdicts[1] == VERDICT_DUPLICATE

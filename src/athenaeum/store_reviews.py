@@ -39,8 +39,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.models import asserter_identity_key
 from athenaeum.storage import dir_view
@@ -52,6 +52,9 @@ from athenaeum.store_access import (
 )
 from athenaeum.store_decisions import open_store_scope
 from athenaeum.store_rights import DirectoryAdapter, StaticDirectory
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 __all__ = [
     "REVIEW_STATE_DIRNAME",
@@ -131,20 +134,13 @@ def parse_every(value: str) -> timedelta | None:
 
 
 def state_path(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     target_store_id: str,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path:
     """The review-state file of one target store."""
     if not is_store_id(target_store_id):
         raise ReviewRefused(f"not a store id: {target_store_id!r}")
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    return (
-        storage.legacy_path(res, "knowledge_root")
-        / REVIEW_STATE_DIRNAME
-        / f"{target_store_id}.jsonl"
-    )
+    return store.directory() / REVIEW_STATE_DIRNAME / f"{target_store_id}.jsonl"
 
 
 def _state_name(target_store_id: str) -> str:
@@ -163,20 +159,15 @@ def _parse_time(text: str) -> datetime | None:
 
 
 def load_review_runs(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     target_store_id: str,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[ReviewRun]:
     """Every run record of one target store, oldest first.
 
     A line that does not parse, or lacks a field, is skipped (a torn trailing
     line after a crash is tolerated).
     """
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    data = dir_view(storage.legacy_path(res, "knowledge_root")).files.read(
-        _state_name(target_store_id)
-    )
+    data = dir_view(store.directory()).files.read(_state_name(target_store_id))
     if data is None:
         return []
     runs: list[ReviewRun] = []
@@ -277,11 +268,9 @@ def evaluate_reviews(
     target: StoreDeclaration,
     mounts: Mapping[str, Path],
     asserter: Mapping[str, object] | None,
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     now: datetime | None = None,
     adapters: Mapping[str, DirectoryAdapter] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[ReviewStatus, ...]:
     """The state of every review the *target* declares, in declaration order.
 
@@ -291,7 +280,7 @@ def evaluate_reviews(
     calls no model.
     """
     when = now or datetime.now(timezone.utc)
-    runs = load_review_runs(store, target.store_id, knowledge_root=knowledge_root)
+    runs = load_review_runs(store, target.store_id)
     out: list[ReviewStatus] = []
     for review in target.reviews:
         state = _state(review, mounts, asserter, adapters)
@@ -309,14 +298,12 @@ def evaluate_reviews(
 
 
 def record_review_run(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     target_store_id: str,
     status: ReviewStatus,
     revision: str,
     counts: Mapping[str, int],
     now: datetime | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ReviewRun:
     """Record a completed run and advance the cursor to *revision*.
 
@@ -346,8 +333,7 @@ def record_review_run(
     }
     # No in-tree command calls this yet (athenaeum#3864): the run is recorded under
     # the open store of the knowledge root, whoever the caller is.
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    root_path = storage.legacy_path(res, "knowledge_root")
+    root_path = store.directory()
     with open_store_scope(root_path):
         dir_view(root_path).files.append(
             _state_name(target_store_id), (json.dumps(rec, sort_keys=True) + "\n").encode("utf-8")
