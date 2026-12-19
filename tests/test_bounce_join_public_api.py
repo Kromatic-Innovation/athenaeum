@@ -30,6 +30,7 @@ import pytest
 
 from athenaeum import Deliverability, deliverability_for_page, join_identifier
 from athenaeum.pii import mark_bounced
+from athenaeum.storage import resolve_store_arg
 
 
 def _person_record(contacts_root: Path, *, uid: str = "77001") -> Path:
@@ -140,8 +141,13 @@ class TestDeliverabilityContract:
         assert results == []
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose wiki is the folder *wiki* itself (athenaeum#3919)."""
+    return resolve_store_arg(wiki, "wiki_root").store
+
+
 class TestJoinIdentifierCallForms:
-    """``join_identifier`` keeps every call form it had before the store rename (athenaeum#3913)."""
+    """``join_identifier`` takes the store the wiki lives in (athenaeum#3919)."""
 
     def _world(self, tmp_path: Path) -> tuple[Path, Path, Path]:
         contacts_root, wiki_root = tmp_path / "contacts", tmp_path / "wiki"
@@ -150,17 +156,16 @@ class TestJoinIdentifierCallForms:
         assert person.exists()
         return contacts_root, wiki_root, page
 
-    def test_positional_and_old_keyword_forms_agree(self, tmp_path: Path) -> None:
+    def test_positional_and_keyword_forms_agree(self, tmp_path: Path) -> None:
         contacts_root, wiki_root, page = self._world(tmp_path)
         email = "ada@example.org"
 
-        positional = join_identifier(contacts_root, wiki_root, email)
-        old_keyword = join_identifier(contacts_root, wiki_root=wiki_root, identifier=email)
+        positional = join_identifier(contacts_root, _wiki_store(wiki_root), email)
         all_keyword = join_identifier(
-            contacts_root=contacts_root, wiki_root=wiki_root, identifier=email
+            contacts_root=contacts_root, store=_wiki_store(wiki_root), identifier=email
         )
 
-        assert positional == old_keyword == all_keyword
+        assert positional == all_keyword
         assert positional.wiki_page == page
 
     def test_store_object_form(self, tmp_path: Path, store: Any) -> None:
@@ -170,16 +175,16 @@ class TestJoinIdentifierCallForms:
     def test_missing_identifier_is_a_clear_error(self, tmp_path: Path) -> None:
         contacts_root, wiki_root, _ = self._world(tmp_path)
         with pytest.raises(TypeError, match="identifier"):
-            join_identifier(contacts_root, wiki_root=wiki_root)
+            join_identifier(contacts_root, store=_wiki_store(wiki_root))  # type: ignore[call-arg]
 
     def test_explicit_none_identifier_is_not_found_as_before(self, tmp_path: Path) -> None:
         contacts_root, wiki_root, _ = self._world(tmp_path)
-        assert join_identifier(contacts_root, wiki_root, None).reached == "identifier"  # type: ignore[arg-type]
+        assert join_identifier(contacts_root, _wiki_store(wiki_root), None).reached == "identifier"  # type: ignore[arg-type]
 
     def test_explicit_none_uid_is_none_as_before(self, tmp_path: Path) -> None:
         from athenaeum.bounce_join import wiki_page_for_uid
 
         _, wiki_root, _ = self._world(tmp_path)
-        assert wiki_page_for_uid(wiki_root, None) is None  # type: ignore[arg-type]
+        assert wiki_page_for_uid(_wiki_store(wiki_root), None) is None  # type: ignore[arg-type]
         with pytest.raises(TypeError, match="uid"):
-            wiki_page_for_uid(wiki_root)
+            wiki_page_for_uid(_wiki_store(wiki_root))  # type: ignore[call-arg]

@@ -20,6 +20,7 @@ from athenaeum.coordinate_coverage import raw_member_subject_coverage_from_clust
 from athenaeum.entity_resolution import Match
 from athenaeum.models import AutoMemoryFile, parse_frontmatter
 from athenaeum.retire import _move_eligibility
+from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.subject_population import (
     RAW_MEMBER_DOMAIN_PREFIX,
@@ -528,7 +529,7 @@ class TestReleaseAndHoldPaths:
             assert before.outcomes[0][2].verdict == "underdetermined"
 
             eligible, reason = _move_eligibility(
-                _entry_stub(), tmp_path, [a, b]
+                _entry_stub(), _wiki_store(tmp_path), [a, b]
             )
             assert eligible is False
 
@@ -556,7 +557,7 @@ class TestReleaseAndHoldPaths:
         assert len(after.outcomes) == 1
         assert after.outcomes[0][2].verdict == "specialization"
 
-        eligible, reason = _move_eligibility(_entry_stub(), tmp_path, [a, b])
+        eligible, reason = _move_eligibility(_entry_stub(), _wiki_store(tmp_path), [a, b])
         assert eligible is True
         assert reason == ""
 
@@ -608,7 +609,7 @@ class TestReleaseAndHoldPaths:
             )
 
         assert after.outcomes[0][2].verdict == "contradiction"
-        eligible, reason = _move_eligibility(_entry_stub(), tmp_path, [a, b])
+        eligible, reason = _move_eligibility(_entry_stub(), _wiki_store(tmp_path), [a, b])
         assert eligible is False
         assert "contradiction" in reason
 
@@ -628,6 +629,11 @@ def _mark_pair_stale_for_changed_hash(wiki_root: Path, a: Path, b: Path, *, lock
         [entry], id_a, new_content_hash=content_hash_for_path(a)
     )
     mark_pairs_stale(wiki_root, reasons, lock=lock)
+
+
+def _wiki_store(wiki: Path):
+    """A store whose wiki is the folder *wiki* itself (athenaeum#3919)."""
+    return resolve_store_arg(wiki, "wiki_root").store
 
 
 def _entry_stub():

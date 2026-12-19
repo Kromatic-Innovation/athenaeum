@@ -29,6 +29,7 @@ from athenaeum.librarian import (
     _write_cluster_report_and_prune,
 )
 from athenaeum.storage import facade as facade_mod
+from athenaeum.storage import resolve_store_arg
 from athenaeum.tier_movement_proposals import read_tier_movement_proposals_ledger
 from tests import unbound_writes
 from tests.test_librarian_run_phases import _rule_proposal_ctx, _rule_proposals_config
@@ -177,7 +178,8 @@ def test_tier_movement_phase_appends_its_proposal_bound(
     with record_unbound_writes() as writes:
         _run_tier_movement_proposals_phase(ctx)
     assert ctx.tier_movement_proposals_summary["proposed"] == 1
-    assert len(read_tier_movement_proposals_ledger(ctx.wiki_root)) == 1  # append
+    wiki_store = resolve_store_arg(ctx.wiki_root, "wiki_root").store
+    assert len(read_tier_movement_proposals_ledger(wiki_store)) == 1  # append
     _assert_bound(writes)
 
 

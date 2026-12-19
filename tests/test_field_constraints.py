@@ -617,8 +617,8 @@ class TestWritePathIntegrationPopulatedSchema:
         assert violations[0].field == "budget_usd"
 
 
-def test_wiki_path_inside_an_open_stores_wiki_stays_fail_open(store, tmp_path) -> None:
-    """A path under a store's wiki/ that the seam refuses loads no constraints."""
-    inside = tmp_path / "wiki" / "sub"
-    inside.mkdir(parents=True)
-    assert load_field_constraints(inside) == ()
+def test_a_store_that_names_no_wiki_stays_fail_open(store, tmp_path) -> None:
+    """A location the store lacks (``ValueError``) and an argument that is no store
+    (``AttributeError``) load no constraints: the loader fails open."""
+    assert load_field_constraints(store, location="no-such-surface") == ()
+    assert load_field_constraints(tmp_path / "wiki") == ()  # type: ignore[arg-type]

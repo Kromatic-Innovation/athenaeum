@@ -11,6 +11,7 @@ from typing import Any
 from athenaeum.auto_memory_prune import discover_auto_pages
 from athenaeum.claude_code_lifecycle import _config_lines, drift_report, sidecar_context
 from athenaeum.memory_class_backfill import build_backfill_report, discover_wiki_pages
+from athenaeum.storage import resolve_store_arg
 
 
 def _wiki(root: Path) -> Path:
@@ -23,8 +24,8 @@ def _wiki(root: Path) -> Path:
 
 def test_discover_auto_pages_store_matches_path(store: Any, tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
-    assert discover_auto_pages(store) == discover_auto_pages(wiki) == [wiki / "auto-one.md"]
-    assert discover_auto_pages(wiki_root=wiki) == [wiki / "auto-one.md"]
+    by_path = discover_auto_pages(resolve_store_arg(wiki, "wiki_root").store)
+    assert discover_auto_pages(store) == by_path == [wiki / "auto-one.md"]
 
 
 def test_discover_wiki_pages_store_matches_path(store: Any, tmp_path: Path) -> None:

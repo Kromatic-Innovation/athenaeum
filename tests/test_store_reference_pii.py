@@ -29,7 +29,7 @@ from athenaeum.pii_verdicts import (
     record_is_pii,
     record_not_pii,
 )
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 
 VALUE = "user@example-ssh-host.test"
@@ -141,7 +141,8 @@ def test_person_hints_take_a_store(store: Any, wiki: Path, tmp_path: Path) -> No
     people = PersonRegistry(wiki)
     config = {"owner": {"uid": OWNER_UID}}
     by_store = build_person_hints(raw, store, index, people, config)
-    by_path = build_person_hints(raw, wiki, index, people, config)
+    wiki_store = resolve_store_arg(wiki, "wiki_root").store
+    by_path = build_person_hints(raw, wiki_store, index, people, config)
     assert [c["uid"] for c in by_store.candidates] == ["alice001"]
     assert by_store.candidates == by_path.candidates
 

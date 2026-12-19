@@ -142,10 +142,11 @@ def retire(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     _import_pipeline()
     from athenaeum.request_context import acting_as
     from athenaeum.retire import run_retire_pass
+    from athenaeum.storage import facade_for
 
     def go() -> None:
         with acting_as(_caller()):
-            run_retire_pass([], root, config=config)
+            run_retire_pass([], facade_for(root, config), config=config)
 
     with _held(root, config), guard.active():
         return run_entry(go)

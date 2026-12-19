@@ -49,7 +49,7 @@ from typing import TYPE_CHECKING
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL, resolve_model
 
 if TYPE_CHECKING:
-    from athenaeum import storage
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -147,10 +147,9 @@ def extract_topics(
     timeout: float = 3.0,
     config: dict[str, object] | None = None,
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade | None = None,
     previous_user: str = "",
     assistant_reply: str = "",
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[str]:
     """Extract substantive search topics from a user prompt.
 
@@ -164,7 +163,7 @@ def extract_topics(
         config: Optional resolved athenaeum.yaml dict (issue athenaeum#232) — routes
             ``models.topic`` to the call. ``None`` keeps env > code-default
             resolution.
-        store: When supplied (or the legacy ``wiki_root=``), the spend ledger below
+        store: When supplied, the spend ledger below
             resolves behind the seam (issue athenaeum#980 AC4); omitted, resolution is unchanged
             from before that issue.
         previous_user: The previous user message, already cut to length
@@ -292,19 +291,8 @@ def extract_topics(
     # (a real SDK response always does) — never a phantom zero-token row.
     if _usage is not None:
         try:
-            from athenaeum import push_metrics, spend, storage
+            from athenaeum import push_metrics, spend
             from athenaeum.models import TokenUsage
-
-            wiki_arg: "storage.StoreArg | None" = None
-            if store is not None or wiki_root is not None:
-                res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-                # The store for the default wiki; a surface's root stays a path
-                # (athenaeum#3919).
-                wiki_arg = (
-                    res.store
-                    if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-                    else storage.legacy_path(res, "wiki_root")
-                )
 
             _u = TokenUsage()
             _u.add(
@@ -324,7 +312,7 @@ def extract_topics(
                 # returns "" for absent).
                 session_id=push_metrics.resolve_session_id() or None,
                 config=config,
-                wiki_root=wiki_arg,
+                store=store,
             )
         except Exception:
             # Issue athenaeum#540 (L19): the swallow is correct (a ledger hiccup must not

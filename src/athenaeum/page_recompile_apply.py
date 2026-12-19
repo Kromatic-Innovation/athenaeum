@@ -1279,7 +1279,7 @@ def compute_apply(
         surface's ``opaque_filenames`` choice to *entity* (athenaeum#3077)."""
         try:
             dest = destination_for_new_entity(
-                entity, config, wiki_path.parent, entity_type=entity_type
+                entity, config, storage.as_store(wiki_path.parent), entity_type=entity_type
             )
             # athenaeum#3174: a name the vault already holds is an update
             # there; the lookup runs in the vault only.

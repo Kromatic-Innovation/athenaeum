@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -27,7 +28,7 @@ from athenaeum.person_hints import (
     cap_hint_claims,
 )
 from athenaeum.person_registry import PersonRegistry
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, resolve_store_arg
 from athenaeum.tiers import (
     PERSON_HINT_CLASSIFY_PROMPT,
     PERSON_HINT_OWNER_CLASSIFY_PROMPT,
@@ -87,6 +88,11 @@ def _corpus(tmp_path: Path, content_reader) -> tuple[Path, Path, EntityIndex, Pe
     return wiki, owner_page, load_entity_index(wiki, reader=content_reader), PersonRegistry(wiki)
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose wiki is the folder *wiki* itself (athenaeum#3919)."""
+    return resolve_store_arg(wiki, "wiki_root").store
+
+
 def _ops(text: str) -> str:
     return json.dumps({"ops": [{"op": "append_section", "text": text}], "adds_new_claim": True})
 
@@ -97,7 +103,7 @@ class TestCandidateHelper:
         raw = _raw(
             tmp_path / "raw" / "s" / "a.md", "I prefer short emails.", content_reader=content_reader
         )
-        hs = build_person_hints(raw, wiki, index, registry, CONFIG)
+        hs = build_person_hints(raw, _wiki_store(wiki), index, registry, CONFIG)
         assert [c["uid"] for c in hs.candidates] == [OWNER_UID]
         assert hs.candidates[0]["role"] == "owner"
         assert hs.owner_uid == OWNER_UID
@@ -115,11 +121,11 @@ class TestCandidateHelper:
             "Met " + ", ".join(names) + ".",
             content_reader=content_reader,
         )
-        hs = build_person_hints(raw, wiki, index, registry, CONFIG)
+        hs = build_person_hints(raw, _wiki_store(wiki), index, registry, CONFIG)
         assert len(hs.candidates) == PERSON_HINT_MAX_CANDIDATES + 1
         assert hs.candidates[-1]["uid"] == OWNER_UID
         # Without an owner the cap alone applies.
-        plain = build_person_hints(raw, wiki, index, registry, None)
+        plain = build_person_hints(raw, _wiki_store(wiki), index, registry, None)
         assert len(plain.candidates) == PERSON_HINT_MAX_CANDIDATES
         assert plain.owner_uid is None
 
@@ -132,7 +138,7 @@ class TestCandidateHelper:
             "Riley Quill decided to ship Friday.",
             content_reader=content_reader,
         )
-        hs = build_person_hints(raw, wiki, index, registry, CONFIG)
+        hs = build_person_hints(raw, _wiki_store(wiki), index, registry, CONFIG)
         assert [c["uid"] for c in hs.candidates] == [OWNER_UID]
         assert hs.candidates[0]["role"] == "owner"
 
@@ -142,7 +148,7 @@ class TestCandidateHelper:
             tmp_path / "raw" / "s" / "a.md", "I prefer short emails.", content_reader=content_reader
         )
         for cfg in (None, {}, {"owner": {"aliases": ["Riley Quill"]}}):
-            hs = build_person_hints(raw, wiki, index, registry, cfg)
+            hs = build_person_hints(raw, _wiki_store(wiki), index, registry, cfg)
             assert hs.candidates == [] and hs.owner_uid is None
 
     def test_owner_without_a_page_is_not_offered(self, tmp_path: Path, content_reader) -> None:
@@ -152,7 +158,11 @@ class TestCandidateHelper:
             tmp_path / "raw" / "s" / "a.md", "I prefer short emails.", content_reader=content_reader
         )
         hs = build_person_hints(
-            raw, wiki, load_entity_index(wiki, reader=content_reader), PersonRegistry(wiki), CONFIG
+            raw,
+            _wiki_store(wiki),
+            load_entity_index(wiki, reader=content_reader),
+            PersonRegistry(wiki),
+            CONFIG,
         )
         assert hs.candidates == []
 
@@ -161,7 +171,7 @@ class TestCandidateHelper:
         raw = _raw(
             tmp_path / "raw" / "s" / "a.md", "I prefer short emails.", content_reader=content_reader
         )
-        hs = build_person_hints(raw, wiki, index, None, CONFIG)
+        hs = build_person_hints(raw, _wiki_store(wiki), index, None, CONFIG)
         assert [c["uid"] for c in hs.candidates] == [OWNER_UID]
 
     def test_structured_jsonl_machine_records_get_no_owner(
@@ -173,7 +183,7 @@ class TestCandidateHelper:
             '{"email": "x@example.com"}\n',
             content_reader=content_reader,
         )
-        assert build_person_hints(raw, wiki, index, registry, CONFIG).candidates == []
+        assert build_person_hints(raw, _wiki_store(wiki), index, registry, CONFIG).candidates == []
 
     def test_owner_claim_exempt_from_fanout_cap(self) -> None:
         def claim(uid: str) -> ClassifiedEntity:

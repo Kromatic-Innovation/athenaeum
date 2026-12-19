@@ -32,6 +32,7 @@ from athenaeum.contradictions import ContradictionResult
 from athenaeum.live_session_guard import marker_path, record_session_end
 from athenaeum.merge import MergedWikiEntry
 from athenaeum.retire import HOLD_LIVE_SESSION, MOVE, run_retire_pass
+from athenaeum.storage import facade_for
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -128,7 +129,7 @@ class TestLiveTranscriptHolds:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -165,7 +166,7 @@ class TestAgedTranscriptMoves:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -187,7 +188,7 @@ class TestAgedTranscriptMoves:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -230,7 +231,7 @@ class TestSessionEndMarkerReleasesHold:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -260,7 +261,7 @@ class TestSessionEndMarkerReleasesHold:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -302,7 +303,7 @@ class TestMultiSessionScope:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -340,7 +341,7 @@ class TestMultiSessionScope:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -370,7 +371,7 @@ class TestUnknownOwnerFallsBackToQuietWindow:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -448,7 +449,7 @@ class TestRecoveredOwnerMarker:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -470,7 +471,7 @@ class TestRecoveredOwnerMarker:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -493,7 +494,7 @@ class TestGuardOptOut:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -517,7 +518,7 @@ class TestGuardOptOut:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, config),
             config=config,
             projects_root=projects_root,
             cache_dir=cache_dir,
@@ -539,7 +540,7 @@ class TestRunSummaryAndDryRunNameHeldFiles:
 
         report = run_retire_pass(
             [entry],
-            kr,
+            facade_for(kr, _config()),
             config=_config(),
             dry_run=True,
             projects_root=projects_root,

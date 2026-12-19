@@ -118,14 +118,13 @@ from athenaeum.storage import (
     intake_roots_in_use,
     load_config,
     local,
-    open_store,
     put_undo,
     repository,
     require_writable_paths,
     undo_operation,
 )
 from athenaeum.transcript_verify import default_projects_root, verify_user_stated
-from athenaeum.verdicts import _wiki_arg, get_verdict_status, make_pair_key, page_id_for_path
+from athenaeum.verdicts import get_verdict_status, make_pair_key, page_id_for_path
 
 log = logging.getLogger(__name__)
 
@@ -193,11 +192,9 @@ class RetireReport:
     held_live_session: list[str] = field(default_factory=list)
 
 
-def _repository(store: storage.StoreArg) -> Repository:
+def _repository(store: StorageFacade) -> Repository:
     """The repository that holds the store's directory; :class:`HistoryError` when there is none."""
-    knowledge_path = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root"), "knowledge_root"
-    )
+    knowledge_path = store.directory()
     repo = repository(knowledge_path)
     if repo is None:
         raise HistoryError(f"{knowledge_path} is not inside a git repository")
@@ -205,7 +202,7 @@ def _repository(store: storage.StoreArg) -> Repository:
 
 
 def _commit_paths_if_staged(
-    store: storage.StoreArg, rel_paths: list[str], message: str
+    store: StorageFacade, rel_paths: list[str], message: str
 ) -> bool:
     """Stage ONLY ``rel_paths`` and commit iff that produces staged changes.
 
@@ -221,9 +218,7 @@ def _commit_paths_if_staged(
     # athenaeum#3178: a raw file neither screened nor processed is never staged;
     # the screened text of the rest is what the provenance snapshot commits
     # (``Repository.commit_paths`` leaves the held ones out).
-    knowledge_path = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root"), "knowledge_root"
-    )
+    knowledge_path = store.directory()
     made = _repository(store).commit_paths(
         [knowledge_path / rel for rel in rel_paths], message
     )
@@ -233,15 +228,13 @@ def _commit_paths_if_staged(
     return True
 
 
-def _prune_empty_dirs(store: storage.StoreArg, rel_paths: list[str]) -> None:
+def _prune_empty_dirs(store: StorageFacade, rel_paths: list[str]) -> None:
     """Remove each directory the removal of *rel_paths* left empty, up to the store's root.
 
     ``git rm`` does this as it removes a file; a plain delete does not, so the history
     path does it by hand to leave the tree as ``git rm`` did.
     """
-    root = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root"), "knowledge_root"
-    )
+    root = store.directory()
     view = dir_view(root)
     for rel in rel_paths:
         parts = Path(rel).parent.parts
@@ -271,7 +264,7 @@ def _hold_after_page_conflict(
 
 
 def _move_eligibility(
-    entry: MergedWikiEntry, store: storage.StoreArg, members: list[Path]
+    entry: MergedWikiEntry, store: StorageFacade, members: list[Path]
 ) -> tuple[bool, str]:
     """Decide whether a cluster may be MOVED, and the HOLD reason if not.
 
@@ -333,13 +326,12 @@ def _move_eligibility(
         # note above.
         return True, ""
 
-    wres = storage.merge_legacy(store, kind="wiki_root")
-    wiki_root = storage.legacy_path(wres, "wiki_root")
+    wiki_root = store.directory("wiki")
     for member_a, member_b in combinations(members, 2):
         id_a = page_id_for_path(member_a, root=wiki_root)
         id_b = page_id_for_path(member_b, root=wiki_root)
         pair_key = make_pair_key(id_a, id_b)
-        status = get_verdict_status(_wiki_arg(wres, wiki_root), pair_key)
+        status = get_verdict_status(store, pair_key)
 
         if not status["decided"]:
             # No ledger row at all. Indistinguishable, from this read alone,
@@ -444,7 +436,7 @@ def _unaccounted_sidecar_text(sidecar_path: Path, parsed_raw_blocks: list[str]) 
     return remainder
 
 
-def _unresolved_pending_text(store: storage.StoreArg) -> str:
+def _unresolved_pending_text(store: StorageFacade) -> str:
     """Concatenated raw-block text of pending-confirmation entries still IN FLIGHT.
 
     Quine S1: the retire decision must also respect prior-run human
@@ -488,7 +480,7 @@ def _unresolved_pending_text(store: storage.StoreArg) -> str:
     blank out the other's holds.
     """
     parts: list[str] = []
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+    wiki_root = store.directory("wiki")
     questions_path = wiki_root / "_pending_questions.md"
     try:
         pending_questions = parse_pending_questions(questions_path)
@@ -810,7 +802,7 @@ def _repo_members(
 
 
 def _delete_in_intake_root(
-    store: storage.StoreArg, root: IntakeRoot, name: str
+    store: StorageFacade, root: IntakeRoot, name: str
 ) -> None:
     """Delete *name* from the declared intake root *root*, through the root's own directory.
 
@@ -820,9 +812,7 @@ def _delete_in_intake_root(
     that directory still is the one the root was pinned to. A link stored in the root is
     removed itself, never followed.
     """
-    knowledge_path = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root"), "knowledge_root"
-    )
+    knowledge_path = store.directory()
     if not intake_root_leads_to(knowledge_path, root):
         raise HistoryError(
             f"refusing to retire {name!r}: {root.target} is no longer the directory "
@@ -874,9 +864,8 @@ def _keep_after_failed_delete(
 @undo_operation()
 def run_retire_pass(
     entries: list[MergedWikiEntry],
-    knowledge: storage.StoreArg | None = None,
+    knowledge: StorageFacade,
     *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     config: dict[str, object] | None = None,
     dry_run: bool = False,
     projects_root: Path | None = None,
@@ -896,8 +885,7 @@ def run_retire_pass(
             contradiction flag (the C4 detector that used to set one is
             retired — issue athenaeum#1256).
         knowledge: The knowledge store (``wiki/`` + ``raw/`` + ``.git`` live
-            in its directory); a path to the directory is still accepted, as
-            is the old ``knowledge_root=`` keyword. Named ``knowledge`` rather
+            in its directory). Named ``knowledge`` rather
             than ``store`` because *store* below is the injectable pass store.
         config: Optional resolved ``athenaeum.yaml`` dict; resolves the intake
             roots used to map ``member_paths`` back to live files.
@@ -908,7 +896,7 @@ def run_retire_pass(
             :func:`verify_user_stated`.
         store: The store the pass reads, removes through and (on a versioned
             store) commits to, injectable for tests. Defaults to the store
-            opened over *knowledge_root*. Its history, or the lack of one, no
+            the *knowledge* store. Its history, or the lack of one, no
             longer gates the pass: every raw file is copied to the shared undo
             area under *cache_dir* before it is removed (athenaeum#3618).
         live_session_guard: Issue athenaeum#1728 opt-out for the live-session guard
@@ -933,8 +921,7 @@ def run_retire_pass(
         moved, held, and committed.
     """
     report = RetireReport(dry_run=dry_run)
-    res = storage.merge_legacy(knowledge, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    knowledge_path = knowledge.directory()
     resolved_config = config if config is not None else load_config(knowledge_path)
     indexed_roots = resolve_extra_intake_roots(knowledge_path, config=resolved_config)
     wiki_root = knowledge_path / "wiki"
@@ -944,7 +931,7 @@ def run_retire_pass(
     # repository, so no commit holds it and no index beside it is rewritten.
     declared_roots = intake_roots_in_use(resolved_config, kr)
     outside: dict[Path, tuple[IntakeRoot, str]] = {}
-    pending_text = _unresolved_pending_text(res.store)
+    pending_text = _unresolved_pending_text(knowledge)
 
     # Issue athenaeum#1728: resolve the live-session guard (explicit arg > yaml
     # `librarian.live_session_guard` > default ON) once, up front, so every
@@ -983,7 +970,7 @@ def run_retire_pass(
     for entry in entries:
         members = _resolve_members(entry, indexed_roots)
 
-        eligible, hold_reason = _move_eligibility(entry, res.store, members)
+        eligible, hold_reason = _move_eligibility(entry, knowledge, members)
         if not eligible:
             # HOLD: contradictory OR a degraded/absent verdict — a delete must
             # never race a pending confirmation, and a degraded verdict is not
@@ -1102,11 +1089,7 @@ def run_retire_pass(
 
     if store is None:
         # A store the caller passed as the knowledge argument is the pass's store.
-        store = (
-            res.store
-            if isinstance(knowledge, StorageFacade)
-            else open_store(resolved_config, knowledge_path)
-        )
+        store = knowledge
     # Git history is the medium's own backup where the store has it: the snapshot and
     # commit below stay on a versioned store. It is not a gate: a store with no history
     # is retired like any other, with the shared undo copy as its restore point.
@@ -1163,7 +1146,7 @@ def run_retire_pass(
         # A held raw file is left out of the snapshot (athenaeum#3178) and is not refused
         # for it: its restore point is the undo copy taken before it is removed.
         _commit_paths_if_staged(
-            res.store,
+            knowledge,
             snapshot_rel + index_backup_rel,
             "librarian: auto-memory raw intake provenance snapshot",
         )
@@ -1226,7 +1209,7 @@ def run_retire_pass(
     if use_git and del_rel:
         untracked_rel = {
             path
-            for code, path in _repository(res.store).status(del_rel)
+            for code, path in _repository(knowledge).status(del_rel)
             if code == "??"
         }
     # A delete never follows a symlink: a link is removed itself, and the view refuses a
@@ -1244,12 +1227,12 @@ def run_retire_pass(
         for member in (m for m in members if m in outside):
             root, name = outside[member]
             try:
-                _delete_in_intake_root(kr, root, name)
+                _delete_in_intake_root(knowledge, root, name)
             except Exception as exc:  # noqa: BLE001 - one failed delete must not abort the pass
                 _keep_after_failed_delete(report, entry, member, exc)
     if use_git:
         # ``git rm`` pruned every directory it left empty, and so does this.
-        _prune_empty_dirs(kr, del_rel)
+        _prune_empty_dirs(knowledge, del_rel)
     # Issue athenaeum#2736: ``git rm`` prunes every directory it leaves empty --
     # including the configured intake root itself (``raw/auto-memory``) once its
     # last scope is retired. A missing root then reads as a misconfiguration
@@ -1288,7 +1271,7 @@ def run_retire_pass(
     # recoverable commit). Scoped staging (Quine C2): exactly the deleted members,
     # the wiki entries and the indexes we rewrote, not ``-A``.
     if use_git:
-        made = _repository(res.store).commit_paths(
+        made = _repository(knowledge).commit_paths(
             [
                 kr / rel
                 for rel in (*del_rel, *wiki_rel, *index_rel)

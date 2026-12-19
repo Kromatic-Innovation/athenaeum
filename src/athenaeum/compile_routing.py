@@ -83,6 +83,7 @@ from athenaeum.storage import BackendKeyError, local, read_file
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from athenaeum.models import EntityIndex, RawFile
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -176,10 +177,9 @@ def resolve_correspondent_page(
     ref: CorrespondentRef,
     *,
     index: "EntityIndex",
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     excluded_index: Any | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path | None:
     """The person page *ref*'s address resolves to, or ``None``.
 
@@ -210,7 +210,6 @@ def resolve_correspondent_page(
             index=index,
             registry_entities={},
             store=store,
-            knowledge_root=knowledge_root,
             config=config,
             excluded_index=excluded_index,
         )
@@ -247,10 +246,10 @@ def resolved_correspondent_uid(
     raw: "RawFile | None",
     *,
     index: "EntityIndex",
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     excluded_index: Any | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> str:
     """The uid *raw*'s named correspondent resolves to, or ``""``.
 
@@ -276,26 +275,21 @@ def resolved_correspondent_uid(
     ref = correspondent_from_raw(raw)
     if not ref.address:
         return ""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
+    wiki = store.directory("wiki", location=location)
     # athenaeum#3919: the store itself when its root is the wiki's parent; a store over
-    # the wiki directory alone is not the knowledge root, so that case keeps the path.
+    # the wiki directory alone (or a surface) is not the knowledge root, so that case
+    # takes the store of the wiki's parent.
     if (
-        res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        and res.store.directory() == wiki.parent
-        and res.store.directory("wiki") == wiki
+        location in (None, storage.DEFAULT_ADAPTER_NAME)
+        and store.directory() == wiki.parent
+        and store.directory("wiki") == wiki
     ):
-        resolved = resolve_correspondent_page(
-            ref, index=index, store=res.store, config=config, excluded_index=excluded_index
-        )
+        root_store = store
     else:
-        resolved = resolve_correspondent_page(
-            ref,
-            index=index,
-            knowledge_root=wiki.parent,
-            config=config,
-            excluded_index=excluded_index,
-        )
+        root_store = storage.as_store(wiki.parent)
+    resolved = resolve_correspondent_page(
+        ref, index=index, store=root_store, config=config, excluded_index=excluded_index
+    )
     if resolved is None:
         return ""
     return page_uid(resolved)

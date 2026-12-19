@@ -65,7 +65,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
@@ -73,6 +73,9 @@ from athenaeum.ledger_records import kind_ids as _kind_ids
 from athenaeum.ledger_records import resolved_ids as _resolved_ids
 from athenaeum.storage import local as _local_storage
 from athenaeum.usage_report import ClaimUsage, compute_usage_report
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -96,26 +99,9 @@ PROPOSED_ACTION_ADVISORY_REVIEW = "advisory-review"
 _RETIRED_TIER_TOKENS: frozenset[str] = frozenset({"hot", "warm", "cold", "refused"})
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
-    """What a function that resolved its wiki to *res* hands the next store-taking function
-    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
-    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would
-    drop it."""
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
-def default_tier_movement_proposals_ledger_path(
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
-) -> Path:
-    """Default ledger path: ``<wiki_root>/_tier_movement_proposals.jsonl``."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    return Path(wiki_dir) / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
+def default_tier_movement_proposals_ledger_path(store: StorageFacade) -> Path:
+    """Default ledger path: ``<store's wiki>/_tier_movement_proposals.jsonl``."""
+    return store.directory("wiki") / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
 
 
 def proposal_item_id(usage: ClaimUsage, *, window_days: int) -> str:
@@ -144,16 +130,15 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_tier_movement_proposals_ledger(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed ledger record, tolerating a torn trailing line."""
     target = (
         ledger_path
         if ledger_path is not None
-        else default_tier_movement_proposals_ledger_path(store, wiki_root=wiki_root)
+        else default_tier_movement_proposals_ledger_path(store)
     )
     try:
         raw_bytes = storage.read_file(target)
@@ -177,15 +162,12 @@ def read_tier_movement_proposals_ledger(
 
 
 def list_pending_tier_movement_proposals(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Drafted tier-movement proposals awaiting ratification."""
-    records = read_tier_movement_proposals_ledger(
-        store, ledger_path=ledger_path, wiki_root=wiki_root
-    )
+    records = read_tier_movement_proposals_ledger(store, ledger_path=ledger_path)
     resolved = _resolved_ids(records)
     return [
         r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) not in resolved
@@ -273,14 +255,14 @@ class TierMovementProposalRunSummary:
 
 def run_tier_movement_proposal_drafting(
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     cache_dir: Path | None = None,
     config: dict[str, Any] | None = None,
     usages: dict[str, ClaimUsage] | None = None,
     ledger_path: Path | None = None,
     dry_run: bool = False,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> TierMovementProposalRunSummary:
     """Detect + draft: usage records crossing the configured threshold ->
     drafted, ledgered proposals.
@@ -302,10 +284,13 @@ def run_tier_movement_proposal_drafting(
 
     *dry_run* (default ``False``): drafts are computed and returned in the
     summary but NOT appended to the ledger.
+
+    *location*: the surface whose wiki the run drafts for (``None``: the store's
+    default wiki). A surface keeps its ledger at its own root.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(res, "wiki_root")
-    wiki = _wiki_arg(res, wiki_dir)
+    wiki_dir = store.directory("wiki", location=location)
+    # The store for the default wiki; a surface's root stays a path (athenaeum#3919).
+    wiki: Any = store if location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
     from athenaeum.config import (
         resolve_tier_movement_proposals_enabled,
         resolve_tier_movement_pushed_min,
@@ -326,7 +311,12 @@ def run_tier_movement_proposal_drafting(
         since = reference_now - timedelta(days=window_days)
         usages = compute_usage_report(cache_dir=cache_dir, since=since, store=wiki)
 
-    records = read_tier_movement_proposals_ledger(wiki, ledger_path=ledger_path)
+    target = (
+        ledger_path
+        if ledger_path is not None
+        else wiki_dir / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
+    )
+    records = read_tier_movement_proposals_ledger(store, ledger_path=target)
     resolved_ids = _resolved_ids(records)
     rejected_ids = _kind_ids(records, REJECT_KIND)
     pending_ids = {
@@ -334,12 +324,6 @@ def run_tier_movement_proposal_drafting(
         for r in records
         if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) not in resolved_ids
     }
-
-    target = (
-        ledger_path
-        if ledger_path is not None
-        else default_tier_movement_proposals_ledger_path(wiki)
-    )
 
     for usage in usages.values():
         summary.candidates_seen += 1

@@ -1548,7 +1548,9 @@ def process_batch_run(
             # Issue athenaeum#2653: person-hint candidates (literal registry hits
             # plus the owner's reserved slot) from the SAME helper the sync
             # transport uses, so both decide identically on the same input.
-            st.hint_set = build_person_hints(raw, wiki_arg, index, person_registry, config)
+            st.hint_set = build_person_hints(
+                raw, wiki_res.store, index, person_registry, config, location=wiki_res.location
+            )
             # Issue athenaeum#662: filter junk-name matches before they cost a tier-3 call.
             st.matched = tier1_programmatic_match(raw, index, config=config)
             # Issue athenaeum#1866: a uid that is a hint candidate must not ALSO
@@ -1722,7 +1724,14 @@ def process_batch_run(
         if st.hint_set is None:
             # A state rebuilt from a resume handle: recompute (deterministic on
             # the same raw + corpus) so the parse sees the same candidate set.
-            st.hint_set = build_person_hints(st.raw, wiki_arg, index, person_registry, config)
+            st.hint_set = build_person_hints(
+                st.raw,
+                wiki_res.store,
+                index,
+                person_registry,
+                config,
+                location=wiki_res.location,
+            )
         _hint_candidates = st.hint_set.candidates or None
         if st.classified is not None:
             # Issue athenaeum#1175: produced synchronously at assembly, already
@@ -2623,7 +2632,8 @@ def process_batch_run(
                 correspondent_uid=resolved_correspondent_uid(
                     st.raw,
                     index=index,
-                    store=wiki_arg,
+                    store=wiki_res.store,
+                    location=wiki_res.location,
                     config=resolved_config,
                     excluded_index=None,
                 ),
@@ -2711,7 +2721,9 @@ def process_batch_run(
             _create_vaults: list[str | None] = []
             for _e in new_entities:
                 try:
-                    _dest = destination_for_new_entity(_e, resolved_config, root_arg)
+                    _dest = destination_for_new_entity(
+                        _e, resolved_config, storage.as_store(root_arg)
+                    )
                     _create_roots.append(_dest.root)
                     # athenaeum#3174: a name already held in the vault is an
                     # update there, not a second page; keep the raw.
