@@ -595,6 +595,17 @@ def _safe_previous_turn(transcript_path: str, prompt: str) -> Any:
         return None
 
 
+def _wiki_store(root: Path) -> storage.StorageFacade | None:
+    """The detached store over the knowledge root *root* the per-turn recall reads parent and
+    neighbour pages through (athenaeum#3919): nothing is opened or written. The hook must
+    never fail on it, so a store that cannot be built is ``None`` -- no parent names and no
+    neighbours this turn, the same as a caller that passes none."""
+    try:
+        return storage.as_store(root.expanduser())
+    except Exception:  # noqa: BLE001 -- fail-safe axis: never block the prompt
+        return None
+
+
 def _recall_for_turn(
     prompt: str, session_id: str, transcript_path: str, **kwargs: Any
 ) -> dict[str, Any] | None:
@@ -961,13 +972,13 @@ def _run_hook(argv: list[str] | None = None) -> int:
     try:
         cache_dir = resolve_cache_dir(None)
         _load_config_env(cache_dir)
-        # Issue athenaeum#2538 (AC8): a pure Path computation, no I/O -- the
-        # actual read (if any) happens lazily, inside
+        # Issue athenaeum#2538 (AC8): the store over the knowledge root (see
+        # `_wiki_store`); the actual read (if any) happens lazily, inside
         # `context._resolve_parent_names`, only for a final candidate that
         # carries a `parent:` key. Threading this through is what lets the
         # per-turn bullet name a child's parent at all; omitting it would
         # leave the mechanism wired to nothing (`build_context` defaults
-        # `wiki_root=None`, its pre-existing no-op).
+        # `store=None`, its pre-existing no-op).
         # Issue athenaeum#3096: the knowledge root is the configured
         # `KNOWLEDGE_ROOT` (process env, or the cache `config.env` just
         # loaded -- the same variable the shell hook reads), so this MUST sit
@@ -977,7 +988,6 @@ def _run_hook(argv: list[str] | None = None) -> int:
         # forbids ANY `ast.BinOp` in this source, and `Path.__truediv__`
         # parses as exactly that.
         knowledge_root = Path(os.environ.get("KNOWLEDGE_ROOT") or DEFAULT_KNOWLEDGE_ROOT)
-        wiki_root = knowledge_root.expanduser().joinpath("wiki")
 
         # Read stdin exactly once, before anything else below — the witness
         # call (issue athenaeum#2149) needs the raw text even on a turn the
@@ -1055,7 +1065,7 @@ def _run_hook(argv: list[str] | None = None) -> int:
                     os.environ.get("SEARCH_BACKEND") or resolve_search_backend(None)
                 ),
                 n=_resolve_recall_cap_ceiling(),
-                wiki_root=wiki_root,
+                store=_wiki_store(knowledge_root),
                 injected_patterns=_INJECTED_TEXT_PATTERNS,
             )
             if envelope is not None:

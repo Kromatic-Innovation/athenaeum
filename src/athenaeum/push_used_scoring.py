@@ -82,12 +82,14 @@ import random
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_cache_dir
 from athenaeum.storage import local
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Schema version stamped on the sample worksheet, the label file, and the
 #: score report written by this module. Independent of
@@ -282,8 +284,7 @@ def stratified_sample_pushed_pages(
     cache_dir: Path | None = None,
     *,
     n_per_stratum: int,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: StorageFacade | None = None,
     session_population: Mapping[str, str] | None = None,
     short_max: int = DEFAULT_SHORT_MAX_PUSHES,
     medium_max: int = DEFAULT_MEDIUM_MAX_PUSHES,
@@ -324,7 +325,7 @@ def stratified_sample_pushed_pages(
     """
     from athenaeum import push_metrics
 
-    records = push_metrics.read_push_records(cache_dir, store=store, wiki_root=wiki_root)
+    records = push_metrics.read_push_records(cache_dir, store=store)
     known_session_ids = {
         sid for r in records if isinstance(sid := r.get("session_id"), str) and sid
     }
@@ -698,8 +699,7 @@ def compute_heuristic_verdicts(
     *,
     cache_dir: Path | None = None,
     projects_root: Path | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: StorageFacade | None = None,
 ) -> dict[tuple[str, str], bool | None]:
     """Compute the `used` heuristic's verdict for every labelled page by
     calling the REAL :func:`athenaeum.push_metrics.determine_references` —
@@ -726,7 +726,6 @@ def compute_heuristic_verdicts(
             cache_dir=cache_dir,
             projects_root=projects_root,
             store=store,
-            wiki_root=wiki_root,
         )
         referenced_by_session[session_id] = set(result.referenced_ids) if result else None
 
@@ -743,8 +742,7 @@ def score_against_heuristic(
     *,
     cache_dir: Path | None = None,
     projects_root: Path | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: StorageFacade | None = None,
     confidence: float = DEFAULT_CONFIDENCE_LEVEL,
 ) -> ScoreReport:
     """Score *labels* against the REAL `used` heuristic end to end:
@@ -757,7 +755,7 @@ def score_against_heuristic(
     independent of ledger/transcript fixtures.
     """
     verdicts = compute_heuristic_verdicts(
-        labels, cache_dir=cache_dir, projects_root=projects_root, store=store, wiki_root=wiki_root
+        labels, cache_dir=cache_dir, projects_root=projects_root, store=store
     )
     return score_labels(labels, verdicts, confidence=confidence)
 

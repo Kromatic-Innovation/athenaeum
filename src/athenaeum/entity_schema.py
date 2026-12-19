@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from athenaeum import storage
 from athenaeum.models import (
@@ -41,8 +42,10 @@ from athenaeum.models import (
 )
 from athenaeum.page_relations import is_hidden_split_child
 from athenaeum.pii import CONTACT_FRONTMATTER_FIELDS
-from athenaeum.schema_text import _MISSING, _wiki_path
 from athenaeum.schemas import KNOWN_TYPES
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: The set of frontmatter field NAMES this module will never report in an
 #: :class:`EntityClassInfo.fields` tuple, even though the corpus may carry
@@ -74,11 +77,9 @@ class EntityClassInfo:
 
 
 def declared_entity_classes(
-    store: storage.StoreArg = _MISSING,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: StorageFacade, *, location: str | None = None
 ) -> frozenset[str]:
-    """Return the declared entity classes from ``<wiki_root>/_schema/types.md``.
+    """Return the declared entity classes from the store's wiki ``_schema/types.md``.
 
     Public because it is the CHEAP half of :func:`resolve_entity_classes`
     (issue athenaeum#1194): it reads exactly one small file, where the full
@@ -95,21 +96,21 @@ def declared_entity_classes(
     """
     from athenaeum.storage import content_reader_for, load_schema_list
 
-    root = _wiki_path(store, wiki_root)
+    root = store.directory("wiki", location=location)
     schema_dir = root / "_schema"
     declared = load_schema_list(content_reader_for(root.parent), schema_dir, "types.md")
     return frozenset(declared) if declared else frozenset(KNOWN_TYPES)
 
 
 def resolve_entity_classes(
-    store: storage.StoreArg = _MISSING,
+    store: StorageFacade,
     *,
     include_split: bool = False,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> tuple[EntityClassInfo, ...]:
     """Return every entity class this deployment declares and/or observes.
 
-    A single flat scan of ``wiki_root`` (same shallow, underscore-excluding
+    A single flat scan of the store's wiki (same shallow, underscore-excluding
     convention as :class:`athenaeum.models.EntityIndex`) computes, per class:
     the live page count, whether it is declared in ``types.md``, whether at
     least one page observes it, and the union of frontmatter field KEYS its
@@ -131,9 +132,8 @@ def resolve_entity_classes(
     shape (this backs both the ``recall`` tool schema and the schema-query
     tool — both want a stable order).
     """
-    root = _wiki_path(store, wiki_root)
-    # athenaeum#3919: the arguments as given, not the directory they resolved to.
-    declared = declared_entity_classes(store, wiki_root=wiki_root)
+    root = store.directory("wiki", location=location)
+    declared = declared_entity_classes(store, location=location)
     counts: dict[str, int] = {}
     fields: dict[str, set[str]] = {}
 
@@ -192,10 +192,10 @@ _RESOLVED_CACHE: dict[
 
 
 def resolve_entity_classes_cached(
-    store: storage.StoreArg = _MISSING,
+    store: StorageFacade,
     *,
     include_split: bool = False,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> tuple[EntityClassInfo, ...]:
     """Memoized :func:`resolve_entity_classes`, for long-lived processes.
 
@@ -216,14 +216,14 @@ def resolve_entity_classes_cached(
     the pre-athenaeum#1194 compute-once-at-construction behavior: a ``types.md``
     or corpus edit takes effect on the NEXT server start.
     """
-    root = _wiki_path(store, wiki_root)
+    root = store.directory("wiki", location=location)
     key = (
         os.path.normpath(root) if root.is_absolute() else str(root),
         include_split,
     )
     cached = _RESOLVED_CACHE.get(key)
     if cached is None:
-        cached = resolve_entity_classes(root, include_split=include_split)
+        cached = resolve_entity_classes(store, include_split=include_split, location=location)
         _RESOLVED_CACHE[key] = cached
     return cached
 
