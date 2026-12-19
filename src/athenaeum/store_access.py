@@ -32,7 +32,6 @@ other version. An install treats an invalid store as read-only.
 
 from __future__ import annotations
 
-import re
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,10 +42,10 @@ import yaml
 
 from athenaeum.models import ASSERTER_TYPES, asserter_identity_key
 from athenaeum.storage import local
+from athenaeum.store_ids import STORE_ID_ALPHABET, STORE_ID_LEN, is_store_id
 
 __all__ = [
     "DECLARATION_RELPATH",
-    "STORE_ID_ALPHABET",
     "StoreDeclaration",
     "StoreDeclarationInvalid",
     "Problem",
@@ -61,7 +60,6 @@ __all__ = [
     "IntakeRule",
     "IntakePolicy",
     "declared_rights",
-    "is_store_id",
     "load_store_declaration",
     "mint_store_id",
     "parse_store_declaration",
@@ -81,11 +79,6 @@ RIGHTS = ("read", "propose", "compile", "answer")
 SYNC_MODES = ("fast_forward", "integrate")
 DEFAULT_DIRECTORY = "static"
 
-#: Lowercase RFC 4648 base32: ``a-z`` and ``2-7``. 32 symbols, so 12 characters
-#: carry 60 random bits.
-STORE_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567"
-_STORE_ID_LEN = 12
-_STORE_ID_RE = re.compile(rf"^st_[{STORE_ID_ALPHABET}]{{{_STORE_ID_LEN}}}$")
 
 _TOP_KEYS = frozenset(
     {
@@ -101,12 +94,7 @@ _GROUP_PREFIX = "group:"
 
 def mint_store_id() -> str:
     """A fresh store id: ``st_`` plus 12 random lowercase base32 characters."""
-    return "st_" + "".join(secrets.choice(STORE_ID_ALPHABET) for _ in range(_STORE_ID_LEN))
-
-
-def is_store_id(value: object) -> bool:
-    """True when *value* has the shape of a store id."""
-    return isinstance(value, str) and _STORE_ID_RE.match(value) is not None
+    return "st_" + "".join(secrets.choice(STORE_ID_ALPHABET) for _ in range(STORE_ID_LEN))
 
 
 # -- typed result -----------------------------------------------------------
@@ -393,7 +381,7 @@ def _build(data: dict[Any, Any], problems: list[Problem]) -> StoreDeclaration | 
         problems.append(
             Problem(
                 "store_id",
-                f"{store_id!r} is not 'st_' followed by {_STORE_ID_LEN} lowercase "
+                f"{store_id!r} is not 'st_' followed by {STORE_ID_LEN} lowercase "
                 "base32 characters",
             )
         )

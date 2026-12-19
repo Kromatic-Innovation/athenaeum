@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 
 from athenaeum.cluster_comparator import auto_memory_root, run_cluster_comparator
 from athenaeum.comparator import ContentRelation, compare_pages, page_from_text
+from athenaeum.content_hashing import SYSTEM_METADATA_KEYS
 from athenaeum.coordinate_coverage import raw_member_subject_coverage_from_clusters
 from athenaeum.entity_resolution import Match
 from athenaeum.models import AutoMemoryFile, parse_frontmatter
@@ -33,7 +34,6 @@ from athenaeum.subject_population import (
     discover_raw_member_candidates,
 )
 from athenaeum.verdicts import (
-    SYSTEM_METADATA_KEYS,
     content_hash_for_path,
     lookup_pair,
     make_pair_key,

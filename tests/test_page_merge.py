@@ -11,8 +11,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum.config import StructuredUpsertSpec
-from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.models import StructuredUpsertSpec, parse_frontmatter, render_frontmatter
 from athenaeum.page_merge import (
     HeldUnit,
     PageMergeResult,

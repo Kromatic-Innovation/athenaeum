@@ -66,7 +66,6 @@ import math
 import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import datetime, timezone, tzinfo
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, TypeVar
@@ -75,7 +74,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 
 from athenaeum.env_flags import env_bool
-from athenaeum.models import default_model_rates, model_has_price
+from athenaeum.models import StructuredUpsertSpec, default_model_rates, model_has_price
 from athenaeum.storage import local
 
 logger = logging.getLogger(__name__)
@@ -809,7 +808,6 @@ def resolve_owner_bridge_memory_types(config: dict[str, Any] | None) -> list[str
         if name in OWNER_BRIDGE_MEMORY_TYPES and name not in out:
             out.append(name)
     return out
-
 
 
 def owner_addresses(owner: dict[str, Any] | None) -> set[str]:
@@ -10396,34 +10394,6 @@ STRUCTURED_UPSERT_PROTECTED_KEYS = frozenset({"uid", "type", "created", "access"
 #: already carry the page's provenance) -- accepted and silently dropped,
 #: exactly like a declared ``keep_keys`` entry with no page value to keep.
 STRUCTURED_UPSERT_PROVENANCE_KEYS = frozenset({"model", "originSessionId", "source"})
-
-
-@dataclass(frozen=True)
-class StructuredUpsertSpec:
-    """One entity type's resolved ``librarian.structured_upsert.<type>`` entry.
-
-    Pure data, no behaviour: :mod:`athenaeum.structured_upsert` interprets it.
-    ``sections`` is the canonical H2 order; ``replace_sections`` and
-    ``append_sections`` hold casefolded names that are a subset of it (a
-    section in neither is only ever inserted when absent). ``drop_sections``
-    pairs a casefolded trigger-section set with a casefolded drop-section set:
-    when the raw carries non-empty content for ANY trigger section, EVERY drop
-    section is removed from the page outright (not merely left stale) --
-    unlike ``replace_sections``/``append_sections``, a drop section need not
-    be listed in ``sections`` at all, since it is naming an OLD layout being
-    retired, not a destination the new layout still writes to. ``ordered_keys``
-    pairs a frontmatter key with its rank-ordered value list (lowest to
-    highest); a value never moves down.
-    """
-
-    sections: tuple[str, ...] = ()
-    replace_sections: frozenset[str] = frozenset()
-    append_sections: frozenset[str] = frozenset()
-    drop_sections: tuple[tuple[frozenset[str], frozenset[str]], ...] = ()
-    union_keys: tuple[str, ...] = ()
-    set_keys: tuple[str, ...] = ()
-    ordered_keys: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    keep_keys: tuple[str, ...] = ()
 
 
 def _structured_upsert_str_list(raw: object) -> tuple[str, ...]:

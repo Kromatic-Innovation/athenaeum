@@ -65,7 +65,7 @@ def _page(
     # Every date-ish value is YAML-QUOTED: unquoted ISO dates round-trip
     # through PyYAML's ``safe_load`` as real ``datetime.date``/``datetime``
     # objects (YAML 1.1's implicit timestamp resolver), which
-    # ``athenaeum.verdicts.content_hash`` cannot JSON-serialize. Quoting
+    # ``athenaeum.content_hashing.content_hash`` cannot JSON-serialize. Quoting
     # keeps the frontmatter's on-disk shape a plain string, which every
     # dimension coordinate reader here already accepts natively (see
     # ``dimensions.parsed_coordinate`` / ``_coerce_date_or_none``, both

@@ -31,8 +31,8 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Any
 
+from athenaeum.content_hashing import content_hash
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.verdicts import content_hash
 
 #: The frontmatter keys a raise carries, in the fixed order they are rendered.
 PROJECTED_KEYS: tuple[str, ...] = (

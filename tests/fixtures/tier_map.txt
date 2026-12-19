@@ -162,6 +162,7 @@ contact_index_cache 4 records
 contact_record_fold 6 routines
 contact_record_repair 6 routines
 contact_surface_lint 7 orchestration
+content_hashing 0 foundation
 context 5 recall
 context_schema 0 foundation
 contradictions 6 routines
@@ -397,6 +398,7 @@ store_access_check 3 access
 store_access_evidence 3 access
 store_boundary 2 policy
 store_decisions 4 records
+store_ids 0 foundation
 store_intake 4 records
 store_intake_dispatch 6 routines
 store_links 4 records

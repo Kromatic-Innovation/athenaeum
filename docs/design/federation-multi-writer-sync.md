@@ -80,7 +80,7 @@ given to make a claim quick to check and will drift.
 | The run lock is an advisory `flock` on `<knowledge_root>/.athenaeum.lock`, and its docstring says "Scope is single-machine only". | `src/athenaeum/runlock.py` module docstring (8-13); `src/athenaeum/store.py:FilesystemStore.lease` (1798-1822) |
 | Commits are made by `git add -A` then `git commit` in the knowledge repository and in each writable surface repository. | `src/athenaeum/store.py:FilesystemStore.snapshot` (1681-1712) |
 | Which repositories are pulled and pushed is already computed per surface, and read-only mounts are pulled but never pushed. | `src/athenaeum/store.py:FilesystemStore.sync_repos` (1503), `push_repos` (1482), `read_only_pull_repos` (1494) |
-| A configured type can already be merged by rule, with no model: sections are replaced or appended, list keys are unioned, ordered keys only move forward. | `src/athenaeum/structured_upsert.py:_merge_body` (227), `_merge_frontmatter` (462); `src/athenaeum/config.py:StructuredUpsertSpec` (9603) |
+| A configured type can already be merged by rule, with no model: sections are replaced or appended, list keys are unioned, ordered keys only move forward. | `src/athenaeum/structured_upsert.py:_merge_body` (227), `_merge_frontmatter` (462); `src/athenaeum/models.py:StructuredUpsertSpec` |
 
 **The failure this note removes.** Two installs, run by Jordan Reyes and Priya
 Raman at Acme Corp, both compile into one shared store. Jordan pushes first.
@@ -367,7 +367,7 @@ Page audience is its own axis and is not part of the store access model
 
 A type listed under `librarian.structured_upsert` already declares, in config,
 which sections replace, which append, which keys union and which ratchet
-(`config.py:StructuredUpsertSpec`; the replace and drop rules came from
+(`models.py:StructuredUpsertSpec`; the replace and drop rules came from
 athenaeum#2587). The page merge reads the same declaration, so a type's rule
 is stated once. For such a type only two cases can still be contested: a
 `replace_sections` section and a `set_keys` scalar that both sides changed to

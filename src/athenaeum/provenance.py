@@ -533,7 +533,7 @@ def build_merge_provenance_record(
     - ``aliases_added``: the slugs unioned into the canonical's ``aliases:``.
     - ``links_rewritten``: one ``{"path", "from_slug", "to_slug"}`` dict per
       inbound wikilink actually rewritten (``path`` relative to wiki_root).
-    - ``canonical_content_hash``: :func:`athenaeum.verdicts.content_hash` of
+    - ``canonical_content_hash``: :func:`athenaeum.content_hashing.content_hash` of
       the canonical page's text AS WRITTEN BY THIS FOLD (after the body
       write and the alias write) — the comparison basis a later unfold uses
       to decide direct-unfold vs queued-diff-proposal.

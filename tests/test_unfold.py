@@ -21,6 +21,7 @@ from typing import Any
 
 from athenaeum import provenance
 from athenaeum.clock import now_iso
+from athenaeum.content_hashing import content_hash
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.models import is_tombstone, parse_frontmatter, render_frontmatter, stamp_tombstone
 from athenaeum.unfold import (
@@ -31,7 +32,6 @@ from athenaeum.unfold import (
     load_repair_debt_counters,
     unfold_page,
 )
-from athenaeum.verdicts import content_hash
 
 
 def _wiki_store(wiki: Path) -> Any:

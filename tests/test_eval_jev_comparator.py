@@ -18,8 +18,9 @@ from typing import Any
 import pytest
 
 from athenaeum._retry import TransientError
+from athenaeum.content_hashing import content_hash
 from athenaeum.decision_provider import DecisionResult
-from athenaeum.verdicts import Basis, build_verdict_entry, content_hash
+from athenaeum.verdicts import Basis, build_verdict_entry
 
 _SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "eval_jev_comparator.py"
 _SPEC = importlib.util.spec_from_file_location("eval_jev_comparator", _SCRIPT_PATH)

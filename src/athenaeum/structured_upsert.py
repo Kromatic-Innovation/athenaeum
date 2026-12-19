@@ -5,7 +5,7 @@ A pre-structured raw whose ``type`` is listed under
 ``librarian.structured_upsert`` and whose ``uid`` already resolves to a wiki
 page is merged onto that page deterministically: no LLM, no model-authored
 text. The merge rules are pure config (see
-:class:`athenaeum.config.StructuredUpsertSpec`); nothing here knows about any
+:class:`athenaeum.models.StructuredUpsertSpec`); nothing here knows about any
 particular entity type.
 
 Why this exists: every other path that can carry a later update to a known uid
@@ -74,12 +74,11 @@ from athenaeum import storage
 from athenaeum.config import (
     STRUCTURED_UPSERT_PROTECTED_KEYS,
     STRUCTURED_UPSERT_PROVENANCE_KEYS,
-    StructuredUpsertSpec,
     resolve_page_type_field_groups,
     resolve_structured_upsert,
 )
 from athenaeum.intake import INTAKE_FORMAT_KEY
-from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.models import StructuredUpsertSpec, parse_frontmatter, render_frontmatter
 from athenaeum.page_text import Section as _Section
 from athenaeum.page_text import as_list as _as_list
 from athenaeum.page_text import ends_in_open_fence as _ends_in_open_fence

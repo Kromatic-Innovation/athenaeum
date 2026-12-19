@@ -115,7 +115,7 @@ from athenaeum.session_recovery import (
     written_at_from_frontmatter,
 )
 from athenaeum.storage import STORE_RAW_DIRNAME, RunLock, load_config, local
-from athenaeum.store_access import is_store_id
+from athenaeum.store_ids import is_store_id
 
 log = logging.getLogger(__name__)
 

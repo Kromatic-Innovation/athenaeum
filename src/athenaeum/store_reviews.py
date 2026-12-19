@@ -47,10 +47,10 @@ from athenaeum.storage import dir_view
 from athenaeum.store_access import (
     Review,
     StoreDeclaration,
-    is_store_id,
     load_store_declaration,
 )
 from athenaeum.store_decisions import open_store_scope
+from athenaeum.store_ids import is_store_id
 from athenaeum.store_rights import DirectoryAdapter, StaticDirectory
 
 if TYPE_CHECKING:

@@ -369,6 +369,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   scheduled or compile run is never handed a value. Each revealed value is marked
   with an invisible separator, and a write refuses text that carries it, so
   revealed text cannot be stored back.
+- Internal: three shared names moved down to tier-0 modules, so lower
+  modules no longer import them from higher ones (athenaeum#3328).
+  `content_hash` and `SYSTEM_METADATA_KEYS` moved from `athenaeum.verdicts`
+  to the new `athenaeum.content_hashing`; `StructuredUpsertSpec` moved from
+  `athenaeum.config` to `athenaeum.models`; `is_store_id` and
+  `STORE_ID_ALPHABET` moved from `athenaeum.store_access` to the new
+  `athenaeum.store_ids`. The old module paths no longer export them, and none
+  was in `athenaeum.__all__`. The code is unchanged: same hashes, same checks.
 - Docs: the upgrading guide and the Claude Code example README now give the
   install step for the bundled `resolve-decisions` skill (copy it from the
   installed package into `~/.claude/skills/`; the example plugin does not

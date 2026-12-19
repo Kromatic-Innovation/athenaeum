@@ -101,6 +101,7 @@ import subprocess
 from athenaeum._retry import TransientAPIError, TransientError, with_retry
 from athenaeum.comparator import ComparatorPage, page_from_path, page_from_text
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.content_hashing import content_hash
 from athenaeum.decision_provider import (
     DecisionResult,
     JevDecisionBackend,
@@ -113,13 +114,7 @@ from athenaeum.pii import (
 )
 from athenaeum.pii_verdicts import load_not_pii_allowlist
 from athenaeum.recompare import identify_pii_hazards
-from athenaeum.verdicts import (
-    VERDICT_VALUES,
-    VerdictEntry,
-    content_hash,
-    iter_live_entries,
-    page_id_for_path,
-)
+from athenaeum.verdicts import VERDICT_VALUES, VerdictEntry, iter_live_entries, page_id_for_path
 
 #: Jev input-token price (output is free). Operator disposition, 2026-10-10.
 JEV_INPUT_PRICE_PER_TOKEN = 0.042 / 1_000_000
@@ -361,7 +356,7 @@ def _history_hashes(path: Path) -> list[tuple[str, str]]:
 
 def _historical_page_matching(path: Path, target_hashes: set[str]) -> ComparatorPage | None:
     """The cached revision of *path* (see :func:`_history_hashes`) whose
-    :func:`athenaeum.verdicts.content_hash` is in *target_hashes* -- the
+    :func:`athenaeum.content_hashing.content_hash` is in *target_hashes* -- the
     verdict ledger stores a hash, not a snapshot, so this is how a pair
     whose CURRENT text has drifted since the verdict was decided (nightly
     corrections, decay annotations, etc.) can still be scored against the

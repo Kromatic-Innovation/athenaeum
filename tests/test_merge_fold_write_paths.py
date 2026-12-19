@@ -820,7 +820,7 @@ class TestProvenanceRecording:
         assert rec["folded_sources"] == [str(src_a)]
         assert rec["aliases_added"] == ["old-a"]
         assert rec["links_rewritten"] == []
-        from athenaeum.verdicts import content_hash
+        from athenaeum.content_hashing import content_hash
 
         assert rec["canonical_content_hash"] == content_hash(
             target.read_text(encoding="utf-8")
@@ -833,7 +833,7 @@ class TestProvenanceRecording:
         """athenaeum#3225: a screened write stores other bytes than it was given; the
         recorded hash is the stored page's, the basis ``unfold`` compares against."""
         from athenaeum import pending_merges as pm
-        from athenaeum.verdicts import content_hash
+        from athenaeum.content_hashing import content_hash
 
         wiki = tmp_path / "wiki"
         wiki.mkdir()

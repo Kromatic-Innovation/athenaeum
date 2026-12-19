@@ -21,11 +21,11 @@ from athenaeum.store_access import (
     StoreDeclaration,
     StoreDeclarationInvalid,
     declared_rights,
-    is_store_id,
     load_store_declaration,
     mint_store_id,
     parse_store_declaration,
 )
+from athenaeum.store_ids import is_store_id
 
 ISS = "https://git.example.net"
 

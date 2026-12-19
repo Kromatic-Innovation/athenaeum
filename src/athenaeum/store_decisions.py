@@ -55,9 +55,9 @@ from athenaeum.storage import available_adapters
 from athenaeum.store_access import (
     StoreDeclaration,
     StoreDeclarationInvalid,
-    is_store_id,
     load_store_declaration,
 )
+from athenaeum.store_ids import is_store_id
 from athenaeum.store_rights import resolve_rights
 
 if TYPE_CHECKING:

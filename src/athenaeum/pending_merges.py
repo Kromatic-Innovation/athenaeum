@@ -150,6 +150,7 @@ if TYPE_CHECKING:
     from athenaeum.audit_on_touch import AuditOnTouchCounters
 from athenaeum import storage
 from athenaeum.clock import now_iso
+from athenaeum.content_hashing import content_hash
 from athenaeum.provenance import record_merge_provenance
 from athenaeum.sidecar_blocks import (
     MARKDOWN_FENCE_OPEN_RE,
@@ -170,7 +171,6 @@ from athenaeum.store_boundary import (
     extra_surface_roots,
     locator_for,
 )
-from athenaeum.verdicts import content_hash
 
 log = logging.getLogger(__name__)
 
