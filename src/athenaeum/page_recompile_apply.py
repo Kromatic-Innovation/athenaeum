@@ -331,6 +331,12 @@ def _undo_copy(
 
     The same on every storage medium. Raises when the copy cannot be written, and the
     caller then replaces nothing.
+
+    The copy is filed through *store*, the store the page is read and written through,
+    not through a facade built from the ``config`` :func:`write_apply` received. The
+    two pick the same undo area unless a caller passes an in-memory storage config that
+    disagrees with the store's own. The undo reads the entry back by its id
+    (``read_undo``), so the read side does not depend on which of the two filed it.
     """
     return put_undo_for_path(store, str(path), cache_dir=cache_dir)
 

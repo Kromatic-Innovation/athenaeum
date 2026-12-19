@@ -382,7 +382,9 @@ def read_git_blob(store: StorageFacade, blob_id: str = "") -> bytes | None:
     if not blob_id:
         return None
     # The knowledge root is the default wiki's parent, as the old callers derived it
-    # (a store over a bare wiki folder has no other root).
+    # (a store over a bare wiki folder has no other root). For a surface wiki this is
+    # the store's knowledge root, not the surface folder's parent: the git history
+    # lives at the knowledge root, the same base the read-only gate resolves against.
     repo = repository(store.directory("wiki").parent)
     if repo is None:
         return None
