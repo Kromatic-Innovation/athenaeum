@@ -64,11 +64,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import config, storage
+from athenaeum import config
 from athenaeum.spend import _migrate_legacy_ledger
 from athenaeum.storage import ANY, BackendError, local, read_file
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -610,10 +613,9 @@ RECONCILE_LEDGER_FILENAME = "batch_reconcile.jsonl"
 
 
 def reconcile_ledger_path(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> Path:
     """Always ``<cache_dir>/batch_reconcile.jsonl`` — never ``wiki_root``.
 
@@ -629,22 +631,18 @@ def reconcile_ledger_path(
     *wiki_root* has every record merged into the cache-dir file (none
     duplicated, safe under two racing processes) and is then removed, gated
     by :func:`athenaeum.spend._has_migrated_content` rather than bare
-    existence. *wiki_root* is retained as a parameter purely for
-    call-signature stability; every call site still passes it.
+    existence. *store*'s wiki is where that legacy file is looked for.
     """
     new_path = Path(
         cache_dir if cache_dir is not None else resolve_cache_dir()
     ) / RECONCILE_LEDGER_FILENAME
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    legacy_path = Path(wiki_dir) / RECONCILE_LEDGER_FILENAME
+    legacy_path = store.directory("wiki") / RECONCILE_LEDGER_FILENAME
     _migrate_legacy_ledger(legacy_path, new_path)
     return new_path
 
 
 def record_reconciliation(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     batch_id: str,
     knob: str,
@@ -653,7 +651,6 @@ def record_reconciliation(
     submitted_at: str,
     cache_dir: Path | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> bool:
     """Append one retired-uncollected record. ``True`` if it was written.
 
@@ -673,9 +670,10 @@ def record_reconciliation(
         "ref_count": len(set(refs)),
     }
     try:
-        path = reconcile_ledger_path(store, cache_dir=cache_dir, wiki_root=wiki_root)
-    except TypeError as exc:
-        # The store argument names no usable wiki: fail open like the append below.
+        path = reconcile_ledger_path(store, cache_dir=cache_dir)
+    except (AttributeError, TypeError, ValueError) as exc:
+        # The store argument names no usable wiki (not a store, or a location with no
+        # folder for ``directory()`` to name): fail open like the append below.
         log.warning(
             "could not resolve the batch-reconciliation ledger for %s (%s: %s) "
             "— the record is lost (issue athenaeum#1146)",
@@ -703,10 +701,9 @@ def record_reconciliation(
 
 
 def read_reconcile_ledger(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read the reconciliation ledger, tolerating a torn trailing line.
 
@@ -714,7 +711,7 @@ def read_reconcile_ledger(
     record (the process died mid-append) is skipped, not raised on — the rest
     of the ledger is still good data.
     """
-    path = reconcile_ledger_path(store, cache_dir=cache_dir, wiki_root=wiki_root)
+    path = reconcile_ledger_path(store, cache_dir=cache_dir)
     try:
         text = local.ledger("batch_reconcile", cache_dir=path.parent).read_all()
     except (OSError, local.LocalRefusal) as exc:

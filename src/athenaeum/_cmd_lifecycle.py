@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import StorageConfigError, facade_for
+from athenaeum.storage import StorageConfigError, as_store, facade_for
 from athenaeum.storage import local as _local_storage
 
 
@@ -362,7 +362,9 @@ def cmd_init(args: argparse.Namespace) -> int:
         (getattr(args, "with_rules", False), getattr(args, "rules_dest", None), "rules"),
     ):
         if wanted and flag:
-            check_copy_destination(_resolved(Path(flag).expanduser()), knowledge_root, what=kind)
+            check_copy_destination(
+                _resolved(Path(flag).expanduser()), as_store(knowledge_root), what=kind
+            )
 
     no_history = bool(getattr(args, "no_history", False))
     target = init_knowledge_dir(args.path, history="none" if no_history else "git")
@@ -389,7 +391,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     if getattr(args, "owner_name", None):
         from athenaeum._cmd_owner import apply_owner_set
 
-        rc = apply_owner_set(target, args.owner_name, None)
+        rc = apply_owner_set(as_store(target), args.owner_name, None)
         if rc:
             return rc
 

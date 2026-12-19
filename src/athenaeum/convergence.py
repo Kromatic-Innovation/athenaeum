@@ -79,7 +79,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from athenaeum import storage
+from athenaeum.storage import StorageFacade
 
 #: The four possible readings, in their pinned precedence order (see module
 #: docstring). Order here is documentation only — the classifier itself
@@ -210,22 +210,14 @@ class ConvergenceReport:
 
 
 def _supply_series(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     current_quarter: str,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, int]:
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
-    wiki_arg = (
-        res.store
-        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else storage.legacy_path(res, "wiki_root")
-    )
     from athenaeum.dimension_proposals import APPROVE_KIND, read_dimension_proposals_ledger
 
     counts: dict[str, int] = {}
-    for record in read_dimension_proposals_ledger(wiki_arg):
+    for record in read_dimension_proposals_ledger(store):
         if record.get("kind") != APPROVE_KIND:
             continue
         at = _parse_at(record.get("answered_at") or record.get("created_at"))
@@ -239,11 +231,10 @@ def _supply_series(
 
 
 def _demand_series(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     registry: Any,
     current_quarter: str,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, int]:
     """Count unresolved ``underdetermined`` verdicts naming at least one
     unregistered dimension, by quarter.
@@ -259,16 +250,8 @@ def _demand_series(
     """
     from athenaeum.verdicts import iter_live_entries
 
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
-    wiki_arg = (
-        res.store
-        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else storage.legacy_path(res, "wiki_root")
-    )
-
     latest_by_pair: dict[str, Any] = {}
-    for _, entry in iter_live_entries(wiki_arg):
+    for _, entry in iter_live_entries(store):
         current = latest_by_pair.get(entry.pair)
         if current is None or entry.at > current.at:
             latest_by_pair[entry.pair] = entry
@@ -305,16 +288,15 @@ def _effective_registry(config: dict[str, Any] | None) -> Any:
 
 
 def compute_convergence_report(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ConvergenceReport:
     """Compute the quarterly convergence report (issue athenaeum#2020 AC1/AC2).
 
-    Pure: reads ``<wiki_root>/_dimension_proposals.jsonl`` and the verdict
-    ledger under *wiki_root*; writes nothing. *config* resolves the
+    Pure: reads ``<wiki>/_dimension_proposals.jsonl`` and the verdict
+    ledger under the store's wiki; writes nothing. *config* resolves the
     effective dimension registry (:func:`athenaeum.config.resolve_dimensions`)
     against which a verdict's ``missing`` names are checked.
     """
@@ -322,10 +304,8 @@ def compute_convergence_report(
     current_quarter = _quarter_key(now)
     registry = _effective_registry(config)
 
-    supply = _supply_series(store, current_quarter=current_quarter, wiki_root=wiki_root)
-    demand = _demand_series(
-        store, registry=registry, current_quarter=current_quarter, wiki_root=wiki_root
-    )
+    supply = _supply_series(store, current_quarter=current_quarter)
+    demand = _demand_series(store, registry=registry, current_quarter=current_quarter)
 
     quarters = _dense_quarter_range(list(supply) + list(demand))
     supply_dense = {q: supply.get(q, 0) for q in quarters}

@@ -30,7 +30,7 @@ from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local
 
 if TYPE_CHECKING:
-    from athenaeum.storage import RunLock
+    from athenaeum.storage import RunLock, StorageFacade
 
 
 def _load_cache_config_env() -> None:
@@ -89,7 +89,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
         # athenaeum#3919: the read-only report reads the root's store (the wiki path,
         # as before, when the storage configuration is invalid).
         return _cmd_audit_stale(
-            args, read_store(lambda: facade_for(knowledge_root), wiki_root)
+            args,
+            read_store(lambda: facade_for(knowledge_root), storage.as_store(knowledge_root)),
         )
 
     uids: list[str] | None = None
@@ -175,9 +176,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
 def _cmd_audit_stale(
     args: argparse.Namespace,
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: StorageFacade,
 ) -> int:
     """``athenaeum audit --stale`` — the read-only stale-page review report
     (issue athenaeum#1630 Plan item 1).
@@ -201,7 +200,7 @@ def _cmd_audit_stale(
 
     config = load_config(_resolve_knowledge_root(args))
     stale_after_days = resolve_audit_stale_after_days(config)
-    entries = compute_stale_pages(store, wiki_root=wiki_root, stale_after_days=stale_after_days)
+    entries = compute_stale_pages(store, stale_after_days=stale_after_days)
     if args.limit is not None:
         entries = entries[: args.limit]
 

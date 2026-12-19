@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     # local to its function, per the module docstring's factoring rule, so this
     # never lands on `cli.py`'s top-level import path.
     from athenaeum.pii import ExcludedRecordIndex
+    from athenaeum.storage import StorageFacade
 
 
 def add_query_subparsers(subparsers: argparse._SubParsersAction) -> None:
@@ -577,6 +578,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     )
     root_arg: Any = knowledge_root if store is None else store
     wiki_arg: Any = wiki_root if store is None else store
+    view_store = storage.as_store(knowledge_root) if store is None else store
 
     # Issue athenaeum#532: enforce the storage-adapter ``recallable`` policy at render
     # only when a non-default storage policy is configured (strict no-op else).
@@ -770,7 +772,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
             excluded_suffix = _excluded_suffix_for_hit(
                 page_path,
                 fm,
-                store=root_arg,
+                store=view_store,
                 config=cfg,
                 indexes=excluded_indexes,
                 usage_classes=getattr(args, "usage_class", None) or None,
@@ -810,7 +812,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     # contract that hooks and harnesses parse; empty stdout is unchanged).
     # Exit code stays 0.
     if printed_hits == 0:
-        if _recall_index_unusable(backend_name, query_cache, wiki_arg):
+        if _recall_index_unusable(backend_name, query_cache, view_store):
             print(
                 "No results: the search index is missing or empty. "
                 "Run `athenaeum doctor` to diagnose.",
@@ -825,9 +827,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
 def _recall_index_unusable(
     backend_name: str,
     cache_dir: Path,
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: StorageFacade,
 ) -> bool:
     """True when the recall index for *backend_name* is missing or empty.
 
@@ -835,9 +835,7 @@ def _recall_index_unusable(
     scans the wiki on query, so it is "empty" only when the wiki holds no
     pages. An existing-but-empty fts5/vector index is also reported.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_dir = store.directory("wiki")
     from athenaeum import search
 
     if backend_name == "keyword":
@@ -863,11 +861,10 @@ def _excluded_suffix_for_hit(
     page_path: Path | None,
     fm: dict[str, object],
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     config: dict[str, object] | None,
     indexes: dict[str, "ExcludedRecordIndex"],
     usage_classes: list[str] | None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """One hit's excluded fields as tab-separated ``field=value`` pairs, or ``""``.
 
@@ -883,10 +880,7 @@ def _excluded_suffix_for_hit(
     as ``field=[redacted:N]`` rather than vanishing, so withheld and absent
     stay distinguishable on the shell surface too.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     from athenaeum import pii
     from athenaeum.storage import is_excluded
 

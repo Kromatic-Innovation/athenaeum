@@ -843,9 +843,7 @@ def _is_session_start(argv: list[str] | None, raw: str) -> bool:
     return isinstance(payload, dict) and payload.get("hook_event_name") == _SESSION_START_EVENT
 
 
-def _session_start_headline(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> str:
+def _session_start_headline(store: storage.StorageFacade) -> str:
     """The decision-queue digest's one-line headline, or ``""`` when no
     decision is actionable now (issue athenaeum#2532).
 
@@ -855,20 +853,13 @@ def _session_start_headline(
     from athenaeum.decision_digest import queue_digest
     from athenaeum.storage import load_config
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
-    digest = queue_digest(root.joinpath("wiki"), config=load_config(root))
+    digest = queue_digest(store.directory("wiki"), config=load_config(store.directory()))
     if not digest["actionable_now"]:
         return ""
     return " ".join(str(digest["headline"]).split())
 
 
-def _run_session_start(
-    cache_dir: Path,
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> None:
+def _run_session_start(cache_dir: Path, store: storage.StorageFacade) -> None:
     """Print the ``SessionStart`` ``additionalContext`` -- the digest headline,
     one line, no page bodies -- only when something is actionable now.
 
@@ -877,14 +868,12 @@ def _run_session_start(
     """
     from athenaeum.killswitch import is_disabled
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-
     # The retired shell hook honoured the recall kill switch; so does this.
     if is_disabled("recall", cache_dir=cache_dir):
         return
     timeout_seconds = resolve_hook_budget_seconds(None)
     try:
-        headline = _run_within_timeout(timeout_seconds, _session_start_headline, res.store)
+        headline = _run_within_timeout(timeout_seconds, _session_start_headline, store)
     except _HookTimeoutExceeded:
         _safe_record_degradation(
             cache_dir,

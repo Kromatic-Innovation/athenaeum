@@ -130,7 +130,10 @@ from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
 from athenaeum.pagination import paginate
 from athenaeum.pending_merges import PendingMerge, parse_pending_merges
-from athenaeum.policy_pack_edit_proposals import list_pending_policy_pack_edit_proposals
+from athenaeum.policy_pack_edit_proposals import (
+    POLICY_PACK_EDIT_PROPOSALS_LEDGER_FILENAME,
+    list_pending_policy_pack_edit_proposals,
+)
 from athenaeum.quarantine import list_pending_quarantine
 from athenaeum.relevance_policy_edit import (
     list_pending_proposals as list_pending_relevance_policy_edits,
@@ -1558,7 +1561,15 @@ def collect_unframed_decisions(
     ]
     decisions += [
         policy_pack_edit_proposal_to_decision(rec)
-        for rec in list_pending_policy_pack_edit_proposals(wiki_arg)
+        for rec in list_pending_policy_pack_edit_proposals(
+            res.store,
+            # A surface's ledger sits at that surface's root, not in the store's own wiki.
+            ledger_path=(
+                None
+                if wiki_arg is res.store
+                else wiki_root / POLICY_PACK_EDIT_PROPOSALS_LEDGER_FILENAME
+            ),
+        )
     ]
     # Issue athenaeum#2649: capture-rule edits filed by a remote client,
     # owner-only and answerable (approve applies the edit, audited).

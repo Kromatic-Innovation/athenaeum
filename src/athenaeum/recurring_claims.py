@@ -49,12 +49,11 @@ from typing import Callable
 
 import yaml
 
-from athenaeum import storage
 from athenaeum.fingerprint import normalize_side
 from athenaeum.merge import _parse_one_source
 from athenaeum.models import is_inactive_memory, parse_frontmatter
 from athenaeum.search import _iter_wiki_entries
-from athenaeum.storage import BackendKeyError, local, read_file
+from athenaeum.storage import BackendKeyError, StorageFacade, local, read_file
 from athenaeum.vecmath import cosine
 
 # Injected embedding provider: maps a list of texts to a list of vectors, or
@@ -160,9 +159,7 @@ def _body_sentences(body: str) -> list[str]:
     return sentences
 
 
-def extract_claim_occurrences(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> list[Occurrence]:
+def extract_claim_occurrences(store: StorageFacade) -> list[Occurrence]:
     """Scan ``wiki/**`` and return one :class:`Occurrence` per claim.
 
     Entity discovery reuses :func:`athenaeum.search._iter_wiki_entries`, the
@@ -174,15 +171,8 @@ def extract_claim_occurrences(
     then skipped. Entities with source ``claim:`` footnotes yield ``footnote``
     occurrences; otherwise the body is sentence-split into ``sentence`` ones.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
-    wiki_arg = (
-        res.store
-        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else storage.legacy_path(res, "wiki_root")
-    )
     occurrences: list[Occurrence] = []
-    for _fname, path in _iter_wiki_entries(wiki_arg):
+    for _fname, path in _iter_wiki_entries(store):
         try:
             raw = read_file(path)
             if raw is None:

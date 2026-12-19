@@ -62,7 +62,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.drain_advisor import observed_calls_per_file
 from athenaeum.intake import discover_raw_files
@@ -72,7 +71,7 @@ from athenaeum.measurement_docs import get_git_sha as _get_git_sha
 from athenaeum.measurement_docs import get_version as _get_version
 from athenaeum.run_summary_log import entity_phase_wall_clock_per_file
 from athenaeum.spend import read_ledger, resolve_ledger_path
-from athenaeum.storage import content_reader_for, load_config
+from athenaeum.storage import StorageFacade, content_reader_for, load_config
 
 SECTION_HEADING = "## Ordinary-night steady state"
 REPRODUCE_COMMAND = "athenaeum measure ordinary-night"
@@ -95,12 +94,11 @@ ClosureVerdict = Literal["closes", "does-not-close", "indeterminate"]
 
 
 def measure_files_per_day(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     window_days: int = DEFAULT_INTAKE_WINDOW_DAYS,
     now: datetime | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[float, int]:
     """Lower-bound files/day of ordinary intake over a trailing window.
 
@@ -115,11 +113,10 @@ def measure_files_per_day(
     Files with an unparseable/absent timestamp are excluded, never counted
     as "now".
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    knowledge_dir = store.directory()
     resolved_config = config if config is not None else load_config(knowledge_dir)
     files = discover_raw_files(
-        res.store, resolved_config, reader=content_reader_for(knowledge_dir, resolved_config)
+        store, resolved_config, reader=content_reader_for(knowledge_dir, resolved_config)
     )
 
     reference = now if now is not None else datetime.now(timezone.utc)
@@ -292,7 +289,7 @@ class OrdinaryNightResult:
 
 
 def build_ordinary_night_table(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
@@ -306,12 +303,11 @@ def build_ordinary_night_table(
     calls_per_file: float | None = None,
     files_per_day: float | None = None,
     wall_clock_per_file_seconds: float | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> OrdinaryNightResult:
     """Build the ordinary-night steady-state table.
 
     Args:
-        knowledge_root: Root of the knowledge directory.
+        store: The knowledge store.
         summary_log_records: Pre-parsed run-summary records (see
             :func:`athenaeum.run_summary_log.parse_run_summary_log`); ``None``
             means "no log available" — wall-clock figures report n/a.
@@ -335,8 +331,7 @@ def build_ordinary_night_table(
             re-derives it from ``summary_log_records``, exactly as before
             this override existed.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    knowledge_dir = store.directory()
     resolved_config = config if config is not None else load_config(knowledge_dir)
 
     if files_per_day is not None:
@@ -345,11 +340,11 @@ def build_ordinary_night_table(
         files_per_day_source = "operator-supplied"
     else:
         resolved_files_per_day, sample_count = measure_files_per_day(
-            res.store, config=resolved_config, window_days=intake_window_days, now=now
+            store, config=resolved_config, window_days=intake_window_days, now=now
         )
         files_per_day_source = "measured (trailing window, lower bound)"
 
-    ledger = read_ledger(resolve_ledger_path(resolved_config, cache_dir=cache_dir, store=res.store))
+    ledger = read_ledger(resolve_ledger_path(resolved_config, cache_dir=cache_dir, store=store))
     resolved_calls_per_file: float | None
     if calls_per_file is not None:
         resolved_calls_per_file = calls_per_file

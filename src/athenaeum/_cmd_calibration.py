@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from typing import TYPE_CHECKING
 
 from athenaeum import storage
 from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args
@@ -64,6 +65,9 @@ from athenaeum.reasoning_tiers import (
     read_reasoning_tier_decisions,
 )
 from athenaeum.storage import facade_for, load_config
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 # Issue athenaeum#518: the message shown when the reasoning-tier subsystem is not
 # enabled — an explicit state so an operator never mistakes a permanent
@@ -110,10 +114,8 @@ _TIER_ARM_RESOLVERS = {
 
 
 def _reasoning_tier_activity(
-    store: storage.StoreArg,
+    store: StorageFacade,
     config: dict | None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, dict[str, object]]:
     """Per-tier raw activity from the UNSAMPLED decision log (issue athenaeum#1487).
 
@@ -124,10 +126,7 @@ def _reasoning_tier_activity(
     ``decisions_logged == 0`` — the state a config-only ``calibration
     summary`` cannot show (see :data:`_TIER_ARM_RESOLVERS`).
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
-    records = read_reasoning_tier_decisions(wiki_arg)
+    records = read_reasoning_tier_decisions(store)
     armed: dict[str, bool] = {
         tier: resolver(config) for tier, (resolver, _hint) in _TIER_ARM_RESOLVERS.items()
     }
@@ -321,7 +320,7 @@ def cmd_calibration(args: argparse.Namespace) -> int:
         # counts above — see `_reasoning_tier_activity`'s docstring for why
         # `sampled`/`reviewed` alone cannot tell "armed and quietly passing
         # everything up" apart from "armed but never actually invoked".
-        activity = _reasoning_tier_activity(wiki_root, config)
+        activity = _reasoning_tier_activity(storage.as_store(wiki_root.parent), config)
         for _tier, _act in activity.items():
             if _act["armed_but_silent"] and _tier in _TIER_REACH_PROBES:
                 _act["armed_but_silent_check"] = _tier_reach_check(_tier, config)

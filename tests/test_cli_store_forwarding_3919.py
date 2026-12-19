@@ -44,6 +44,15 @@ _READERS: dict[str, tuple[list[str], list[str]]] = {
 }
 
 
+#: readers that take a store only: an invalid storage configuration hands them a detached store
+_DETACHED_ON_INVALID_CONFIG = {
+    "athenaeum._cmd_audit._cmd_audit_stale",
+    "athenaeum._cmd_fold_lint.scan_fold_graph",
+    "athenaeum._cmd_uid_collision_lint.scan_uid_collisions",
+    "athenaeum.recurring_claims.extract_claim_occurrences",
+}
+
+
 def _root(tmp_path: Path) -> Path:
     root = tmp_path / "knowledge"
     wiki = root / "wiki"
@@ -200,7 +209,12 @@ def test_an_invalid_storage_configuration_still_reads_on_the_path(
         assert main([*argv, "--path", str(root)]) in (0, 2)
     assert seen
     for name, handed in seen:
-        assert isinstance(handed, Path), (name, handed)
+        if name in _DETACHED_ON_INVALID_CONFIG:
+            # a converted reader takes a store: a detached one over the root comes back
+            assert isinstance(handed, StorageFacade), (name, handed)
+            assert handed.directory() == root.resolve()
+        else:
+            assert isinstance(handed, Path), (name, handed)
 
 
 # --- recall, resolve-handles, entity rename, test-mcp (athenaeum#3919) ------------

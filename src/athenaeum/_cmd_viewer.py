@@ -104,12 +104,15 @@ import sys
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root, read_store
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.storage import AccessDenied, BackendKeyError, facade_for, local
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 from athenaeum.viewer_corpus import build_uid_index, load_page_info, resolve_path
 
 #: Default TCP port. Arbitrary but fixed, purely a convenience default --
@@ -640,9 +643,8 @@ def _load_topics_for_query_hash(query_hash: str, *, cache_dir: Path | None) -> l
 def enrich_payload(
     payload: dict[str, Any],
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Join the shaped payload against the local corpus (issue athenaeum#1528).
 
@@ -650,8 +652,7 @@ def enrich_payload(
     from :func:`shape_viewer_payload` so the ledger-shaping logic stays a pure
     function of the records and can be tested without a corpus on disk.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    index = build_uid_index(res.store)
+    index = build_uid_index(store)
     all_items: dict[str, dict[str, Any]] = payload.pop("all_items", {})
     pushed_ids = set(payload.pop("pushed_ids", []))
     pulled_ids = set(payload.pop("pulled_ids", []))
@@ -660,7 +661,7 @@ def enrich_payload(
     last_turn_record = payload.pop("last_turn_record", None)
     push_turns: dict[str, list[dict[str, Any]]] = payload.pop("push_turns", {})
 
-    info = {uid: load_page_info(uid, index, store=res.store) for uid in all_items}
+    info = {uid: load_page_info(uid, index, store=store) for uid in all_items}
 
     # One hop, same session: a pulled page counts as breadcrumbed only if some
     # page PUSHED in this session names it in `related:`. Transitive closure
@@ -734,7 +735,7 @@ def enrich_payload(
             if not uid:
                 continue
             row = dict(item)
-            page = info.get(uid) or load_page_info(uid, index, store=res.store)
+            page = info.get(uid) or load_page_info(uid, index, store=store)
             row.update(page.to_dict())
             row["classification"] = classify(
                 uid,
@@ -949,7 +950,7 @@ def build_viewer_data(
     payload = shape_viewer_payload(session_id=session_id, records=records)
     # athenaeum#3919: the corpus join reads through the store of the knowledge root.
     if store is None:
-        store = read_store(lambda: facade_for(Path(path)), Path(path) / "wiki")
+        store = read_store(lambda: facade_for(Path(path)), storage.as_store(Path(path)))
     payload = enrich_payload(payload, store=store, cache_dir=cache_dir)
     # issue athenaeum#1593: whether the server serving this page is running
     # older code than what is currently installed on disk. Auxiliary

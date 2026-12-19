@@ -57,7 +57,7 @@ from athenaeum.intake import (
 )
 from athenaeum.models import parse_frontmatter
 from athenaeum.schemas import KNOWN_TYPES
-from athenaeum.storage import content_reader_for, load_schema_list, local
+from athenaeum.storage import StorageFacade, content_reader_for, load_schema_list, local
 
 SHAPE_PROSE = "prose"
 SHAPE_CORRECTIONS_BATCH = "corrections-batch"
@@ -166,15 +166,12 @@ class Vocabulary:
 
 
 def load_vocabulary(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any],
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Vocabulary:
     """The deployment's declared page types and corrections allowlist, read the way
     the compile run reads them (``types.md`` falling back to ``KNOWN_TYPES``)."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    knowledge_path = store.directory()
     declared = load_schema_list(
         content_reader_for(knowledge_path, config),
         knowledge_path / "wiki" / "_schema",
@@ -455,14 +452,11 @@ def _check_batch(text: str, vocab: Vocabulary, add: Any) -> None:
 
 def check_paths(
     paths: Iterable[Path],
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any],
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> CheckReport:
     """Check every file named by *paths* against the deployment at *store*."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    vocab = load_vocabulary(res.store, config)
+    vocab = load_vocabulary(store, config)
     return CheckReport(files=[check_file(p, vocab) for p in expand_paths(paths)])
 
 

@@ -26,7 +26,7 @@ from athenaeum.config import (
     write_storage_intake_roots,
 )
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import intake_roots, local
+from athenaeum.storage import as_store, intake_roots, local
 from athenaeum.storage.backend import BackendKeyError, Key
 from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
 from athenaeum.storage.facade import StorageFacade, open_store
@@ -720,11 +720,11 @@ def test_the_run_command_records_once_and_survives_a_configuration_it_cannot_edi
 ) -> None:
     (root / "athenaeum.yaml").write_text("storage: {history: none}\n")
     with caplog.at_level(logging.ERROR):
-        _cmd_run._record_intake_roots(root)  # does not raise
+        _cmd_run._record_intake_roots(as_store(root))  # does not raise
     assert "were not recorded" in caplog.text
     assert (root / "athenaeum.yaml").read_text() == "storage: {history: none}\n"
     (root / "athenaeum.yaml").write_text("storage:\n  history: none\n")
-    _cmd_run._record_intake_roots(root)
+    _cmd_run._record_intake_roots(as_store(root))
     assert resolve_storage_intake_roots(local_config(root)) == [
         ("raw/auto-memory/proj", str(linked))
     ]
