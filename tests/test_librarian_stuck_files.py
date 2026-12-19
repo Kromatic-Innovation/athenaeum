@@ -201,6 +201,30 @@ def test_corrupt_ledger_reads_as_empty(tmp_path: Path) -> None:
     assert _load_stuck_ledger(as_store(tmp_path)) == {}
 
 
+def test_a_wiki_that_names_no_usable_store_holds_nothing_out(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The ledger loads fail open on a refused wiki path (athenaeum#3919).
+
+    The run's wiki resolves to no store: both ledgers read as empty, so nothing is held
+    out and nothing raises, as before the ledgers took a store.
+    """
+    from types import SimpleNamespace
+
+    from athenaeum.librarian import _hold_out_unworkable_raw
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise TypeError("refused wiki path (test)")
+
+    monkeypatch.setattr("athenaeum.storage.resolve_store_arg", refuse)
+    ctx = SimpleNamespace(dry_run=True, wiki_root=Path("/nowhere/wiki"), wiki_res=None)
+    assert _hold_out_unworkable_raw(ctx) == (0, 0, 0)  # type: ignore[arg-type]
+    ctx.dry_run = False
+    with caplog.at_level("WARNING"):
+        assert _hold_out_unworkable_raw(ctx) == (0, 0, 0)  # type: ignore[arg-type]
+    assert "no usable store" in caplog.text
+
+
 def test_record_crosses_threshold_exactly_once(tmp_path: Path, content_reader) -> None:
     ledger: dict = {}
     raw = _make_raw("payload", content_reader=content_reader)

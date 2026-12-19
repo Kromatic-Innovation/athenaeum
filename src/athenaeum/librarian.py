@@ -518,6 +518,32 @@ def _raw_res(ctx: Any) -> _storage.Resolved:
     return _storage.resolve_store_arg(ctx.raw_root, "raw_root")
 
 
+def _wiki_res_or_none(ctx: Any) -> "_storage.Resolved | None":
+    """:func:`_wiki_res`, or ``None`` when the run's wiki names no usable store.
+
+    The ledger LOADS fail open on this (an unreadable ledger reads as empty); the writes
+    call :func:`_wiki_res` itself and so still raise (athenaeum#3919).
+    """
+    try:
+        return _wiki_res(ctx)
+    except (AttributeError, TypeError, ValueError) as exc:
+        log.warning("stuck ledgers unreadable: the wiki names no usable store (%s)", exc)
+        return None
+
+
+def _reap_for_run(
+    ledger: dict[str, dict[str, Any]], ctx: Any
+) -> tuple[dict[str, dict[str, Any]], int]:
+    """:func:`stuck_ledger_mod.reap_orphaned_entries` over the run's raw; keeps every entry
+    when the raw names no usable store (fail closed, as the reap does on any ambiguity)."""
+    try:
+        raw = _raw_res(ctx)
+    except (AttributeError, TypeError, ValueError) as exc:
+        log.warning("stuck ledger reap skipped: the raw names no usable store (%s)", exc)
+        return dict(ledger), 0
+    return stuck_ledger_mod.reap_orphaned_entries(ledger, *raw)
+
+
 def _wiki_store(ctx: Any) -> Any:
     """The store whose ``wiki/`` is the run's wiki, for a callee that takes only a store.
 
@@ -6122,7 +6148,9 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
     """
     if ctx.dry_run:
         return (0, 0, 0)
-    _wres = _wiki_res(ctx)
+    _wres = _wiki_res_or_none(ctx)
+    if _wres is None:
+        return (0, 0, 0)  # both ledgers read as empty
     ledger = _load_stuck_ledger(_wres.store, _wres.location)
     ni_ledger = _load_never_ingest_holdouts(_wres.store, _wres.location)
     if not ledger and not ni_ledger:
@@ -6140,7 +6168,7 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
     # in-memory copy this function does not share with that loop. The
     # never-ingest holdout ledger gets the identical treatment -- same
     # orphan pathology, same leaf primitive.
-    ledger, n_reaped = stuck_ledger_mod.reap_orphaned_entries(ledger, *_raw_res(ctx))
+    ledger, n_reaped = _reap_for_run(ledger, ctx)
     if n_reaped:
         log.info(
             "librarian-stuck-ledger-reap: dropped %d orphaned stuck-ledger "
@@ -6149,7 +6177,7 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
             "y" if n_reaped == 1 else "ies",
         )
         _write_stuck_ledger(_wres.store, ledger, config=ctx.config, location=_wres.location)
-    ni_ledger, n_ni_reaped = stuck_ledger_mod.reap_orphaned_entries(ni_ledger, *_raw_res(ctx))
+    ni_ledger, n_ni_reaped = _reap_for_run(ni_ledger, ctx)
     if n_ni_reaped:
         log.info(
             "librarian-never-ingest-holdout-reap: dropped %d orphaned "
@@ -11241,14 +11269,18 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # no-progress loop — it is skipped below (so it stops
                     # consuming the entity budget every night) and surfaced as
                     # run state, rather than retried identically forever.
-                    ledger_wiki = _wiki_res(ctx)
-                    stuck_ledger = _load_stuck_ledger(*ledger_wiki)
+                    ledger_wiki = _wiki_res_or_none(ctx)
+                    stuck_ledger = (
+                        _load_stuck_ledger(*ledger_wiki) if ledger_wiki is not None else {}
+                    )
                     # Issue athenaeum#2363 addendum: the window-scheduling
                     # sidecar ledger (never the stuck ledger above) a
                     # never-ingest refusal records into instead of
                     # `_record_stuck_failure` -- see the `retain_raw_by_design`
                     # branch below and `_hold_out_unworkable_raw`.
-                    ni_holdout_ledger = _load_never_ingest_holdouts(*ledger_wiki)
+                    ni_holdout_ledger = (
+                        _load_never_ingest_holdouts(*ledger_wiki) if ledger_wiki is not None else {}
+                    )
                     stuck_threshold = librarian_stuck_file_threshold(ctx.config)
                     # Issue athenaeum#1185: exponential backoff BETWEEN a file's
                     # consecutive failures, before it crosses stuck_threshold
@@ -12118,6 +12150,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         _write_quarantine_candidates(
                             _wiki_arg(ctx), quarantine_candidates, config=ctx.config
                         )
+                        if ledger_wiki is None:
+                            ledger_wiki = _wiki_res(ctx)  # raises, as the write always did
                         _write_stuck_ledger(
                             ledger_wiki.store,
                             stuck_ledger,
