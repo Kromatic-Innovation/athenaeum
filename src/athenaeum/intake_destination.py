@@ -31,7 +31,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.intake_decision import (
     PERSONAL,
     REASON_MAPPING,
@@ -57,6 +56,7 @@ from athenaeum.storage import (
 
 if TYPE_CHECKING:
     from athenaeum.models import WikiEntity
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -117,9 +117,7 @@ def resolve_destination(
     decision: IntakeDecision,
     entity_type: str | None,
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: StorageFacade,
 ) -> Destination:
     """The write root for *decision*'s store.
 
@@ -127,10 +125,7 @@ def resolve_destination(
     retains the raw, as before). A store named any other way that this install
     does not hold or cannot write falls back to personal, reported.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     store_id = decision.store or PERSONAL
     try:
         return Destination(
@@ -155,27 +150,23 @@ def resolve_destination(
 def destination_for_entity(
     entity_type: str | None,
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     decision: IntakeDecision | None = None,
     tags: tuple[str, ...] = (),
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Destination:
     """The compile write path's one call: *decision* when handed, else decided here."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     if decision is None:
         decision = decide_destination(entity_type, tags, config)
-    return resolve_destination(decision, entity_type, config, res.store)
+    return resolve_destination(decision, entity_type, config, store)
 
 
 def destination_for_new_entity(
     entity: WikiEntity,
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     entity_type: str | None = None,
     decision: IntakeDecision | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Destination:
     """Resolve *entity*'s destination AND apply its file-name policy to it.
 
@@ -186,11 +177,10 @@ def destination_for_new_entity(
     ``entity.type`` when the caller routes by a different type. Raises exactly
     what :func:`destination_for_entity` raises, before touching *entity*.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     dest = destination_for_entity(
         entity_type if entity_type is not None else entity.type,
         config,
-        res.store,
+        store,
         decision,
         tags=tuple(entity.tags),
     )

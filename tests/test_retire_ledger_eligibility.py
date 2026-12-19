@@ -112,14 +112,14 @@ def _pair_key(wiki_root: Path, a: Path, b: Path) -> str:
 class TestGenuineVacuousPass:
     def test_zero_members_eligible(self, tmp_path: Path) -> None:
         wiki_root = tmp_path / "wiki"
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [])
         assert eligible is True
         assert reason == ""
 
     def test_single_member_eligible(self, tmp_path: Path) -> None:
         wiki_root = tmp_path / "wiki"
         a = _member(tmp_path, "a")
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a])
         assert eligible is True
         assert reason == ""
 
@@ -135,7 +135,7 @@ class TestHoldCases:
         wiki_root = tmp_path / "wiki"
         a, b = _member(tmp_path, "a"), _member(tmp_path, "b")
 
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a, b])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b])
 
         assert eligible is False
         pair_key = _pair_key(wiki_root, a, b)
@@ -150,7 +150,7 @@ class TestHoldCases:
         wiki_root = tmp_path / "wiki"
         a, b = _member(tmp_path, "a"), _member(tmp_path, "b")
 
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a, b])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b])
 
         assert eligible is False
         assert "no comparator verdict ledgered" in reason
@@ -162,7 +162,7 @@ class TestHoldCases:
         wiki_root = tmp_path / "wiki"
         a, b = _member(tmp_path, "a"), _member(tmp_path, "b")
 
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a, b])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b])
 
         assert eligible is False
         assert "no comparator verdict ledgered" in reason
@@ -179,7 +179,7 @@ class TestHoldCases:
                 stale=True, stale_reason="page-changed",
             )
 
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a, b])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b])
 
         assert eligible is False
         assert "stale" in reason
@@ -194,7 +194,7 @@ class TestHoldCases:
         with RunLock(tmp_path) as lock:
             _write_verdict(wiki_root, lock, id_a, id_b, "contradiction")
 
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a, b])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b])
 
         assert eligible is False
         assert "contradiction" in reason
@@ -208,7 +208,7 @@ class TestHoldCases:
         with RunLock(tmp_path) as lock:
             _write_verdict(wiki_root, lock, id_a, id_b, "underdetermined")
 
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a, b])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b])
 
         assert eligible is False
         assert "underdetermined" in reason
@@ -229,7 +229,7 @@ class TestEligibleVerdicts:
         with RunLock(tmp_path) as lock:
             _write_verdict(wiki_root, lock, id_a, id_b, "duplicate")
 
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a, b])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b])
         assert (eligible, reason) == (True, "")
 
     def test_distinct_is_eligible(self, tmp_path: Path) -> None:
@@ -241,7 +241,7 @@ class TestEligibleVerdicts:
         with RunLock(tmp_path) as lock:
             _write_verdict(wiki_root, lock, id_a, id_b, "distinct")
 
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a, b])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b])
         assert (eligible, reason) == (True, "")
 
     def test_specialization_is_eligible(self, tmp_path: Path) -> None:
@@ -253,7 +253,7 @@ class TestEligibleVerdicts:
         with RunLock(tmp_path) as lock:
             _write_verdict(wiki_root, lock, id_a, id_b, "specialization")
 
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a, b])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b])
         assert (eligible, reason) == (True, "")
 
 
@@ -274,7 +274,7 @@ class TestVacuousQuantifierRegressionGuard:
         wiki_root = tmp_path / "wiki"
         a, b, c = _member(tmp_path, "a"), _member(tmp_path, "b"), _member(tmp_path, "c")
 
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a, b, c])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b, c])
 
         assert eligible is False
         assert "no comparator verdict ledgered" in reason
@@ -294,7 +294,7 @@ class TestVacuousQuantifierRegressionGuard:
         with RunLock(tmp_path) as lock:
             _write_verdict(wiki_root, lock, id_a, id_b, "distinct")
 
-        eligible, reason = _move_eligibility(_entry(), wiki_root, [a, b, c])
+        eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b, c])
 
         assert eligible is False
         assert "no comparator verdict ledgered" in reason
@@ -319,8 +319,9 @@ def test_retire_helpers_resolve_a_wiki_nested_in_a_store_opened_higher_up(tmp_pa
     with storage.acting_as(RequestContext.system("cli")):
         store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
         try:
-            assert run_retire_pass([], kr, dry_run=True) is not None
-            assert _unresolved_pending_text(kr / "wiki").strip() == ""
+            assert run_retire_pass([], storage.facade_for(kr), dry_run=True) is not None
+            wiki_store = storage.resolve_store_arg(kr / "wiki", "wiki_root").store
+            assert _unresolved_pending_text(wiki_store).strip() == ""
             candidates, errors = resolve_uids(None, ["u1"], wiki_root=kr / "wiki")
             assert [c.path.name for c in candidates] == ["p.md"] and errors == []
         finally:

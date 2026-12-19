@@ -199,7 +199,9 @@ def _merge_then_retire(root: Path, config: dict | None) -> tuple[list, object]:
     with open_store_scope(root, config):
         entries = merge.merge_clusters_to_wiki(_store(root), config=config)
     with open_store_scope(root, config):
-        report = run_retire_pass(entries, root, config=config, live_session_guard=False)
+        report = run_retire_pass(
+            entries, storage.facade_for(root, config), config=config, live_session_guard=False
+        )
     return entries, report
 
 

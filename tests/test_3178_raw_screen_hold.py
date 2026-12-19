@@ -349,10 +349,10 @@ def test_the_retirement_snapshot_commits_screened_text_and_skips_unscreened(
     unscreened = _put_raw(kb, f"Mail {ROUTED}.\n", "20260101T000001-bbbbbbbb.md")
     open_store(cfg, kb)  # registers the hold
     rels = [str(p.relative_to(kb)) for p in (screened, unscreened)]
-    assert _commit_paths_if_staged(kb, rels, "provenance") is True
+    assert _commit_paths_if_staged(as_store(kb), rels, "provenance") is True
     assert _committed(kb, rels[0]) and not _committed(kb, rels[1])
     assert ROUTED not in _all_history(kb)
-    assert _commit_paths_if_staged(kb, [rels[1]], "provenance") is False
+    assert _commit_paths_if_staged(as_store(kb), [rels[1]], "provenance") is False
 
 
 def test_hold_off_stages_raw_files_as_today_and_names_them(tmp_path: Path) -> None:

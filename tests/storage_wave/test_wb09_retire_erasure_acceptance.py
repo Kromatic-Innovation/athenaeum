@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from athenaeum.storage import facade_for
 from tests.storage_wave.support import (
     Guard,
     assert_lane_clean,
@@ -72,7 +73,9 @@ def test_index_sweep_replans_when_the_index_is_appended_to_mid_sweep(
         return planned
 
     monkeypatch.setattr(retire, "_plan_one_index", racing)
-    report = retire.run_retire_pass([entry], kr, config=_retire_config(), projects_root=None)
+    report = retire.run_retire_pass(
+        [entry], facade_for(kr, _retire_config()), config=_retire_config(), projects_root=None
+    )
 
     text = index.read_text(encoding="utf-8")
     assert "late_arrival.md" in text, "the concurrent append was lost"
@@ -93,7 +96,9 @@ def test_page_edited_mid_pass_is_held_not_overwritten(tmp_path: Path, monkeypatc
         page.write_text("someone else's edit\n", encoding="utf-8")
 
     monkeypatch.setattr(retire, "_enrich_entry", racing)
-    report = retire.run_retire_pass([entry], kr, config=_retire_config(), projects_root=None)
+    report = retire.run_retire_pass(
+        [entry], facade_for(kr, _retire_config()), config=_retire_config(), projects_root=None
+    )
 
     assert page.read_text(encoding="utf-8") == "someone else's edit\n"
     assert member.exists(), "raw member was deleted although its page was not written"

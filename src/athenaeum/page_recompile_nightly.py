@@ -106,7 +106,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.config import (
@@ -140,7 +140,9 @@ from athenaeum.page_recompile_queue import (
     rejected_page_skip_reason,
 )
 from athenaeum.storage import AccessDenied, read_file
-from athenaeum.verdicts import _wiki_arg  # the store when it names its default wiki
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -313,7 +315,7 @@ def page_budget(
 
 
 def run_nightly_page_recompile(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     client: Any,
     config: dict[str, Any] | None = None,
@@ -323,7 +325,7 @@ def run_nightly_page_recompile(
     heartbeat: Callable[[], None] | None = None,
     dry_run: bool = False,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> PageRecompileRunSummary:
     """Plan the top of the oversized-page backlog, bounded (issue
     athenaeum#2547), and -- in mode ``auto`` -- apply a valid structure-only
@@ -344,8 +346,9 @@ def run_nightly_page_recompile(
     The phase's own caller wraps it as well, so a defect here can never
     change a run's exit code.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
+    # The store for the default wiki; a surface's root stays a path (athenaeum#3919).
+    wiki_arg: Any = store if location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
     reader_config = config  # a local, so `config` is not itself handed to the seam call
     from athenaeum.models import resolve_page_type
     from athenaeum.page_recompile_apply import (
@@ -367,7 +370,7 @@ def run_nightly_page_recompile(
         # contract rather than planning under a mode that forbids it.
         return summary
 
-    scan = find_recompile_candidates(_wiki_arg(res, wiki_path), config)
+    scan = find_recompile_candidates(wiki_arg, config)
     summary.backlog = len(scan.candidates)
     summary.over_ceiling = sum(1 for c in scan.candidates if c.over_ceiling)
     budget, opening = page_budget(scan.candidates, config)
@@ -386,7 +389,7 @@ def run_nightly_page_recompile(
     open_plan_hashes: dict[str, str] = {}
     if queues_items:
         pending = list_pending_page_recompile_plans(
-            _wiki_arg(res, wiki_path), ledger_path=ledger_path
+            wiki_arg, ledger_path=ledger_path
         )
         for record in pending:
             uid = str(record.get("uid") or "")
@@ -454,7 +457,7 @@ def run_nightly_page_recompile(
             summary.errors.append(f"{candidate.uid}: page unreadable")
             continue
         suppressed = rejected_page_skip_reason(
-            _wiki_arg(res, wiki_path), uid=candidate.uid, body=body, ledger_path=ledger_path
+            wiki_arg, uid=candidate.uid, body=body, ledger_path=ledger_path
         )
         if suppressed:
             summary.skipped_suppressed += 1
@@ -466,7 +469,7 @@ def run_nightly_page_recompile(
         # mode, not only `auto`: the spend this avoids is the planner's,
         # which every mode in `_PLANNING_MODES` pays.
         invalid_reason = invalid_plan_skip_reason(
-            _wiki_arg(res, wiki_path), uid=candidate.uid, body=body, ledger_path=ledger_path
+            wiki_arg, uid=candidate.uid, body=body, ledger_path=ledger_path
         )
         if invalid_reason:
             summary.skipped_invalid += 1
@@ -489,7 +492,7 @@ def run_nightly_page_recompile(
         summary.input_chars += candidate.chars
         try:
             result = plan_page(
-                store=_wiki_arg(res, wiki_path),
+                store=wiki_arg,
                 uid=candidate.uid,
                 client=client,
                 config=config,
@@ -548,7 +551,7 @@ def run_nightly_page_recompile(
                 continue
             try:
                 outcome = write_apply(
-                    _wiki_arg(res, wiki_path),
+                    wiki_arg,
                     plan_id=result.plan_id,
                     # The SAME client already built for the `page_recompile`
                     # knob, reused for the merge-verify call `write_apply`
@@ -622,7 +625,7 @@ def run_nightly_page_recompile(
                 summary.errors.append(f"{candidate.uid}: auto-apply refused: {outcome.reason}")
                 summary.apply_refused += 1
                 record_apply_refusal(
-                    _wiki_arg(res, wiki_path),
+                    wiki_arg,
                     plan_id=result.plan_id,
                     uid=candidate.uid,
                     content_hash=page_content_hash(body),
@@ -640,11 +643,11 @@ def run_nightly_page_recompile(
                 page_name=candidate.path.stem,
                 page_chars=candidate.chars,
                 never_merge_rulings=find_never_merge_rulings(
-                    plan, _wiki_arg(res, wiki_path), page_meta or {}
+                    plan, wiki_arg, page_meta or {}
                 ),
             )
             queue_plan_for_approval(
-                _wiki_arg(res, wiki_path),
+                wiki_arg,
                 plan_id=result.plan_id,
                 plan=plan,
                 outline=outline,

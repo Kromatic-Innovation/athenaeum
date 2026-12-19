@@ -87,12 +87,15 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.storage import local
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -202,17 +205,8 @@ def _iter_table_rows(text: str) -> list[list[str]]:
     return rows
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
-    """What a function that resolved its wiki to *res* hands the next store-taking function
-    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
-    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would drop it."""
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
 def load_field_constraints(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: StorageFacade, *, location: str | None = None
 ) -> tuple[FieldConstraint, ...]:
     """Load declared per-type field constraints from ``_schema/field-constraints.md``.
 
@@ -226,14 +220,12 @@ def load_field_constraints(
     examining a single page.
     """
     try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    except TypeError:
-        # The seam refuses a path inside a store's wiki; this loader is fail-open.
+        wiki_dir = store.directory("wiki", location=location)
+    except (AttributeError, TypeError, ValueError):
+        # No usable store (or no such location) names no wiki; this loader is fail-open.
         return ()
     try:
-        data = storage.dir_view(storage.legacy_path(res, "wiki_root")).schema.read(
-            FIELD_CONSTRAINTS_FILENAME
-        )
+        data = storage.dir_view(wiki_dir).schema.read(FIELD_CONSTRAINTS_FILENAME)
     except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
         raise
     except OSError:
@@ -406,20 +398,20 @@ def check_entity_fields(
 
 
 def guard_entity_field_constraints(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     filename: str,
     rendered: str,
     meta: dict[str, Any],
     *,
     source: str = "unknown",
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> tuple[bool, tuple[ConstraintViolation, ...]]:
     """Admit or refuse one entity write by its declared per-type field constraints.
 
     Mirrors :func:`athenaeum.wiki_write_guard.guard_entity_write_type`'s
     refuse-and-surface shape (AC5 — the write is CONSTRAINED, not merely
     prompted). Returns ``(True, ())`` when the write is clean — including,
-    per AC2, EVERY write when *wiki_root* has no declared constraints at
+    per AC2, EVERY write when the store's wiki has no declared constraints at
     all, without this function even parsing *meta*.
 
     Returns ``(False, violations)`` when :func:`check_entity_fields` finds
@@ -435,9 +427,8 @@ def guard_entity_field_constraints(
     a refused MERGE, the pre-existing page on disk is left byte-for-byte
     untouched, since the caller never reaches its own write call.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    constraints = load_field_constraints(_wiki_arg(res, wiki_path))
+    wiki_path = store.directory("wiki", location=location)
+    constraints = load_field_constraints(store, location=location)
     if not constraints:
         return True, ()
     # Re-parse *rendered* for its body rather than trusting a caller-supplied
