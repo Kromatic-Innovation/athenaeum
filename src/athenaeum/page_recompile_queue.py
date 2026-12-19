@@ -62,9 +62,8 @@ import logging
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.page_recompile_plan import (
     PAGE_RECOMPILE_LEDGER_VERSION,
@@ -77,7 +76,9 @@ from athenaeum.page_recompile_plan import (
     split_disposition,
 )
 from athenaeum.storage import dir_view
-from athenaeum.verdicts import _wiki_arg  # the store when it names its default wiki
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -237,11 +238,13 @@ def build_plan_outline(
 # ---------------------------------------------------------------------------
 
 
-def _ledger_target(store: storage.StoreArg, ledger_path: Path | None) -> Path:
+def _ledger_target(
+    store: StorageFacade, ledger_path: Path | None, location: str | None = None
+) -> Path:
     return (
         ledger_path
         if ledger_path is not None
-        else default_page_recompile_ledger_path(store)
+        else default_page_recompile_ledger_path(store, location=location)
     )
 
 
@@ -251,14 +254,14 @@ def _ledger_present(target: Path) -> bool:
 
 
 def queue_plan_for_approval(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     plan_id: str,
     plan: RecompilePlan,
     outline: Mapping[str, Any],
     ledger_path: Path | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Append the :data:`QUEUE_KIND` record that makes *plan* a pending
     ``page-recompile`` decision item, and return it.
@@ -269,9 +272,7 @@ def queue_plan_for_approval(
     second night that re-reaches the same page must not raise the same
     question twice.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    records = read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path)
+    records = read_page_recompile_ledger(store, ledger_path=ledger_path, location=location)
     existing = next(
         (
             r
@@ -294,7 +295,7 @@ def queue_plan_for_approval(
         "scope": plan.scope,
         "outline": dict(outline),
     }
-    _append_record(_ledger_target(_wiki_arg(res, wiki_path), ledger_path), record)
+    _append_record(_ledger_target(store, ledger_path, location), record)
     log.info(
         "athenaeum#2547: queued page-recompile plan %s on page %s for approval",
         plan_id,
@@ -310,10 +311,10 @@ def _resolved_plan_ids(records: "Sequence[Mapping[str, Any]]") -> set[str]:
 
 
 def list_pending_page_recompile_plans(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Queued plans with no :data:`RESOLUTION_KINDS` record, oldest first.
 
@@ -325,9 +326,7 @@ def list_pending_page_recompile_plans(
     re-queued id can never be counted twice against
     ``max_open_items``.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    records = read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path)
+    records = read_page_recompile_ledger(store, ledger_path=ledger_path, location=location)
     resolved = _resolved_plan_ids(records)
     pending: dict[str, dict[str, Any]] = {}
     for record in records:
@@ -341,27 +340,25 @@ def list_pending_page_recompile_plans(
 
 
 def find_queued_plan(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     plan_id: str,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any] | None:
     """The LAST :data:`QUEUE_KIND` record for *plan_id*, answered or not."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     match: dict[str, Any] | None = None
-    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(store, ledger_path=ledger_path, location=location):
         if record.get("kind") == QUEUE_KIND and str(record.get("id")) == plan_id:
             match = record
     return match
 
 
 def plans_awaiting_approval(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> int | None:
     """How many ``page-recompile`` items are unanswered, or ``None`` when no
     ledger exists at all (issue athenaeum#2547 AC9).
@@ -373,12 +370,12 @@ def plans_awaiting_approval(
     healthy-looking one. An EXISTING ledger with no open item is a real,
     measured ``0``.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    target = _ledger_target(_wiki_arg(res, wiki_path), ledger_path)
+    target = _ledger_target(store, ledger_path, location)
     if not _ledger_present(target):
         return None
-    pending = list_pending_page_recompile_plans(_wiki_arg(res, wiki_path), ledger_path=ledger_path)
+    pending = list_pending_page_recompile_plans(
+        store, ledger_path=ledger_path, location=location
+    )
     return len(pending)
 
 
@@ -398,11 +395,11 @@ PROGRESS_KINDS: frozenset[str] = frozenset({PLAN_KIND, QUEUE_KIND, _APPLY_KIND})
 
 
 def nights_since_progress(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     now: date | None = None,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> int | None:
     """Whole days since the page-recompile pass last made progress, or
     ``None`` when it never has (issue athenaeum#2547 AC9).
@@ -417,10 +414,8 @@ def nights_since_progress(
     for the reason :func:`plans_awaiting_approval` gives. A record whose
     timestamp cannot be parsed is ignored rather than treated as today.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     latest: date | None = None
-    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(store, ledger_path=ledger_path, location=location):
         if record.get("kind") not in PROGRESS_KINDS:
             continue
         stamp = record.get("ts") or record.get("created_at")
@@ -439,11 +434,11 @@ def nights_since_progress(
 
 
 def applied_last_7_days(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     now: date | None = None,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> int | None:
     """How many page-recompile plans were APPLIED in the last 7 days
     (issue athenaeum#2549 AC6), or ``None`` when no ledger exists at all --
@@ -459,15 +454,13 @@ def applied_last_7_days(
     both ends; a record whose timestamp cannot be parsed is ignored rather
     than treated as today.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    target = _ledger_target(_wiki_arg(res, wiki_path), ledger_path)
+    target = _ledger_target(store, ledger_path, location)
     if not _ledger_present(target):
         return None
     today = now or date.today()
     cutoff = today.toordinal() - 6
     count = 0
-    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(store, ledger_path=ledger_path, location=location):
         if record.get("kind") != _APPLY_KIND:
             continue
         stamp = record.get("ts") or record.get("created_at")
@@ -489,12 +482,12 @@ def applied_last_7_days(
 
 
 def rejected_page_skip_reason(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     uid: str,
     body: str,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> str:
     """Why *uid* must NOT be planned again yet, or ``""`` (issue
     athenaeum#2547 AC8).
@@ -513,11 +506,9 @@ def rejected_page_skip_reason(
     resumes on its own. The LAST matching record wins, and a reject over a
     hash the page no longer holds clears the skip rather than latching it.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     current = page_content_hash(body)
     reason = ""
-    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(store, ledger_path=ledger_path, location=location):
         if record.get("kind") != REJECT_KIND or record.get("uid") != uid:
             continue
         pinned = record.get("content_hash")
@@ -546,9 +537,9 @@ class PageRecompileItemAlreadyResolved(ValueError):
 
 
 def _require_open(
-    store: storage.StoreArg, plan_id: str, ledger_path: Path | None
+    store: StorageFacade, plan_id: str, ledger_path: Path | None, location: str | None = None
 ) -> dict[str, Any]:
-    records = read_page_recompile_ledger(store, ledger_path=ledger_path)
+    records = read_page_recompile_ledger(store, ledger_path=ledger_path, location=location)
     queued = [
         r for r in records if r.get("kind") == QUEUE_KIND and str(r.get("id")) == plan_id
     ]
@@ -564,7 +555,7 @@ def _require_open(
 
 
 def _record_resolution(
-    store: storage.StoreArg,
+    store: StorageFacade,
     *,
     kind: str,
     plan_id: str,
@@ -573,8 +564,9 @@ def _record_resolution(
     ledger_path: Path | None,
     now: datetime | None,
     extra: Mapping[str, Any] | None = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
-    item = _require_open(store, plan_id, ledger_path)
+    item = _require_open(store, plan_id, ledger_path, location)
     record: dict[str, Any] = {
         "v": PAGE_RECOMPILE_LEDGER_VERSION,
         "kind": kind,
@@ -588,12 +580,12 @@ def _record_resolution(
     }
     if extra:
         record.update(dict(extra))
-    _append_record(_ledger_target(store, ledger_path), record)
+    _append_record(_ledger_target(store, ledger_path, location), record)
     return record
 
 
 def record_page_recompile_approval(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     plan_id: str,
     verdict: str = VERDICT_APPROVE,
@@ -601,7 +593,7 @@ def record_page_recompile_approval(
     ledger_path: Path | None = None,
     now: datetime | None = None,
     extra: Mapping[str, Any] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Close a queued item as APPROVED, recording *verdict* verbatim.
 
@@ -613,10 +605,8 @@ def record_page_recompile_approval(
     Raises :class:`UnknownPageRecompileItem` /
     :class:`PageRecompileItemAlreadyResolved`.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     return _record_resolution(
-        _wiki_arg(res, wiki_path),
+        store,
         kind=APPROVE_KIND,
         plan_id=plan_id,
         verdict=verdict,
@@ -624,30 +614,30 @@ def record_page_recompile_approval(
         ledger_path=ledger_path,
         now=now,
         extra=extra,
+        location=location,
     )
 
 
 def record_page_recompile_rejection(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     plan_id: str,
     note: str = "",
     ledger_path: Path | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Close a queued item as REJECTED, suppressing the page until its
     content hash changes (:func:`rejected_page_skip_reason`)."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     record = _record_resolution(
-        _wiki_arg(res, wiki_path),
+        store,
         kind=REJECT_KIND,
         plan_id=plan_id,
         verdict=VERDICT_REJECT,
         note=note,
         ledger_path=ledger_path,
         now=now,
+        location=location,
     )
     log.info(
         "athenaeum#2547: rejected page-recompile plan %s on page %s; the page is "
@@ -659,7 +649,7 @@ def record_page_recompile_rejection(
 
 
 def record_page_recompile_stale(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     plan_id: str,
     verdict: str,
@@ -667,7 +657,7 @@ def record_page_recompile_stale(
     note: str = "",
     ledger_path: Path | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Close a queued item as STALE: the page moved after the plan was
     drafted, so the answer was not applied and the page will be re-planned
@@ -677,10 +667,8 @@ def record_page_recompile_stale(
     :func:`record_page_recompile_rejection`, and the reason this is its own
     kind.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     record = _record_resolution(
-        _wiki_arg(res, wiki_path),
+        store,
         kind=STALE_KIND,
         plan_id=plan_id,
         verdict=verdict,
@@ -688,6 +676,7 @@ def record_page_recompile_stale(
         ledger_path=ledger_path,
         now=now,
         extra={"reason": reason},
+        location=location,
     )
     log.info(
         "athenaeum#2547: page-recompile plan %s on page %s was not applied (%s); "

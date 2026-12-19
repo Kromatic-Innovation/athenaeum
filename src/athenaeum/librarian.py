@@ -7594,7 +7594,10 @@ class RunContext:
         try:
             from athenaeum.relevance_policy import policy_hash_token
 
-            relevance_hash: "str | None" = policy_hash_token(_wiki_arg(self))
+            _hash_wiki = _wiki_res(self)
+            relevance_hash: "str | None" = policy_hash_token(
+                _hash_wiki.store, location=_hash_wiki.location
+            )
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: relevance policy hash skipped: %s", exc)
             relevance_hash = None
@@ -11186,7 +11189,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # An INVALID policy file raises (fail closed): a `never`
                     # rule that cannot be read must not silently stop being
                     # enforced. Nothing is deleted when it raises.
-                    relevance_policy = load_relevance_policy(_wiki_arg(ctx))
+                    _policy_wiki = _wiki_res(ctx)
+                    relevance_policy = load_relevance_policy(
+                        _policy_wiki.store, location=_policy_wiki.location
+                    )
                     # Issue athenaeum#236: phased fan-out via the Messages Batch API.
                     # The synchronous loop below is untouched when the flag
                     # is off. Issue athenaeum#337 note: `processed_count` is
@@ -11364,7 +11370,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     # Issue athenaeum#2644: same once-per-run policy load as the
                     # batch branch above (fail closed on an invalid file).
-                    relevance_policy = load_relevance_policy(_wiki_arg(ctx))
+                    _policy_wiki = _wiki_res(ctx)
+                    relevance_policy = load_relevance_policy(
+                        _policy_wiki.store, location=_policy_wiki.location
+                    )
                     # Issue athenaeum#2609: resolve the drop-ledger off switch and
                     # the delete-vs-quarantine disposition ONCE per run (mirrors
                     # never_ingest_manifest immediately above) rather than
@@ -13127,7 +13136,10 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # covered file is excluded from THIS run's compilation and ledgered as a
     # drop; like never-ingest it is NEVER deleted (these files belong to the
     # host tool) and is simply re-evaluated next run. Invalid policy raises.
-    relevance_policy = load_relevance_policy(_wiki_arg(ctx))
+    _policy_wiki = _wiki_res(ctx)
+    relevance_policy = load_relevance_policy(
+        _policy_wiki.store, location=_policy_wiki.location
+    )
     if relevance_policy.rules:
         auto_memory_files, _relevance_refused = filter_relevance_never(
             auto_memory_files, relevance_policy

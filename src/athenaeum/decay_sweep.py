@@ -360,7 +360,7 @@ def build_sweep_report(
 
     report = SweepReport()
     try:
-        policy = load_relevance_policy(_wiki_arg(res, wiki_path))
+        policy = load_relevance_policy(res.store, location=res.location)
     except RelevancePolicyError as exc:
         # Fail closed: with an unreadable policy nothing may be proposed for removal.
         report.errors.append(f"relevance policy invalid - nothing swept: {exc}")

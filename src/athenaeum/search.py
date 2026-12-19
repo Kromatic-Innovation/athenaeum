@@ -1022,14 +1022,12 @@ def _load_intake_relevance_policy(
 
     log = logging.getLogger(__name__)
     try:
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-        )
+        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     except TypeError:  # a root the store refuses reads as an unreadable policy: fail open
         log.warning("relevance policy not read: wiki root refused", exc_info=True)
         return None
     try:
-        policy = load_relevance_policy(wiki_dir)
+        policy = load_relevance_policy(res.store, location=res.location)
     except (ValueError, OSError):
         log.warning(
             "relevance-policy.md unreadable or invalid; raw notes are indexed "

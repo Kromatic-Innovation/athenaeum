@@ -174,9 +174,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from dataclasses import replace as dataclasses_replace
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile import decode_page_text
@@ -214,7 +213,9 @@ from athenaeum.storage import (
     require_writable_paths,
     write_file,
 )
-from athenaeum.verdicts import _wiki_arg  # the store when it names its default wiki
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -275,10 +276,10 @@ _MD_LINK_RE = re.compile(r"\]\(\s*<?([^)<>\s]+)>?\s*\)")
 
 def find_apply_record(
     plan_id: str,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any] | None:
     """The LAST ``apply`` record for *plan_id*, or ``None``.
 
@@ -288,10 +289,8 @@ def find_apply_record(
     newer record is the current one -- and it is the newer apply this undo
     has to reverse.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     match: dict[str, Any] | None = None
-    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(store, ledger_path=ledger_path, location=location):
         if record.get("kind") == APPLY_KIND and str(record.get("id")) == plan_id:
             match = record
     return match
@@ -299,10 +298,10 @@ def find_apply_record(
 
 def last_action_for_plan(
     plan_id: str,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> str:
     """``"apply"`` / ``"undo"`` / ``""`` -- whichever of the two this plan id
     did LAST, by ledger order.
@@ -313,10 +312,8 @@ def last_action_for_plan(
     able to reverse. Only an undo that is the plan's most recent action
     means "already undone".
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     last = ""
-    for record in read_page_recompile_ledger(_wiki_arg(res, wiki_path), ledger_path=ledger_path):
+    for record in read_page_recompile_ledger(store, ledger_path=ledger_path, location=location):
         if str(record.get("id")) != plan_id:
             continue
         kind = record.get("kind")
@@ -338,11 +335,10 @@ def _created_uids(record: dict[str, Any]) -> list[str]:
 
 
 def read_pre_image(
-    store: storage.StoreArg | None = None,
-    row: dict[str, Any] | None = None,
+    store: StorageFacade,
+    row: dict[str, Any],
     *,
     cache_dir: Path | str | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> bytes | None:
     """The bytes of the pre-image an apply recorded for the page *row*, or ``None``.
 
@@ -354,9 +350,6 @@ def read_pre_image(
     apply recorded before the undo area existed, and what is left after the window on a
     store with git history. ``None`` when neither source has it.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    if row is None:
-        raise TypeError("read_pre_image() missing the apply record row")
     pre_blob = str(row.get("pre_blob_id") or "")
     undo_id = str(row.get("undo_id") or "")
     if undo_id:
@@ -368,16 +361,11 @@ def read_pre_image(
             data = None
         if data is not None and (not pre_blob or _git_blob_id(data) == pre_blob):
             return data
-    return read_git_blob(storage.legacy_path(res, "knowledge_root"), pre_blob)
+    return read_git_blob(store, pre_blob)
 
 
-def read_git_blob(
-    store: storage.StoreArg | None = None,
-    blob_id: str = "",
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> bytes | None:
-    """The bytes of git blob *blob_id* in *knowledge_root*'s object store,
+def read_git_blob(store: StorageFacade, blob_id: str = "") -> bytes | None:
+    """The bytes of git blob *blob_id* in *store*'s knowledge-root object store,
     or ``None`` when it cannot be read.
 
     ``None`` covers every "no usable pre-image" case as one outcome, because
@@ -391,10 +379,13 @@ def read_git_blob(
     non-literal id happily, so without it a malformed ledger field could
     restore a page from the wrong bytes.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     if not blob_id:
         return None
-    repo = repository(storage.legacy_path(res, "knowledge_root"))
+    # The knowledge root is the default wiki's parent, as the old callers derived it
+    # (a store over a bare wiki folder has no other root). For a surface wiki this is
+    # the store's knowledge root, not the surface folder's parent: the git history
+    # lives at the knowledge root, the same base the read-only gate resolves against.
+    repo = repository(store.directory("wiki").parent)
     if repo is None:
         return None
     try:
@@ -431,12 +422,12 @@ class InboundLink:
 
 
 def find_inbound_links(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     created: Mapping[str, str],
     *,
     exclude: set[Path],
     config: dict[str, Any] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> tuple[InboundLink, ...]:
     """Every reference to a created sub-page from a page not in *exclude*
     (AC4).
@@ -475,8 +466,6 @@ def find_inbound_links(
     wanted = set(created)
     if not wanted:
         return ()
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     names_to_uid: dict[str, str] = {}
     for uid, filename in created.items():
         for key in (filename, Path(filename).stem if filename else ""):
@@ -485,8 +474,8 @@ def find_inbound_links(
     excluded = {local.probe(p).resolved for p in exclude}
     found: list[InboundLink] = []
     for path in [
-        *_discover_wiki_pages(_wiki_arg(res, Path(wiki_path))),
-        *_surface_pages(_wiki_arg(res, Path(wiki_path)), config),
+        *_discover_wiki_pages(store, location=location),
+        *_surface_pages(store, config),
     ]:
         if local.probe(path).resolved in excluded:
             continue
@@ -709,13 +698,13 @@ class ComputedUndo:
 
 
 def compute_undo(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     plan_id: str,
     ledger_path: Path | None = None,
     config: dict[str, Any] | None = None,
     cache_dir: Path | str | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> ComputedUndo:
     """Decide direct / queued / refused for *plan_id*, and read every
     pre-image needed -- writing nothing.
@@ -725,9 +714,7 @@ def compute_undo(
     run can never disagree about what would happen, because the real run
     has no second opinion to form.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    record = find_apply_record(plan_id, _wiki_arg(res, wiki_path), ledger_path=ledger_path)
+    record = find_apply_record(plan_id, store, ledger_path=ledger_path, location=location)
     if record is None:
         return ComputedUndo(
             action=UNDO_REFUSED,
@@ -736,7 +723,7 @@ def compute_undo(
         )
 
     if (
-        last_action_for_plan(plan_id, _wiki_arg(res, wiki_path), ledger_path=ledger_path)
+        last_action_for_plan(plan_id, store, ledger_path=ledger_path, location=location)
         == UNDO_KIND
     ):
         return ComputedUndo(
@@ -766,8 +753,7 @@ def compute_undo(
     uid = str(record.get("uid") or "")
     created = _created_uids(record)
     created_set = set(created)
-    index = _index_pages_by_uid(_wiki_arg(res, Path(wiki_path)), config)
-    knowledge_root = Path(wiki_path).parent
+    index = _index_pages_by_uid(store, config, location=location)
 
     restores: list[PageRestore] = []
     deletions: list[PageDeletion] = []
@@ -832,7 +818,7 @@ def compute_undo(
             pre_text = ""
             note = ""
             if not is_created:
-                blob = read_pre_image(knowledge_root, row, cache_dir=cache_dir)
+                blob = read_pre_image(store, row, cache_dir=cache_dir)
                 if blob is None:
                     note = (
                         f"(the pre-image blob {pre_blob or '(none recorded)'} is NOT "
@@ -866,7 +852,7 @@ def compute_undo(
             )
             continue
 
-        blob = read_pre_image(knowledge_root, row, cache_dir=cache_dir)
+        blob = read_pre_image(store, row, cache_dir=cache_dir)
         if blob is None:
             blocked.append(
                 BlockedPage(
@@ -920,10 +906,11 @@ def compute_undo(
         if row_uid in created_set:
             created_filenames[row_uid] = Path(str(row.get("path") or "")).name
     inbound = find_inbound_links(
-        _wiki_arg(res, Path(wiki_path)),
+        store,
         created_filenames,
         exclude=touched_paths | {d.path for d in deletions},
         config=config,
+        location=location,
     )
 
     # AC4 before AC3, deliberately: an inbound link is not adjudicable by a
@@ -982,10 +969,10 @@ def _record_attachments(record: "Mapping[str, Any]") -> tuple[AttachmentUndo, ..
 
 def _queue_undo_proposal(
     computed: ComputedUndo,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     pending_path: Path | None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Raise ONE decision item for a plan whose undo is not directly safe.
 
@@ -999,8 +986,7 @@ def _queue_undo_proposal(
     """
     from athenaeum.answers import raise_pending_question
 
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    target = pending_path or (Path(storage.legacy_path(res, "wiki_root")) / "_pending_questions.md")
+    target = pending_path or (store.directory("wiki", location=location) / "_pending_questions.md")
     question = (
         f"Undo recompile plan {computed.plan_id} on page {computed.uid} "
         "even though it is no longer directly reversible?"
@@ -1183,7 +1169,7 @@ def _write_undo_pages(
 
 
 def write_undo(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     plan_id: str,
     config: dict[str, Any] | None = None,
@@ -1191,7 +1177,7 @@ def write_undo(
     pending_path: Path | None = None,
     dry_run: bool = False,
     cache_dir: Path | str | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> UndoOutcome:
     """Undo ONE applied recompile plan end to end (issue athenaeum#2541).
 
@@ -1211,15 +1197,14 @@ def write_undo(
     :data:`REASON_CONFLICT` and nothing restored: this function never raises
     :class:`~athenaeum.storage.ConflictError`.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     for _attempt in range(_MAX_UNDO_ATTEMPTS):
         computed = compute_undo(
-            _wiki_arg(res, wiki_path),
+            store,
             plan_id=plan_id,
             ledger_path=ledger_path,
             config=config,
             cache_dir=cache_dir,
+            location=location,
         )
 
         if dry_run:
@@ -1246,7 +1231,7 @@ def write_undo(
 
         if computed.action == UNDO_QUEUED:
             item = _queue_undo_proposal(
-                computed, _wiki_arg(res, wiki_path), pending_path=pending_path
+                computed, store, pending_path=pending_path, location=location
             )
             return UndoOutcome(
                 action=UNDO_QUEUED,
@@ -1271,7 +1256,7 @@ def write_undo(
             detached.update((attachment.child_uid, attachment.parent_uid))
             try:
                 remove_relation(
-                    _wiki_arg(res, wiki_path), child_uid=attachment.child_uid, config=config
+                    store, child_uid=attachment.child_uid, config=config, location=location
                 )
             except AccessDenied:
                 raise
@@ -1297,9 +1282,10 @@ def write_undo(
                 )
 
         # Issue athenaeum#2621: never restore or delete a page on a read-only surface.
+        knowledge_root = store.directory("wiki").parent
         require_writable_paths(
             [*(r.path for r in computed.restores), *(d.path for d in computed.deletions)],
-            wiki_path.parent,
+            knowledge_root,
             config,
             op="recompile undo",
         )
@@ -1335,11 +1321,10 @@ def write_undo(
     target_ledger = (
         ledger_path
         if ledger_path is not None
-        else default_page_recompile_ledger_path(_wiki_arg(res, wiki_path))
+        else default_page_recompile_ledger_path(store, location=location)
     )
     _append_record(target_ledger, _build_ledger_record(computed))
 
-    knowledge_root = Path(wiki_path).parent
     snapshot_sha = open_store(config, knowledge_root).snapshot(
         f"page-recompile undo {computed.uid} ({computed.plan_id})"
     )

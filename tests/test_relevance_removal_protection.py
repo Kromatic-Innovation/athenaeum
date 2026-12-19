@@ -25,6 +25,7 @@ from athenaeum.retire_pages import (
     find_policy_protected,
     resolve_uids,
 )
+from athenaeum.storage import as_store
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 
 HEADER = "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n"
@@ -102,20 +103,20 @@ def _protect_all(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 class TestSharedHelper:
     def test_always_protects_with_rule(self, repo: Path) -> None:
         _policy(repo, ALWAYS)
-        policy = load_relevance_policy(repo / "wiki")
+        policy = load_relevance_policy(as_store(repo))
         rule = protecting_rule(policy, {"uid": "u", "type": "person", "tags": ["x/y/z"]})
         assert rule is not None and rule.number == 1
         assert protecting_rule(policy, {"type": "person", "tags": ["other"]}) is None
 
     def test_later_never_unprotects(self, repo: Path) -> None:
         _policy(repo, ALWAYS_THEN_NEVER)
-        policy = load_relevance_policy(repo / "wiki")
+        policy = load_relevance_policy(as_store(repo))
         meta = {"uid": "zzzz9999", "type": "person", "tags": ["x/y"]}
         assert protecting_rule(policy, meta) is None
 
     def test_no_policy_protects_nothing(self) -> None:
         assert protecting_rule(None, {"type": "person"}) is None
-        empty = load_relevance_policy(Path("/nonexistent"))
+        empty = load_relevance_policy(as_store(Path("/nonexistent")))
         assert protecting_rule(empty, {"type": "person"}) is None
 
 
@@ -266,7 +267,7 @@ class TestAuditCandidates:
 class TestReadBack:
     def test_always_counterpart_report(self, repo: Path) -> None:
         _policy(repo, ALWAYS)
-        matches = report_always_matches(load_relevance_policy(repo / "wiki"), repo / "wiki")
+        matches = report_always_matches(load_relevance_policy(as_store(repo)), as_store(repo))
         assert [(m.uid, m.rule.number) for m in matches] == [("aaaa1111", 1)]
 
     def test_cli_report_json_counts_per_rule(
@@ -285,7 +286,7 @@ class TestReadBack:
 
     def test_render_and_to_dict_state_removal_protection(self, repo: Path) -> None:
         _policy(repo, ALWAYS)
-        policy = load_relevance_policy(repo / "wiki")
+        policy = load_relevance_policy(as_store(repo))
         assert "protects every page it resolves to from retirement" in render_policy(policy)
         assert "protects every page" in policy.to_dict()["removal_protection"]
 

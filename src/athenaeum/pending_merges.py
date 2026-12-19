@@ -4320,10 +4320,19 @@ def resolve_merge(
                 ),
                 "resolved_block": None,
             }
+        # The store of the wiki the page writes go to: the caller's own, or a detached store
+        # over exactly the folder *root* names (athenaeum#3919).
+        relation_wiki = res if res is not None else storage.resolve_store_arg(root, "wiki_root")
         try:
             # Deliberately via="fold", not via="attach" — see this function's
             # own docstring and athenaeum#2538 for why the distinction matters.
-            set_relation(root, child_uid=child_uid, parent_uid=target_uid, via="fold")
+            set_relation(
+                relation_wiki.store,
+                child_uid=child_uid,
+                parent_uid=target_uid,
+                via="fold",
+                location=relation_wiki.location,
+            )
         except RelationError as exc:
             return {
                 "ok": False,

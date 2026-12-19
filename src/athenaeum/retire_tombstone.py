@@ -484,7 +484,7 @@ def apply_tombstone_retirement(
 
         try:
             record_removal_override(
-                wiki_dir, [(c.uid, r) for c, r in forced], command="retire"
+                store, [(c.uid, r) for c, r in forced], command="retire"
             )
         except OSError as exc:
             log.warning("retire: override audit record not written: %s", exc)

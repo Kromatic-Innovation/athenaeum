@@ -241,7 +241,7 @@ class TestAC1Labelling:
             [_label_payload(segment, [unit_id]) for unit_id in ids],
         )
         labels = label_units(
-            segment.units, client, wiki_root=wiki_root, chunk_size=1
+            segment.units, client, store=_wiki_store(wiki_root), chunk_size=1
         )
         assert client.call_count == len(ids)
         assert set(labels) == set(ids)
@@ -251,7 +251,7 @@ class TestAC1Labelling:
     ) -> None:
         ids = _unit_ids(segment)
         client = _StubClient([_label_payload(segment, ids)])
-        label_units(segment.units, client, wiki_root=wiki_root, chunk_size=99)
+        label_units(segment.units, client, store=_wiki_store(wiki_root), chunk_size=99)
         assert client.call_count == 1
 
     def test_second_run_over_an_unchanged_page_makes_no_call(
@@ -261,13 +261,13 @@ class TestAC1Labelling:
         ids = _unit_ids(segment)
         first = _StubClient([_label_payload(segment, ids)])
         first_labels = label_units(
-            segment.units, first, wiki_root=wiki_root, chunk_size=99
+            segment.units, first, store=_wiki_store(wiki_root), chunk_size=99
         )
         assert first.call_count == 1
 
         second = _StubClient([])
         second_labels = label_units(
-            segment.units, second, wiki_root=wiki_root, chunk_size=99
+            segment.units, second, store=_wiki_store(wiki_root), chunk_size=99
         )
         assert second.call_count == 0
         assert set(second_labels) == set(first_labels)
@@ -278,7 +278,7 @@ class TestAC1Labelling:
     ) -> None:
         ids = _unit_ids(segment)
         warm = _StubClient([_label_payload(segment, ids)])
-        label_units(segment.units, warm, wiki_root=wiki_root, chunk_size=99)
+        label_units(segment.units, warm, store=_wiki_store(wiki_root), chunk_size=99)
 
         edited_body = _BODY.replace("ten pounds each", "twelve pounds each")
         edited = segment_page(edited_body)
@@ -288,7 +288,7 @@ class TestAC1Labelling:
         assert changed, "editing the body must change at least one unit hash"
 
         client = _StubClient([_label_payload(edited, changed)])
-        label_units(edited.units, client, wiki_root=wiki_root, chunk_size=99)
+        label_units(edited.units, client, store=_wiki_store(wiki_root), chunk_size=99)
         assert client.call_count == 1
         # Exactly the changed units were sent -- the memo covered the rest.
         sent = client.calls[0]["messages"][0]["content"]
@@ -307,7 +307,7 @@ class TestAC1Labelling:
         client = _StubClient([_label_payload(segment, ids)])
         usage = TokenUsage()
         label_units(
-            segment.units, client, wiki_root=wiki_root, chunk_size=99, usage=usage
+            segment.units, client, store=_wiki_store(wiki_root), chunk_size=99, usage=usage
         )
         assert client.models_used() == [DEFAULT_CLASSIFY_MODEL]
         assert usage.per_knob["classify"]["input_tokens"] == 111
@@ -320,7 +320,7 @@ class TestAC1Labelling:
         ids = _unit_ids(segment)
         client = _StubClient([_label_payload(segment, ["9999-deadbeefdead"])])
         labels = label_units(
-            segment.units[:1], client, wiki_root=wiki_root, chunk_size=99
+            segment.units[:1], client, store=_wiki_store(wiki_root), chunk_size=99
         )
         assert labels == {}
         assert ids  # fixture sanity
@@ -1028,7 +1028,7 @@ class TestAC11LedgerAndCli:
         _write_page(wiki_root, uid="c-acme", name="Acme", body=_BODY)
         seg = segment_page(_BODY)
         client = _StubClient(_plan_responses(seg))
-        result = plan_page(wiki_root=wiki_root, uid="c-acme", client=client)
+        result = plan_page(store=_wiki_store(wiki_root), uid="c-acme", client=client)
         assert result.plan is not None
         records = [
             r
@@ -1044,7 +1044,7 @@ class TestAC11LedgerAndCli:
         _write_page(wiki_root, uid="c-acme", name="Acme", body=_BODY)
         seg = segment_page(_BODY)
         plan_page(
-            wiki_root=wiki_root, uid="c-acme", client=_StubClient(_plan_responses(seg))
+            store=_wiki_store(wiki_root), uid="c-acme", client=_StubClient(_plan_responses(seg))
         )
         assert (wiki_root / PAGE_RECOMPILE_LEDGER_FILENAME).is_file()
 
@@ -1055,7 +1055,7 @@ class TestAC11LedgerAndCli:
         other_before = other.read_bytes()
         seg = segment_page(_BODY)
         plan_page(
-            wiki_root=wiki_root, uid="c-acme", client=_StubClient(_plan_responses(seg))
+            store=_wiki_store(wiki_root), uid="c-acme", client=_StubClient(_plan_responses(seg))
         )
         assert path.read_bytes() == before
         assert other.read_bytes() == other_before
@@ -1064,11 +1064,11 @@ class TestAC11LedgerAndCli:
         _write_page(wiki_root, uid="c-acme", name="Acme", body=_BODY)
         seg = segment_page(_BODY)
         plan_page(
-            wiki_root=wiki_root, uid="c-acme", client=_StubClient(_plan_responses(seg))
+            store=_wiki_store(wiki_root), uid="c-acme", client=_StubClient(_plan_responses(seg))
         )
         first = (wiki_root / PAGE_RECOMPILE_LEDGER_FILENAME).read_text(encoding="utf-8")
         plan_page(
-            wiki_root=wiki_root, uid="c-acme", client=_StubClient(_plan_responses(seg))
+            store=_wiki_store(wiki_root), uid="c-acme", client=_StubClient(_plan_responses(seg))
         )
         second = (wiki_root / PAGE_RECOMPILE_LEDGER_FILENAME).read_text(encoding="utf-8")
         assert second.startswith(first)
@@ -1078,7 +1078,7 @@ class TestAC11LedgerAndCli:
         _write_page(wiki_root, uid="c-acme", name="Acme", body=_BODY)
         seg = segment_page(_BODY)
         result = plan_page(
-            wiki_root=wiki_root,
+            store=_wiki_store(wiki_root),
             uid="c-acme",
             client=_StubClient(_plan_responses(seg)),
             record=False,
@@ -1173,7 +1173,7 @@ class TestAC12UsageAttribution:
         _write_page(wiki_root, uid="c-acme", name="Acme", body=_BODY)
         seg = segment_page(_BODY)
         client = _StubClient(_plan_responses(seg))
-        result = plan_page(wiki_root=wiki_root, uid="c-acme", client=client)
+        result = plan_page(store=_wiki_store(wiki_root), uid="c-acme", client=client)
         per_knob = result.usage.per_knob
         assert per_knob["classify"]["input_tokens"] == 111
         assert per_knob["page_recompile"]["input_tokens"] == 111
@@ -1186,10 +1186,10 @@ class TestAC12UsageAttribution:
         _write_page(wiki_root, uid="c-acme", name="Acme", body=_BODY)
         seg = segment_page(_BODY)
         plan_page(
-            wiki_root=wiki_root, uid="c-acme", client=_StubClient(_plan_responses(seg))
+            store=_wiki_store(wiki_root), uid="c-acme", client=_StubClient(_plan_responses(seg))
         )
         second_client = _StubClient(_plan_responses(seg)[1:])
-        result = plan_page(wiki_root=wiki_root, uid="c-acme", client=second_client)
+        result = plan_page(store=_wiki_store(wiki_root), uid="c-acme", client=second_client)
         assert "classify" not in result.usage.per_knob
         assert second_client.call_count == 2
 
@@ -1276,7 +1276,7 @@ class TestShadowOnly:
                 {"sentences": [{"index": 0, "verdict": "supported"}]},
             ]
         )
-        result = plan_page(wiki_root=wiki_root, uid="c-acme", client=client)
+        result = plan_page(store=_wiki_store(wiki_root), uid="c-acme", client=client)
         assert result.plan is not None
         assert result.plan.scope == SCOPE_CROSS_PAGE
         for path, content in before.items():
@@ -1292,12 +1292,12 @@ class TestShadowOnly:
                 def create(**kwargs: Any) -> Any:
                     raise RuntimeError("provider down")
 
-        result = plan_page(wiki_root=wiki_root, uid="c-acme", client=_Exploding())
+        result = plan_page(store=_wiki_store(wiki_root), uid="c-acme", client=_Exploding())
         assert result.plan is None
         assert result.error
 
     def test_an_unknown_uid_is_reported(self, wiki_root: Path) -> None:
-        result = plan_page(wiki_root=wiki_root, uid="c-nope", client=_StubClient([]))
+        result = plan_page(store=_wiki_store(wiki_root), uid="c-nope", client=_StubClient([]))
         assert result.plan is None
         assert "c-nope" in result.error
 
@@ -1334,7 +1334,7 @@ class TestPlanPageEligibility:
             encoding="utf-8",
         )
         client = _StubClient(_plan_responses(segment_page(_BODY)))
-        result = plan_page(wiki_root=wiki_root, uid="c-acme", client=client)
+        result = plan_page(store=_wiki_store(wiki_root), uid="c-acme", client=client)
         assert result.plan is None
         assert "inactive" in result.error
         assert client.call_count == 0, "a refused page must cost no model call"
@@ -1347,7 +1347,7 @@ class TestPlanPageEligibility:
         _write_page(wiki_root, uid="c-acme", name="Acme", body=_BODY)
         assert len(_BODY) < 10_000, "fixture is deliberately under the threshold"
         result = plan_page(
-            wiki_root=wiki_root,
+            store=_wiki_store(wiki_root),
             uid="c-acme",
             client=_StubClient(_plan_responses(segment_page(_BODY))),
         )
@@ -1365,7 +1365,7 @@ class TestPlanPageEligibility:
         index._by_uid["c-weird"] = path
         client = _StubClient([])
         result = plan_page(
-            wiki_root=wiki_root, uid="c-weird", client=client, index=index
+            store=_wiki_store(wiki_root), uid="c-weird", client=client, index=index
         )
         assert result.plan is None
         assert "invalid_frontmatter" in result.error
