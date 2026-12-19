@@ -899,14 +899,14 @@ class TestRecallCapCeilingPassthrough:
 # issue athenaeum#2538 AC8 — the per-turn hook bullet names a child's
 # parent. The MECHANISM lives in athenaeum.context (Candidate.parent_name /
 # _resolve_parent_names); this class proves the adapter actually WIRES it
-# by passing `wiki_root` through to `build_context_for_turn` -- the
+# by passing `store` through to `build_context_for_turn` -- the
 # counter-example this defeats is a resolver that exists but is never
 # called from the real per-turn hook (mechanism without wiring).
 # ---------------------------------------------------------------------------
 
 
 class TestParentNameWiringPassthrough:
-    def test_wiki_root_is_forwarded_to_build_context_for_turn(
+    def test_store_is_forwarded_to_build_context_for_turn(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -916,7 +916,7 @@ class TestParentNameWiringPassthrough:
         captured: dict[str, object] = {}
 
         def _fake_build_context_for_turn(prompt, session_id, *, cache_dir, **kwargs):
-            captured["wiki_root"] = kwargs.get("wiki_root")
+            captured["store"] = kwargs.get("store")
             return {"render": {"text": "", "preamble": "x"}, "candidates": []}
 
         monkeypatch.setattr(context_mod, "build_context_for_turn", _fake_build_context_for_turn)
@@ -932,9 +932,40 @@ class TestParentNameWiringPassthrough:
         rc = adapter.main()
 
         assert rc == 0
-        forwarded = captured.get("wiki_root")
+        forwarded = captured.get("store")
         assert forwarded is not None
-        assert str(forwarded).endswith("wiki")
+        assert str(forwarded.directory("wiki")).endswith("wiki")
+
+    def test_a_store_that_cannot_be_built_still_lets_the_turn_run(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        imported_adapter: tuple[object, object],
+    ) -> None:
+        adapter, context_mod = imported_adapter
+        captured: dict[str, object] = {}
+
+        def _fake_build_context_for_turn(prompt, session_id, *, cache_dir, **kwargs):
+            captured.update(kwargs)
+            return {"render": {"text": "", "preamble": "x"}, "candidates": []}
+
+        def _refuse(*args, **kwargs):
+            raise RuntimeError("no store")
+
+        monkeypatch.setattr(context_mod, "build_context_for_turn", _fake_build_context_for_turn)
+        monkeypatch.setattr("athenaeum.storage.as_store", _refuse)
+        monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
+        monkeypatch.setattr(
+            sys,
+            "stdin",
+            io.StringIO(
+                json.dumps({"prompt": "a sufficiently long test prompt", "session_id": "s"})
+            ),
+        )
+
+        assert adapter.main() == 0
+        assert "store" in captured
+        assert captured["store"] is None
 
 
 # ---------------------------------------------------------------------------

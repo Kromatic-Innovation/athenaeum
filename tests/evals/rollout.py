@@ -153,7 +153,7 @@ from athenaeum.provider import response_text as provider_response_text
 from athenaeum.push_metrics import estimate_tokens
 from athenaeum.search import _DB_NAME as _HOOK_FTS5_DB_NAME
 from athenaeum.search import fts5_index_available, get_backend
-from athenaeum.storage import load_config
+from athenaeum.storage import as_store, load_config
 
 # Issue athenaeum#2310: the markdown-heading section splitter PUSH_SECTIONS_PULL
 # reuses rather than re-implementing (see build_push_sections_context) --
@@ -3046,7 +3046,7 @@ def _entity_classes_str_for(wiki_root: Path) -> str:
     ``_entity_classes_str``), so the api-mode tool's ``type`` parameter
     description names the actual classes this materialized corpus declares,
     not a placeholder."""
-    declared = sorted(declared_entity_classes(wiki_root))
+    declared = sorted(declared_entity_classes(as_store(wiki_root.parent)))
     return ", ".join(declared) if declared else "(none yet)"
 
 

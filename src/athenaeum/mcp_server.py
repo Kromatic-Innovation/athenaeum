@@ -106,6 +106,7 @@ from athenaeum.recall_overflow import (
 )
 from athenaeum.remote_policy import ACT_TOOLS as _ACT_TOOLS
 from athenaeum.remote_policy import REMOTE_PROFILE, RemotePolicy
+from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.search import tokenize_keyword_query
 from athenaeum.serve_auth import ServeAuth
 from athenaeum.storage import (
@@ -2277,11 +2278,19 @@ def _recall_via_backend(
         # scan on EVERY `recall(type=...)` call — ~28s per call against the
         # real corpus. Under `serve` it is now computed at most once per
         # process; a one-shot CLI is unaffected (it resolves once either way).
-        known_names = {
-            c.name
-            for c in resolve_entity_classes_cached(wiki_path)
-        }
-        unrecognized = [t for t in normalized_types if t not in known_names]
+        # athenaeum#3919: the store whose wiki folder this is; a surface folder has
+        # none, so its note is left out rather than computed against another wiki.
+        class_store = res.store if res.store.directory("wiki") == wiki_path else None
+        known_names = (
+            {c.name for c in resolve_entity_classes_cached(class_store)}
+            if class_store is not None
+            else set()
+        )
+        unrecognized = (
+            [t for t in normalized_types if t not in known_names]
+            if class_store is not None
+            else []
+        )
         if unrecognized:
             classes_str = ", ".join(sorted(known_names)) if known_names else "(none)"
             unrecognized_note = (
@@ -4079,10 +4088,16 @@ def create_server(
         # audience was pinned.
         class_read_policy_unrestricted=True,
     )
-    # athenaeum#3919: the entity-class schema reads take this server store when the
-    # wiki is its default wiki folder; any other folder (a surface) stays a path.
-    _wiki_store_arg: Any = (
-        _server_store if _server_store.directory("wiki") == wiki_path else wiki_path
+    # athenaeum#3919: the entity-class schema reads and enumeration take this server
+    # store when the wiki is its default wiki folder, else the store the wiki resolved to
+    # when that store's wiki folder is this one (a detached store over a wiki folder
+    # elsewhere). A surface folder has neither: it is ``None``, and those reads degrade.
+    _wiki_store_arg: StorageFacade | None = (
+        _server_store
+        if _server_store.directory("wiki") == wiki_path
+        else wiki_res.store
+        if wiki_res.store.directory("wiki") == wiki_path
+        else None
     )
 
     # Issue athenaeum#964 wired the entity-class registry here, resolved ONCE at
@@ -4114,7 +4129,11 @@ def create_server(
     # A ``types.md`` or corpus edit still takes effect on the NEXT server start
     # (unchanged from athenaeum#964; nothing here precludes wiring
     # `notifications/tools/list_changed` later for a live refresh).
-    _declared_class_names = sorted(declared_entity_classes(_wiki_store_arg))
+    _declared_class_names = sorted(
+        declared_entity_classes(_wiki_store_arg)
+        if _wiki_store_arg is not None
+        else KNOWN_TYPES
+    )
     _entity_classes_str = (
         ", ".join(_declared_class_names) if _declared_class_names else "(none yet)"
     )
@@ -4126,6 +4145,8 @@ def create_server(
         per wiki_root for the life of the process, so the
         scan is paid at most once however many tools consult it.
         """
+        if _wiki_store_arg is None:
+            return ()
         return resolve_entity_classes_cached(_wiki_store_arg)
 
     def _enumerate_known_classes():
@@ -5087,8 +5108,13 @@ def create_server(
                         "as a predicate or requested output field: "
                         f"{SENSITIVE_READS_WITHHELD_REASON}."
                     )
+            if _wiki_store_arg is None:
+                raise ValueError(
+                    "enumeration is unavailable: this server's wiki is a surface folder "
+                    "that is not a store's wiki"
+                )
             result = _enumerate_entities(
-                wiki_path,
+                _wiki_store_arg,
                 _enumerate_cache_dir,
                 entity_type=entity_type,
                 predicates=parsed_predicates,

@@ -13,6 +13,12 @@ from athenaeum.entity_schema import (
     resolve_entity_classes_cached,
 )
 from athenaeum.schemas import KNOWN_TYPES
+from athenaeum.storage import StorageFacade, as_store
+
+
+def _store(wiki: Path) -> StorageFacade:
+    """A detached store over the knowledge root that holds *wiki* (a ``wiki`` folder)."""
+    return as_store(wiki.parent)
 
 
 def _write_page(
@@ -50,7 +56,7 @@ class TestResolveEntityClasses:
         (wiki / "_schema" / "types.md").write_text("| Type |\n|---|\n| person |\n")
         _write_page(wiki, "a.md", uid="u1", page_type="person", name="Alice")
 
-        classes = {c.name: c for c in resolve_entity_classes(wiki)}
+        classes = {c.name: c for c in resolve_entity_classes(_store(wiki))}
         assert classes["person"].declared is True
         assert classes["person"].observed is True
         assert classes["person"].count == 1
@@ -64,7 +70,7 @@ class TestResolveEntityClasses:
         (wiki / "_schema" / "types.md").write_text("| Type |\n|---|\n| person |\n")
         _write_page(wiki, "m.md", uid="u1", page_type="auto-memory", name="Memory One")
 
-        classes = {c.name: c for c in resolve_entity_classes(wiki)}
+        classes = {c.name: c for c in resolve_entity_classes(_store(wiki))}
         assert classes["auto-memory"].declared is False
         assert classes["auto-memory"].observed is True
         assert classes["auto-memory"].count == 1
@@ -78,7 +84,7 @@ class TestResolveEntityClasses:
         )
         _write_page(wiki, "a.md", uid="u1", page_type="person", name="Alice")
 
-        classes = {c.name: c for c in resolve_entity_classes(wiki)}
+        classes = {c.name: c for c in resolve_entity_classes(_store(wiki))}
         assert classes["company"].declared is True
         assert classes["company"].observed is False
         assert classes["company"].count == 0
@@ -87,7 +93,7 @@ class TestResolveEntityClasses:
         # No `_schema/` directory at all.
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        classes = resolve_entity_classes(wiki)
+        classes = resolve_entity_classes(_store(wiki))
         names = {c.name for c in classes}
         assert names >= KNOWN_TYPES
         # Never hard-fails -- resolves cleanly to the fallback set.
@@ -98,7 +104,7 @@ class TestResolveEntityClasses:
         wiki.mkdir()
         (wiki / "_schema").mkdir()
         (wiki / "_schema" / "types.md").write_text("")
-        classes = resolve_entity_classes(wiki)
+        classes = resolve_entity_classes(_store(wiki))
         names = {c.name for c in classes}
         assert names >= KNOWN_TYPES
 
@@ -106,7 +112,7 @@ class TestResolveEntityClasses:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         (wiki / "u.md").write_text("---\nuid: u1\nname: Untyped\n---\n\nBody.\n")
-        classes = resolve_entity_classes(wiki)
+        classes = resolve_entity_classes(_store(wiki))
         assert all(c.name for c in classes)
 
     def test_fields_union_excludes_pii_surface_fields(self, tmp_path: Path) -> None:
@@ -122,7 +128,7 @@ class TestResolveEntityClasses:
             name="Alice",
             extra="emails: [a@example.com]",
         )
-        classes = {c.name: c for c in resolve_entity_classes(wiki)}
+        classes = {c.name: c for c in resolve_entity_classes(_store(wiki))}
         assert "emails" not in classes["person"].fields
         assert "name" in classes["person"].fields
         assert "uid" in classes["person"].fields
@@ -139,13 +145,13 @@ class TestResolveEntityClasses:
             name="Bob",
             extra="tags: [warm]",
         )
-        classes = {c.name: c for c in resolve_entity_classes(wiki)}
+        classes = {c.name: c for c in resolve_entity_classes(_store(wiki))}
         assert "tags" in classes["person"].fields
         assert "name" in classes["person"].fields
 
 
     def test_missing_wiki_root_does_not_raise(self, tmp_path: Path) -> None:
-        classes = resolve_entity_classes(tmp_path / "wiki")
+        classes = resolve_entity_classes(_store(tmp_path / "wiki"))
         assert isinstance(classes, tuple)
 
     def test_result_sorted_by_name(self, tmp_path: Path) -> None:
@@ -153,7 +159,7 @@ class TestResolveEntityClasses:
         wiki.mkdir()
         _write_page(wiki, "a.md", uid="u1", page_type="zzz-type", name="Z")
         _write_page(wiki, "b.md", uid="u2", page_type="aaa-type", name="A")
-        names = [c.name for c in resolve_entity_classes(wiki)]
+        names = [c.name for c in resolve_entity_classes(_store(wiki))]
         assert names == sorted(names)
 
 
@@ -169,7 +175,8 @@ class TestResolveEntityClassesCached:
         clear_entity_class_cache()
         wiki = self._wiki(tmp_path)
         _write_page(wiki, "a.md", uid="u1", page_type="person", name="Alice")
-        assert resolve_entity_classes_cached(wiki) is resolve_entity_classes_cached(wiki)
+        store = _store(wiki)
+        assert resolve_entity_classes_cached(store) is resolve_entity_classes_cached(store)
 
 
     def test_memo_matches_the_uncached_resolver_exactly(self, tmp_path: Path) -> None:
@@ -179,7 +186,7 @@ class TestResolveEntityClassesCached:
         (wiki / "_schema" / "types.md").write_text("| Type |\n|---|\n| person |\n")
         _write_page(wiki, "a.md", uid="u1", page_type="person", name="Alice")
         _write_page(wiki, "b.md", uid="u2", page_type="auto-memory", name="Mem")
-        assert resolve_entity_classes_cached(wiki) == resolve_entity_classes(wiki)
+        assert resolve_entity_classes_cached(_store(wiki)) == resolve_entity_classes(_store(wiki))
 
     def test_clear_drops_every_entry(self, tmp_path: Path) -> None:
         clear_entity_class_cache()
@@ -188,7 +195,7 @@ class TestResolveEntityClassesCached:
 
         def count() -> int:
             return {
-                c.name: c for c in resolve_entity_classes_cached(wiki)
+                c.name: c for c in resolve_entity_classes_cached(_store(wiki))
             }["person"].count
 
         assert count() == 1
@@ -204,9 +211,9 @@ class TestResolveEntityClassesCached:
         # resolver keeps read-your-writes semantics for the CLI and for tests.
         wiki = self._wiki(tmp_path)
         _write_page(wiki, "a.md", uid="u1", page_type="person", name="Alice")
-        assert {c.name: c for c in resolve_entity_classes(wiki)}["person"].count == 1
+        assert {c.name: c for c in resolve_entity_classes(_store(wiki))}["person"].count == 1
         _write_page(wiki, "b.md", uid="u2", page_type="person", name="Bob")
-        assert {c.name: c for c in resolve_entity_classes(wiki)}["person"].count == 2
+        assert {c.name: c for c in resolve_entity_classes(_store(wiki))}["person"].count == 2
 
 
 class TestDeclaredEntityClasses:
@@ -224,12 +231,12 @@ class TestDeclaredEntityClasses:
         # The observed-undeclared page is deliberately NOT reported -- that is
         # the whole point: this call must cost one file read, never a scan.
         _write_page(wiki, "a.md", uid="u1", page_type="auto-memory", name="Mem")
-        assert declared_entity_classes(wiki) == frozenset({"person", "company"})
+        assert declared_entity_classes(_store(wiki)) == frozenset({"person", "company"})
 
     def test_falls_back_to_known_types(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        assert declared_entity_classes(wiki) >= KNOWN_TYPES
+        assert declared_entity_classes(_store(wiki)) >= KNOWN_TYPES
 
 
 class TestSplitChildrenExcludedFromCounts:
@@ -267,22 +274,22 @@ class TestSplitChildrenExcludedFromCounts:
 
     def test_count_excludes_split_by_default(self, tmp_path: Path) -> None:
         wiki = self._wiki(tmp_path)
-        classes = {c.name: c for c in resolve_entity_classes(wiki)}
+        classes = {c.name: c for c in resolve_entity_classes(_store(wiki))}
         # Parent + attach child counted; split child excluded.
         assert classes["company"].count == 2
 
     def test_include_split_counts_it(self, tmp_path: Path) -> None:
         wiki = self._wiki(tmp_path)
-        classes = {c.name: c for c in resolve_entity_classes(wiki, include_split=True)}
+        classes = {c.name: c for c in resolve_entity_classes(_store(wiki), include_split=True)}
         assert classes["company"].count == 3
 
     def test_cached_resolver_keys_on_include_split(self, tmp_path: Path) -> None:
         wiki = self._wiki(tmp_path)
         clear_entity_class_cache()
-        default = {c.name: c for c in resolve_entity_classes_cached(wiki)}
+        default = {c.name: c for c in resolve_entity_classes_cached(_store(wiki))}
         with_split = {
             c.name: c
-            for c in resolve_entity_classes_cached(wiki, include_split=True)
+            for c in resolve_entity_classes_cached(_store(wiki), include_split=True)
         }
         assert default["company"].count == 2
         assert with_split["company"].count == 3

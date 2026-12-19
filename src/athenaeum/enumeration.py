@@ -127,14 +127,16 @@ import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.entity_schema import resolve_entity_classes
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import is_hidden_split_child
-from athenaeum.search import FTS5Backend, _wiki_build_arg
+from athenaeum.search import FTS5Backend
 from athenaeum.storage import BackendKeyError, IndexedRoot, as_indexed_surface, dir_view, local
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Default row limit when the caller doesn't specify one (matches
 #: ``athenaeum people``'s ``--limit`` default). ``0`` means unlimited,
@@ -322,10 +324,8 @@ def _sort_value(meta: dict[str, object], sort_key: str) -> tuple[int, float, str
 
 def _resolve_candidate_path(
     filename: str,
-    store: storage.StoreArg,
+    store: StorageFacade,
     indexed_roots: Sequence[IndexedRoot],
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[Path, str] | None:
     """Resolve an FTS5-indexed filename back to ``(root, name under root)``.
 
@@ -336,9 +336,7 @@ def _resolve_candidate_path(
     back would cycle. Kept intentionally tiny so the two stay easy to
     keep in sync by inspection.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_dir = store.directory("wiki")
     if "/" not in filename:
         return wiki_dir, filename
     root_name, _, rel = filename.partition("/")
@@ -393,7 +391,7 @@ def _decode_cursor(cursor: str) -> dict[str, Any]:
 
 
 def enumerate_entities(
-    store: storage.StoreArg,
+    store: StorageFacade,
     cache_dir: Path,
     *,
     entity_type: str,
@@ -408,7 +406,6 @@ def enumerate_entities(
     config: dict[str, Any] | None = None,
     known_classes: Collection[str] | None = None,
     include_split: bool = False,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> EnumerationResult:
     """Return every ``entity_type`` page matching *predicates*, paginated.
 
@@ -420,7 +417,7 @@ def enumerate_entities(
     to this exact ``(entity_type, sort_key, descending)`` triple.
 
     Args:
-        wiki_root: Compiled wiki directory.
+        store: The store whose wiki is enumerated.
         cache_dir: Search index cache directory (the FTS5 index is built/
             refreshed here — same directory ``recall``/``reindex`` use).
         entity_type: The declared entity class to enumerate (a page's
@@ -466,10 +463,7 @@ def enumerate_entities(
             regardless of this flag. Default ``False`` (excluded); pass
             ``True`` to include them.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(res, "wiki_root")
-    # athenaeum#3919: the store when it names the default wiki, a surface root otherwise.
-    wiki_arg = _wiki_build_arg(res, wiki_dir)
+    wiki_dir = store.directory("wiki")
     indexed_roots_list = list(indexed_roots or [])
 
     all_predicate_fields = [f for p in predicates for f in p.fields]
@@ -483,7 +477,7 @@ def enumerate_entities(
 
     if known_classes is None:
         known_classes = {
-            c.name for c in resolve_entity_classes(wiki_arg)
+            c.name for c in resolve_entity_classes(store)
         }
     if entity_type not in known_classes:
         return EnumerationResult(
@@ -500,7 +494,7 @@ def enumerate_entities(
     # FTS5 MATCH/ranking.
     backend = FTS5Backend()
     backend.build_index(
-        wiki_arg,
+        store,
         cache_dir,
         indexed_roots=indexed_roots_list,
         config=config,
@@ -516,7 +510,7 @@ def enumerate_entities(
     candidate_filenames = candidate_filenames + [
         name
         for name in backend.expired_candidates_by_type(
-            wiki_arg,
+            store,
             cache_dir,
             entity_type,
             indexed_roots=indexed_roots_list,
@@ -527,7 +521,7 @@ def enumerate_entities(
 
     scored: list[tuple[tuple[int, float, str], str, dict[str, Any]]] = []
     for filename in candidate_filenames:
-        located = _resolve_candidate_path(filename, wiki_arg, indexed_roots_list)
+        located = _resolve_candidate_path(filename, store, indexed_roots_list)
         if located is None:
             continue
         try:
