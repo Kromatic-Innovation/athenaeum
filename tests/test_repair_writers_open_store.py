@@ -503,7 +503,8 @@ def test_default_wiki_symlinked_elsewhere_repairs_the_symlink_target(
 ) -> None:
     """``~/knowledge/wiki -> data/pages``: the pages are repaired, a sibling ``data/wiki`` is not.
 
-    The store opened at the resolved parent names ``data/wiki``, so the pass keeps the path.
+    The store opened at the resolved parent names ``data/wiki``, so the pass gets a detached
+    store over the folder.
     """
     argv, _, want_rc = _SCENARIOS[mode](tmp_path / "data")
     pages = tmp_path / "data" / "pages"
@@ -518,6 +519,6 @@ def test_default_wiki_symlinked_elsewhere_repairs_the_symlink_target(
     before = {p.name: p.read_bytes() for p in pages.iterdir()}
     seen = _spy_pass(monkeypatch, mode)
     assert main(_without_roots(argv)) == want_rc
-    assert seen == [pages.resolve()], seen
+    assert len(seen) == 1 and seen[0].directory("wiki").resolve() == pages.resolve(), seen
     assert {p.name: p.read_bytes() for p in pages.iterdir()} != before
     assert (sibling / "z.md").read_text(encoding="utf-8") == TAG_INDENT_BROKEN

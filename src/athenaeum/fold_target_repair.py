@@ -48,8 +48,8 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from athenaeum import storage
 from athenaeum.models import (
     FOLDED_INTO_FIELD,
     is_tombstone,
@@ -69,6 +69,9 @@ from athenaeum.storage import (
     local,
     require_writable_paths,
 )
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Storage failures that mean "this file could not be read" (the old ``OSError`` branches).
 _READ_ERRORS = (OSError, local.LocalRefusal)
@@ -104,7 +107,7 @@ class FoldTargetRepairReport:
 
 
 def _rewrite_ledger_canonical_slugs(
-    store: storage.StoreArg, rewrites: dict[str, str], *, apply: bool
+    store: StorageFacade, rewrites: dict[str, str], *, apply: bool
 ) -> int:
     """Rewrite ``_merge_provenance.jsonl``'s ``canonical_slug`` for every
     record whose current value is a key of *rewrites*, to the matching
@@ -116,7 +119,7 @@ def _rewrite_ledger_canonical_slugs(
     """
     if not rewrites:
         return 0
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+    wiki_root = store.directory("wiki")
     files = dir_view(wiki_root).files
     ledger_name = default_merge_provenance_path(wiki_root).name
     for attempt in range(_MAX_RETRIES):
@@ -167,10 +170,9 @@ def _rewrite_ledger_canonical_slugs(
 
 
 def repair_dangling_fold_targets(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     apply: bool = False,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> FoldTargetRepairReport:
     """Scan every tombstone under the store's wiki for a dangling ``folded_into``
     and rewrite it to the resolved live page's filename stem.
@@ -197,8 +199,7 @@ def repair_dangling_fold_targets(
     own fold-path fix had to preserve.
     """
     report = FoldTargetRepairReport()
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki")
     view = dir_view(wiki_path)
     if not view.present():
         return report
@@ -210,12 +211,12 @@ def repair_dangling_fold_targets(
     for name in names:
         path = wiki_path / name
         report.pages_scanned += 1
-        _repair_one(view, wiki_path, name, path, report, apply=apply)
+        _repair_one(view, store, name, path, report, apply=apply)
 
     rewrites = {old: new for _path, old, new in report.changes}
     try:
         report.ledger_records_updated = _rewrite_ledger_canonical_slugs(
-            wiki_path, rewrites, apply=apply
+            store, rewrites, apply=apply
         )
     except _REFUSALS:
         raise
@@ -226,7 +227,7 @@ def repair_dangling_fold_targets(
 
 def _repair_one(
     view: DirView,
-    store: storage.StoreArg,
+    store: StorageFacade,
     name: str,
     path: Path,
     report: FoldTargetRepairReport,
@@ -240,7 +241,7 @@ def _repair_one(
     stale plan is never replayed), up to ``_MAX_RETRIES`` times. A page that stopped
     needing a rewrite meanwhile is simply left alone.
     """
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+    wiki_root = store.directory("wiki")
     dangling_counted = False
     for attempt in range(_MAX_RETRIES):
         try:
