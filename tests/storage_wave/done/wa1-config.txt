@@ -1,7 +1,9 @@
 # Storage wave lane WA1: modules with zero storage-boundary hits (athenaeum#3467).
 _cmd_schema
 config
+config_core
 entity_schema
 init
+recall_settings
 schema_migrate
 schema_text

@@ -9,6 +9,8 @@ _cmd_quiesce::_read_on_disk_holder:1
 _cmd_viewer::_ViewerRequestHandler._serve_open:1
 _cmd_viewer::_run_liveness_contract:1
 config::_system_local_timezone:1
+config_core::_load_config_from_disk:1
+config_core::removed_config_keys_in_file:1
 corrections::_retire_batch:1
 decision_notify::_save_state:1
 doctor::_fts5_unreadable_reason:1

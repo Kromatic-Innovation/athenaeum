@@ -134,7 +134,6 @@ from athenaeum.storage import local
 logger = logging.getLogger(__name__)
 
 
-
 def resolve_owner(config: dict[str, Any] | None) -> dict[str, Any] | None:
     """Resolve the workspace owner identity from config (issue athenaeum#263).
 
@@ -2540,8 +2539,6 @@ def resolve_batch_lease_seconds(config: dict[str, Any] | None) -> float | None:
     return default
 
 
-
-
 def resolve_page_warn_bytes(config: dict[str, Any] | None) -> int:
     """Resolve the wiki-page soft-warn size threshold in bytes (issue athenaeum#310).
 
@@ -3183,10 +3180,6 @@ def resolve_spend_ledger_enabled(config: dict[str, Any] | None) -> bool:
     return True
 
 
-
-
-
-
 #: Values :func:`resolve_drop_action` accepts for ``librarian.drop_action``
 #: (issue athenaeum#2609).
 VALID_DROP_ACTIONS = ("delete", "quarantine")
@@ -3263,23 +3256,6 @@ def resolve_drop_action(config: dict[str, Any] | None) -> str:
     return "delete"
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 # Issue athenaeum#2204: the SHARED foreground time budget (whole seconds) for
 # every shipped Claude Code hook that still does synchronous work in its own
 # critical path -- today that is `session-start-recall.sh`'s cheap residual
@@ -3328,22 +3304,6 @@ def resolve_hook_budget_seconds(config: dict[str, Any] | None) -> int:
     if value is not None and value > 0:
         return value
     return HOOK_BUDGET_SECONDS_DEFAULT
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def resolve_spend_ledger_path(config: dict[str, Any] | None) -> Path | None:
@@ -8438,8 +8398,6 @@ def resolve_supersession_asserter_weekly_max(config: dict[str, Any] | None) -> i
         "ATHENAEUM_SUPERSESSION_ASSERTER_WEEKLY_MAX",
         10,
     )
-
-
 
 
 def _resolve_nested_rate(
