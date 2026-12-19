@@ -675,7 +675,8 @@ def _cmd_storage_move_type(args: argparse.Namespace) -> int:
         if not args.entity_type or not args.to_surface:
             print("error: TYPE and --to SURFACE are required.", file=sys.stderr)
             return 2
-        plan = storage_move.plan_move(config, knowledge_root, args.entity_type, args.to_surface)
+        store = facade_for(knowledge_root, config)
+        plan = storage_move.plan_move(config, store, args.entity_type, args.to_surface)
         if args.apply:
             # athenaeum#3170: a move rewrites pages; refuse undeclared vault data.
             from athenaeum.vault_declaration import refuse_if_undeclared
@@ -684,7 +685,7 @@ def _cmd_storage_move_type(args: argparse.Namespace) -> int:
             if refused is not None:
                 return refused
             # athenaeum#3919: an apply writes, so it runs through the knowledge root's store.
-            return _apply_move_plan(plan, config, facade_for(knowledge_root, config), cache_dir)
+            return _apply_move_plan(plan, config, store, cache_dir)
     except storage_move.MoveRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1

@@ -141,7 +141,6 @@ from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import yaml
 
-from athenaeum import storage
 from athenaeum.answers import raise_pending_question
 from athenaeum.cluster_comparator import auto_memory_root
 from athenaeum.dimensions import UNDETERMINABLE_SUBJECT
@@ -173,6 +172,7 @@ from athenaeum.verdicts import page_id_for_path
 from athenaeum.wiki_dedupe import DEDUPE_CANDIDATE_TYPES, discover_wiki_dedupe_candidates
 
 if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
     from athenaeum.tiers import LLMBackend, TokenUsage
 
 log = logging.getLogger(__name__)
@@ -183,17 +183,6 @@ _READ_ERRORS = (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError
 
 #: Attempts of a read-modify-write on a page that changed between the read and the write.
 _REWRITE_ATTEMPTS = 3
-
-
-def _wiki_arg(res: storage.Resolved, wiki: Path) -> Any:
-    """What a caller that resolved its wiki to *res* hands a store-taking reader (athenaeum#3919).
-
-    The store, when *res* names its default wiki; a surface's root stays a path, because the
-    store alone would drop that location.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki
 
 
 def _decoded(data: bytes) -> str:
@@ -642,7 +631,7 @@ def _read_existing_subject(path: Path) -> str | None:
 
 
 def build_subject_population_report(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     embedder: EmbedFn | None = None,
     confirm: ConfirmFn | None = None,
@@ -654,7 +643,6 @@ def build_subject_population_report(
     on_decision: Callable[[PageDecision], None] | None = None,
     prior_decisions: Sequence[PageDecision] | None = None,
     ceiling_check: Callable[[], str | None] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> SubjectPopulationReport:
     """Pure dry-run pass: decide every comparator-eligible page's subject.
 
@@ -700,15 +688,12 @@ def build_subject_population_report(
 
     prior_by_uid: dict[str, PageDecision] = {d.uid: d for d in (prior_decisions or ())}
 
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
-    reader = content_reader_for(wiki.parent, config)
+    wiki = store.directory() / "wiki"
+    reader = content_reader_for(store.directory(), config)
     index = load_entity_index(wiki, reader=reader)
     eligible_paths = {
         c.path
-        for c in discover_wiki_dedupe_candidates(
-            _wiki_arg(res, wiki), config=config, reader=reader
-        )
+        for c in discover_wiki_dedupe_candidates(store, config=config, reader=reader)
     }
 
     report = SubjectPopulationReport()
@@ -963,9 +948,8 @@ def apply_subject_population(
     report: SubjectPopulationReport,
     registry: SubjectRegistry,
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     pending_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> int:
     """Write every decision in *report*: page frontmatter + the registry.
 
@@ -978,8 +962,7 @@ def apply_subject_population(
     the store's wiki — never called by :func:`run_subject_population` unless
     ``apply=True``.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
+    wiki = store.directory() / "wiki"
     if pending_path is None:
         pending_path = wiki / "_pending_questions.md"
 
@@ -1033,7 +1016,7 @@ def _infer_raw_memory_type(path: Path) -> str:
     return "unknown"
 
 
-def _resolve_cluster_member_path(store: storage.StoreArg, member_path: str) -> Path:
+def _resolve_cluster_member_path(store: StorageFacade, member_path: str) -> Path:
     """Resolve one raw clusters-file ``member_paths`` entry to an absolute
     path. Mirrors :func:`athenaeum.coordinate_coverage._resolve_cluster_
     member_path` exactly (a raw member_path entry is either absolute, or
@@ -1044,8 +1027,7 @@ def _resolve_cluster_member_path(store: storage.StoreArg, member_path: str) -> P
     candidate = Path(member_path)
     if candidate.is_absolute():
         return candidate
-    res = storage.merge_legacy(store, kind="knowledge_root")
-    return storage.legacy_path(res, "knowledge_root") / "raw" / "auto-memory" / candidate
+    return store.directory() / "raw" / "auto-memory" / candidate
 
 
 def _read_raw_name(path: Path) -> str:
@@ -1065,9 +1047,7 @@ def _read_raw_name(path: Path) -> str:
 
 def discover_raw_member_candidates(
     clusters_path: Path,
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: StorageFacade,
 ) -> list[tuple[str, str, str, Path]]:
     """Every raw cluster member named in *clusters_path*, as
     ``(uid, name, domain_tag, path)`` -- the raw-domain analogue of
@@ -1088,9 +1068,7 @@ def discover_raw_member_candidates(
     seen: dict[str, tuple[str, str, str, Path]] = {}
     if not local.probe(clusters_path).is_file:
         return []
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root_path = storage.legacy_path(res, "knowledge_root")
-    reader = content_reader_for(root_path)
+    reader = content_reader_for(store.directory())
     # The operator-named clusters file (not store content).
     for line in _decoded(local.export(clusters_path).read()).splitlines():
         stripped = line.strip()
@@ -1101,7 +1079,7 @@ def discover_raw_member_candidates(
         if not isinstance(member_paths, list):
             continue
         for member_path in member_paths:
-            resolved = _resolve_cluster_member_path(res.store, str(member_path))
+            resolved = _resolve_cluster_member_path(store, str(member_path))
             if not local.probe(resolved).is_file:
                 continue
             am = AutoMemoryFile(
@@ -1122,7 +1100,7 @@ def discover_raw_member_candidates(
 
 def build_raw_member_subject_report(
     clusters_path: Path,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     embedder: EmbedFn | None = None,
     confirm: ConfirmFn | None = None,
@@ -1133,7 +1111,6 @@ def build_raw_member_subject_report(
     on_decision: Callable[[PageDecision], None] | None = None,
     prior_decisions: Sequence[PageDecision] | None = None,
     ceiling_check: Callable[[], str | None] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> SubjectPopulationReport:
     """Raw-member analogue of :func:`build_subject_population_report`
     (issue athenaeum#1946) -- same algorithm, same dry-run-by-default
@@ -1163,7 +1140,7 @@ def build_raw_member_subject_report(
         registry = SubjectRegistry()
 
     prior_by_uid: dict[str, PageDecision] = {d.uid: d for d in (prior_decisions or ())}
-    candidates = discover_raw_member_candidates(clusters_path, store, knowledge_root=knowledge_root)
+    candidates = discover_raw_member_candidates(clusters_path, store)
 
     report = SubjectPopulationReport()
     new_decisions = 0
@@ -1465,7 +1442,7 @@ def apply_raw_member_subject_population(
 
 
 def run_subject_population(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     apply: bool = False,
     embedder: EmbedFn | None = None,
@@ -1473,7 +1450,6 @@ def run_subject_population(
     config: dict[str, Any] | None = None,
     top_k: int = DEFAULT_TOP_K,
     pending_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> SubjectPopulationReport:
     """The one entry point: dry-run by default, writes only when ``apply=True``.
 
@@ -1483,11 +1459,10 @@ def run_subject_population(
     on which ids already exist. Only :func:`apply_subject_population`
     (called here only when *apply* is ``True``) writes anything.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
+    wiki = store.directory() / "wiki"
     registry = SubjectRegistry.load(wiki / SUBJECT_REGISTRY_FILENAME)
     report = build_subject_population_report(
-        _wiki_arg(res, wiki),
+        store,
         embedder=embedder,
         confirm=confirm,
         config=config,
@@ -1495,9 +1470,7 @@ def run_subject_population(
         registry=registry,
     )
     if apply:
-        apply_subject_population(
-            report, registry, store=_wiki_arg(res, wiki), pending_path=pending_path
-        )
+        apply_subject_population(report, registry, store=store, pending_path=pending_path)
     return report
 
 

@@ -651,11 +651,7 @@ def enrich_payload(
     function of the records and can be tested without a corpus on disk.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(res, "wiki_root")
-    # athenaeum#3919: the store when it names the default wiki (and its root is the wiki's
-    # parent, as the auto-memory ids below assume); a surface or a bare wiki stays a path.
-    on_default = res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-    index = build_uid_index(res.store if on_default else wiki_dir)
+    index = build_uid_index(res.store)
     all_items: dict[str, dict[str, Any]] = payload.pop("all_items", {})
     pushed_ids = set(payload.pop("pushed_ids", []))
     pulled_ids = set(payload.pop("pulled_ids", []))
@@ -664,12 +660,7 @@ def enrich_payload(
     last_turn_record = payload.pop("last_turn_record", None)
     push_turns: dict[str, list[dict[str, Any]]] = payload.pop("push_turns", {})
 
-    knowledge_root: storage.StoreArg = (
-        res.store
-        if on_default and res.store.directory() == Path(wiki_dir).parent
-        else Path(wiki_dir).parent  # athenaeum#3730: auto-memory ids
-    )
-    info = {uid: load_page_info(uid, index, store=knowledge_root) for uid in all_items}
+    info = {uid: load_page_info(uid, index, store=res.store) for uid in all_items}
 
     # One hop, same session: a pulled page counts as breadcrumbed only if some
     # page PUSHED in this session names it in `related:`. Transitive closure
@@ -743,7 +734,7 @@ def enrich_payload(
             if not uid:
                 continue
             row = dict(item)
-            page = info.get(uid) or load_page_info(uid, index, store=knowledge_root)
+            page = info.get(uid) or load_page_info(uid, index, store=res.store)
             row.update(page.to_dict())
             row["classification"] = classify(
                 uid,
@@ -1097,8 +1088,10 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
         """The knowledge root's store, resolved once per server (not once per request)."""
         cls = type(self)
         if cls._knowledge_store is None:
-            cls._knowledge_store = read_store(
-                lambda: facade_for(self.knowledge_path), Path(self.knowledge_path) / "wiki"
+            opened = read_store(lambda: facade_for(self.knowledge_path), None)
+            # An invalid storage config stopped no viewer before: use the default layout.
+            cls._knowledge_store = (
+                facade_for(self.knowledge_path, {}) if opened is None else opened
             )
         return cls._knowledge_store
 
