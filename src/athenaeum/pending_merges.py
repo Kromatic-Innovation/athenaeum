@@ -901,9 +901,12 @@ def _fold_target_is_noncanonical_source(
     source AND at least two sources own the target slug: the target was picked
     from an ambiguous set by sort order, not by the proposal. A proposal where
     only one source owns the slug (an attribution fold lists its owner page
-    second) is unaffected.
+    second) is unaffected, and so is one whose ``merge_target_name`` is the
+    target's exact filename stem (the auto-apply, name-collision and
+    qualified-name writers name the canonical page that way, in any source
+    position).
     """
-    if len(sources) < 2:
+    if len(sources) < 2 or merge_target_name == resolved_target.stem:
         return False
 
     def _abs(s: str) -> Path:

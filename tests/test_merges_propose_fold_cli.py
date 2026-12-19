@@ -1187,6 +1187,36 @@ def test_proposal_queued_before_fix_is_refused_on_approve(tmp_path: Path) -> Non
     assert parse_pending_merges(merges_path)[0].resolved is False
 
 
+def test_stem_named_canonical_listed_second_still_approves(tmp_path: Path) -> None:
+    """The approve-time guard (issue athenaeum#4043) leaves alone a proposal
+    that names its target by exact filename stem, whatever the source order:
+    the reversible-verdict auto-apply writes ``sources=[a, b]`` with the
+    canonical on either side and ``merge_target_name=canonical.stem``."""
+    from athenaeum.pending_merges import write_pending_merge
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    canonical = wiki / "orca.md"
+    _wiki_page(canonical, name="ORCA", body="CANON body\n")
+    other = wiki / "11f97c0c-orca.md"
+    _uid_wiki_page(other, uid="11f97c0c", name="ORCA", body="A body\n")
+    init_git_repo(wiki)
+    write_pending_merge(
+        wiki / "_pending_merges.md",
+        merge_target_name=canonical.stem,
+        sources=[str(other), str(canonical)],
+        rationale="auto-apply shape",
+        draft_merged_body=canonical.read_text(encoding="utf-8"),
+        confidence=1.0,
+        store=_wiki_store(wiki),
+    )
+
+    result = _approve_only_proposal(wiki)
+    assert result["ok"] is True, result
+    _assert_live(canonical)
+    _assert_folded_into(other, canonical)
+
+
 def test_live_same_slug_page_keys_fold_on_filename_stem(tmp_path: Path) -> None:
     """AC2: a third live same-slug page C -> stem-keyed, display_name, note."""
     wiki, canonical, _a, _b, third = _orca_wiki(tmp_path, with_third=True)
