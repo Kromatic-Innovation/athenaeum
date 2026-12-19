@@ -32,7 +32,7 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum._cli_shared import _resolve_knowledge_root
@@ -51,6 +51,9 @@ from athenaeum.storage import (
     load_config,
 )
 from athenaeum.storage import local as _local_storage
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Attempts the convert write makes (each re-reads and re-converts the page) before
 #: a conflicting writer is reported.
@@ -71,13 +74,8 @@ def _read_store(open_store: Callable[[], Any], fallback: Any) -> Any:
         return fallback
 
 
-def _load_manifest_or_exit(
-    store: storage.StoreArg, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-):
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+def _load_manifest_or_exit(store: StorageFacade):
+    knowledge_dir = store.directory()
     config = load_config(knowledge_dir)
     manifest_path = resolve_authority_manifest_path(knowledge_dir, config)
     try:
@@ -111,7 +109,7 @@ def _cmd_authority_lint(args: argparse.Namespace) -> int:
     """
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
-    store = _read_store(lambda: facade_for(knowledge_root), knowledge_root)
+    store = _read_store(lambda: facade_for(knowledge_root), storage.as_store(knowledge_root))
     manifest = _load_manifest_or_exit(store)
     if manifest is None:
         return 1
@@ -119,9 +117,7 @@ def _cmd_authority_lint(args: argparse.Namespace) -> int:
         print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
         return 1
 
-    matches = find_duplicates_in_wiki(
-        wiki_root if store is knowledge_root else store, manifest
-    )
+    matches = find_duplicates_in_wiki(store, manifest)
 
     if args.json:
         payload = [
@@ -159,7 +155,7 @@ def _cmd_authority_convert(args: argparse.Namespace) -> int:
     """
     knowledge_root = _resolve_knowledge_root(args)
     manifest = _load_manifest_or_exit(
-        _read_store(lambda: facade_for(knowledge_root), knowledge_root)
+        _read_store(lambda: facade_for(knowledge_root), storage.as_store(knowledge_root))
     )
     if manifest is None:
         return 1

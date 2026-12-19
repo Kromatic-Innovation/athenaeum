@@ -91,7 +91,6 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import Destination, facade_for
@@ -101,7 +100,7 @@ from athenaeum.storage import read_file as _read_file
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from athenaeum.storage import RunLock
+    from athenaeum.storage import RunLock, StorageFacade
 
 
 def _read_page_text(path: Path) -> str:
@@ -323,12 +322,10 @@ def _cmd_ack_observe_report(args: argparse.Namespace) -> int:
 
 
 def _merge_proposer(
-    store: storage.StoreArg,
+    store: StorageFacade,
     suspect_id: str,
     owner_name: str,
     target_name: str,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> Any:
     """Build the L4 adapter from the executor's ``propose_merge`` onto
     ``pending_merges.write_pending_merge``.
@@ -362,11 +359,10 @@ def _merge_proposer(
     ``same-entity`` ruling is for — the alias bookkeeping and the source
     tombstone — and leaves the body alone.
     """
-    from athenaeum.pending_merges import _wiki_store_of, resolve_target_page, write_pending_merge
+    from athenaeum.pending_merges import resolve_target_page, write_pending_merge
     from athenaeum.storage import content_reader_for, load_entity_index
 
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki_dir = store.directory("wiki")
 
     def _propose(*, target_uid: str, owner_uid: str, value: str, rationale: str) -> Any:
         del value  # never enters the wiki (design §3); the rationale is masked
@@ -402,7 +398,7 @@ def _merge_proposer(
             draft_merged_body=draft_merged_body,
             confidence=1.0,
             write_kind=None,  # derived (athenaeum#748) — never taken from the caller
-            store=_wiki_store_of(res),
+            store=store,
         )
 
     return _propose
@@ -424,7 +420,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
     if refused is not None:
         return refused
     # athenaeum#3858: the record, ledger and attribution-key writes run under the store.
-    facade_for(knowledge_root, config)
+    store = facade_for(knowledge_root, config)
 
     try:
         verdict, owner_uid, alias_relation = _parse_as_form(args.as_)
@@ -530,7 +526,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
             recheck=injected_recheck,
             propose_merge=(
                 _merge_proposer(
-                    wiki_root,
+                    store,
                     suspect.suspect_id,
                     owner_name or (owner_uid or ""),
                     suspect.target_name or suspect.target_uid,

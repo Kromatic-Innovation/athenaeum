@@ -494,10 +494,8 @@ def find_duplicate_source(
 
 
 def find_duplicates_in_wiki(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     manifest: AuthorityManifest,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[DuplicateMatch]:
     """Scan ``wiki/*.md`` (top-level, non-underscore-prefixed) for duplicates.
 
@@ -509,9 +507,7 @@ def find_duplicates_in_wiki(
     needing conversion. Returns matches sorted by filename for deterministic
     output (the CLI lint's contract).
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_dir = store.directory("wiki")
     if not _local_storage.probe(wiki_dir).is_dir:
         return []
     index = manifest.topic_index()

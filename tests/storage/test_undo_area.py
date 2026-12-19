@@ -15,7 +15,7 @@ import pytest
 from athenaeum import _cmd_run
 from athenaeum.config import resolve_undo_window_days
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import local, undo
+from athenaeum.storage import as_store, local, undo
 from athenaeum.storage.facade import StorageFacade, open_store
 from athenaeum.storage.routing import Ref
 from tests.storage.facade_support import _store_locations  # noqa: F401
@@ -269,7 +269,7 @@ def test_nightly_run_purges_the_area(tmp_path: Path, monkeypatch: pytest.MonkeyP
     undo.put_undo(store, PAGE, cache_dir=cache, now=time.time() - 30 * DAY)
     kept = undo.put_undo(store, PAGE, cache_dir=cache)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
-    _cmd_run._purge_undo_area(root, cache)
+    _cmd_run._purge_undo_area(store, cache)
     assert [p.name for p in _area_dir(cache).iterdir()] == [kept + ".undo"]
 
 
@@ -280,7 +280,7 @@ def test_nightly_purge_failure_does_not_raise(
         raise RuntimeError("boom")
 
     monkeypatch.setattr(undo, "purge_undo", boom)
-    _cmd_run._purge_undo_area(tmp_path, tmp_path / "cache")
+    _cmd_run._purge_undo_area(as_store(tmp_path), tmp_path / "cache")
 
 
 def test_no_module_writes_an_undo_copy_outside_the_shared_area() -> None:

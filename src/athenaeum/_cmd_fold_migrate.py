@@ -16,7 +16,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _resolve_wiki_root
@@ -28,6 +28,9 @@ from athenaeum.fold_migrate import (
     restore_migration,
 )
 from athenaeum.storage import facade_for, load_config
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 EXIT_REFUSED = 2
 
@@ -52,26 +55,17 @@ def cmd_fold_migrate(args: argparse.Namespace) -> int:
         try:
             # Open the store of the knowledge root so the page and archive writes are
             # gated by it (athenaeum#3853).
-            facade_for(wiki_root.parent, load_config(wiki_root.parent))
-            return _mutate(args, wiki_root, emit)
+            store = facade_for(wiki_root.parent, load_config(wiki_root.parent))
+            return _mutate(args, store, emit)
         finally:
             lock.release()
 
-    return _dry_run(wiki_root, emit)
+    return _dry_run(storage.as_store(wiki_root.parent), emit)
 
 
-def _mutate(
-    args: argparse.Namespace,
-    store: storage.StoreArg,
-    emit: Any,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
-) -> int:
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+def _mutate(args: argparse.Namespace, store: StorageFacade, emit: Any) -> int:
     if args.restore:
-        report = restore_migration(wiki_arg)
+        report = restore_migration(store)
         return emit(
             {
                 "mode": "restore",
@@ -92,7 +86,7 @@ def _mutate(
 
     if args.apply:
         try:
-            applied = apply_migration(wiki_arg, fingerprint=args.fingerprint)
+            applied = apply_migration(store, fingerprint=args.fingerprint)
         except MigrationRefused as exc:
             return emit({"ok": False, "error": str(exc)}, f"error: {exc}", EXIT_REFUSED)
         return emit(
@@ -116,13 +110,8 @@ def _mutate(
     raise AssertionError("unreachable: _mutate runs only for --apply or --restore")
 
 
-def _dry_run(
-    store: storage.StoreArg, emit: Any, *, wiki_root: storage.LegacyWikiRoot = None
-) -> int:
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
-    plan = plan_migration(wiki_arg)
+def _dry_run(store: StorageFacade, emit: Any) -> int:
+    plan = plan_migration(store)
     lines = [
         f"dry run: {len(plan.tombstones)} tombstone(s) with a body, "
         f"{len(plan.archive_blocks)} archived merge block(s) with a draft body",

@@ -200,6 +200,10 @@ def test_an_invalid_storage_configuration_still_reads_on_the_path(
         assert main([*argv, "--path", str(root)]) in (0, 2)
     assert seen
     for name, handed in seen:
+        if name.endswith("_cmd_audit_stale"):
+            # Converted: a detached store over the root, not the path.
+            assert handed.directory().resolve() == root.resolve(), (name, handed)
+            continue
         assert isinstance(handed, Path), (name, handed)
 
 
