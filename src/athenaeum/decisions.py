@@ -1586,7 +1586,7 @@ def collect_unframed_decisions(
     # owner-only and answerable (approve applies the edit, audited).
     decisions += [
         relevance_policy_edit_to_decision(rec)
-        for rec in list_pending_relevance_policy_edits(wiki_arg)
+        for rec in list_pending_relevance_policy_edits(res.store, location=res.location)
     ]
     # Issue athenaeum#2197: schema-amendment proposals -- a declared
     # single-valued field group that kept receiving a second, different

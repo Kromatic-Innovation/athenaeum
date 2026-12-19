@@ -2651,8 +2651,6 @@ def _apply_relevance_policy_edit_answer(
     writes the reject record only. Refusals are fail-soft outcomes.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = storage.legacy_path(res, "wiki_root")
-    wiki_arg = _side_arg(res, wiki_root)
     from athenaeum.relevance_policy_edit import resolve_rule_edit_proposal
 
     decision = answer.verdict.strip().lower()
@@ -2666,7 +2664,11 @@ def _apply_relevance_policy_edit_answer(
             message=f"verdict must be 'approve' or 'reject', got {answer.verdict!r}",
         )
     result = resolve_rule_edit_proposal(
-        wiki_arg, answer.decision_id, approve=decision == "approve", note=answer.note
+        res.store,
+        answer.decision_id,
+        approve=decision == "approve",
+        note=answer.note,
+        location=res.location,
     )
     return DecisionAnswerOutcome(
         path=answer.path,
@@ -3877,7 +3879,7 @@ def _raised_at_for(
                 read_proposals_ledger,
             )
 
-            for rec in read_proposals_ledger(wiki_arg):
+            for rec in read_proposals_ledger(res.store, location=res.location):
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""

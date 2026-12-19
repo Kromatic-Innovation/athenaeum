@@ -3400,7 +3400,6 @@ def _audit_relevance_override(
     ``None``. An absent or invalid policy file means nothing can match.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     from athenaeum.relevance_policy import (
         RelevancePolicyError,
         gate_raw_content,
@@ -3408,11 +3407,8 @@ def _audit_relevance_override(
     )
     from athenaeum.relevance_policy_edit import record_override
 
-    policy_arg: Any = (
-        res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
-    )
     try:
-        policy = load_relevance_policy(policy_arg)
+        policy = load_relevance_policy(res.store, location=res.location)
     except (RelevancePolicyError, OSError):
         return None
     if not policy.rules:
@@ -3421,7 +3417,7 @@ def _audit_relevance_override(
     if not overrides:
         return None
     try:
-        record_override(wiki_path, overrides, transport=transport)
+        record_override(res.store, overrides, transport=transport, location=res.location)
     except OSError as exc:
         log.error("remember: cannot append relevance override audit record: %s", exc)
         return "Error: relevance override could not be audited; nothing was saved."
@@ -4914,7 +4910,7 @@ def create_server(
         )
 
         try:
-            return load_relevance_policy(wiki_path).to_dict()
+            return load_relevance_policy(_wiki_store_arg, location=_wiki_location).to_dict()
         except RelevancePolicyError as exc:
             return {"present": True, "hash": None, "rules": [], "error": str(exc)}
 
@@ -5004,7 +5000,13 @@ def create_server(
         try:
             if is_http:
                 if rule_edit_is_noop(
-                    wiki_path, verdict, type, tag, subject_uid, store
+                    _wiki_store_arg,
+                    verdict,
+                    type,
+                    tag,
+                    subject_uid,
+                    store,
+                    location=_wiki_location,
                 ):
                     # Nothing to approve: the policy already ends with this rule.
                     return {
@@ -5016,13 +5018,14 @@ def create_server(
                         ),
                     }
                 record, created = file_rule_edit_proposal(
-                    wiki_path,
+                    _wiki_store_arg,
                     verdict,
                     type,
                     tag,
                     subject_uid,
                     store,
                     rationale=rationale.strip(),
+                    location=_wiki_location,
                 )
                 return {
                     "ok": True,
@@ -5037,7 +5040,14 @@ def create_server(
                     ),
                 }
             result = apply_rule_edit(
-                wiki_path, verdict, type, tag, subject_uid, store, transport="stdio"
+                _wiki_store_arg,
+                verdict,
+                type,
+                tag,
+                subject_uid,
+                store,
+                transport="stdio",
+                location=_wiki_location,
             )
         except RelevancePolicyError as exc:
             return {"ok": False, "error_code": "invalid_rule", "message": str(exc)}
