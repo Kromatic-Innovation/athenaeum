@@ -41,7 +41,7 @@ def cmd_description(args: argparse.Namespace) -> int:
         apply_description_backfill,
         build_description_report,
     )
-    from athenaeum.storage import facade_for, local
+    from athenaeum.storage import as_store, facade_for, local
 
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
@@ -82,7 +82,7 @@ def cmd_description(args: argparse.Namespace) -> int:
     store = (
         facade_for(knowledge_root, config)
         if should_write
-        else read_store(lambda: facade_for(knowledge_root, config), wiki_root)
+        else read_store(lambda: facade_for(knowledge_root, config), as_store(knowledge_root))
     )
     report = build_description_report(
         store,
