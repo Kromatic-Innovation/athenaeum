@@ -48,8 +48,9 @@ and were not written by you.
 
 ## I want to upgrade to 0.36.0
 
-A single-user install that sets none of the removed access settings needs no step
-beyond `athenaeum doctor` after the upgrade. The full list of steps is the 0.36.0
+Run `athenaeum doctor` after the upgrade, then work through each section below that
+applies to you. Most of them can apply to a single-user install too, not only the
+access settings. The full list of steps is the 0.36.0
 "Upgrading from 0.35.0" block in the
 [CHANGELOG](../../CHANGELOG.md#0360---2026-12-19).
 
@@ -79,6 +80,13 @@ elsewhere is linked under `raw/` and listed in `storage.intake_roots`.
 **If your own Python code writes into a knowledge root.** Open the store first
 (`athenaeum.storage.facade_for`, or a scoped open around the work). A write through
 an unbound directory view now raises `UnboundStoreWrite` and writes nothing.
+
+**If you write erasure-class content.** Configure an off-corpus location for it. A
+write of erasure-class content with no such location is now refused, not kept with
+a warning.
+
+**If `athenaeum.yaml` still sets `librarian.scope_aware_recall_enabled`.** Delete it.
+The key has been ignored since 0.34.0, and nothing warns about it any more.
 
 ## I want to upgrade to 0.35.0
 
