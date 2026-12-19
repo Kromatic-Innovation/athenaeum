@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
 from athenaeum.decision_framing import frame_decision
 from athenaeum.decisions import list_pending_decisions
@@ -486,8 +487,13 @@ class TestSurfaceRootAsTheWikiSide:
         )
 
         surface = self._surface(store, tmp_path)
-        assert audit_path(surface) == surface / "_relevance_policy_audit.jsonl"
-        assert proposals_path(surface) == surface / "_relevance_policy_edit_proposals.jsonl"
+        res = storage.resolve_store_arg(surface, "wiki_root")
+        loc = res.location
+        assert audit_path(res.store, location=loc) == surface / "_relevance_policy_audit.jsonl"
+        assert (
+            proposals_path(res.store, location=loc)
+            == surface / "_relevance_policy_edit_proposals.jsonl"
+        )
 
         class _Rule:
             verdict, type, tag, subject = "never", None, "personal", None
@@ -497,21 +503,24 @@ class TestSurfaceRootAsTheWikiSide:
             rule = _Rule()
 
         for _ in range(2):
-            assert record_override(surface, [_Drop()], transport="stdio") == 1
-        assert len(read_audit(surface)) == 2
-        assert read_proposals_ledger(surface) == []
-        assert read_audit(tmp_path / "wiki") == []
+            assert record_override(res.store, [_Drop()], transport="stdio", location=loc) == 1
+        assert len(read_audit(res.store, location=loc)) == 2
+        assert read_proposals_ledger(res.store, location=loc) == []
+        assert read_audit(store) == []
         assert not (tmp_path / "wiki" / "_relevance_policy_audit.jsonl").exists()
 
     def test_policy_edit_round_trips_on_the_surface_only(self, store, tmp_path: Path) -> None:
         surface = self._surface(store, tmp_path)
+        res = storage.resolve_store_arg(surface, "wiki_root")
         (surface / "_schema").mkdir()
         (surface / "_schema" / "tags.md").write_text(TAGS)
         (surface / "_schema" / "types.md").write_text(TYPES)
         for _ in range(2):
-            apply_rule_edit(surface, "never", tag="personal", transport="stdio")
-        policy = load_relevance_policy(surface)
+            apply_rule_edit(
+                res.store, "never", tag="personal", transport="stdio", location=res.location
+            )
+        policy = load_relevance_policy(res.store, location=res.location)
         assert policy.present
         assert len(policy.rules) == 1
-        assert not load_relevance_policy(tmp_path / "wiki").present
+        assert not load_relevance_policy(store).present
         assert not (tmp_path / "wiki" / "_schema").exists()

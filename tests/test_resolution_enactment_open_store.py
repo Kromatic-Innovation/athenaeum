@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main
+from athenaeum.storage import as_store
 from athenaeum.storage import facade as facade_mod
 from tests import unbound_writes
 from tests.unbound_writes import record_unbound_writes
@@ -261,8 +262,8 @@ def test_mcp_set_capture_rule_applies_bound(tmp_path: Path) -> None:
     with record_unbound_writes() as writes:
         out = _call_tool(server, "set_capture_rule", verdict="always", tag="personal/travel")
     assert out["ok"] and out["mode"] == "applied"
-    assert load_relevance_policy(kb / "wiki").resolve(tags=["personal/travel"]) == "always"
-    assert len(read_audit(kb / "wiki")) == 1
+    assert load_relevance_policy(as_store(kb)).resolve(tags=["personal/travel"]) == "always"
+    assert len(read_audit(as_store(kb))) == 1
     _assert_bound(writes)
 
 

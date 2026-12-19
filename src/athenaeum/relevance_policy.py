@@ -106,7 +106,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
@@ -123,6 +123,9 @@ from athenaeum.models import parse_frontmatter
 from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.storage import local
 from athenaeum.store_access import is_store_id
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Filename under ``wiki/_schema/``.
 POLICY_FILENAME = "relevance-policy.md"
@@ -445,75 +448,60 @@ def parse_relevance_policy(
     return RelevancePolicy(rules=tuple(rules), present=True, classes=tuple(classes))
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
-    """What a function that resolved its wiki to *res* hands the next store-taking function
-    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
-    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would drop it."""
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
 def policy_vocabulary(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: StorageFacade, *, location: str | None = None
 ) -> tuple[set[str], set[str]]:
     """The ``(valid_types, valid_tags)`` a rule is validated against.
 
-    Read from ``<wiki_root>/_schema/types.md`` / ``tags.md`` with the same
+    Read from ``<wiki>/_schema/types.md`` / ``tags.md`` with the same
     fallbacks as :func:`load_relevance_policy`; exposed so a writer
     (:mod:`athenaeum.relevance_policy_edit`) validates against exactly the
     vocabulary the loader will.
     """
-    from athenaeum.storage import content_reader_for, load_schema_list
+    from athenaeum.storage import load_schema_list
 
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    schema_dir = wiki_path / "_schema"
-    reader = content_reader_for(wiki_path.parent)
+    schema_dir = store.directory("wiki", location=location) / "_schema"
+    reader = store.content_reader()
     valid_types = set(load_schema_list(reader, schema_dir, "types.md") or KNOWN_TYPES)
     valid_tags = set(load_schema_list(reader, schema_dir, "tags.md") or _FALLBACK_TAGS)
     return valid_types, valid_tags
 
 
 def load_relevance_policy(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     valid_stores: "set[str] | frozenset[str] | None" = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> RelevancePolicy:
-    """Load ``<wiki_root>/_schema/relevance-policy.md``.
+    """Load ``<wiki>/_schema/relevance-policy.md``.
 
     *valid_stores* is passed through to :func:`parse_relevance_policy`.
 
     A missing file returns the empty policy (``present=False``) — a complete
     no-op. A present-but-invalid file raises :class:`RelevancePolicyError`.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     data = storage.dir_view(wiki_path).schema.read(POLICY_FILENAME)
     if data is None:
         return RelevancePolicy()
     text = data.decode("utf-8")
-    valid_types, valid_tags = policy_vocabulary(_wiki_arg(res, wiki_path))
+    valid_types, valid_tags = policy_vocabulary(store, location=location)
     return parse_relevance_policy(text, valid_types, valid_tags, valid_stores)
 
 
-def policy_hash_token(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> str | None:
+def policy_hash_token(store: StorageFacade, *, location: str | None = None) -> str | None:
     """Run-summary token: 8-hex rules hash, ``invalid``, or ``None`` when no file.
 
     Never raises, except for a storage refusal. ``None`` keeps a deployment with no policy file
     byte-identical in its run summary.
     """
     try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    except TypeError:
-        # The seam refuses a path inside a store; this token never raises (athenaeum#3956).
+        store.directory("wiki", location=location)
+    except (AttributeError, TypeError, ValueError):
+        # An unusable store argument; this token never raises (athenaeum#3956).
         return None
-    wiki_path = storage.legacy_path(res, "wiki_root")
     try:
-        policy = load_relevance_policy(_wiki_arg(res, wiki_path))
+        policy = load_relevance_policy(store, location=location)
     except RelevancePolicyError:
         return "invalid"
     except _REFUSALS:
@@ -908,15 +896,14 @@ _REFUSALS = (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError)
 
 
 def _top_level_pages(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: StorageFacade, *, location: str | None = None
 ) -> list[tuple[str, str]]:
     """``(file name, text)`` of each top-level ``wiki/*.md`` page, sorted by name.
 
     The ``_``-prefixed queue, index and archive files are not pages, and a page that
     cannot be read or decoded is left out. A storage refusal propagates.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    pages = storage.dir_view(storage.legacy_path(res, "wiki_root")).pages
+    pages = storage.dir_view(store.directory("wiki", location=location)).pages
     found: list[tuple[str, str]] = []
     for meta in pages.list(hidden=True):
         name = meta.key.name
@@ -936,9 +923,9 @@ def _top_level_pages(
 
 def report_never_matches(
     policy: RelevancePolicy,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[NeverMatch]:
     """Existing wiki pages whose LAST matching rule is a ``never`` rule.
 
@@ -952,9 +939,8 @@ def report_never_matches(
     """
     if not policy.rules:
         return []
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     out: list[NeverMatch] = []
-    for name, text in _top_level_pages(_wiki_arg(res, storage.legacy_path(res, "wiki_root"))):
+    for name, text in _top_level_pages(store, location=location):
         try:
             meta, _ = parse_frontmatter(text)
         except (OSError, UnicodeDecodeError):
@@ -1000,9 +986,9 @@ class AlwaysMatch(NeverMatch):
 
 def report_always_matches(
     policy: RelevancePolicy,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[AlwaysMatch]:
     """Existing wiki pages :func:`protecting_rule` protects, one entry per page.
 
@@ -1012,9 +998,8 @@ def report_always_matches(
     """
     if not policy.rules:
         return []
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     out: list[AlwaysMatch] = []
-    for name, text in _top_level_pages(_wiki_arg(res, storage.legacy_path(res, "wiki_root"))):
+    for name, text in _top_level_pages(store, location=location):
         try:
             meta, _ = parse_frontmatter(text)
         except (OSError, UnicodeDecodeError):

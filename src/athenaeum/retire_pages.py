@@ -194,7 +194,7 @@ def find_policy_protected(
     from athenaeum.relevance_policy import load_relevance_policy, protecting_rule
 
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    policy = load_relevance_policy(storage.legacy_path(res, "knowledge_root") / "wiki")
+    policy = load_relevance_policy(res.store)
     if not policy.present:
         return []
     out: list[tuple[RetireCandidate, Any]] = []
@@ -392,7 +392,7 @@ def apply_retirement(
 
             try:
                 record_removal_override(
-                    wiki_root, [(c.uid, r) for c, r in forced_protected], command="retire"
+                    res.store, [(c.uid, r) for c, r in forced_protected], command="retire"
                 )
             except OSError as exc:
                 log.warning("retire-pages: override audit record not written: %s", exc)

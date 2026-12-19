@@ -242,8 +242,8 @@ def test_set_capture_rule_over_http_only_files_a_proposal(
     out = asyncio.run(_run())
     assert out["ok"] and out["mode"] == "proposed"
     assert not (schema / POLICY_FILENAME).exists(), "no rule was applied"
-    assert read_audit(kb / "wiki") == []
-    (pending,) = list_pending_proposals(kb / "wiki")
+    assert read_audit(_store_of(kb)) == []
+    (pending,) = list_pending_proposals(_store_of(kb))
     assert pending["id"] == out["proposal_id"]
 
 
