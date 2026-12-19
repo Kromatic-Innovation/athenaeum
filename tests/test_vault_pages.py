@@ -255,12 +255,12 @@ class TestCompileWrite:
 
     def test_recompile_writes_a_new_page_to_the_vault(self, tmp_path: Path) -> None:
         from athenaeum.page_recompile_apply import write_apply
-        from tests.test_page_recompile_apply import _BODY, _simple_plan, _write_page
+        from tests.test_page_recompile_apply import _BODY, _simple_plan, _wiki_store, _write_page
 
         wiki = tmp_path / "knowledge" / "wiki"
         _write_page(wiki, uid="page0001", name="Acme", body=_BODY, type="reference")
         _simple_plan(wiki, body=_BODY)
-        outcome = write_apply(wiki, uid="page0001", client=None, config=_cfg())
+        outcome = write_apply(_wiki_store(wiki), uid="page0001", client=None, config=_cfg())
         assert outcome.ok, outcome.issues
         assert next((wiki.parent / "vault").glob(f"{outcome.created_uids[0]}*.md"))
         assert vault_page_counts() == {"vault": 1}

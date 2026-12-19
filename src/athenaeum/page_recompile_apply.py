@@ -169,9 +169,8 @@ from dataclasses import dataclass, field
 from dataclasses import replace as dataclasses_replace
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.config import (
     resolve_page_recompile_min_parent_chars,
@@ -252,9 +251,9 @@ from athenaeum.storage import (
     ConflictError,
     ReadOnlySurfaceError,
     SurfaceNotIndexedError,
+    as_store,
     content_reader_for,
     dir_view,
-    facade_for,
     load_entity_index,
     note_vault_page,
     open_store,
@@ -268,7 +267,9 @@ from athenaeum.storage import (
     write_file,
 )
 from athenaeum.store_links import admit_page_write
-from athenaeum.verdicts import _wiki_arg  # the store when it names its default wiki
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -322,23 +323,16 @@ def _reread_page(path: Path) -> str:
 
 
 def _undo_copy(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     path: Path,
-    config: dict[str, Any] | None,
     cache_dir: Path | str | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """Copy the page at *path* into the shared undo area; the entry id (athenaeum#3618).
 
     The same on every storage medium. Raises when the copy cannot be written, and the
     caller then replaces nothing.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
-    # `config` is read into a local so it is not a parameter handed to the seam call.
-    cfg = config
-    return put_undo_for_path(facade_for(knowledge_path, cfg), str(path), cache_dir=cache_dir)
+    return put_undo_for_path(store, str(path), cache_dir=cache_dir)
 
 
 def _put_page(path: Path, text: str, *, expect: str | None) -> str:
@@ -401,17 +395,16 @@ def _git_blob_id(content: bytes) -> str:
 
 
 def _write_journal(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     plan_id: str,
     uid: str,
     parent_path: Path,
     pre_content_hash: str,
     new_paths: Sequence[Path],
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     payload = {
         "plan_id": plan_id,
         "uid": uid,
@@ -424,11 +417,8 @@ def _write_journal(
     )
 
 
-def _remove_journal(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> None:
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+def _remove_journal(store: StorageFacade, *, location: str | None = None) -> None:
+    wiki_path = store.directory("wiki", location=location)
     try:
         dir_view(wiki_path).files.delete(JOURNAL_FILENAME)
     except AccessDenied:
@@ -438,7 +428,7 @@ def _remove_journal(
 
 
 def rollback_stale_journal(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: StorageFacade, *, location: str | None = None
 ) -> dict[str, Any] | None:
     """Roll back a journal left behind by a killed process (AC10).
 
@@ -453,8 +443,7 @@ def rollback_stale_journal(
     is still removed -- a journal this module cannot interpret must not
     block every future apply forever).
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     journal = dir_view(wiki_path).files
     journal_bytes = journal.read(JOURNAL_FILENAME)
     if journal_bytes is None:
@@ -495,7 +484,7 @@ def rollback_stale_journal(
             except OSError:
                 pass
 
-    _remove_journal(_wiki_arg(res, wiki_path))
+    _remove_journal(store, location=location)
     return data
 
 
@@ -805,9 +794,7 @@ def _str_field(meta: Mapping[str, Any], key: str) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _declared_types(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> frozenset[str]:
+def _declared_types(store: StorageFacade, *, location: str | None = None) -> frozenset[str]:
     """Every type name this DEPLOYMENT accepts (issue athenaeum#2548 AC5):
     the operator-editable ``wiki/_schema/types.md`` registry union the
     package's own :data:`athenaeum.schemas.KNOWN_TYPES`.
@@ -819,11 +806,10 @@ def _declared_types(
     the same union :func:`athenaeum.schemas.validate_wiki_meta` warns
     against.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     from athenaeum.entity_schema import declared_entity_classes
     from athenaeum.schemas import KNOWN_TYPES
 
-    return frozenset(KNOWN_TYPES) | declared_entity_classes(res.store, location=res.location)
+    return frozenset(KNOWN_TYPES) | declared_entity_classes(store, location=location)
 
 
 def _schema_validation_issue(
@@ -1004,10 +990,10 @@ def _declared_facts(meta: Mapping[str, Any]) -> DeclaredRelationshipFacts:
 
 def find_never_merge_rulings(
     plan: Any,
-    store: storage.StoreArg,
+    store: StorageFacade,
     source_meta: Mapping[str, Any],
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Cross-page targets of *plan* the source page is ruled never-merge with
     (issue athenaeum#2651).
@@ -1019,8 +1005,6 @@ def find_never_merge_rulings(
     the ``page-recompile`` decision item -- it never blocks the plan. A target
     that does not resolve on disk contributes nothing.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     source_facts = _declared_facts(source_meta)
     hits: dict[str, dict[str, Any]] = {}
 
@@ -1029,7 +1013,7 @@ def find_never_merge_rulings(
             return
         row = hits.get(uid)
         if row is None:
-            target_meta = resolve_page_meta_by_uid(_wiki_arg(res, wiki_path), uid)
+            target_meta = resolve_page_meta_by_uid(store, uid, location=location)
             if target_meta is None:
                 hits[uid] = {}
                 return
@@ -1222,7 +1206,7 @@ def compute_apply(
     page_body: str,
     page_text: str,
     page_path: Path,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     today: str,
     config: dict[str, Any] | None,
     client: Any,
@@ -1230,7 +1214,7 @@ def compute_apply(
     index: EntityIndex | None = None,
     plan_id: str = "",
     structure_only: bool = False,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> ComputedApply:
     """Validate *plan* against the LIVE page a second time and build every
     output page in memory (AC2-AC8).
@@ -1268,8 +1252,9 @@ def compute_apply(
     DOWNGRADE, never an upgrade -- it can only ever write less than the
     plan says.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    # The knowledge root is the default wiki's parent whichever wiki is meant, so a surface
+    # location and the default wiki read the same root (athenaeum#3919).
+    knowledge_root = store.directory("wiki").parent
     reader_config = config  # a local, so `config` is not itself handed to the seam call
     issues: list[PlanIssue] = []
 
@@ -1279,12 +1264,12 @@ def compute_apply(
         surface's ``opaque_filenames`` choice to *entity* (athenaeum#3077)."""
         try:
             dest = destination_for_new_entity(
-                entity, config, storage.as_store(wiki_path.parent), entity_type=entity_type
+                entity, config, as_store(knowledge_root), entity_type=entity_type
             )
             # athenaeum#3174: a name the vault already holds is an update
             # there; the lookup runs in the vault only.
             if vault_page_exists(
-                dest, entity.name, reader=content_reader_for(wiki_path.parent, reader_config)
+                dest, entity.name, reader=content_reader_for(knowledge_root, reader_config)
             ):
                 issues.append(
                     PlanIssue(
@@ -1640,7 +1625,7 @@ def compute_apply(
     threshold_chars = resolve_page_size_threshold_chars(config)
     standalone_pages: list[NewStandalonePage] = []
     if standalone_order:
-        declared_types = _declared_types(_wiki_arg(res, wiki_path))
+        declared_types = _declared_types(store, location=location)
         for group_key in standalone_order:
             group = groups_by_key.get(group_key)
             name = (group.name if group is not None else "").strip()
@@ -1775,7 +1760,7 @@ def compute_apply(
         return ComputedApply(issues=tuple(issues))
 
     # AC6/AC7/AC12: page-level actions.
-    index_map = _index_pages_by_uid(_wiki_arg(res, wiki_path), config)
+    index_map = _index_pages_by_uid(store, config, location=location)
     prospective_children = {
         parent_uid: [c.uid for c in existing_relations.children] + [sp.uid for sp in sub_pages]
     }
@@ -1848,7 +1833,7 @@ def compute_apply(
     # to `child:<group>` otherwise, so there is nothing to reach here (AC2).
     # -----------------------------------------------------------------
     if shared_order:
-        shared_declared_types = _declared_types(_wiki_arg(res, wiki_path))
+        shared_declared_types = _declared_types(store, location=location)
         # Issue athenaeum#2589 (Seer finding on PR athenaeum#2640): the
         # per-subject pre-check below reads each subject's relation off
         # `index_map` -- the on-disk snapshot taken before ANY write in
@@ -2065,7 +2050,7 @@ def compute_apply(
 
     new_by_uid = {sp.uid: sp for sp in sub_pages}
     if existing_relations.children:
-        index_map = _index_pages_by_uid(_wiki_arg(res, wiki_path), config)
+        index_map = _index_pages_by_uid(store, config, location=location)
         existing_rows = {
             uid: (name, desc)
             for uid, name, desc in _children_display_rows(
@@ -2209,12 +2194,12 @@ def _plan_from_record(record: Mapping[str, Any]) -> RecompilePlan:
 
 
 def _load_plan_for_apply(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     uid: str,
     plan_id: str,
     ledger_path: Path | None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> tuple[RecompilePlan | None, str, str]:
     """``(plan, resolved_plan_id, error)`` -- the plan AC1's ``--uid``/``--plan``
     names, or ``(None, "", error)``.
@@ -2225,11 +2210,8 @@ def _load_plan_for_apply(
     :func:`~athenaeum.page_recompile_plan.find_plan_record` already applies
     per plan id, applied here per uid instead).
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     if plan_id:
-        record = find_plan_record(
-            plan_id, res.store, ledger_path=ledger_path, location=res.location
-        )
+        record = find_plan_record(plan_id, store, ledger_path=ledger_path, location=location)
         if record is None:
             return None, plan_id, f"no plan with id {plan_id}"
         plan_dict = record.get("plan")
@@ -2242,9 +2224,7 @@ def _load_plan_for_apply(
 
     match: dict[str, Any] | None = None
     match_id = ""
-    for record in read_page_recompile_ledger(
-        res.store, ledger_path=ledger_path, location=res.location
-    ):
+    for record in read_page_recompile_ledger(store, ledger_path=ledger_path, location=location):
         if record.get("kind") != "plan":
             continue
         plan_dict = record.get("plan")
@@ -2425,12 +2405,12 @@ APPROVING_VERDICTS: frozenset[str] = frozenset({VERDICT_APPROVE, VERDICT_APPROVE
 
 
 def _cross_page_approval_refusal(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     plan_id: str,
     verdict: str,
     ledger_path: Path | None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> str:
     """Why a CROSS-PAGE plan may not be applied, or ``""`` (issue
     athenaeum#2548 AC8: "never applied without an approved decision item,
@@ -2454,7 +2434,6 @@ def _cross_page_approval_refusal(
     make the refusal mode-dependent, and AC8 requires it to hold in every
     mode -- ``auto`` included.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     if verdict.strip().lower() not in APPROVING_VERDICTS:
         return (
             "cross-page plan: refused, because a plan that moves units to "
@@ -2462,9 +2441,7 @@ def _cross_page_approval_refusal(
             "moves an alias is only ever applied through an approved "
             f"page-recompile decision item (verdict given: {verdict!r})"
         )
-    for record in read_page_recompile_ledger(
-        res.store, ledger_path=ledger_path, location=res.location
-    ):
+    for record in read_page_recompile_ledger(store, ledger_path=ledger_path, location=location):
         if record.get("kind") == QUEUE_KIND and str(record.get("id") or "") == plan_id:
             return ""
     return (
@@ -2474,11 +2451,11 @@ def _cross_page_approval_refusal(
 
 
 def _archive_oversize_notices_for_applied_plan(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     name: str,
     plan_id: str,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> int:
     """Archive any open oversize-family notice for *name* once a recompile
     plan has applied to its page (issue athenaeum#2550 AC6).
@@ -2505,8 +2482,7 @@ def _archive_oversize_notices_for_applied_plan(
     file, no *name*, or no matching unanswered notice without a parked
     observation).
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     if not name:
         return 0
     pending_path = wiki_path / "_pending_questions.md"
@@ -2538,7 +2514,7 @@ def _archive_oversize_notices_for_applied_plan(
 # the operation's copy, so the storage layer does not file a second (athenaeum#3790).
 @undo_operation()
 def write_apply(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     uid: str = "",
     plan_id: str = "",
@@ -2548,7 +2524,7 @@ def write_apply(
     now: date | None = None,
     verdict: str = "",
     cache_dir: Path | str | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> ApplyOutcome:
     """Apply ONE recompile plan end to end (issues athenaeum#2540, athenaeum#2548).
 
@@ -2584,23 +2560,25 @@ def write_apply(
     ``conflict`` reason and nothing written: this function never raises
     :class:`~athenaeum.storage.ConflictError`.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
+    # The knowledge root is the default wiki's parent whichever wiki is meant (athenaeum#3919).
+    knowledge_root = store.directory("wiki").parent
     reader_config = config  # a local, so `config` is not itself handed to the seam call
-    rollback_stale_journal(_wiki_arg(res, wiki_path))
+    rollback_stale_journal(store, location=location)
 
     plan, resolved_plan_id, error = _load_plan_for_apply(
-        _wiki_arg(res, wiki_path), uid=uid, plan_id=plan_id, ledger_path=ledger_path
+        store, uid=uid, plan_id=plan_id, ledger_path=ledger_path, location=location
     )
     if plan is None:
         return ApplyOutcome(ok=False, reason=error, plan_id=resolved_plan_id, uid=uid)
 
     if plan.scope != SCOPE_STRUCTURE_ONLY:
         refusal = _cross_page_approval_refusal(
-            _wiki_arg(res, wiki_path),
+            store,
             plan_id=resolved_plan_id,
             verdict=verdict,
             ledger_path=ledger_path,
+            location=location,
         )
         if refusal:
             return ApplyOutcome(
@@ -2613,8 +2591,8 @@ def write_apply(
     for attempt in range(_MAX_APPLY_ATTEMPTS):
         index = load_entity_index(
             wiki_path,
-            resolve_locator_surfaces(wiki_path.parent, config),
-            reader=content_reader_for(wiki_path.parent, reader_config),
+            resolve_locator_surfaces(knowledge_root, config),
+            reader=content_reader_for(knowledge_root, reader_config),
         )
         page_path = index.get_by_uid(plan.uid)
         if page_path is None:
@@ -2661,7 +2639,8 @@ def write_apply(
             page_body=page_body,
             page_text=text,
             page_path=page_path,
-            store=_wiki_arg(res, wiki_path),
+            store=store,
+            location=location,
             today=today,
             config=config,
             client=client,
@@ -2692,9 +2671,7 @@ def write_apply(
             + [t.path for t in computed.targets]
             + [computed.parent_path]
         ):
-            _ro_refusal = refuse_read_only_write(
-                _path, wiki_path.parent, config, op="page recompile"
-            )
+            _ro_refusal = refuse_read_only_write(_path, knowledge_root, config, op="page recompile")
             if _ro_refusal is not None:
                 return ApplyOutcome(
                     ok=False,
@@ -2712,7 +2689,7 @@ def write_apply(
             + [(computed.parent_path, computed.parent_text)]
         ):
             if not admit_page_write(
-                _wiki_arg(res, wiki_path),
+                store,
                 _path,
                 _text,
                 index=index,
@@ -2738,7 +2715,7 @@ def write_apply(
             for _uid, _path in [(t.uid, t.path) for t in computed.targets] + [
                 (plan.uid, computed.parent_path)
             ]:
-                pre_image_undo_ids[_uid] = _undo_copy(wiki_path.parent, _path, config, cache_dir)
+                pre_image_undo_ids[_uid] = _undo_copy(store, _path, cache_dir)
         except Exception as exc:  # noqa: BLE001 — any failure to copy must keep every page
             return ApplyOutcome(
                 ok=False,
@@ -2754,12 +2731,13 @@ def write_apply(
             sp.path for sp in computed.standalone_pages
         ]
         _write_journal(
-            _wiki_arg(res, wiki_path),
+            store,
             plan_id=resolved_plan_id,
             uid=plan.uid,
             parent_path=computed.parent_path,
             pre_content_hash=plan.content_hash,
             new_paths=new_paths,
+            location=location,
         )
 
         # (path, version of what this apply wrote there): the rollback below removes or
@@ -2772,12 +2750,12 @@ def write_apply(
             # ``ConflictError`` here, never a silently lost update.
             for sp in computed.sub_pages:
                 written.append((sp.path, _put_page(sp.path, sp.text, expect=None)))
-                note_vault_page(vault_for_path(sp.path, config, wiki_path.parent))
+                note_vault_page(vault_for_path(sp.path, config, knowledge_root))
             for standalone in computed.standalone_pages:
                 written.append(
                     (standalone.path, _put_page(standalone.path, standalone.text, expect=None))
                 )
-                note_vault_page(vault_for_path(standalone.path, config, wiki_path.parent))
+                note_vault_page(vault_for_path(standalone.path, config, knowledge_root))
             for target in computed.targets:
                 restored.append(
                     (target, _put_page(target.path, target.text, expect=target.version))
@@ -2788,7 +2766,7 @@ def write_apply(
             # against the fresh content (the loop re-reads, re-checks the pinned content
             # hash and re-computes), up to the bound.
             _rollback_apply(written, restored)
-            _remove_journal(_wiki_arg(res, wiki_path))
+            _remove_journal(store, location=location)
             if attempt + 1 < _MAX_APPLY_ATTEMPTS:
                 continue
             return ApplyOutcome(
@@ -2807,7 +2785,7 @@ def write_apply(
             # part-way through the target run recoverable in process rather than
             # only through the journal.
             _rollback_apply(written, restored)
-            _remove_journal(_wiki_arg(res, wiki_path))
+            _remove_journal(store, location=location)
             raise
         break
 
@@ -2870,7 +2848,7 @@ def write_apply(
         # other refused attach.
         try:
             for pair_uid, (pair_path, _pre) in pair_pre.items():
-                pair_undo[pair_uid] = _undo_copy(wiki_path.parent, pair_path, config, cache_dir)
+                pair_undo[pair_uid] = _undo_copy(store, pair_path, cache_dir)
         except Exception as exc:  # noqa: BLE001 — any failure to copy must keep the pages
             attach_issues.append(
                 PlanIssue(
@@ -2882,11 +2860,12 @@ def write_apply(
             continue
         try:
             set_relation(
-                _wiki_arg(res, wiki_path),
+                store,
                 child_uid=attachment.child_uid,
                 parent_uid=attachment.parent_uid,
                 via=attachment.via,
                 config=config,
+                location=location,
             )
         except (RelationError, ValueError, ConflictError) as exc:
             # ConflictError: the relation writer's own bounded retry gave up on a page
@@ -2913,7 +2892,7 @@ def write_apply(
                     **_undo_id_field(pair_undo, pair_uid),
                 }
             )
-    _remove_journal(_wiki_arg(res, wiki_path))
+    _remove_journal(store, location=location)
 
     # AC5/AC6: re-run the conservation and marker-resolution checks AGAINST
     # THE RE-READ BYTES -- not the in-memory values already trusted above --
@@ -2947,9 +2926,10 @@ def write_apply(
     # ``ok`` left ``True``.
     try:
         _archive_oversize_notices_for_applied_plan(
-            _wiki_arg(res, wiki_path),
+            store,
             name=str(page_meta.get("name") or ""),
             plan_id=resolved_plan_id,
+            location=location,
         )
     except Exception as exc:  # noqa: BLE001 -- best-effort cleanup, see comment above
         log.warning(
@@ -3082,11 +3062,10 @@ def write_apply(
     target_ledger = (
         ledger_path
         if ledger_path is not None
-        else default_page_recompile_ledger_path(res.store, location=res.location)
+        else default_page_recompile_ledger_path(store, location=location)
     )
     _append_record(target_ledger, ledger_record)
 
-    knowledge_root = wiki_path.parent
     snapshot_sha = open_store(config, knowledge_root).snapshot(
         f"page-recompile apply {plan.uid} ({resolved_plan_id})"
     )

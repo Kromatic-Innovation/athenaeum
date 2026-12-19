@@ -108,7 +108,6 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.config import (
     resolve_oversize_hard_ceiling_chars,
     resolve_page_recompile_auto_apply_class,
@@ -347,8 +346,6 @@ def run_nightly_page_recompile(
     change a run's exit code.
     """
     wiki_path = store.directory("wiki", location=location)
-    # The store for the default wiki; a surface's root stays a path (athenaeum#3919).
-    wiki_arg: Any = store if location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
     reader_config = config  # a local, so `config` is not itself handed to the seam call
     from athenaeum.models import resolve_page_type
     from athenaeum.page_recompile_apply import (
@@ -552,7 +549,8 @@ def run_nightly_page_recompile(
                 continue
             try:
                 outcome = write_apply(
-                    wiki_arg,
+                    store,
+                    location=location,
                     plan_id=result.plan_id,
                     # The SAME client already built for the `page_recompile`
                     # knob, reused for the merge-verify call `write_apply`
@@ -645,7 +643,7 @@ def run_nightly_page_recompile(
                 page_name=candidate.path.stem,
                 page_chars=candidate.chars,
                 never_merge_rulings=find_never_merge_rulings(
-                    plan, wiki_arg, page_meta or {}
+                    plan, store, page_meta or {}, location=location
                 ),
             )
             queue_plan_for_approval(

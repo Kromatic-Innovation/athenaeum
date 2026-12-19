@@ -539,7 +539,7 @@ class TestAC3ChangedPageQueuesADiff:
         blob_id = row["pre_blob_id"]
         assert blob_id
 
-        blob = read_git_blob(wiki.parent, blob_id)
+        blob = read_git_blob(_wiki_store(wiki), blob_id)
 
         assert blob is not None
         assert blob == before["page0001.md"]
@@ -547,8 +547,8 @@ class TestAC3ChangedPageQueuesADiff:
 
     def test_an_unreadable_blob_id_reads_as_none(self, wiki: Path) -> None:
         _plan_id, _before, _snapshot = _applied(wiki)
-        assert read_git_blob(wiki.parent, "0" * 40) is None
-        assert read_git_blob(wiki.parent, "") is None
+        assert read_git_blob(_wiki_store(wiki), "0" * 40) is None
+        assert read_git_blob(_wiki_store(wiki), "") is None
 
     def test_an_abbreviated_blob_id_is_rejected_rather_than_trusted(self, wiki: Path) -> None:
         """``git cat-file`` resolves an abbreviated id happily, so a malformed
@@ -562,8 +562,8 @@ class TestAC3ChangedPageQueuesADiff:
         # The control: git itself DOES resolve the abbreviation.
         assert _git(wiki.parent, "cat-file", "-t", abbreviated) == "blob"
 
-        assert read_git_blob(wiki.parent, full_id) is not None
-        assert read_git_blob(wiki.parent, abbreviated) is None
+        assert read_git_blob(_wiki_store(wiki), full_id) is not None
+        assert read_git_blob(_wiki_store(wiki), abbreviated) is None
 
     def test_a_missing_page_blocks_the_undo_with_its_own_reason(self, wiki: Path) -> None:
         plan_id, _before, _snapshot = _applied(wiki)
@@ -750,7 +750,7 @@ class TestAC3ChangedPageQueuesADiff:
         blob_path.write_bytes(b"---\nuid: page0001\n---\n\n\xff\xfe not utf-8\n")
         bad_blob_id = _git(wiki.parent, "hash-object", "-w", str(blob_path))
         blob_path.unlink()
-        assert read_git_blob(wiki.parent, bad_blob_id) is not None
+        assert read_git_blob(_wiki_store(wiki), bad_blob_id) is not None
         self._rewrite_apply_row(wiki, "page0001", pre_blob_id=bad_blob_id)
         after_apply = _page_bytes(wiki)
 
@@ -1634,7 +1634,7 @@ class TestConcurrentChange:
         record = find_apply_record(plan_id, _wiki_store(wiki))
         assert record is not None
         blob_id = str(record["pages"][0]["pre_blob_id"])
-        assert read_git_blob(wiki.parent, blob_id) is not None
+        assert read_git_blob(_wiki_store(wiki), blob_id) is not None
 
         class _Refusing:
             def read_blob(self, blob: str, path: object = None) -> bytes:
@@ -1643,7 +1643,7 @@ class TestConcurrentChange:
         monkeypatch.setattr("athenaeum.page_recompile_undo.repository", lambda _root: _Refusing())
 
         with pytest.raises(AccessDenied):
-            read_git_blob(wiki.parent, blob_id)
+            read_git_blob(_wiki_store(wiki), blob_id)
 
 
 class TestUndoAreaOnEveryStoreKind:
@@ -1672,7 +1672,7 @@ class TestUndoAreaOnEveryStoreKind:
         assert all("undo_id" not in rows[uid] for uid in record["created_uids"])
         assert page.read_bytes() != before
         # Only a git store has a pre-apply commit to read a blob from; this one has none.
-        assert read_git_blob(knowledge, rows["page0001"]["pre_blob_id"]) is None
+        assert read_git_blob(_wiki_store(wiki), rows["page0001"]["pre_blob_id"]) is None
 
         undone = write_undo(_wiki_store(wiki), plan_id=plan_id, config=config)
 

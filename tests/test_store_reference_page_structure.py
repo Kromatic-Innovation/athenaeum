@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """The page recompile and page structure family takes a store (athenaeum#3908, plan athenaeum#3275).
 
-A converted function takes ``store`` where it took ``wiki_root``, still accepts the old
-keyword, refuses both together, and resolves a plain wiki directory with no store open.
+A converted function takes ``store`` where it took ``wiki_root``. The old keyword is gone
+(wave 2, athenaeum#3919), and a detached store over a plain wiki directory, with no store
+open, still resolves.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ def test_a_plain_wiki_directory_with_no_store_open_still_resolves(tmp_path: Path
     assert default_page_recompile_ledger_path(detached) == wiki / PAGE_RECOMPILE_LEDGER_FILENAME
     assert read_page_recompile_ledger(detached) == []
     assert list_pending_page_recompile_plans(detached) == []
-    assert count_one_sided_relations(wiki) == 0
+    assert count_one_sided_relations(detached) == 0
 
 
 def test_the_old_keyword_is_gone(store: Any, tmp_path: Path) -> None:
@@ -51,7 +52,7 @@ def test_a_never_raising_lookup_degrades_to_none_on_a_seam_refusal(
     store: Any, tmp_path: Path
 ) -> None:
     assert resolve_page_meta_by_uid(store, "abc12345") is None
-    assert resolve_page_meta_by_uid(store, "abc12345", wiki_root=tmp_path / "wiki") is None
+    assert resolve_page_meta_by_uid(store, "abc12345", location="no-such-location") is None
     assert resolve_page_meta_by_uid(None, "abc12345") is None
 
 

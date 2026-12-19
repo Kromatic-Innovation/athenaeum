@@ -798,7 +798,7 @@ class TestAC7MergedSections:
             + "\n"
             + altered_page_body,
             page_path=wiki / "page0001.md",
-            wiki_root=wiki,
+            store=_wiki_store(wiki),
             today="2026-01-01",
             config=None,
             client=_StubClient(responses=[_all_supported(1)]),

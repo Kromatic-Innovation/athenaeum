@@ -1353,7 +1353,7 @@ def check_page_relations(store: StorageFacade) -> CheckResult:
 
     if not dir_view(wiki_dir).present():
         return CheckResult(name="page_relations", status="ok", detail="0 one-sided pair(s)")
-    count = count_one_sided_relations(wiki_dir)
+    count = count_one_sided_relations(store)
     if count == 0:
         return CheckResult(name="page_relations", status="ok", detail="0 one-sided pair(s)")
     return CheckResult(
