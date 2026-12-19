@@ -76,7 +76,9 @@ class EntityClassInfo:
     fields: tuple[str, ...]
 
 
-def declared_entity_classes(store: StorageFacade) -> frozenset[str]:
+def declared_entity_classes(
+    store: StorageFacade, *, location: str | None = None
+) -> frozenset[str]:
     """Return the declared entity classes from the store's wiki ``_schema/types.md``.
 
     Public because it is the CHEAP half of :func:`resolve_entity_classes`
@@ -94,7 +96,7 @@ def declared_entity_classes(store: StorageFacade) -> frozenset[str]:
     """
     from athenaeum.storage import content_reader_for, load_schema_list
 
-    root = store.directory("wiki")
+    root = store.directory("wiki", location=location)
     schema_dir = root / "_schema"
     declared = load_schema_list(content_reader_for(root.parent), schema_dir, "types.md")
     return frozenset(declared) if declared else frozenset(KNOWN_TYPES)
@@ -104,6 +106,7 @@ def resolve_entity_classes(
     store: StorageFacade,
     *,
     include_split: bool = False,
+    location: str | None = None,
 ) -> tuple[EntityClassInfo, ...]:
     """Return every entity class this deployment declares and/or observes.
 
@@ -129,8 +132,8 @@ def resolve_entity_classes(
     shape (this backs both the ``recall`` tool schema and the schema-query
     tool — both want a stable order).
     """
-    root = store.directory("wiki")
-    declared = declared_entity_classes(store)
+    root = store.directory("wiki", location=location)
+    declared = declared_entity_classes(store, location=location)
     counts: dict[str, int] = {}
     fields: dict[str, set[str]] = {}
 
@@ -192,6 +195,7 @@ def resolve_entity_classes_cached(
     store: StorageFacade,
     *,
     include_split: bool = False,
+    location: str | None = None,
 ) -> tuple[EntityClassInfo, ...]:
     """Memoized :func:`resolve_entity_classes`, for long-lived processes.
 
@@ -212,14 +216,14 @@ def resolve_entity_classes_cached(
     the pre-athenaeum#1194 compute-once-at-construction behavior: a ``types.md``
     or corpus edit takes effect on the NEXT server start.
     """
-    root = store.directory("wiki")
+    root = store.directory("wiki", location=location)
     key = (
         os.path.normpath(root) if root.is_absolute() else str(root),
         include_split,
     )
     cached = _RESOLVED_CACHE.get(key)
     if cached is None:
-        cached = resolve_entity_classes(store, include_split=include_split)
+        cached = resolve_entity_classes(store, include_split=include_split, location=location)
         _RESOLVED_CACHE[key] = cached
     return cached
 

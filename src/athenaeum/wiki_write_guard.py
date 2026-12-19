@@ -106,11 +106,7 @@ def resolve_admitted_wiki_types(
     boundary-guard admission rule.
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    # A surface folder is no store's wiki, so it has no registry to read: its admitted set
-    # is the built-in types (what an absent ``types.md`` gives).
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return declared_entity_classes(res.store) | KNOWN_TYPES
-    return frozenset(KNOWN_TYPES)
+    return declared_entity_classes(res.store, location=res.location) | KNOWN_TYPES
 
 
 def guard_entity_write_type(

@@ -823,10 +823,7 @@ def _declared_types(
     from athenaeum.entity_schema import declared_entity_classes
     from athenaeum.schemas import KNOWN_TYPES
 
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return frozenset(KNOWN_TYPES) | declared_entity_classes(res.store)
-    # A surface folder is no store's wiki, so it has no registry to read.
-    return frozenset(KNOWN_TYPES)
+    return frozenset(KNOWN_TYPES) | declared_entity_classes(res.store, location=res.location)
 
 
 def _schema_validation_issue(

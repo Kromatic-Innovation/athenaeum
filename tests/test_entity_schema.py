@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from athenaeum.entity_schema import (
     QUERYABLE_FIELDS,
     clear_entity_class_cache,
@@ -294,3 +296,36 @@ class TestSplitChildrenExcludedFromCounts:
         assert default["company"].count == 2
         assert with_split["company"].count == 3
         clear_entity_class_cache()
+
+
+class TestSurfaceLocation:
+    def test_a_surface_folder_reads_its_own_types_md(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``location=`` points the registry read at the surface's folder (as the path
+        form did), not at the store's default wiki and not at ``KNOWN_TYPES``. The read
+        itself is stubbed: the store refuses a ``_schema`` path under a surface, for the
+        path form as well."""
+        from athenaeum.storage import facade_for
+
+        config = {
+            "storage": {
+                "history": "none",
+                "adapters": {"vault": {"backend": "files", "surface_root": "vault"}},
+            }
+        }
+        root = tmp_path / "knowledge"
+        (root / "wiki").mkdir(parents=True)
+        (root / "vault").mkdir()
+        store = facade_for(root, config)
+        assert store.directory("wiki", location="vault") == root / "vault"
+        seen: list[Path] = []
+
+        def fake_load(reader, schema_dir, filename):
+            seen.append(schema_dir)
+            return ["gadget"]
+
+        monkeypatch.setattr("athenaeum.storage.load_schema_list", fake_load)
+        assert declared_entity_classes(store, location="vault") == frozenset({"gadget"})
+        assert declared_entity_classes(store) == frozenset({"gadget"})
+        assert seen == [root / "vault" / "_schema", root / "wiki" / "_schema"]

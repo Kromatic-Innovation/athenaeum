@@ -106,7 +106,6 @@ from athenaeum.recall_overflow import (
 )
 from athenaeum.remote_policy import ACT_TOOLS as _ACT_TOOLS
 from athenaeum.remote_policy import REMOTE_PROFILE, RemotePolicy
-from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.search import tokenize_keyword_query
 from athenaeum.serve_auth import ServeAuth
 from athenaeum.storage import (
@@ -2278,19 +2277,11 @@ def _recall_via_backend(
         # scan on EVERY `recall(type=...)` call — ~28s per call against the
         # real corpus. Under `serve` it is now computed at most once per
         # process; a one-shot CLI is unaffected (it resolves once either way).
-        # athenaeum#3919: the store whose wiki folder this is; a surface folder has
-        # none, so its note is left out rather than computed against another wiki.
-        class_store = res.store if res.store.directory("wiki") == wiki_path else None
-        known_names = (
-            {c.name for c in resolve_entity_classes_cached(class_store)}
-            if class_store is not None
-            else set()
-        )
-        unrecognized = (
-            [t for t in normalized_types if t not in known_names]
-            if class_store is not None
-            else []
-        )
+        known_names = {
+            c.name
+            for c in resolve_entity_classes_cached(res.store, location=res.location)
+        }
+        unrecognized = [t for t in normalized_types if t not in known_names]
         if unrecognized:
             classes_str = ", ".join(sorted(known_names)) if known_names else "(none)"
             unrecognized_note = (
@@ -4090,15 +4081,15 @@ def create_server(
     )
     # athenaeum#3919: the entity-class schema reads and enumeration take this server
     # store when the wiki is its default wiki folder, else the store the wiki resolved to
-    # when that store's wiki folder is this one (a detached store over a wiki folder
-    # elsewhere). A surface folder has neither: it is ``None``, and those reads degrade.
-    _wiki_store_arg: StorageFacade | None = (
-        _server_store
-        if _server_store.directory("wiki") == wiki_path
-        else wiki_res.store
-        if wiki_res.store.directory("wiki") == wiki_path
-        else None
-    )
+    # and that store's location (a detached store over a wiki folder elsewhere, or a
+    # surface of a live store). ``wiki_path`` is the folder that pair names, by the
+    # definition of ``legacy_path``, so no folder is left without one.
+    _wiki_store_arg: StorageFacade
+    _wiki_location: str | None
+    if _server_store.directory("wiki") == wiki_path:
+        _wiki_store_arg, _wiki_location = _server_store, None
+    else:
+        _wiki_store_arg, _wiki_location = wiki_res.store, wiki_res.location
 
     # Issue athenaeum#964 wired the entity-class registry here, resolved ONCE at
     # construction, to back BOTH the ``recall``/``enumerate_entities`` tool
@@ -4130,9 +4121,7 @@ def create_server(
     # (unchanged from athenaeum#964; nothing here precludes wiring
     # `notifications/tools/list_changed` later for a live refresh).
     _declared_class_names = sorted(
-        declared_entity_classes(_wiki_store_arg)
-        if _wiki_store_arg is not None
-        else KNOWN_TYPES
+        declared_entity_classes(_wiki_store_arg, location=_wiki_location)
     )
     _entity_classes_str = (
         ", ".join(_declared_class_names) if _declared_class_names else "(none yet)"
@@ -4145,9 +4134,7 @@ def create_server(
         per wiki_root for the life of the process, so the
         scan is paid at most once however many tools consult it.
         """
-        if _wiki_store_arg is None:
-            return ()
-        return resolve_entity_classes_cached(_wiki_store_arg)
+        return resolve_entity_classes_cached(_wiki_store_arg, location=_wiki_location)
 
     def _enumerate_known_classes():
         """Issue athenaeum#965's precomputed class set, now computed on first use.
@@ -5108,14 +5095,10 @@ def create_server(
                         "as a predicate or requested output field: "
                         f"{SENSITIVE_READS_WITHHELD_REASON}."
                     )
-            if _wiki_store_arg is None:
-                raise ValueError(
-                    "enumeration is unavailable: this server's wiki is a surface folder "
-                    "that is not a store's wiki"
-                )
             result = _enumerate_entities(
                 _wiki_store_arg,
                 _enumerate_cache_dir,
+                location=_wiki_location,
                 entity_type=entity_type,
                 predicates=parsed_predicates,
                 sort_key=sort_key,

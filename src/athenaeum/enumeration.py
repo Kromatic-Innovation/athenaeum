@@ -133,7 +133,14 @@ from athenaeum.entity_schema import resolve_entity_classes
 from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import is_hidden_split_child
 from athenaeum.search import FTS5Backend
-from athenaeum.storage import BackendKeyError, IndexedRoot, as_indexed_surface, dir_view, local
+from athenaeum.storage import (
+    DEFAULT_ADAPTER_NAME,
+    BackendKeyError,
+    IndexedRoot,
+    as_indexed_surface,
+    dir_view,
+    local,
+)
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -326,6 +333,7 @@ def _resolve_candidate_path(
     filename: str,
     store: StorageFacade,
     indexed_roots: Sequence[IndexedRoot],
+    location: str | None = None,
 ) -> tuple[Path, str] | None:
     """Resolve an FTS5-indexed filename back to ``(root, name under root)``.
 
@@ -336,7 +344,7 @@ def _resolve_candidate_path(
     back would cycle. Kept intentionally tiny so the two stay easy to
     keep in sync by inspection.
     """
-    wiki_dir = store.directory("wiki")
+    wiki_dir = store.directory("wiki", location=location)
     if "/" not in filename:
         return wiki_dir, filename
     root_name, _, rel = filename.partition("/")
@@ -406,6 +414,7 @@ def enumerate_entities(
     config: dict[str, Any] | None = None,
     known_classes: Collection[str] | None = None,
     include_split: bool = False,
+    location: str | None = None,
 ) -> EnumerationResult:
     """Return every ``entity_type`` page matching *predicates*, paginated.
 
@@ -418,6 +427,8 @@ def enumerate_entities(
 
     Args:
         store: The store whose wiki is enumerated.
+        location: The store location (a surface) holding the wiki; ``None`` is the
+            store's default wiki.
         cache_dir: Search index cache directory (the FTS5 index is built/
             refreshed here — same directory ``recall``/``reindex`` use).
         entity_type: The declared entity class to enumerate (a page's
@@ -463,7 +474,9 @@ def enumerate_entities(
             regardless of this flag. Default ``False`` (excluded); pass
             ``True`` to include them.
     """
-    wiki_dir = store.directory("wiki")
+    wiki_dir = store.directory("wiki", location=location)
+    # The index build reads the store's default wiki; a surface's root stays a path.
+    wiki_arg: Any = store if location in (None, DEFAULT_ADAPTER_NAME) else wiki_dir
     indexed_roots_list = list(indexed_roots or [])
 
     all_predicate_fields = [f for p in predicates for f in p.fields]
@@ -477,7 +490,7 @@ def enumerate_entities(
 
     if known_classes is None:
         known_classes = {
-            c.name for c in resolve_entity_classes(store)
+            c.name for c in resolve_entity_classes(store, location=location)
         }
     if entity_type not in known_classes:
         return EnumerationResult(
@@ -494,7 +507,7 @@ def enumerate_entities(
     # FTS5 MATCH/ranking.
     backend = FTS5Backend()
     backend.build_index(
-        store,
+        wiki_arg,
         cache_dir,
         indexed_roots=indexed_roots_list,
         config=config,
@@ -510,7 +523,7 @@ def enumerate_entities(
     candidate_filenames = candidate_filenames + [
         name
         for name in backend.expired_candidates_by_type(
-            store,
+            wiki_arg,
             cache_dir,
             entity_type,
             indexed_roots=indexed_roots_list,
@@ -521,7 +534,7 @@ def enumerate_entities(
 
     scored: list[tuple[tuple[int, float, str], str, dict[str, Any]]] = []
     for filename in candidate_filenames:
-        located = _resolve_candidate_path(filename, store, indexed_roots_list)
+        located = _resolve_candidate_path(filename, store, indexed_roots_list, location)
         if located is None:
             continue
         try:
