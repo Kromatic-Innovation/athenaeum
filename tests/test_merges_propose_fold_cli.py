@@ -1042,16 +1042,179 @@ _ORCA_ARGS = (
 )
 
 
-def test_sources_sharing_slug_do_not_make_target_ambiguous(tmp_path: Path) -> None:
-    """AC1: A and B share the slug but are sources; keyed on the slug as before."""
+def test_sources_sharing_slug_key_fold_on_canonical_stem(tmp_path: Path) -> None:
+    """A and B share the slug but are sources: not ambiguous, but the fold is
+    keyed on the canonical page's filename stem (issue athenaeum#4043)."""
     wiki, canonical, _a, _b, _c = _orca_wiki(tmp_path, with_third=False)
     rc, plan = _propose(tmp_path, *_ORCA_ARGS, "--apply")
     assert rc == 0, plan
+    assert plan["merge_target_name"] == "63c79893-orca"
+    assert plan["display_name"] == "ORCA"
+    assert any("11f97c0c-orca.md" in n and "63c79893-orca" in n for n in plan["notes"])
+    queued = parse_pending_merges(wiki / "_pending_merges.md")[0]
+    assert queued.merge_target_name == "63c79893-orca"
+    assert queued.display_name == "ORCA"
+    assert queued.write_kind == "fold-into-existing"
+
+
+def _approve_only_proposal(wiki: Path) -> dict:
+    merges_path = wiki / "_pending_merges.md"
+    queued = parse_pending_merges(merges_path)[0]
+    return resolve_merge(merges_path, queued.id, "approve", store=_wiki_store(wiki))
+
+
+def _assert_folded_into(page: Path, canonical: Path) -> None:
+    meta, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
+    assert is_tombstone(meta), page.name
+    assert tombstone_target(meta) == canonical.stem, page.name
+
+
+def _assert_live(page: Path) -> None:
+    meta, _ = parse_frontmatter(page.read_text(encoding="utf-8"))
+    assert not is_tombstone(meta), page.name
+
+
+def test_source_with_lower_uid_prefix_is_tombstoned_not_the_canonical(
+    tmp_path: Path,
+) -> None:
+    """Issue athenaeum#4043: both sources sort before the canonical page. The
+    approve keeps the page named by --into and tombstones the sources."""
+    wiki, canonical, src_a, src_b, _c = _orca_wiki(tmp_path, with_third=False)
+    init_git_repo(wiki)
+    rc, plan = _propose(tmp_path, *_ORCA_ARGS, "--apply")
+    assert rc == 0, plan
+
+    result = _approve_only_proposal(wiki)
+    assert result["ok"] is True, result
+    _assert_live(canonical)
+    assert "CANON body" in canonical.read_text(encoding="utf-8")
+    _assert_folded_into(src_a, canonical)
+    _assert_folded_into(src_b, canonical)
+
+
+def test_bare_slug_source_is_tombstoned_not_the_canonical(tmp_path: Path) -> None:
+    """Issue athenaeum#4043: the source is the bare-slug file, which
+    ``find_identity_pages`` always returns first."""
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    canonical = wiki / "63c79893-orca.md"
+    _uid_wiki_page(canonical, uid="63c79893", name="ORCA", body="CANON body\n")
+    bare = wiki / "orca.md"
+    _wiki_page(bare, name="ORCA", body="bare body\n")
+    init_git_repo(wiki)
+
+    rc, plan = _propose(tmp_path, "--into", "63c79893-orca.md", "--source", "orca.md", "--apply")
+    assert rc == 0, plan
+    assert plan["merge_target_name"] == "63c79893-orca"
+
+    result = _approve_only_proposal(wiki)
+    assert result["ok"] is True, result
+    _assert_live(canonical)
+    assert "CANON body" in canonical.read_text(encoding="utf-8")
+    _assert_folded_into(bare, canonical)
+
+
+def test_bare_slug_canonical_with_same_slug_uid_source_keyed_on_name(
+    tmp_path: Path,
+) -> None:
+    """A bare-slug canonical is already the first candidate for its slug, so
+    the key stays the page's name and the uid source is tombstoned."""
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    canonical = wiki / "orca.md"
+    _wiki_page(canonical, name="ORCA", body="CANON body\n")
+    src = wiki / "11f97c0c-orca.md"
+    _uid_wiki_page(src, uid="11f97c0c", name="ORCA", body="A body\n")
+    init_git_repo(wiki)
+
+    rc, plan = _propose(tmp_path, "--into", "orca.md", "--source", "11f97c0c-orca.md", "--apply")
+    assert rc == 0, plan
     assert plan["merge_target_name"] == "ORCA"
     assert plan["notes"] == []
-    queued = parse_pending_merges(wiki / "_pending_merges.md")[0]
-    assert queued.merge_target_name == "ORCA"
-    assert queued.write_kind == "fold-into-existing"
+
+    result = _approve_only_proposal(wiki)
+    assert result["ok"] is True, result
+    _assert_live(canonical)
+    _assert_folded_into(src, canonical)
+
+
+def test_source_collision_with_unresolvable_stem_is_refused(tmp_path: Path) -> None:
+    """Issue athenaeum#4043: a source shares the slug and the canonical's
+    stem does not resolve back to it (``slugify`` rewrites the ``_``), so the
+    fold cannot be keyed on the canonical page and is refused."""
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    canonical = wiki / "63c7_9893-orca.md"
+    _uid_wiki_page(canonical, uid="63c7_9893", name="ORCA", body="CANON body\n")
+    src = wiki / "11f97c0c-orca.md"
+    _uid_wiki_page(src, uid="11f97c0c", name="ORCA", body="A body\n")
+
+    rc, payload = _propose(tmp_path, "--into", "63c7_9893-orca.md", "--source", "11f97c0c-orca.md")
+    assert rc == 2
+    assert payload["ok"] is False
+    assert "is ambiguous" in payload["error"]
+    assert "11f97c0c-orca.md" in payload["error"]
+    assert "refusing to guess which page is canonical" in payload["error"]
+    assert not (wiki / "_pending_merges.md").exists()
+
+
+def test_proposal_queued_before_fix_is_refused_on_approve(tmp_path: Path) -> None:
+    """Issue athenaeum#4043: a proposal keyed on the shared NAME (the shape
+    ``propose-fold`` queued before the fix) would resolve to the source that
+    sorts first. Approve refuses and writes nothing."""
+    from athenaeum.pending_merges import write_pending_merge
+
+    wiki, canonical, src_a, src_b, _c = _orca_wiki(tmp_path, with_third=False)
+    init_git_repo(wiki)
+    merges_path = wiki / "_pending_merges.md"
+    write_pending_merge(
+        merges_path,
+        merge_target_name="ORCA",
+        sources=[str(canonical), str(src_a), str(src_b)],
+        rationale="queued before athenaeum#4043",
+        draft_merged_body=canonical.read_text(encoding="utf-8"),
+        confidence=1.0,
+        store=_wiki_store(wiki),
+    )
+    before = {p.name: p.read_bytes() for p in wiki.iterdir() if p.is_file()}
+
+    result = _approve_only_proposal(wiki)
+    assert result["ok"] is False, result
+    assert result["error_code"] == "fold_target_is_source"
+    assert "11f97c0c-orca.md" in result["message"]
+    after = {p.name: p.read_bytes() for p in wiki.iterdir() if p.is_file()}
+    assert after == before
+    assert parse_pending_merges(merges_path)[0].resolved is False
+
+
+def test_stem_named_canonical_listed_second_still_approves(tmp_path: Path) -> None:
+    """The approve-time guard (issue athenaeum#4043) leaves alone a proposal
+    that names its target by exact filename stem, whatever the source order:
+    the reversible-verdict auto-apply writes ``sources=[a, b]`` with the
+    canonical on either side and ``merge_target_name=canonical.stem``."""
+    from athenaeum.pending_merges import write_pending_merge
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    canonical = wiki / "orca.md"
+    _wiki_page(canonical, name="ORCA", body="CANON body\n")
+    other = wiki / "11f97c0c-orca.md"
+    _uid_wiki_page(other, uid="11f97c0c", name="ORCA", body="A body\n")
+    init_git_repo(wiki)
+    write_pending_merge(
+        wiki / "_pending_merges.md",
+        merge_target_name=canonical.stem,
+        sources=[str(other), str(canonical)],
+        rationale="auto-apply shape",
+        draft_merged_body=canonical.read_text(encoding="utf-8"),
+        confidence=1.0,
+        store=_wiki_store(wiki),
+    )
+
+    result = _approve_only_proposal(wiki)
+    assert result["ok"] is True, result
+    _assert_live(canonical)
+    _assert_folded_into(other, canonical)
 
 
 def test_live_same_slug_page_keys_fold_on_filename_stem(tmp_path: Path) -> None:
