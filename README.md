@@ -306,8 +306,12 @@ Stated plainly, because you will hit these:
   (3 vs about 1 of 49 pairs, a small sample), and is about 20 times slower. The
   Anthropic row uses the re-run figures. Method and caveats:
   [open-weight compile backend eval](docs/measurements/open-weight-compile-backend-eval-2026-12-10.md).
-- **Single-owner, not multi-tenant.** Audience scoping is a read filter the operator pins
-  at serve time. It is not a multi-user ACL and there is no per-user memory isolation **yet**.
+- **Single-owner by default, not multi-tenant.** Who may read what is decided by the
+  `access:` policy in `athenaeum.yaml` (`athenaeum.access`); with no policy, the install
+  has one owner. A page's `access:` and `audience:` frontmatter no longer filters reads, and
+  the audience pin (`serve.audience`, `--audience`, `ATHENAEUM_AUDIENCE`) is gone. There is
+  no per-user memory isolation **yet**. See
+  [Moving to an access policy](docs/guides/access-migration.md).
 - **The librarian is a batch job.** Compilation runs nightly once scheduling is installed (`athenaeum schedule install`); `session-end` closes
   the same-day gap, but there is no streaming write path to the wiki.
 - **Storage is markdown on disk.** The storage-adapter seam exists, but no database-backed
