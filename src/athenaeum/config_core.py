@@ -209,12 +209,6 @@ _REMOVED_CONFIG_KEYS: dict[str, str] = {
         "refuses to start while this key is set, because ignoring it would "
         "silently change what a served process returns"
     ),
-    "librarian.scope_aware_recall_enabled": (
-        "removed in athenaeum#3742; scope-aware recall filtering is gone and "
-        "recall relies on search ranking alone, so this key (and its "
-        "`ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED` env var) is no longer read "
-        "and has no effect"
-    ),
     "serve.audience": (
         "removed in athenaeum#3305; who may read what is decided by the "
         "`access:` policy now, not by an audience pin on the server. Run "
@@ -247,7 +241,6 @@ _REMOVED_CONFIG_KEY_RELEASES: dict[str, str] = {
     "storage.excluded_fields": "0.32.0",
     "storage.excluded_read_mapping": "0.32.0",
     "serve.excluded_fields": "0.31.0",
-    "librarian.scope_aware_recall_enabled": "0.34.0",
     "serve.audience": "0.36.0",
     "librarian.writer_identity_enforced": "0.36.0",
     "librarian.authority_grant_implications": "0.36.0",

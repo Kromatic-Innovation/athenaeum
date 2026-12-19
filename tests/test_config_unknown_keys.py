@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 import athenaeum
@@ -82,8 +83,14 @@ def test_the_stage_stopping_keys_are_classified_refusing() -> None:
     }
 
 
-def test_ignored_only_key_is_not_refusing() -> None:
-    cfg = {"librarian": {"scope_aware_recall_enabled": True}}
+def test_ignored_only_key_is_not_refusing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # No ignored-only removed key is left in the table since 0.36.0, so the
+    # test registers a stand-in one.
+    monkeypatch.setitem(_REMOVED_CONFIG_KEYS, "librarian.example_removed_key", "test stand-in")
+    cfg = {"librarian": {"example_removed_key": True}}
+    assert [k for k, _ in config_mod.find_removed_config_keys(cfg)] == [
+        "librarian.example_removed_key"
+    ]
     assert find_refusing_removed_config_keys(cfg) == []
 
 

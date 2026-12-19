@@ -81,8 +81,110 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-19
+
+**Summary.** 0.36.0 has two themes. Storage is finished: every write of
+store content goes through an open store, each piece of information has one
+place, and the privacy seam (pointers, vault records and the read screen) now
+lives in the storage package (athenaeum#3221, athenaeum#3646, athenaeum#3523,
+athenaeum#3526). Access control has one decider: the new `athenaeum.access`
+module decides every read, write and act, and the mechanisms it replaces (the
+audience read filter, writer-identity enforcement and asserter-grant ranking)
+are removed (athenaeum#3282, athenaeum#3305). It is a MINOR release because it
+adds commands (`athenaeum access migrate`, `athenaeum access break-glass`,
+`athenaeum writers`, `athenaeum resolve-handles`), a package
+(`athenaeum.access`) and an `ldap` extra, and removes settings and flags.
+`athenaeum.__all__` does not change. `cryptography` is now a core dependency,
+because every installation makes its own Ed25519 key; the `signing` extra is
+kept and adds nothing.
+
+The store-reference rename is in progress (athenaeum#3919). Functions
+converted so far take a store, and still accept a path through the
+transitional `athenaeum.storage.as_store` / `resolve_store_arg` seam; a later
+release removes the path form. No layering move (the settings modules split
+out of `athenaeum.config`) is in this release.
+
+For most users:
+
+- Upgrade step you cannot skip: if `athenaeum.yaml` sets `serve.audience`,
+  `librarian.writer_identity_enforced` or
+  `librarian.authority_grant_implications`, or the environment sets
+  `ATHENAEUM_AUDIENCE` or `ATHENAEUM_WRITER_IDENTITY_ENFORCED`, then `serve`,
+  `run`, `ingest-answers`, `recall`, `resolve-handles` and `enumerate` refuse
+  to run until you migrate and delete them (step 2). A deployment that can
+  admit more than one principal (HTTP with an auth issuer included) also
+  needs an `access:` policy and an `access.contact_details` choice, or
+  `serve` refuses to start (step 3).
+- Breaking changes: the entries marked **BREAKING:** under `### Changed`, and
+  the removals under `### Removed`. In short: the `--audience` flag and the
+  three settings above are gone and a page's `access:` / `audience:`
+  frontmatter no longer withholds it; a `storage.routes` rule names one
+  destination and two settings that place the same information in different
+  locations are refused at load (step 4); an erasure-class write with no
+  off-corpus location is refused (step 5); `--wiki-root`, `--raw-root` and
+  `KNOWLEDGE_RAW_PATH` must sit inside the knowledge root (step 6); a Python
+  caller that writes store content through a directory view without an open
+  store gets `UnboundStoreWrite`, and a store's first write creates a minimal
+  `athenaeum.yaml` at its root (step 7); the decision-queue acts
+  (`resolve_question`, `resolve_merge`, `review_audit_item`) are no longer
+  served over HTTP; and on a multi-principal install a remote claim of `user`
+  or `witnessed` ranks as `claude`. Several internal modules are removed
+  (`athenaeum.raise_supersede`, `athenaeum.asserter_authority`,
+  `athenaeum.writer_registry`, `athenaeum.identity_provider`); none was in
+  `athenaeum.__all__`.
+- Behaviour changes: two different asserters are now equal authority, so a
+  contradiction between them is queued unless a third claim corroborates it;
+  when two claims have the same source rank the newer observation wins; an
+  HTTP MCP server lists per caller only the tools that caller may use; and
+  the removed-key notice for `librarian.scope_aware_recall_enabled` expires,
+  so a config that still sets it loads silently (step 8). Vector search works
+  again on a fresh `pip install "athenaeum[vector]"` (athenaeum#4012).
+- Security: this release is security-relevant. Reads, writes and acts are
+  decided in one place and logged to a content-free, hash-chained decision
+  log; store conditions (allowed hosts, client type) are enforced over HTTP;
+  separately held stores sign what they write and verify what arrives; a
+  write to store content with no open store is refused instead of being
+  written unscreened; and `athenaeum access migrate` refuses a migration that
+  would widen a read. See `### Security`.
+
+It also ships one measurement report and two eval-harness changes; neither
+changes behaviour.
+
+**Upgrading from 0.35.0**
+
+1. `pip install -U athenaeum` (or `uv tool upgrade athenaeum`), then
+   `athenaeum doctor`.
+2. If you set any of the three removed settings or two environment variables
+   above, run `athenaeum access migrate` to see the policy it would write,
+   then `athenaeum access migrate --apply`, and delete the old settings. See
+   [Moving to an access policy](docs/guides/access-migration.md). Scripts that
+   pass `--audience` must drop it.
+3. A shared deployment (HTTP with an auth issuer, a pinned audience other
+   than `owner`, or a policy that grants a right beyond the owner) adds
+   `contact_details: readable` or `contact_details: {protect: <location>}` to
+   its `access:` block. A configured class that `inherits: pii` and relied on
+   the built-in read policy must set `read_policy.access` itself.
+4. If a `storage.routes` rule lists several destinations in `to`, keep the
+   first (`to: [<first>]`, the one reads already used). If `doctor` or the
+   load reports a `PlacementConflictError`, keep one of the two settings it
+   names.
+5. If you write erasure-class content, configure an off-corpus location for
+   it; such a write is refused, not kept with a warning.
+6. Point `--wiki-root` and `--raw-root` inside the knowledge root (`raw/` or a
+   folder in it for `--raw-root`), or drop them. Move or unset an MCP
+   configuration's `KNOWLEDGE_RAW_PATH` that points outside
+   `<knowledge-root>/raw`; intake kept elsewhere is linked under `raw/` and
+   listed in `storage.intake_roots`.
+7. Python code that writes into a knowledge root opens its store first
+   (`athenaeum.storage.facade_for`, or a scoped open around the work), as the
+   commands, hooks, MCP tools and librarian phases do, instead of writing
+   through `storage.dir_view` or `storage.write_file` unbound.
+8. Delete `librarian.scope_aware_recall_enabled` from `athenaeum.yaml` if it
+   is still there; nothing warns about it any more.
+
 ### Removed
 
+- A configuration that still sets `librarian.scope_aware_recall_enabled` no longer gets a removed-key notice from `athenaeum doctor`, `athenaeum run`, the config load or `--config-check`; the key is ignored, as it has been since 0.34.0, which removed it (athenaeum#3742). `ATHENAEUM_SCOPE_AWARE_RECALL_ENABLED` still gets its removed-variable notice.
 - The audience / access read filter is gone (athenaeum#3305): `serve.audience`, the `--audience` flag (on `serve`, `recall`, `resolve-handles` and `enumerate`) and `ATHENAEUM_AUDIENCE` are removed, and a page's `access:` / `audience:` frontmatter no longer withholds it from a read. Reads are decided by the `access:` policy in the config; `athenaeum serve --transport http --profile remote` refuses to start without one. Run `athenaeum access migrate` to draft the policy from your old settings, and see [Moving to an access policy](docs/guides/access-migration.md). `class_read_authorized` now takes `unrestricted` in place of the caller's audience.
 - Storage: `athenaeum.sensitivity_routing` no longer has `route_sensitive_values`,
   `screen_intake_content` or `screen_raw_for_compile`, nor its own copies of the
@@ -728,6 +830,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Security
 
+- One access module decides every read, write and act, and the mechanisms it replaces (the audience read filter, writer-identity enforcement, asserter-grant ranking) are removed; a lint fails on any authorization decision outside `src/athenaeum/access/` (athenaeum#3305). See the `### Removed` and `### Changed` entries.
+- Acts that approve an answer (`resolve_question`, `resolve_merge`, `review_audit_item`) are accepted only from a local channel and an actor who holds `approve`, and are no longer served by any HTTP process (athenaeum#3295).
+- A shared deployment refuses to start without an `access:` policy and an explicit `access.contact_details` choice (athenaeum#3304), and store conditions (allowed hosts and client type) are enforced over HTTP (athenaeum#3297).
+- On a multi-principal install a remote claim of `user` or `witnessed` no longer ranks at tier 1 on its own word (athenaeum#3294), and a memory can no longer win an automatic supersession by listing a grant it gave itself (athenaeum#3305).
+- A write of store content with no open store is refused with `UnboundStoreWrite` instead of being stored unscreened (athenaeum#3646), and an erasure-class write with no off-corpus location is refused instead of landing in the corpus (athenaeum#3526).
+- Access decisions are written to a content-free, hash-chained local log before data returns (athenaeum#3291); separately held stores sign records on write and verify them on arrival (athenaeum#3300); and a new writer to a shared store is announced with its full fingerprint and accepted deliberately, while a key seen in use in two places has its new items held (athenaeum#3301).
 - `athenaeum access migrate` now refuses an audience-using install in which one vault
   location holds sensitivity classes whose `read_policy` differs (a different
   `audience`, or `open` or no read policy against an audience), naming the location and the classes. The
@@ -2571,7 +2679,8 @@ All in experimental remote mode.
   policy directly (athenaeum#2649).
 
 <!-- There is no [0.27.1] link: 0.27.1 was never published (no tag, no release), so [0.27.2] compares against v0.27.0. -->
-[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/Kromatic-Innovation/athenaeum/compare/v0.32.0...v0.33.0
