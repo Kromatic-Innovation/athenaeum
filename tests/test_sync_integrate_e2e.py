@@ -17,7 +17,7 @@ from typing import Any
 
 import yaml
 
-from athenaeum import librarian
+from athenaeum import librarian, storage
 from athenaeum.store_decisions import load_queue
 from athenaeum.sync_integrate import DECISION_KIND_HELD_PAGE
 from tests.fixtures.two_clone_harness import Install, TwoCloneHarness, git, make_two_clone_harness
@@ -69,7 +69,7 @@ class Run:
         return state
 
     def queue(self) -> list[dict]:
-        return load_queue(self.kr, STORE)
+        return load_queue(storage.facade_for(self.kr, self.config), STORE)
 
     def wiki(self) -> Path:
         return self.inst.root / "wiki"

@@ -591,3 +591,16 @@ def test_apply_retract_and_submit_raise_without_a_record_raise_type_error(
     with pytest.raises(TypeError, match="record"):
         submit_raise(env.store, target_store_id=TARGET, target_root=env.root, store=env.store,
                      location="install_raw")
+
+
+def test_apply_retract_and_submit_raise_without_a_queue_store_raise_type_error(
+    env: RetractEnv,
+) -> None:
+    """athenaeum#3919 wave 2: the queue is a store's; there is no path to fall back to."""
+    record = env.retract_msg()
+    with pytest.raises(TypeError, match="queue_store"):
+        rr.apply_retract(None, record, target_store_id=TARGET, target_root=env.root,
+                         store=env.store, location="install_raw")
+    with pytest.raises(TypeError, match="queue_store"):
+        submit_raise(None, record, target_store_id=TARGET, target_root=env.root,
+                     store=env.store, location="install_raw")

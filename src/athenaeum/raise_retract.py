@@ -268,7 +268,7 @@ def _kept(store: Any, raise_id: str) -> bool:
 
 
 def apply_retract(
-    queue_store: storage.StoreArg | None = None,
+    queue_store: storage.StorageFacade | None = None,
     record: object = _MISSING,
     *,
     target_store_id: str,
@@ -279,7 +279,6 @@ def apply_retract(
     asserter: Any = None,
     now: datetime | None = None,
     cache_dir: Path | str | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Outcome:
     """Apply one ``retract`` to the target's copy (§7.2, §7.3, §7.4).
 
@@ -295,13 +294,15 @@ def apply_retract(
     """
     if record is _MISSING:
         raise TypeError("apply_retract() missing the required argument: 'record'")
+    if queue_store is None:
+        raise TypeError("apply_retract() missing the required argument: 'queue_store'")
     parsed = record if isinstance(record, RaiseMessage) else parse_message(record)
     if isinstance(parsed, Fallthrough) or parsed.kind != KIND_RETRACT:
         decision = file_decision(
             queue_store, store_id=target_store_id,
             question="A raised message could not be applied by rule (reason: unparseable).",
             kind=DECISION_KIND_HELD, mounts=mounts, asserter=asserter,
-            detail={"reason": "unparseable"}, knowledge_root=knowledge_root,
+            detail={"reason": "unparseable"},
         )
         return Outcome(HELD, "unparseable", decision)
     msg = parsed
@@ -328,7 +329,6 @@ def apply_retract(
                 "reason": reason, "raise_id": msg.raise_id, "message_id": msg.message_id,
                 "seq": msg.seq, "message": _message_dict(msg), "location": location,
             },
-            knowledge_root=knowledge_root,
         )
         row = _record(
             store, msg, target_store_id, location,
@@ -355,7 +355,7 @@ def apply_retract(
         if _has_waiting_raise(store, msg.raise_id):
             return _withdraw(
                 queue_store, msg, uid, target_store_id=target_store_id, store=store,
-                location=location, hold=hold, now=now, knowledge_root=knowledge_root,
+                location=location, hold=hold, now=now,
             )
         return stop("raise_unknown")
     if isinstance(found, str):
@@ -382,10 +382,10 @@ def apply_retract(
         and found.block is not None
         and payload_hash(found.text) == found.block.content_hash
     )
-    protection = _protection(queue_store, found, uid, knowledge_root=knowledge_root)
+    protection = _protection(queue_store, found, uid)
     if untouched and protection is None:
         commit = _remove(
-            root, found, uid, msg, queue_store=queue_store, knowledge_root=knowledge_root,
+            root, found, uid, msg, queue_store=queue_store,
             cache_dir=cache_dir,
         )
         row = _record(
@@ -430,7 +430,6 @@ def apply_retract(
             "uid": uid,
             **({"folded_into": folded} if folded else {}),
         },
-        knowledge_root=knowledge_root,
     )
     row = _record(
         store, msg, target_store_id, location, disposition=DISPOSITION_HELD, now=now
@@ -439,11 +438,9 @@ def apply_retract(
 
 
 def _protection(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     found: _Found,
     uid: str,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str | None:
     """Why the relevance policy protects the copy from removal, or ``None`` (athenaeum#3152).
 
@@ -456,7 +453,7 @@ def _protection(
 
     cand = RetireCandidate(uid=uid, path=found.path)
     try:
-        hits = find_policy_protected(store, [cand], knowledge_root=knowledge_root)
+        hits = find_policy_protected(store, [cand])
     except RelevancePolicyError as exc:
         return f"the relevance policy is invalid: {exc}"
     if not hits:
@@ -470,10 +467,9 @@ def _remove(
     uid: str,
     msg: RaiseMessage,
     *,
-    queue_store: storage.StoreArg | None = None,
+    queue_store: storage.StorageFacade | None = None,
     forced: bool = False,
     cache_dir: Path | str | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str | None:
     """Remove the copy with the retirement mechanics; the removal commit carries the line.
 
@@ -487,7 +483,7 @@ def _remove(
     overridden: list[tuple[RetireCandidate, Any]] = []
     if forced:
         try:
-            overridden = find_policy_protected(queue_store, [cand], knowledge_root=knowledge_root)
+            overridden = find_policy_protected(queue_store, [cand])
         except RelevancePolicyError:  # an invalid policy: the operator's answer stands
             overridden = []
     report = apply_retirement(
@@ -506,7 +502,7 @@ def _remove(
 
 
 def _withdraw(
-    queue_store: storage.StoreArg | None,
+    queue_store: storage.StorageFacade,
     msg: RaiseMessage,
     uid: str,
     *,
@@ -515,7 +511,6 @@ def _withdraw(
     location: str,
     hold: Any,
     now: datetime | None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Outcome:
     """A retract for a raise still waiting for a person: both messages are consumed."""
     assert msg.raise_id is not None
@@ -539,7 +534,7 @@ def _withdraw(
         store, msg, target_store_id, location,
         disposition=DISPOSITION_REJECTED, reason=_REASON_WITHDRAWN, now=now,
     )
-    for rec in load_queue(queue_store, target_store_id, knowledge_root=knowledge_root):
+    for rec in load_queue(queue_store, target_store_id):
         message = (rec.get("detail") or {}).get("message") or {}
         if (
             rec.get("kind") == DECISION_KIND_RAISE
@@ -548,7 +543,7 @@ def _withdraw(
         ):
             resolve_decision(
                 queue_store, store_id=target_store_id, decision_id=rec["id"],
-                disposition=_REASON_WITHDRAWN, knowledge_root=knowledge_root,
+                disposition=_REASON_WITHDRAWN,
             )
     return Outcome(WITHDRAWN, _REASON_WITHDRAWN, None, row, uid)
 
@@ -560,7 +555,7 @@ def handle_retract(ctx: MessageContext, msg: RaiseMessage, record: dict[str, Any
     """The ``retract`` handler of a store's raw intake (§7.2 to §7.4)."""
     assert ctx.target_root is not None  # the dispatcher never calls without a mount
     outcome = apply_retract(
-        ctx.knowledge_root,
+        ctx.store,
         record,
         target_store_id=ctx.store_id,
         target_root=ctx.target_root,

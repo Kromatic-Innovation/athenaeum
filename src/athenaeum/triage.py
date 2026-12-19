@@ -230,7 +230,7 @@ import json
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from athenaeum import storage
 from athenaeum.calibration import sample_triage_decision
@@ -252,6 +252,9 @@ from athenaeum.decisions import list_pending_decisions
 from athenaeum.dimensions import coordinate_value
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import content_reader_for, load_entity_index
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -447,14 +450,13 @@ class TriageSubmission:
 
 
 def submit_answer(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     decision_id: str,
     decision_type: str,
     answer: dict[str, Any],
     config: dict[str, Any] | None = None,
     shown_fingerprint: str = "",
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> TriageSubmission:
     """Validate + write one decision answer — the SAME sequence
     ``athenaeum decisions answer`` runs (:func:`athenaeum._cmd_decisions._cmd_answer`),
@@ -495,7 +497,6 @@ def submit_answer(
     applied refuses it as ``stale`` rather than taking a verdict reached on
     the old item.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     applier_type = answerable_as(decision_type)
     if applier_type is None:
         return TriageSubmission(
@@ -516,8 +517,8 @@ def submit_answer(
         from athenaeum.decision_answers import check_pending_conflicts
 
         conflicts = check_pending_conflicts(
-            res.store,
-            res.store,
+            store,
+            store,
             decision_id=decision_id,
             decision_type=applier_type,
         )
@@ -534,7 +535,7 @@ def submit_answer(
 
     try:
         path = write_decision_answer(
-            res.store,
+            store,
             decision_id=decision_id,
             decision_type=applier_type,
             verdict=str(answer["verdict"]),
@@ -550,7 +551,7 @@ def submit_answer(
                 None, host="athenaeum", surface="triage", adapter="athenaeum.triage"
             ),
             config=config,
-            wiki_store=res.store,
+            wiki_store=store,
         )
     except CoordinateAnswerRefused as exc:
         return TriageSubmission(ok=False, error_code=exc.error_code, message=exc.message)
@@ -688,12 +689,11 @@ class TriageReport:
 
 
 def run_triage(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     researcher: TriageResearcher | None = None,
     dry_run: bool = False,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> TriageReport:
     """Walk the unified decision queue once; prepare authority items, offer
     competence ``question``/``coordinate`` items to *researcher*, submit
@@ -710,11 +710,9 @@ def run_triage(
     one), falling back to :func:`athenaeum.decision_framing.routing_for`
     for a hand-built item dict in a test that omits it.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
-    wiki_root = knowledge_dir / "wiki"
+    wiki_root = store.directory() / "wiki"
     active_researcher = researcher or coordinate_request_researcher
-    items = list_pending_decisions(res.store)
+    items = list_pending_decisions(store)
     report = TriageReport()
 
     for item in items:
@@ -760,7 +758,7 @@ def run_triage(
             continue
 
         submission = submit_answer(
-            res.store,
+            store,
             decision_id=decision_id,
             decision_type=decision_type,
             answer={"verdict": verdict_to_submit},
@@ -794,7 +792,7 @@ def run_triage(
             answer_path=submission.path,
         )
         sampled_record = sample_triage_decision(
-            res.store,
+            store,
             proposal_id=decision_id,
             verdict=verdict_to_submit,
             reason=f"decided_by: {decided_by}; {resolution.rationale}",

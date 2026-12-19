@@ -1534,7 +1534,7 @@ def answer_held_decision(
 
 def _answer_held_decision(
     repo: Path,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     *,
     store_id: str,
     decision_id: str,

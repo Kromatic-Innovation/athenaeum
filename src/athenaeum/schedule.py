@@ -97,11 +97,13 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
-from athenaeum import storage
 from athenaeum.config import parse_config_env
 from athenaeum.storage import local
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 
 #: One loader subprocess call's outcome: (returncode, stdout, stderr).
@@ -201,9 +203,7 @@ def resolve_key_source(config: dict[str, Any] | None, cache_dir: Path) -> KeySou
     if provider == "claude-cli":
         error = preflight_provider("claude-cli")
         if error is not None:
-            raise NoKeySourceError(
-                f"llm.provider is claude-cli but it cannot run: {error}"
-            )
+            raise NoKeySourceError(f"llm.provider is claude-cli but it cannot run: {error}")
         bin_name = os.environ.get("ATHENAEUM_CLAUDE_CLI_BIN") or "claude"
         resolved = local.which(bin_name, executable=True) or bin_name
         return KeySource(
@@ -421,13 +421,12 @@ def _systemd_quote(value: str) -> str:
 
 def generate_launchd_plist(
     athenaeum_bin: Path,
-    store: storage.StoreArg,
+    store: StorageFacade,
     key_source: KeySource,
     *,
     hour: int,
     minute: int,
     log_path: Path,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """Launchd plist, same shape as
     ``examples/claude-code/com.athenaeum.run.plist`` (this issue's own Plan
@@ -440,10 +439,21 @@ def generate_launchd_plist(
     Finding athenaeum#2408 review, MEDIUM; see
     ``test_launchd_plist_survives_a_space_in_every_path``).
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
+    return _launchd_plist(
+        athenaeum_bin, store.directory(), key_source, hour=hour, minute=minute, log_path=log_path
     )
+
+
+def _launchd_plist(
+    athenaeum_bin: Path,
+    run_dir: Path,
+    key_source: KeySource,
+    *,
+    hour: int,
+    minute: int,
+    log_path: Path,
+) -> str:
+    """The plist text, running ``athenaeum run --path <run_dir>``."""
     env_entries = "".join(
         f"    <key>{name}</key>\n    <string>{value}</string>\n"
         for name, value in key_source.env.items()
@@ -467,7 +477,7 @@ def generate_launchd_plist(
         f"    <string>{athenaeum_bin}</string>\n"
         "    <string>run</string>\n"
         "    <string>--path</string>\n"
-        f"    <string>{knowledge_dir}</string>\n"
+        f"    <string>{run_dir}</string>\n"
         "  </array>\n"
         "  <key>EnvironmentVariables</key>\n"
         "  <dict>\n"
@@ -491,21 +501,26 @@ def generate_launchd_plist(
 
 def generate_systemd_service(
     athenaeum_bin: Path,
-    store: storage.StoreArg,
+    store: StorageFacade,
     key_source: KeySource,
     *,
     log_path: Path,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> str:
+    return _systemd_service(athenaeum_bin, store.directory(), key_source, log_path=log_path)
+
+
+def _systemd_service(
+    athenaeum_bin: Path,
+    run_dir: Path,
+    key_source: KeySource,
+    *,
+    log_path: Path,
 ) -> str:
     # Per systemd.exec(5) `Environment=`: "If you need to assign a value
     # containing spaces ... put quotes around the WHOLE ASSIGNMENT" -- a
     # quote mark may only open an item at its start (systemd.syntax(7)), so
     # `NAME="value with space"` is NOT recognized the way shell quoting
     # would read it; only `"NAME=value with space"` is.
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
     env_lines = "".join(
         f"Environment={_systemd_quote(f'{name}={value}')}\n"
         for name, value in key_source.env.items()
@@ -518,7 +533,7 @@ def generate_systemd_service(
         "Type=oneshot\n"
         f"{env_lines}"
         f"ExecStart={_systemd_quote(str(athenaeum_bin))} run --path "
-        f"{_systemd_quote(str(knowledge_dir))}\n"
+        f"{_systemd_quote(str(run_dir))}\n"
         # StandardOutput=/StandardError= take the ENTIRE rest of the line
         # verbatim as a single path (systemd.exec(5) -- unlike ExecStart=/
         # Environment= above, this setting is not word-split), so a space
@@ -544,27 +559,36 @@ def generate_systemd_timer(*, hour: int, minute: int) -> str:
 
 def generate_cron_line(
     athenaeum_bin: Path,
-    store: storage.StoreArg,
+    store: StorageFacade,
     key_source: KeySource,
     *,
     hour: int,
     minute: int,
     log_path: Path,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+) -> str:
+    return _cron_line(
+        athenaeum_bin, store.directory(), key_source, hour=hour, minute=minute, log_path=log_path
+    )
+
+
+def _cron_line(
+    athenaeum_bin: Path,
+    run_dir: Path,
+    key_source: KeySource,
+    *,
+    hour: int,
+    minute: int,
+    log_path: Path,
 ) -> str:
     # Unlike the systemd generator above, this line is handed to `/bin/sh`
     # by cron -- POSIX shell quoting applies, so `shlex.quote` (not
     # `_systemd_quote`) is correct here. `shlex.quote` only adds quotes when
     # a token isn't already shell-safe, so a plain path with no spaces
     # renders unchanged.
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
     env_prefix = "".join(f"{name}={shlex.quote(value)} " for name, value in key_source.env.items())
     return (
         f"{minute} {hour} * * * {env_prefix}{shlex.quote(str(athenaeum_bin))} run "
-        f"--path {shlex.quote(str(knowledge_dir))} >> {shlex.quote(str(log_path))} 2>&1 "
+        f"--path {shlex.quote(str(run_dir))} >> {shlex.quote(str(log_path))} 2>&1 "
         f"# {CRON_TAG}"
     )
 
@@ -636,7 +660,7 @@ def _clear_orphaned_systemd_stamp(
 
 
 def install(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
@@ -646,7 +670,6 @@ def install(
     loader: LoaderFn | None = None,
     platform_override: Platform | None = None,
     athenaeum_bin: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> InstallResult:
     """Generate the platform's unit, write it, and invoke the loader (issue
     athenaeum#2304 AC1). Raises :class:`NoKeySourceError` (AC3) before
@@ -657,8 +680,7 @@ def install(
     ``remove``) is deleted before the timer is enabled, so the fresh schedule
     does not fire a stale catch-up run. The deleted path is reported as
     :attr:`InstallResult.cleared_stamp`."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    knowledge_dir = store.directory()
     from athenaeum.config import DEFAULT_CACHE_DIR, resolve_cache_dir
 
     loader_fn = loader or _default_loader
@@ -674,19 +696,15 @@ def install(
         )
     plat = platform_override or detect_platform()
     bin_path = athenaeum_bin or resolve_athenaeum_binary()
-    resolved_knowledge_root = local.probe(Path(knowledge_dir).expanduser()).resolved
-    # athenaeum#3919: the generators take a store; the unit embeds the resolved root, so
-    # the store is handed over only when it names that same directory.
-    knowledge_arg: storage.StoreArg = (
-        res.store if resolved_knowledge_root == Path(knowledge_dir) else resolved_knowledge_root
-    )
+    # The unit embeds the store's root with any symlink resolved (athenaeum#3919).
+    run_dir = local.probe(knowledge_dir.expanduser()).resolved
 
     if plat == "launchd":
         plist_path = _launchd_plist_path(resolved_home)
         log_path = _launchd_log_path(resolved_home)
-        content = generate_launchd_plist(
+        content = _launchd_plist(
             bin_path,
-            knowledge_arg,
+            run_dir,
             key_source,
             hour=hour,
             minute=minute,
@@ -694,9 +712,7 @@ def install(
         )
         _host_file("schedule_launchd_plist", resolved_home).write(content)
         result = loader_fn(["launchctl", "load", "-w", str(plist_path)], None)
-        return InstallResult(
-            plat, (plist_path,), result.returncode, result.output, bin_path
-        )
+        return InstallResult(plat, (plist_path,), result.returncode, result.output, bin_path)
 
     if plat == "systemd":
         service_path = _systemd_service_path(resolved_home)
@@ -718,9 +734,7 @@ def install(
         # explicitly since nothing else ever opens it for writing here.
         local.host_dir("schedule_state_dir", home=resolved_home).ensure()
         _host_file("schedule_systemd_service", resolved_home).write(
-            generate_systemd_service(
-                bin_path, knowledge_arg, key_source, log_path=log_path
-            )
+            _systemd_service(bin_path, run_dir, key_source, log_path=log_path)
         )
         _host_file("schedule_systemd_timer", resolved_home).write(
             generate_systemd_timer(hour=hour, minute=minute)
@@ -760,8 +774,8 @@ def install(
         for line in (listing.stdout.splitlines() if listing.returncode == 0 else [])
         if CRON_TAG not in line
     ]
-    new_line = generate_cron_line(
-        bin_path, knowledge_arg, key_source, hour=hour, minute=minute, log_path=log_path
+    new_line = _cron_line(
+        bin_path, run_dir, key_source, hour=hour, minute=minute, log_path=log_path
     )
     new_text = "\n".join([*existing, new_line]) + "\n"
     result = loader_fn(["crontab", "-"], new_text)
@@ -835,9 +849,7 @@ def remove(
         result = loader_fn(["launchctl", "unload", str(plist_path)], None)
         plist.remove()
         logs: tuple[Path, ...] = () if keep_logs else _remove_logs(resolved_home, plat)
-        return RemoveResult(
-            plat, (plist_path,), result.returncode, result.output, True, logs
-        )
+        return RemoveResult(plat, (plist_path,), result.returncode, result.output, True, logs)
 
     if plat == "systemd":
         service_path = _systemd_service_path(resolved_home)
@@ -900,9 +912,7 @@ def remove(
         logs = ()
     else:
         logs = _remove_logs(resolved_home, plat)
-    return RemoveResult(
-        plat, (), result.returncode, result.output, True, logs, delete_crontab
-    )
+    return RemoveResult(plat, (), result.returncode, result.output, True, logs, delete_crontab)
 
 
 # ---------------------------------------------------------------------------

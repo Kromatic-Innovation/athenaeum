@@ -153,6 +153,25 @@ class TestConfigCheck:
         err = capsys.readouterr().err
         assert "cannot read config" in err and "refused" in err
 
+    def test_a_root_that_opens_no_store_is_still_checked(
+        self,
+        tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """athenaeum#3919: when no store opens, the raw file is checked as a folder."""
+        from athenaeum import storage
+
+        def no_store(*_args: object, **_kwargs: object) -> object:
+            raise RuntimeError("no store here")
+
+        monkeypatch.setattr(storage, "facade_for", no_store)
+        root = self._root(
+            tmp_path, "librarian:\n  corrections:\n    sensitive_fields:\n      emails: pii\n"
+        )
+        assert main(["--config-check", "--knowledge-root", str(root)]) == EXIT_CONFIG_REFUSING
+        assert f"is set in {root / 'athenaeum.yaml'}" in capsys.readouterr().err
+
     def test_refusing_removed_key_exits_30(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:

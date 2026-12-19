@@ -789,7 +789,7 @@ def test_schedule_unscheduled_is_ok_not_fail(tmp_path: Path) -> None:
 
 
 def test_schedule_scheduled_is_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from athenaeum import schedule
+    from athenaeum import schedule, storage
 
     _pin_llm_provider_env(monkeypatch)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
@@ -797,7 +797,7 @@ def test_schedule_scheduled_is_ok(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     knowledge_root = tmp_path / "knowledge"
     knowledge_root.mkdir()
     schedule.install(
-        knowledge_root,
+        storage.facade_for(knowledge_root, {}),
         home=home,
         loader=lambda argv, input_text=None: schedule.LoaderResult(0, "", ""),
         platform_override="launchd",
