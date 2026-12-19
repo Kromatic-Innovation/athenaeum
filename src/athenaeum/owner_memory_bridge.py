@@ -35,7 +35,6 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.config import resolve_owner_bridge_memory_types
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.person_hints import _owner_candidate, owner_uid_from_config
@@ -44,6 +43,7 @@ from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local, w
 if TYPE_CHECKING:
     from athenaeum.models import AutoMemoryFile, ClassifiedEntity, EntityIndex
     from athenaeum.person_registry import PersonRegistry
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -140,8 +140,7 @@ def bridge_owner_memories(
     auto_memory_files: "list[AutoMemoryFile]",
     *,
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
-    raw_root: storage.LegacyRawRoot = None,
+    store: StorageFacade,
     index: "EntityIndex",
     person_registry: "PersonRegistry | None",
 ) -> int:
@@ -151,7 +150,6 @@ def bridge_owner_memories(
     (returns 0, touches nothing) with no configured owner, an owner whose page
     does not resolve, or an empty ``owner.bridge_memory_types``.
     """
-    res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
     types = resolve_owner_bridge_memory_types(config)
     if not types or not auto_memory_files:
         return 0
@@ -197,7 +195,7 @@ def bridge_owner_memories(
             note_meta["origin_session_id"] = am.origin_session_id
         try:
             write_raw_intake(
-                storage.legacy_path(res, "raw_root") / BRIDGE_SOURCE,
+                store.directory("raw") / BRIDGE_SOURCE,
                 render_frontmatter(note_meta) + body,
             )
         except OSError as exc:

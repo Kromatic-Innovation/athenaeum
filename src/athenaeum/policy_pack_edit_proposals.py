@@ -23,18 +23,21 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.ledger_records import resolved_ids as _resolved_ids
 from athenaeum.storage import local as _local_storage
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
 #: Schema version stamped on every ledger record.
 POLICY_PACK_EDIT_PROPOSALS_LEDGER_VERSION = 1
 
-#: Sidecar filename under ``wiki_root``.
+#: Sidecar filename under the store's wiki.
 POLICY_PACK_EDIT_PROPOSALS_LEDGER_FILENAME = "_policy_pack_edit_proposals.jsonl"
 
 #: Record kinds. This module only reads; nothing in this codebase writes the ledger.
@@ -43,29 +46,21 @@ APPROVE_KIND = "approve"
 REJECT_KIND = "reject"
 
 
-def default_policy_pack_edit_proposals_ledger_path(
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
-) -> Path:
-    """Default ledger path: ``<wiki_root>/_policy_pack_edit_proposals.jsonl``."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    return Path(wiki_dir) / POLICY_PACK_EDIT_PROPOSALS_LEDGER_FILENAME
+def default_policy_pack_edit_proposals_ledger_path(store: StorageFacade) -> Path:
+    """Default ledger path: ``<store's wiki>/_policy_pack_edit_proposals.jsonl``."""
+    return store.directory("wiki") / POLICY_PACK_EDIT_PROPOSALS_LEDGER_FILENAME
 
 
 def read_policy_pack_edit_proposals_ledger(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed ledger record, tolerating a torn trailing line."""
     target = (
         ledger_path
         if ledger_path is not None
-        else default_policy_pack_edit_proposals_ledger_path(store, wiki_root=wiki_root)
+        else default_policy_pack_edit_proposals_ledger_path(store)
     )
     try:
         raw_bytes = storage.read_file(target)
@@ -89,15 +84,12 @@ def read_policy_pack_edit_proposals_ledger(
 
 
 def list_pending_policy_pack_edit_proposals(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> list[dict[str, Any]]:
     """Drafted policy-pack-edit proposals awaiting ratification."""
-    records = read_policy_pack_edit_proposals_ledger(
-        store, ledger_path=ledger_path, wiki_root=wiki_root
-    )
+    records = read_policy_pack_edit_proposals_ledger(store, ledger_path=ledger_path)
     resolved = _resolved_ids(records)
     return [
         r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) not in resolved

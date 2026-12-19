@@ -30,7 +30,7 @@ from athenaeum.owner_memory_bridge import (
     bridge_owner_memories,
     restrict_to_owner,
 )
-from athenaeum.storage import dir_view, load_config
+from athenaeum.storage import as_store, dir_view, load_config
 
 
 def _store(root: Path) -> Any:
@@ -480,7 +480,7 @@ def test_unparseable_frontmatter_is_left_untouched(
     count = bridge_owner_memories(
         [_am(bad), _am(good)],
         config={"owner": {"name": OWNER_NAME}},
-        raw_root=raw_root,
+        store=as_store(tmp_path),
         index=MagicMock(),
         person_registry=None,
     )

@@ -3170,13 +3170,12 @@ def _is_not_found(exc: BaseException) -> bool:
 
 def _retire_uncollected(
     cache_dir: Path,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     handle: batch_state.PendingBatch,
     *,
     reason: str,
     out: "BatchCollectResult",
     reservation: "_SpendReservation | None" = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> None:
     """Retire a handle whose results were never applied, and RECORD it (AC8).
 
@@ -3197,7 +3196,6 @@ def _retire_uncollected(
     )
     batch_state.record_reconciliation(
         store,
-        wiki_root=wiki_root,
         batch_id=handle.batch_id,
         knob=handle.knob,
         reason=reason,
@@ -3339,7 +3337,7 @@ def collect_pending_batches(
         if age is not None and age > BATCH_RETENTION_DAYS:
             _retire_uncollected(
                 effective_cache_dir,
-                wiki_arg,
+                wiki_res.store,
                 handle,
                 reason="retention-expired",
                 out=out,
@@ -3359,7 +3357,7 @@ def collect_pending_batches(
             if _is_not_found(exc):
                 _retire_uncollected(
                     effective_cache_dir,
-                    wiki_arg,
+                    wiki_res.store,
                     handle,
                     reason="unretrievable",
                     out=out,
@@ -3426,7 +3424,7 @@ def collect_pending_batches(
             )
             _retire_uncollected(
                 effective_cache_dir,
-                wiki_arg,
+                wiki_res.store,
                 handle,
                 reason="unknown-knob",
                 out=out,
@@ -3438,7 +3436,7 @@ def collect_pending_batches(
         if not states:
             _retire_uncollected(
                 effective_cache_dir,
-                wiki_arg,
+                wiki_res.store,
                 handle,
                 reason="no-context",
                 out=out,
