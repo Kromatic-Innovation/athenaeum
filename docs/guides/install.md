@@ -23,6 +23,17 @@ missing. If you hit `command not found`, run `uv tool update-shell` (or add
 `~/.local/bin` to your shell profile yourself) once; after that it works
 from a plain shell with no virtual environment active.
 
+`cryptography` is a core dependency: every installation creates its own
+Ed25519 signing key on first use, so a plain `pip install athenaeum` installs it
+even with no extras. It ships compiled code. On the common platforms (Linux on
+x86-64 and ARM64, macOS, Windows) pip and uv install a prebuilt wheel and need
+nothing else. On a platform with no prebuilt `cryptography` wheel (an unusual
+CPU architecture or libc, or a Python release too new for one), the installer
+builds it from source, which needs a build toolchain: a C compiler, a Rust
+toolchain and the OpenSSL development headers. See
+[cryptography's installation guide](https://cryptography.io/en/latest/installation/)
+for what each platform needs.
+
 Alternatively, with pip:
 
 ```bash
@@ -446,6 +457,7 @@ the only way to find out is to notice that recall feels stale, or to run
 | `fastmcp` (`[mcp]` extra) | `>=4.0.0,<5.0` -- 4.0.0 is the oldest release that installs alongside `mcp` 2.x (the 3.x releases declare `mcp<2.0`) |
 | `mcp` (`[mcp]` extra) | `>=2.0,<3.0` |
 | `anthropic` | `>=0.50.0,<3.0` -- older releases lack the `OverloadedError` class the retry layer classifies |
+| `cryptography` (core) | `>=42,<51` -- a core dependency since 0.36.0 (it signs with the per-installation Ed25519 key), not an extra. It is compiled: a platform with no prebuilt wheel needs a build toolchain (C compiler, Rust, OpenSSL headers) to install it; see [I want to install the package](#i-want-to-install-the-package) |
 
 These are the ranges the package metadata accepts. CI tests three versions of
 each, and only those three:
