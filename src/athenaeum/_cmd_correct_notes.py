@@ -130,8 +130,10 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
         return 1
 
     if args.dry_run:
+        # A detached store over the root: the dry run opens and writes nothing.
+        dry_store = storage.as_store(knowledge_root)
         try:
-            report = dry_run_report(storage.as_store(knowledge_root), envelope)
+            report = dry_run_report(dry_store, envelope)
         except NoteCorrectionError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
