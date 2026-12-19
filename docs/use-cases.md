@@ -180,8 +180,10 @@ neither.
 - **Provenance must survive compilation.** A compiled page is itself a
   source for the level above, so per-claim sources cannot be flattened into a
   page-level footnote.
-- **Audience scoping is per level, and fail-closed at each.** The current
-  single-operator read filter is the degenerate one-level case of this.
+- **Access is decided per level, and fail-closed at each.** The current
+  `access:` policy, which grants named people and services rights on
+  locations within one install, is the one-level case of this (see
+  [Moving to an access policy](guides/access-migration.md)).
 - **Identity is not a singleton.** Nothing new should assume one owner uid.
   A source record names a person or automated writer, an assistant and a
   store, and says whether each was verified. A person may have several
