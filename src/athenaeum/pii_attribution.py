@@ -3960,8 +3960,10 @@ def _escalate_suspect_inner(
             # value (design §8.1's masking discipline, extended to this
             # ledger too) -- only the masked address and the measured
             # numbers a human reviewing the item needs.
+            calibration_res = storage.resolve_store_arg(context.wiki_root, "wiki_root")
             sample_tier_decision(
-                storage.as_store(context.wiki_root.parent),
+                calibration_res.store,
+                location=calibration_res.location,
                 tier=ATTRIBUTION_TIER_NAME,
                 verdict=judgement.verdict,
                 proposal_id=suspect_id,
@@ -4119,7 +4121,12 @@ def record_attribution_audit_review(
             "this AttributionContext has no wiki_root; there is no calibration "
             "ledger to read or write"
         )
-    records = read_calibration_ledger(storage.as_store(context.wiki_root.parent))
+    # The context's wiki may be a surface: keep its location so the calibration
+    # ledger read and written is that wiki's, not the default one's (athenaeum#3919).
+    calibration_res = storage.resolve_store_arg(context.wiki_root, "wiki_root")
+    records = read_calibration_ledger(
+        calibration_res.store, location=calibration_res.location
+    )
     audit = next(
         (
             r
@@ -4135,7 +4142,8 @@ def record_attribution_audit_review(
     suspect_id = str(audit.get("proposal_id") or "")
 
     review = record_audit_review(
-        storage.as_store(context.wiki_root.parent),
+        calibration_res.store,
+        location=calibration_res.location,
         audit_id=audit_id,
         human_verdict=human_verdict,
         note=note,

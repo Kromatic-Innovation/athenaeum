@@ -2368,8 +2368,8 @@ def _append_reservation_record(
 ) -> bool:
     try:
         path = reservation_ledger_path(store, cache_dir=cache_dir)
-    except (TypeError, ValueError) as exc:
-        # No store, or one that names no usable wiki: fail open like the append below.
+    except TypeError as exc:
+        # No store: fail open like the append below.
         log.warning(
             "could not resolve the batch-reservation ledger for %s (%s: %s) — the "
             "ceiling check will be blind to this commitment (issue athenaeum#1147)",

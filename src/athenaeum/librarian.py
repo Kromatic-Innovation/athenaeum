@@ -16739,11 +16739,15 @@ def session_end(
     if session and not dry_run:
         from athenaeum import push_metrics
 
+        # Keep the wiki's location: a surface wiki's page texts are its own,
+        # not the default wiki's (athenaeum#3919).
+        reference_res = _storage.resolve_store_arg(_fwd(wiki_store, wiki_root), "wiki_root")
         push_metrics.run_reference_determination(
             session,
             cache_dir=cache_dir,
             config=config,
-            store=_storage.resolve_store_arg(_fwd(wiki_store, wiki_root), "wiki_root").store,
+            store=reference_res.store,
+            location=reference_res.location,
         )
 
     # Issue athenaeum#1728: stamp the live-session-guard marker for this session's

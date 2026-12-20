@@ -1963,6 +1963,8 @@ def _strip_frontmatter(text: str) -> str:
 def _pushed_page_texts(
     store: storage.StorageFacade | None,
     pushed_ids: Sequence[str],
+    *,
+    location: str | None = None,
 ) -> dict[str, str]:
     """Best-effort ``push id -> page prose``, for ids resolvable by FILENAME.
 
@@ -1979,7 +1981,7 @@ def _pushed_page_texts(
     wanted = [pid for pid in pushed_ids if pid]
     if store is None or not wanted:
         return {}
-    files = dir_view(store.directory("wiki")).files
+    files = dir_view(store.directory("wiki", location=location)).files
     try:
         names = sorted(meta.key.name for meta in files.list(recursive=False))
     except (OSError, *_STORAGE_REFUSALS):
@@ -2106,6 +2108,7 @@ def determine_references(
     cache_dir: Path | None = None,
     projects_root: Path | None = None,
     store: storage.StorageFacade | None = None,
+    location: str | None = None,
 ) -> ReferenceResult | None:
     """Determine which of *session_id*'s pushed ids were referenced afterward.
 
@@ -2121,6 +2124,7 @@ def determine_references(
         cache_dir=cache_dir,
         projects_root=projects_root,
         store=store,
+        location=location,
     )[0]
 
 
@@ -2130,6 +2134,7 @@ def _determine_references_with_reason(
     cache_dir: Path | None = None,
     projects_root: Path | None = None,
     store: storage.StorageFacade | None = None,
+    location: str | None = None,
 ) -> tuple[ReferenceResult | None, str | None]:
     """:func:`determine_references`, plus WHY it declined when it returns ``None``.
 
@@ -2222,7 +2227,7 @@ def _determine_references_with_reason(
     author_blob, assistant_blob, echo_blob = split_transcript_text_by_provenance(
         transcript_records
     )
-    page_texts = _pushed_page_texts(store, pushed_ids)
+    page_texts = _pushed_page_texts(store, pushed_ids, location=location)
 
     referenced: list[str] = []
     for pid in pushed_ids:
@@ -2313,6 +2318,7 @@ def run_reference_determination_status(
     projects_root: Path | None = None,
     config: dict[str, Any] | None = None,
     store: storage.StorageFacade | None = None,
+    location: str | None = None,
 ) -> ReferenceDeterminationStatus:
     """Determine + durably record one session's reference outcome, REPORTING why.
 
@@ -2350,6 +2356,7 @@ def run_reference_determination_status(
             cache_dir=cache_dir,
             projects_root=projects_root,
             store=store,
+            location=location,
         )
         if result is None:
             outcome = (
@@ -2405,6 +2412,7 @@ def run_reference_determination(
     projects_root: Path | None = None,
     config: dict[str, Any] | None = None,
     store: storage.StorageFacade | None = None,
+    location: str | None = None,
 ) -> ReferenceResult | None:
     """Determine + durably record one session's reference outcome. Best-effort.
 
@@ -2423,6 +2431,7 @@ def run_reference_determination(
         projects_root=projects_root,
         config=config,
         store=store,
+        location=location,
     ).result
 
 

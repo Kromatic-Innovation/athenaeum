@@ -3114,3 +3114,22 @@ class TestNewLedgerFileMode:
         finally:
             os.umask(old)
         assert stat.S_IMODE((tmp_path / "x" / "spend.jsonl").stat().st_mode) == 0o644
+
+
+def test_pushed_page_texts_read_the_surface_wiki_named_by_location(
+    tmp_path: Path, store: Any
+) -> None:
+    """A surface wiki's page texts are its own, not the default wiki's (athenaeum#3919)."""
+    main = tmp_path / "wiki"
+    surface = tmp_path / "excluded"
+    main.mkdir(exist_ok=True)
+    surface.mkdir(exist_ok=True)
+    (main / "0123abcd-main.md").write_text("---\nuid: m\n---\nMain body.\n", encoding="utf-8")
+    (surface / "0123abcd-surface.md").write_text(
+        "---\nuid: s\n---\nSurface body.\n", encoding="utf-8"
+    )
+
+    on_surface = push_metrics._pushed_page_texts(store, ["0123abcd"], location="excluded")
+    assert "Surface body." in on_surface["0123abcd"]
+    on_default = push_metrics._pushed_page_texts(store, ["0123abcd"])
+    assert "Main body." in on_default["0123abcd"]
