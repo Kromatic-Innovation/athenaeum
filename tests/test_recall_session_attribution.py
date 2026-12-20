@@ -448,7 +448,7 @@ class TestLedgerRow:
         made the call, not the one frozen into the process environment."""
         wiki, cache_dir = _recall(tmp_path, projects_root, "toolu_JOINME")
 
-        [row] = push_metrics.read_push_records(cache_dir, wiki_root=wiki)
+        [row] = push_metrics.read_push_records(cache_dir)
         assert row["session_id"] == CURRENT_ID
         assert row["session_id"] != STALE_ENV_ID
         assert row["session_attribution"] == push_metrics.ATTRIBUTION_TRANSCRIPT
@@ -460,7 +460,7 @@ class TestLedgerRow:
         env id (unchanged behaviour) but says so on its face."""
         wiki, cache_dir = _recall(tmp_path, projects_root, None)
 
-        [row] = push_metrics.read_push_records(cache_dir, wiki_root=wiki)
+        [row] = push_metrics.read_push_records(cache_dir)
         assert row["session_id"] == STALE_ENV_ID
         assert row["session_attribution"] == push_metrics.ATTRIBUTION_ENV_UNRESOLVED
 
@@ -484,7 +484,7 @@ class TestLedgerRow:
 
         mcp_server.recall_search(wiki, "deploy target", cache_dir=cache_dir)
 
-        [row] = push_metrics.read_push_records(cache_dir, wiki_root=wiki)
+        [row] = push_metrics.read_push_records(cache_dir)
         assert row["session_id"] == STALE_ENV_ID
         assert "session_attribution" not in row
 
@@ -495,7 +495,7 @@ class TestLedgerRow:
         `push-metrics tail --json` surface an operator actually looks at."""
         wiki, cache_dir = _recall(tmp_path, projects_root, "toolu_JOINME")
 
-        [shaped] = list(push_metrics.tail_records(cache_dir=cache_dir, wiki_root=wiki))
+        [shaped] = list(push_metrics.tail_records(cache_dir=cache_dir))
 
         assert shaped["record_type"] == "push"
         assert shaped["session_id"] == CURRENT_ID
@@ -510,7 +510,7 @@ class TestLedgerRow:
         just at the top level."""
         wiki, cache_dir = _recall(tmp_path, projects_root, "toolu_JOINME")
 
-        [row] = push_metrics.read_push_records(cache_dir, wiki_root=wiki)
+        [row] = push_metrics.read_push_records(cache_dir)
         blob = json.dumps(row)
         assert "deploy target" not in blob
         assert "toolu_JOINME" not in blob
@@ -549,7 +549,7 @@ class TestLedgerRow:
 
         _recall(tmp_path, projects_root, "toolu_JOINME")
 
-        old, new = push_metrics.read_push_records(tmp_path / "cache", wiki_root=wiki)
+        old, new = push_metrics.read_push_records(tmp_path / "cache")
         assert old == historical
         assert "session_attribution" not in old
         assert new["session_id"] == CURRENT_ID

@@ -10,6 +10,7 @@ re-fires gets a fresh block (resurrection).
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -23,6 +24,12 @@ from athenaeum.tiers import (
 )
 
 
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
 def _desc_with_members(a: str, b: str, extra: str = "") -> str:
     """Build a description that mimics merge.py's contradictions output."""
     parts = []
@@ -254,7 +261,7 @@ class TestTier4Dedup:
         # Add an answer body so the archive writer is happy.
         text = text.replace("- [x]", "- [x]\n\nresolved by hand\n", 1)
         pending.write_text(text)
-        ingested = ingest_answers(pending, raw_root)
+        ingested = ingest_answers(pending, _kstore(raw_root))
         assert ingested == 1
         # Open file should now be just the header.
         assert "## [" not in pending.read_text()
@@ -453,7 +460,7 @@ class TestTier4DedupAutoApply:
         high.proposal = _make_proposal(0.95)
         tier4_escalate([low, high], pending, config=cfg)
 
-        ingested = ingest_answers(pending, raw_root)
+        ingested = ingest_answers(pending, _kstore(raw_root))
         assert ingested == 1
 
         # Archive carries the also-affects line verbatim.

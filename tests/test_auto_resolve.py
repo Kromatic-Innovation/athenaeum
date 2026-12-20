@@ -17,6 +17,7 @@ Covers:
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -33,6 +34,14 @@ from athenaeum.resolutions import (
     resolve_auto_apply_threshold,
 )
 from athenaeum.tiers import tier4_escalate
+
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
 
 
 def _make_proposal(
@@ -229,7 +238,7 @@ class TestRoundTrip:
         (raw_root / "wiki" / "tristan.md").write_text(
             "Tristan is German.\n", encoding="utf-8"
         )
-        n = ingest_answers(pending, raw_root)
+        n = ingest_answers(pending, _kstore(raw_root))
         assert n == 1
 
         answer_files = list((raw_root / "answers").glob("*.md"))

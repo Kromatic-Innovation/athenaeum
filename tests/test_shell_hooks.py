@@ -3110,9 +3110,8 @@ conn.close()
         assert result.returncode == 0, f"stderr: {result.stderr}"
         assert result.stdout, "expected hookSpecificOutput JSON on stdout"
 
-        wiki_root = Path(hook_env["KNOWLEDGE_ROOT"]) / "wiki"
         cache_dir = Path(hook_env["ATHENAEUM_CACHE_DIR"])
-        records = read_push_records(wiki_root=wiki_root, cache_dir=cache_dir)
+        records = read_push_records(cache_dir=cache_dir)
         assert len(records) == 1
         rec = records[0]
 
@@ -3156,9 +3155,8 @@ conn.close()
         assert result.returncode == 0, f"stderr: {result.stderr}"
         assert result.stdout, "expected hookSpecificOutput JSON on stdout"
 
-        wiki_root = Path(hook_env["KNOWLEDGE_ROOT"]) / "wiki"
         cache_dir = Path(hook_env["ATHENAEUM_CACHE_DIR"])
-        records = read_push_records(wiki_root=wiki_root, cache_dir=cache_dir)
+        records = read_push_records(cache_dir=cache_dir)
         assert len(records) == 1
         rec = records[0]
 
@@ -3244,7 +3242,6 @@ conn.close()
         assert set(TIER_MIX_PERSON_NAMES) <= _pushed_names(result)
 
         records = read_push_records(
-            wiki_root=Path(hook_env["KNOWLEDGE_ROOT"]) / "wiki",
             cache_dir=Path(hook_env["ATHENAEUM_CACHE_DIR"]),
         )
         items = [it for rec in records for it in rec["items"]]
@@ -3300,7 +3297,7 @@ conn.close()
 
         wiki_root = wiki
         cache_dir = Path(hook_env["ATHENAEUM_CACHE_DIR"])
-        records = read_push_records(wiki_root=wiki_root, cache_dir=cache_dir)
+        records = read_push_records(cache_dir=cache_dir)
         assert len(records) == 1
         ids = {item["id"] for item in records[0]["items"]}
         assert "49eb5d0e" in ids
@@ -3321,10 +3318,8 @@ conn.close()
         _require("bash")
         _require_hook_python(hook_env, "athenaeum.search")
 
-        wiki = Path(hook_env["KNOWLEDGE_ROOT"]) / "wiki"
         self._seed_index(hook_env)
 
-        wiki_root = wiki
         cache_dir = Path(hook_env["ATHENAEUM_CACHE_DIR"])
 
         # An authentic MCP-path row, written by the real production
@@ -3336,7 +3331,7 @@ conn.close()
             backend="fts5",
             hits=[("some-mcp-page.md", {}, estimate_tokens("a rendered snippet of text"))],
         )
-        assert record_push(mcp_record, cache_dir=cache_dir, wiki_root=wiki_root)
+        assert record_push(mcp_record, cache_dir=cache_dir)
 
         result = self._run_hook(
             hook_env,
@@ -3346,7 +3341,7 @@ conn.close()
         assert result.returncode == 0, f"stderr: {result.stderr}"
         assert result.stdout
 
-        records = read_push_records(wiki_root=wiki_root, cache_dir=cache_dir)
+        records = read_push_records(cache_dir=cache_dir)
         assert len(records) == 2
         sidecar = [r for r in records if r.get("source") == "sidecar"]
         recall = [r for r in records if r.get("source") != "sidecar"]
@@ -3373,7 +3368,7 @@ conn.close()
 
         wiki_root = Path(hook_env["KNOWLEDGE_ROOT"]) / "wiki"
         cache_dir = Path(hook_env["ATHENAEUM_CACHE_DIR"])
-        records = read_push_records(wiki_root=wiki_root, cache_dir=cache_dir)
+        records = read_push_records(cache_dir=cache_dir)
         assert len(records) == 1
         assert records[0]["query_hash"] == _query_hash(probe)
 
@@ -3608,9 +3603,8 @@ conn.close()
         assert result.returncode == 0, f"stderr: {result.stderr}"
         assert result.stdout
 
-        wiki_root = Path(hook_env["KNOWLEDGE_ROOT"]) / "wiki"
         cache_dir = Path(hook_env["ATHENAEUM_CACHE_DIR"])
-        records = read_push_records(wiki_root=wiki_root, cache_dir=cache_dir)
+        records = read_push_records(cache_dir=cache_dir)
         assert len(records) == 1
         parsed = _parse_ts(records[0]["ts"])
         assert parsed is not None
@@ -3689,9 +3683,8 @@ conn.close()
         assert result.returncode == 0, f"stderr: {result.stderr}"
         assert result.stdout
 
-        wiki_root = wiki
         cache_dir = Path(hook_env["ATHENAEUM_CACHE_DIR"])
-        records = read_push_records(wiki_root=wiki_root, cache_dir=cache_dir)
+        records = read_push_records(cache_dir=cache_dir)
         assert len(records) == 1
         assert records[0]["items"][0]["scope"] == "open"
 
@@ -3823,9 +3816,8 @@ conn.close()
         assert "\t" not in context
         assert "A description with a tab for tabdesctest regression" in context
 
-        wiki_root = wiki
         cache_dir = Path(hook_env["ATHENAEUM_CACHE_DIR"])
-        records = read_push_records(wiki_root=wiki_root, cache_dir=cache_dir)
+        records = read_push_records(cache_dir=cache_dir)
         assert len(records) == 1
         # The ledger's own token_cost must still be a valid, non-corrupted
         # number -- proving the tab didn't shift `cost` into `backend`.
@@ -4165,9 +4157,8 @@ exec "$REAL_AWK" "$@"
         assert bare_result.returncode == 0, f"stderr: {bare_result.stderr}"
         assert rich_result.returncode == 0, f"stderr: {rich_result.stderr}"
 
-        wiki_root = wiki
         cache_dir = Path(hook_env["ATHENAEUM_CACHE_DIR"])
-        records = read_push_records(wiki_root=wiki_root, cache_dir=cache_dir)
+        records = read_push_records(cache_dir=cache_dir)
         by_session = {r["session_id"]: r for r in records}
         assert bare_sid in by_session and rich_sid in by_session
         bare_cost = by_session[bare_sid]["items"][0]["token_cost"]
@@ -4241,7 +4232,7 @@ exec "$REAL_AWK" "$@"
 
         wiki_root = Path(hook_env["KNOWLEDGE_ROOT"]) / "wiki"
         cache_dir = Path(hook_env["ATHENAEUM_CACHE_DIR"])
-        records = read_push_records(wiki_root=wiki_root, cache_dir=cache_dir)
+        records = read_push_records(cache_dir=cache_dir)
         assert len(records) == 1
         rec = records[0]
 

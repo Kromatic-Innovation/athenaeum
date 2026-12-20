@@ -183,7 +183,7 @@ class TestGoogleResourceNameHandle:
             "---\n\nBody.\n",
             encoding="utf-8",
         )
-        registry = build_registry(wiki)
+        registry = build_registry(as_store(wiki.parent))
         entry = registry["entities"]["person-alex"]
         assert entry["handles"]["google_resource_name"] == "people/c1234567890"
 

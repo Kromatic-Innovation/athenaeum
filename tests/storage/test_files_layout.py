@@ -15,6 +15,7 @@ import re
 import stat
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -45,6 +46,15 @@ from athenaeum.storage.routing import (
     surface_root_for_class,
 )
 from athenaeum.stuck_ledger import STUCK_MANIFEST_NAME, write_stuck_ledger
+
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
+
 
 
 @pytest.fixture
@@ -155,7 +165,12 @@ def test_the_real_quarantine_writer_and_the_backend_agree(
     raw_file = SimpleNamespace(path=raw_root / "src" / "f.md", source="src", ref="src/f.md")
 
     quarantine_file(
-        raw_file, wiki_root=wiki, raw_root=raw_root, bound="bytes", detail="d", violations=2
+        raw_file,
+        wiki_store=_kstore(wiki),
+        raw_store=_kstore(raw_root),
+        bound="bytes",
+        detail="d",
+        violations=2,
     )
 
     assert backend.stat(Key("raw", "src/f.md")) is None
@@ -171,7 +186,7 @@ def test_the_real_quarantine_writer_and_the_backend_agree(
         Key("ledgers", QUARANTINE_LEDGER_FILENAME),
         b'{"kind":"quarantine","id":"x","ref":"r"}\n',
     )
-    assert read_quarantine_ledger(wiki)[-1]["id"] == "x"
+    assert read_quarantine_ledger(_kstore(wiki))[-1]["id"] == "x"
 
 
 # -- queue ----------------------------------------------------------------------------------

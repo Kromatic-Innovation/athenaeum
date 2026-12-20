@@ -289,8 +289,6 @@ def run_tier_movement_proposal_drafting(
     default wiki). A surface keeps its ledger at its own root.
     """
     wiki_dir = store.directory("wiki", location=location)
-    # The store for the default wiki; a surface's root stays a path (athenaeum#3919).
-    wiki: Any = store if location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
     from athenaeum.config import (
         resolve_tier_movement_proposals_enabled,
         resolve_tier_movement_pushed_min,
@@ -309,7 +307,7 @@ def run_tier_movement_proposal_drafting(
     if usages is None:
         reference_now = now or datetime.now(timezone.utc)
         since = reference_now - timedelta(days=window_days)
-        usages = compute_usage_report(cache_dir=cache_dir, since=since, store=wiki)
+        usages = compute_usage_report(cache_dir=cache_dir, since=since, store=store)
 
     target = (
         ledger_path

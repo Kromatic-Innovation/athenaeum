@@ -71,8 +71,7 @@ class TestSnapshotExcludesTelemetryLedgers:
 
         cache_dir = tmp_path / "cache"
 
-        # Record a spend row, passing wiki_root=knowledge_root the way every
-        # production caller does.
+        # Record a spend row the way every production caller does.
         usage = TokenUsage()
         usage.add(10, 5, 0, 0, model="corpus-containment-probe")
         assert (
@@ -81,7 +80,6 @@ class TestSnapshotExcludesTelemetryLedgers:
                 run_type="librarian",
                 provider="claude-cli",
                 cache_dir=cache_dir,
-                wiki_root=knowledge_root,
             )
             is True
         )

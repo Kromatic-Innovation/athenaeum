@@ -217,9 +217,9 @@ def _read_probe(path: Path) -> str:
 
 
 def _scan_wiki(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> tuple[SurfaceScan, dict[str, Path], int]:
     """Scan the wiki surface for pages carrying ``bounced:``.
 
@@ -227,17 +227,7 @@ def _scan_wiki(
     ``uid``, and the count of those that carry the field but no ``uid`` (so
     cannot be joined).
     """
-    try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    except TypeError as exc:  # the store argument cannot stand for a wiki directory
-        return (
-            SurfaceScan(
-                status=SurfaceStatus.UNREADABLE, detail=f"wiki surface is not a wiki root: {exc}"
-            ),
-            {},
-            0,
-        )
-    root = storage.legacy_path(res, "wiki_root")
+    root = store.directory("wiki", location=location)
     if not local.probe(root).is_dir:
         return (
             SurfaceScan(
@@ -249,7 +239,7 @@ def _scan_wiki(
         )
 
     try:
-        pages = list(iter_entity_pages(res.store, location=res.location))
+        pages = list(iter_entity_pages(store, location=location))
     except (OSError, local.LocalRefusal, BackendKeyError) as exc:
         return (
             SurfaceScan(status=SurfaceStatus.UNREADABLE, detail=f"could not list pages: {exc}"),
@@ -361,11 +351,11 @@ def _scan_contacts(
 
 
 def compute_divergence(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     contacts_root: Path | None = None,
     *,
     as_of: date | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> DivergenceReport:
     """Compare both bounce surfaces for one store. Read-only; never raises on a bad store.
 
@@ -375,7 +365,7 @@ def compute_divergence(
     """
     if contacts_root is None:
         raise TypeError("compute_divergence() missing the required argument: 'contacts_root'")
-    wiki_scan, wiki_by_uid, unjoinable_pages = _scan_wiki(store, wiki_root=wiki_root)
+    wiki_scan, wiki_by_uid, unjoinable_pages = _scan_wiki(store, location=location)
     contacts_scan, marks, unjoinable_marks = _scan_contacts(contacts_root, as_of)
 
     marked_uids = {uid for _, uid in marks if uid}

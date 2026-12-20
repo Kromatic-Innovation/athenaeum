@@ -3610,3 +3610,43 @@ class TestAttributionAuditReview:
             if r.get("kind") == "review" and r.get("id") == audit_id
         )
         assert review["overturned"] is True
+
+
+def test_audit_review_on_a_surface_wiki_reads_and_writes_that_wikis_ledger(
+    tmp_path: Path,
+) -> None:
+    """A context whose wiki is a surface keeps the surface's calibration ledger.
+
+    The review reads the audit item from, and records the review in, the
+    surface's ``_calibration.jsonl``, never the default wiki's (athenaeum#3919).
+    """
+    import dataclasses
+
+    from athenaeum.calibration import AUDIT_KIND, REVIEW_KIND, sample_tier_decision
+
+    context = _context(tmp_path, pages=False)
+    assert context.wiki_root is not None
+    surface = context.wiki_root.parent / "excluded"
+    surface.mkdir(exist_ok=True)
+    surface_context = dataclasses.replace(context, wiki_root=surface)
+    store = _wiki_store(context)
+
+    audit = sample_tier_decision(
+        store,
+        location="excluded",
+        tier=ATTRIBUTION_TIER_NAME,
+        verdict="own",
+        proposal_id="suspect-on-the-surface",
+        reason="masked reason",
+        config=_FULL_SAMPLE_ATTRIBUTION_CONFIG,
+    )
+    assert audit is not None
+
+    outcome = pii_attribution.record_attribution_audit_review(
+        surface_context, audit_id=audit["id"], human_verdict="own"
+    )
+
+    assert outcome.overturned is False
+    surface_records = read_calibration_ledger(store, location="excluded")
+    assert [r.get("kind") for r in surface_records] == [AUDIT_KIND, REVIEW_KIND]
+    assert not (context.wiki_root / "_calibration.jsonl").exists()

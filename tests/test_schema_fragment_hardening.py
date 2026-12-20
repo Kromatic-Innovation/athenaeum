@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.models import EntityAction, RawFile
+from athenaeum.storage import resolve_store_arg
 from athenaeum.tiers import (
     _SCHEMA_FRAGMENT_MAX_CHARS,
     _load_schema_text,
@@ -26,6 +27,10 @@ from athenaeum.tiers import (
     tier2_request_params,
     tier3_create_params,
 )
+
+
+def _wiki(path: Path):  # type: ignore[no-untyped-def]
+    return resolve_store_arg(path, "wiki_root").store
 
 
 def _schema_dir(wiki_root: Path) -> Path:
@@ -62,7 +67,7 @@ class TestCap:
         """A fence-free fragment under the cap loads exactly as written."""
         text = "# Observation Filter\n\n## Always Capture\n- People\n"
         (_schema_dir(tmp_path) / "observation-filter.md").write_text(text)
-        assert _load_schema_text(tmp_path, "observation-filter.md") == text
+        assert _load_schema_text(_wiki(tmp_path), "observation-filter.md") == text
 
     def test_over_cap_truncates_with_warning(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -73,7 +78,7 @@ class TestCap:
         (_schema_dir(tmp_path) / "observation-filter.md").write_text(oversize)
 
         with caplog.at_level(logging.WARNING):
-            loaded = _load_schema_text(tmp_path, "observation-filter.md")
+            loaded = _load_schema_text(_wiki(tmp_path), "observation-filter.md")
 
         assert len(loaded) == _SCHEMA_FRAGMENT_MAX_CHARS  # truncated, not dropped
         assert loaded  # degrade, do not vanish
@@ -82,7 +87,7 @@ class TestCap:
         assert str(_SCHEMA_FRAGMENT_MAX_CHARS + 500) in msg  # the offending size
 
     def test_absent_fragment_returns_empty(self, tmp_path: Path) -> None:
-        assert _load_schema_text(tmp_path, "observation-filter.md") == ""
+        assert _load_schema_text(_wiki(tmp_path), "observation-filter.md") == ""
 
 
 class TestDefang:
@@ -109,6 +114,23 @@ class TestDefang:
         assert user_msg.count("</user_document>") == 1
         # The fragment's forged markers were neutralized in-place.
         assert "(user_document)" in user_msg
+
+    def test_a_wiki_argument_the_seam_refuses_yields_no_filter_section(
+        self, tmp_path: Path, content_reader
+    ) -> None:
+        """A store and a ``wiki_root=`` together are refused by the seam; the classify
+        prompt then carries no observation filter instead of raising."""
+        (_schema_dir(tmp_path) / "observation-filter.md").write_text("## Always Capture\n")
+        params = tier2_request_params(
+            _make_raw("real untrusted content", content_reader=content_reader),
+            matched_names=[],
+            valid_types=["person"],
+            valid_tags=[],
+            valid_access=["internal"],
+            store=_wiki(tmp_path),
+            wiki_root=tmp_path,
+        )
+        assert "Observation filter" not in params["messages"][0]["content"]
 
     def test_entity_template_fragment_is_defanged(self, tmp_path: Path) -> None:
         (_schema_dir(tmp_path) / "_entity-template.md").write_text(

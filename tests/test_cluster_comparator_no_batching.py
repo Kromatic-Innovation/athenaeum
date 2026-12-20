@@ -35,6 +35,7 @@ from unittest.mock import MagicMock
 from athenaeum.cluster_comparator import planned_pair_count, run_cluster_comparator
 from athenaeum.comparator import ContentRelation
 from athenaeum.models import AutoMemoryFile
+from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 
 _AUTO_ON: dict[str, object] = {"librarian": {}}
@@ -110,7 +111,7 @@ def test_run_cluster_comparator_issues_one_gate2_call_per_pair_not_one_per_clust
             client,
             config=_AUTO_ON,
             cluster_id="cluster-1",
-            wiki_root=tmp_path,
+            store=resolve_store_arg(tmp_path, "wiki_root").store,
             lock=lock,
         )
 

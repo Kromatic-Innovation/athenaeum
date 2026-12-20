@@ -312,6 +312,7 @@ def test_contact_orphan_fact_prune_replans_on_conflict(
         apply_contact_record_repair,
         plan_contact_record_repair,
     )
+    from athenaeum.storage import as_store
     from tests.test_contact_record_fold import CANON, _page
 
     _page(tmp_path / "wiki", f"{CANON}-casey-lee.md", CANON, "Casey Lee")
@@ -329,7 +330,7 @@ def test_contact_orphan_fact_prune_replans_on_conflict(
             "  source: script:example",
         ],
     )
-    plan = plan_contact_record_repair(tmp_path, root)
+    plan = plan_contact_record_repair(as_store(tmp_path), root)
     attempts = _inject_before_put(monkeypatch, record, _append(record, "added meanwhile\n"))
 
     result = apply_contact_record_repair(plan, root)

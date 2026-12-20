@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -38,6 +39,15 @@ from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.off_corpus import off_corpus_store
 from athenaeum.storage import as_store
 from athenaeum.storage.filestore import StoreKey
+
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
+
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
@@ -263,7 +273,7 @@ class TestAC2AnswersLaneClassification:
         off_corpus_dir = tmp_path / "off-corpus-store"
         cfg = _off_corpus_config_dict(off_corpus_dir)
 
-        count = ingest_answers(pending_path, raw_root, config=cfg)
+        count = ingest_answers(pending_path, _kstore(raw_root), config=cfg)
         assert count == 1
 
         assert not (raw_root / "answers").exists() or not list(
@@ -300,7 +310,7 @@ class TestAC2AnswersLaneClassification:
             encoding="utf-8",
         )
 
-        count = ingest_answers(pending_path, raw_root)
+        count = ingest_answers(pending_path, _kstore(raw_root))
         assert count == 1
         answer_files = list((raw_root / "answers").glob("*.md"))
         assert len(answer_files) == 1
@@ -334,7 +344,7 @@ class TestAC2AnswersLaneClassification:
 
         report = IngestAnswersReport()
         with caplog.at_level(logging.ERROR, logger="athenaeum.answers"):
-            count = ingest_answers(pending_path, raw_root, report=report)
+            count = ingest_answers(pending_path, _kstore(raw_root), report=report)
 
         assert count == 0, "a refused answer is not ingested"
         assert report.erasure_refused == 1

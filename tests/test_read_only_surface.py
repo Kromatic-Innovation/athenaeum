@@ -338,7 +338,8 @@ class TestEveryWritePathRefuses:
             kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
         )
         out = librarian.tier0_structured_upsert(
-            raw, index, kb / "wiki", ["recipe", "concept"], config=cfg
+            raw, index, resolve_store_arg(kb / "wiki", "wiki_root").store,
+            ["recipe", "concept"], config=cfg,
         )
         assert out is not None and out.status == "refused"
         assert out.reason == "read-only-surface"

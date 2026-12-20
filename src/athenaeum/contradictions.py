@@ -293,9 +293,6 @@ def _get_model(config: dict[str, object] | None = None) -> str:
 def _parse_response(
     text: str,
     members: list[AutoMemoryFile],
-    *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ContradictionResult:
     """Parse the detector's JSON output into a :class:`ContradictionResult`.
 
@@ -306,10 +303,6 @@ def _parse_response(
     - ``conflict_type`` values outside the allowed literal -- falls back to
       ``detected=False`` with a warning.
     """
-    # The observation sink no longer takes a directory (athenaeum#3954); the seam
-    # still validates the store arguments, so a refused one raises as before.
-    if store is not None or wiki_root is not None:
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     payload = extract_json_object(text)
     if payload is None:
         log.warning(
@@ -393,9 +386,6 @@ def detect_contradictions(
     client: "LLMBackend | None",
     config: dict[str, object] | None = None,
     usage: TokenUsage | None = None,
-    *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> ContradictionResult:
     """Run one detector call against a cluster; return the structured result.
 
@@ -553,4 +543,4 @@ def detect_contradictions(
             rationale="detector-malformed-response",
         )
 
-    return _parse_response(text, cluster_members, store=store, wiki_root=wiki_root)
+    return _parse_response(text, cluster_members)

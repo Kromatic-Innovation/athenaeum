@@ -1958,7 +1958,7 @@ class TestRecallPushMetricsInstrumentation:
         # Issue athenaeum#980 AC4: record_push's production call site now passes
         # wiki_root=, so the record lands behind the seam, not in cache_dir —
         # the read must match with the same wiki_root= to find it.
-        rows = push_metrics.read_push_records(cache_dir=cache_dir, wiki_root=wiki_dir)
+        rows = push_metrics.read_push_records(cache_dir=cache_dir)
         assert len(rows) == 1
         assert rows[0]["session_id"] == "test-session-734"
         assert rows[0]["pushed_count"] >= 1
@@ -1986,7 +1986,7 @@ class TestRecallPushMetricsInstrumentation:
 
         recall_search(wiki_dir, "Acme", search_backend="keyword", cache_dir=cache_dir)
 
-        rows = push_metrics.read_push_records(cache_dir=cache_dir, wiki_root=wiki_dir)
+        rows = push_metrics.read_push_records(cache_dir=cache_dir)
         assert len(rows) == 1
         assert rows[0]["session_id"] == "win-code"
 
@@ -2003,7 +2003,7 @@ class TestRecallPushMetricsInstrumentation:
 
         recall_search(wiki_dir, "Acme", search_backend="keyword", cache_dir=cache_dir)
 
-        rows = push_metrics.read_push_records(cache_dir=cache_dir, wiki_root=wiki_dir)
+        rows = push_metrics.read_push_records(cache_dir=cache_dir)
         assert len(rows) == 1
         assert rows[0]["session_id"] == "legacy-fallback"
 
@@ -2026,7 +2026,7 @@ class TestRecallPushMetricsInstrumentation:
         out_off = recall_search(
             wiki_dir, "Acme", search_backend="keyword", cache_dir=cache_off
         )
-        assert push_metrics.read_push_records(cache_dir=cache_off, wiki_root=wiki_dir) == []
+        assert push_metrics.read_push_records(cache_dir=cache_off) == []
 
         cache_on = tmp_path / "cache_on"
         monkeypatch.delenv("ATHENAEUM_PUSH_METRICS_ENABLED", raising=False)
@@ -2035,7 +2035,7 @@ class TestRecallPushMetricsInstrumentation:
         )
 
         assert out_on == out_off
-        assert push_metrics.read_push_records(cache_dir=cache_on, wiki_root=wiki_dir) != []
+        assert push_metrics.read_push_records(cache_dir=cache_on) != []
 
     def test_no_push_record_when_no_session_id(
         self, wiki_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2145,8 +2145,8 @@ class TestRecallPushMetricsInstrumentation:
         expected_short_tokens = estimate_tokens(short_block)
         expected_long_tokens = estimate_tokens(long_block)
 
-        short_rows = push_metrics.read_push_records(cache_dir=cache_short, wiki_root=wiki)
-        long_rows = push_metrics.read_push_records(cache_dir=cache_long, wiki_root=wiki)
+        short_rows = push_metrics.read_push_records(cache_dir=cache_short)
+        long_rows = push_metrics.read_push_records(cache_dir=cache_long)
         assert len(short_rows) == 1
         assert len(long_rows) == 1
         short_cost = short_rows[0]["items"][0]["token_cost"]

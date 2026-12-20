@@ -37,6 +37,7 @@ from athenaeum.cluster_comparator import (
     run_cluster_comparator,
 )
 from athenaeum.models import AutoMemoryFile, TokenUsage
+from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import page_id_for_path
 
@@ -220,7 +221,7 @@ class TestT1NotArmed:
                 _comparator_client(),
                 config=_COMPARATOR_ON,
                 cluster_id="c1",
-                wiki_root=tmp_path,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
                 lock=lock,
             )
 
@@ -247,7 +248,7 @@ class TestT1NotArmed:
                 config=_COMPARATOR_ON,  # comparator on, T1 knob absent -> off
                 cluster_id="c1",
                 screen=_screen_ctx(tmp_path),
-                wiki_root=tmp_path,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
                 lock=lock,
             )
 
@@ -326,7 +327,7 @@ class TestT1Armed:
                 config=_COMPARATOR_ON_T1_ON,
                 cluster_id="c1",
                 screen=_screen_ctx(tmp_path, client=t1_client),
-                wiki_root=tmp_path,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
                 lock=lock,
             )
 
@@ -354,7 +355,7 @@ class TestT1Armed:
                 usage=TokenUsage(),
                 cluster_id="c1",
                 screen=_screen_ctx(tmp_path, client=MagicMock()),
-                wiki_root=tmp_path,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
                 lock=lock,
             )
 
@@ -411,7 +412,7 @@ class TestT1Armed:
                 config=_COMPARATOR_ON_T1_ON,
                 cluster_id="c1",
                 screen=_screen_ctx(tmp_path, client=_t1_passup_client()),
-                wiki_root=scope.parent,
+                store=resolve_store_arg(scope.parent, "wiki_root").store,
                 lock=lock,
             )
 

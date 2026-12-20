@@ -1303,7 +1303,6 @@ def build_audit_report(
     run is exactly "call this function and print the report" — no code
     path unique to dry-run exists to drift from what apply sees.
     """
-    wiki_dir = store.directory("wiki", location=location)
     from athenaeum.config import resolve_audit_date_fill
 
     date_fill = resolve_audit_date_fill(config)
@@ -1393,13 +1392,13 @@ def build_audit_report(
         ]
         meta_by_identity = {identity: (meta, body) for identity, _p, meta, body in pages}
         if pages:
-            # wiki_root is passed here (batch path only, per ceiling_tripped's
+            # store is passed here (batch path only, per ceiling_tripped's
             # own docstring / issue athenaeum#1147): only the batch submit path
             # can leave outstanding server-side reservations uncounted by
             # `usage` alone. The per-page branch below omits it, matching
             # every pre-athenaeum#1147 / non-batch call site.
             _ceiling = spend.ceiling_tripped(
-                usage, provider=resolved_provider, config=config, wiki_root=wiki_dir
+                usage, provider=resolved_provider, config=config, store=store
             )
             if _ceiling is not None:
                 log.error(
@@ -1458,7 +1457,6 @@ def build_audit_report(
             provider=resolved_provider,
             files_processed=len(report.audited),
             config=config,
-            wiki_root=wiki_dir,
         )
 
     return report

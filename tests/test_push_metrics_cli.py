@@ -789,7 +789,7 @@ def _isolated_cache_and_path(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def _read_hook_ledger_row(cache_dir: Path, knowledge_root: Path) -> dict:
-    rows = push_metrics.read_push_records(cache_dir=cache_dir, wiki_root=knowledge_root / "wiki")
+    rows = push_metrics.read_push_records(cache_dir=cache_dir)
     assert len(rows) == 1, f"expected exactly one row, got {rows}"
     return rows[0]
 
@@ -866,13 +866,9 @@ def test_cache_dir_alone_does_not_leak_into_the_live_wiki_root(
     stand-in reproduces "the operator only passed --cache-dir" without ever
     touching a real ``~/knowledge``.
 
-    AC2, observed verbatim (see PR description for the actual transcript):
-    with the athenaeum#1512 CLI-side fix reverted (``_resolve_record_wiki_root``
-    deleted, ``record`` calling the shared ``_resolve_wiki_root(args)``
-    directly like every other subcommand), this exact test FAILS — the
-    write lands at ``<live_stand_in>/wiki/_push_records.jsonl``, outside the
-    scratch tree, and ``live_ledger.exists()`` is ``True``. With the fix
-    restored, it passes.
+    ``record`` no longer resolves a wiki root at all (athenaeum#1591 left one location,
+    the cache dir), so the write lands under the scratch cache dir whatever ``--path``
+    is, and nothing is created at the live stand-in.
     """
     live_stand_in = tmp_path / "live-knowledge-stand-in"
     monkeypatch.setattr("athenaeum._cmd_push_metrics.DEFAULT_KNOWLEDGE_ROOT", live_stand_in)
@@ -1065,9 +1061,7 @@ def test_record_no_session_id_anywhere_is_an_honest_noop(
     payload = json.loads(out)
     assert payload["wrote"] is False
     assert payload["path"] == str(push_metrics.push_records_path(cache_dir))
-    assert push_metrics.read_push_records(
-        cache_dir=cache_dir, wiki_root=knowledge_root / "wiki"
-    ) == []
+    assert push_metrics.read_push_records(cache_dir=cache_dir) == []
 
 
 def test_record_survives_an_unwritable_ledger_path(tmp_path: Path) -> None:

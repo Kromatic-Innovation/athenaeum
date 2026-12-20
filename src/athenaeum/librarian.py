@@ -3296,8 +3296,8 @@ def _apply_tier3_results(
             _retain_raw_on_read_only(result, ReadOnlySurfaceError(_ro_refusal))
             continue
         if not admit_page_write(
-            _fwd(store, wiki_root), _update_path, _update_content, index=index, config=config,
-            source="tier3-merge",
+            _wres.store, _update_path, _update_content, index=index, config=config,
+            source="tier3-merge", location=_wres.location,
         ):
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
@@ -3335,7 +3335,7 @@ def _apply_tier3_results(
     # Purely deterministic and offline -- no LLM call, no network, no metered
     # spend (athenaeum#1576 AC6). Existing ``related:`` rows (the oversize-split
     # ``split-from``/``split-into`` pairs) are preserved, never replaced.
-    stamp_related_edges(new_entities, relatedness_run_index(wiki_root))
+    stamp_related_edges(new_entities, relatedness_run_index(_wres.store, location=_wres.location))
 
     # Resolve each entity's target surface up front (athenaeum#2618): a class
     # mapped to a non-indexed surface raises BEFORE any create is written.
@@ -3442,12 +3442,13 @@ def _apply_tier3_results(
         # Store-boundary link guard (athenaeum#2619): refuse a page that links
         # to a page on a more private surface than the one it lands on.
         if not admit_page_write(
-            _fwd(store, wiki_root),
+            _wres.store,
             page_path,
             rendered,
             index=index,
             config=config,
             source="tier3-create",
+            location=_wres.location,
         ):
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
@@ -3799,7 +3800,8 @@ def process_one(
     # applied is REFUSED: recorded as skipped, left on disk, and never passed
     # on to the uid-bind path or the LLM tiers.
     su_outcome = tier0_structured_upsert(
-        raw, index, _fwd(store, wiki_root), valid_types, config=config, dry_run=dry_run
+        raw, index, _wres.store, valid_types, config=config, dry_run=dry_run,
+        location=_wres.location,
     )
     if su_outcome is not None:
         if su_outcome.status == STRUCTURED_UPSERT_REFUSED:
@@ -5979,10 +5981,14 @@ def _quarantine_and_surface(
     retry-eligible).
     """
     try:
+        wiki_res = _wiki_res(ctx)
+        raw_res = _raw_res(ctx)
         record = _quarantine_file(
             raw,
-            wiki_root=ctx.wiki_root,
-            raw_root=ctx.raw_root,
+            wiki_store=wiki_res.store,
+            raw_store=raw_res.store,
+            location=wiki_res.location,
+            raw_location=raw_res.location,
             bound=bound,
             detail=detail,
             violations=int(entry.get("violations", 0)),
@@ -6053,9 +6059,11 @@ def _handle_bound_violation(
     entry = candidates.get(raw.ref)
     if entry and entry.get("history") and bound in ("llm_calls", "wall_clock"):
         try:
+            wiki_res = _wiki_res(ctx)
             _record_quarantine_attempt(
                 raw,
-                wiki_root=ctx.wiki_root,
+                wiki_store=wiki_res.store,
+                location=wiki_res.location,
                 attempt={**entry["history"][-1], "max_attempts": max_attempts},
             )
         except Exception:
@@ -11162,7 +11170,6 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     run_type=ctx.run_type or spend.RUN_TYPE_LIBRARIAN,
                     default_provider=ctx.provider,
                     files_processed=ctx.processed_count,
-                    wiki_root=_wiki_arg(ctx),
                 )
                 open_store(ctx.config, ctx.knowledge_root).snapshot(
                     f"librarian: partial run (interrupted after {ctx.processed_count} "
@@ -11642,7 +11649,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 # spilled a large batch earlier must not then
                                 # spend the rest of the day's allowance
                                 # synchronously as if that batch were free.
-                                wiki_root=_wiki_arg(ctx),
+                                store=_wiki_res(ctx).store,
                             )
                             if _ceiling is not None:
                                 log.error(
@@ -13673,7 +13680,7 @@ def _format_budget_window_spend(ctx: "RunContext") -> str | None:
         is_subscription = (
             spend.ledger_provider(ctx.provider) == spend.PROVIDER_CLAUDE_CLI
         )
-        ledger_path = spend.resolve_ledger_path(ctx.config, wiki_root=_wiki_arg(ctx))
+        ledger_path = spend.resolve_ledger_path(ctx.config)
         today = spend.spend_today(ledger_path, config=ctx.config)
         if is_subscription:
             token_cap = resolve_spend_max_tokens_per_day(ctx.config)
@@ -13917,7 +13924,6 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             run_type=ctx.run_type or spend.RUN_TYPE_LIBRARIAN,
             default_provider=ctx.provider,
             files_processed=ctx.files_processed_count,
-            wiki_root=_wiki_arg(ctx),
         )
         if not _ledger_written and (
             ctx.usage.api_calls > 0 or ctx.usage.total_tokens > 0
@@ -14174,7 +14180,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                     discover_raw_files(_raw_arg(ctx), ctx.config, reader=ctx.content_reader())
                 ),
                 ledger_records=spend.read_ledger(
-                    spend.resolve_ledger_path(ctx.config, wiki_root=_wiki_arg(ctx))
+                    spend.resolve_ledger_path(ctx.config)
                 ),
                 warn_days=resolve_drain_warn_days(ctx.config),
                 this_run_files=ctx.files_processed_count,
@@ -16733,8 +16739,15 @@ def session_end(
     if session and not dry_run:
         from athenaeum import push_metrics
 
+        # Keep the wiki's location: a surface wiki's page texts are its own,
+        # not the default wiki's (athenaeum#3919).
+        reference_res = _storage.resolve_store_arg(_fwd(wiki_store, wiki_root), "wiki_root")
         push_metrics.run_reference_determination(
-            session, cache_dir=cache_dir, config=config, wiki_root=_fwd(wiki_store, wiki_root)
+            session,
+            cache_dir=cache_dir,
+            config=config,
+            store=reference_res.store,
+            location=reference_res.location,
         )
 
     # Issue athenaeum#1728: stamp the live-session-guard marker for this session's
@@ -16778,7 +16791,8 @@ def session_end(
     from athenaeum import push_metrics
 
     liveness = push_metrics.check_sidecar_liveness(
-        cache_dir=cache_dir, wiki_root=_fwd(wiki_store, wiki_root)
+        cache_dir=cache_dir,
+        store=_storage.resolve_store_arg(_fwd(wiki_store, wiki_root), "wiki_root").store,
     )
     # athenaeum#1592: STALE is warned exactly like FAIL — a ledger that has
     # stopped advancing is the same "fail loud" case as one whose recent

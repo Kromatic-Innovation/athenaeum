@@ -2893,9 +2893,7 @@ def _recall_via_backend(
                 hits=_pushed_hits,
                 session_attribution=attribution.attribution,
             )
-            push_metrics.record_push(
-                record, cache_dir=cache_dir, config=config, wiki_root=wiki_path
-            )
+            push_metrics.record_push(record, cache_dir=cache_dir, config=config)
     except Exception:  # recall must never fail over telemetry
         log.debug("push-metrics: push-record instrumentation failed", exc_info=True)
 

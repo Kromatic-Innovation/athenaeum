@@ -360,7 +360,6 @@ def classify_residual(
         response_text,
     )
 
-    wiki_path = store.directory("wiki") if store is not None else None
     decisions: dict[Path, str] = {}
     calls = 0
     rejected = 0
@@ -454,7 +453,6 @@ def classify_residual(
                 provider=provider,
                 session_id=session_id,
                 config=config,
-                wiki_root=wiki_path,
             )
 
         parsed = extract_json_array(response_text(response)) or []

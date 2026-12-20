@@ -35,6 +35,7 @@ from athenaeum.storage import (
     open_store,
     page_write_root_for_class,
     resolve_indexed_surfaces,
+    resolve_store_arg,
 )
 
 
@@ -257,7 +258,8 @@ class TestStructuredUpsertStaysWhereLocated:
             [s for s in resolve_indexed_surfaces(tmp_path, cfg, indexed_roots=[])],
             reader=content_reader,
         )
-        outcome = tier0_structured_upsert(raw, index, tmp_path / "wiki", {"recipe"}, config=cfg)
+        wiki_store = resolve_store_arg(tmp_path / "wiki", "wiki_root").store
+        outcome = tier0_structured_upsert(raw, index, wiki_store, {"recipe"}, config=cfg)
         assert outcome is not None
         meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))
         assert "extra" in meta["tags"]

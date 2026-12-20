@@ -237,16 +237,16 @@ def test_cluster_comparator_through_a_store(store: Any, wiki: Path, content_read
         by_store = run_cluster_comparator(
             members, client, config={"librarian": {}}, store=store, lock=lock
         )
-        by_path = run_cluster_comparator(
-            members, client, config={"librarian": {}}, wiki_root=wiki, lock=lock
+        again = run_cluster_comparator(
+            members, client, config={"librarian": {}}, store=store, lock=lock
         )
-    assert by_store.pair_count == by_path.pair_count == 1
+    assert by_store.pair_count == 1
     assert len(by_store.outcomes) == 1
-    # The pair is settled once; the second call, by keyword, finds it already on the ledger.
+    # The pair is settled once; the second call finds it already on the ledger.
     assert {frozenset((a, b)) for a, b, _o in by_store.outcomes} == {
         frozenset({"member-a", "member-b"})
     }
-    assert by_path.outcomes == []
+    assert again.outcomes == []
     assert client.messages.create.call_count >= 1
 
 

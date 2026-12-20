@@ -262,8 +262,7 @@ def disagreement_rate(
     :func:`athenaeum.calibration.default_acceptance_rubber_stamp_rate`'s
     own ``None``-until-reviewed contract.
     """
-    wiki = _wiki_arg(store, location, store.directory("wiki", location=location))
-    bucket = calibration_summary(wiki).get(tier)
+    bucket = calibration_summary(store, location=location).get(tier)
     if not bucket or bucket.get("reviewed", 0) <= 0:
         return None
     return bucket["overturned"] / bucket["reviewed"]
@@ -336,7 +335,7 @@ def draft_auto_apply_threshold_proposal(
     if proposed >= current:
         return None
 
-    bucket = calibration_summary(wiki).get(tier, {})
+    bucket = calibration_summary(store, location=location).get(tier, {})
     item_id = proposal_item_id(action, current, proposed)
     return AutoApplyThresholdProposalDraft(
         id=item_id,
@@ -483,9 +482,8 @@ def attribution_overturn_rate(
     None-until-reviewed contract (an unreviewed sample asserts nothing
     about accuracy).
     """
-    wiki = _wiki_arg(store, location, store.directory("wiki", location=location))
     bucket = (
-        calibration_summary(wiki)
+        calibration_summary(store, location=location)
         .get(ATTRIBUTION_TIER_NAME, {})
         .get("by_class", {})
         .get(question_class)
@@ -617,7 +615,7 @@ def draft_attribution_threshold_proposal(
         return None  # exactly at the target: no change warranted
 
     bucket = (
-        calibration_summary(wiki)
+        calibration_summary(store, location=location)
         .get(ATTRIBUTION_TIER_NAME, {})
         .get("by_class", {})
         .get(question_class, {})

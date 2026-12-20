@@ -40,8 +40,6 @@ them; neither imports this one back.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
-from pathlib import Path
 from typing import Any, Callable
 
 from athenaeum import bounce_divergence, do_not_email_divergence
@@ -64,7 +62,9 @@ class FieldSpec:
     wiki_key: str
     join_key: str
     allowance: str
-    compute: Callable[[Any, Path, date | None], Any]
+    #: ``(store, contacts_root, as_of, location=None) -> report``; *location* names the
+    #: wiki's location in *store* (``None``: its default wiki).
+    compute: Callable[..., Any]
     exceeds_allowance: Callable[[Any], bool]
     is_complete: Callable[[Any], bool]
     render_report: Callable[[Any], str]
@@ -121,8 +121,10 @@ _register(
             "evidence-class asymmetry, docs/design/bounce-surface-convergence.md); "
             "pii marks with no wiki entry are NOT tolerated (zero)."
         ),
-        compute=lambda store, contacts_root, as_of: bounce_divergence.compute_divergence(
-            store, contacts_root, as_of=as_of
+        compute=lambda store, contacts_root, as_of, location=None: (
+            bounce_divergence.compute_divergence(
+                store, contacts_root, as_of=as_of, location=location
+            )
         ),
         exceeds_allowance=_bounced_exceeds_allowance,
         is_complete=lambda report: report.complete,
@@ -142,8 +144,10 @@ _register(
             "excluded surface); marked_on_excluded_not_wiki is NOT "
             "tolerated (zero)."
         ),
-        compute=lambda store, contacts_root, as_of: (
-            do_not_email_divergence.compute_do_not_email_divergence(store, contacts_root)
+        compute=lambda store, contacts_root, as_of, location=None: (
+            do_not_email_divergence.compute_do_not_email_divergence(
+                store, contacts_root, location=location
+            )
         ),
         exceeds_allowance=_do_not_email_exceeds_allowance,
         is_complete=lambda report: report.complete,
