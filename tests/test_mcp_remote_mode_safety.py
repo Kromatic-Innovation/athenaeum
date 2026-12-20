@@ -54,6 +54,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import resolve_store_arg
 
 #: Session-id variables ``push_metrics.resolve_session_id`` reads. Cleared or
 #: set explicitly by :func:`_claude_session_env` — never inherited, or a
@@ -636,7 +637,7 @@ class TestConcurrentRememberAndRecall:
             at_the_door.wait(timeout=JOIN_TIMEOUT_S)
             mcp_server._refresh_extra_root_index(
                 "fts5",
-                wiki_root=corpus / "wiki",
+                store=resolve_store_arg(corpus / "wiki", "wiki_root").store,
                 cache_dir=corpus.parent / "cache",
                 config=_config("raw/remote-session"),
             )

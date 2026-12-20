@@ -327,7 +327,7 @@ class TestAC3RecallShowsTheLink:
         fm_a = _read_meta(subject_a)
         lines, rendered_uids = _render_relation_lines(
             fm_a,
-            names=_LinkNameIndex(wiki),
+            names=_LinkNameIndex(_wiki_store(wiki)),
             enforce_recallable=False,
             config=None,
             sub_pages_cap=10,
@@ -353,7 +353,7 @@ class TestAC3RecallShowsTheLink:
         fm_shared = _read_meta(shared_path)
         lines, rendered_uids = _render_relation_lines(
             fm_shared,
-            names=_LinkNameIndex(wiki),
+            names=_LinkNameIndex(_wiki_store(wiki)),
             enforce_recallable=False,
             config=None,
             sub_pages_cap=10,

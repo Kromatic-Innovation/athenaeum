@@ -120,7 +120,9 @@ def test_corpus_relative_saved_reply_store_matches_path(store: Any, tmp_path: Pa
     raw = tmp_path / "raw"
     (raw / "s").mkdir(parents=True)
     result = f"Saved to {raw / 's' / 'n.md'}"
-    assert _corpus_relative_saved_reply(result, store) == _corpus_relative_saved_reply(result, raw)
+    assert _corpus_relative_saved_reply(result, store) == _corpus_relative_saved_reply(
+        result, resolve_store_arg(raw, "raw_root").store
+    )
     assert _corpus_relative_saved_reply(result, store) == "Saved to raw/s/n.md"
 
 

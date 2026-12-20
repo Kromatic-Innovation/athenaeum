@@ -37,7 +37,7 @@ import pytest
 
 from athenaeum import mcp_server, pii
 from athenaeum.mcp_server import recall_search
-from athenaeum.storage import content_reader_for
+from athenaeum.storage import content_reader_for, resolve_store_arg
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -235,7 +235,7 @@ class TestJoinReusesTheAssemblySeam:
         block = mcp_server._excluded_block_for_hit(
             page,
             {"uid": "alex", "type": "person"},
-            wiki_root=tmp_path / "wiki",
+            store=resolve_store_arg(tmp_path / "wiki", "wiki_root").store,
             config=EXCLUDED_CONFIG,
             indexes={},
             usage_classes=None,
@@ -300,7 +300,7 @@ class TestPageClassToSurfaceClassMapping:
         block = mcp_server._excluded_block_for_hit(
             page,
             {"uid": "atlas", "type": "project"},
-            wiki_root=knowledge / "wiki",
+            store=resolve_store_arg(knowledge / "wiki", "wiki_root").store,
             config=EXCLUDED_CONFIG,
             indexes={},
             usage_classes=None,

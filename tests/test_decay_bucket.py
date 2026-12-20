@@ -57,7 +57,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.rules import CorrectionSpec, build_correction_record
-from athenaeum.storage import as_store
+from athenaeum.storage import as_store, resolve_store_arg
 
 # ---------------------------------------------------------------------------
 # AC1 (boundary primitives): coerce_bucket / parse_bucket
@@ -513,7 +513,9 @@ class TestReorderHitsByCurrency:
         self._write(wiki, "stale", bucket="daily", valid_until="2020-01-01")
         self._write(wiki, "fresh", bucket=None, valid_until=None)
         hits = [("stale.md", "stale", 5.0), ("fresh.md", "fresh", 1.0)]
-        reordered = _reorder_hits_by_currency(hits, wiki_root=wiki, indexed_roots=[])
+        reordered = _reorder_hits_by_currency(
+            hits, store=resolve_store_arg(wiki, "wiki_root").store, indexed_roots=[]
+        )
         assert [h[0] for h in reordered] == ["fresh.md", "stale.md"]
 
     def test_no_bucket_anywhere_is_a_no_op(self, tmp_path: Path) -> None:
@@ -524,7 +526,9 @@ class TestReorderHitsByCurrency:
         self._write(wiki, "a", bucket=None, valid_until=None)
         self._write(wiki, "b", bucket=None, valid_until=None)
         hits = [("a.md", "a", 5.0), ("b.md", "b", 1.0)]
-        reordered = _reorder_hits_by_currency(hits, wiki_root=wiki, indexed_roots=[])
+        reordered = _reorder_hits_by_currency(
+            hits, store=resolve_store_arg(wiki, "wiki_root").store, indexed_roots=[]
+        )
         assert reordered == hits
 
 

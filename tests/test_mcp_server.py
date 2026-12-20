@@ -16,6 +16,7 @@ from athenaeum.mcp_server import (
     remember_write,
 )
 from athenaeum.search import score_keyword_page, tokenize_keyword_query
+from athenaeum.storage import resolve_store_arg
 
 # ---------------------------------------------------------------------------
 # Tokenizer
@@ -1601,7 +1602,10 @@ class TestRecallUncompiledClaudeSessionNotes:
         assert result.startswith("Saved to")
 
         _refresh_extra_root_index(
-            search_backend, wiki_root=wiki, cache_dir=cache, config=None
+            search_backend,
+            store=resolve_store_arg(wiki, "wiki_root").store,
+            cache_dir=cache,
+            config=None,
         )
         indexed_roots = resolve_extra_intake_roots(knowledge)
         out = recall_search(
@@ -1720,7 +1724,9 @@ class TestRecallUncompiledClaudeSessionNotes:
             "zephyr launch code zephyr launch code. zephyr launch code confirmed.",
             sources="user-stated:test",
         )
-        _refresh_extra_root_index("fts5", wiki_root=wiki, cache_dir=cache, config=None)
+        _refresh_extra_root_index(
+            "fts5", store=resolve_store_arg(wiki, "wiki_root").store, cache_dir=cache, config=None
+        )
         indexed_roots = resolve_extra_intake_roots(knowledge)
 
         # Confirm the raw note really does outscore the wiki page on pure
@@ -1759,7 +1765,9 @@ class TestRecallUncompiledClaudeSessionNotes:
         )
         raw_path = Path(result.split("Saved to ")[1])
 
-        _refresh_extra_root_index("fts5", wiki_root=wiki, cache_dir=cache, config=None)
+        _refresh_extra_root_index(
+            "fts5", store=resolve_store_arg(wiki, "wiki_root").store, cache_dir=cache, config=None
+        )
         indexed_roots = resolve_extra_intake_roots(knowledge)
         before = recall_search(
             wiki,
@@ -1849,7 +1857,9 @@ class TestRecallUncompiledClaudeSessionNotes:
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
         remember_write(raw, "A new note.", sources="user-stated:test")
-        _refresh_extra_root_index("fts5", wiki_root=wiki, cache_dir=cache, config=None)
+        _refresh_extra_root_index(
+            "fts5", store=resolve_store_arg(wiki, "wiki_root").store, cache_dir=cache, config=None
+        )
 
         after = json.loads(manifest_path.read_text(encoding="utf-8"))
         assert after["last_full_rehash_at"] == stale_timestamp, (
