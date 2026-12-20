@@ -349,7 +349,7 @@ PAGE_RECOMPILE_NOT_AVAILABLE = "not available"
 #: Issue athenaeum#2547 gave two of the three a producer, and athenaeum#2549
 #: the third: ``plans_awaiting_approval``, ``nights_since_progress`` and
 #: ``applied_last_7_days`` are all filled from the page-recompile ledger
-#: whenever :func:`build_page_recompile_backlog` is given a *wiki_root* AND
+#: whenever :func:`build_page_recompile_backlog` is given a *store* AND
 #: that ledger exists. Every one of the three still reports ``None`` when it
 #: does not -- "nothing has ever proposed (or applied) a plan" and "the
 #: queue is empty (or nothing applied this week)" are different facts, and
@@ -395,13 +395,13 @@ def _clamped_flag_bytes(warn_bytes: int, flag_bytes: int) -> int:
 
 
 def scan_page_backlog(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
+    location: str | None = None,
     warn_bytes: int | None = None,
     flag_bytes: int | None = None,
     threshold_chars: int,
     ceiling_chars: int,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> PageSizeWalk:
     """ONE walk of ``wiki/*.md`` producing BOTH page-size reports (issue
     athenaeum#2536 AC3).
@@ -423,10 +423,7 @@ def scan_page_backlog(
     :func:`athenaeum.page_recompile.sort_candidates`, identical to the
     standalone scan's.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    wiki_dir = store.directory("wiki", location=location)
     bucket_bytes = warn_bytes is not None and flag_bytes is not None
     if warn_bytes is not None and flag_bytes is not None:
         flag_bytes = _clamped_flag_bytes(warn_bytes, flag_bytes)
@@ -436,10 +433,10 @@ def scan_page_backlog(
     blocked: list[BlockedPage] = []
     if not dir_view(wiki_dir).present():
         return PageSizeWalk(pages_warn, pages_flag, CandidateScan((), ()))
-    for page_name in _top_level_page_names(wiki_dir):
+    for page_name in _top_level_page_names(store, location=location):
         fpath = wiki_dir / page_name
         try:
-            text = _top_level_page_text(wiki_dir, page_name)
+            text = _top_level_page_text(store, page_name, location=location)
         except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             # The candidate scan REPORTS an unreadable page (athenaeum#2534
             # AC2) where the byte buckets silently skip it; preserve both
@@ -475,8 +472,8 @@ def build_page_recompile_backlog(
     *,
     threshold_chars: int,
     ceiling_chars: int,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
 ) -> dict[str, object]:
     """The issue athenaeum#2536 backlog block, as one JSON-native dict.
 
@@ -495,11 +492,11 @@ def build_page_recompile_backlog(
     * ``blocked`` / ``blocked_by_reason`` -- pages the pass cannot act on,
       with a count per reason (AC1).
     * the :data:`PAGE_RECOMPILE_PENDING_FIELDS`, which the candidate scan
-      cannot produce. With *wiki_root* given (issues athenaeum#2547 AC9,
+      cannot produce. With *store* given (issues athenaeum#2547 AC9,
       athenaeum#2549 AC6), ``plans_awaiting_approval``, ``nights_since_progress``
       and ``applied_last_7_days`` are all read off the page-recompile
       ledger; each stays ``None`` when that ledger has nothing to say.
-      Without *wiki_root* all three are ``None``, which is what every
+      Without *store* all three are ``None``, which is what every
       pre-athenaeum#2547 caller gets.
     * ``pages`` / ``blocked_pages`` -- the page NAMES behind the counts.
       :func:`format_status` prints them only under its ``verbose`` flag
@@ -533,7 +530,7 @@ def build_page_recompile_backlog(
     }
     for field in PAGE_RECOMPILE_PENDING_FIELDS:
         block[field] = None
-    if store is not None or wiki_root is not None:
+    if store is not None:
         # Issue athenaeum#2547 AC9. Wrapped: the backlog block is a status
         # read, and a torn or unreadable ledger must degrade to "not
         # available" rather than break `athenaeum status`.
@@ -544,26 +541,21 @@ def build_page_recompile_backlog(
                 plans_awaiting_approval,
             )
 
-            res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
             block["plans_awaiting_approval"] = plans_awaiting_approval(
-                res.store, location=res.location
+                store, location=location
             )
-            block["nights_since_progress"] = nights_since_progress(
-                res.store, location=res.location
-            )
-            block["applied_last_7_days"] = applied_last_7_days(
-                res.store, location=res.location
-            )
+            block["nights_since_progress"] = nights_since_progress(store, location=location)
+            block["applied_last_7_days"] = applied_last_7_days(store, location=location)
         except Exception as exc:  # noqa: BLE001 - status must never raise
             log.debug("page-recompile queue counts unavailable: %s", exc)
     return block
 
 
 def scan_unmarked_sentences(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     max_ratio: float,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[tuple[str, int, int]]:
     """Wiki pages whose uncited-prose ratio exceeds *max_ratio* (issue athenaeum#1730).
 
@@ -579,17 +571,14 @@ def scan_unmarked_sentences(
     prose sentences at all is never flagged: nothing to cite is not the same
     condition as cited nothing.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    wiki_dir = store.directory("wiki", location=location)
     out: list[tuple[str, int, int]] = []
     if not dir_view(wiki_dir).present():
         return out
-    for page_name in _top_level_page_names(wiki_dir):
+    for page_name in _top_level_page_names(store, location=location):
         fpath = wiki_dir / page_name
         try:
-            text = _top_level_page_text(wiki_dir, page_name)
+            text = _top_level_page_text(store, page_name, location=location)
         except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
             continue
         meta, body = parse_frontmatter(text)
@@ -603,31 +592,20 @@ def scan_unmarked_sentences(
 
 
 def _top_level_page_names(
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade, *, location: str | None = None
 ) -> list[str]:
-    """Sorted names of the pages directly inside *wiki_root* (no sub-directories)."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    """Sorted names of the pages directly inside the store's wiki (no sub-directories)."""
+    wiki_dir = store.directory("wiki", location=location)
     listed = dir_view(wiki_dir).pages.list()
     return sorted(m.key.name for m in listed if "/" not in m.key.name)
 
 
 def _top_level_page_text(
-    store: storage.StoreArg,
-    name: str,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade, name: str, *, location: str | None = None
 ) -> str:
     """The text of one top-level page; ``OSError`` when it is gone, ``UnicodeDecodeError`` when
     it is not UTF-8 (what ``Path.read_text`` raised)."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    wiki_dir = store.directory("wiki", location=location)
     data = dir_view(wiki_dir).pages.read(name)
     if data is None:
         raise FileNotFoundError(name)
@@ -674,15 +652,10 @@ def _spend_limit_fields(config: dict[str, Any]) -> dict[str, dict[str, Any]]:
     }
 
 
-def status(
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> StatusInfo:
+def status(store: storage.StorageFacade) -> StatusInfo:
     """Gather status information about a knowledge base."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
-    wiki_root = knowledge_dir / "wiki"
+    knowledge_dir = store.directory()
+    wiki_root = store.directory("wiki")
 
     # Resolved once and reused (the page-size thresholds below read it too).
     config = load_config(knowledge_dir)
@@ -692,7 +665,7 @@ def status(
     # backlog count that included dirs the librarian will never process would
     # report work that is never going to drain.
     raw_files = discover_raw_files(
-        res.store, config, reader=content_reader_for(knowledge_dir, config)
+        store, config, reader=content_reader_for(knowledge_dir, config)
     )
     raw_pending = len(raw_files)
 
@@ -702,7 +675,7 @@ def status(
     stuck_backlog_warning: dict[str, object] | None = None
     last_compile_failure: dict[str, Any] | None = None
     try:
-        ledger = load_stuck_ledger(res.store)
+        ledger = load_stuck_ledger(store)
         last_compile_failure = latest_failure(ledger, raw_files)
         if ledger and raw_files:
             summary = held_stuck_summary(ledger, raw_files)
@@ -737,9 +710,9 @@ def status(
     entities_by_type: dict[str, int] = {}
     entity_count = 0
     if dir_view(wiki_root).present():
-        for page_name in _top_level_page_names(wiki_root):
+        for page_name in _top_level_page_names(store):
             try:
-                text = _top_level_page_text(wiki_root, page_name)
+                text = _top_level_page_text(store, page_name)
             except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
                 continue
             meta, _ = parse_frontmatter(text)
@@ -811,7 +784,7 @@ def status(
     threshold_chars = resolve_page_size_threshold_chars(config)
     ceiling_chars = resolve_oversize_hard_ceiling_chars(config)
     page_walk = scan_page_backlog(
-        wiki_root,
+        store,
         threshold_chars=threshold_chars,
         ceiling_chars=ceiling_chars,
     )
@@ -819,14 +792,14 @@ def status(
         page_walk.recompile,
         threshold_chars=threshold_chars,
         ceiling_chars=ceiling_chars,
-        store=wiki_root,
+        store=store,
     )
 
     # Per-claim provenance post-check (issue athenaeum#1730). Same posture as the
     # oversized-page scan directly above: a configurable soft threshold, a
     # surfaced count, and nothing blocked.
     pages_unmarked = scan_unmarked_sentences(
-        wiki_root, resolve_unmarked_sentence_max_ratio(config)
+        store, resolve_unmarked_sentence_max_ratio(config)
     )
 
     # Backlog-drain ETA advisor (issue athenaeum#470): surface the same projection the
@@ -923,7 +896,7 @@ def status(
         from athenaeum.clusters import resolve_cluster_output_path
         from athenaeum.merge import read_cluster_rows
 
-        cluster_report_path = resolve_cluster_output_path(res.store, config)
+        cluster_report_path = resolve_cluster_output_path(store, config)
         if local.probe(cluster_report_path).is_file:
             rows = read_cluster_rows(cluster_report_path)
             snapshot: dict[str, int] = {}
@@ -1022,7 +995,7 @@ def status(
         from athenaeum.calibration import default_acceptance_rubber_stamp_rate
 
         decision_budget["default_acceptance_rubber_stamp"] = (
-            default_acceptance_rubber_stamp_rate(res.store)
+            default_acceptance_rubber_stamp_rate(store)
         )
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug(

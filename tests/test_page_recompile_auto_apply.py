@@ -383,7 +383,7 @@ class TestAC6RunSummaryListAndStatus:
 
         scan = find_recompile_candidates(_wiki_store(wiki), _config())
         block = build_page_recompile_backlog(
-            scan, threshold_chars=_THRESHOLD, ceiling_chars=_CEILING, wiki_root=wiki
+            scan, threshold_chars=_THRESHOLD, ceiling_chars=_CEILING, store=_wiki_store(wiki)
         )
         assert block["applied_last_7_days"] == 1
         assert applied_last_7_days(_wiki_store(wiki)) == 1

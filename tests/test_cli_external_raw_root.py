@@ -23,6 +23,7 @@ import pytest
 from athenaeum import claude_code_lifecycle as lc
 from athenaeum._cli_shared import RawRootOutsideStore, _refuse_external_raw_root, raw_root_refusal
 from athenaeum.cli import main
+from athenaeum.storage import as_store
 
 _MESSAGE = "A store owns its raw intake"
 _COMMANDS = ["run", "drain"]
@@ -227,7 +228,7 @@ def test_rebuild_refuses_a_knowledge_raw_path_not_under_raw(
     opts: dict[str, Any] = {"force": False, "session": "", "references_session": ""}
 
     with pytest.raises(RawRootOutsideStore, match=_MESSAGE):
-        lc.Rebuild(knowledge_root=root, cache_dir=_cache(tmp_path), **opts)
+        lc.Rebuild(store=as_store(root), cache_dir=_cache(tmp_path), **opts)
 
     assert lc.main(["rebuild"]) == 1
     err = capsys.readouterr().err
@@ -283,6 +284,6 @@ def test_rebuild_accepts_a_knowledge_raw_path_inside_raw(
     monkeypatch.setenv("KNOWLEDGE_RAW_PATH", str(raw / "sub"))
     opts: dict[str, Any] = {"force": False, "session": "", "references_session": ""}
 
-    run = lc.Rebuild(knowledge_root=root, cache_dir=_cache(tmp_path), **opts)
+    run = lc.Rebuild(store=as_store(root), cache_dir=_cache(tmp_path), **opts)
 
     assert run.raw_root == raw / "sub"
