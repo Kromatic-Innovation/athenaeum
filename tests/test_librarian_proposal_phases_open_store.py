@@ -89,7 +89,9 @@ def test_auto_apply_phase_appends_its_widen_proposals_bound(tmp_path: Path) -> N
     ctx = _sibling_ctx(
         tmp_path, wiki_root=wiki_root, config=_master_config(enabled=True, dry_run=False)
     )
-    _seed_t1_disagreement(wiki_root, overturned=3, confirmed=1)  # 75% disagreement
+    _seed_t1_disagreement(
+        resolve_store_arg(wiki_root, "wiki_root").store, overturned=3, confirmed=1
+    )  # 75% disagreement
     _settle(tmp_path)
     with record_unbound_writes() as writes:
         _run_auto_apply_proposals_phase(ctx)
@@ -114,7 +116,10 @@ def test_auto_apply_phase_appends_its_attribution_proposals_bound(
         }
     }
     _seed_attribution_disagreement(
-        wiki_root, question_class=question_class, overturned=0, confirmed=10
+        resolve_store_arg(wiki_root, "wiki_root").store,
+        question_class=question_class,
+        overturned=0,
+        confirmed=10,
     )
     ctx = _sibling_ctx(tmp_path, wiki_root=wiki_root, config=config)
     _settle(tmp_path)
