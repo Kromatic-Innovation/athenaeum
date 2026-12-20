@@ -37,7 +37,6 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from athenaeum import storage
 from athenaeum._retry import with_retry
 from athenaeum.config import get_classify_model as _get_classify_model
 from athenaeum.json_utils import extract_json_object
@@ -124,22 +123,11 @@ def _snippet(text: str) -> str:
     return body[:_CLASSIFY_BODY_CHARS].strip()
 
 
-def _wiki_path(store: storage.StoreArg | None, wiki_root: storage.LegacyWikiRoot) -> Path | None:
-    """The wiki directory the optional store or legacy ``wiki_root`` names, or ``None``."""
-    if store is None and wiki_root is None:
-        return None
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    return storage.legacy_path(res, "wiki_root")
-
-
 def classify_claim_kind(
     text: str,
     client: "LLMBackend | None",
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
-    *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
     """Classify a memory snippet into one of :data:`CLAIM_KINDS`, or ``""``.
 
@@ -163,9 +151,6 @@ def classify_claim_kind(
     if not snippet:
         return ""
 
-    # Validates the store arguments only: the observation sink takes no directory
-    # any more (athenaeum#3954), but a refused argument still raises or logs as before.
-    _wiki_path(store, wiki_root)
     model = _get_classify_model(config)
     # Fence the untrusted snippet via the shared prompt_safety helper (athenaeum#687)
     # instead of a hand-rolled f-string, so this site tracks the canonical
@@ -270,9 +255,6 @@ def stamp_claim_kind(
     client: "LLMBackend | None",
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
-    *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
     """Classify + stamp ``claim_kind:`` into a raw file's frontmatter, once.
 
@@ -310,7 +292,7 @@ def stamp_claim_kind(
             return existing
 
         kind = classify_claim_kind(
-            content, client, config=config, usage=usage, store=store, wiki_root=wiki_root
+            content, client, config=config, usage=usage
         )
         if not kind:
             return ""

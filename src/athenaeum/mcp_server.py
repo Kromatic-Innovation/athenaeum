@@ -5939,8 +5939,9 @@ def create_server(
 
         return mark_digest_items(
             _queue_digest(
-                wiki_path,
+                _wiki_store_arg,
                 config=load_config(wiki_path.parent),
+                location=_wiki_location,
             )
         )
 

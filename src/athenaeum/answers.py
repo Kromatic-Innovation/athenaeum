@@ -2863,7 +2863,7 @@ def ingest_answers(
                 else None
             )
             record_resolution(
-                raw_root.parent,
+                storage.as_store(raw_root.parent),
                 fingerprint=pq.fingerprint,
                 verdict=verdict or "human-answered",
                 resolved_by="human",

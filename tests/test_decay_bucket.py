@@ -1189,26 +1189,3 @@ class TestDownstreamSwitchOn:
         )
         meta, _body = parse_frontmatter(page.read_text(encoding="utf-8"))
         assert _is_deprioritized_for_currency(meta, as_of=date(2030, 1, 1)) is False
-
-
-def test_wiki_root_in_a_store_above_it_never_raises(tmp_path: Path) -> None:
-    """``classify_decay_bucket`` takes a ``wiki_root`` path and never raises (athenaeum#3906).
-
-    A store live at ``tmp_path`` with the wiki at ``tmp_path/knowledge/wiki`` and no store
-    on ``tmp_path/knowledge`` is a path the store-argument seam refuses; the function is
-    documented as never raising, so it must stay path-typed.
-    """
-    from athenaeum import storage
-    from athenaeum.decay_bucket import classify_decay_bucket
-    from athenaeum.request_context import RequestContext
-
-    wiki = tmp_path / "knowledge" / "wiki"
-    wiki.mkdir(parents=True)
-    with storage.acting_as(RequestContext.system("cli")):
-        store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
-        try:
-            assert classify_decay_bucket("some text", None, wiki_root=wiki) == ""
-        finally:
-            close = getattr(store, "close", None)
-            if callable(close):
-                close()

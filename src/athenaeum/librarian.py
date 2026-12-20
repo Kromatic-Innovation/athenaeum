@@ -12864,9 +12864,7 @@ def _stamp_unclassified_claim_kinds(
             if path is None:
                 continue
             try:
-                kind = stamp_claim_kind(
-                    path, client, config=config, usage=usage, wiki_root=_fwd(store, wiki_root)
-                )
+                kind = stamp_claim_kind(path, client, config=config, usage=usage)
             except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
                 log.warning("claim_kind: the store refused the stamp on %s (%s)", path, exc)
                 continue
@@ -12965,9 +12963,7 @@ def _stamp_unbucketed_auto_memory(
             if path is None:
                 continue
             try:
-                bucket = stamp_decay_bucket(
-                    path, client, config=config, usage=usage, wiki_root=_fwd(store, wiki_root)
-                )
+                bucket = stamp_decay_bucket(path, client, config=config, usage=usage)
             except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
                 log.warning("decay_bucket: the store refused the stamp on %s (%s)", path, exc)
                 continue
