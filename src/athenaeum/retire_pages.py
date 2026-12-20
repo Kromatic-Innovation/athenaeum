@@ -117,10 +117,8 @@ class RetireReport:
 
 
 def resolve_uids(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     uids: list[str],
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[list[RetireCandidate], list[UidResolutionError]]:
     """Resolve every uid in *uids* to exactly one wiki page.
 
@@ -140,8 +138,7 @@ def resolve_uids(
     per uid that resolved uniquely, in *uids* order (duplicates in *uids*
     collapse to one candidate). *errors* is empty iff every uid resolved.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki")
     by_uid: dict[str, list[Path]] = {}
     view = dir_view(wiki_path)
     if view.present():
@@ -176,11 +173,9 @@ def resolve_uids(
 
 
 def find_policy_protected(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     candidates: list[RetireCandidate],
     config: dict[str, Any] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[tuple[RetireCandidate, Any]]:
     """Candidates an ``always`` relevance rule protects, with the rule (athenaeum#3152).
 
@@ -193,8 +188,7 @@ def find_policy_protected(
     """
     from athenaeum.relevance_policy import load_relevance_policy, protecting_rule
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    policy = load_relevance_policy(res.store)
+    policy = load_relevance_policy(store)
     if not policy.present:
         return []
     out: list[tuple[RetireCandidate, Any]] = []
@@ -215,10 +209,8 @@ def describe_protection(cand: RetireCandidate, rule: Any) -> str:
 
 
 def build_retire_report(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     candidates: list[RetireCandidate],
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> RetireReport:
     """Dry-run preview: the kill-list and the pending-merge proposals that
     reference each page — computed WITHOUT touching git or writing
@@ -232,8 +224,7 @@ def build_retire_report(
     actually withdraws.
     """
     report = RetireReport(kill=list(candidates))
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    wiki_root = storage.legacy_path(res, "knowledge_root") / "wiki"
+    wiki_root = store.directory("wiki")
     retired_paths = [local.probe(c.path).resolved for c in candidates]
     merges_path = wiki_root / "_pending_merges.md"
     withdrawal = withdraw_pending_merges_for_retired_pages(
@@ -245,10 +236,9 @@ def build_retire_report(
 
 
 def apply_retirement(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     candidates: list[RetireCandidate],
     *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     reason: str,
     config: dict[str, Any] | None = None,
     trailer: str | None = None,
@@ -285,9 +275,8 @@ def apply_retirement(
     if not candidates:
         return report
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    kroot = storage.legacy_path(res, "knowledge_root")
-    wiki_root = kroot / "wiki"
+    kroot = store.directory()
+    wiki_root = store.directory("wiki")
     kr = local.probe(kroot).resolved
     pairs: list[tuple[RetireCandidate, str]] = []
     for cand in candidates:
@@ -353,9 +342,7 @@ def apply_retirement(
     forced_note = ""
     if forced_protected:
         forced_note = "\n\nForced past relevance-policy protection (--force-retire):\n"
-        forced_note += "".join(
-            f"- {describe_protection(c, r)}\n" for c, r in forced_protected
-        )
+        forced_note += "".join(f"- {describe_protection(c, r)}\n" for c, r in forced_protected)
         for c, r in forced_protected:
             log.warning(
                 "retire-pages: --force-retire overrides policy protection: %s",
@@ -363,7 +350,7 @@ def apply_retirement(
             )
 
     archive_result = archive_via_two_commit_git_rm(
-        res.store,
+        store,
         rel_paths,
         snapshot_message=(
             f"chore(retire-pages): provenance snapshot before retiring "
@@ -371,9 +358,7 @@ def apply_retirement(
         ),
         archive_message=(
             f"chore(retire-pages): retire {len(rel_paths)} page(s): {reason} "
-            f"(athenaeum#1625)"
-            + forced_note
-            + (f"\n\n{trailer}\n" if trailer else "")
+            f"(athenaeum#1625)" + forced_note + (f"\n\n{trailer}\n" if trailer else "")
         ),
         after_remove=_after_remove,
         config=config,
@@ -392,7 +377,7 @@ def apply_retirement(
 
             try:
                 record_removal_override(
-                    res.store, [(c.uid, r) for c, r in forced_protected], command="retire"
+                    store, [(c.uid, r) for c, r in forced_protected], command="retire"
                 )
             except OSError as exc:
                 log.warning("retire-pages: override audit record not written: %s", exc)
@@ -408,7 +393,7 @@ def apply_retirement(
             if not cand.settle_contacts:
                 continue
             settle_removed_uid_records_after_removal(
-                res.store,
+                store,
                 cand.uid,
                 successor_uid=cand.successor_uid,
                 reason=REASON_PAGE_REMOVED,

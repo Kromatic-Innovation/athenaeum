@@ -487,7 +487,7 @@ def _remove(
         except RelevancePolicyError:  # an invalid policy: the operator's answer stands
             overridden = []
     report = apply_retirement(
-        root,
+        storage.as_store(root),
         [cand],
         reason="raised page withdrawn at its origin",
         trailer=commit_line(msg.raise_id, msg.seq),

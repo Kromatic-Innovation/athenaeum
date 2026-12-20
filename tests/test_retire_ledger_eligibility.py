@@ -58,7 +58,6 @@ def _wiki_store(wiki: Path) -> Any:
     return facade_for(wiki.parent)
 
 
-
 def _entry() -> MergedWikiEntry:
     """A minimal cluster entry for ``_move_eligibility`` -- nothing on it is
     read any more (issue athenaeum#2435 removed the ``contradictions_detected``
@@ -99,9 +98,7 @@ def _write_verdict(
 
 
 def _pair_key(wiki_root: Path, a: Path, b: Path) -> str:
-    return make_pair_key(
-        page_id_for_path(a, root=wiki_root), page_id_for_path(b, root=wiki_root)
-    )
+    return make_pair_key(page_id_for_path(a, root=wiki_root), page_id_for_path(b, root=wiki_root))
 
 
 # ---------------------------------------------------------------------------
@@ -175,8 +172,13 @@ class TestHoldCases:
 
         with RunLock(tmp_path) as lock:
             _write_verdict(
-                wiki_root, lock, id_a, id_b, "duplicate",
-                stale=True, stale_reason="page-changed",
+                wiki_root,
+                lock,
+                id_a,
+                id_b,
+                "duplicate",
+                stale=True,
+                stale_reason="page-changed",
             )
 
         eligible, reason = _move_eligibility(_entry(), _wiki_store(wiki_root), [a, b])
@@ -263,9 +265,7 @@ class TestEligibleVerdicts:
 
 
 class TestVacuousQuantifierRegressionGuard:
-    def test_multi_member_cluster_with_no_rows_holds_not_passes(
-        self, tmp_path: Path
-    ) -> None:
+    def test_multi_member_cluster_with_no_rows_holds_not_passes(self, tmp_path: Path) -> None:
         """A 3-member cluster (3 candidate pairs) with NO ledger rows at all
         must HOLD. The bug this guards against: filtering down to "the pairs
         that happen to have a verdict" (here, the empty set) and folding
@@ -279,9 +279,7 @@ class TestVacuousQuantifierRegressionGuard:
         assert eligible is False
         assert "no comparator verdict ledgered" in reason
 
-    def test_mixed_cluster_one_clean_pair_one_missing_row_holds(
-        self, tmp_path: Path
-    ) -> None:
+    def test_mixed_cluster_one_clean_pair_one_missing_row_holds(self, tmp_path: Path) -> None:
         """3 members -> 3 candidate pairs. (a, b) has a clean ``distinct``
         verdict; (a, c) and (b, c) have no row at all. The cluster must HOLD
         -- a clean verdict on ONE pair must never authorize retiring raw
@@ -322,7 +320,7 @@ def test_retire_helpers_resolve_a_wiki_nested_in_a_store_opened_higher_up(tmp_pa
             assert run_retire_pass([], storage.facade_for(kr), dry_run=True) is not None
             wiki_store = storage.resolve_store_arg(kr / "wiki", "wiki_root").store
             assert _unresolved_pending_text(wiki_store).strip() == ""
-            candidates, errors = resolve_uids(None, ["u1"], wiki_root=kr / "wiki")
+            candidates, errors = resolve_uids(storage.as_store(kr), ["u1"])
             assert [c.path.name for c in candidates] == ["p.md"] and errors == []
         finally:
             close = getattr(store, "close", None)

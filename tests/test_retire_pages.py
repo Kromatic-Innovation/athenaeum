@@ -28,18 +28,22 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from athenaeum import cli
+from athenaeum import cli, storage
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.retire_pages import apply_retirement, build_retire_report, resolve_uids
 
 
+def _store(root: Path) -> Any:
+    """The store a command opens for *root* (athenaeum#3919)."""
+    return storage.as_store(root)
+
+
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args], cwd=str(root), capture_output=True, text=True, check=True
-    )
+    return subprocess.run(["git", *args], cwd=str(root), capture_output=True, text=True, check=True)
 
 
 def _git_init(root: Path) -> None:
@@ -74,13 +78,13 @@ def wiki_repo(tmp_path: Path) -> Path:
 
 class TestResolveUids:
     def test_resolves_unique_uid(self, wiki_repo: Path) -> None:
-        candidates, errors = resolve_uids(wiki_repo / "wiki", ["aaaa1111"])
+        candidates, errors = resolve_uids(_store(wiki_repo), ["aaaa1111"])
         assert errors == []
         assert len(candidates) == 1
         assert candidates[0].path.name == "aaaa1111-alpha.md"
 
     def test_unknown_uid_reported(self, wiki_repo: Path) -> None:
-        candidates, errors = resolve_uids(wiki_repo / "wiki", ["zzzzzzzz"])
+        candidates, errors = resolve_uids(_store(wiki_repo), ["zzzzzzzz"])
         assert candidates == []
         assert len(errors) == 1
         assert errors[0].reason == "unknown"
@@ -91,20 +95,18 @@ class TestResolveUids:
             _page(uid="aaaa1111", name="Alpha Duplicate", body="same uid, second page"),
             encoding="utf-8",
         )
-        candidates, errors = resolve_uids(wiki, ["aaaa1111"])
+        candidates, errors = resolve_uids(_store(wiki.parent), ["aaaa1111"])
         assert candidates == []
         assert len(errors) == 1
         assert errors[0].reason == "ambiguous"
         assert len(errors[0].matches) == 2
 
-    def test_mixed_known_and_unknown_reports_only_the_bad_one(
-        self, wiki_repo: Path
-    ) -> None:
+    def test_mixed_known_and_unknown_reports_only_the_bad_one(self, wiki_repo: Path) -> None:
         # resolve_uids reports per-uid outcomes; it is the CALLER's job (the
         # CLI, tested below in TestUnknownUidAbortsBeforeCommit) to refuse
         # the WHOLE batch whenever `errors` is non-empty, never partially
         # apply the ones that did resolve.
-        candidates, errors = resolve_uids(wiki_repo / "wiki", ["aaaa1111", "zzzzzzzz"])
+        candidates, errors = resolve_uids(_store(wiki_repo), ["aaaa1111", "zzzzzzzz"])
         assert [c.uid for c in candidates] == ["aaaa1111"]
         assert len(errors) == 1
         assert errors[0].uid == "zzzzzzzz"
@@ -115,9 +117,9 @@ class TestDryRun:
         head_before = _git(wiki_repo, "rev-parse", "HEAD").stdout.strip()
         status_before = _git(wiki_repo, "status", "--porcelain").stdout
 
-        candidates, errors = resolve_uids(wiki_repo / "wiki", ["aaaa1111"])
+        candidates, errors = resolve_uids(_store(wiki_repo), ["aaaa1111"])
         assert errors == []
-        report = build_retire_report(wiki_repo, candidates)
+        report = build_retire_report(_store(wiki_repo), candidates)
 
         assert len(report.kill) == 1
         head_after = _git(wiki_repo, "rev-parse", "HEAD").stdout.strip()
@@ -128,13 +130,11 @@ class TestDryRun:
 
 
 class TestApply:
-    def test_apply_retires_page_recoverable_from_git_history(
-        self, wiki_repo: Path
-    ) -> None:
-        candidates, errors = resolve_uids(wiki_repo / "wiki", ["aaaa1111"])
+    def test_apply_retires_page_recoverable_from_git_history(self, wiki_repo: Path) -> None:
+        candidates, errors = resolve_uids(_store(wiki_repo), ["aaaa1111"])
         assert errors == []
 
-        report = apply_retirement(wiki_repo, candidates, reason="dud template page")
+        report = apply_retirement(_store(wiki_repo), candidates, reason="dud template page")
         assert report.committed is True
         assert not report.errors
 
@@ -161,9 +161,9 @@ class TestApply:
         (wiki / "aaaa1111-alpha.md").write_text(
             _page(uid="aaaa1111", name="Alpha"), encoding="utf-8"
         )
-        candidates, errors = resolve_uids(wiki, ["aaaa1111"])
+        candidates, errors = resolve_uids(_store(wiki.parent), ["aaaa1111"])
         assert errors == []
-        report = apply_retirement(knowledge_root, candidates, reason="x")
+        report = apply_retirement(_store(knowledge_root), candidates, reason="x")
         assert report.errors == []
         assert report.committed is True
         assert not (wiki / "aaaa1111-alpha.md").exists()
@@ -178,9 +178,9 @@ class TestApply:
             _page(uid="aaaa1111", name="Alpha", body="EDITED after initial commit."),
             encoding="utf-8",
         )
-        candidates, errors = resolve_uids(wiki_repo / "wiki", ["aaaa1111"])
+        candidates, errors = resolve_uids(_store(wiki_repo), ["aaaa1111"])
         assert errors == []
-        report = apply_retirement(wiki_repo, candidates, reason="x")
+        report = apply_retirement(_store(wiki_repo), candidates, reason="x")
         assert report.committed is True
 
         recovered = _git(wiki_repo, "show", "HEAD~1:wiki/aaaa1111-alpha.md")
@@ -238,9 +238,9 @@ class TestPendingMergeWithdrawal:
             confidence=0.9,
         )
 
-        candidates, errors = resolve_uids(wiki, ["aaaa1111"])
+        candidates, errors = resolve_uids(_store(wiki.parent), ["aaaa1111"])
         assert errors == []
-        report = apply_retirement(wiki_repo, candidates, reason="dud page")
+        report = apply_retirement(_store(wiki_repo), candidates, reason="dud page")
         assert report.committed is True
 
         remaining = parse_pending_merges(merges_path)
@@ -269,9 +269,9 @@ class TestPendingMergeWithdrawal:
             confidence=0.9,
         )
 
-        candidates, errors = resolve_uids(wiki, ["aaaa1111"])
+        candidates, errors = resolve_uids(_store(wiki.parent), ["aaaa1111"])
         assert errors == []
-        report = apply_retirement(wiki_repo, candidates, reason="dud page")
+        report = apply_retirement(_store(wiki_repo), candidates, reason="dud page")
         assert report.committed is True
 
         remaining = parse_pending_merges(merges_path)
@@ -282,9 +282,9 @@ class TestPendingMergeWithdrawal:
 
 class TestIndexRebuild:
     def test_retired_page_removed_non_retired_stays(self, wiki_repo: Path) -> None:
-        candidates, errors = resolve_uids(wiki_repo / "wiki", ["aaaa1111"])
+        candidates, errors = resolve_uids(_store(wiki_repo), ["aaaa1111"])
         assert errors == []
-        report = apply_retirement(wiki_repo, candidates, reason="dud page")
+        report = apply_retirement(_store(wiki_repo), candidates, reason="dud page")
         assert report.committed is True
 
         index_text = (wiki_repo / "wiki" / "_index.md").read_text(encoding="utf-8")
@@ -423,7 +423,7 @@ class TestIndexRebuildFailureAborts:
     def test_rebuild_oserror_aborts_before_archive_commit(
         self, wiki_repo: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        candidates, errors = resolve_uids(wiki_repo / "wiki", ["aaaa1111"])
+        candidates, errors = resolve_uids(_store(wiki_repo), ["aaaa1111"])
         assert errors == []
 
         def _boom(_wiki_root: Path) -> None:
@@ -431,7 +431,7 @@ class TestIndexRebuildFailureAborts:
 
         monkeypatch.setattr("athenaeum.retire_pages.rebuild_index", _boom)
 
-        report = apply_retirement(wiki_repo, candidates, reason="dud template page")
+        report = apply_retirement(_store(wiki_repo), candidates, reason="dud template page")
 
         assert report.committed is False
         assert any("index rebuild failed" in e for e in report.errors), report.errors
@@ -473,10 +473,10 @@ class TestContactRecordSettle:
         root = self._contacts_root(wiki_repo)
         record = self._contact_record(root, "aaaa1111.md", "aaaa1111", "a@example.org")
 
-        candidates, errors = resolve_uids(wiki_repo / "wiki", ["aaaa1111"])
+        candidates, errors = resolve_uids(_store(wiki_repo), ["aaaa1111"])
         assert errors == []
 
-        report = apply_retirement(wiki_repo, candidates, reason="dud template page")
+        report = apply_retirement(_store(wiki_repo), candidates, reason="dud template page")
 
         assert report.committed is True
         assert not report.errors
@@ -503,7 +503,7 @@ class TestContactRecordSettle:
             )
         ]
 
-        report = apply_retirement(wiki_repo, candidates, reason="merged into beta")
+        report = apply_retirement(_store(wiki_repo), candidates, reason="merged into beta")
 
         assert report.committed is True
         assert not report.errors
@@ -527,8 +527,8 @@ class TestApplyRemovesAPageHistoryDoesNotHold:
             wiki_repo, lambda _repo, changed: [p for p in changed if p.endswith(page.name)]
         )
         try:
-            candidates, _ = resolve_uids(wiki_repo / "wiki", ["aaaa1111"])
-            report = apply_retirement(wiki_repo, candidates, reason="held")
+            candidates, _ = resolve_uids(_store(wiki_repo), ["aaaa1111"])
+            report = apply_retirement(_store(wiki_repo), candidates, reason="held")
         finally:
             set_raw_hold(wiki_repo, None)
         assert report.errors == []
