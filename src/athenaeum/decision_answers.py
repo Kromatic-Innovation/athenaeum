@@ -1813,9 +1813,10 @@ def _apply_merge_answer(
                     break
         if len(approve_sources) >= 2:
             rejection_cooldown_lapsed = all_pairs_rejection_lapsed(
-                wiki_arg,
+                store,
                 [Path(s).name for s in approve_sources],
                 config=cfg if isinstance(cfg, dict) else None,
+                location=location,
             )
 
     result = resolve_merge(
@@ -1982,26 +1983,28 @@ def _apply_proposed_rule_answer(
     wiki_arg = _side_arg(store, location, wiki_dir)
     # The store itself when its root is the wiki's parent; a store over the wiki
     # directory alone is not the knowledge root, so that case keeps the path.
-    knowledge_arg = (
+    knowledge_store = (
         store
         if wiki_arg is store
         and store.directory() == wiki_dir.parent
         and store.directory("wiki") == wiki_dir
-        else wiki_dir.parent
+        else storage.as_store(wiki_dir.parent)
     )
     try:
         if decision == "approve":
             approve_rule_proposal(
-                knowledge_arg,
-                wiki_arg,
+                knowledge_store,
+                store,
                 proposal_id=answer.decision_id,
                 note=answer.note,
+                location=location,
             )
         else:
             reject_rule_proposal(
-                wiki_arg,
+                store,
                 proposal_id=answer.decision_id,
                 note=answer.note,
+                location=location,
             )
     except ValueError as exc:
         msg = str(exc)
@@ -3743,7 +3746,7 @@ def _raised_at_for(
         if decision_type == "proposed-rule":
             from athenaeum.rule_proposals import PROPOSAL_KIND, read_rule_proposals_ledger
 
-            for rec in read_rule_proposals_ledger(wiki_arg):
+            for rec in read_rule_proposals_ledger(store, location=location):
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""

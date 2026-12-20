@@ -453,7 +453,14 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         a, b = conflict
         from athenaeum.prior_rulings import rejection_still_binds
 
-        if rejection_still_binds(wiki_root, a.name, b.name, config=load_config(args.path)):
+        binding_res = storage.resolve_store_arg(wiki_root, "wiki_root")
+        if rejection_still_binds(
+            binding_res.store,
+            a.name,
+            b.name,
+            config=load_config(args.path),
+            location=binding_res.location,
+        ):
             return _fail(
                 f"{a.name} and {b.name} are linked by merge_rejected_with (an "
                 "operator previously rejected merging them); refusing to "

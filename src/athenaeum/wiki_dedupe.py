@@ -954,7 +954,9 @@ def _split_rejected_pairs(
     from athenaeum.prior_rulings import rejection_still_binds
 
     def _still_binding(name_i: str, name_j: str) -> bool:
-        return rejection_still_binds(_wiki_arg(res, wiki_path), name_i, name_j, config=config)
+        return rejection_still_binds(
+            res.store, name_i, name_j, config=config, location=res.location
+        )
 
     by_relpath: dict[str, AutoMemoryFile] = {}
     for am in files:

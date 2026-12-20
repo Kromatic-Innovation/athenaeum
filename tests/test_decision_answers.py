@@ -1733,7 +1733,7 @@ def _seed_rule_proposal(
         "model": "test-model",
     }
     _append_jsonl_line(
-        default_rule_proposals_ledger_path(wiki_root),
+        default_rule_proposals_ledger_path(_wiki_store(wiki_root)),
         json.dumps(record, sort_keys=True) + "\n",
     )
     return item_id
@@ -1781,7 +1781,7 @@ class TestApplyProposedRule:
         assert outcome.error_code is None
 
         # The proposal has reached its resolved state.
-        assert list_pending_rule_proposals(wiki_root) == []
+        assert list_pending_rule_proposals(_wiki_store(wiki_root)) == []
 
         # knowledge_root is derived as wiki_root.parent (see
         # _apply_proposed_rule_answer's docstring) -- this asserts against
@@ -1813,8 +1813,8 @@ class TestApplyProposedRule:
 
         assert report.applied == 1
         assert report.skipped == 0
-        assert list_pending_rule_proposals(wiki_root) == []
-        ledger = read_rule_proposals_ledger(wiki_root)
+        assert list_pending_rule_proposals(_wiki_store(wiki_root)) == []
+        ledger = read_rule_proposals_ledger(_wiki_store(wiki_root))
         assert any(r["kind"] == "reject" and r["id"] == item_id for r in ledger)
         # No rule file written on reject.
         assert not (wiki_root.parent / "rules").exists()
@@ -1843,7 +1843,7 @@ class TestApplyProposedRule:
         from athenaeum.rule_proposals import reject_rule_proposal
 
         item_id = _seed_rule_proposal(wiki_root, source="already-resolved-source")
-        reject_rule_proposal(wiki_root, proposal_id=item_id)
+        reject_rule_proposal(_wiki_store(wiki_root), proposal_id=item_id)
 
         write_decision_answer(
             _raw_store(raw_root),
@@ -1879,7 +1879,7 @@ class TestApplyProposedRule:
         assert report.applied == 0
         assert report.outcomes[0].error_code == "invalid_decision"
         # Still pending -- nothing resolved.
-        assert len(list_pending_rule_proposals(wiki_root)) == 1
+        assert len(list_pending_rule_proposals(_wiki_store(wiki_root))) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -2183,7 +2183,7 @@ class TestBatch:
 
         from athenaeum.rule_proposals import list_pending_rule_proposals
 
-        assert list_pending_rule_proposals(wiki_root) == []
+        assert list_pending_rule_proposals(_wiki_store(wiki_root)) == []
 
     def test_batch_via_cmd_ingest_answers_end_to_end(self, tmp_path: Path) -> None:
         """The real CLI entry point applies decision answers AND completes
