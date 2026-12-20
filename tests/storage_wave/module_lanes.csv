@@ -52,6 +52,7 @@ _yesno_worker,wb07-decisions-verdicts
 access,wb19-sync-federation
 adapter_provenance,wb05-mcp-memory
 answers,wb06-answers
+attribution_settings,wa1-config
 audit,wb26-ops-health
 audit_log,wb26-ops-health
 audit_queue,wb26-ops-health
@@ -191,6 +192,7 @@ recall_metrics,wb17-recall-surfaces
 recall_overflow,wb17-recall-surfaces
 recall_settings,wa1-config
 receipt_sealers,wb08-corrections
+receipt_settings,wa1-config
 recompare,wb04-pending-merges
 reconcile,wb15-raw-recovery
 recovery_yield,wb23-spend-batch

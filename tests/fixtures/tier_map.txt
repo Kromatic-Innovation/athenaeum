@@ -128,6 +128,7 @@ access.writers 3 access
 access.xqueue 3 access
 adapter_provenance 4 records
 answers 4 records
+attribution_settings 1 settings
 audit 6 routines
 audit_log 3 access
 audit_on_touch 6 routines
@@ -311,6 +312,7 @@ recall_metrics 7 orchestration
 recall_overflow 0 foundation
 recall_settings 1 settings
 receipt_sealers 4 records
+receipt_settings 1 settings
 recompare 7 orchestration
 reconcile 6 routines
 record_merge 6 routines

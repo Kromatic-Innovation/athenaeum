@@ -4,10 +4,12 @@
 A resolver nothing calls documents a key as live while doing nothing: the
 generated configuration reference lists it and an operator sets it to no
 effect. This test walks every module under ``src/`` with ``ast`` and fails
-when a ``resolve_*`` defined in ``config.py`` is referenced nowhere outside
-its own body. A reference is a ``Name`` / ``Attribute`` / import alias, or a
+when a ``resolve_*`` defined in ``config.py``, ``config_core.py`` or a
+``*_settings.py`` module is referenced nowhere outside its own body. A reference is a ``Name`` / ``Attribute`` / import alias, or a
 string constant equal to the name (``getattr`` and string-keyed tables).
-A test-only caller does not count.
+A test-only caller does not count, and neither does the import in
+``config.py`` that offers a moved resolver under its old address
+(athenaeum#3336): that import is a re-export, not a caller.
 """
 
 from __future__ import annotations
@@ -25,7 +27,29 @@ from athenaeum.config import (
 )
 
 _SRC = Path(__file__).resolve().parent.parent / "src"
-_CONFIG_FILES = (_SRC / "athenaeum" / "config.py",)
+_PKG = _SRC / "athenaeum"
+# ``config.py`` plus the modules whose names it offers: ``config_core`` and
+# every ``*_settings.py``, found by glob (athenaeum#3336).
+_CONFIG_FILES = (
+    _PKG / "config.py",
+    _PKG / "config_core.py",
+    *sorted(_PKG.glob("*_settings.py")),
+)
+_CONFIG_PY = _PKG / "config.py"
+
+
+def _reexport_aliases(tree: ast.Module) -> set[int]:
+    """Ids of the import aliases in ``config.py`` that re-export a name from
+    ``config_core`` or a settings module."""
+    out: set[int] = set()
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module:
+            leaf = node.module.rsplit(".", 1)[-1]
+            if node.module.startswith("athenaeum.") and (
+                leaf == "config_core" or leaf.endswith("_settings")
+            ):
+                out.update(id(alias) for alias in node.names)
+    return out
 
 # Resolvers kept on purpose although nothing under src/ calls them yet.
 # Each entry needs a reason; add one only when work that will call it is planned.
@@ -52,10 +76,13 @@ def _uncalled_resolvers() -> frozenset[str]:
             continue
         tree = ast.parse(text)
         own: dict[int, str] = {}
+        reexports = _reexport_aliases(tree) if path == _CONFIG_PY else set()
         if path in _CONFIG_FILES:
             for name, fn in resolvers.items():
                 own.update({id(n): name for n in ast.walk(fn)})
         for node in ast.walk(tree):
+            if id(node) in reexports:
+                continue
             if isinstance(node, ast.Name):
                 name = node.id
             elif isinstance(node, ast.Attribute):
