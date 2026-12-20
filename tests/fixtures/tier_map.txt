@@ -243,6 +243,7 @@ memory_class_backfill 6 routines
 memory_discovery 6 routines
 memory_index 4 records
 merge 6 routines
+merge_settings 1 settings
 merge_type_gate 2 policy
 metrics 0 foundation
 migrate_ledger_merge 6 routines

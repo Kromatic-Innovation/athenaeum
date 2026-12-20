@@ -318,30 +318,30 @@ src/athenaeum/recall_settings.py::resolve_push_context_carryover
 # what of the previous turn reaches the topic extractor (athenaeum#3105)
 src/athenaeum/turn_context.py::read_previous_turn
 # the cohesion floor a cluster must clear to be compared
-src/athenaeum/config.py::resolve_min_cluster_cohesion
+src/athenaeum/merge_settings.py::resolve_min_cluster_cohesion
 # which scopes that floor applies to
-src/athenaeum/config.py::resolve_min_cluster_cohesion_scopes
+src/athenaeum/merge_settings.py::resolve_min_cluster_cohesion_scopes
 # the name-similarity threshold
-src/athenaeum/config.py::resolve_name_similarity_threshold
+src/athenaeum/merge_settings.py::resolve_name_similarity_threshold
 # the sibling-widening similarity floor
 # how many siblings are widened into
 # how many sources enter a merge prompt
-src/athenaeum/config.py::resolve_max_merge_sources
+src/athenaeum/merge_settings.py::resolve_max_merge_sources
 # the confidence gate on a merge verdict
-src/athenaeum/config.py::resolve_min_merge_confidence
+src/athenaeum/merge_settings.py::resolve_min_merge_confidence
 # the mean-similarity gate on a merge
 # how much body text goes into a merge prompt
-src/athenaeum/config.py::resolve_merge_body_preview_chars
+src/athenaeum/merge_settings.py::resolve_merge_body_preview_chars
 # the confidence gate on a dedupe verdict
-src/athenaeum/config.py::resolve_wiki_dedupe_min_confidence
+src/athenaeum/merge_settings.py::resolve_wiki_dedupe_min_confidence
 # the size floor for dedupe candidates
-src/athenaeum/config.py::resolve_wiki_dedupe_min_body_chars
+src/athenaeum/merge_settings.py::resolve_wiki_dedupe_min_body_chars
 # whether any reasoning screen runs
 src/athenaeum/audit_settings.py::resolve_reasoning_tier_any_screen_enabled
 # whether a T2 verdict is applied automatically
 src/athenaeum/audit_settings.py::resolve_reasoning_tier_t2_auto_apply_enabled
 # whether a reversible verdict is applied automatically
-src/athenaeum/config.py::resolve_reversible_verdict_auto_apply_enabled
+src/athenaeum/merge_settings.py::resolve_reversible_verdict_auto_apply_enabled
 # the unmarked-sentence ratio a model answer must clear
 src/athenaeum/page_settings.py::resolve_unmarked_sentence_max_ratio
 # how a raw file is chunked for model calls

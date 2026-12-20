@@ -9,6 +9,7 @@ decision_settings
 entity_schema
 init
 intake_settings
+merge_settings
 owner_settings
 page_settings
 recall_settings
