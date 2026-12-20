@@ -8,7 +8,7 @@ token endpoint. Everything in this module is about reading someone else's
 token, not about minting one.
 
 This module owns the resolved shape of the four ``serve.auth.*`` pins —
-:class:`ServeAuth` — plus their defaults. The error type, the
+:class:`ServeAuth` — plus the default scope names. The error type, the
 default clock leeway and key-set refetch interval, and the validators the
 ``config.resolve_serve_auth_*`` resolvers share with it live in
 :mod:`athenaeum.serve_settings` with those resolvers, and this module imports
