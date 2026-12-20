@@ -8448,11 +8448,11 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
     config = ctx.config
     if ctx.dry_run:
         return
-    raw_screening.register_raw_root(_knowledge_arg(ctx), ctx.raw_root)
+    raw_screening.register_raw_root(_storage.as_store(_knowledge_arg(ctx)), ctx.raw_root)
     raw_screening.install_raw_hold(config, _knowledge_arg(ctx))
     if not raw_screening.rules_configured(config):
         return
-    raw_screening.emit_hold_messages(config, _knowledge_arg(ctx))
+    raw_screening.emit_hold_messages(config, _storage.as_store(_knowledge_arg(ctx)))
     try:
         from athenaeum.store_decisions import open_store_scope
 
@@ -8460,7 +8460,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         # store (athenaeum#3861).
         with open_store_scope(ctx.knowledge_root, config):
             report = raw_screening.screen_raw_intake(
-                _knowledge_arg(ctx), config, raw_root=ctx.raw_root
+                _storage.as_store(_knowledge_arg(ctx)), config, raw_root=ctx.raw_root
             )
         ctx.raw_screen = report
         _rekey_wiki = _wiki_res(ctx)
@@ -11293,7 +11293,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(
-                                _knowledge_arg(ctx), ctx.config, _raw.path
+                                _storage.as_store(_knowledge_arg(ctx)), ctx.config, _raw.path
                             )
                 else:
                     # Issue athenaeum#663: the persistent stuck-file ledger for this
@@ -12152,7 +12152,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # without being processed is released by it.
                             if not ctx.dry_run:
                                 raw_screening.mark_processed(
-                                    _knowledge_arg(ctx), ctx.config, raw.path
+                                    _storage.as_store(_knowledge_arg(ctx)), ctx.config, raw.path
                                 )
                             # Issue athenaeum#1295: per-source twin of
                             # `processed_count` above, read back once the loop

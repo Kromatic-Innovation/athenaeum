@@ -621,10 +621,13 @@ def test_surface_as_the_wiki_side_stays_that_surface_3918(tmp_path: Path) -> Non
         for _ in range(2):
             plan = fold_migrate.plan_migration(live, location="excluded")
             assert plan.tombstones == ["surf.md"]
-            report = fold_migrate.apply_migration(live, fingerprint=plan.fingerprint, location="excluded")
+            report = fold_migrate.apply_migration(
+                live, fingerprint=plan.fingerprint, location="excluded"
+            )
             assert report.tombstones_stripped == 1
             assert main_page.read_bytes() == before
             assert "body of surf" not in (surface / "surf.md").read_text(encoding="utf-8")
-            assert fold_migrate.restore_migration(live, location="excluded").tombstones_restored == 1
+            restored = fold_migrate.restore_migration(live, location="excluded")
+            assert restored.tombstones_restored == 1
             assert "body of surf" in (surface / "surf.md").read_text(encoding="utf-8")
             assert main_page.read_bytes() == before

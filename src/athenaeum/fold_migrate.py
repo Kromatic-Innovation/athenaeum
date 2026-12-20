@@ -41,7 +41,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.fold_bodies import (
     FOLD_BODY_MIGRATED_FIELD,
     FOLD_BODY_UNDO_FIELD,
@@ -158,7 +157,6 @@ def _scan(
     store: StorageFacade, *, location: str | None = None
 ) -> tuple[list[tuple[str, str, str | None]], str | None, str | None]:
     """``([(name, text, version) of tombstones with a body], archive text, version)``."""
-    wiki_path = store.directory("wiki", location=location)
     stubs: list[tuple[str, str, str | None]] = []
     for name in _page_names(store, location=location):
         page = _read_page(store, name, location=location)
@@ -199,7 +197,6 @@ def _fingerprint(
 
 def plan_migration(store: StorageFacade, *, location: str | None = None) -> Plan:
     """Dry run: what a migration would change. Reads only."""
-    wiki_path = store.directory("wiki", location=location)
     stubs, archive, _version = _scan(store, location=location)
     blocks: list[str] = []
     if archive is not None:
@@ -247,9 +244,7 @@ def apply_migration(
         for name, _text, _version in stubs:
             page_ids[name] = stash_page(store, wiki_path / name, cache_dir)
         if archive is not None and _draft_blocks(archive):
-            archive_id = stash_page(
-                store, wiki_path / ARCHIVE_NAME, cache_dir, namespace="queue"
-            )
+            archive_id = stash_page(store, wiki_path / ARCHIVE_NAME, cache_dir, namespace="queue")
     except FoldBodyUndoError as exc:
         raise MigrationRefused(
             f"refusing to migrate: the undo area cannot be written ({exc}). Nothing was changed."
@@ -345,9 +340,7 @@ def _merge_restored_archive(
                 report.unmatched_blocks += 1
             merged.append(block)
     rebuilt = "# Archived Merges\n\n" + "\n\n---\n\n".join(merged) + "\n"
-    dir_view(wiki_path).files.put(
-        ARCHIVE_NAME, rebuilt.encode("utf-8"), expect=after_version
-    )
+    dir_view(wiki_path).files.put(ARCHIVE_NAME, rebuilt.encode("utf-8"), expect=after_version)
 
 
 def restore_migration(
