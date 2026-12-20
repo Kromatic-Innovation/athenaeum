@@ -1896,9 +1896,10 @@ def _apply_merge_answer(
                     break
         if len(approve_sources) >= 2:
             rejection_cooldown_lapsed = all_pairs_rejection_lapsed(
-                wiki_arg,
+                res.store,
                 [Path(s).name for s in approve_sources],
                 config=cfg if isinstance(cfg, dict) else None,
+                location=res.location,
             )
 
     result = resolve_merge(
@@ -2066,26 +2067,28 @@ def _apply_proposed_rule_answer(
     wiki_arg = _side_arg(res, wiki_root)
     # The store itself when its root is the wiki's parent; a store over the wiki
     # directory alone is not the knowledge root, so that case keeps the path.
-    knowledge_arg = (
+    knowledge_store = (
         res.store
         if wiki_arg is res.store
         and res.store.directory() == wiki_root.parent
         and res.store.directory("wiki") == wiki_root
-        else wiki_root.parent
+        else storage.as_store(wiki_root.parent)
     )
     try:
         if decision == "approve":
             approve_rule_proposal(
-                knowledge_arg,
-                wiki_arg,
+                knowledge_store,
+                res.store,
                 proposal_id=answer.decision_id,
                 note=answer.note,
+                location=res.location,
             )
         else:
             reject_rule_proposal(
-                wiki_arg,
+                res.store,
                 proposal_id=answer.decision_id,
                 note=answer.note,
+                location=res.location,
             )
     except ValueError as exc:
         msg = str(exc)
@@ -3843,7 +3846,7 @@ def _raised_at_for(
         if decision_type == "proposed-rule":
             from athenaeum.rule_proposals import PROPOSAL_KIND, read_rule_proposals_ledger
 
-            for rec in read_rule_proposals_ledger(wiki_arg):
+            for rec in read_rule_proposals_ledger(res.store, location=res.location):
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""

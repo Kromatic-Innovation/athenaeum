@@ -3811,9 +3811,11 @@ def process_one(
                 # the on-disk proposal ledger or create a visible pending
                 # decision, mirroring every other side-effecting write this
                 # function already guards the same way.
+                misfit_res = _storage.merge_legacy(_fwd(store, wiki_root), kind="wiki_root")
                 record_field_group_misfits(
                     su_outcome.field_group_misfits,
-                    wiki_root=_fwd(store, wiki_root),
+                    store=misfit_res.store,
+                    location=misfit_res.location,
                     uid=su_outcome.uid,
                 )
         elif su_outcome.status == STRUCTURED_UPSERT_APPLIED:
@@ -8949,11 +8951,13 @@ def _run_rule_proposal_phase(ctx: RunContext) -> None:
 
     # The proposal ledger append is gated by the open store (athenaeum#3863).
     with open_store_scope(ctx.knowledge_root, ctx.config):
-        _one = _one_store(ctx)
+        _rule_wiki = _wiki_res(ctx)
+        _rule_raw = _raw_res(ctx)
         summary = run_rule_proposal_detection(
-            store=_one,
-            wiki_root=ctx.wiki_root if _one is None else None,
-            raw_root=ctx.raw_root if _one is None else None,
+            store=_rule_wiki.store,
+            location=_rule_wiki.location,
+            raw_store=_rule_raw.store,
+            raw_location=_rule_raw.location,
             config=ctx.config,
             client=client,
             now=ctx.now,

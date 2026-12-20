@@ -984,7 +984,10 @@ class TestSurfaceRootAsTheWikiSide:
         (tmp_path / "wiki").mkdir(exist_ok=True)
         surface = tmp_path / "excluded"
         surface.mkdir(exist_ok=True)
-        assert default_rule_proposals_ledger_path(surface) == (
+        from athenaeum.storage import resolve_store_arg
+
+        res = resolve_store_arg(surface, "wiki_root")
+        assert default_rule_proposals_ledger_path(res.store, location=res.location) == (
             surface / RULE_PROPOSALS_LEDGER_FILENAME
         )
         assert default_shape_rule_dispositions_path(surface).parent == surface
@@ -999,4 +1002,4 @@ class TestSurfaceRootAsTheWikiSide:
             assert prune_shape_rule_dispositions(surface, window_days=1, now=_NOW) == expected
         assert (surface / "_shape_rule_dispositions.jsonl").read_text() == ""
         assert (tmp_path / "wiki" / "_shape_rule_dispositions.jsonl").read_text() != ""
-        assert list_pending_rule_proposals(surface) == []
+        assert list_pending_rule_proposals(res.store, location=res.location) == []

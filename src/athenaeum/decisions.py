@@ -1537,7 +1537,8 @@ def collect_unframed_decisions(
     # Issue athenaeum#905: librarian-drafted rule proposals awaiting an
     # operator's approve/reject decision.
     decisions += [
-        proposed_rule_to_decision(rec) for rec in list_pending_rule_proposals(wiki_arg)
+        proposed_rule_to_decision(rec)
+        for rec in list_pending_rule_proposals(res.store, location=res.location)
     ]
     # Issue athenaeum#2015 (athenaeum#719 Plan step 3): drafted
     # dimension proposals awaiting ratification -- visible in the
@@ -1596,7 +1597,7 @@ def collect_unframed_decisions(
     # restricted caller; this module writes no resolution kind at all).
     decisions += [
         schema_amendment_proposal_to_decision(rec)
-        for rec in list_pending_schema_amendment_proposals(wiki_arg)
+        for rec in list_pending_schema_amendment_proposals(res.store, location=res.location)
     ]
     # Issue athenaeum#2547: page-recompile plans the nightly phase
     # drafted and raised for approval. Same owner-only posture as the

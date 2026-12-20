@@ -407,7 +407,11 @@ def _resolve_fold_question(
             # in scope. Always exactly two pages here (canonical_path,
             # other_path), so the single-pair form applies.
             rejection_cooldown_lapsed=not rejection_still_binds(
-                wiki_arg, canonical_path.name, other_path.name, config=config
+                res.store,
+                canonical_path.name,
+                other_path.name,
+                config=config,
+                location=res.location,
             ),
         )
         if not result.get("ok"):

@@ -296,7 +296,7 @@ class TestArchivedProposalsAreNotReproposed:
         )
         _page(wiki, "orca-2.md", name="ORCA", body="Rewritten anyway.\n")
 
-        (ruling,) = load_prior_rulings(wiki)
+        (ruling,) = load_prior_rulings(_wiki_store(wiki))
         assert ruling.decision == "archived"
         assert ruling.sources_changed is False
         assert _scan(wiki)["ruled_out"] == 1
@@ -323,14 +323,14 @@ class TestArchivedProposalsAreNotReproposed:
 
         (archived,) = parse_pending_merges(wiki / "_pending_merges_archive.md")
         assert archived.source_digest == source_content_digest(sources, store=_wiki_store(wiki))
-        (ruling,) = load_prior_rulings(wiki)
+        (ruling,) = load_prior_rulings(_wiki_store(wiki))
         assert ruling.decision == "archived"
         assert ruling.sources_changed is False
         # ...and it stays RECOVERABLE: restoring the page is a source change,
         # so the pair becomes askable again rather than being suppressed by
         # an archive nobody can disprove.
         _page(wiki, "orca-2.md", name="ORCA", body="Restored, with new facts.\n")
-        assert load_prior_rulings(wiki)[0].sources_changed is True
+        assert load_prior_rulings(_wiki_store(wiki))[0].sources_changed is True
 
     def test_match_rulings_reports_a_lapsed_archive_as_expired(
         self, colliding_wiki: Path
@@ -340,9 +340,9 @@ class TestArchivedProposalsAreNotReproposed:
         sources = _unresolved(wiki)[0].sources
         self._archive(wiki)
 
-        assert match_rulings(load_prior_rulings(wiki), sources).in_force is not None
+        assert match_rulings(load_prior_rulings(_wiki_store(wiki)), sources).in_force is not None
         _page(wiki, "orca.md", name="ORCA", body="Edited.\n")
-        matched = match_rulings(load_prior_rulings(wiki), sources)
+        matched = match_rulings(load_prior_rulings(_wiki_store(wiki)), sources)
         assert matched.in_force is None
         assert matched.expired is not None
         assert matched.expired.decision == "archived"

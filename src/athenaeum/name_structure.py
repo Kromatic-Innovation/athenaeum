@@ -687,7 +687,7 @@ def propose_qualified_name_merges(
     by_path = {page.path: page for page in _load_candidates(wiki_path, config=config)}
     from athenaeum.prior_rulings import load_prior_rulings
 
-    rulings = load_prior_rulings(wiki_path)
+    rulings = load_prior_rulings(res.store, location=res.location)
     cooldown_days = resolve_rejected_merge_cooldown_days(config)
     queued = 0
     unfoldable = 0

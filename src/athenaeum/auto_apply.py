@@ -360,7 +360,7 @@ def enact_verdict_effect(
         # _apply_fold_into_existing's docstring for the import-cycle
         # reason.
         rejection_cooldown_lapsed=not rejection_still_binds(
-            wiki_arg, path_a.name, path_b.name, config=config
+            res.store, path_a.name, path_b.name, config=config, location=res.location
         ),
     )
     if not result.get("ok"):
