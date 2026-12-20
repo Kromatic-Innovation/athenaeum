@@ -88,9 +88,7 @@ def _config(read_only: Any = True, root: str = "recipes") -> dict[str, Any]:
             "mapping": {"recipe": "recipes"},
         },
         "librarian": {
-            "structured_upsert": {
-                "recipe": {"sections": ["Notes"], "append_sections": ["Notes"]}
-            }
+            "structured_upsert": {"recipe": {"sections": ["Notes"], "append_sections": ["Notes"]}}
         },
     }
 
@@ -241,8 +239,13 @@ class TestEveryWritePathRefuses:
             )
         )
         entity = WikiEntity(
-            uid="concept-new", type="concept", name="New Loaf", aliases=[], access="open",
-            tags=[], body="# New Loaf\n\nbody\n",
+            uid="concept-new",
+            type="concept",
+            name="New Loaf",
+            aliases=[],
+            access="open",
+            tags=[],
+            body="# New Loaf\n\nbody\n",
         )
         librarian._apply_tier3_results(
             result,
@@ -314,9 +317,7 @@ class TestEveryWritePathRefuses:
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
-        monkeypatch.setenv(
-            "ATHENAEUM_CACHE_DIR", str(kb.with_name(kb.name + "-cache"))
-        )
+        monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(kb.with_name(kb.name + "-cache")))
         librarian.run(raw_root=kb / "raw", wiki_root=kb / "wiki", knowledge_root=kb)
         assert raw_path.exists(), "a read-only refusal must never consume the raw"
         assert page.read_bytes() == before
@@ -429,7 +430,7 @@ class TestEveryWritePathRefuses:
         _git(kb, "add", "-A")
         _git(kb, "commit", "-q", "-m", "init")
         cand = RetireCandidate(uid="recipe-loaf", path=ro_page)
-        report = apply_retirement(kb, [cand], reason="test", config=cfg)
+        report = apply_retirement(as_store(kb), [cand], reason="test", config=cfg)
         assert any("ReadOnlySurfaceError" in e for e in report.errors), report.errors
         assert ro_page.exists() and not report.committed
 
@@ -470,7 +471,7 @@ class TestEveryWritePathRefuses:
             excluded_page_text="x",
         )
         with pytest.raises(ReadOnlySurfaceError):
-            apply_name_email_rename(plan, kb / "wiki")
+            apply_name_email_rename(plan, as_store(kb))
         assert ro_page.read_bytes() == before
         assert not (kb / "recipes" / "renamed.md").exists()
         assert not (kb / "excluded" / "x.md").exists()
@@ -525,7 +526,8 @@ class TestPullAndPush:
         err = capsys.readouterr().err
         assert "pull of read-only surface 'recipes' failed" in err
         hits = get_backend("fts5").query(
-            "quokkabread", cache,
+            "quokkabread",
+            cache,
             wiki_root=kr / "wiki",
         )
         assert hits
@@ -555,8 +557,12 @@ class TestPullAndPush:
         _git(repo, "commit", "-q", "-m", "local")
         open_store(cfg, kr).snapshot("run")
         librarian._maybe_push_after_run(
-            kr, config=cfg, push_after_run=True, dry_run=False,
-            head_at_start=None, surface_sync=state,
+            kr,
+            config=cfg,
+            push_after_run=True,
+            dry_run=False,
+            head_at_start=None,
+            surface_sync=state,
         )
         assert _git(bare, "rev-parse", "main") == before
         assert state.results == []
@@ -576,8 +582,12 @@ class TestPullAndPush:
         (repo / "mine.md").write_text("m")
         open_store(cfg, kr).snapshot("run")
         librarian._maybe_push_after_run(
-            kr, config=cfg, push_after_run=True, dry_run=False,
-            head_at_start=None, surface_sync=state,
+            kr,
+            config=cfg,
+            push_after_run=True,
+            dry_run=False,
+            head_at_start=None,
+            surface_sync=state,
         )
         assert _git(bare, "log", "-1", "--format=%s", "main") == "run"
 
@@ -595,14 +605,25 @@ class TestReadOnlyMountIsServed:
         cache = kb.with_name(kb.name + "-cache")
         get_backend("fts5").build_index(kb / "wiki", cache, indexed_roots=surfaces, config=cfg)
         rendered = recall_search(
-            kb / "wiki", "zephyrloaf", top_k=5, search_backend="fts5",
-            cache_dir=cache, indexed_roots=[*surfaces], config=cfg,
+            kb / "wiki",
+            "zephyrloaf",
+            top_k=5,
+            search_backend="fts5",
+            cache_dir=cache,
+            indexed_roots=[*surfaces],
+            config=cfg,
         )
         assert "Pistachio Loaf" in rendered
         assert "uncompiled" not in rendered.lower()
         typed = recall_search(
-            kb / "wiki", "zephyrloaf", top_k=5, search_backend="fts5",
-            cache_dir=cache, indexed_roots=[*surfaces], config=cfg, type_filter="recipe",
+            kb / "wiki",
+            "zephyrloaf",
+            top_k=5,
+            search_backend="fts5",
+            cache_dir=cache,
+            indexed_roots=[*surfaces],
+            config=cfg,
+            type_filter="recipe",
         )
         assert "Pistachio Loaf" in typed
         out = json.loads(entity_read(kb, "recipe-loaf", page_class="recipe", config=cfg))
@@ -635,11 +656,17 @@ class TestRoutedCreateRefusesAReadOnlySurface:
             )
         )
         mapped = WikiEntity(
-            uid="recipe-new", type="recipe", name="New Loaf", access="open",
+            uid="recipe-new",
+            type="recipe",
+            name="New Loaf",
+            access="open",
             body="# New Loaf\n\nbody\n",
         )
         plain = WikiEntity(
-            uid="concept-new", type="concept", name="Plain Idea", access="open",
+            uid="concept-new",
+            type="concept",
+            name="Plain Idea",
+            access="open",
             body="# Plain Idea\n\nbody\n",
         )
         librarian._apply_tier3_results(
@@ -719,19 +746,15 @@ class TestRelationsRefuseAReadOnlySurface:
         before = (ro_page.read_bytes(), wiki_page.read_bytes())
         with pytest.raises(ReadOnlySurfaceError):
             set_relation(
-                store, child_uid="recipe-loaf", parent_uid="concept-p",
-                via="manual", config=cfg
+                store, child_uid="recipe-loaf", parent_uid="concept-p", via="manual", config=cfg
             )
         with pytest.raises(ReadOnlySurfaceError):
             set_relation(
-                store, child_uid="concept-p", parent_uid="recipe-loaf",
-                via="manual", config=cfg
+                store, child_uid="concept-p", parent_uid="recipe-loaf", via="manual", config=cfg
             )
         # a child already attached to a read-only parent cannot be detached either
         wiki_page.write_text(
-            wiki_page.read_text(encoding="utf-8").replace(
-                "tags:", "parent: recipe-loaf\ntags:", 1
-            ),
+            wiki_page.read_text(encoding="utf-8").replace("tags:", "parent: recipe-loaf\ntags:", 1),
             encoding="utf-8",
         )
         before = (ro_page.read_bytes(), wiki_page.read_bytes())

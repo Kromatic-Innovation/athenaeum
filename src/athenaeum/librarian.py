@@ -4558,7 +4558,7 @@ def _write_cluster_report_and_prune(
         )
         if timestamped is not None:
             retention = resolve_rotation_retention(
-                _fwd(store, knowledge_root), config=resolved_config
+                _storage.as_store(_fwd(store, knowledge_root)), config=resolved_config
             )
             try:
                 pruned = prune_cluster_rotations(output_path, keep=retention)
@@ -4619,7 +4619,9 @@ def _run_cluster_pass(
         log.info("cluster pass: no extra intake roots configured — skipping")
         return None
 
-    threshold = resolve_cluster_threshold(_fwd(store, knowledge_root), config=resolved_config)
+    threshold = resolve_cluster_threshold(
+        _storage.as_store(_fwd(store, knowledge_root)), config=resolved_config
+    )
 
     # Issue athenaeum#370: a dry-run must not cluster at all — ``cluster_auto_memory_files``
     # opens the chromadb collection (loading ONNX) to fetch embeddings. Return
@@ -4635,7 +4637,9 @@ def _run_cluster_pass(
         return None
 
     cache_dir = _resolve_cache_dir_config()
-    output_path = resolve_cluster_output_path(_fwd(store, knowledge_root), config=resolved_config)
+    output_path = resolve_cluster_output_path(
+        _storage.as_store(_fwd(store, knowledge_root)), config=resolved_config
+    )
 
     # Issue athenaeum#370 PR2: delta-scoped cluster pass. Only reachable when a caller
     # threads ``changed_paths`` (ingest / session_end); the nightly ``run``
@@ -4780,7 +4784,9 @@ def _delta_slug_collision(
     reads the (already spliced) report and needs no re-clustering.
     """
     knowledge_root = _root_arg(store, knowledge_root, "knowledge_root")
-    output_path = resolve_cluster_output_path(_fwd(store, knowledge_root), config=config)
+    output_path = resolve_cluster_output_path(
+        _storage.as_store(_fwd(store, knowledge_root)), config=config
+    )
     rows = read_cluster_rows(output_path)
     slug_to_ids: dict[str, set[str]] = {}
     for row in rows:
@@ -10132,8 +10138,10 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
         # cannot narrow a closed-over attribute access to non-Optional
         # even behind an `is not None` guard at the call site.
         _run_now = ctx.now
+        _nc_wiki = _wiki_res(ctx)
         counts = resolve_name_collisions(
-            _wiki_arg(ctx),
+            _nc_wiki.store,
+            location=_nc_wiki.location,
             auto_merge=auto_merge,
             dry_run=ctx.dry_run,
             # Issue athenaeum#2514 AC1: the scan needs the run's config to
@@ -10201,8 +10209,12 @@ def _run_qualified_name_phase(ctx: RunContext) -> None:
     try:
         from athenaeum.name_structure import propose_qualified_name_merges
 
+        _qn_wiki = _wiki_res(ctx)
         counts = propose_qualified_name_merges(
-            _wiki_arg(ctx), config=ctx.config, dry_run=ctx.dry_run
+            _qn_wiki.store,
+            config=ctx.config,
+            dry_run=ctx.dry_run,
+            location=_qn_wiki.location,
         )
         _fields = {"reason": "completed", **counts}
     except Exception:
@@ -14681,7 +14693,7 @@ def _run_pipeline(
     # is compiled or any correction is processed. The message prints the rules.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    if refuse_if_undeclared(ctx.config, _fwd(store, knowledge_root)) is not None:
+    if refuse_if_undeclared(ctx.config, _storage.as_store(_fwd(store, knowledge_root))) is not None:
         return 1
 
     # athenaeum#3178: a non-boolean librarian.hold_unscreened_raw is a configuration error.

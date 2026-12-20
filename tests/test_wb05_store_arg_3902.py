@@ -30,14 +30,16 @@ def test_discover_auto_pages_store_matches_path(store: Any, tmp_path: Path) -> N
 
 def test_discover_wiki_pages_store_matches_path(store: Any, tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
-    assert discover_wiki_pages(store) == discover_wiki_pages(wiki)
+    assert discover_wiki_pages(store) == discover_wiki_pages(
+        resolve_store_arg(wiki, "wiki_root").store
+    )
     assert {p.name for p in discover_wiki_pages(store)} == {"auto-one.md", "plain.md"}
 
 
 def test_build_backfill_report_store_matches_path(store: Any, tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
     from_store = build_backfill_report(store).to_dict()
-    from_path = build_backfill_report(wiki).to_dict()
+    from_path = build_backfill_report(resolve_store_arg(wiki, "wiki_root").store).to_dict()
     assert from_store == from_path
     assert from_store["scanned"] == 2
 

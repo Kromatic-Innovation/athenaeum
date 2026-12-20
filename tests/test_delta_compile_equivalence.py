@@ -41,7 +41,7 @@ from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.delta import compute_affected_clusters
 from athenaeum.librarian import _compile_auto_memory, discover_auto_memory_files
 from athenaeum.merge import read_cluster_rows, resolve_cluster_output_path
-from athenaeum.storage import load_config
+from athenaeum.storage import as_store, load_config
 
 # ---------------------------------------------------------------------------
 # Fixture corpus: 12 files / 4 scope dirs → 5 clusters (alpha×4, beta×3,
@@ -206,7 +206,7 @@ def _wiki_mtimes(root: Path) -> dict[str, int]:
 
 
 def _cluster_membership(root: Path) -> dict[str, list[str]]:
-    path = resolve_cluster_output_path(root, config=load_config(root))
+    path = resolve_cluster_output_path(as_store(root), config=load_config(root))
     return {
         str(r.get("cluster_id", "")): sorted(str(m) for m in r.get("member_paths", []))
         for r in read_cluster_rows(path)
@@ -561,7 +561,7 @@ def test_chain_transitive_repartition(
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache_of(probe)))
     config = load_config(probe)
     files = discover_auto_memory_files(probe, config=config, reader=content_reader)
-    prior_rows = read_cluster_rows(resolve_cluster_output_path(probe, config=config))
+    prior_rows = read_cluster_rows(resolve_cluster_output_path(as_store(probe), config=config))
     scope = compute_affected_clusters(
         changed,
         prior_rows,

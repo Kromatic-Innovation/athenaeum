@@ -488,15 +488,24 @@ REASONING_TIER_LOG_FILENAME = "_reasoning_tier_decisions.jsonl"
 
 
 def default_reasoning_tier_log_path(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> Path:
-    """Default decision-log path: ``<wiki_root>/_reasoning_tier_decisions.jsonl``."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    """Default decision-log path: ``<wiki>/_reasoning_tier_decisions.jsonl``."""
+    wiki_dir = store.directory("wiki", location=location)
     return Path(wiki_dir) / REASONING_TIER_LOG_FILENAME
+
+
+def _log_target(
+    store: storage.StorageFacade | None, log_path: Path | None, location: str | None
+) -> Path:
+    """The decision log to use: *log_path* when given, else the store's default one."""
+    if log_path is not None:
+        return log_path
+    if store is None:
+        raise TypeError("a store or a log_path is required (athenaeum#3919)")
+    return default_reasoning_tier_log_path(store, location=location)
 
 
 def _build_log_record_fields(
@@ -566,12 +575,12 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def record_reasoning_tier_decision(
-    store: storage.StoreArg,
+    store: storage.StorageFacade | None,
     decision: ReasoningTierDecision,
     *,
     log_path: Path | None = None,
     ts: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> bool:
     """Append one tier-decision record to the decision log. Best-effort.
 
@@ -583,10 +592,7 @@ def record_reasoning_tier_decision(
     """
     try:
         record = _build_log_record(decision, ts=ts)
-        target = (
-            log_path if log_path is not None
-            else default_reasoning_tier_log_path(store, wiki_root=wiki_root)
-        )
+        target = _log_target(store, log_path, location)
         _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
         return True
     except _local_storage.UnboundStoreWrite as exc:
@@ -604,12 +610,12 @@ def record_reasoning_tier_decision(
 
 
 def read_reasoning_tier_decisions(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     *,
     log_path: Path | None = None,
     proposal_id: str | None = None,
     tier: str | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read tier-decision records, tolerating a torn/partial trailing line.
 
@@ -618,10 +624,7 @@ def read_reasoning_tier_decisions(
     crash mid-write, or hand-editing) are skipped, not fatal — mirrors
     :func:`athenaeum.provenance.read_merge_provenance`.
     """
-    target = (
-        log_path if log_path is not None
-        else default_reasoning_tier_log_path(store, wiki_root=wiki_root)
-    )
+    target = _log_target(store, log_path, location)
     try:
         raw_bytes = storage.read_file(target)
     except (OSError, _local_storage.LocalRefusal, storage.BackendKeyError):
@@ -1500,12 +1503,12 @@ def _t2_decision_from_model_verdict(
 
 
 def record_reasoning_tier_t2_decision(
-    store: storage.StoreArg,
+    store: storage.StorageFacade | None,
     decision: ReasoningTierT2Decision,
     *,
     log_path: Path | None = None,
     ts: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> bool:
     """Append one T2 decision to the SAME decision log T1 writes to.
 
@@ -1526,10 +1529,7 @@ def record_reasoning_tier_t2_decision(
             proposal_id=decision.proposal_id,
             ts=ts,
         )
-        target = (
-            log_path if log_path is not None
-            else default_reasoning_tier_log_path(store, wiki_root=wiki_root)
-        )
+        target = _log_target(store, log_path, location)
         _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
         return True
     except _local_storage.UnboundStoreWrite as exc:
@@ -1664,9 +1664,9 @@ def run_reasoning_pipeline(
     proposal: ReasoningProposal,
     *,
     tier_chain: Sequence[TierHandler] = DEFAULT_TIER_CHAIN,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     log_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> ReasoningPipelineResult:
     """Run *proposal* through an ORDERED list of tier handlers.
 
@@ -1689,7 +1689,7 @@ def run_reasoning_pipeline(
     today when no reasoning pipeline exists at all.
 
     Every decision from every tier that actually ran (reject or pass-up) is
-    recorded via :func:`record_reasoning_tier_decision` when *wiki_root* (or
+    recorded via :func:`record_reasoning_tier_decision` when *store* (or
     an explicit *log_path*) is supplied; omitting both skips logging
     entirely (useful for a pure in-memory unit test of the chain logic).
     """
@@ -1697,7 +1697,7 @@ def run_reasoning_pipeline(
     for handler in tier_chain:
         decision = handler(proposal)
         decisions.append(decision)
-        if store is not None or wiki_root is not None or log_path is not None:
+        if store is not None or log_path is not None:
             # An explicit ``log_path`` takes precedence in
             # record_reasoning_tier_decision, which resolves the store only when it
             # has to build the default path.
@@ -1705,7 +1705,7 @@ def run_reasoning_pipeline(
                 store,
                 decision,
                 log_path=log_path,
-                wiki_root=wiki_root,
+                location=location,
             )
         if decision.verdict == "reject":
             return ReasoningPipelineResult(
@@ -1723,10 +1723,8 @@ def run_reasoning_pipeline(
 
 
 def load_authority_manifest_for_pipeline(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     manifest_path: Path | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> AuthorityManifest:
     """Convenience loader so a caller doesn't have to import :mod:`athenaeum.authority`.
 
@@ -1737,10 +1735,7 @@ def load_authority_manifest_for_pipeline(
     """
     if manifest_path:
         return load_authority_manifest(manifest_path)
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     return load_authority_manifest(knowledge_dir / "authority-manifest.yaml")
 
 

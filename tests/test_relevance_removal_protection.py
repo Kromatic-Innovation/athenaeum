@@ -196,15 +196,15 @@ class TestRetirePages:
 
     def test_find_policy_protected_direct(self, repo: Path) -> None:
         _policy(repo, ALWAYS)
-        cands, _ = resolve_uids(repo / "wiki", ["aaaa1111", "bbbb2222"])
-        found = find_policy_protected(repo, cands)
+        cands, _ = resolve_uids(as_store(repo), ["aaaa1111", "bbbb2222"])
+        found = find_policy_protected(as_store(repo), cands)
         assert [c.uid for c, _ in found] == ["aaaa1111"]
         _policy(repo, None)
-        assert find_policy_protected(repo, cands) == []
+        assert find_policy_protected(as_store(repo), cands) == []
 
     def test_apply_retirement_unforced_has_no_override_note(self, repo: Path) -> None:
-        cands, _ = resolve_uids(repo / "wiki", ["bbbb2222"])
-        apply_retirement(repo, cands, reason="r")
+        cands, _ = resolve_uids(as_store(repo), ["bbbb2222"])
+        apply_retirement(as_store(repo), cands, reason="r")
         assert "Forced past" not in _git(repo, "log", "-1", "--format=%B").stdout
 
 

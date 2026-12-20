@@ -498,9 +498,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         else:
             draft_meta, _ = parse_frontmatter(draft_text)
             draft_uid = _uid_text(draft_meta.get("uid") if isinstance(draft_meta, dict) else None)
-            canonical_uid = _uid_text(
-                into_meta.get("uid") if isinstance(into_meta, dict) else None
-            )
+            canonical_uid = _uid_text(into_meta.get("uid") if isinstance(into_meta, dict) else None)
             if draft_uid != canonical_uid:
                 return _fail(
                     f"--draft-file {args.draft_file!r} carries frontmatter with uid "
@@ -624,9 +622,8 @@ def _cmd_revoke_merge_rejection(args: argparse.Namespace) -> int:
         if found is None:
             by_uid = _resolve_page_by_uid(storage.as_store(wiki_root.parent), ref)
             if len(by_uid) > 1:
-                return (
-                    f"{flag} {ref!r} is ambiguous: uid matches "
-                    + ", ".join(p.name for p in by_uid)
+                return f"{flag} {ref!r} is ambiguous: uid matches " + ", ".join(
+                    p.name for p in by_uid
                 )
             if not by_uid:
                 return f"{flag} {ref!r} is not an existing wiki page under {wiki_root}"
@@ -795,8 +792,7 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
     if result.retired:
         verb = "Retired" if result.applied else "Would retire"
         print(
-            f"{verb} {len(result.retired)} stale proposal(s) against "
-            "the current suppression gate:"
+            f"{verb} {len(result.retired)} stale proposal(s) against the current suppression gate:"
         )
         for r in result.retired:
             print(f"  - {r.merge_target_name!r} ({r.n_sources} sources): {r.reason}")
@@ -900,10 +896,7 @@ def _cmd_scrub_pii(args: argparse.Namespace) -> int:
             f"{len(result.scrubbed)} proposal(s) of {result.blocks_scanned} scanned:"
         )
         for scrubbed in result.scrubbed:
-            print(
-                f"  - {scrubbed.merge_target_name!r}: "
-                f"{len(scrubbed.values)} value(s)"
-            )
+            print(f"  - {scrubbed.merge_target_name!r}: {len(scrubbed.values)} value(s)")
     for residual in result.residual:
         print(
             f"NOTE: {residual.merge_target_name!r} names "
@@ -1080,9 +1073,7 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
         )
     counts = _verdict_counts(result)
     print(
-        "Aggregate verdicts: "
-        + (", ".join(f"{k}={v}" for k, v in counts.items()) or "none")
-        + "."
+        "Aggregate verdicts: " + (", ".join(f"{k}={v}" for k, v in counts.items()) or "none") + "."
     )
     if result.pii_hazard_ids:
         print(
@@ -1161,9 +1152,10 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             print(text, file=sys.stderr if code else sys.stdout)
         return code
 
-    path = _resolve_wiki_page(storage.as_store(wiki_root.parent), args.page)
+    store = storage.as_store(wiki_root.parent)
+    path = _resolve_wiki_page(store, args.page)
     if path is None:
-        by_uid = _resolve_page_by_uid(storage.as_store(wiki_root.parent), args.page)
+        by_uid = _resolve_page_by_uid(store, args.page)
         path = by_uid[0] if len(by_uid) == 1 else None
     if path is None:
         msg = f"{args.page!r} is not an existing wiki page under {wiki_root}"
@@ -1179,14 +1171,14 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
     if apply:
         # athenaeum#3854: the restore / un-supersede writes run under the store.
         knowledge_root = _resolve_knowledge_root(args)
-        facade_for(knowledge_root, load_config(knowledge_root))
+        store = facade_for(knowledge_root, load_config(knowledge_root))
 
     if is_tombstone(meta):
         kind = "fold"
         canonical = tombstone_target(meta)
         if not apply:
-            record = unfold.find_fold_record(wiki_root, path, canonical) if canonical else None
-            canonical_path = unfold._path_for_slug(wiki_root, canonical) if canonical else None
+            record = unfold.find_fold_record(store, path, canonical) if canonical else None
+            canonical_path = unfold._path_for_slug(store, canonical) if canonical else None
             direct, reason = unfold.can_unfold_directly(record, canonical_path)
             plan = "restore directly" if direct else f"queue a proposal ({reason})"
             if direct and is_body_stripped(meta, _body):
@@ -1197,7 +1189,7 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
                 "Re-run with --apply to do it.",
             )
         try:
-            result = unfold.unfold_page(path, wiki_root=wiki_root)
+            result = unfold.unfold_page(path, store=store)
         except FoldBodyAgedOut as exc:
             return _emit({"ok": False, "error": str(exc)}, f"error: {exc}", 2)
         return _emit(
@@ -1220,7 +1212,7 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
                 f"on {path.name} (superseded by {meta['superseded_by']}). "
                 "Re-run with --apply to do it.",
             )
-        result = unfold.unsupersede_page(path, wiki_root=wiki_root)
+        result = unfold.unsupersede_page(path, store=store)
         return _emit(
             {"ok": True, "kind": kind, "page": path.name, "applied": True, "action": result.action},
             f"{result.action}: {path.name} is live again",
@@ -1303,8 +1295,7 @@ def _add_scrub_pii_subparser(sub: argparse._SubParsersAction) -> argparse.Argume
         "--apply",
         action="store_true",
         help=(
-            "Redact the detected values in place. Default: dry-run — report "
-            "only, write nothing."
+            "Redact the detected values in place. Default: dry-run — report only, write nothing."
         ),
     )
     scrub_p.add_argument(
