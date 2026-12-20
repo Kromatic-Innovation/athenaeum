@@ -238,6 +238,7 @@ spend_settings,wa1-config
 status,wb26-ops-health
 storage_migrate,wb21-storage-ops
 storage_move,wb21-storage-ops
+storage_settings,wa1-config
 storage_status,wb21-storage-ops
 store_access,wb19-sync-federation
 store_access_check,wb19-sync-federation

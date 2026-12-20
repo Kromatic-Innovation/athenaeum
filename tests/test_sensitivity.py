@@ -583,7 +583,7 @@ print("CAUGHT")
 
 
 # ---------------------------------------------------------------------------
-# resolve_sensitivity_classes (config.py) — raw, still-unvalidated blocks
+# resolve_sensitivity_classes (storage_settings.py) — raw, still-unvalidated blocks
 # ---------------------------------------------------------------------------
 
 
