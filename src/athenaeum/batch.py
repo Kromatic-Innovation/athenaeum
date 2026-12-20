@@ -341,16 +341,6 @@ class BatchRequest:
 _CHARS_PER_TOKEN = 4.0
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> storage.StoreArg:
-    """What a function that resolved its wiki to *res* hands the next store-taking function
-    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
-    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would
-    drop it."""
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
 def _same_dir(left: Path, right: Path) -> bool:
     """Whether two paths name one directory (athenaeum#3919), however each is spelled."""
     probe = storage.local.probe
@@ -1355,7 +1345,6 @@ def process_batch_run(
     """
     wiki_res = storage.Resolved(store, location)
     wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _wiki_arg(wiki_res, wiki_dir)
     # athenaeum#3919: the knowledge root's store when the wiki is the default one of a store
     # rooted at the wiki's parent. A wiki given as a bare path is a detached store rooted at
     # the wiki itself, so its parent stays a path and nothing is read from the wrong directory.
