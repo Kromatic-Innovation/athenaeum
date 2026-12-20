@@ -712,3 +712,75 @@ def _find_top_level_block(lines: list[str], key: str) -> tuple[int, int] | None:
             continue
         break
     return start, last_content + 1
+
+
+def _resolve_sample_rate(
+    config: dict[str, Any] | None, *, env_var: str, key: str, default: float
+) -> float:
+    """Resolve a bounded [0.0, 1.0] sampling rate (env > yaml > default).
+
+    Shared by the tier-audit sampler knobs (athenaeum#438). Out-of-range values are
+    clamped into ``[0.0, 1.0]`` (a rate above 1 samples everything, below 0
+    nothing); ``bool`` / non-numeric values fall through to *default*. No seed
+    in ``_DEFAULTS`` (athenaeum#231) — the sampler is ON by default, so *default* is a
+    real non-zero rate the resolver owns, not a disabled floor.
+    """
+
+    def _clamp(value: float) -> float:
+        return max(0.0, min(1.0, value))
+
+    # Issue athenaeum#528: malformed env now WARNs + falls back (was silent fall-through).
+    value = _env_number(env_var, float)
+    if value is not None:
+        return _clamp(value)
+    if isinstance(config, dict):
+        cfg = config.get("librarian")
+        if isinstance(cfg, dict):
+            raw = cfg.get(key)
+            if raw is not None and not isinstance(raw, bool):
+                try:
+                    return _clamp(float(raw))
+                except (TypeError, ValueError):
+                    pass
+    return default
+
+
+def _resolve_optional_positive_number(
+    config: dict[str, Any] | None,
+    block: str,
+    key: str,
+    env_var: str,
+    *,
+    cast: type,
+) -> Any | None:
+    """Resolve an OPTIONAL positive number ``<block>.<key>`` (env > yaml > None).
+
+    Shared helper for the spend ceilings (issue athenaeum#378). Unlike
+    :func:`_resolve_positive_int_knob`, an unset knob resolves to ``None`` — a
+    ceiling is off unless the operator opts in — rather than a code default.
+    ``env_var`` wins when it parses to a positive number, otherwise the yaml key
+    is read, otherwise ``None``. ``bool`` (an ``int`` subclass) and non-numeric
+    / ``<= 0`` values fall through to ``None`` so ``max_usd_per_day: yes`` cannot
+    become ``1`` and a nonsensical zero/negative ceiling cannot silently pin the
+    pass to a no-op. No seed in ``_DEFAULTS`` (issue athenaeum#231).
+    """
+    # Issue athenaeum#524 (M2): malformed env values now WARN (via _env_number) instead
+    # of silently falling through. The `> 0` rejection is deliberate and kept
+    # (a zero/negative ceiling must not silently pin the pass to a no-op), so 0
+    # is NOT authoritative here — unlike the disable-semantics knobs (M1).
+    value = _env_number(env_var, cast)
+    if value is not None and value > 0:
+        return value
+
+    if isinstance(config, dict):
+        cfg = config.get(block)
+        if isinstance(cfg, dict):
+            raw = cfg.get(key)
+            if raw is not None and not isinstance(raw, bool):
+                try:
+                    value = cast(raw)
+                except (TypeError, ValueError):
+                    value = None
+                if value is not None and value > 0:
+                    return value
+    return None
