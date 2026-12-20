@@ -2126,8 +2126,6 @@ def _apply_auto_apply_threshold_proposal_answer(
     safe direction, and the proposal stays pending either way so it can be
     ratified once the budget recovers.
     """
-    wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _side_arg(store, location, wiki_dir)
     from athenaeum.auto_apply_proposals import (
         approve_auto_apply_threshold_proposal,
         reject_auto_apply_threshold_proposal,
@@ -2721,7 +2719,6 @@ def _apply_dimension_proposal_answer(
     """
     wiki_dir = store.directory("wiki", location=location)
     knowledge_dir = wiki_dir.parent
-    wiki_arg = _side_arg(store, location, wiki_dir)
     from athenaeum.clock import now_iso
     from athenaeum.config import write_dimensions_config
     from athenaeum.dimension_proposals import (
