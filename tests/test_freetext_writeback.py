@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 from athenaeum.answers import (
@@ -27,6 +28,14 @@ from athenaeum.answers import (
 )
 from athenaeum.models import TokenUsage
 from athenaeum.resolutions import propose_freetext_source_edits
+
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
 
 # ---------------------------------------------------------------------------
 # Stub helpers
@@ -532,7 +541,7 @@ class TestIngestAnswersBackcompat:
                 answer="Krobar and Kromatic are co-equal",
             )
         )
-        count = ingest_answers(pending, raw)
+        count = ingest_answers(pending, _kstore(raw))
         assert count == 1
         # Annotation path used (no client)
         result = src.read_text(encoding="utf-8")
@@ -568,7 +577,7 @@ class TestIngestAnswersBackcompat:
                 ),
             )
         )
-        count = ingest_answers(pending, raw, client=client)
+        count = ingest_answers(pending, _kstore(raw), client=client)
         assert count == 1
         result = src.read_text(encoding="utf-8")
         assert "co-equal ventures" in result

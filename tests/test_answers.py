@@ -1893,7 +1893,7 @@ class TestFieldCorrectionApply:
             }
         }
         count = ingest_answers(
-            pending_path, raw_root, client=_FakeClient(), config=config
+            pending_path, _raw_store(raw_root), client=_FakeClient(), config=config
         )
         assert count == 1
 
@@ -2721,7 +2721,7 @@ class TestStorageConflicts:
         )
         outcome, detail = answers_mod._apply_reingest_answer(
             pq,
-            raw_root,
+            _raw_store(raw_root),
             [raw_root],
             resolved_at="2026-01-02T00:00:00Z",
             filename_ts="20260102T000000Z",
@@ -2880,17 +2880,15 @@ class TestStoreAboveTheKnowledgeRoot:
             "- [ ] Which?\n**Conflict type**: value-mismatch\n**Description**: x.\n\n"
         )
 
-        assert ingest_answers(pending, kr / "raw") == 0
+        assert ingest_answers(pending, _raw_store(kr / "raw")) == 0
         listed = list_unanswered(pending)
         assert len(listed) == 1
 
 
 class TestFieldCorrectionOneSide:
-    """``_apply_field_correction`` given one side of its two old roots (athenaeum#3903).
+    """``_apply_field_correction`` reads the wiki and knowledge root its store names.
 
-    A live store has both a ``wiki/`` and the knowledge root, so one side names the
-    other. A directory no store owns does not: the knowledge root is not derivable
-    from a bare wiki directory, and a guess would read the wrong tree.
+    The wiki is the store's wiki (at *location*) and the knowledge root the store's own.
     """
 
     @staticmethod
@@ -2908,18 +2906,8 @@ class TestFieldCorrectionOneSide:
             raw_block="",
         )
 
-    def test_a_wiki_directory_no_store_owns_cannot_name_a_knowledge_root(
-        self, tmp_path: Path
-    ) -> None:
-        import athenaeum.answers as answers_mod
-
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
-        with pytest.raises(TypeError, match="knowledge root"):
-            answers_mod._apply_field_correction(self._pq(), wiki_root=wiki, config=None)
-
     @staticmethod
-    def _wiki_seen(monkeypatch: pytest.MonkeyPatch, **kw: Any) -> tuple[Path, Path]:
+    def _wiki_seen(monkeypatch: pytest.MonkeyPatch, store: Any) -> tuple[Path, Path]:
         """Run a ratify far enough to see the wiki and knowledge root it was given."""
         import types
 
@@ -2950,18 +2938,12 @@ class TestFieldCorrectionOneSide:
         pq = TestFieldCorrectionOneSide._pq()
         pq.answer_lines = ["ratify"]
         with pytest.raises(_Stop):
-            answers_mod._apply_field_correction(pq, config=None, **kw)
+            answers_mod._apply_field_correction(pq, store, config=None)
         return seen["wiki"], seen["root"]
 
     def test_a_live_stores_wiki_names_its_knowledge_root(
         self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         (tmp_path / "wiki").mkdir(exist_ok=True)
-        wiki, root = self._wiki_seen(monkeypatch, wiki_root=tmp_path / "wiki")
-        assert (wiki, root) == (tmp_path / "wiki", tmp_path)
-
-    def test_a_knowledge_root_names_its_wiki(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        wiki, root = self._wiki_seen(monkeypatch, knowledge_root=tmp_path)
+        wiki, root = self._wiki_seen(monkeypatch, store)
         assert (wiki, root) == (tmp_path / "wiki", tmp_path)

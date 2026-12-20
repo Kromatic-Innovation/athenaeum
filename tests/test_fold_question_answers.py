@@ -24,6 +24,7 @@ Synthetic fixture pages only.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -32,6 +33,15 @@ from athenaeum.answers import IngestAnswersReport, ingest_answers
 from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges
 from tests.conftest import init_git_repo
+
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -102,7 +112,7 @@ def _run(wiki: Path, raw_root: Path, *, answer: str, report: IngestAnswersReport
     pending_path.write_text("# Pending Questions\n\n" + _fold_block(answer=answer))
     return ingest_answers(
         pending_path,
-        raw_root,
+        _kstore(raw_root),
         report=report,
         fold_applier=lambda pq: _resolve_fold_question(pq, wiki_root=wiki, config=None),
     )
@@ -288,7 +298,7 @@ class TestFoldSameSlugPair:
         report = IngestAnswersReport()
         count = ingest_answers(
             pending_path,
-            raw_root,
+            _kstore(raw_root),
             report=report,
             fold_applier=lambda pq: _resolve_fold_question(pq, wiki_root=wiki, config=None),
         )
