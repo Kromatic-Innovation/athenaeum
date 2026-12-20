@@ -2973,7 +2973,7 @@ def _record_correspondent_contact(
         # from person pages this compile just made), so `target_type` is
         # hardcoded rather than threaded through from a page read.
         attribution_context = pii_attribution.build_attribution_context(
-            wiki_root.parent,
+            _storage.as_store(wiki_root.parent),
             config,
             excluded_index=excluded_index,
             entity_index=index,
@@ -4473,7 +4473,10 @@ def process_one(
     # (and tier3_create/tier3_merge below it) only scrub when given a real
     # context.
     attribution_context = pii_attribution.build_attribution_context(
-        wiki_root.parent, config, excluded_index=excluded_index, entity_index=index
+        _storage.as_store(wiki_root.parent),
+        config,
+        excluded_index=excluded_index,
+        entity_index=index,
     )
     try:
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
@@ -9728,7 +9731,9 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
             if ctx.dry_run
             else open_store_scope(ctx.knowledge_root, ctx.config)
         ):
-            context = pii_attribution.build_attribution_context(_knowledge_arg(ctx), ctx.config)
+            context = pii_attribution.build_attribution_context(
+                _storage.as_store(_knowledge_arg(ctx)), ctx.config
+            )
             cap = resolve_attribution_max_escalations_per_run(ctx.config)
             summary = pii_attribution.escalate_shadow_suspects(
                 context,

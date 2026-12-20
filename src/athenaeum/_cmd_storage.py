@@ -1536,7 +1536,10 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     config = load_config(knowledge_root)
     # A read-only gate: detached stores, so no store is opened over the root and an
     # invalid storage config still does not stop it (athenaeum#3919).
-    store = storage.resolve_store_arg(wiki_root, "wiki_root").store
+    wiki_at = storage.resolve_store_arg(wiki_root, "wiki_root")
+    store = wiki_at.store
+    # raw/ is scanned as a wiki-shaped folder: resolved the way a bare directory is.
+    raw_at = storage.resolve_store_arg(raw_root, "wiki_root")
     root_store = storage.as_store(knowledge_root)
     allowlist_path = getattr(args, "allowlist", None) or (
         wiki_root / PII_ALLOWLIST_FILENAME
@@ -1560,8 +1563,12 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     # could ever absorb their findings. Reported below rather than skipped
     # silently.
     scan_exclude_names = resolve_pii_scan_exclude_filenames(config)
-    excluded_wiki_paths = scan_excluded_by_name(wiki_root, scan_exclude_names)
-    excluded_raw_paths = scan_excluded_by_name(raw_root, scan_exclude_names)
+    excluded_wiki_paths = scan_excluded_by_name(
+        wiki_at.store, scan_exclude_names, location=wiki_at.location
+    )
+    excluded_raw_paths = scan_excluded_by_name(
+        raw_at.store, scan_exclude_names, location=raw_at.location
+    )
     for excluded_path in excluded_wiki_paths + excluded_raw_paths:
         print(
             f"excluded from PII scan (machine-generated audit log, issue "
@@ -1577,7 +1584,10 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     # unexplained finding about itself.
     ledger_exclude_paths = [allowlist_path, *ledger_scan_exclusions(store)]
     findings = scan_corpus_pii(
-        wiki_root, exclude=ledger_exclude_paths, exclude_names=scan_exclude_names
+        wiki_at.store,
+        location=wiki_at.location,
+        exclude=ledger_exclude_paths,
+        exclude_names=scan_exclude_names,
     )
     result = adjudicate_corpus_pii(findings, entries, errors=errors)
 
@@ -1628,7 +1638,10 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     # could in principle point elsewhere) and NO adjudication — it is a raw
     # count, not a second gate.
     raw_findings = scan_corpus_pii(
-        raw_root, exclude=ledger_exclude_paths, exclude_names=scan_exclude_names
+        raw_at.store,
+        location=raw_at.location,
+        exclude=ledger_exclude_paths,
+        exclude_names=scan_exclude_names,
     )
 
     for err in result.errors:

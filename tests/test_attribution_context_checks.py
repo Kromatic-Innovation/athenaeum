@@ -18,6 +18,7 @@ import pytest
 
 from athenaeum import pii, pii_attribution
 from athenaeum.models import render_frontmatter
+from athenaeum.storage import as_store
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -61,7 +62,7 @@ def _context(
     knowledge = tmp_path / "knowledge"
     (knowledge / "wiki").mkdir(parents=True, exist_ok=True)
     cfg = config if config is not None else EXCLUDED_CONFIG
-    return pii_attribution.build_attribution_context(knowledge, cfg)
+    return pii_attribution.build_attribution_context(as_store(knowledge), cfg)
 
 
 def _write_source(tmp_path: Path, text: str, name: str = "raw-source.md") -> str:
@@ -85,7 +86,7 @@ class TestC1InlineElsewhere:
             name="Other Holder",
             body="Reach out via inline-c1@example.org for questions.\n",
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "inline-c1@example.org",
             target_uid="uid-target",
@@ -111,7 +112,7 @@ class TestC1InlineElsewhere:
             name="Target Person",
             body="Reach out via inline-own@example.org for questions.\n",
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "inline-own@example.org",
             target_uid="uid-target",
@@ -144,7 +145,7 @@ class TestC1InlineElsewhere:
 
         monkeypatch.setattr(pii_attribution, "_build_child_c_indexes", counting_builder)
 
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         assert len(calls) == 1
 
         for value in ("x2@example.org", "unrelated-1@example.org", "unrelated-2@example.org"):
@@ -191,13 +192,13 @@ class TestC1InlineElsewhere:
 
         shared_index = load_entity_index(wiki_root, reader=content_reader)
         pii_attribution.build_attribution_context(
-            knowledge, EXCLUDED_CONFIG, entity_index=shared_index
+            as_store(knowledge), EXCLUDED_CONFIG, entity_index=shared_index
         )
         assert len(calls) == 1
 
         # Same EntityIndex OBJECT again -> cache hit, no second real build.
         pii_attribution.build_attribution_context(
-            knowledge, EXCLUDED_CONFIG, entity_index=shared_index
+            as_store(knowledge), EXCLUDED_CONFIG, entity_index=shared_index
         )
         assert len(calls) == 1
 
@@ -205,7 +206,7 @@ class TestC1InlineElsewhere:
         # -> cache miss, a second real build.
         fresh_index = load_entity_index(wiki_root, reader=content_reader)
         pii_attribution.build_attribution_context(
-            knowledge, EXCLUDED_CONFIG, entity_index=fresh_index
+            as_store(knowledge), EXCLUDED_CONFIG, entity_index=fresh_index
         )
         assert len(calls) == 2
 
@@ -260,7 +261,7 @@ class TestC2LocalPartNamesSomeoneElse:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Person")
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             f"{local_part}@example.org",
             target_uid="uid-target",
@@ -282,7 +283,7 @@ class TestC2LocalPartNamesSomeoneElse:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Quincy Person")
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "namesakequincyperson@example.org",
             target_uid="uid-target",
@@ -300,7 +301,7 @@ class TestC2LocalPartNamesSomeoneElse:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Person")
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "namesake@example.org",
             target_uid="uid-target",
@@ -319,7 +320,7 @@ class TestC2LocalPartNamesSomeoneElse:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Person")
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "random-token-9@example.org",
             target_uid="uid-target",
@@ -339,7 +340,7 @@ class TestC2LocalPartNamesSomeoneElse:
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-target", name="Jordan Smith")
         _write_page(wiki_root, uid="uid-other", name="Jordan Smith")
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "jsmith@example.org",
             target_uid="uid-target",
@@ -359,7 +360,7 @@ class TestC2LocalPartNamesSomeoneElse:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Person")
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "+1-555-0199",
             target_uid="uid-target",
@@ -402,7 +403,7 @@ class TestC3SourceContext:
             tmp_path,
             "Chatting with Robin Colleague earlier, reach suspect-c3b@example.org for the file.\n",
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "suspect-c3b@example.org",
             target_uid="uid-target",
@@ -425,7 +426,7 @@ class TestC3SourceContext:
             tmp_path,
             "Target Person asked us to note suspect-c3e@example.org for the file.\n",
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "suspect-c3e@example.org",
             target_uid="uid-target",
@@ -550,7 +551,7 @@ class TestC3SourceContext:
             name="Target Person",
             body="Referred by Alex Example. Reach them at selfcite-c3i@example.org directly.\n",
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "selfcite-c3i@example.org",
             target_uid="uid-target",
@@ -578,7 +579,7 @@ class TestC3SourceContext:
             name="Other Person",
             body="Referred by Alex Example. Reach them at othercite-c3j@example.org directly.\n",
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "othercite-c3j@example.org",
             target_uid="uid-target",
@@ -597,11 +598,11 @@ class TestOrderingAndCompleteness:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Person")
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(
             contacts, "uid-namesake.md", uid="uid-namesake", emails=["nperson@example.org"]
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "nperson@example.org",
             target_uid="uid-target",
@@ -631,7 +632,7 @@ class TestOrderingAndCompleteness:
             name="Carrier Person",
             body="carrier-evidence@example.org appears here too.\n",
         )
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         verdict = pii_attribution.check_contact_attribution(
             "carrier-evidence@example.org",
             target_uid="uid-target",
@@ -657,7 +658,7 @@ class TestOrderingAndCompleteness:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Logrow Person")
-        context = pii_attribution.build_attribution_context(knowledge, EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
         pii_attribution.check_contact_attribution(
             "lperson@example.org",
             target_uid="uid-target",

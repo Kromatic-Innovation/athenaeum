@@ -2299,7 +2299,7 @@ def process_batch_run(
     # (design `attribution-verification.md` §10.2) runs on this transport's
     # output exactly as it does on the synchronous one.
     attribution_context = build_attribution_context(
-        root_arg, resolved_config, entity_index=index
+        storage.as_store(root_arg), resolved_config, entity_index=index
     )
     deferred_now: list[str] = []
     sync_merges_started = False

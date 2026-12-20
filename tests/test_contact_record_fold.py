@@ -290,7 +290,7 @@ _PERSON_ROUTE_YAML = (
 class TestAttributionSeamWiring:
     def _context(self, tmp_path: Path, root: Path) -> "pii_attribution.AttributionContext":
         return pii_attribution.build_attribution_context(
-            tmp_path,
+            as_store(tmp_path),
             {"storage": {"mapping": {"pii": "excluded"}}},
             excluded_index=pii.ExcludedRecordIndex(root),
         )
@@ -391,7 +391,7 @@ class TestAttributionSeamWiring:
         self, tmp_path: Path, root: Path
     ) -> "pii_attribution.AttributionContext":
         return pii_attribution.build_attribution_context(
-            tmp_path,
+            as_store(tmp_path),
             {
                 "storage": {"mapping": {"pii": "excluded"}},
                 "librarian": {"attribution": {"mode": "enforce"}},
@@ -814,7 +814,9 @@ class TestMergePathsCallTheHook:
             _PERSON_ROUTE_YAML, encoding="utf-8"
         )
         wiki = tmp_path / "wiki"
-        root = pii.contacts_surface_root(tmp_path, {"storage": {"mapping": {"pii": "excluded"}}})
+        root = pii.contacts_surface_root(
+            as_store(tmp_path), {"storage": {"mapping": {"pii": "excluded"}}}
+        )
         _page(wiki, "casey-lee.md", CANON, "Casey Lee")
         _page(wiki, "casey-lee-2.md", ABSORBED, "Casey Lee 2")
         canon = _record(root, f"{CANON}-casey-lee.md", CANON, emails=["casey@example.org"])
@@ -834,7 +836,9 @@ class TestMergePathsCallTheHook:
             _PERSON_ROUTE_YAML, encoding="utf-8"
         )
         wiki = tmp_path / "wiki"
-        root = pii.contacts_surface_root(tmp_path, {"storage": {"mapping": {"pii": "excluded"}}})
+        root = pii.contacts_surface_root(
+            as_store(tmp_path), {"storage": {"mapping": {"pii": "excluded"}}}
+        )
         _page(wiki, f"{CANON}-casey-lee.md", CANON, "Casey Lee")
         _page(wiki, f"{ABSORBED}-casey-lee-2.md", ABSORBED, "Casey Lee 2")
         canon = _record(root, f"{CANON}-casey-lee.md", CANON, emails=["casey@example.org"])

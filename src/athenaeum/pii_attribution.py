@@ -633,10 +633,9 @@ def value_key_for(context: AttributionContext, value: str) -> str:
 
 
 def build_attribution_context(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None,
     *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     excluded_index: "pii.ExcludedRecordIndex | None" = None,
     entity_index: EntityIndex | None = None,
     contacts_root: "storage.Destination | Path | None" = None,
@@ -650,7 +649,7 @@ def build_attribution_context(
     wording ("built once per run, or once per CLI invocation") is satisfied
     either way. A CLI migration with neither builds both itself, matching the
     single-constructor call shape design §5.2 shows:
-    ``pii.build_attribution_context(knowledge_root, config)``.
+    ``pii.build_attribution_context(store, config)``.
 
     *contacts_root* / *owner* (issue athenaeum#2210 PR review, Seer finding)
     let a caller that has ALREADY resolved these — :func:`athenaeum.dedupe.
@@ -662,13 +661,12 @@ def build_attribution_context(
     ``librarian.attribution.*`` extras (``None`` there yields the built-ins
     only, same as every other caller).
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     # The default place is the one the store issues for the contacts surface; a caller
     # that already holds a destination or a path hands it in.
     contacts_destination: storage.Destination | None
     if contacts_root is None:
         contacts_destination = storage.record_destination(
-            res.store, config, page_type=pii.PII_ENTITY_CLASS
+            store, config, page_type=pii.PII_ENTITY_CLASS
         )
     elif isinstance(contacts_root, storage.Destination):
         contacts_destination = contacts_root
@@ -684,12 +682,12 @@ def build_attribution_context(
         if excluded_index is not None
         else pii.ExcludedRecordIndex(resolved_contacts_root)
     )
-    resolved_wiki_root = res.store.directory("wiki")
+    resolved_wiki_root = store.directory("wiki")
     ent_idx = entity_index
     if ent_idx is None:
         if local.probe(resolved_wiki_root).is_dir:
             ent_idx = load_entity_index(
-                resolved_wiki_root, reader=res.store.content_reader()
+                resolved_wiki_root, reader=store.content_reader()
             )
     resolved_owner = owner if owner is not None else config_module.resolve_owner(config)
     owner_uid = str((resolved_owner or {}).get("uid") or "")
@@ -2646,8 +2644,8 @@ def threshold_for_class(
     question_class: str,
     config: dict[str, Any] | None = None,
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
     as_of: str | None = None,
 ) -> float | None:
     """The calibrated-probability threshold for *question_class* (design §8.2).
@@ -2670,7 +2668,7 @@ def threshold_for_class(
     config") — a human APPROVING a drafted proposal is a real act too, just
     a lower-precedence one than hand-editing ``athenaeum.yaml``.
 
-    *store* / *wiki_root* (default ``None``, meaning "consult no ledger override" —
+    *store* / *location* (default ``None``, meaning "consult no ledger override" —
     every pre-existing caller that omits it keeps today's two-layer
     behavior byte-for-byte) and *as_of* are threaded straight through to
     :func:`athenaeum.calibration.auto_apply_threshold_ledger_override_for`,
@@ -2699,12 +2697,11 @@ def threshold_for_class(
     override = overrides.get(question_class)
     if override is not None:
         return float(override)
-    if store is not None or wiki_root is not None:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    if store is not None:
         ledger_override = auto_apply_threshold_ledger_override_for(
             attribution_threshold_action_id(question_class),
-            store=res.store,
-            location=res.location,
+            store=store,
+            location=location,
             config=config,
             as_of=as_of,
         )
@@ -3836,7 +3833,17 @@ def _escalate_suspect_inner(
             )
 
     calibrated_p = calibrated_probability_for_class(question_class, judgement.score)
-    threshold = threshold_for_class(question_class, config, store=context.wiki_root)
+    ledger_res = (
+        storage.resolve_store_arg(context.wiki_root, "wiki_root")
+        if context.wiki_root is not None
+        else None
+    )
+    threshold = threshold_for_class(
+        question_class,
+        config,
+        store=ledger_res.store if ledger_res is not None else None,
+        location=ledger_res.location if ledger_res is not None else None,
+    )
     above_threshold = threshold is not None and calibrated_p >= threshold
 
     record_suspect_judgement(

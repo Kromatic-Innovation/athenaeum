@@ -61,9 +61,17 @@ import pytest
 import yaml
 
 from athenaeum.pii import scan_corpus_pii
+from athenaeum.storage import resolve_store_arg
 from tests.evals.corpus import CORPUS_ROOT, build_corpus, generate_core_observations
 from tests.evals.harness import EVAL_DATA_ROOT, RECORDED_ROOT
 from tests.evals.rollout import materialize_native_memory
+
+
+def _scan_folder(folder: Path):
+    """``scan_corpus_pii`` over a bare folder, resolved as a read-only command does."""
+    res = resolve_store_arg(folder, "wiki_root")
+    return scan_corpus_pii(res.store, location=res.location)
+
 
 # What counts as an identity worth guarding.
 #
@@ -718,7 +726,7 @@ def test_materialized_eval_corpus_carries_no_contact_data(tmp_path: Path) -> Non
     corpus also keeps the fixtures honest as that scanner gets stricter.
     """
     wiki_root = build_corpus(scale="small").materialize(tmp_path)
-    findings = scan_corpus_pii(wiki_root)
+    findings = _scan_folder(wiki_root)
     assert not findings, (
         "synthetic eval corpus carries contact-shaped tokens: "
         f"{[str(f.path) for f in findings][:10]}"
@@ -748,7 +756,7 @@ def test_materialized_raw_observation_stream_carries_no_contact_data(tmp_path: P
                 f"observation materializer wrote outside its root: {path}"
             )
 
-    findings = scan_corpus_pii(raw_root)
+    findings = _scan_folder(raw_root)
     assert not findings, (
         f"raw observation stream carries contact-shaped tokens: "
         f"{[str(f.path) for f in findings][:10]}"
@@ -800,7 +808,7 @@ def test_materialized_native_memory_store_writes_nothing_outside_tmp_path_and_is
                 f"native memory materializer wrote outside its root: {path}"
             )
 
-    findings = scan_corpus_pii(memory_dir)
+    findings = _scan_folder(memory_dir)
     assert not findings, (
         f"native memory store ({scale}) carries contact-shaped tokens: "
         f"{[str(f.path) for f in findings][:10]}"

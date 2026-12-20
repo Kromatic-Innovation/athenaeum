@@ -126,7 +126,7 @@ def _attribution_context(tmp_path: Path) -> pii_attribution.AttributionContext:
     """
     knowledge = tmp_path / "knowledge"
     return pii_attribution.build_attribution_context(
-        knowledge, {"storage": {"mapping": {"pii": "excluded"}}}
+        as_store(knowledge), {"storage": {"mapping": {"pii": "excluded"}}}
     )
 
 
