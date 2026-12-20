@@ -38,6 +38,7 @@ from athenaeum.merge import (
 )
 from athenaeum.models import parse_frontmatter
 from athenaeum.search import FTS5Backend
+from athenaeum.storage import as_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -469,7 +470,7 @@ class TestVoltaireFixture:
         self,
         voltaire_merge_root: Path,
     ) -> None:
-        entries = merge_clusters_to_wiki(voltaire_merge_root)
+        entries = merge_clusters_to_wiki(as_store(voltaire_merge_root))
         assert len(entries) == 1
         entry = entries[0]
 
@@ -496,7 +497,7 @@ class TestVoltaireFixture:
         self,
         voltaire_merge_root: Path,
     ) -> None:
-        merge_clusters_to_wiki(voltaire_merge_root)
+        merge_clusters_to_wiki(as_store(voltaire_merge_root))
         wiki = voltaire_merge_root / "wiki"
         entry_file = next(wiki.glob(f"{AUTO_WIKI_PREFIX}*.md"))
         text = entry_file.read_text(encoding="utf-8")
@@ -507,7 +508,7 @@ class TestVoltaireFixture:
         assert "NanoClaw" in body or "iMessage" in body or "box-claude" in body
 
     def test_frontmatter_shape(self, voltaire_merge_root: Path) -> None:
-        merge_clusters_to_wiki(voltaire_merge_root)
+        merge_clusters_to_wiki(as_store(voltaire_merge_root))
         wiki = voltaire_merge_root / "wiki"
         entry_file = next(wiki.glob(f"{AUTO_WIKI_PREFIX}*.md"))
         text = entry_file.read_text(encoding="utf-8")
@@ -593,7 +594,7 @@ class TestFusedClusterAddressability:
         self, fused_unrelated_merge_root: Path
     ) -> None:
         """Sanity check the fixture reproduces the bug's precondition."""
-        entries = merge_clusters_to_wiki(fused_unrelated_merge_root)
+        entries = merge_clusters_to_wiki(as_store(fused_unrelated_merge_root))
         assert len(entries) == 1
         entry = entries[0]
         assert entry.topic_slug != "librarian-organisation-thesis"
@@ -602,7 +603,7 @@ class TestFusedClusterAddressability:
     def test_fused_page_frontmatter_preserves_both_member_names_as_aliases(
         self, fused_unrelated_merge_root: Path
     ) -> None:
-        merge_clusters_to_wiki(fused_unrelated_merge_root)
+        merge_clusters_to_wiki(as_store(fused_unrelated_merge_root))
         wiki = fused_unrelated_merge_root / "wiki"
         entry_file = next(wiki.glob(f"{AUTO_WIKI_PREFIX}*.md"))
         meta, _ = parse_frontmatter(entry_file.read_text(encoding="utf-8"))
@@ -620,7 +621,7 @@ class TestFusedClusterAddressability:
         either original name returns nothing) and PASSES once
         ``render_merged_entry`` writes them.
         """
-        merge_clusters_to_wiki(fused_unrelated_merge_root)
+        merge_clusters_to_wiki(as_store(fused_unrelated_merge_root))
         wiki = fused_unrelated_merge_root / "wiki"
         cache = tmp_path / "cache"
         backend = FTS5Backend()
@@ -654,7 +655,7 @@ class TestContradictionFixture:
         self,
         contradiction_merge_root: Path,
     ) -> None:
-        entries = merge_clusters_to_wiki(contradiction_merge_root)
+        entries = merge_clusters_to_wiki(as_store(contradiction_merge_root))
         assert len(entries) == 1
         assert entries[0].contradictions_detected is False
         wiki = contradiction_merge_root / "wiki"
@@ -674,7 +675,7 @@ class TestSessionTurnDedupe:
         self,
         session_turn_dedupe_root: Path,
     ) -> None:
-        entries = merge_clusters_to_wiki(session_turn_dedupe_root)
+        entries = merge_clusters_to_wiki(as_store(session_turn_dedupe_root))
         assert len(entries) == 1
         # Input had 3 source rows; turn-1 dup collapses → 2 remain.
         assert len(entries[0].sources) == 2
@@ -689,7 +690,7 @@ class TestSingletonsEmitted:
         self,
         singleton_merge_root: Path,
     ) -> None:
-        entries = merge_clusters_to_wiki(singleton_merge_root)
+        entries = merge_clusters_to_wiki(as_store(singleton_merge_root))
         # Both singletons become wiki entries — no min-size filter.
         assert len(entries) == 2
         wiki = singleton_merge_root / "wiki"
@@ -700,7 +701,7 @@ class TestSingletonsEmitted:
         self,
         singleton_merge_root: Path,
     ) -> None:
-        merge_clusters_to_wiki(singleton_merge_root)
+        merge_clusters_to_wiki(as_store(singleton_merge_root))
         wiki = singleton_merge_root / "wiki"
         # Phase B removed the cross-scope wiki/MEMORY.md — we must not
         # recreate it.
@@ -712,7 +713,7 @@ class TestDryRun:
         self,
         voltaire_merge_root: Path,
     ) -> None:
-        entries = merge_clusters_to_wiki(voltaire_merge_root, dry_run=True)
+        entries = merge_clusters_to_wiki(as_store(voltaire_merge_root), dry_run=True)
         assert len(entries) == 1
         wiki = voltaire_merge_root / "wiki"
         # Directory may exist but must be empty of auto-* files.
@@ -732,7 +733,7 @@ class TestRawFilesUntouched:
             / "-Users-tristankromer-Code-voltaire"
         )
         before = sorted(p.name for p in raw_root.glob("*.md"))
-        merge_clusters_to_wiki(voltaire_merge_root)
+        merge_clusters_to_wiki(as_store(voltaire_merge_root))
         after = sorted(p.name for p in raw_root.glob("*.md"))
         assert before == after
         assert len(before) == 5
@@ -967,7 +968,7 @@ class TestClusterCohesionFloor:
         import logging
 
         with caplog.at_level(logging.INFO, logger="athenaeum.merge"):
-            entries = merge_clusters_to_wiki(knowledge_root, config=_FLOOR_ON_CFG)
+            entries = merge_clusters_to_wiki(as_store(knowledge_root), config=_FLOOR_ON_CFG)
 
         # The over-cluster is not in the returned list (so the retire pass
         # never retires its raw) and no page is written for it.
@@ -1000,7 +1001,7 @@ class TestClusterCohesionFloor:
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _write_cohesion_fixture(knowledge_root)
-        entries = merge_clusters_to_wiki(knowledge_root, config=_FLOOR_ON_CFG)
+        entries = merge_clusters_to_wiki(as_store(knowledge_root), config=_FLOOR_ON_CFG)
         cluster_ids = {e.cluster_id for e in entries}
         # High-cohesion (0.88) and the coherent singleton (1.0) materialize.
         assert "cohere-0001" in cluster_ids
@@ -1014,7 +1015,7 @@ class TestClusterCohesionFloor:
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _write_cohesion_fixture(knowledge_root)
-        entries = merge_clusters_to_wiki(knowledge_root, config=_FLOOR_ON_CFG)
+        entries = merge_clusters_to_wiki(as_store(knowledge_root), config=_FLOOR_ON_CFG)
         cluster_ids = {e.cluster_id for e in entries}
         # Low cohesion (0.42) but ONE scope -> below the scope floor -> kept.
         assert "lone-0001" in cluster_ids
@@ -1028,7 +1029,7 @@ class TestClusterCohesionFloor:
         _write_cohesion_fixture(knowledge_root)
         # No min_cluster_cohesion configured -> default 0.0 (off) -> the
         # over-cluster materializes exactly as before this feature.
-        entries = merge_clusters_to_wiki(knowledge_root, config=_FLOOR_OFF_CFG)
+        entries = merge_clusters_to_wiki(as_store(knowledge_root), config=_FLOOR_OFF_CFG)
         cluster_ids = {e.cluster_id for e in entries}
         assert cluster_ids == {"blend-0001", "cohere-0001", "single-0001", "lone-0001"}
         slugs = self._slugs_on_disk(knowledge_root)
@@ -1077,7 +1078,7 @@ class TestClusterCohesionFloor:
             ],
         )
         _write_config(knowledge_root)
-        entries = merge_clusters_to_wiki(knowledge_root, config=_FLOOR_ON_CFG)
+        entries = merge_clusters_to_wiki(as_store(knowledge_root), config=_FLOOR_ON_CFG)
         cluster_ids = {e.cluster_id for e in entries}
         # 3 scopes < floor(4) -> kept; 4 scopes >= floor(4) -> suppressed.
         assert "three-scope" in cluster_ids
@@ -1128,7 +1129,7 @@ class TestClusterCohesionFloor:
             ],
         )
         _write_config(knowledge_root)
-        entries = merge_clusters_to_wiki(knowledge_root, config=_FLOOR_ON_CFG)
+        entries = merge_clusters_to_wiki(as_store(knowledge_root), config=_FLOOR_ON_CFG)
         cluster_ids = {e.cluster_id for e in entries}
         # centroid == floor materializes (inclusive-keep); centroid < floor cut.
         assert "edge-at" in cluster_ids

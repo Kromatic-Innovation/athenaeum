@@ -40,6 +40,7 @@ from athenaeum.decision_answers import (
     write_decision_answer,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
+from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
 from athenaeum.verdicts import get_verdict_status, make_pair_key
@@ -284,7 +285,7 @@ class TestUnclearJudgementRaisesOnceOnly:
 
         with RunLock(tmp_path) as lock2:
             next_tick = record_comparison(
-                tmp_path,
+                resolve_store_arg(tmp_path, "wiki_root").store,
                 page_from_path(path_a),
                 page_from_path(path_b),
                 client=conflicting_client,

@@ -52,9 +52,15 @@ from athenaeum.models import (
     TokenUsage,
     WikiEntity,
 )
-from athenaeum.storage import facade_for, load_entity_index, loading
+from athenaeum.storage import facade_for, load_entity_index, loading, resolve_store_arg
 from athenaeum.tiers import resolve_address_named_classifications, tier4_escalate
 from tests.conftest import FakeLLMClient
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose wiki is the folder *wiki* (a detached one over it)."""
+
+    return resolve_store_arg(wiki, "wiki_root").store
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -920,7 +926,7 @@ class TestBatchEscalationStore3919:
         )
         client = _fake_client(_classify_or_merge_responder("ghost@example.com"))
 
-        result = self._run(raw, wiki, wiki, client, content_reader)
+        result = self._run(raw, wiki, _wiki_store(wiki), client, content_reader)
 
         assert result.escalated == 1
         assert len(seen) == 1 and "store" not in seen[0]

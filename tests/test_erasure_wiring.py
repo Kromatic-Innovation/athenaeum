@@ -176,7 +176,7 @@ class TestAC1OffCorpusPlacement:
             b"---\nname: fact-a\n---\nJane's email is redacted.\n",
         )
 
-        merge_clusters_to_wiki(root)
+        merge_clusters_to_wiki(as_store(root))
 
         wiki_pages = sorted((root / "wiki").glob("auto-*.md"))
         assert wiki_pages == [], (
@@ -201,7 +201,7 @@ class TestAC1OffCorpusPlacement:
         _seed_inference_cluster(root)
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.merge"):
-            merge_clusters_to_wiki(root)
+            merge_clusters_to_wiki(as_store(root))
 
         wiki_pages = sorted((root / "wiki").glob("auto-*.md"))
         assert len(wiki_pages) == 1, (

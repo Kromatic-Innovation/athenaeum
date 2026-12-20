@@ -441,7 +441,7 @@ def cmd_compile_as_of(args: argparse.Namespace) -> int:
     :func:`athenaeum.merge.compile_as_of`.
     """
     from athenaeum.merge import compile_as_of
-    from athenaeum.storage import load_config
+    from athenaeum.storage import as_store, load_config
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -461,7 +461,7 @@ def cmd_compile_as_of(args: argparse.Namespace) -> int:
 
     cfg = load_config(knowledge_root)
     try:
-        entries = compile_as_of(knowledge_root, as_of, out_dir, config=cfg)
+        entries = compile_as_of(as_store(knowledge_root), as_of, out_dir, config=cfg)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1

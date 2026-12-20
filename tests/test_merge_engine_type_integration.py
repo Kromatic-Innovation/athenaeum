@@ -29,6 +29,7 @@ from athenaeum.merge_type_gate import (
     cross_class_precheck,
     read_memory_class,
 )
+from athenaeum.storage import as_store
 
 # ---------------------------------------------------------------------------
 # Shared fixtures: wiki pages with memory_class frontmatter
@@ -286,7 +287,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
         lock = RunLock(tmp_path)
         with lock:
             results = propose_wiki_page_merges(
-                tmp_path,
+                as_store(tmp_path),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_CROSS_CLASS_TEXT_TO_VEC),
@@ -317,7 +318,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
         lock = RunLock(tmp_path)
         with lock:
             results = propose_wiki_page_merges(
-                tmp_path,
+                as_store(tmp_path),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_SAME_CLASS_TEXT_TO_VEC),
@@ -347,7 +348,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
         lock = RunLock(tmp_path)
         with lock:
             results = propose_wiki_page_merges(
-                tmp_path,
+                as_store(tmp_path),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_SAME_CLASS_TEXT_TO_VEC),
@@ -406,7 +407,7 @@ class TestRejectionLogging:
         lock = RunLock(tmp_path)
         with caplog.at_level(logging.INFO, logger="athenaeum.wiki_dedupe"), lock:
             propose_wiki_page_merges(
-                tmp_path,
+                as_store(tmp_path),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_CROSS_CLASS_TEXT_TO_VEC),

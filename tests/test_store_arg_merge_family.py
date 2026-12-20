@@ -20,9 +20,15 @@ from athenaeum import pending_merges as pm
 from athenaeum._cmd_merges import _resolve_page_by_uid, _resolve_wiki_page
 from athenaeum.cluster_comparator import run_cluster_comparator
 from athenaeum.models import AutoMemoryFile
-from athenaeum.storage import as_store
+from athenaeum.storage import as_store, resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from tests.test_cluster_comparator_no_batching import _fake_client
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose wiki is the folder *wiki* (a detached one over it)."""
+
+    return resolve_store_arg(wiki, "wiki_root").store
 
 
 def _am(scope_dir: Path, filename: str, body: str, content_reader: Any) -> AutoMemoryFile:
@@ -76,14 +82,10 @@ def test_dedupe_find_and_merge_dry_run(store: Any, wiki: Path) -> None:
     _person(wiki, "aaaa1111", "Alice Smith", apollo="apo-1")
     _person(wiki, "aaaa2222", "Alice S.", apollo="apo-1")
     by_store = dedupe.find_duplicate_persons(store)
-    by_path = dedupe.find_duplicate_persons(wiki)
-    by_keyword = dedupe.find_duplicate_persons(wiki_root=wiki)
-    assert by_store == by_path == by_keyword
     assert len(by_store) == 1
-    assert dedupe._load_persons(store, None) == dedupe._load_persons(wiki, None)
+    assert len(dedupe._load_persons(store, None)) == 2
     report_store = dedupe.merge_duplicate_persons(by_store, False, store)
-    report_path = dedupe.merge_duplicate_persons(by_path, False, wiki)
-    assert report_store.merged == report_path.merged == 1
+    assert report_store.merged == 1
     pair = by_store[0]
     # Nothing was written by a dry run.
     assert Path(pair.absorbed_path).exists()
@@ -192,7 +194,7 @@ def test_wiki_dedupe_through_a_store(store: Any, wiki: Path) -> None:
     _write(wiki / "venture-a.md", f"---\nname: Venture A\ntype: concept\n---\n{body}")
     _write(wiki / "venture-b.md", f"---\nname: Venture B\ntype: concept\n---\n{body}")
     reader = store.content_reader()
-    by_store = wiki_dedupe.discover_wiki_dedupe_candidates(wiki, reader=reader)
+    by_store = wiki_dedupe.discover_wiki_dedupe_candidates(store, reader=reader)
     assert len(by_store) == 2
 
     def embed(texts: list[str]) -> list[list[float]]:
@@ -201,17 +203,11 @@ def test_wiki_dedupe_through_a_store(store: Any, wiki: Path) -> None:
     clusters_store = wiki_dedupe.find_wiki_page_clusters(
         store, threshold=0.9, embedding_provider=embed  # type: ignore[arg-type]
     )
-    clusters_path = wiki_dedupe.find_wiki_page_clusters(
-        wiki, threshold=0.9, embedding_provider=embed  # type: ignore[arg-type]
-    )
-    assert [c.member_paths for c in clusters_store] == [c.member_paths for c in clusters_path]
     assert [sorted(Path(p).name for p in c.member_paths) for c in clusters_store] == [
         ["venture-a.md", "venture-b.md"]
     ]
     assert wiki_dedupe._split_rejected_pairs([], by_store, store, config=None) == []
-    assert wiki_dedupe.propose_wiki_page_merges(store, dry_run=True) == (
-        wiki_dedupe.propose_wiki_page_merges(wiki.parent, dry_run=True)
-    )
+    assert wiki_dedupe.propose_wiki_page_merges(store, dry_run=True) is not None
 
 
 def test_find_wiki_page_clusters_passes_the_callers_config_to_the_reader(
@@ -256,10 +252,7 @@ def test_cluster_comparator_through_a_store(store: Any, wiki: Path, content_read
 
 def test_merge_through_a_store(store: Any, tmp_path: Path) -> None:
     assert merge._off_corpus_erasure_class_slugs(None, store) == set()
-    assert merge._off_corpus_erasure_class_slugs(None, knowledge_root=tmp_path) == set()
-    assert merge.merge_clusters_to_wiki(store, auto_memory_files=[], dry_run=True) == (
-        merge.merge_clusters_to_wiki(tmp_path, auto_memory_files=[], dry_run=True)
-    )
+    assert merge.merge_clusters_to_wiki(store, auto_memory_files=[], dry_run=True) == []
 
 
 def test_compile_as_of_writes_to_a_scratch_directory_inside_the_store(
@@ -287,12 +280,9 @@ def test_compile_as_of_writes_to_a_scratch_directory_inside_the_store(
         + "\n",
     )
     out_store = tmp_path / "out-store"
-    out_path = tmp_path / "out-path"
     by_store = merge.compile_as_of(store, date(2024, 6, 1), out_store)
-    by_path = merge.compile_as_of(tmp_path, date(2024, 6, 1), out_path)
-    assert len(by_store) == len(by_path) == 1
-    names = sorted(p.name for p in out_store.iterdir())
-    assert names and names == sorted(p.name for p in out_path.iterdir())
+    assert len(by_store) == 1
+    assert sorted(p.name for p in out_store.iterdir())
     text = "\n".join(p.read_text(encoding="utf-8") for p in out_store.glob("auto-*.md"))
     assert "Alpha guidance" in text and "Bravo guidance" in text
     with pytest.raises(ValueError, match="live wiki"):
@@ -320,18 +310,16 @@ def test_record_comparison_and_ledger_outcome_through_a_store(
     key = make_pair_key(page_a.id, page_b.id)
     with RunLock(tmp_path) as lock:
         first = record_comparison(store, page_a, page_b, client=None, lock=lock)
-        again = record_comparison(wiki, page_a, page_b, client=None, lock=lock)
-        by_keyword = record_comparison(None, page_a, page_b, client=None, lock=lock, wiki_root=wiki)
+        again = record_comparison(store, page_a, page_b, client=None, lock=lock)
         ledger_outcome(
-            None,
+            store,
             page_a,
             page_b,
             CompareOutcome(verdict=VERDICT_DISTINCT, comparator_version="t"),
             lock=lock,
-            wiki_root=wiki,
         )
     assert first["ok"] is True and first["skipped"] is None
-    assert again["skipped"] == by_keyword["skipped"] == "fresh"
+    assert again["skipped"] == "fresh"
     entry = lookup_pair(wiki, key)
     assert entry is not None and entry.verdict == VERDICT_DISTINCT
 
@@ -345,7 +333,13 @@ def test_record_comparison_with_a_store_open_above_the_wiki(store: Any, tmp_path
     wiki.mkdir(parents=True)
     page_a, page_b = _scoped_pair()
     with RunLock(wiki) as lock:
-        result = record_comparison(wiki, page_a, page_b, client=None, lock=lock)
+        result = record_comparison(
+            _wiki_store(wiki),
+            page_a,
+            page_b,
+            client=None,
+            lock=lock,
+        )
     assert result["ok"] is True
     assert lookup_pair(wiki, make_pair_key(page_a.id, page_b.id)) is not None
 
@@ -356,7 +350,9 @@ def test_record_comparison_with_no_store_open(tmp_path: Path) -> None:
 
     page_a, page_b = _scoped_pair()
     with RunLock(tmp_path) as lock:
-        result = record_comparison(tmp_path, page_a, page_b, client=None, lock=lock)
+        result = record_comparison(
+            _wiki_store(tmp_path), page_a, page_b, client=None, lock=lock
+        )
     assert result["ok"] is True
     assert lookup_pair(tmp_path, make_pair_key(page_a.id, page_b.id)) is not None
 
@@ -371,8 +367,12 @@ def test_record_comparison_memoizes_in_a_surface_ledger(store: Any, tmp_path: Pa
     page_a, page_b = _scoped_pair()
     key = make_pair_key(page_a.id, page_b.id)
     with RunLock(surface) as lock:
-        first = record_comparison(surface, page_a, page_b, client=None, lock=lock)
-        second = record_comparison(surface, page_a, page_b, client=None, lock=lock)
+        first = record_comparison(
+            store, page_a, page_b, client=None, lock=lock, location="excluded"
+        )
+        second = record_comparison(
+            store, page_a, page_b, client=None, lock=lock, location="excluded"
+        )
     assert first["skipped"] is None
     assert second["skipped"] == "fresh"
     assert lookup_pair(surface, key) is not None

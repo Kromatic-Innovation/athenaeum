@@ -3599,7 +3599,7 @@ def _apply_coordinate_answer(
             # duplicate/distinct; flagged in the issue report as a
             # reversible default).
             ledger_outcome(
-                wiki_arg,
+                store,
                 ComparatorPage(id=id_a, text="", meta=meta_a, body=body_a),
                 ComparatorPage(id=id_b, text="", meta=meta_b, body=body_b),
                 CompareOutcome(
@@ -3615,6 +3615,7 @@ def _apply_coordinate_answer(
                     for dim_name in dims_for_pair
                     if dim_name != "scope"
                 },
+                location=location,
             )
             queue_coordinate_batch([pending_scope_item], wiki_root=wiki_arg, config=config)
 
@@ -3643,7 +3644,7 @@ def _apply_coordinate_answer(
         }
 
         result = record_comparison(
-            wiki_arg,
+            store,
             page_from_path(path_a),
             page_from_path(path_b),
             registry=registry,
@@ -3664,6 +3665,7 @@ def _apply_coordinate_answer(
             # unconditionally, and never for any other dimension kind
             # (every other comparator ignores the flag by construction).
             subject_ratified="subject" in dims_for_pair,
+            location=location,
         )
         if result.get("ok") and not result.get("skipped"):
             recompared.append(f"{pair_key}: {result.get('verdict')}")

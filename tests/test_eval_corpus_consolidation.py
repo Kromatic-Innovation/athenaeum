@@ -57,6 +57,7 @@ from athenaeum.name_structure import (
 )
 from athenaeum.pending_merges import list_pending_merges, resolve_merge
 from athenaeum.search import get_backend
+from athenaeum.storage import resolve_store_arg
 from tests.conftest import init_git_repo
 from tests.evals.corpus import build_corpus, load_redundant_clusters
 
@@ -503,7 +504,10 @@ class TestTheEmbeddingPathDoesNotSeeThisSplit:
         from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 
         names = {
-            p.path.stem for p in discover_wiki_dedupe_candidates(core_wiki, reader=content_reader)
+            p.path.stem
+            for p in discover_wiki_dedupe_candidates(
+                resolve_store_arg(core_wiki, "wiki_root").store, reader=content_reader
+            )
         }
         assert not (names & {BARE, QUALIFIED, TEAM})
 
@@ -519,7 +523,9 @@ class TestTheEmbeddingPathDoesNotSeeThisSplit:
         from athenaeum.clusters import DEFAULT_CLUSTER_THRESHOLD
         from athenaeum.wiki_dedupe import find_wiki_page_clusters
 
-        clusters = find_wiki_page_clusters(core_wiki, threshold=DEFAULT_CLUSTER_THRESHOLD)
+        clusters = find_wiki_page_clusters(
+            resolve_store_arg(core_wiki, "wiki_root").store, threshold=DEFAULT_CLUSTER_THRESHOLD
+        )
 
         # Self-check on the marker. ``_resolve_wiki_embeddings`` degrades to
         # the hashing-trick embedder when chromadb is absent or the call

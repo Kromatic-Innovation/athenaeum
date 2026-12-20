@@ -376,8 +376,10 @@ def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
     return wiki_dir
 
 
-def _load_persons(store: storage.StoreArg, identifier_key: str | None) -> list[dict[str, Any]]:
-    """Load person pages under *wiki_root*.
+def _load_persons(
+    store: storage.StorageFacade, identifier_key: str | None, *, location: str | None = None
+) -> list[dict[str, Any]]:
+    """Load person pages under the store's wiki.
 
     ``identifier_key`` is the configured strong-identifier frontmatter field
     (the first entry of ``dedupe.strong_identifier_keys``, or ``None`` when
@@ -385,8 +387,7 @@ def _load_persons(store: storage.StoreArg, identifier_key: str | None) -> list[d
     :data:`_DEFAULT_STRONG_IDENTIFIER_KEYS`). Its value lands on
     ``"strong_id"`` for :func:`find_duplicate_persons` to group on.
     """
-    res = storage.merge_legacy(store, kind="wiki_root")
-    wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_root = store.directory("wiki", location=location)
     persons: list[dict[str, Any]] = []
     view = dir_view(wiki_root)
     names = sorted(
@@ -457,11 +458,11 @@ def _pick_canonical(
 
 
 def find_duplicate_persons(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     owner: dict[str, Any] | None = None,
     strong_identifier_keys: Iterable[str] = _DEFAULT_STRONG_IDENTIFIER_KEYS,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[DuplicatePair]:
     """Surface HIGH-confidence duplicate-person pairs.
 
@@ -499,12 +500,11 @@ def find_duplicate_persons(
     not surfaced through this API — that path requires human triage via
     the CSV worksheet workflow which lives in the cwc scripts.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     keys = tuple(strong_identifier_keys)
     identifier_key = keys[0] if keys else None
-    wiki_arg = _wiki_arg(res, wiki_path)
-    persons = _load_persons(wiki_arg, identifier_key)
+    wiki_arg = _wiki_arg(storage.Resolved(store, location), wiki_path)
+    persons = _load_persons(store, identifier_key, location=location)
     locator = locator_for(wiki_arg)
     seen: dict[tuple[str, str], DuplicatePair] = {}
 
@@ -901,16 +901,11 @@ def _perform_merge(
     strong_identifier_keys: Iterable[str] = _DEFAULT_STRONG_IDENTIFIER_KEYS,
     owner: dict[str, Any] | None = None,
     dropped: dict[str, int] | None = None,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> str:
-    res = (
-        None
-        if store is None and wiki_root is None
-        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    )
-    wiki_path = None if res is None else storage.legacy_path(res, "wiki_root")
+    wiki_path = None if store is None else store.directory("wiki", location=location)
     canonical_pages = dir_view(canonical_path.parent).pages
     absorbed_pages = dir_view(absorbed_path.parent).pages
     # The canonical as it stood before this call wrote anything, and the version of what
@@ -954,10 +949,13 @@ def _perform_merge(
             return f"WOULD_MERGE:{absorbed_uid}->{canonical_uid}"
 
         if (
-            res is not None
+            store is not None
             and wiki_path is not None
             and not admit_page_write(
-                _wiki_arg(res, wiki_path), canonical_path, new_text, source="dedupe-merge"
+                _wiki_arg(storage.Resolved(store, location), wiki_path),
+                canonical_path,
+                new_text,
+                source="dedupe-merge",
             )
         ):
             _add_counts(dropped, plan_dropped)
@@ -1067,13 +1065,13 @@ def rewrite_references(
 def merge_duplicate_persons(
     pairs: Iterable[DuplicatePair],
     apply: bool = False,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     google_contact_keys: Iterable[str] = (),
     strong_identifier_keys: Iterable[str] = _DEFAULT_STRONG_IDENTIFIER_KEYS,
     owner: dict[str, Any] | None = None,
     contacts_root: Path | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> MergeReport:
     """Merge a list of duplicate pairs.
 
@@ -1083,7 +1081,7 @@ def merge_duplicate_persons(
     (``ConflictError`` after five re-plans) lands in ``report.errors`` and the run goes on;
     a storage refusal propagates.
 
-    ``wiki_root`` is used only to resolve relative paths recorded on
+    *store*'s wiki is used only to resolve relative paths recorded on
     :class:`DuplicatePair` — absolute paths bypass it.
 
     ``google_contact_keys`` lists extra operator-configured Google-contact
@@ -1112,13 +1110,12 @@ def merge_duplicate_persons(
     in the same run — see :mod:`athenaeum.contact_record_fold`. ``None`` (the
     default) leaves the contacts surface untouched.
     """
-    res = (
+    wiki_path = None if store is None else store.directory("wiki", location=location)
+    wiki_arg = (
         None
-        if store is None and wiki_root is None
-        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        if store is None or wiki_path is None
+        else _wiki_arg(storage.Resolved(store, location), wiki_path)
     )
-    wiki_path = None if res is None else storage.legacy_path(res, "wiki_root")
-    wiki_arg = None if res is None or wiki_path is None else _wiki_arg(res, wiki_path)
     gc_keys = tuple(google_contact_keys)
     si_keys = tuple(strong_identifier_keys)
     report = MergeReport(dry_run=not apply)
@@ -1203,7 +1200,8 @@ def merge_duplicate_persons(
                 strong_identifier_keys=si_keys,
                 owner=owner,
                 dropped=pair_dropped,
-                store=wiki_arg,
+                store=store,
+                location=location,
             )
         except (local.LocalRefusal, AccessDenied, BackendKeyError):
             raise

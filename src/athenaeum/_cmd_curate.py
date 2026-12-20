@@ -19,7 +19,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from athenaeum._cli_shared import (
     _acquire_or_exit,
@@ -32,7 +32,7 @@ from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local as _local_storage
 
 if TYPE_CHECKING:
-    from athenaeum.storage import RunLock
+    from athenaeum.storage import RunLock, StorageFacade
 
 
 def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
@@ -204,13 +204,14 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
             print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
             return 1
         from athenaeum.config import resolve_owner, resolve_strong_identifier_keys
-        from athenaeum.storage import facade_for, load_config
+        from athenaeum.storage import as_store, facade_for, load_config
 
         cfg = load_config(wiki_root.parent)
         # athenaeum#3919: --find is read-only, so it reads the store of the wiki's
-        # knowledge root, or the wiki path as before when the configuration is invalid.
+        # knowledge root, or a detached store over it when the configuration is invalid.
         find_store = _wiki_reader(
-            read_store(lambda: facade_for(wiki_root.parent, cfg), wiki_root), wiki_root
+            read_store(lambda: facade_for(wiki_root.parent, cfg), as_store(wiki_root.parent)),
+            wiki_root,
         )
         owner = resolve_owner(cfg)
         # Issue athenaeum#2472: the configured strong-identifier fields have to
@@ -274,12 +275,15 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         # strong identifiers, and a configured list replaces them.
         sid_keys = resolve_strong_identifier_keys(cfg)
         contacts_where = resolve_contacts_destination(wiki_root.parent, cfg)
+        sid_kwargs: dict[str, Any] = (
+            {} if sid_keys is None else {"strong_identifier_keys": sid_keys}
+        )
         merge_report = merge_duplicate_persons(
             pairs,
             apply=True,
             store=_wiki_reader(store, wiki_root),
             google_contact_keys=gc_keys,
-            **({} if sid_keys is None else {"strong_identifier_keys": sid_keys}),
+            **sid_kwargs,
             owner=owner,
             # Issue athenaeum#2184: fold each absorbed uid's contact record.
             # None (no fold) when `pii` is not mapped to an excluded surface.
@@ -305,15 +309,20 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     return 0 if not merge_report.errors else 1
 
 
-def _wiki_reader(store: object, named: Path) -> object:
-    """*store* when the wiki folder *named* is its default wiki, else *named* (athenaeum#3919).
+def _wiki_reader(store: StorageFacade, named: Path) -> StorageFacade:
+    """*store* when the wiki folder *named* is its default wiki, else a store of *named*.
 
     ``dedupe persons`` opens the store at ``wiki_root.parent``. A ``--wiki-root``
     only has to be inside the knowledge root, so it can name a folder that is not the
-    store's ``wiki/`` (``<root>/mywiki``). That folder is still read and merged as a
-    path, as before: the store would stand for ``<root>/wiki`` instead.
+    store's ``wiki/`` (``<root>/mywiki``). That folder is still read and merged as
+    its own wiki, as before: the store would stand for ``<root>/wiki`` instead, so the
+    store handed on is the one resolved from the folder (athenaeum#3919).
     """
-    return store if named.name == "wiki" else named
+    if named.name == "wiki":
+        return store
+    from athenaeum.storage import resolve_store_arg
+
+    return resolve_store_arg(named, "wiki_root").store
 
 
 def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:

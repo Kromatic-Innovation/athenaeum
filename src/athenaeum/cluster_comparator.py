@@ -420,13 +420,6 @@ def run_cluster_comparator(
         else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     )
     wiki_path = None if res is None else storage.legacy_path(res, "wiki_root")
-    # athenaeum#3919: the ledger gets the store when *res* names its default wiki; a
-    # surface keeps its directory (the store alone would drop that location).
-    wiki_arg: Any = (
-        res.store
-        if res is not None and res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else wiki_path
-    )
     pair_count = planned_pair_count(members)
 
     # Issue athenaeum#1257: T1's own knob, read ONCE per cluster rather than
@@ -470,7 +463,7 @@ def run_cluster_comparator(
             )
             continue
 
-        if wiki_path is None or lock is None:
+        if res is None or wiki_path is None or lock is None:
             raise ValueError(
                 "run_cluster_comparator: a cluster-domain pair reached "
                 "record_comparison without both wiki_root= and an "
@@ -488,13 +481,14 @@ def run_cluster_comparator(
         page_a = page_from_auto_memory_file(member_a, root=wiki_path)
         page_b = page_from_auto_memory_file(member_b, root=wiki_path)
         record = record_comparison(
-            wiki_arg,
+            res.store,
             _json_safe_page(page_a),
             _json_safe_page(page_b),
             client=client,
             config=config,
             usage=usage,
             lock=lock,
+            location=res.location,
         )
         if not record["ok"]:
             # Gate 2 unavailable, or an erasure-class (PII-flagged) refusal

@@ -36,9 +36,9 @@ NEVER an update to an already-existing page (this module can only fire from
 a NEW-entity write path; the tier-3 merge path never sets ``type`` at all,
 see ``tiers.stamp_merge_provenance``). The rendered content that would have
 been written is instead parked at
-``<wiki_root>/_type_rejected/<filename>`` (a brand-new file — nothing pre
+``<wiki>/_type_rejected/<filename>`` (a brand-new file — nothing pre
 -existing is ever overwritten there) and a record is appended to
-``<wiki_root>/_type_rejected.jsonl`` so an operator can find and disposition
+``<wiki>/_type_rejected.jsonl`` so an operator can find and disposition
 it later. Both live under a leading-underscore name, so they are invisible
 to every existing shallow, underscore-excluding wiki scan
 (``models.EntityIndex._load``, ``entity_schema.resolve_entity_classes``,
@@ -84,39 +84,28 @@ TYPE_REJECTED_DIR_NAME = "_type_rejected"
 TYPE_REJECTED_LEDGER_NAME = "_type_rejected.jsonl"
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
-    """What a function that resolved its wiki to *res* hands the next store-taking function
-    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
-    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would
-    drop it."""
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
 def resolve_admitted_wiki_types(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> frozenset[str]:
-    """The write-boundary admitted ``type`` set for *wiki_root*.
+    """The write-boundary admitted ``type`` set for the store's wiki.
 
     ``declared_entity_classes(wiki_root) | KNOWN_TYPES`` — see this module's
     docstring for why the union (not either set alone) is the correct
     boundary-guard admission rule.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    return declared_entity_classes(res.store, location=res.location) | KNOWN_TYPES
+    return declared_entity_classes(store, location=location) | KNOWN_TYPES
 
 
 def guard_entity_write_type(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     filename: str,
     rendered: str,
     meta: dict[str, Any],
     *,
     source: str = "unknown",
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> bool:
     """Admit or refuse one NEW entity page write, by its ``type``.
 
@@ -126,8 +115,8 @@ def guard_entity_write_type(
 
     Returns ``False`` when it is not: the write must be REFUSED. This
     function itself parks *rendered* byte-for-byte at
-    ``<wiki_root>/_type_rejected/<filename>`` and appends an audit record to
-    ``<wiki_root>/_type_rejected.jsonl`` before returning — the caller's only
+    ``<wiki>/_type_rejected/<filename>`` and appends an audit record to
+    ``<wiki>/_type_rejected.jsonl`` before returning — the caller's only
     remaining job is to skip the normal ``atomic_write_text`` call and count
     the rejection (e.g. in its own run-summary accumulator). *source* is a
     free-text tag (e.g. ``"tier3-create"`` / ``"batch"``) recorded on the
@@ -139,10 +128,9 @@ def guard_entity_write_type(
     overwrites its own prior parked copy — nothing else can collide with
     it), so there is no data-loss risk here even on a repeated run.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki_dir = store.directory("wiki", location=location)
     etype = str(meta.get("type", "") or "").strip()
-    admitted = resolve_admitted_wiki_types(_wiki_arg(res, wiki_dir))
+    admitted = resolve_admitted_wiki_types(store, location=location)
     if etype in admitted:
         return True
 
@@ -174,9 +162,9 @@ def guard_entity_write_type(
 
 
 def list_type_rejected(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed record from the type-rejected ledger.
 
@@ -185,10 +173,7 @@ def list_type_rejected(
     convention every other ledger in this codebase follows (see e.g.
     ``athenaeum.calibration.read_calibration_ledger``).
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    wiki_dir = store.directory("wiki", location=location)
     raw = storage.dir_view(wiki_dir).files.read(TYPE_REJECTED_LEDGER_NAME)
     if raw is None:
         return []

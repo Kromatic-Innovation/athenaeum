@@ -23,7 +23,7 @@ from athenaeum._cmd_repair import add_repair_subparser, cmd_repair
 from athenaeum.footnote_markers import relocate_trailing_prose
 from athenaeum.models import EntityAction
 from athenaeum.repair import find_board_retellings, repair_trailing_prose
-from athenaeum.storage import ConflictError
+from athenaeum.storage import ConflictError, resolve_store_arg
 from athenaeum.tiers import (
     apply_merge_ops,
     parse_tier3_merge,
@@ -140,7 +140,7 @@ def test_batched_write_fallback_relocates_trailing_prose(
     result = process_batch_run(
         discover_raw_files(root / "raw", reader=content_reader),
         load_entity_index(root / "wiki", reader=content_reader),
-        root / "wiki",
+        resolve_store_arg(root / "wiki", "wiki_root").store,
         client,
         FALLBACK_TYPES,
         FALLBACK_TAGS,

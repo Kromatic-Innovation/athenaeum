@@ -193,7 +193,7 @@ class TestExcludedSurfaceFailsClosed:
         names = {
             c.path.name
             for c in discover_wiki_dedupe_candidates(
-                wiki_root, config=EXCLUDED_CONFIG, reader=content_reader
+                _wiki_store(wiki_root), config=EXCLUDED_CONFIG, reader=content_reader
             )
         }
         assert "alice-contact.md" not in names
@@ -266,7 +266,8 @@ class TestPiiFlagBeltAndSuspenders:
         )
         _write_page(wiki_root, "b.md", page_type="concept", name="B", body="b")
         names = {
-            c.path.name for c in discover_wiki_dedupe_candidates(wiki_root, reader=content_reader)
+            c.path.name
+            for c in discover_wiki_dedupe_candidates(_wiki_store(wiki_root), reader=content_reader)
         }
         assert names == {"b.md"}
 

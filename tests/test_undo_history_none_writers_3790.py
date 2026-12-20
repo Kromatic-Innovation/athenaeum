@@ -26,7 +26,7 @@ from athenaeum.librarian import (
 from athenaeum.models import RawFile
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, resolve_store_arg
 from athenaeum.storage.facade import StorageFacade, open_store
 from athenaeum.storage.undo import read_undo, restore_undo
 from tests.storage.facade_support import _store_locations  # noqa: F401
@@ -158,9 +158,11 @@ def test_dedupe_files_canonical_and_absorbed_undo(tmp_path: Path) -> None:
     store, wiki = _open(tmp_path)
     p1, old1 = _person(wiki, "aaaa1111", "Jane Doe", "ap1")
     p2, old2 = _person(wiki, "bbbb2222", "Jane Doe", "ap1")
-    pairs = find_duplicate_persons(wiki)
+    pairs = find_duplicate_persons(resolve_store_arg(wiki, "wiki_root").store)
     assert len(pairs) == 1
-    report = merge_duplicate_persons(pairs, apply=True, wiki_root=wiki)
+    report = merge_duplicate_persons(
+        pairs, apply=True, store=resolve_store_arg(wiki, "wiki_root").store
+    )
     assert report.merged == 1
     survivors = [p for p in (p1, p2) if p.exists()]
     gone = [p for p in (p1, p2) if not p.exists()]

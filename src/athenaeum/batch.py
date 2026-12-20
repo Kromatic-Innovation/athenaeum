@@ -535,7 +535,6 @@ def _estimate_batch_tokens(
     config: dict[str, object] | None,
     store: storage.StoreArg | None = None,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[int, int, str | None]:
     """Estimate ``(input, output, model)`` for an assembled batch (AC2).
 
@@ -583,7 +582,6 @@ def _estimate_batch_tokens(
             cast("dict[str, Any] | None", config),
             cache_dir=cache_dir,
             store=store,
-            wiki_root=wiki_root,
         )
         observed = drain_advisor.observed_tokens_per_file(spend.read_ledger(ledger_path))
         if observed is not None:
@@ -1246,7 +1244,7 @@ def _spill_to_handle(
 def process_batch_run(
     raw_files: list[RawFile],
     index: EntityIndex,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     client: anthropic.Anthropic,
     valid_types: list[str],
     valid_tags: list[str],
@@ -1267,7 +1265,7 @@ def process_batch_run(
     never_ingest_manifest: AuthorityManifest | None = None,
     relevance_policy: RelevancePolicy | None = None,
     person_registry: "PersonRegistry | None" = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> BatchRunResult:
     """Process the intake window through the Batch API phases (issue athenaeum#236).
 
@@ -1355,8 +1353,8 @@ def process_batch_run(
     ``None`` (every pre-athenaeum#2363 caller) is a complete no-op, matching
     :func:`athenaeum.librarian.process_one`'s own default.
     """
-    wiki_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(wiki_res, "wiki_root")
+    wiki_res = storage.Resolved(store, location)
+    wiki_dir = store.directory("wiki", location=location)
     wiki_arg = _wiki_arg(wiki_res, wiki_dir)
     # athenaeum#3919: the knowledge root's store when the wiki is the default one of a store
     # rooted at the wiki's parent. A wiki given as a bare path is a detached store rooted at
@@ -2759,11 +2757,12 @@ def process_batch_run(
                 # type outside declared ∪ KNOWN_TYPES regardless of whether
                 # an upstream clamp already should have caught it.
                 if not guard_entity_write_type(
-                    wiki_arg,
+                    store,
                     entity.filename,
                     rendered,
                     rendered_meta,
                     source="batch",
+                    location=location,
                 ):
                     result.type_rejected += 1
                     continue
@@ -3001,9 +3000,8 @@ def _states_for_classify_handle(
     config: dict[str, object] | None,
     out: "BatchCollectResult",
     reader: ContentReader,
+    store: storage.StorageFacade,
     relevance_policy: RelevancePolicy | None = None,
-    store: storage.StoreArg | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[list[_FileState], list[str]]:
     """Rebuild the per-file states a collected ``classify`` batch applies to.
 
@@ -3020,14 +3018,7 @@ def _states_for_classify_handle(
     passthrough file never gets a tier-2 request, so no ref in a classify
     handle can be one.
     """
-    knowledge_dir = (
-        None
-        if store is None and knowledge_root is None
-        else storage.legacy_path(
-            storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-            "knowledge_root",
-        )
-    )
+    knowledge_dir = store.directory()
     states: list[_FileState] = []
     dropped: list[str] = []
     for custom_id, record in sorted(handle.refs.items()):
@@ -3037,10 +3028,9 @@ def _states_for_classify_handle(
             out._count(reason or "raw-missing")
             dropped.append(record.ref)
             continue
-        if knowledge_dir is not None:
-            # athenaeum#3168: the raw is re-read from disk, so re-apply the
-            # first-read screen the submitting run applied.
-            screen_raw_for_read(raw, config=config, knowledge_root=knowledge_dir)
+        # athenaeum#3168: the raw is re-read from disk, so re-apply the
+        # first-read screen the submitting run applied.
+        screen_raw_for_read(raw, config=config, knowledge_root=knowledge_dir)
         _discarded_types = discarded_page_types(config)
         if (relevance_policy is not None and relevance_policy.rules) or _discarded_types:
             _rp_gate = gate_raw_content(
@@ -3260,7 +3250,7 @@ def _keep_handle(
 
 def collect_pending_batches(
     index: EntityIndex,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     client: anthropic.Anthropic,
     valid_types: list[str],
     valid_tags: list[str],
@@ -3278,7 +3268,7 @@ def collect_pending_batches(
     batch_classify: bool = True,
     batch_write: bool = True,
     person_registry: "PersonRegistry | None" = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> BatchCollectResult:
     """Collect every outstanding athenaeum#1143 handle, oldest first.
 
@@ -3308,8 +3298,8 @@ def collect_pending_batches(
     within the same run is supported and is the point: the resumed run reaches
     the normal tier-3 assembly, spend ceiling, and submit.
     """
-    wiki_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(wiki_res, "wiki_root")
+    wiki_res = storage.Resolved(store, location)
+    wiki_dir = store.directory("wiki", location=location)
     wiki_arg = _wiki_arg(wiki_res, wiki_dir)
     # athenaeum#3919: the knowledge root's store when the wiki is the default one of a store
     # rooted at the wiki's parent. A wiki given as a bare path is a detached store rooted at
@@ -3429,7 +3419,7 @@ def collect_pending_batches(
                 out=out,
                 reader=reader,
                 relevance_policy=relevance_policy,
-                store=root_arg,
+                store=storage.as_store(root_arg),
             )
         elif knob == "write":
             states, dropped = _states_for_write_handle(handle, out=out, reader=reader)
@@ -3517,7 +3507,7 @@ def collect_pending_batches(
         applied = process_batch_run(
             [],
             index,
-            wiki_arg,
+            store,
             client,
             valid_types,
             valid_tags,
@@ -3531,6 +3521,7 @@ def collect_pending_batches(
             deadline=deadline,
             cache_dir=effective_cache_dir,
             resume=resumed,
+            location=location,
             # Issue athenaeum#1175: a collected classify handle that pipelines
             # into tier-3 must honour THIS run's per-knob selection, not the
             # selection the submitting run happened to have.
