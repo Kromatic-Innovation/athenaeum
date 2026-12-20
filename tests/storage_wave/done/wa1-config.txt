@@ -8,7 +8,9 @@ corrections_settings
 decision_settings
 entity_schema
 init
+intake_settings
 owner_settings
+page_settings
 recall_settings
 receipt_settings
 run_settings
