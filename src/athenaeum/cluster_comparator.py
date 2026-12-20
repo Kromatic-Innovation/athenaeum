@@ -436,7 +436,7 @@ def run_cluster_comparator(
     # on the live-source-duplicate check by accident).
     t1_enabled = screen is not None and resolve_reasoning_tier_auditing_enabled(config)
     authority_manifest = (
-        load_authority_manifest_for_pipeline(screen.knowledge_root)
+        load_authority_manifest_for_pipeline(storage.as_store(screen.knowledge_root))
         if (t1_enabled and screen is not None)
         else None
     )

@@ -108,7 +108,7 @@ class TestScanQualifiedNameSplitsRespectsTheGate:
         _write_page(wiki, uid="child001", name="Acme (Pricing)", body="y" * 4000)
         set_relation(_wiki_store(wiki), child_uid="child001", parent_uid="parent01", via="split")
 
-        splits = scan_qualified_name_splits(wiki)
+        splits = scan_qualified_name_splits(_wiki_store(wiki))
         assert splits == []
 
     def test_a_manually_attached_same_shaped_pair_is_still_proposed(self, tmp_path: Path) -> None:
@@ -120,7 +120,7 @@ class TestScanQualifiedNameSplitsRespectsTheGate:
         _write_page(wiki, uid="child001", name="Acme (Pricing)", body="y" * 4000)
         set_relation(_wiki_store(wiki), child_uid="child001", parent_uid="parent01", via="manual")
 
-        splits = scan_qualified_name_splits(wiki)
+        splits = scan_qualified_name_splits(_wiki_store(wiki))
         assert len(splits) == 1
 
     def test_a_small_split_sub_page_is_still_proposed(self, tmp_path: Path) -> None:
@@ -129,7 +129,7 @@ class TestScanQualifiedNameSplitsRespectsTheGate:
         _write_page(wiki, uid="child001", name="Acme (Pricing)", body="y" * 100)
         set_relation(_wiki_store(wiki), child_uid="child001", parent_uid="parent01", via="split")
 
-        splits = scan_qualified_name_splits(wiki)
+        splits = scan_qualified_name_splits(_wiki_store(wiki))
         assert len(splits) == 1
         assert splits[0].bare_name == "Acme"
         assert splits[0].qualified_name == "Acme (Pricing)"

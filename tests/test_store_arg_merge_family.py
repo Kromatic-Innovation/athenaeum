@@ -20,6 +20,7 @@ from athenaeum import pending_merges as pm
 from athenaeum._cmd_merges import _resolve_page_by_uid, _resolve_wiki_page
 from athenaeum.cluster_comparator import run_cluster_comparator
 from athenaeum.models import AutoMemoryFile
+from athenaeum.storage import as_store
 from athenaeum.storage.runlock import RunLock
 from tests.test_cluster_comparator_no_batching import _fake_client
 
@@ -68,7 +69,7 @@ def test_cluster_resolvers(store: Any, tmp_path: Path) -> None:
         clusters.resolve_cluster_threshold,
         clusters.resolve_rotation_retention,
     ):
-        assert fn(store) == fn(tmp_path) == fn(knowledge_root=tmp_path)
+        assert fn(store) == fn(as_store(tmp_path))
 
 
 def test_dedupe_find_and_merge_dry_run(store: Any, wiki: Path) -> None:

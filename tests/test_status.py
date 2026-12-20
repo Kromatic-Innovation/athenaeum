@@ -324,7 +324,7 @@ class TestStatus:
                 embedder=EMBEDDER_FALLBACK_HASHING,
             ),
         ]
-        output_path = resolve_cluster_output_path(root)
+        output_path = resolve_cluster_output_path(_store(root))
         write_cluster_report(clusters, output_path)
 
         info = status(_store(root))

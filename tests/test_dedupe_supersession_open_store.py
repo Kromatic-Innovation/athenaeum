@@ -26,6 +26,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from athenaeum.cli import main
+from athenaeum.storage import as_store
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage.runlock import RunLock
 from tests import unbound_writes
@@ -372,7 +373,7 @@ def test_cli_wiki_pages_logs_the_reasoning_tier_decision_bound(tmp_path: Path) -
     with record_unbound_writes() as writes, _store_openings() as opened:
         assert _cli_wiki_pages(root, _client("equivalent")) == 0
     _assert_opened_by(opened, ("_cmd_curate.py", "_cmd_dedupe_wiki_pages"))
-    log = default_reasoning_tier_log_path(root / "wiki")
+    log = default_reasoning_tier_log_path(as_store(root))
     assert log.is_file() and log.read_text("utf-8").strip()  # _append_jsonl_line: append
     _assert_bound(writes)
 
@@ -386,6 +387,6 @@ def test_librarian_phase_logs_the_reasoning_tier_decision_bound(tmp_path: Path) 
     with record_unbound_writes() as writes, _store_openings() as opened:
         _librarian_phase(root, _client("equivalent"), _T1_ON)
     _assert_opened_by(opened, ("librarian.py", "_run_wiki_dedup_phase"))
-    log = default_reasoning_tier_log_path(root / "wiki")
+    log = default_reasoning_tier_log_path(as_store(root))
     assert log.is_file() and log.read_text("utf-8").strip()  # _append_jsonl_line: append
     _assert_bound(writes)

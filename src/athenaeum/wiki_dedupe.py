@@ -1281,7 +1281,7 @@ def propose_wiki_page_merges(
     resolved_threshold = (
         threshold
         if threshold is not None
-        else resolve_cluster_threshold(knowledge_path, resolved_config)
+        else resolve_cluster_threshold(res.store, resolved_config)
     )
 
     files = discover_wiki_dedupe_candidates(

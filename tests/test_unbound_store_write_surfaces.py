@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from athenaeum import pii_attribution, reasoning_tiers
-from athenaeum.storage import local
+from athenaeum.storage import as_store, local
 from tests.test_attribution_escalation import _context, _suspect_verdict
 
 
@@ -78,6 +78,6 @@ def test_a_refused_decision_log_write_is_warned_and_counted_never_raised(
     monkeypatch.setattr(reasoning_tiers, "_append_jsonl_line", _refuse)
     before = reasoning_tiers._UNBOUND_LEDGER_WRITES
     with caplog.at_level(logging.WARNING, logger=reasoning_tiers.log.name):
-        assert record(tmp_path / "wiki", decision) is False
+        assert record(as_store(tmp_path), decision) is False
     assert reasoning_tiers._UNBOUND_LEDGER_WRITES == before + 1
     assert any("no open store owns it" in r.getMessage() for r in caplog.records)

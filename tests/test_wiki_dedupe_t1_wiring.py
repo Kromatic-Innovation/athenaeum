@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from athenaeum.reasoning_tiers import read_reasoning_tier_decisions
+from athenaeum.storage import as_store
 from athenaeum.verdict_effects import FOLD_EVIDENCE_DIRNAME
 from tests.test_wiki_dedupe import (
     _content_payload,
@@ -59,7 +60,7 @@ def _client(t1_verdict: str = "pass_up") -> MagicMock:
 
 
 def _t1_log(knowledge_root: Path) -> list[dict]:
-    return read_reasoning_tier_decisions(knowledge_root / "wiki", tier="T1")
+    return read_reasoning_tier_decisions(as_store(knowledge_root), tier="T1")
 
 
 def test_t1_records_a_decision_for_a_pair_that_reaches_the_pass(tmp_path: Path) -> None:
