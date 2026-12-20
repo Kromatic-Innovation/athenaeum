@@ -225,6 +225,7 @@ intake_audit 7 orchestration
 intake_check 7 orchestration
 intake_decision 2 policy
 intake_destination 6 routines
+intake_settings 1 settings
 json_utils 0 foundation
 killswitch 1 settings
 layout_migrate 6 routines
@@ -268,6 +269,7 @@ page_recompile_plan 6 routines
 page_recompile_queue 6 routines
 page_recompile_undo 6 routines
 page_relations 4 records
+page_settings 1 settings
 page_text 0 foundation
 pagination 0 foundation
 parked_recovery 6 routines
