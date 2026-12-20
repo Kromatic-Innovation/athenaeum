@@ -4256,7 +4256,8 @@ def process_one(
         _addr_store, _addr_location = _wres.store, _wres.location
         if (
             _addr_location in _DEFAULT_LOCATIONS
-            and Path(_addr_store.directory()).resolve() != wiki_root.parent.resolve()
+            and _storage_local.probe(_addr_store.directory()).resolved
+            != _storage_local.probe(wiki_root.parent).resolved
         ):
             _addr_store, _addr_location = _storage.as_store(wiki_root.parent), None
         address_outcome = resolve_address_named_classifications(
