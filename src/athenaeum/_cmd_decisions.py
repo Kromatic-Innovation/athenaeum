@@ -48,7 +48,6 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _resolve_knowledge_root,
     _resolve_wiki_root,
-    read_store,
 )
 from athenaeum._cmd_merges import (
     _add_propose_fold_subparser,
@@ -1134,9 +1133,9 @@ def _cmd_pending_answers(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     as_json = getattr(args, "json", False)
 
-    # Read-only: it opens no store (no marker, lock or audit row); an invalid storage
-    # configuration does not stop it, as it did not before.
-    store = read_store(lambda: facade_for(knowledge_root), as_store(knowledge_root))
+    # The ``decisions`` dispatcher already opened the root's store; ``as_store`` finds it
+    # by identity, as the old path argument did, without reading the config again.
+    store = as_store(knowledge_root)
     records = scan_unapplied_answers(store, decision_id=args.id, page_id=args.page)
 
     if as_json:
