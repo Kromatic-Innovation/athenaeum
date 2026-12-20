@@ -30,6 +30,7 @@ from athenaeum.auto_apply_proposals import (
 )
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal
+from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.filestore import append_line_durable
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
 
@@ -65,13 +66,14 @@ def _seed_approved_ledger_override(
         reviewed=10,
         overturned=5,
     )
-    ledger_path = default_auto_apply_proposals_ledger_path(wiki_root)
+    store = resolve_store_arg(wiki_root, "wiki_root").store
+    ledger_path = default_auto_apply_proposals_ledger_path(store)
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
     append_line_durable(
         ledger_path,
         (json.dumps(draft.to_ledger_record(now=drafted_at), sort_keys=True) + "\n").encode("utf-8"),
     )
-    approve_auto_apply_threshold_proposal(wiki_root, proposal_id=item_id, now=approved_at)
+    approve_auto_apply_threshold_proposal(store, proposal_id=item_id, now=approved_at)
     return item_id
 
 

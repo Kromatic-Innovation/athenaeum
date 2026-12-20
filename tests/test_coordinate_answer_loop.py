@@ -288,7 +288,6 @@ class TestCoordinateAnswerApplierRefusals:
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
                 store,
-                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict="not json",
@@ -303,7 +302,6 @@ class TestCoordinateAnswerApplierRefusals:
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
                 store,
-                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps({"no_answers_key": True}),
@@ -318,7 +316,6 @@ class TestCoordinateAnswerApplierRefusals:
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
                 store,
-                wiki_store=store,
                 decision_id="not-a-real-batch-ref",
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -338,7 +335,6 @@ class TestCoordinateAnswerApplierRefusals:
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
                 store,
-                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -369,7 +365,6 @@ class TestCoordinateAnswerApplierRefusals:
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
                 store,
-                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -395,7 +390,6 @@ class TestCoordinateAnswerApplierRefusals:
         with pytest.raises(CoordinateAnswerRefused) as exc_info:
             write_decision_answer(
                 store,
-                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -445,7 +439,7 @@ class TestCoordinateAnswerApplierRefusals:
             (answers_dir / "20261113T000000Z-coordinate-handplaced.md").write_text(
                 text, encoding="utf-8"
             )
-            report = apply_decision_answers(store, store, lock=lock)
+            report = apply_decision_answers(store, lock=lock)
 
         assert report.applied == 0
         assert report.outcomes[0].error_code == "invalid_coordinate_answer"
@@ -467,7 +461,6 @@ class TestCoordinateAnswerApplierRefusals:
         monkeypatch.setattr(comparator_mod, "record_comparison", _boom)
         write_decision_answer(
             store,
-            wiki_store=store,
             decision_id=pq.id,
             decision_type="coordinate",
             verdict=json.dumps(
@@ -476,7 +469,7 @@ class TestCoordinateAnswerApplierRefusals:
         )
         # No lock= passed at all -- the applier's own code must refuse,
         # never silently proceed without one.
-        report = apply_decision_answers(store, store)
+        report = apply_decision_answers(store)
 
         assert report.applied == 0
         assert report.outcomes[0].error_code == "lock_required"
@@ -492,12 +485,11 @@ class TestCoordinateAnswerApplierRefusals:
             )
             write_decision_answer(
                 store,
-                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=verdict,
             )
-            first = apply_decision_answers(store, store, lock=lock)
+            first = apply_decision_answers(store, lock=lock)
             assert first.applied == 1
 
             # Issue athenaeum#2544: the item is now answered, so a SECOND
@@ -507,7 +499,6 @@ class TestCoordinateAnswerApplierRefusals:
             with pytest.raises(CoordinateAnswerRefused) as exc_info:
                 write_decision_answer(
                     store,
-                    wiki_store=store,
                     decision_id=pq.id,
                     decision_type="coordinate",
                     verdict=verdict,
@@ -551,7 +542,6 @@ class TestCoordinateAnswerEndToEnd:
 
             write_decision_answer(
                 store,
-                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -568,7 +558,7 @@ class TestCoordinateAnswerEndToEnd:
                 ),
             )
 
-            report = apply_decision_answers(store, store, lock=lock)
+            report = apply_decision_answers(store, lock=lock)
 
         assert report.applied == 1
         outcome = report.outcomes[0]
@@ -624,14 +614,13 @@ class TestCoordinateAnswerEndToEnd:
             )
             write_decision_answer(
                 store,
-                wiki_store=store,
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
                     {"answers": [{"pair": pair_key, "dimensions": {"subject": {id_a: "alice"}}}]}
                 ),
             )
-            report = apply_decision_answers(store, store, lock=lock)
+            report = apply_decision_answers(store, lock=lock)
 
             full_pair_key = make_pair_key(id_a, id_b)
             entries = [e for _, e in iter_live_entries(store) if e.pair == full_pair_key]
@@ -711,7 +700,6 @@ class TestCoordinateChallengeBlastRadius:
             # Answer the TWO-pair batch with one decision-answer file.
             write_decision_answer(
                 store,
-                wiki_store=store,
                 decision_id=batch_pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -734,7 +722,6 @@ class TestCoordinateChallengeBlastRadius:
             # radius entirely.
             write_decision_answer(
                 store,
-                wiki_store=store,
                 decision_id=solo_pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -749,7 +736,7 @@ class TestCoordinateChallengeBlastRadius:
                 ),
             )
 
-            report = apply_decision_answers(store, store, lock=lock)
+            report = apply_decision_answers(store, lock=lock)
             assert report.applied == 2
             assert all(o.error_code is None for o in report.outcomes)
 

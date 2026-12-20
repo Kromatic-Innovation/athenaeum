@@ -1537,7 +1537,8 @@ def collect_unframed_decisions(
     # Issue athenaeum#905: librarian-drafted rule proposals awaiting an
     # operator's approve/reject decision.
     decisions += [
-        proposed_rule_to_decision(rec) for rec in list_pending_rule_proposals(wiki_arg)
+        proposed_rule_to_decision(rec)
+        for rec in list_pending_rule_proposals(res.store, location=res.location)
     ]
     # Issue athenaeum#2015 (athenaeum#719 Plan step 3): drafted
     # dimension proposals awaiting ratification -- visible in the
@@ -1545,7 +1546,7 @@ def collect_unframed_decisions(
     # decision_framing.ANSWERABLE_AS's comment).
     decisions += [
         dimension_proposal_to_decision(rec)
-        for rec in list_pending_dimension_proposals(wiki_arg)
+        for rec in list_pending_dimension_proposals(res.store, location=res.location)
     ]
     # Issue athenaeum#2018 (athenaeum#719 Plan step 6): drafted
     # auto-apply-threshold proposals awaiting an operator's
@@ -1553,7 +1554,9 @@ def collect_unframed_decisions(
     # answerable today (see decision_framing.ANSWERABLE_AS).
     decisions += [
         auto_apply_threshold_proposal_to_decision(rec)
-        for rec in list_pending_auto_apply_threshold_proposals(wiki_arg)
+        for rec in list_pending_auto_apply_threshold_proposals(
+            res.store, location=res.location
+        )
     ]
     # Issue athenaeum#2019 (athenaeum#719 Plan step 6): drafted
     # tier-movement and policy-pack-edit proposals, same
@@ -1596,7 +1599,7 @@ def collect_unframed_decisions(
     # restricted caller; this module writes no resolution kind at all).
     decisions += [
         schema_amendment_proposal_to_decision(rec)
-        for rec in list_pending_schema_amendment_proposals(wiki_arg)
+        for rec in list_pending_schema_amendment_proposals(res.store, location=res.location)
     ]
     # Issue athenaeum#2547: page-recompile plans the nightly phase
     # drafted and raised for approval. Same owner-only posture as the

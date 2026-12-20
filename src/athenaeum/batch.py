@@ -1537,7 +1537,8 @@ def process_batch_run(
                         # misfit signal.
                         record_field_group_misfits(
                             su_outcome.field_group_misfits,
-                            store=wiki_arg,
+                            store=wiki_res.store,
+                            location=wiki_res.location,
                             uid=su_outcome.uid,
                         )
                 elif su_outcome.status == STATUS_APPLIED:

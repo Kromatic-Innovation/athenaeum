@@ -64,6 +64,7 @@ from athenaeum.clock import now_iso
 from athenaeum.storage import local as _local_storage
 
 if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
     from athenaeum.structured_upsert import FieldGroupMisfit
 
 log = logging.getLogger(__name__)
@@ -80,15 +81,11 @@ PROPOSAL_KIND = "proposal"
 
 
 def default_schema_amendment_proposals_ledger_path(
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: StorageFacade, *, location: str | None = None
 ) -> Path:
-    """Default ledger path: ``<wiki_root>/_schema_amendment_proposals.jsonl``."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    return Path(wiki_dir) / SCHEMA_AMENDMENT_PROPOSALS_LEDGER_FILENAME
+    """Default ledger path: ``<wiki>/_schema_amendment_proposals.jsonl``."""
+    wiki_dir = store.directory("wiki", location=location)
+    return wiki_dir / SCHEMA_AMENDMENT_PROPOSALS_LEDGER_FILENAME
 
 
 def proposal_item_id(page_type: str, field_group: str) -> str:
@@ -110,16 +107,16 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_schema_amendment_proposals_ledger(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed ledger record, tolerating a torn trailing line."""
     target = (
         ledger_path
         if ledger_path is not None
-        else default_schema_amendment_proposals_ledger_path(store, wiki_root=wiki_root)
+        else default_schema_amendment_proposals_ledger_path(store, location=location)
     )
     try:
         raw_bytes = storage.read_file(target)
@@ -162,10 +159,10 @@ def _latest_proposal_by_id(records: list[dict[str, Any]]) -> dict[str, dict[str,
 
 
 def list_pending_schema_amendment_proposals(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Every open schema-amendment proposal, latest state, oldest id-order first.
 
@@ -173,7 +170,7 @@ def list_pending_schema_amendment_proposals(
     docstring), so every proposal the ledger has ever recorded is open.
     """
     records = read_schema_amendment_proposals_ledger(
-        store, ledger_path=ledger_path, wiki_root=wiki_root
+        store, ledger_path=ledger_path, location=location
     )
     latest = _latest_proposal_by_id(records)
     # Stable order: first-appearance order of each id in the raw ledger.
@@ -202,7 +199,7 @@ def default_schema_amendment_text(page_type: str, field_group: str) -> str:
 
 
 def record_schema_misfit(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     page_type: str,
     field_group: str,
@@ -210,7 +207,7 @@ def record_schema_misfit(
     proposed_amendment: str,
     ledger_path: Path | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Record one misfit occurrence for *uid*, creating or growing the ONE
     open proposal for ``(page_type, field_group)`` -- issue athenaeum#2197 AC
@@ -226,9 +223,11 @@ def record_schema_misfit(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_schema_amendment_proposals_ledger_path(store, wiki_root=wiki_root)
+        else default_schema_amendment_proposals_ledger_path(store, location=location)
     )
-    records = read_schema_amendment_proposals_ledger(store, ledger_path=target, wiki_root=wiki_root)
+    records = read_schema_amendment_proposals_ledger(
+        store, ledger_path=target, location=location
+    )
     item_id = proposal_item_id(page_type, field_group)
     current = _latest_proposal_by_id(records).get(item_id)
 
@@ -262,11 +261,11 @@ def record_schema_misfit(
 def record_field_group_misfits(
     misfits: "Iterable[FieldGroupMisfit]",
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     uid: str,
     ledger_path: Path | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Record every misfit in *misfits* for one page (*uid*) in one call.
 
@@ -299,7 +298,7 @@ def record_field_group_misfits(
                 ),
                 ledger_path=ledger_path,
                 now=now,
-                wiki_root=wiki_root,
+                location=location,
             )
         )
     return records

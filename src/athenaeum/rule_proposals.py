@@ -106,7 +106,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from pydantic import ValidationError as PydanticValidationError
@@ -125,9 +125,12 @@ from athenaeum.ledger_records import resolved_ids as _resolved_ids
 from athenaeum.models import TokenUsage, parse_frontmatter
 from athenaeum.prompt_safety import data_only_clause, fence_untrusted
 from athenaeum.provider import resolve_max_tokens, resolve_thinking, response_text
-from athenaeum.rules import ShapeRule, default_shape_rule_dispositions_path
+from athenaeum.rules import SHAPE_RULE_DISPOSITIONS_FILENAME, ShapeRule
 from athenaeum.storage import local
 from athenaeum.tiers import _record_usage
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
 
@@ -149,41 +152,13 @@ REJECT_KIND = "reject"
 
 
 def default_rule_proposals_ledger_path(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: StorageFacade, *, location: str | None = None
 ) -> Path:
-    """Default ledger path: ``<wiki>/_rule_proposals.jsonl`` of the store."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    return storage.legacy_path(res, "wiki_root") / RULE_PROPOSALS_LEDGER_FILENAME
+    """Default ledger path: ``<wiki>/_rule_proposals.jsonl`` of the store.
 
-
-def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
-    """What a function that resolved its wiki to *res* hands the next store-taking function
-    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
-    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would drop it."""
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
-def _wiki_and_raw(
-    store: storage.StoreArg | None,
-    wiki_root: storage.LegacyWikiRoot,
-    raw_root: storage.LegacyRawRoot,
-) -> tuple[Any, Any]:
-    """What to hand a store-taking function for the wiki and for the raw directory.
-
-    With a *store* it is the store, for both (athenaeum#3919). With the legacy keywords
-    each is resolved on its own, so a wiki and a raw directory that are not siblings still
-    work as before, and the directories are what is handed on.
+    *location* names a surface wiki; ``None`` is the store's default wiki.
     """
-    if store is not None:
-        if wiki_root is not None or raw_root is not None:
-            raise TypeError("pass the store or wiki_root=/raw_root=, not both (athenaeum#3940)")
-        res = storage.merge_legacy(store, kind="knowledge_root")
-        return res.store, res.store
-    wiki = storage.merge_legacy(None, kind="wiki_root", wiki_root=wiki_root)
-    raw = storage.merge_legacy(None, kind="raw_root", raw_root=raw_root)
-    return storage.legacy_path(wiki, "wiki_root"), storage.legacy_path(raw, "raw_root")
+    return store.directory("wiki", location=location) / RULE_PROPOSALS_LEDGER_FILENAME
 
 
 def proposal_item_id(source: str, key_fingerprint: str) -> str:
@@ -220,10 +195,10 @@ def _read_text(path: Path) -> str | None:
 
 
 def read_rule_proposals_ledger(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed ledger record, tolerating a torn trailing line.
 
@@ -234,7 +209,7 @@ def read_rule_proposals_ledger(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_rule_proposals_ledger_path(store, wiki_root=wiki_root)
+        else default_rule_proposals_ledger_path(store, location=location)
     )
     try:
         raw_text = _read_text(target)
@@ -259,10 +234,10 @@ def read_rule_proposals_ledger(
 
 
 def list_pending_rule_proposals(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Proposed rules awaiting an operator's approve/reject decision.
 
@@ -271,7 +246,7 @@ def list_pending_rule_proposals(
     :func:`athenaeum.quarantine.list_pending_quarantine` /
     :func:`athenaeum.calibration.list_pending_audit`.
     """
-    records = read_rule_proposals_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
+    records = read_rule_proposals_ledger(store, ledger_path=ledger_path, location=location)
     resolved = _resolved_ids(records)
     return [
         r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) not in resolved
@@ -294,11 +269,11 @@ def _parse_row_at(row: dict[str, Any]) -> datetime | None:
 
 
 def _grouped_deferred_rows(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     *,
     window_days: int,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[tuple[str, str], list[dict[str, Any]]]:
     """Every ``_shape_rule_dispositions.jsonl`` row with ``tier is None``,
     within the last *window_days* of *now*, grouped by ``(source,
@@ -314,7 +289,7 @@ def _grouped_deferred_rows(
         resolved_now = resolved_now.replace(tzinfo=timezone.utc)
     cutoff = resolved_now - timedelta(days=window_days)
 
-    path = default_shape_rule_dispositions_path(store, wiki_root=wiki_root)
+    path = store.directory("wiki", location=location) / SHAPE_RULE_DISPOSITIONS_FILENAME
     grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
     try:
         text = _read_text(path)
@@ -372,11 +347,11 @@ def _distinct_record_count(rows: list[dict[str, Any]]) -> int:
 
 
 def detect_shape_frequency(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> Counter[tuple[str, str]]:
     """AC1's detector: counts of DISTINCT deferred records (never rows -- see
     :func:`_distinct_record_count`) by ``(source, key_fingerprint)``, over
@@ -386,7 +361,7 @@ def detect_shape_frequency(
     nothing.
     """
     window_days = resolve_rule_proposals_window_days(config)
-    grouped = _grouped_deferred_rows(store, window_days=window_days, now=now, wiki_root=wiki_root)
+    grouped = _grouped_deferred_rows(store, window_days=window_days, now=now, location=location)
     return Counter({key: _distinct_record_count(rows) for key, rows in grouped.items()})
 
 
@@ -396,7 +371,7 @@ def detect_shape_frequency(
 
 
 def _read_exemplar_record(
-    store: storage.StoreArg | None, source_ref: str, *, raw_root: storage.LegacyRawRoot = None
+    store: StorageFacade, source_ref: str, *, location: str | None = None
 ) -> dict[str, Any] | None:
     """Read the record dict a disposition row's ``source_ref`` still names.
 
@@ -406,8 +381,7 @@ def _read_exemplar_record(
     retired since the disposition row was written -- an ordinary, expected
     case, not an error) or its content cannot be parsed into a record.
     """
-    res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
-    path = storage.legacy_path(res, "raw_root") / source_ref
+    path = store.directory("raw", location=location) / source_ref
     try:
         content = _read_text(path)
     except _REFUSALS:
@@ -431,11 +405,11 @@ def _read_exemplar_record(
 
 
 def _select_exemplars(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     rows: list[dict[str, Any]],
     k: int,
     *,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
     """Up to *k* READABLE exemplars for one shape, most-recent-first.
 
@@ -451,7 +425,7 @@ def _select_exemplars(
         ref = row.get("source_ref")
         if not isinstance(ref, str):
             continue
-        record = _read_exemplar_record(store, ref, raw_root=raw_root)
+        record = _read_exemplar_record(store, ref, location=location)
         if record is None:
             continue
         selected.append((ref, record))
@@ -461,10 +435,7 @@ def _select_exemplars(
 
 
 def _tier3_outputs_for_exemplars(
-    store: storage.StoreArg | None,
-    exemplar_refs: Sequence[str],
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: StorageFacade, exemplar_refs: Sequence[str]
 ) -> dict[str, str]:
     """Attempt AC2's "their existing tier-3 outputs" join. See the module
     docstring for why this always returns ``{}`` against the CURRENT
@@ -477,7 +448,7 @@ def _tier3_outputs_for_exemplars(
     nothing. Callers must not read an empty result as "no tier-3 output
     exists for this record", only "not linkable from what is persisted".
     """
-    del store, wiki_root, exemplar_refs  # no join key exists yet; see docstring
+    del store, exemplar_refs  # no join key exists yet; see docstring
     return {}
 
 
@@ -780,7 +751,7 @@ def _draft_rule_proposal(
 
 def run_rule_proposal_detection(
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     config: dict[str, Any] | None = None,
     client: Any | None = None,
     now: datetime | None = None,
@@ -788,8 +759,9 @@ def run_rule_proposal_detection(
     dry_run: bool = False,
     deadline_check: Callable[[], bool] | None = None,
     usage: TokenUsage | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
+    raw_store: StorageFacade | None = None,
+    raw_location: str | None = None,
 ) -> dict[str, Any]:
     """Detect + draft (issue athenaeum#905 AC1/AC2). The callable entry point
     wired into the nightly librarian run by ``librarian._run_rule_proposal_phase``
@@ -809,6 +781,11 @@ def run_rule_proposal_detection(
     first. *usage*, when given, is threaded to :func:`_draft_rule_proposal`
     so each drafting call's tokens are recorded exactly like the tier-2/3
     call sites in ``tiers.py``.
+
+    The wiki is *store*'s (a surface wiki when *location* names one) and the
+    raw exemplars are read from *store*'s ``raw`` folder. A run whose raw
+    directory lives in another store or at another location of one names it
+    with *raw_store* / *raw_location* (``raw_store`` defaults to *store*).
     """
     summary: dict[str, Any] = {
         "shapes_seen": 0,
@@ -821,18 +798,18 @@ def run_rule_proposal_detection(
         "skipped_no_client": 0,
         "skipped_deadline": 0,
     }
-    wiki_path, raw_path = _wiki_and_raw(store, wiki_root, raw_root)
+    exemplar_store = raw_store if raw_store is not None else store
 
     threshold = resolve_rule_proposals_threshold(config)
     window_days = resolve_rule_proposals_window_days(config)
     exemplar_count = resolve_rule_proposals_exemplar_count(config)
 
-    grouped = _grouped_deferred_rows(wiki_path, window_days=window_days, now=now)
+    grouped = _grouped_deferred_rows(store, window_days=window_days, now=now, location=location)
     summary["shapes_seen"] = len(grouped)
     if not grouped:
         return summary
 
-    records = read_rule_proposals_ledger(wiki_path, ledger_path=ledger_path)
+    records = read_rule_proposals_ledger(store, ledger_path=ledger_path, location=location)
     resolved_ids = _resolved_ids(records)
     rejected_ids = _kind_ids(records, REJECT_KIND)
     pending_ids = {
@@ -871,7 +848,7 @@ def run_rule_proposal_detection(
             summary["skipped_pending"] += 1
             continue
 
-        exemplars = _select_exemplars(raw_path, rows, exemplar_count)
+        exemplars = _select_exemplars(exemplar_store, rows, exemplar_count, location=raw_location)
         if not exemplars:
             summary["skipped_no_exemplars"] += 1
             log.warning(
@@ -889,7 +866,7 @@ def run_rule_proposal_detection(
             summary["skipped_no_client"] += 1
             continue
 
-        tier3_outputs = _tier3_outputs_for_exemplars(wiki_path, [ref for ref, _ in exemplars])
+        tier3_outputs = _tier3_outputs_for_exemplars(store, [ref for ref, _ in exemplars])
         name = _derive_rule_name(source, item_id)
         draft = _draft_rule_proposal(
             client=client,
@@ -934,7 +911,7 @@ def run_rule_proposal_detection(
         target = (
             ledger_path
             if ledger_path is not None
-            else default_rule_proposals_ledger_path(wiki_path)
+            else default_rule_proposals_ledger_path(store, location=location)
         )
         _append_jsonl_line(target, json.dumps(record, sort_keys=True) + "\n")
         pending_ids.add(item_id)
@@ -949,15 +926,14 @@ def run_rule_proposal_detection(
 
 
 def approve_rule_proposal(
-    store: storage.StoreArg | None,
-    wiki_store: storage.StoreArg | None = None,
+    store: StorageFacade,
+    wiki_store: StorageFacade | None = None,
     *,
     proposal_id: str,
     note: str = "",
     ledger_path: Path | None = None,
     now: datetime | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Approve one pending proposal: write it into `<knowledge_root>/rules/`
     in OBSERVE mode (AC5 -- never in a live-writing state).
@@ -972,15 +948,11 @@ def approve_rule_proposal(
     each proposal is resolved at most once, mirroring
     `athenaeum.quarantine.release_quarantine`'s guard.
     """
-    kres = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(kres, "knowledge_root")
-    if wiki_store is not None or wiki_root is not None:
-        # The wiki the caller named, which need not sit under the knowledge root.
-        wres = storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_path = _wiki_arg(wres, storage.legacy_path(wres, "wiki_root"))
-    else:
-        wiki_path = kres.store
-    records = read_rule_proposals_ledger(wiki_path, ledger_path=ledger_path)
+    knowledge_path = store.directory()
+    # The wiki the caller named, which need not sit under the knowledge root;
+    # *location* is a location of that wiki's store.
+    wiki = wiki_store if wiki_store is not None else store
+    records = read_rule_proposals_ledger(wiki, ledger_path=ledger_path, location=location)
     proposal = next(
         (
             r
@@ -1045,7 +1017,9 @@ def approve_rule_proposal(
         "note": note,
     }
     ledger_target = (
-        ledger_path if ledger_path is not None else default_rule_proposals_ledger_path(wiki_path)
+        ledger_path
+        if ledger_path is not None
+        else default_rule_proposals_ledger_path(wiki, location=location)
     )
     _append_jsonl_line(ledger_target, json.dumps(record, sort_keys=True) + "\n")
     log.info(
@@ -1055,13 +1029,13 @@ def approve_rule_proposal(
 
 
 def reject_rule_proposal(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     proposal_id: str,
     note: str = "",
     ledger_path: Path | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Reject one pending proposal (AC6): records the rejection, which
     permanently suppresses the underlying `(source, key_fingerprint)` shape
@@ -1071,9 +1045,7 @@ def reject_rule_proposal(
 
     Raises `ValueError` for an unknown or already-resolved *proposal_id*.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = _wiki_arg(res, storage.legacy_path(res, "wiki_root"))
-    records = read_rule_proposals_ledger(wiki_path, ledger_path=ledger_path)
+    records = read_rule_proposals_ledger(store, ledger_path=ledger_path, location=location)
     proposal = next(
         (
             r
@@ -1096,7 +1068,9 @@ def reject_rule_proposal(
         "note": note,
     }
     ledger_target = (
-        ledger_path if ledger_path is not None else default_rule_proposals_ledger_path(wiki_path)
+        ledger_path
+        if ledger_path is not None
+        else default_rule_proposals_ledger_path(store, location=location)
     )
     _append_jsonl_line(ledger_target, json.dumps(record, sort_keys=True) + "\n")
     log.info("athenaeum#905: rejected rule proposal %s", proposal_id)

@@ -518,7 +518,6 @@ def submit_answer(
 
         conflicts = check_pending_conflicts(
             store,
-            store,
             decision_id=decision_id,
             decision_type=applier_type,
         )
@@ -551,7 +550,6 @@ def submit_answer(
                 None, host="athenaeum", surface="triage", adapter="athenaeum.triage"
             ),
             config=config,
-            wiki_store=store,
         )
     except CoordinateAnswerRefused as exc:
         return TriageSubmission(ok=False, error_code=exc.error_code, message=exc.message)

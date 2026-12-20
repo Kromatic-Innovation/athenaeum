@@ -3811,9 +3811,11 @@ def process_one(
                 # the on-disk proposal ledger or create a visible pending
                 # decision, mirroring every other side-effecting write this
                 # function already guards the same way.
+                misfit_res = _storage.merge_legacy(_fwd(store, wiki_root), kind="wiki_root")
                 record_field_group_misfits(
                     su_outcome.field_group_misfits,
-                    wiki_root=_fwd(store, wiki_root),
+                    store=misfit_res.store,
+                    location=misfit_res.location,
                     uid=su_outcome.uid,
                 )
         elif su_outcome.status == STRUCTURED_UPSERT_APPLIED:
@@ -8949,11 +8951,13 @@ def _run_rule_proposal_phase(ctx: RunContext) -> None:
 
     # The proposal ledger append is gated by the open store (athenaeum#3863).
     with open_store_scope(ctx.knowledge_root, ctx.config):
-        _one = _one_store(ctx)
+        _rule_wiki = _wiki_res(ctx)
+        _rule_raw = _raw_res(ctx)
         summary = run_rule_proposal_detection(
-            store=_one,
-            wiki_root=ctx.wiki_root if _one is None else None,
-            raw_root=ctx.raw_root if _one is None else None,
+            store=_rule_wiki.store,
+            location=_rule_wiki.location,
+            raw_store=_rule_raw.store,
+            raw_location=_rule_raw.location,
             config=ctx.config,
             client=client,
             now=ctx.now,
@@ -9296,10 +9300,12 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
             or resolve_dimension_proposals_dry_run(ctx.config)
         )
         # The proposal ledger append is gated by the open store (athenaeum#3863).
+        proposals_wiki = _wiki_res(ctx)
         with open_store_scope(ctx.knowledge_root, ctx.config):
             summary = run_dimension_proposal_drafting(
                 shapes,
-                wiki_root=_wiki_arg(ctx),
+                store=proposals_wiki.store,
+                location=proposals_wiki.location,
                 config=ctx.config,
                 coord_origins_by_pair=coord_origins_by_pair,
                 dry_run=dry_run,
@@ -9488,10 +9494,12 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
 
         actions = sorted(DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION)
         # The proposal ledger append is gated by the open store (athenaeum#3863).
+        proposals_wiki = _wiki_res(ctx)
         with open_store_scope(ctx.knowledge_root, ctx.config):
             summary = run_auto_apply_proposal_detection(
                 actions,
-                wiki_root=_wiki_arg(ctx),
+                store=proposals_wiki.store,
+                location=proposals_wiki.location,
                 config=ctx.config,
                 dry_run=dry_run,
                 now=ctx.now,
@@ -9528,10 +9536,12 @@ def _run_auto_apply_proposals_phase(ctx: RunContext) -> None:
 
         question_classes = sorted(QUESTION_CLASSES)
         # The proposal ledger append is gated by the open store (athenaeum#3863).
+        proposals_wiki = _wiki_res(ctx)
         with open_store_scope(ctx.knowledge_root, ctx.config):
             attribution_summary = run_attribution_threshold_proposal_detection(
                 question_classes,
-                wiki_root=_wiki_arg(ctx),
+                store=proposals_wiki.store,
+                location=proposals_wiki.location,
                 config=ctx.config,
                 dry_run=dry_run,
                 now=ctx.now,

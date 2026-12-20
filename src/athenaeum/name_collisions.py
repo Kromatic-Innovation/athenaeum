@@ -652,10 +652,7 @@ def resolve_name_collisions(
     # and consulted BEFORE any write, so a ruled-on group costs no
     # ``write_pending_merge`` call, no audit-on-touch re-audit of its pages
     # and no comparator confidence computation.
-    # athenaeum#3919: the store when *res* names its default wiki; a surface keeps its path.
-    rulings = load_prior_rulings(
-        res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
-    )
+    rulings = load_prior_rulings(res.store, location=res.location)
     cooldown_days = resolve_rejected_merge_cooldown_days(config)
 
     if dry_run:
@@ -824,9 +821,10 @@ def resolve_name_collisions(
                         # carry more than two pages (a name collision among
                         # 3+ pages), so this checks every pair.
                         rejection_cooldown_lapsed=all_pairs_rejection_lapsed(
-                            wiki_path,
+                            res.store,
                             [Path(s).name for s in sources],
                             cooldown_days=cooldown_days,
+                            location=res.location,
                         ),
                     )
                     if result.get("ok"):
@@ -895,9 +893,10 @@ def resolve_name_collisions(
                     wiki_root=wiki_path,
                     auto_applied=True,
                     rejection_cooldown_lapsed=all_pairs_rejection_lapsed(
-                        wiki_path,
+                        res.store,
                         [Path(s).name for s in sources],
                         cooldown_days=cooldown_days,
+                        location=res.location,
                     ),
                 )
                 if result.get("ok"):

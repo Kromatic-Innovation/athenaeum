@@ -35,7 +35,6 @@ from typing import Any
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.decision_answers import (
     VALID_DECISION_TYPES,
     MalformedDecisionAnswer,
@@ -383,7 +382,7 @@ class TestBackCompatLegacyRecords:
         )
         before = legacy_path.read_text(encoding="utf-8")
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.skipped == 0
@@ -403,7 +402,7 @@ class TestApplyQuestion:
             _raw_store(raw_root), decision_id=qid, decision_type="question", verdict="Series B."
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         assert report.skipped == 0
@@ -434,7 +433,7 @@ class TestApplyQuestion:
             _raw_store(raw_root), decision_id=qid, decision_type="question", verdict="Series B."
         )
 
-        decision_report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        decision_report = apply_decision_answers(_wiki_store(wiki_root))
         assert decision_report.applied == 1
         count = ingest_answers(pending_path, _raw_store(raw_root), client=None, config=None)
 
@@ -462,7 +461,7 @@ class TestApplyMerge:
             _raw_store(raw_root), decision_id=mid, decision_type="merge", verdict="reject"
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         text = merges_path.read_text(encoding="utf-8")
@@ -483,7 +482,7 @@ class TestApplyMerge:
             _raw_store(raw_root), decision_id=mid, decision_type="merge", verdict="approve"
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         target = wiki_root / "approved-topic.md"
@@ -507,7 +506,7 @@ class TestApplyMerge:
             _raw_store(raw_root), decision_id=mid, decision_type="merge", verdict="  Reject  "
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
         assert report.applied == 1
 
     def test_tombstoned_source_archives_block_and_is_not_rerefused(
@@ -549,7 +548,7 @@ class TestApplyMerge:
             _raw_store(raw_root), decision_id=mid, decision_type="merge", verdict="approve"
         )
 
-        first = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        first = apply_decision_answers(_wiki_store(wiki_root))
         first_outcome = next(o for o in first.outcomes if o.decision_id == mid)
         assert first_outcome.applied is False
         assert first_outcome.error_code == "fold_source_already_tombstoned"
@@ -558,7 +557,7 @@ class TestApplyMerge:
 
         # The SAME answer file is still sitting under raw/answers/ (never
         # deleted) — a second tick must NOT re-emit the identical refusal.
-        second = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        second = apply_decision_answers(_wiki_store(wiki_root))
         second_outcome = next(o for o in second.outcomes if o.decision_id == mid)
         assert second_outcome.applied is False
         assert second_outcome.error_code != "fold_source_already_tombstoned"
@@ -602,7 +601,7 @@ class TestApplyMerge:
             _raw_store(raw_root), decision_id=mid, decision_type="merge", verdict="approve"
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
         outcome = next(o for o in report.outcomes if o.decision_id == mid)
 
         assert outcome.applied is True, outcome.message
@@ -653,7 +652,7 @@ class TestApplyMerge:
             _raw_store(raw_root), decision_id=mid, decision_type="merge", verdict="approve"
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
         outcome = next(o for o in report.outcomes if o.decision_id == mid)
 
         assert outcome.applied is False
@@ -728,7 +727,7 @@ class TestApplyMergeAttachAsSubpage:
             verdict="attach-as-subpage",
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         child_meta, _ = parse_frontmatter(child.read_text(encoding="utf-8"))
@@ -801,7 +800,7 @@ class TestDefaultAcceptanceTaggedAtAnswerTime:
         )
 
         report = apply_decision_answers(
-            _wiki_store(wiki_root), _raw_store(raw_root), config=self._SAMPLE_ALL_CONFIG
+            _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
 
@@ -831,7 +830,7 @@ class TestDefaultAcceptanceTaggedAtAnswerTime:
         )
 
         report = apply_decision_answers(
-            _wiki_store(wiki_root), _raw_store(raw_root), config=self._SAMPLE_ALL_CONFIG
+            _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
         assert read_calibration_ledger(wiki_root) == []
@@ -854,7 +853,7 @@ class TestDefaultAcceptanceTaggedAtAnswerTime:
         )
 
         report = apply_decision_answers(
-            _wiki_store(wiki_root), _raw_store(raw_root), config=self._SAMPLE_ALL_CONFIG
+            _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
         assert read_calibration_ledger(wiki_root) == []
@@ -918,7 +917,7 @@ class TestEveryDeclaredDefaultAcceptanceTypeIsReachable:
         )
 
         report = apply_decision_answers(
-            _wiki_store(wiki_root), _raw_store(raw_root), config=self._SAMPLE_ALL_CONFIG
+            _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
 
@@ -976,7 +975,7 @@ class TestEveryDeclaredDefaultAcceptanceTypeIsReachable:
         )
 
         report = apply_decision_answers(
-            _wiki_store(wiki_root), _raw_store(raw_root), config=self._SAMPLE_ALL_CONFIG
+            _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
 
@@ -1047,7 +1046,7 @@ class TestConfirmationGuard2ThroughTheRealCliPath:
         assert parsed.origin_decision_type == "confirmation"
 
         report = apply_decision_answers(
-            _wiki_store(wiki_root), _raw_store(raw_root), config=self._SAMPLE_ALL_CONFIG
+            _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
 
@@ -1072,7 +1071,7 @@ class TestConfirmationGuard2ThroughTheRealCliPath:
         assert rc == 0
 
         report = apply_decision_answers(
-            _wiki_store(wiki_root), _raw_store(raw_root), config=self._SAMPLE_ALL_CONFIG
+            _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
         assert read_calibration_ledger(wiki_root) == []
@@ -1112,7 +1111,6 @@ class TestVerdictLedgerWiring:
         with lock:
             report = apply_decision_answers(
                 _wiki_store(wiki_root),
-                _raw_store(raw_root),
                 config={"librarian": {"verdict_ledger_enabled": False}},
                 lock=lock,
             )
@@ -1140,7 +1138,6 @@ class TestVerdictLedgerWiring:
         with lock:
             report = apply_decision_answers(
                 _wiki_store(wiki_root),
-                _raw_store(raw_root),
                 config={"librarian": {"verdict_ledger_enabled": True}},
                 lock=lock,
             )
@@ -1170,7 +1167,6 @@ class TestVerdictLedgerWiring:
         with lock:
             report = apply_decision_answers(
                 _wiki_store(wiki_root),
-                _raw_store(raw_root),
                 config={"librarian": {"verdict_ledger_enabled": True}},
                 lock=lock,
             )
@@ -1199,7 +1195,6 @@ class TestVerdictLedgerWiring:
 
         report = apply_decision_answers(
             _wiki_store(wiki_root),
-            _raw_store(raw_root),
             config={"librarian": {"verdict_ledger_enabled": True}},
         )
         assert report.applied == 1
@@ -1248,7 +1243,6 @@ class TestDecidedByDiscrimination:
         with lock:
             report = apply_decision_answers(
                 _wiki_store(wiki_root),
-                _raw_store(raw_root),
                 config={"librarian": {"verdict_ledger_enabled": True}},
                 lock=lock,
             )
@@ -1283,7 +1277,6 @@ class TestDecidedByDiscrimination:
         with lock:
             report = apply_decision_answers(
                 _wiki_store(wiki_root),
-                _raw_store(raw_root),
                 config={"librarian": {"verdict_ledger_enabled": True}},
                 lock=lock,
             )
@@ -1321,7 +1314,6 @@ class TestDecidedByDiscrimination:
         with lock:
             report = apply_decision_answers(
                 _wiki_store(wiki_root),
-                _raw_store(raw_root),
                 config={"librarian": {"verdict_ledger_enabled": True}},
                 lock=lock,
             )
@@ -1392,7 +1384,7 @@ class TestFoldRecoverability:
         # Apply through the same deferred path _cmd_pending.cmd_ingest_answers
         # drives (after acquiring the CLI run lock — see
         # pending_merges._apply_fold_into_existing's docstring, AC3).
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
         assert report.applied == 1
         assert report.skipped == 0
 
@@ -1450,7 +1442,7 @@ class TestApplyShortNameEscalated:
         write_decision_answer(
             _raw_store(raw_root), decision_id=qid, decision_type="question", verdict="page0001"
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         assert report.skipped == 0
@@ -1492,7 +1484,7 @@ class TestApplyShortNameEscalated:
             verdict="page0002",
             name="Cross-Workspace Config",
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         meta, _body = parse_frontmatter(page_path.read_text(encoding="utf-8"))
@@ -1514,7 +1506,7 @@ class TestApplyShortNameEscalated:
         write_decision_answer(
             _raw_store(raw_root), decision_id=qid, decision_type="question", verdict="nope"
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.skipped == 1
@@ -1555,7 +1547,7 @@ class TestApplyShortNameEscalated:
         write_decision_answer(
             _raw_store(raw_root), decision_id=qid, decision_type="question", verdict="nope"
         )
-        decision_report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        decision_report = apply_decision_answers(_wiki_store(wiki_root))
         assert decision_report.applied == 0
 
         count = ingest_answers(pending_path, _raw_store(raw_root), client=None, config=None)
@@ -1603,7 +1595,7 @@ class TestApplyShortNameEscalated:
         )
 
         with pytest.raises(RuntimeError, match="disk full"):
-            apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+            apply_decision_answers(_wiki_store(wiki_root))
 
         pending_text = pending_path.read_text(encoding="utf-8")
         assert "- [ ]" in pending_text
@@ -1630,7 +1622,7 @@ class TestApplyShortNameEscalated:
             verdict="page0003",
             name="cwc",
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         meta, _body = parse_frontmatter(page_path.read_text(encoding="utf-8"))
@@ -1656,7 +1648,7 @@ class TestApplyAudit:
             _raw_store(raw_root), decision_id=audit_id, decision_type="audit", verdict="approve"
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         records = read_calibration_ledger(wiki_root)
@@ -1677,7 +1669,7 @@ class TestApplyAudit:
             _raw_store(raw_root), decision_id=audit_id, decision_type="audit", verdict="approve"
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
         assert report.applied == 1
 
         claims = read_resolution_claims(wiki_root)
@@ -1741,7 +1733,7 @@ def _seed_rule_proposal(
         "model": "test-model",
     }
     _append_jsonl_line(
-        default_rule_proposals_ledger_path(wiki_root),
+        default_rule_proposals_ledger_path(_wiki_store(wiki_root)),
         json.dumps(record, sort_keys=True) + "\n",
     )
     return item_id
@@ -1780,7 +1772,7 @@ class TestApplyProposedRule:
             verdict="approve",
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         assert report.skipped == 0
@@ -1789,7 +1781,7 @@ class TestApplyProposedRule:
         assert outcome.error_code is None
 
         # The proposal has reached its resolved state.
-        assert list_pending_rule_proposals(wiki_root) == []
+        assert list_pending_rule_proposals(_wiki_store(wiki_root)) == []
 
         # knowledge_root is derived as wiki_root.parent (see
         # _apply_proposed_rule_answer's docstring) -- this asserts against
@@ -1817,12 +1809,12 @@ class TestApplyProposedRule:
             verdict="reject",
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         assert report.skipped == 0
-        assert list_pending_rule_proposals(wiki_root) == []
-        ledger = read_rule_proposals_ledger(wiki_root)
+        assert list_pending_rule_proposals(_wiki_store(wiki_root)) == []
+        ledger = read_rule_proposals_ledger(_wiki_store(wiki_root))
         assert any(r["kind"] == "reject" and r["id"] == item_id for r in ledger)
         # No rule file written on reject.
         assert not (wiki_root.parent / "rules").exists()
@@ -1838,7 +1830,7 @@ class TestApplyProposedRule:
             verdict="approve",
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.skipped == 1
@@ -1851,7 +1843,7 @@ class TestApplyProposedRule:
         from athenaeum.rule_proposals import reject_rule_proposal
 
         item_id = _seed_rule_proposal(wiki_root, source="already-resolved-source")
-        reject_rule_proposal(wiki_root, proposal_id=item_id)
+        reject_rule_proposal(_wiki_store(wiki_root), proposal_id=item_id)
 
         write_decision_answer(
             _raw_store(raw_root),
@@ -1860,7 +1852,7 @@ class TestApplyProposedRule:
             shown_fingerprint=_shown(raw_root.parent / "wiki", "proposed-rule", item_id),
             verdict="approve",
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.skipped == 1
@@ -1882,12 +1874,12 @@ class TestApplyProposedRule:
             verdict="maybe",
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.outcomes[0].error_code == "invalid_decision"
         # Still pending -- nothing resolved.
-        assert len(list_pending_rule_proposals(wiki_root)) == 1
+        assert len(list_pending_rule_proposals(_wiki_store(wiki_root))) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1943,9 +1935,9 @@ def _seed_auto_apply_threshold_pending(wiki_root: Path) -> str:
         record_audit_review(wiki_root, audit_id=audit_id, human_verdict=human_verdict)
 
     run_auto_apply_proposal_detection(
-        ["not_a_conflict"], wiki_root=wiki_root, config=_RATCHET_AUTO_APPLY_CONFIG
+        ["not_a_conflict"], store=_wiki_store(wiki_root), config=_RATCHET_AUTO_APPLY_CONFIG
     )
-    return list_pending_auto_apply_threshold_proposals(wiki_root)[0]["id"]
+    return list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root))[0]["id"]
 
 
 class TestRatchetGuardEffortBudgetBreach:
@@ -1972,7 +1964,7 @@ class TestRatchetGuardEffortBudgetBreach:
         )
 
         item_id = _seed_auto_apply_threshold_pending(wiki_root)
-        pending_before = list_pending_auto_apply_threshold_proposals(wiki_root)
+        pending_before = list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root))
 
         real_budget_report = decision_budget_mod.budget_report
 
@@ -1990,7 +1982,7 @@ class TestRatchetGuardEffortBudgetBreach:
             shown_fingerprint=_shown(raw_root.parent / "wiki", "auto-apply-threshold", item_id),
             verdict="approve",
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.skipped == 1
@@ -2001,7 +1993,7 @@ class TestRatchetGuardEffortBudgetBreach:
         assert "pending" in outcome.message
         # No ledger append: the proposal is still exactly where it was.
         assert (
-            list_pending_auto_apply_threshold_proposals(wiki_root) == pending_before
+            list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == pending_before
         )
 
     def test_approve_not_in_breach_still_applies(
@@ -2019,13 +2011,13 @@ class TestRatchetGuardEffortBudgetBreach:
             shown_fingerprint=_shown(raw_root.parent / "wiki", "auto-apply-threshold", item_id),
             verdict="approve",
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         outcome = report.outcomes[0]
         assert outcome.applied is True
         assert outcome.error_code is None
-        assert list_pending_auto_apply_threshold_proposals(wiki_root) == []
+        assert list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == []
 
     def test_reject_in_breach_still_applies(
         self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
@@ -2053,13 +2045,13 @@ class TestRatchetGuardEffortBudgetBreach:
             shown_fingerprint=_shown(raw_root.parent / "wiki", "auto-apply-threshold", item_id),
             verdict="reject",
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         outcome = report.outcomes[0]
         assert outcome.applied is True
         assert outcome.error_code is None
-        assert list_pending_auto_apply_threshold_proposals(wiki_root) == []
+        assert list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == []
 
     def test_approve_with_unreadable_breach_signal_is_refused_and_ledger_unchanged(
         self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
@@ -2070,7 +2062,7 @@ class TestRatchetGuardEffortBudgetBreach:
         )
 
         item_id = _seed_auto_apply_threshold_pending(wiki_root)
-        pending_before = list_pending_auto_apply_threshold_proposals(wiki_root)
+        pending_before = list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root))
 
         def _boom(*args: object, **kwargs: object) -> dict:
             raise RuntimeError("decision-budget ledger unreadable (test)")
@@ -2084,7 +2076,7 @@ class TestRatchetGuardEffortBudgetBreach:
             shown_fingerprint=_shown(raw_root.parent / "wiki", "auto-apply-threshold", item_id),
             verdict="approve",
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.skipped == 1
@@ -2095,7 +2087,7 @@ class TestRatchetGuardEffortBudgetBreach:
         assert "pending" in outcome.message
         # No ledger append: the proposal is still exactly where it was.
         assert (
-            list_pending_auto_apply_threshold_proposals(wiki_root) == pending_before
+            list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == pending_before
         )
 
     def test_reject_with_unreadable_breach_signal_still_applies(
@@ -2120,13 +2112,13 @@ class TestRatchetGuardEffortBudgetBreach:
             shown_fingerprint=_shown(raw_root.parent / "wiki", "auto-apply-threshold", item_id),
             verdict="reject",
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         outcome = report.outcomes[0]
         assert outcome.applied is True
         assert outcome.error_code is None
-        assert list_pending_auto_apply_threshold_proposals(wiki_root) == []
+        assert list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -2140,7 +2132,7 @@ class TestBatch:
     ) -> None:
         """``raw_root/answers`` not existing at all (nothing has ever
         written an answer file) must not error — it's an empty batch."""
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
         assert report.applied == 0
         assert report.skipped == 0
         assert report.outcomes == []
@@ -2181,7 +2173,7 @@ class TestBatch:
             verdict="approve",
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 4
         assert report.skipped == 0
@@ -2191,7 +2183,7 @@ class TestBatch:
 
         from athenaeum.rule_proposals import list_pending_rule_proposals
 
-        assert list_pending_rule_proposals(wiki_root) == []
+        assert list_pending_rule_proposals(_wiki_store(wiki_root)) == []
 
     def test_batch_via_cmd_ingest_answers_end_to_end(self, tmp_path: Path) -> None:
         """The real CLI entry point applies decision answers AND completes
@@ -2215,7 +2207,7 @@ class TestBatch:
         pending_path = wiki / "_pending_questions.md"
         qid = _write_question_block(pending_path)
         write_decision_answer(
-            raw, decision_id=qid, decision_type="question", verdict="Series B."
+            _raw_store(raw), decision_id=qid, decision_type="question", verdict="Series B."
         )
 
         rc = cmd_ingest_answers(argparse.Namespace(path=tmp_path))
@@ -2266,7 +2258,7 @@ class TestBatch:
         )
         mid = parse_pending_merges(merges_path)[0].id
         write_decision_answer(
-            raw, decision_id=mid, decision_type="merge", verdict="approve"
+            _raw_store(raw), decision_id=mid, decision_type="merge", verdict="approve"
         )
 
         rc = cmd_ingest_answers(argparse.Namespace(path=tmp_path, verbose=True))
@@ -2316,7 +2308,7 @@ class TestWidenQuestionAnswerPath:
         )
         mid = parse_pending_merges(merges_path)[0].id
         write_decision_answer(
-            raw, decision_id=mid, decision_type="merge", verdict="approve"
+            _raw_store(raw), decision_id=mid, decision_type="merge", verdict="approve"
         )
         return wiki, raw, target, mid
 
@@ -2342,7 +2334,7 @@ class TestWidenQuestionAnswerPath:
         assert "memory_class" not in target.read_text(encoding="utf-8")
 
         write_decision_answer(
-            raw, decision_id=question.id, decision_type="question", verdict="guideline"
+            _raw_store(raw), decision_id=question.id, decision_type="question", verdict="guideline"
         )
         self._tick(tmp_path)  # answer recorded + archived
         self._tick(tmp_path)  # the approved fold now applies
@@ -2362,13 +2354,13 @@ class TestWidenQuestionAnswerPath:
         self._tick(tmp_path)
         (question,) = parse_pending_questions(wiki / "_pending_questions.md")
         write_decision_answer(
-            raw,
+            _raw_store(raw),
             decision_id=question.id,
             decision_type="question",
             verdict="whatever you think is best",
         )
 
-        report = apply_decision_answers(wiki, raw)
+        report = apply_decision_answers(_wiki_store(wiki))
 
         outcome = next(o for o in report.outcomes if o.decision_id == question.id)
         assert outcome.applied is False
@@ -2395,7 +2387,7 @@ class TestFailSoft:
             _raw_store(raw_root), decision_id="no-such-id", decision_type="question", verdict="x"
         )
         with caplog.at_level(logging.INFO, logger="athenaeum.decision_answers"):
-            report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+            report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.skipped == 1
@@ -2420,7 +2412,7 @@ class TestFailSoft:
             decision_type="question",
             verdict="a second, different answer",
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.outcomes[0].error_code == "already_answered"
@@ -2447,7 +2439,7 @@ class TestFailSoft:
         write_decision_answer(
             _raw_store(raw_root), decision_id=mid, decision_type="merge", verdict="approve"
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.outcomes[0].error_code == "already_resolved"
@@ -2465,7 +2457,7 @@ class TestFailSoft:
         write_decision_answer(
             _raw_store(raw_root), decision_id=audit_id, decision_type="audit", verdict="reject"
         )
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.outcomes[0].error_code == "already_resolved"
@@ -2489,7 +2481,7 @@ class TestFailSoft:
             _raw_store(raw_root), decision_id=qid, decision_type="question", verdict="Series B."
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         assert report.skipped == 1
@@ -2531,7 +2523,7 @@ class TestFailSoft:
             _raw_store(raw_root), decision_id=qid, decision_type="question", verdict="Series B."
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
         assert report.skipped == 1
@@ -2555,7 +2547,7 @@ class TestFailSoft:
             _raw_store(raw_root), decision_id=mid, decision_type="merge", verdict="maybe"
         )
 
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 0
         assert report.outcomes[0].error_code == "invalid_decision"
@@ -2611,7 +2603,7 @@ class TestNoLLMCall:
 
         # Must not raise -- proves the LLM entry point was never invoked,
         # even on the real (not fail-closed) proposed-rule approve path.
-        report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root))
+        report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 4  # question + merge + audit + proposed-rule
         assert report.skipped == 0
@@ -2643,6 +2635,30 @@ class TestMutatorsDefer:
             return caller(tool.fn)
 
         return asyncio.run(_run())
+
+    def test_a_raw_folder_that_is_not_the_stores_is_refused_not_filed_elsewhere(
+        self, tmp_path: Path
+    ) -> None:
+        """The answer writers file under the store's own ``raw/answers/``, so a server
+        given another raw folder refuses the adjudication tools (athenaeum#3919)."""
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        raw = tmp_path / "elsewhere" / "raw"
+        raw.mkdir(parents=True)
+        qid = _write_question_block(wiki / "_pending_questions.md")
+
+        server = self._server(tmp_path, wiki=wiki, raw=raw)
+        calls = {
+            "resolve_question": lambda fn: fn(qid, "Series B.", apply="deferred"),
+            "resolve_merge": lambda fn: fn(qid, "approve", apply="deferred"),
+        }
+        for name, caller in calls.items():
+            result = self._call(server, name, caller)
+            assert result["ok"] is False, name
+            assert result["error_code"] == "unsupported_layout", name
+            assert result["answer_file"] is None, name
+        assert not list((tmp_path / "raw").rglob("*.md"))  # nothing filed under the store's raw
+        assert not list(raw.rglob("*.md"))
 
     def test_resolve_question_defers_and_writes_answer_file(
         self, tmp_path: Path
@@ -3029,14 +3045,13 @@ class TestStorageConflicts:
             _seed_same_subject_scope_pending,
         )
 
+        (tmp_path / "wiki").mkdir()
         with RunLock(tmp_path) as lock:
             path_a, path_b, id_a, id_b, pair_key, pq = _seed_same_subject_scope_pending(
-                tmp_path, scope_a="one scope", scope_b="another scope"
+                tmp_path / "wiki", scope_a="one scope", scope_b="another scope"
             )
-            raw_root = tmp_path / "raw"
             write_decision_answer(
-                _raw_store(raw_root),
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=_same_subject_verdict(pair_key, id_a, id_b),
@@ -3048,7 +3063,7 @@ class TestStorageConflicts:
                 )
 
             calls = _race_once(monkeypatch, path_a, concurrent_writer)
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock, client=None)
+            report = apply_decision_answers(_store(tmp_path), lock=lock, client=None)
 
         assert report.applied == 1
         assert len(calls) == 2
@@ -3057,45 +3072,8 @@ class TestStorageConflicts:
         assert meta_a.get("subject") == "alice"  # and the coordinate landed on the fresh text
 
 
-class TestOneSideOfTwoRoots:
-    """A caller that names only the raw side or only the wiki side (athenaeum#3903).
-
-    A live store has both directories, so one names the other. A bare directory no
-    store owns has no sibling to derive; reading or writing a guessed one would be
-    silent, so the function refuses.
-    """
-
-    def test_a_bare_raw_directory_cannot_name_the_wiki(self, raw_root: Path) -> None:
-        from athenaeum.decision_answers import scan_unapplied_answers
-
-        with pytest.raises(TypeError, match="pass both sides"):
-            scan_unapplied_answers(raw_root=raw_root, decision_id="x")
-
-    def test_a_bare_wiki_directory_cannot_name_the_raw_side(self, wiki_root: Path) -> None:
-        with pytest.raises(TypeError, match="pass both sides"):
-            apply_decision_answers(wiki_root=wiki_root)
-
-    def test_a_live_stores_raw_directory_names_its_wiki(
-        self, tmp_path: Path, raw_root: Path, wiki_root: Path, store: Any
-    ) -> None:
-        from athenaeum.decision_answers import _raw_and_wiki
-
-        raw_res, wiki_res = _raw_and_wiki(None, None, raw_root=raw_root, wiki_root=None)
-        assert storage.legacy_path(raw_res, "raw_root") == raw_root
-        assert storage.legacy_path(wiki_res, "wiki_root") == wiki_root
-
-    def test_a_live_stores_wiki_directory_names_its_raw_side(
-        self, tmp_path: Path, raw_root: Path, wiki_root: Path, store: Any
-    ) -> None:
-        from athenaeum.decision_answers import _raw_and_wiki
-
-        raw_res, wiki_res = _raw_and_wiki(None, None, raw_root=None, wiki_root=wiki_root)
-        assert storage.legacy_path(raw_res, "raw_root") == raw_root
-        assert storage.legacy_path(wiki_res, "wiki_root") == wiki_root
-
-
 class TestSurfaceAsTheWikiSide:
-    """A store's surface directory given as the wiki side stays that surface (athenaeum#3903).
+    """A store's surface named as the wiki location stays that surface (athenaeum#3903).
 
     Handing only a store to the next converted function would resolve the main
     ``wiki/`` instead.
@@ -3120,18 +3098,38 @@ class TestSurfaceAsTheWikiSide:
         )
         qid = parse_pending_questions(pending)[0].id
         with st.acting_as(st.Caller.system("cli")):
-            st.open_facade({"storage": {"history": "none"}}, tmp_path)
-            fps = current_fingerprints(surf, "question", qid)
+            surface_store = st.open_facade({"storage": {"history": "none"}}, tmp_path)
+            fps = current_fingerprints(surface_store, "question", qid, location="excluded")
             assert fps
             write_decision_answer(
-                tmp_path / "raw",
+                surface_store,
                 decision_id=qid,
                 decision_type="question",
                 verdict="yes",
                 shown_fingerprint=min(fps),
-                wiki_root=surf,
+                location="excluded",
             )
-            assert len(scan_unapplied_answers(tmp_path / "raw", surf, decision_id=qid)) == 1
-            report = apply_decision_answers(surf, tmp_path / "raw")
+            assert (
+                len(scan_unapplied_answers(surface_store, decision_id=qid, location="excluded"))
+                == 1
+            )
+            report = apply_decision_answers(surface_store, location="excluded")
         assert [(o.applied, o.error_code) for o in report.outcomes] == [(True, None)]
         assert "- [x]" in pending.read_text()
+
+
+class TestFindPageByIdWithoutAUsableStore:
+    """``_find_page_path_by_id`` is a best-effort lookup: a store argument that names no
+    wiki is a miss, not a crash (athenaeum#3919)."""
+
+    @pytest.mark.parametrize("unusable", [None, "not-a-store", 3])
+    def test_an_object_that_is_not_a_store_is_a_miss(self, unusable: Any) -> None:
+        from athenaeum.decision_answers import _find_page_path_by_id
+
+        assert _find_page_path_by_id(unusable, "any-page-id") is None
+
+    def test_a_location_the_store_does_not_have_is_a_miss(self, tmp_path: Path) -> None:
+        from athenaeum.decision_answers import _find_page_path_by_id
+
+        (tmp_path / "wiki").mkdir()
+        assert _find_page_path_by_id(_store(tmp_path), "any-page-id", location="nope") is None

@@ -108,13 +108,13 @@ from __future__ import annotations
 import dataclasses
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.comparator import VERDICT_DUPLICATE, ComparatorPage, CompareOutcome
 from athenaeum.models import is_tombstone
 from athenaeum.pending_merges import (
-    _wiki_store_of,
+    _MISSING,
     parse_pending_merges,
     resolve_merge,
     write_pending_merge,
@@ -127,6 +127,9 @@ from athenaeum.verdict_effects import (
     apply_verdict_effect,
 )
 from athenaeum.verdicts import make_pair_key
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: The :class:`~athenaeum.verdict_effects.EffectResult.action` value this
 #: module stamps on a ``duplicate`` verdict whose fold was REALLY executed
@@ -162,7 +165,7 @@ def enact_verdict_effect(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     path_a: Path | None = None,
     path_b: Path | None = None,
     config: dict[str, Any] | None = None,
@@ -173,7 +176,7 @@ def enact_verdict_effect(
     coordinate_sink: list[dict[str, Any]] | None = None,
     effort_budget_breach: bool = False,
     earlier_ruling: str = "",
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> EffectResult:
     """Enact *outcome* exactly like
     :func:`athenaeum.verdict_effects.apply_verdict_effect`, additionally
@@ -233,11 +236,11 @@ def enact_verdict_effect(
     ``_pending_questions.md`` item description instead, via
     :func:`athenaeum.verdict_effects.apply_verdict_effect`.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    # The store when *res* names the default wiki; a surface's root stays a path so the
+    wiki_path = store.directory("wiki", location=location)
+    # The store when *location* names the default wiki; a surface's root stays a path so the
     # callee's seam keeps the location (athenaeum#3919).
-    wiki_arg: Any = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    is_default_wiki = location in (None, storage.DEFAULT_ADAPTER_NAME)
+    wiki_arg: Any = store if is_default_wiki else wiki_path
 
     if outcome.verdict != VERDICT_DUPLICATE:
         # Auto-apply only ever arms fold-on-duplicate (module docstring) —
@@ -316,13 +319,12 @@ def enact_verdict_effect(
             f"athenaeum#716 reversible-verdict auto-apply: duplicate verdict "
             f"{pair_key} authorized by a fresh basis in the issue athenaeum#712 "
             f"verdict ledger (librarian.reversible_verdict_auto_apply_enabled). "
-            f"{rule}"
-            + (f" {earlier_ruling}" if earlier_ruling else "")
+            f"{rule}" + (f" {earlier_ruling}" if earlier_ruling else "")
         ),
         draft_merged_body=canonical_page.text,
         confidence=1.0,
         write_kind=None,
-        store=_wiki_store_of(res),
+        store=store if is_default_wiki else _MISSING,
     )
     merge_id = _find_open_merge_id(merges_path, sources, target_name)
     if merge_id is None:
@@ -360,7 +362,7 @@ def enact_verdict_effect(
         # _apply_fold_into_existing's docstring for the import-cycle
         # reason.
         rejection_cooldown_lapsed=not rejection_still_binds(
-            wiki_arg, path_a.name, path_b.name, config=config
+            store, path_a.name, path_b.name, config=config, location=location
         ),
     )
     if not result.get("ok"):
