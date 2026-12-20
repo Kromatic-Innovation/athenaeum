@@ -366,7 +366,7 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     wiki_root = knowledge_root / "wiki"
     cfg = load_config(knowledge_root)
     facade_for(knowledge_root, cfg)  # athenaeum#3854: the stale-marking runs under the store
-    lock = _acquire_or_exit(knowledge_root, args, cfg)
+    lock = _acquire_or_exit(as_store(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
     try:

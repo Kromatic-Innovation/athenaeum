@@ -432,7 +432,9 @@ def _cmd_repair_backfill_sources(args: argparse.Namespace) -> int:
         # athenaeum#3919: the lock takes the store when one is opened below.
         in_root = projects_root is not None and projects_root.is_relative_to(knowledge_root)
         lock = _acquire_or_exit(
-            knowledge_root if in_root else facade_for(knowledge_root, cfg), args, cfg
+            storage.as_store(knowledge_root) if in_root else facade_for(knowledge_root, cfg),
+            args,
+            cfg,
         )
         if isinstance(lock, int):
             return lock

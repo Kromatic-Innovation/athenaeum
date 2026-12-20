@@ -52,6 +52,7 @@ from athenaeum.librarian import (
     run,
 )
 from athenaeum.models import TokenUsage
+from athenaeum.storage import as_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -937,7 +938,7 @@ class TestRefusalVisibleInStatusAcrossRuns:
 
         # This is the defect from the issue's Motivation: before athenaeum#1283,
         # nothing here would show a problem at all.
-        info = status(ctx.knowledge_root)
+        info = status(as_store(ctx.knowledge_root))
         assert info["zero_yield_consecutive"] == 0
         assert info["librarian_refusal_consecutive"] == 1
         assert info["librarian_refusal_reason"] == {
@@ -966,7 +967,7 @@ class TestRefusalVisibleInStatusAcrossRuns:
             rc = _run_finalize_phase(ctx)
             assert rc == EXIT_LIBRARIAN_REFUSAL
 
-        info = status(ctx.knowledge_root)
+        info = status(as_store(ctx.knowledge_root))
         assert info["librarian_refusal_consecutive"] == 2
 
     def test_a_later_clean_run_resets_status_to_quiet(self, tmp_path: Path) -> None:
@@ -992,7 +993,7 @@ class TestRefusalVisibleInStatusAcrossRuns:
         ctx2.files_processed_count = 1
         assert _run_finalize_phase(ctx2) == 0
 
-        info = status(ctx.knowledge_root)
+        info = status(as_store(ctx.knowledge_root))
         assert info["librarian_refusal_consecutive"] == 0
         assert info["librarian_refusal_reason"] is None
 
@@ -1006,6 +1007,6 @@ class TestRefusalVisibleInStatusAcrossRuns:
         root = tmp_path / "knowledge"
         (root / "wiki").mkdir(parents=True)
         (root / "raw").mkdir(parents=True)
-        info = status(root)
+        info = status(as_store(root))
         assert info["librarian_refusal_consecutive"] == 0
         assert info["librarian_refusal_reason"] is None

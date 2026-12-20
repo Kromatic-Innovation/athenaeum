@@ -161,7 +161,7 @@ def _cmd_anchor(args: argparse.Namespace) -> int:
 
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
-    acquired = _acquire_or_exit(knowledge_root, args, config)
+    acquired = _acquire_or_exit(as_store(knowledge_root), args, config)
     if isinstance(acquired, int):
         return acquired
     try:

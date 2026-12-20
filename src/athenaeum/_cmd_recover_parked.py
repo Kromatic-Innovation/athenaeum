@@ -76,13 +76,15 @@ def cmd_recover_parked(args: argparse.Namespace) -> int:
         resolve_recovered,
         restore_raw_files,
     )
-    from athenaeum.storage import facade_for, load_config, local
+    from athenaeum.storage import as_store, facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     if not local.probe(knowledge_root / "wiki").is_dir:
         print(f"Wiki root not found: {knowledge_root / 'wiki'}", file=sys.stderr)
         return 1
-    if args.phase == "restore" and _no_history_declared(knowledge_root, "recover-parked restore"):
+    if args.phase == "restore" and _no_history_declared(
+        as_store(knowledge_root), "recover-parked restore"
+    ):
         return 0
     manifest = args.manifest.expanduser()
     state = (args.state or manifest.parent / "recovery-state.json").expanduser()

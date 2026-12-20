@@ -1468,7 +1468,9 @@ def discover_raw_files(
     # — is what makes "skipped by discovery on EVERY subsequent run" true for
     # the entity loop, the drain backlog count and `status` alike, without
     # touching a single caller. Fails open to an empty set.
-    exempt_refs = load_exempt(_knowledge_arg(store, res, raw_dir, res.store.directory()))
+    exempt_refs = load_exempt(
+        storage.as_store(_knowledge_arg(store, res, raw_dir, res.store.directory()))
+    )
     # Issue athenaeum#974: resolved once, same `raw_root.parent`-as-knowledge-root
     # convention `load_exempt` above already uses in this function -- the
     # trees this function's new subdir descent must never enter (see
@@ -1716,7 +1718,9 @@ def discover_shape_rule_extra_intake_files(
 
     non_intake = resolve_non_intake_sources(config)
     raw_file_max_bytes = resolve_raw_file_max_bytes(config)
-    exempt_refs = load_exempt(_knowledge_arg(store, res, raw_dir, res.store.directory()))
+    exempt_refs = load_exempt(
+        storage.as_store(_knowledge_arg(store, res, raw_dir, res.store.directory()))
+    )
     extra_intake_roots = {
         _resolved(p) for p in resolve_extra_intake_roots(raw_dir.parent, config)
     }

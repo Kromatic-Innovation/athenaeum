@@ -114,14 +114,11 @@ def _knowledge_root() -> Path:
     return Path(os.environ.get("KNOWLEDGE_ROOT") or DEFAULT_KNOWLEDGE_ROOT).expanduser()
 
 
-def _wiki_root(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> Path:
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+def _wiki_root(store: storage.StorageFacade) -> Path:
     override = os.environ.get("KNOWLEDGE_WIKI_PATH")
     if override:
         return Path(override).expanduser()
-    return storage.legacy_path(res, "knowledge_root").joinpath("wiki")
+    return store.directory("wiki")
 
 
 def _cache_dir() -> Path:
@@ -144,15 +141,19 @@ def _stamp(dt: datetime | None) -> int:
 
 
 def _newest_mtime(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     pattern: str | None = None,
     *,
-    kind: Literal["wiki_root", "raw_root"] = "wiki_root",
+    namespace: Literal["wiki", "raw"] = "wiki",
+    override: str | None = None,
 ) -> int:
-    """Newest mtime of the regular files in the *kind* directory *store* names, else 0."""
-    root = storage.legacy_path(storage.merge_legacy(store, kind=kind), kind)
+    """Newest mtime of the regular files in the store's *namespace* folder, else 0.
+
+    A non-empty *override* (the folder an environment variable names) stands in for it.
+    """
+    folder = Path(override).expanduser() if override else store.directory(namespace)
     try:
-        metas = dir_view(root).files.list(pattern=pattern)
+        metas = dir_view(folder).files.list(pattern=pattern)
     except (OSError, local.LocalRefusal):
         return 0
     return max((_stamp(meta.modified) for meta in metas), default=0)
@@ -261,9 +262,7 @@ def _pid_alive(pid: int | None) -> bool:
     return True
 
 
-def drift_report(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> str:
+def drift_report(store: storage.StorageFacade | None = None) -> str:
     """The memory-drift warning for the knowledge store, or ``""`` when there is none.
 
     Strictly read-only: it never stages, commits or cleans anything, and the status
@@ -271,11 +270,7 @@ def drift_report(
     lock with a LIVE pid suppresses the report (mid-run dirt is expected); a lock
     whose holder is dead or unreadable does not, and is named in the report.
     """
-    if store is None and knowledge_root is None:
-        root = _knowledge_root()
-    else:
-        res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-        root = storage.legacy_path(res, "knowledge_root")
+    root = _knowledge_root() if store is None else store.directory()
     if not local.probe(root).is_dir:
         return ""
     lock = Path(
@@ -385,16 +380,20 @@ def _page_summary(text: str) -> str:
 
 def sidecar_context(
     cwd: str | None = None,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> str:
-    """The wiki-context block for the working directory, or ``""``."""
-    if store is None and wiki_root is None:
+    """The wiki-context block for the working directory, or ``""``.
+
+    With a *store* the wiki is its wiki folder (or that of its surface *location*);
+    with none it is the configured knowledge root's wiki, or the folder
+    ``KNOWLEDGE_WIKI_PATH`` names.
+    """
+    if store is None:
         wiki = _wiki_root(storage.as_store(_knowledge_root()))
     else:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki = storage.legacy_path(res, "wiki_root")
+        wiki = store.directory("wiki", location=location)
     if not local.probe(wiki).is_dir:
         return ""
     where = cwd if cwd is not None else os.getcwd()
@@ -460,20 +459,18 @@ def _parse_env(data: bytes | None) -> dict[str, str]:
     return out
 
 
-def _config_lines(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> list[str]:
+def _config_lines(store: storage.StorageFacade) -> list[str]:
     """``AUTO_RECALL`` / ``SEARCH_BACKEND`` / ``VECTOR_PROVIDER`` from ``athenaeum.yaml``.
 
     The defaults (``true`` / ``fts5`` / ``chromadb``) stand when the config cannot be read.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
+    knowledge_dir = store.directory()
     auto_recall, backend, provider = "true", "fts5", "chromadb"
     try:
         from athenaeum.config import resolve_auto_recall
         from athenaeum.storage import load_config
 
-        cfg = load_config(storage.legacy_path(res, "knowledge_root"))
+        cfg = load_config(knowledge_dir)
         auto_recall = str(resolve_auto_recall(cfg)).lower()
         backend = str(cfg.get("search_backend", "fts5"))
         vector = cfg.get("vector")
@@ -574,12 +571,7 @@ def op_read(
     return None
 
 
-def write_config_env(
-    store: storage.StoreArg | None,
-    cache_dir: Path,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> dict[str, str]:
+def write_config_env(store: storage.StorageFacade, cache_dir: Path) -> dict[str, str]:
     """Rewrite the cache ``config.env`` and return what it now holds.
 
     Credential lines already in the file survive the rewrite; a credential missing
@@ -599,7 +591,7 @@ def write_config_env(
             value = op_read(reference)
             if value:
                 creds[name] = value
-    lines = _config_lines(storage.merge_legacy(store, knowledge_root=knowledge_root).store)
+    lines = _config_lines(store)
     lines += [f"{name}={creds[name]}" for name, _ in CREDENTIALS if name in creds]
     secret.write(("\n".join(lines) + "\n").encode("utf-8"))
     return _parse_env(secret.read())
@@ -658,15 +650,8 @@ def spawn_rebuild(*args: str) -> None:
     local.spawn(_self_argv("rebuild", *args), detach=True)
 
 
-def index_freshness(
-    store: storage.StoreArg | None,
-    cache_dir: Path,
-    backend: str,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> list[str]:
+def index_freshness(store: storage.StorageFacade, cache_dir: Path, backend: str) -> list[str]:
     """The freshness notices; starts a background build when there is no index."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     if not _index_present(backend, cache_dir):
         spawn_rebuild()
         return [
@@ -675,7 +660,7 @@ def index_freshness(
         ]
     stale_after = _env_int("KNOWLEDGE_STALE_SECONDS", 86400)
     idx_mtime = _index_mtime(backend, cache_dir)
-    wiki_mtime = _newest_mtime(_wiki_root(res.store), "*.md")
+    wiki_mtime = _newest_mtime(store, "*.md", override=os.environ.get("KNOWLEDGE_WIKI_PATH"))
     age = int(time.time()) - idx_mtime
     label = {"fts5": "FTS5", "vector": "Vector"}.get(backend, backend)
     count = index_page_count(backend, cache_dir)
@@ -775,18 +760,17 @@ class Rebuild:
         force: bool,
         session: str,
         references_session: str,
-        store: storage.StoreArg | None = None,
-        knowledge_root: storage.LegacyKnowledgeRoot = None,
+        store: storage.StorageFacade,
         cache_dir: Path,
         runner: Callable[..., Any] = local.run,
     ) -> None:
-        res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-        root = storage.legacy_path(res, "knowledge_root")
+        root = store.directory()
+        self.store = store
         self.force = force
         self.session = session
         self.references_session = references_session or session
         self.knowledge_root = root
-        self.wiki_root = _wiki_root(res.store)
+        self.wiki_root = _wiki_root(store)
         raw = os.environ.get("KNOWLEDGE_RAW_PATH")
         if raw:
             # athenaeum#3919: a store owns its raw intake; the same rule as ``--raw-root``.
@@ -794,12 +778,6 @@ class Rebuild:
 
             checked_raw_root("`rebuild` KNOWLEDGE_RAW_PATH", Path(raw), root)
         self.raw_root = Path(raw).expanduser() if raw else root.joinpath("raw")
-        # athenaeum#3919: what the mtime scans read. The store for its default wiki and
-        # raw folders; a folder an environment override names stays a path.
-        self._wiki_arg: Any = (
-            self.wiki_root if os.environ.get("KNOWLEDGE_WIKI_PATH") else res.store
-        )
-        self._raw_arg: Any = self.raw_root if raw else res.store
         self.cache_dir = cache_dir
         self.timeout = _env_int("KNOWLEDGE_REBUILD_TIMEOUT", 900)
         self.references_timeout = _env_int("KNOWLEDGE_REFERENCES_TIMEOUT", 120)
@@ -907,9 +885,12 @@ class Rebuild:
             )
 
     def corpus_newest(self) -> int:
-        newest = _newest_mtime(self._wiki_arg, "*.md")
+        newest = _newest_mtime(
+            self.store, "*.md", override=os.environ.get("KNOWLEDGE_WIKI_PATH")
+        )
         if local.probe(self.raw_root).is_dir:
-            newest = max(newest, _newest_mtime(self._raw_arg, kind="raw_root"))
+            raw_override = os.environ.get("KNOWLEDGE_RAW_PATH")
+            newest = max(newest, _newest_mtime(self.store, namespace="raw", override=raw_override))
         return newest
 
     def backend(self) -> str:

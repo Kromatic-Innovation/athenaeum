@@ -14059,8 +14059,10 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         _pf_bytes = resolve_page_flag_bytes(ctx.config)
         _threshold_chars = resolve_page_size_threshold_chars(ctx.config)
         _ceiling_chars = resolve_oversize_hard_ceiling_chars(ctx.config)
+        _page_res = _wiki_res(ctx)
         _page_walk = scan_page_backlog(
-            _wiki_arg(ctx),
+            _page_res.store,
+            location=_page_res.location,
             warn_bytes=_pw_bytes,
             flag_bytes=_pf_bytes,
             threshold_chars=_threshold_chars,

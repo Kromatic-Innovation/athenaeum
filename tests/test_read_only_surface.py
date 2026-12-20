@@ -378,7 +378,7 @@ class TestEveryWritePathRefuses:
             pm,  # type: ignore[arg-type]
             target_path=ro_page,
             target_slug="loaf",
-            wiki_root=kb / "wiki",
+            store=resolve_store_arg(kb / "wiki", "wiki_root").store,
             repo_root=kb,
             cache_dir=None,
             search_backend=None,
@@ -797,7 +797,8 @@ class TestCrossSurfaceWritePathsRespectReadOnly:
         )
         text = merges.read_text()
         res = resolve_merge(
-            merges, parse_pending_merges(merges)[0].id, "approve", wiki_root=kb / "wiki"
+            merges, parse_pending_merges(merges)[0].id, "approve",
+            store=resolve_store_arg(kb / "wiki", "wiki_root").store,
         )
         assert res["ok"] is False and res["error_code"] == "read_only_surface"
         assert "ReadOnlySurfaceError" in res["message"]

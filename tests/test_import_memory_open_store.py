@@ -12,10 +12,12 @@ import argparse
 import os
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import athenaeum._cmd_import_memory as mod
+from athenaeum import storage
 from tests.unbound_writes import record_unbound_writes
 
 
@@ -35,8 +37,8 @@ def _args(tmp_path: Path, knowledge_root: Path, projects_root: Path) -> argparse
 def _usable_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mod, "check_provider_usable", lambda provider: None)
 
-    def _retire(knowledge_root: Path, **_: object) -> int:
-        for f in (knowledge_root / "raw" / "auto-memory").rglob("*.md"):
+    def _retire(store: Any, **_: object) -> int:
+        for f in (store.directory() / "raw" / "auto-memory").rglob("*.md"):
             if not f.is_symlink() and f.parent.is_symlink() is False:
                 f.unlink()
         return 0
@@ -232,5 +234,5 @@ def test_a_storeless_call_keeps_the_source_directory_as_the_external_root(
     projects_root, note, knowledge_root, scope = _bridge(tmp_path, link_to=other)
     (project,) = discover_project_memories(projects_root)
     with pytest.raises(BackendKeyError):
-        mod._stage_file(knowledge_root, project, project.files[0])
+        mod._stage_file(storage.as_store(knowledge_root), project, project.files[0])
     assert list(other.iterdir()) == []

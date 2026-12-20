@@ -294,7 +294,7 @@ def _cmd_ack_observe_report(args: argparse.Namespace) -> int:
     knowledge_root, config, contacts_place = _resolve_roots(args)
     contacts_root = _root_path(contacts_place)
 
-    lock: "RunLock | int" = _acquire_or_exit(knowledge_root, args, config)
+    lock: "RunLock | int" = _acquire_or_exit(as_store(knowledge_root), args, config)
     if isinstance(lock, int):
         return lock
     facade_for(knowledge_root, config)  # athenaeum#3858: the ack row runs under the store
@@ -383,7 +383,7 @@ def _merge_proposer(
         # owner's own page is still the right content to carry into the new
         # canonical, and ``_cmd_place`` has already refused a uid with no
         # page at all, so the empty fallback is unreachable.
-        fold_target = resolve_target_page(owner_name, wiki_dir) or owner_page
+        fold_target = resolve_target_page(owner_name, store) or owner_page
         draft_merged_body = _read_page_text(fold_target) if fold_target is not None else ""
         return write_pending_merge(
             wiki_dir / "_pending_merges.md",
@@ -498,7 +498,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
             pii_attribution.check_contact_attribution, context=context
         )
 
-    lock: "RunLock | int" = _acquire_or_exit(knowledge_root, args, config)
+    lock: "RunLock | int" = _acquire_or_exit(as_store(knowledge_root), args, config)
     if isinstance(lock, int):
         return lock
     try:

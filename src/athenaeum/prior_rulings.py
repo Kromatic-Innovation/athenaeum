@@ -66,8 +66,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
-from athenaeum import storage
-
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
@@ -146,7 +144,6 @@ def load_prior_rulings(store: StorageFacade, *, location: str | None = None) -> 
     from athenaeum.pending_merges import parse_pending_merges, source_content_digest
 
     wiki_path = store.directory("wiki", location=location)
-    wiki_arg: Any = store if location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
 
     rulings: list[PriorRuling] = []
     # One memo for this whole load, so a page named by twenty archived
@@ -178,7 +175,8 @@ def load_prior_rulings(store: StorageFacade, *, location: str | None = None) -> 
                         and pm.source_digest
                         != source_content_digest(
                             pm.sources,
-                            wiki_root=wiki_arg,
+                            store=store,
+                            location=location,
                             page_digests=page_digests,
                         ),
                     )

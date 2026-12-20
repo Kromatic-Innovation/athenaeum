@@ -40,12 +40,7 @@ if TYPE_CHECKING:
     from athenaeum.storage import RunLock
 
 
-def _no_history_declared(
-    store: storage.StoreArg,
-    command: str,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> bool:
+def _no_history_declared(store: storage.StorageFacade, command: str) -> bool:
     """True (after printing "no history") when ``storage.history`` is ``none`` (athenaeum#3164).
 
     A command that reads history to restore a snapshot has nothing to read under
@@ -54,10 +49,7 @@ def _no_history_declared(
     from athenaeum.config import StorageConfigError, resolve_storage_history
     from athenaeum.storage import load_config
 
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     try:
         declared = resolve_storage_history(load_config(knowledge_dir))
     except StorageConfigError:
@@ -439,12 +431,11 @@ def lock_held_exit(exc: Exception) -> int:
 
 
 def _acquire_or_exit(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     args: argparse.Namespace,
     config: dict[str, Any] | None = None,
     *,
     default_wait: float = 0.0,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> "RunLock | int":
     """Acquire the run lock or return :data:`EXIT_LOCK_HELD` (issue athenaeum#309).
 
@@ -463,10 +454,7 @@ def _acquire_or_exit(
     )
     from athenaeum.storage import LockHeld, RunLock
 
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     wait = getattr(args, "wait", None)
     if wait is None:
         wait = resolve_lock_timeout(config, default=default_wait)
@@ -488,11 +476,9 @@ def _acquire_or_exit(
 
 
 def rebuild_recall_index(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     cfg: dict[str, Any],
     args: argparse.Namespace,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Rebuild the recall index after a mutating command applies.
 
@@ -508,11 +494,8 @@ def rebuild_recall_index(
     from athenaeum.config import resolve_search_backend
     from athenaeum.search import build_fts5_index, build_vector_index
 
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    wiki_root = knowledge_dir / "wiki"
+    knowledge_dir = store.directory()
+    wiki_root = store.directory("wiki")
     # Issue athenaeum#2458: ONE resolution rule for `search_backend` —
     # `resolve_search_backend` (yaml > shipped default), never an inline
     # `.get(..., "fts5")` whose fallback fired on any config dict that did
@@ -541,11 +524,10 @@ def rebuild_recall_index(
 
 
 def refresh_index_after_run(
-    store: storage.StoreArg,
-    wiki_root: storage.LegacyWikiRoot,
+    store: storage.StorageFacade,
     cache_dir: Path | None,
     *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    wiki: Path | None = None,
 ) -> None:
     """Bring the search index up to date with what ``run`` just changed.
 
@@ -559,28 +541,25 @@ def refresh_index_after_run(
     uses, gated on the same cheap manifest diff so an unchanged corpus costs
     no embedding work. A failure here is reported on stderr but never changes
     the compile's exit code: the compile succeeded or failed on its own terms.
+
+    *wiki* is the wiki folder the command compiled into when the caller named one
+    (``--wiki-root``); it is handed to the reindex as given, as before, so a wiki
+    other than the store's default one is the one indexed. ``None`` means the
+    store's own wiki.
     """
     from athenaeum.librarian import _reindex_would_change, reindex
     from athenaeum.storage import load_config
 
     try:
-        res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-        knowledge_dir = storage.legacy_path(res, "knowledge_root")
-        # The second positional stays a path the caller named: it is handed on as it was
-        # given, so a surface wiki directory is not resolved against a store here.
-        wiki_dir = (
-            Path(wiki_root)
-            if isinstance(wiki_root, (str, Path))
-            else storage.legacy_path(res, "wiki_root")
-        )
-        config = load_config(knowledge_dir)
+        config = load_config(store.directory())
+        wiki_store = wiki if wiki is not None else store
         if not _reindex_would_change(
-            knowledge_dir, wiki_dir, cache_dir=cache_dir, config=config, backend=None
+            store, wiki_store, cache_dir=cache_dir, config=config, backend=None
         ):
             return
         reindex(
-            knowledge_root=knowledge_dir,
-            wiki_root=wiki_dir,
+            store,
+            wiki_store,
             cache_dir=cache_dir,
             config=config,
             incremental=True,

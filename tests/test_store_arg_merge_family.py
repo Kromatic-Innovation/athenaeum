@@ -9,6 +9,7 @@ the same result. The legacy keyword (``wiki_root=`` / ``knowledge_root=``) is co
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -149,22 +150,21 @@ def test_entity_rename_through_a_store(store: Any, wiki: Path) -> None:
 def test_pending_merges_lookups(store: Any, wiki: Path) -> None:
     target = _write(wiki / "canonical.md", "---\nname: Canonical\ntype: concept\n---\nx\n")
     src = _write(wiki / "src.md", "---\nname: Src\ntype: concept\n---\ny\n")
-    assert pm.resolve_source_path("src.md", store=store) == pm.resolve_source_path(
-        "src.md", wiki_root=wiki
-    )
+    assert pm.resolve_source_path("src.md", store=store) == src
     assert pm.source_content_digest(["src.md"], store=store) == pm.source_content_digest(
-        ["src.md"], wiki_root=wiki
+        [str(src)], store=store
     )
     assert pm.find_fold_target_collisions(
         "Canonical", store, canonical_path=target, other_paths=[src]
-    ) == pm.find_fold_target_collisions("Canonical", wiki, canonical_path=target, other_paths=[src])
+    ) == []
     trailer = pm._archive_trailer(
         ["src.md"], store=store, disposition="Retired", ts="2026-01-01", detail="d"
     )
-    assert trailer == pm._archive_trailer(
-        ["src.md"], wiki_root=wiki, disposition="Retired", ts="2026-01-01", detail="d"
-    )
-    assert pm._find_git_repo(store) == pm._find_git_repo(wiki)
+    assert trailer.endswith("**Retired**: 2026-01-01 — d\n")
+    # Not a git repository yet: no repo; once the store's root is one, that root.
+    assert pm._find_git_repo(store) is None
+    subprocess.run(["git", "init", "-q", str(wiki.parent)], check=True)
+    assert pm._find_git_repo(store) == wiki.parent.resolve()
     assert pm._list_files(wiki, recursive=False) == sorted([target, src])
 
 

@@ -39,7 +39,7 @@ from athenaeum.pending_merges import (
     render_block,
     revalidate_pending_merges,
 )
-from athenaeum.storage import StorageFacade, facade_for
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, StorageFacade, facade_for
 
 _FIXED_NOW = datetime(2026, 7, 28, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -686,6 +686,7 @@ def test_a_store_of_another_wiki_does_not_redirect_the_page_reads(tmp_path: Path
 
 def test_store_if_its_wiki_keeps_only_the_store_that_owns_the_wiki(tmp_path: Path) -> None:
     from athenaeum.pending_merges import _store_if_its_wiki
+    from athenaeum.storage import Resolved
 
     wiki = tmp_path / "kr" / "wiki"
     wiki.mkdir(parents=True)
@@ -694,8 +695,18 @@ def test_store_if_its_wiki_keeps_only_the_store_that_owns_the_wiki(tmp_path: Pat
     own = _wiki_store(wiki)
     other = _wiki_store(other_wiki)
 
-    assert _store_if_its_wiki(own, wiki) is own
-    assert _store_if_its_wiki(other, wiki) == wiki
-    assert _store_if_its_wiki(wiki, wiki) == wiki
+    kept = _store_if_its_wiki(own, wiki)
+    assert kept.store is own and kept.location in (None, DEFAULT_ADAPTER_NAME)
+    # A store that does not own the wiki is not kept: the wiki's own store is read.
+    def _reads(res: Resolved) -> Path:
+        return res.store.directory("wiki", location=res.location)
+
+    # A store that does not own the wiki is not kept: the resolution reads the wiki named.
+    by_other = _store_if_its_wiki(other, wiki)
+    assert by_other.store is not other and _reads(by_other) == wiki
+    by_path = _store_if_its_wiki(wiki, wiki)
+    assert by_path.store is not other and _reads(by_path) == wiki
     elsewhere = tmp_path / "elsewhere" / "wiki"
-    assert _store_if_its_wiki(own, elsewhere) == elsewhere
+    elsewhere.mkdir(parents=True)
+    by_elsewhere = _store_if_its_wiki(own, elsewhere)
+    assert by_elsewhere.store is not own and _reads(by_elsewhere) == elsewhere

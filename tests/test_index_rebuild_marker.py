@@ -212,6 +212,7 @@ def test_nightly_refresh_rebuilds_once_clears_marker_then_session_end_is_increme
 ) -> None:
     import athenaeum.search as search
     from athenaeum._cli_shared import refresh_index_after_run
+    from athenaeum.storage import as_store
 
     root, cache = _built_store(tmp_path, "fts5")
     _roll_fts5_db_back(cache)
@@ -230,7 +231,7 @@ def test_nightly_refresh_rebuilds_once_clears_marker_then_session_end_is_increme
     (root / "athenaeum.yaml").write_text("search_backend: fts5\n")
 
     # The nightly `athenaeum run` path.
-    refresh_index_after_run(root, root / "wiki", cache)
+    refresh_index_after_run(as_store(root), cache)
     assert len(builds) == 1, "the nightly path must perform the rebuild exactly once"
     assert index_rebuild_marker.read_marker(cache) is None
     conn = sqlite3.connect(str(cache / "wiki-index.db"))
@@ -240,7 +241,7 @@ def test_nightly_refresh_rebuilds_once_clears_marker_then_session_end_is_increme
         conn.close()
 
     # A second nightly run has nothing to rebuild.
-    refresh_index_after_run(root, root / "wiki", cache)
+    refresh_index_after_run(as_store(root), cache)
     assert len(builds) == 1
 
     # The next session end is incremental: idle, no deferral, no marker.
@@ -605,3 +606,39 @@ def test_killed_rebuild_that_left_a_reusable_looking_index_is_rebuilt_full(
     reindex(knowledge_root=root, cache_dir=cache, backend="fts5")
     assert builds == [False], "the build after a killed attempt must run full"
     assert index_rebuild_marker.read_marker(cache) is None
+
+
+def test_run_refresh_indexes_the_wiki_the_run_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``run --wiki-root`` inside the store: the refresh indexes that wiki (athenaeum#3919).
+
+    Without *wiki* the store's own wiki is indexed.
+    """
+    from athenaeum._cli_shared import refresh_index_after_run
+    from athenaeum.storage import as_store
+
+    root = tmp_path / "kr"
+    (root / "wiki").mkdir(parents=True)
+    named = root / "mywiki"
+    named.mkdir()
+    cache = tmp_path / "cache"
+    seen: list[object] = []
+
+    def _would_change(store: object, wiki_store: object, **_kw: object) -> int:
+        seen.append(wiki_store)
+        return 1
+
+    def _reindex(store: object, wiki_store: object = None, **_kw: object) -> tuple[str, int]:
+        seen.append(wiki_store)
+        return ("fts5", 0)
+
+    monkeypatch.setattr("athenaeum.librarian._reindex_would_change", _would_change)
+    monkeypatch.setattr("athenaeum.librarian.reindex", _reindex)
+
+    store = as_store(root)
+    refresh_index_after_run(store, cache, wiki=named)
+    assert seen == [named, named]
+    seen.clear()
+    refresh_index_after_run(store, cache)
+    assert seen == [store, store]

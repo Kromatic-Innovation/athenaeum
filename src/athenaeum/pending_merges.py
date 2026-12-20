@@ -742,31 +742,29 @@ def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
     return wiki_dir
 
 
-def _store_if_its_wiki(store: Any, wiki_dir: Path) -> Any:
-    """*store* when *wiki_dir* is that very store's default wiki, else *wiki_dir* (athenaeum#3919).
+def _store_if_its_wiki(store: Any, wiki_dir: Path) -> storage.Resolved:
+    """The store and location to read *wiki_dir* through (athenaeum#3919).
 
     Resolves *wiki_dir* the way a callee handed the path would, and keeps *store* only
     when that resolution lands on the same store object at its default location. Any
-    other outcome (a different or detached store, a surface, a path the seam refuses)
-    hands the callees the path, as before the store was passed, so a store the caller
-    opened elsewhere can never redirect which wiki is read.
+    other outcome (a different or detached store, a surface) is what the path resolves
+    to, so a store the caller opened elsewhere can never redirect which wiki is read.
     """
-    if not isinstance(store, storage.StorageFacade):
-        return wiki_dir
-    try:
-        by_path = storage.merge_legacy(None, kind="wiki_root", wiki_root=wiki_dir)
-    except TypeError:
-        return wiki_dir
-    if by_path.store is store and by_path.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return store
-    return wiki_dir
+    by_path = storage.resolve_store_arg(wiki_dir, "wiki_root")
+    if (
+        isinstance(store, storage.StorageFacade)
+        and by_path.store is store
+        and by_path.location in (None, storage.DEFAULT_ADAPTER_NAME)
+    ):
+        return storage.Resolved(store, None)
+    return by_path
 
 
 def find_identity_pages(
     merge_target_name: str,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[Path]:
     """Every live page under the wiki root *store* stands for that owns the slug of
     ``merge_target_name``.
@@ -790,26 +788,25 @@ def find_identity_pages(
     Cost: one ``exists()`` plus a ``glob("*-<slug>.md")`` whose matches are the
     only files whose frontmatter is read — never a full-corpus scan.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_root = store.directory("wiki", location=location)
     target_slug = slugify(merge_target_name)
     if not target_slug:
         return []
     found = _identity_pages_in_root(target_slug, wiki_root, recursive=False)
     # athenaeum#2619: the extra surfaces are part of the same lookup space, so a
     # target that lives on one resolves to its real page (wiki pages first).
-    for extra in extra_surface_roots(_wiki_arg(res, wiki_root)):
+    for extra in extra_surface_roots(_wiki_arg(storage.Resolved(store, location), wiki_root)):
         found.extend(_identity_pages_in_root(target_slug, extra, recursive=True))
     return found
 
 
 def find_fold_target_collisions(
     merge_target_name: str,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     canonical_path: Path,
     other_paths: list[Path],
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[str]:
     """Live page NAMES (other than *canonical_path*/*other_paths*) that also
     identity-resolve to *merge_target_name*'s slug.
@@ -832,23 +829,22 @@ def find_fold_target_collisions(
     (or, like ``propose-fold``, attempt its own narrower recovery) rather
     than let :func:`resolve_target_page` guess.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     other_resolved = {_resolved(p) for p in other_paths}
     canonical_resolved = _resolved(canonical_path)
     return [
         fpath.name
-        for fpath in find_identity_pages(merge_target_name, _wiki_arg(res, wiki_path))
+        for fpath in find_identity_pages(merge_target_name, store, location=location)
         if _resolved(fpath) != canonical_resolved and _resolved(fpath) not in other_resolved
     ]
 
 
 def fold_key_for_canonical(
     merge_target_name: str,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     canonical_path: Path,
     source_paths: list[Path],
+    location: str | None = None,
 ) -> tuple[str | None, list[str]]:
     """The fold key that makes *canonical_path* the fold target, plus the source
     page NAMES that share its slug (issue athenaeum#4043).
@@ -873,14 +869,14 @@ def fold_key_for_canonical(
     source_resolved = {_resolved(p) for p in source_paths}
     colliding = [
         fpath.name
-        for fpath in find_identity_pages(merge_target_name, store)
+        for fpath in find_identity_pages(merge_target_name, store, location=location)
         if _resolved(fpath) in source_resolved
     ]
     if not colliding:
         return merge_target_name, []
     stem = canonical_path.stem
     key = merge_target_name if slugify(stem) == slugify(merge_target_name) else stem
-    target = resolve_target_page(key, store)
+    target = resolve_target_page(key, store, location=location)
     if target is None or _resolved(target) != _resolved(canonical_path):
         return None, colliding
     return key, colliding
@@ -890,8 +886,9 @@ def _fold_target_is_noncanonical_source(
     merge_target_name: str,
     sources: Sequence[str],
     resolved_target: Path,
-    wiki: Any,
+    store: storage.StorageFacade,
     root: Path,
+    location: str | None = None,
 ) -> bool:
     """Whether an approve would fold INTO a source other than the canonical page
     (issue athenaeum#4043, the approve-time second line of defence).
@@ -917,7 +914,9 @@ def _fold_target_is_noncanonical_source(
     target = _resolved(resolved_target)
     if target == source_resolved[0] or target not in source_resolved[1:]:
         return False
-    owners = {_resolved(p) for p in find_identity_pages(merge_target_name, wiki)}
+    owners = {
+        _resolved(p) for p in find_identity_pages(merge_target_name, store, location=location)
+    }
     return sum(1 for s in set(source_resolved) if s in owners) >= 2
 
 
@@ -969,9 +968,9 @@ def find_merge_rejection_conflict(paths: list[Path]) -> tuple[Path, Path] | None
 
 def resolve_target_page(
     merge_target_name: str,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> Path | None:
     """The single page a merge into *merge_target_name* folds INTO, or ``None``.
 
@@ -986,9 +985,7 @@ def resolve_target_page(
     which is what preserves the invariant; ``merges propose-fold`` refuses to
     queue an ambiguous fold in the first place.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = storage.legacy_path(res, "wiki_root")
-    pages = find_identity_pages(merge_target_name, _wiki_arg(res, wiki_root))
+    pages = find_identity_pages(merge_target_name, store, location=location)
     if pages:
         return pages[0]
     # Issue athenaeum#2082: live pages win over tombstones. With NO live page,
@@ -996,7 +993,7 @@ def resolve_target_page(
     # fold's ``fold_target_is_tombstone`` guard keeps refusing it rather than
     # the slug silently reading as "create a new page".
     slug = slugify(merge_target_name)
-    bare = wiki_root / f"{slug}.md" if slug else None
+    bare = store.directory("wiki", location=location) / f"{slug}.md" if slug else None
     if bare is not None and _is_file(bare) and _is_tombstone_file(bare):
         return bare
     return None
@@ -1004,9 +1001,9 @@ def resolve_target_page(
 
 def classify_write_kind(
     merge_target_name: str,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> str:
     """Classify a merge proposal by whether its target already exists.
 
@@ -1035,9 +1032,7 @@ def classify_write_kind(
     it without reintroducing the ``pending_merges`` -> ``merge`` back-edge that
     issue athenaeum#640 dissolved.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = storage.legacy_path(res, "wiki_root")
-    if resolve_target_page(merge_target_name, _wiki_arg(res, wiki_root)) is not None:
+    if resolve_target_page(merge_target_name, store, location=location) is not None:
         return "fold-into-existing"
     return "create-merged"
 
@@ -1217,8 +1212,9 @@ def _split_blocks(text: str) -> list[str]:
 SOURCE_DIGEST_LINE_PREFIX = "**Source digest**:"
 
 
-def resolve_source_path(source: str, *, store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None) -> Path | None:
+def resolve_source_path(
+    source: str, *, store: storage.StorageFacade, location: str | None = None
+) -> Path | None:
     """The live file *source* names, or ``None`` when it names none.
 
     A stored source is normally an absolute path captured when the proposal
@@ -1229,8 +1225,7 @@ def resolve_source_path(source: str, *, store: storage.StoreArg | None = None,
     identity). A relative source is resolved against *wiki_root* too, which
     :func:`_classify_source` already documents as a real stored shape.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     direct = Path(source).expanduser()
     if not direct.is_absolute():
         direct = Path(wiki_path).expanduser() / direct
@@ -1256,8 +1251,8 @@ def resolve_source_path(source: str, *, store: storage.StoreArg | None = None,
 def source_content_digest(
     sources: Iterable[str],
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade,
+    location: str | None = None,
     page_digests: dict[Path, str] | None = None,
 ) -> str:
     """A stable fingerprint of what every page in *sources* CONTAINS.
@@ -1284,11 +1279,9 @@ def source_content_digest(
     would be comparing one instant's bytes against another's, so the memo is
     deliberately the caller's to scope rather than module state.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     parts: list[bytes] = []
     for source in sorted(set(sources), key=lambda s: Path(s).name):
-        path = resolve_source_path(source, store=_wiki_arg(res, wiki_path))
+        path = resolve_source_path(source, store=store, location=location)
         digest = page_digests.get(path) if page_digests is not None and path else None
         if digest is None:
             data = b""
@@ -1309,8 +1302,8 @@ def source_content_digest(
 def _archive_trailer(
     sources: Iterable[str],
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade,
+    location: str | None = None,
     disposition: Literal["Retired", "Archived"],
     ts: str,
     detail: str,
@@ -1339,9 +1332,7 @@ def _archive_trailer(
     *detail* is the caller's own reason text (``gate: ...``,
     ``satisfied: ...``, a retirement reason) and may be empty.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    digest = source_content_digest(sources, store=_wiki_arg(res, wiki_path))
+    digest = source_content_digest(sources, store=store, location=location)
     tail = f" — {detail}" if detail else ""
     return f"{SOURCE_DIGEST_LINE_PREFIX} {digest}\n**{disposition}**: {ts}{tail}\n"
 
@@ -1636,8 +1627,12 @@ def write_pending_merge(
     pre-existing canonical page, so an empty draft blanks it at approve
     time. ``create-merged`` is unaffected (nothing exists to overwrite).
     """
+    if isinstance(store, storage.StorageFacade):
+        _classify_at = storage.Resolved(store, None)
+    else:
+        _classify_at = storage.resolve_store_arg(merges_path.parent, "wiki_root")
     derived_write_kind = classify_write_kind(
-        merge_target_name, merges_path.parent if store is _MISSING or store is None else store
+        merge_target_name, _classify_at.store, location=_classify_at.location
     )
     if write_kind is None:
         write_kind = derived_write_kind
@@ -1911,7 +1906,12 @@ def _rewrite_block_resolved(
 
 
 def _read_only_preflight(
-    paths: Iterable[Path | str], root: Path, *, op: str, wiki: Any = None
+    paths: Iterable[Path | str],
+    root: Path,
+    *,
+    op: str,
+    store: storage.StorageFacade,
+    location: str | None = None,
 ) -> dict | None:
     """A ``{"ok": False, "error_code": "read_only_surface", ...}`` refusal when any
     of *paths* lies on a read-only surface (athenaeum#2621), else ``None``.
@@ -1919,14 +1919,14 @@ def _read_only_preflight(
     Run BEFORE any mutation: a merge or fold that would rewrite, tombstone or
     re-link a page on a read-only mount is refused whole, never half-applied.
 
-    *wiki* (athenaeum#3919) is what stored sources are looked up through: the store of
-    the wiki directory *root*, or ``None`` for *root* itself.
+    *store* and *location* (athenaeum#3919) are what stored sources are looked up
+    through: the store of the wiki directory *root*.
     """
     for item in paths:
         # A string is a stored ``**Sources**`` entry: resolve it the way the
         # merge itself does, so a page on an extra surface is found too.
         path = (
-            (resolve_source_path(item, store=root if wiki is None else wiki) or Path(item))
+            (resolve_source_path(item, store=store, location=location) or Path(item))
             if isinstance(item, str)
             else item
         )
@@ -2033,10 +2033,11 @@ def _source_slugs(sources: list[str]) -> list[str]:
 
 
 def _rewrite_inbound_wikilinks(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     old_slugs: list[str],
     canonical_slug: str,
     *,
+    location: str | None = None,
     skip: Path | None = None,
     touched: list[Path] | None = None,
     link_details: list[dict[str, str]] | None = None,
@@ -2078,8 +2079,7 @@ def _rewrite_inbound_wikilinks(
     Returns the number of files modified. Best-effort: unreadable files are
     skipped, not fatal.
     """
-    res = storage.merge_legacy(store, kind="wiki_root")
-    wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_root = store.directory("wiki", location=location)
     if not old_slugs:
         return 0
     old_slug_set = set(old_slugs)
@@ -2263,9 +2263,7 @@ def _commit_scoped(repo: "storage.Repository", rel_paths: list[str], message: st
 
 
 def _find_git_repo(
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade, *, location: str | None = None
 ) -> Path | None:
     """Resolve the git repository containing *wiki_root* (issue athenaeum#947).
 
@@ -2289,8 +2287,7 @@ def _find_git_repo(
     fold. This function must fail SAFE (refuse), never fail OPEN (proceed
     without git).
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     try:
         return storage.repository_root(wiki_path)
     except (OSError, ValueError, HistoryError):
@@ -2586,8 +2583,8 @@ def _apply_fold_into_existing(
     *,
     target_path: Path,
     target_slug: str,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade,
+    location: str | None = None,
     repo_root: Path,
     cache_dir: Path | None,
     search_backend: str | None,
@@ -2706,14 +2703,12 @@ def _apply_fold_into_existing(
     ``athenaeum run`` is already excluded by the same run lock that guards
     every other mutating CLI command; no additional lock is needed here.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     # Step -2 (issue athenaeum#2621): a fold rewrites the canonical, tombstones
     # each source and re-links siblings; refuse whole when any page it would
     # touch lives on a read-only surface.
-    wiki_arg = _wiki_arg(res, wiki_path)
     _ro_block = _read_only_preflight(
-        [target_path, *pm.sources], wiki_path, op="fold", wiki=wiki_arg
+        [target_path, *pm.sources], wiki_path, op="fold", store=store, location=location
     )
     if _ro_block is not None:
         return {
@@ -3437,9 +3432,10 @@ def _apply_fold_into_existing(
     rewritten_touched: list[Path] = []
     link_details: list[dict[str, str]] = []
     links_rewritten = _rewrite_inbound_wikilinks(
-        wiki_arg,
+        store,
         folded_slugs,
         target_slug,
+        location=location,
         skip=target_path,
         touched=rewritten_touched,
         link_details=link_details,
@@ -3630,9 +3626,11 @@ def _archive_stale_merge_block(
     # the permanence in an unprovable archive instead would make it
     # irreversible, which is a stronger claim than the refusal supports.
     archived_pm = _parse_block(block_text)
+    _at = storage.resolve_store_arg(merges_path.parent, "wiki_root")
     archived_block = block_text + "\n\n" + _archive_trailer(
         archived_pm.sources if archived_pm is not None else [],
-        wiki_root=merges_path.parent,
+        store=_at.store,
+        location=_at.location,
         disposition="Retired",
         ts=ts,
         detail=reason,
@@ -3673,8 +3671,8 @@ def resolve_merge(
     decision: Literal["approve", "reject", "attach-as-subpage"],
     note: str = "",
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
     cache_dir: Path | None = None,
     search_backend: str | None = None,
     embedding_model: str | None = None,
@@ -3802,8 +3800,9 @@ def resolve_merge(
             success, a provenance record is appended naming
             ``write_kind="attach-as-subpage"``.
         note: Optional human note attached to the decision block.
-        wiki_root: Optional wiki root override (defaults to
-            ``merges_path.parent``).
+        store: Optional store whose wiki holds *merges_path* (with *location*, the
+            location of it, when that is not the default wiki). Left out, the wiki
+            is the directory ``merges_path.parent``.
         cache_dir: Optional search-index cache dir. When supplied together
             with ``search_backend="vector"``, a ``fold-into-existing``
             approve purges the tombstoned sources' vectors from the store
@@ -3830,17 +3829,7 @@ def resolve_merge(
         and ``"links_rewritten"`` (the count of sibling wiki files whose
         inbound wikilinks were repointed).
     """
-    res = (
-        None
-        if store is None and wiki_root is None
-        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    )
-    wiki_path = None if res is None else storage.legacy_path(res, "wiki_root")
-    # athenaeum#3919: what the callees below are handed for the wiki -- the store when
-    # *res* names its default wiki, the path for a surface or when none was given.
-    wiki_arg: Any = (
-        merges_path.parent if res is None or wiki_path is None else _wiki_arg(res, wiki_path)
-    )
+    wiki_path = merges_path.parent if store is None else store.directory("wiki", location=location)
     if decision not in ("approve", "reject", "attach-as-subpage"):
         return {
             "ok": False,
@@ -3913,18 +3902,23 @@ def resolve_merge(
     # athenaeum#2619: a merge (or attach) never crosses a surface. Refused before
     # any write, checkbox unflipped, as a named error code.
     if decision in ("approve", "attach-as-subpage"):
-        _guard_root = wiki_path or merges_path.parent
+        if store is None:
+            # No store given: the one the directory holding the queue belongs to.
+            store, location = storage.resolve_store_arg(merges_path.parent, "wiki_root")
+        _guard_root = wiki_path
         _guard_locator = locator_for(_guard_root)
         if _guard_locator.surfaces:
             _guard_pages = [
                 p
                 for p in (
-                    resolve_source_path(src, store=wiki_arg)
+                    resolve_source_path(src, store=store, location=location)
                     for src in target_pm.sources
                 )
                 if p is not None
             ]
-            _guard_target = resolve_target_page(target_pm.merge_target_name, wiki_arg)
+            _guard_target = resolve_target_page(
+                target_pm.merge_target_name, store, location=location
+            )
             # A target no page owns would be CREATED under wiki/: fail closed
             # when that would pull surface pages into the wiki surface.
             _guard_pages.append(
@@ -3956,7 +3950,7 @@ def resolve_merge(
 
     # Apply the side-effect tied to the decision BEFORE flushing the file.
     if decision == "approve":
-        root = wiki_path or merges_path.parent
+        root = wiki_path
         storage.dir_view(root).ensure_dir()
         target_slug = slugify(target_pm.merge_target_name)
         # Issue athenaeum#1642: resolve the target by IDENTITY, through the
@@ -3971,7 +3965,9 @@ def resolve_merge(
         # ``fold_target_missing``, and a ``create-merged`` one cannot later
         # fail ``target_exists``, because both questions are now answered by
         # the same function over the same corpus.
-        resolved_target = resolve_target_page(target_pm.merge_target_name, wiki_arg)
+        resolved_target = resolve_target_page(
+            target_pm.merge_target_name, store, location=location
+        )
         # ``None`` means no page owns the slug: the create path writes the
         # new page at the bare-slug filename, exactly as before.
         target_path = (
@@ -3987,7 +3983,8 @@ def resolve_merge(
             [target_path, *target_pm.sources],
             root,
             op=f"merge ({write_kind})",
-            wiki=wiki_arg,
+            store=store,
+            location=location,
         )
         if _ro_block is not None:
             return _ro_block
@@ -4003,8 +4000,9 @@ def resolve_merge(
                 target_pm.merge_target_name,
                 target_pm.sources,
                 resolved_target,
-                wiki_arg,
+                store,
                 Path(root),
+                location=location,
             )
         ):
             return {
@@ -4053,7 +4051,7 @@ def resolve_merge(
             # the storage layer, on every medium. With git, the provenance snapshot and
             # the fold commit below are still made; without it the wiki root scopes the
             # fold and no commit is made.
-            repo_root = _find_git_repo(wiki_arg) or Path(root)
+            repo_root = _find_git_repo(store, location=location) or Path(root)
             # Issue athenaeum#2184: the canonical's uid, read BEFORE the fold
             # rewrites the page, so the absorbed uids' contact records can be
             # folded onto it afterwards.
@@ -4071,7 +4069,8 @@ def resolve_merge(
                     target_pm,
                     target_path=target_path,
                     target_slug=target_slug,
-                    store=wiki_arg,
+                    store=store,
+                    location=location,
                     repo_root=repo_root,
                     cache_dir=cache_dir,
                     search_backend=search_backend,
@@ -4254,13 +4253,16 @@ def resolve_merge(
         # nothing and writes no tombstone — the two pages stay exactly as
         # they are, linked by the first-class parent/child relation
         # (athenaeum#2535) rather than one of them being absorbed.
-        root = wiki_path or merges_path.parent
-        resolved_target = resolve_target_page(target_pm.merge_target_name, wiki_arg)
+        root = wiki_path
+        resolved_target = resolve_target_page(
+            target_pm.merge_target_name, store, location=location
+        )
         _ro_block = _read_only_preflight(
             [p for p in (resolved_target, *target_pm.sources) if p],
             root,
             op="attach-as-subpage",
-            wiki=wiki_arg,
+            store=store,
+            location=location,
         )
         if _ro_block is not None:
             return _ro_block
@@ -4320,18 +4322,15 @@ def resolve_merge(
                 ),
                 "resolved_block": None,
             }
-        # The store of the wiki the page writes go to: the caller's own, or a detached store
-        # over exactly the folder *root* names (athenaeum#3919).
-        relation_wiki = res if res is not None else storage.resolve_store_arg(root, "wiki_root")
         try:
             # Deliberately via="fold", not via="attach" — see this function's
             # own docstring and athenaeum#2538 for why the distinction matters.
             set_relation(
-                relation_wiki.store,
+                store,
                 child_uid=child_uid,
                 parent_uid=target_uid,
                 via="fold",
-                location=relation_wiki.location,
+                location=location,
             )
         except RelationError as exc:
             return {
@@ -4420,7 +4419,7 @@ def resolve_merge(
         else:
             try:
                 _add_merge_rejection_declaration(
-                    src_a, other_name, wiki_path or merges_path.parent
+                    src_a, other_name, wiki_path
                 )
             except OSError:
                 warnings.append(
@@ -4435,7 +4434,7 @@ def resolve_merge(
         else:
             try:
                 _add_merge_rejection_declaration(
-                    src_b, self_name, wiki_path or merges_path.parent
+                    src_b, self_name, wiki_path
                 )
             except OSError:
                 warnings.append(
@@ -4870,12 +4869,9 @@ def revalidate_pending_merges(
     result = RevalidationResult(retired=[], satisfied=[], kept=0, applied=False)
     if not _file_present(merges_path):
         return result
-    wiki_arg: Any = (
-        merges_path.parent
-        if store is None
-        else _store_if_its_wiki(
-            storage.merge_legacy(store, kind="wiki_root").store, merges_path.parent
-        )
+    wiki_at = _store_if_its_wiki(
+        None if store is None else storage.merge_legacy(store, kind="wiki_root").store,
+        merges_path.parent,
     )
 
     # The analysis reads the file and the pages it names; the write replaces only the
@@ -4927,7 +4923,9 @@ def revalidate_pending_merges(
                 # (some sources still live or missing) does not qualify and
                 # falls through to the ordinary stale path below.
                 if folded and len(folded) == len(pm.sources):
-                    own_target_path = resolve_target_page(pm.merge_target_name, wiki_arg)
+                    own_target_path = resolve_target_page(
+                        pm.merge_target_name, wiki_at.store, location=wiki_at.location
+                    )
                     if own_target_path is not None:
                         own_target_slug, own_target_uid = _own_target_identity(
                             own_target_path
@@ -4954,7 +4952,8 @@ def revalidate_pending_merges(
                                 + "\n\n"
                                 + _archive_trailer(
                                     pm.sources,
-                                    store=wiki_arg,
+                                    store=wiki_at.store,
+                                    location=wiki_at.location,
                                     disposition="Archived",
                                     ts=ts,
                                     detail=(
@@ -4991,7 +4990,8 @@ def revalidate_pending_merges(
                 + "\n\n"
                 + _archive_trailer(
                     pm.sources,
-                    store=wiki_arg,
+                    store=wiki_at.store,
+                    location=wiki_at.location,
                     disposition="Retired",
                     ts=ts,
                     detail=f"gate: {reason}",
@@ -5067,6 +5067,7 @@ def close_proposal_as_already_merged(
     merges_path = Path(merges_path)
     wiki_root = merges_path.parent
     knowledge_root = wiki_root.parent
+    wiki_at = storage.resolve_store_arg(wiki_root, "wiki_root")
     # The note lands inside a block-structured archive: one line, no rule markers.
     note = " ".join(note.split()).replace("---", "- - -")
     for attempt in range(_CAS_ATTEMPTS):
@@ -5093,7 +5094,9 @@ def close_proposal_as_already_merged(
             if not st.folded or st.folded_into is None:
                 keys = set()
                 break
-            resolved = resolve_target_page(st.folded_into, wiki_root)
+            resolved = resolve_target_page(
+                st.folded_into, wiki_at.store, location=wiki_at.location
+            )
             keys.add(resolved.stem if resolved is not None else st.folded_into)
         if not statuses or len(keys) != 1:
             return {
@@ -5107,7 +5110,8 @@ def close_proposal_as_already_merged(
         target = next(iter(keys))
         trailer = _archive_trailer(
             pm.sources,
-            wiki_root=wiki_root,
+            store=wiki_at.store,
+            location=wiki_at.location,
             disposition="Archived",
             ts=now_iso(now),
             detail=(
@@ -5246,12 +5250,14 @@ def withdraw_pending_merges_for_retired_pages(
             # restored from the retirement is a genuine source change, and that
             # should make the proposal askable again rather than leave it
             # suppressed by an archive nobody can disprove.
+            wiki_at_withdraw = storage.resolve_store_arg(merges_path.parent, "wiki_root")
             withdrawn_blocks.append(
                 block_text
                 + "\n\n"
                 + _archive_trailer(
                     pm.sources,
-                    wiki_root=merges_path.parent,
+                    store=wiki_at_withdraw.store,
+                    location=wiki_at_withdraw.location,
                     disposition="Retired",
                     ts=ts,
                     detail=full_reason,

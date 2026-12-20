@@ -584,7 +584,7 @@ def _cmd_storage_migrate(args: argparse.Namespace) -> int:
             # A dry run, or an apply with nothing to do: no lock, no write.
             _print_layout_plan(plan)
             return 0
-        lock = _acquire_or_exit(knowledge_root, args, load_config(knowledge_root))
+        lock = _acquire_or_exit(storage.as_store(knowledge_root), args, load_config(knowledge_root))
         if isinstance(lock, int):
             return lock
         try:
@@ -665,7 +665,7 @@ def _cmd_storage_move_type(args: argparse.Namespace) -> int:
 
     try:
         if args.undo:
-            if _no_history_declared(knowledge_root, "storage move-type --undo"):
+            if _no_history_declared(storage.as_store(knowledge_root), "storage move-type --undo"):
                 return 0
             if args.entity_type or args.to_surface or args.apply:
                 print("error: --undo takes only a record (and --force).", file=sys.stderr)

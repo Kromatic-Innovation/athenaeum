@@ -1504,7 +1504,7 @@ class TestAC10SpendRunSummaryAndStatus:
 
         scan = find_recompile_candidates(_wiki_store(wiki), _config())
         block = build_page_recompile_backlog(
-            scan, threshold_chars=_THRESHOLD, ceiling_chars=_CEILING, wiki_root=wiki
+            scan, threshold_chars=_THRESHOLD, ceiling_chars=_CEILING, store=_wiki_store(wiki)
         )
         assert block["plans_awaiting_approval"] == 1
         assert block["nights_since_progress"] == 0
@@ -1519,7 +1519,7 @@ class TestAC10SpendRunSummaryAndStatus:
         _seed(wiki, count=1)
         scan = find_recompile_candidates(_wiki_store(wiki), _config())
         block = build_page_recompile_backlog(
-            scan, threshold_chars=_THRESHOLD, ceiling_chars=_CEILING, wiki_root=wiki
+            scan, threshold_chars=_THRESHOLD, ceiling_chars=_CEILING, store=_wiki_store(wiki)
         )
         assert block["plans_awaiting_approval"] is None
         assert block["nights_since_progress"] is None
@@ -1541,6 +1541,7 @@ class TestAC10SpendRunSummaryAndStatus:
 
     def test_the_status_render_shows_the_filled_figures(self, wiki: Path) -> None:
         from athenaeum.status import format_status, status
+        from athenaeum.storage import as_store
 
         _seed(wiki, count=1)
         _run(wiki)
@@ -1551,7 +1552,7 @@ class TestAC10SpendRunSummaryAndStatus:
             f"  oversize_hard_ceiling_chars: {_CEILING}\n",
             encoding="utf-8",
         )
-        out = format_status(status(wiki.parent))
+        out = format_status(status(as_store(wiki.parent)))
         block = out.split("Page recompile backlog")[1]
         line = next(ln for ln in block.splitlines() if "plans awaiting approval" in ln)
         assert line.strip().endswith("1"), line

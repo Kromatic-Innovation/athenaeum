@@ -189,7 +189,9 @@ def test_resolve_merge_fold_without_git_files_undo(tmp_path: Path) -> None:
         write_kind="fold-into-existing",
     )
     pm_id = parse_pending_merges(merges)[0].id
-    result = resolve_merge(merges, pm_id, "approve", wiki_root=wiki)
+    result = resolve_merge(
+        merges, pm_id, "approve", store=resolve_store_arg(wiki, "wiki_root").store
+    )
     assert result.get("error_code") != "no_git_repo"
     assert result["ok"] is True, result
     assert b"MERGED BODY" in target.read_bytes()

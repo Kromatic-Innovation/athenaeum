@@ -410,7 +410,7 @@ def apply_rename(
         from athenaeum.pending_merges import _rewrite_inbound_wikilinks
 
         links_rewritten = _rewrite_inbound_wikilinks(
-            wiki_root,
+            store,
             [preview.old_slug],
             preview.new_slug,
             skip=new_page_path,

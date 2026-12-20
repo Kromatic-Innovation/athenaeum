@@ -1097,6 +1097,7 @@ class TestAllowlistRejectionRedaction:
     ) -> None:
         import anthropic as anthropic_mod
 
+        from athenaeum import storage
         from athenaeum.compiled_exempt import load_exempt
 
         address = "alice.leak@example.org"
@@ -1191,7 +1192,7 @@ class TestAllowlistRejectionRedaction:
         # discovery never offers it to the reasoning tiers -- this is what
         # actually bounds the accumulation (redaction alone would still add
         # one non-PII bullet per rejected batch, forever).
-        exempt_refs = load_exempt(root)
+        exempt_refs = load_exempt(storage.as_store(root))
         assert f"enrichment-service/{handoff_files[0].name}" in exempt_refs
 
         # The leaky positive-control LLM was never even invoked with this

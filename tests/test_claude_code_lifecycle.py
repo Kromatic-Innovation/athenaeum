@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from athenaeum import claude_code_lifecycle as lc
-from athenaeum.storage import local, repository
+from athenaeum.storage import as_store, local, repository
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -189,7 +189,7 @@ def test_drift_is_silent_outside_a_repository(kroot: Path) -> None:
 
 
 def test_drift_is_silent_for_a_missing_store(tmp_path: Path) -> None:
-    assert lc.drift_report(tmp_path / "absent") == ""
+    assert lc.drift_report(as_store(tmp_path / "absent")) == ""
 
 
 def test_live_lock_suppresses_the_report(drift_root: Path) -> None:
@@ -345,7 +345,7 @@ def test_sidecar_summary_starts_after_the_third_dash_line(kroot: Path) -> None:
 def test_sidecar_is_silent_without_a_wiki_or_keywords_or_matches(
     kroot: Path, tmp_path: Path
 ) -> None:
-    assert lc.sidecar_context("/x/widget", tmp_path / "no-wiki") == ""
+    assert lc.sidecar_context("/x/widget", as_store(tmp_path / "no-wiki")) == ""
     _page(kroot / "wiki", "a.md", "---\nname: A\n---\nwidget\n")
     assert lc.sidecar_context("/src/lib", _wiki_store(kroot / "wiki")) == ""
     assert lc.sidecar_context("/x/unrelated", _wiki_store(kroot / "wiki")) == ""
@@ -381,7 +381,7 @@ def test_config_env_is_written_from_athenaeum_yaml(kroot: Path, cache: Path) -> 
     (kroot / "athenaeum.yaml").write_text(
         "auto_recall: false\nsearch_backend: fts5\nvector:\n  provider: other\n", encoding="utf-8"
     )
-    lc.write_config_env(kroot, cache)
+    lc.write_config_env(_store(kroot), cache)
     lines = (cache / "config.env").read_text(encoding="utf-8").splitlines()
     assert lines == ["AUTO_RECALL=false", "SEARCH_BACKEND=fts5", "VECTOR_PROVIDER=other"]
     assert (cache / "config.env").stat().st_mode & 0o777 == 0o600
@@ -398,8 +398,9 @@ def test_config_env_defaults_when_the_config_cannot_be_read(
     # Patch the defining module, not the package's lazy name: undoing a patch of the
     # lazy name leaves a real attribute behind, which hides every later patch of
     # ``athenaeum.storage.loading.load_config`` from code that imports the package name.
+    store = _store(kroot)
     monkeypatch.setattr(loading, "load_config", boom)
-    assert lc._config_lines(kroot) == [
+    assert lc._config_lines(store) == [
         "AUTO_RECALL=true",
         "SEARCH_BACKEND=fts5",
         "VECTOR_PROVIDER=chromadb",
@@ -410,7 +411,7 @@ def test_cached_credential_lines_survive_the_rewrite(kroot: Path, cache: Path) -
     local.secret("config_env", cache_dir=cache).write(
         b"AUTO_RECALL=true\nJEV_API_KEY=cached\nOTHER=x\n"
     )
-    held = lc.write_config_env(kroot, cache)
+    held = lc.write_config_env(_store(kroot), cache)
     assert held["JEV_API_KEY"] == "cached"
     assert "OTHER" not in held
 
@@ -423,7 +424,7 @@ def test_missing_credentials_are_fetched_from_1password(
     monkeypatch.setattr(local, "which", lambda name, **_k: f"/bin/{name}")
     asked: list[str] = []
     monkeypatch.setattr(lc, "op_read", lambda ref: asked.append(ref) or "fresh")
-    held = lc.write_config_env(kroot, cache)
+    held = lc.write_config_env(_store(kroot), cache)
     assert asked == ["op://vault/item/credential"]  # no reference configured for JEV_API_KEY
     assert held["ANTHROPIC_API_KEY"] == "fresh" and held["JEV_API_KEY"] == "keep"
 
@@ -436,7 +437,7 @@ def test_a_credential_already_in_the_environment_is_not_fetched(
     monkeypatch.setenv("ATHENAEUM_OP_KEY_PATH", "op://vault/item/credential")
     monkeypatch.setattr(local, "which", lambda name, **_k: f"/bin/{name}")
     monkeypatch.setattr(lc, "op_read", lambda ref: pytest.fail("fetched"))
-    lc.write_config_env(kroot, cache)
+    lc.write_config_env(_store(kroot), cache)
 
 
 def _done(rc: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
@@ -592,7 +593,7 @@ def test_missing_index_starts_a_background_build(
 ) -> None:
     started: list[tuple[str, ...]] = []
     monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: started.append(a))
-    notes = lc.index_freshness(kroot, cache, "fts5")
+    notes = lc.index_freshness(_store(kroot), cache, "fts5")
     assert started == [()]
     assert notes == [
         "[Knowledge] No fts5 index found — building in background. Recall unavailable this session."
@@ -607,7 +608,8 @@ def test_present_index_reports_its_count_and_never_rebuilds(
     old = os.path.getmtime(kroot / "wiki" / "a.md") - 100
     os.utime(kroot / "wiki" / "a.md", (old, old))
     _fts5_index(cache, 3)
-    assert lc.index_freshness(kroot, cache, "fts5") == ["[Knowledge] FTS5 index: 3 wiki pages"]
+    notes = lc.index_freshness(_store(kroot), cache, "fts5")
+    assert notes == ["[Knowledge] FTS5 index: 3 wiki pages"]
 
 
 def test_stale_index_and_newer_wiki_are_reported(
@@ -617,10 +619,10 @@ def test_stale_index_and_newer_wiki_are_reported(
     _page(kroot / "wiki", "a.md", "x")
     old = os.path.getmtime(db) - 3 * 86400
     os.utime(db, (old, old))
-    notes = lc.index_freshness(kroot, cache, "fts5")
+    notes = lc.index_freshness(_store(kroot), cache, "fts5")
     assert notes[1].startswith("[Knowledge] Index is 72h old — run `athenaeum reindex`")
     monkeypatch.setenv("KNOWLEDGE_STALE_SECONDS", str(10 * 86400))
-    notes = lc.index_freshness(kroot, cache, "fts5")
+    notes = lc.index_freshness(_store(kroot), cache, "fts5")
     assert notes[1].startswith("[Knowledge] Wiki has been updated since last rebuild")
 
 
@@ -629,12 +631,13 @@ def test_unreadable_count_is_reported_as_unavailable(
 ) -> None:
     (cache / "wiki-index.db").write_bytes(b"not sqlite")
     assert (
-        lc.index_freshness(kroot, cache, "fts5")[0]
+        lc.index_freshness(_store(kroot), cache, "fts5")[0]
         == "[Knowledge] FTS5 index present (count unavailable)"
     )
     (cache / "wiki-vectors").mkdir()
     monkeypatch.setattr("athenaeum.search.vector_index_count", lambda _c: 7)
-    assert lc.index_freshness(kroot, cache, "vector")[0] == "[Knowledge] Vector index: 7 wiki pages"
+    notes = lc.index_freshness(_store(kroot), cache, "vector")
+    assert notes[0] == "[Knowledge] Vector index: 7 wiki pages"
 
 
 def test_index_check_command(
@@ -955,7 +958,11 @@ def test_oversized_log_is_rotated_before_the_run_writes(
 
 def test_athenaeum_entrypoint_resolution(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     run = lc.Rebuild(
-        force=False, session="", references_session="", knowledge_root=tmp_path, cache_dir=tmp_path
+        force=False,
+        session="",
+        references_session="",
+        store=as_store(tmp_path),
+        cache_dir=tmp_path,
     )
     assert run.athenaeum_argv() == ["athenaeum"]
     monkeypatch.delenv("ATHENAEUM_BIN")

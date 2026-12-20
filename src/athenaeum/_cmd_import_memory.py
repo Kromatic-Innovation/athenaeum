@@ -557,20 +557,12 @@ class _CompiledPages:
     file pending, the safe direction).
     """
 
-    def __init__(
-        self,
-        store: storage.StoreArg | None,
-        since: float,
-        *,
-        wiki_root: storage.LegacyWikiRoot = None,
-    ) -> None:
+    def __init__(self, store: storage.StorageFacade, since: float) -> None:
         from athenaeum.merge import AUTO_WIKI_PREFIX
-
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
 
         self.refs: set[str] = set()
         self.paragraphs: set[str] = set()
-        files = dir_view(storage.legacy_path(res, "wiki_root")).files
+        files = dir_view(store.directory("wiki")).files
         try:
             pages = files.list("", recursive=False, pattern=f"{AUTO_WIKI_PREFIX}*.md")
         except (OSError, local.LocalRefusal, BackendKeyError):
@@ -626,22 +618,14 @@ def _pending_files(
 # ---------------------------------------------------------------------------
 
 
-def _staged_path(
-    store: storage.StoreArg | None,
-    project: ProjectMemory,
-    file: MemoryFile,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> Path:
+def _staged_path(store: storage.StorageFacade, project: ProjectMemory, file: MemoryFile) -> Path:
     """Where *file* lands under ``<knowledge_root>/raw/auto-memory/<scope>/``.
 
     Shared by :func:`_stage_file` (the write) and :func:`run_import`'s
     post-compile reconciliation (the read) so both agree on the same path
     without recomputing it differently in two places.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
-    return root / "raw" / "auto-memory" / project.scope / file.path.name
+    return store.directory() / "raw" / "auto-memory" / project.scope / file.path.name
 
 
 class _OutsideStore(Exception):
@@ -682,11 +666,10 @@ def _check_scope(dest: Path, file: MemoryFile, store: Any, scope: str) -> tuple[
 
 
 def _stage_file(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     project: ProjectMemory,
     file: MemoryFile,
     *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     scope_store: Any | None = None,
 ) -> Path:
     """Copy *file* into ``<knowledge_root>/raw/auto-memory/<scope>/<name>``.
@@ -714,9 +697,8 @@ def _stage_file(
     next run's discovery mismatch the state entry THIS run just recorded
     (which captured the pre-staging mtime) and re-stage forever.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
-    dest = _staged_path(res.store, project, file)
+    root = store.directory()
+    dest = _staged_path(store, project, file)
     external_root = file.path.parent
     if scope_store is not None:
         scope_target, bridged = _check_scope(dest, file, scope_store, project.scope)
@@ -740,11 +722,10 @@ def _stage_file(
 
 
 def _default_compile_batch(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     *,
     max_files: int,
     max_api_calls: int,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> int:
     """Invoke the real compile pipeline (issue athenaeum#2316 ruling 5).
 
@@ -766,8 +747,7 @@ def _default_compile_batch(
     """
     from athenaeum.librarian import run as librarian_run
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
+    root = store.directory()
     return librarian_run(
         raw_root=root / "raw",
         wiki_root=root / "wiki",
@@ -871,8 +851,7 @@ def _report_refused_scopes(refused_scopes: dict[str, Path]) -> None:
 
 def run_import(
     *,
-    store: storage.StoreArg | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: storage.StorageFacade,
     cache_dir: Path,
     provider: str,
     discovered: list[ProjectMemory],
@@ -899,15 +878,8 @@ def run_import(
     one-line stop message when the provider cannot run; it fires before the
     prompt and before any file is staged (athenaeum#2735).
     """
-    # A store given with the legacy root keeps its old role: the open store the scope
-    # gate checks against; a store given alone is both the knowledge store and that gate.
-    if isinstance(store, StorageFacade) and knowledge_root is not None:
-        scope_store: StorageFacade | None = store
-        res = storage.merge_legacy(None, kind="knowledge_root", knowledge_root=knowledge_root)
-    else:
-        scope_store = store if isinstance(store, StorageFacade) else None
-        res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
+    # The store is both the knowledge store and the gate the scope check runs against.
+    scope_store: StorageFacade | None = store
     selected, unknown = select_projects(discovered, cli_projects, picker=picker)
     if unknown:
         known = ", ".join(p.scope for p in discovered) or "(none discovered)"
@@ -934,7 +906,7 @@ def run_import(
         stageable = []
         for project, file in pending:
             try:
-                dest = _staged_path(res.store, project, file)
+                dest = _staged_path(store, project, file)
                 _check_scope(dest, file, scope_store, project.scope)
             except _OutsideStore as exc:
                 refused_scopes.setdefault(exc.scope, exc.target)
@@ -1003,7 +975,7 @@ def run_import(
         raced_scopes: dict[str, Path] = {}
         for project, file in batch:
             try:
-                _stage_file(res.store, project, file, scope_store=scope_store)
+                _stage_file(store, project, file, scope_store=scope_store)
             except _OutsideStore as exc:
                 # The scope link changed between the pre-check and the write.
                 raced_scopes.setdefault(exc.scope, exc.target)
@@ -1020,7 +992,7 @@ def run_import(
         try:
             with _tally_classify_outcomes() as tally:
                 exit_code = compile(
-                    root, max_files=len(batch), max_api_calls=max_calls
+                    store, max_files=len(batch), max_api_calls=max_calls
                 )
         except Exception as exc:  # noqa: BLE001 — AC8: report, never crash opaque
             print(
@@ -1079,7 +1051,7 @@ def run_import(
         try:
             from athenaeum.relevance_policy import load_relevance_policy
 
-            relevance_policy = load_relevance_policy(res.store)
+            relevance_policy = load_relevance_policy(store)
         except Exception:  # noqa: BLE001 — malformed policy: treat as not refused
             relevance_policy = None
         skipped: list[tuple[ProjectMemory, MemoryFile]] = []
@@ -1088,13 +1060,13 @@ def run_import(
         held_count = 0
         compiled: _CompiledPages | None = None
         for project, file in batch:
-            staged = _staged_path(res.store, project, file)
+            staged = _staged_path(store, project, file)
             if local.probe(staged).exists:
                 reason = _relevance_refusal(staged, relevance_policy)
                 if reason is None:
                     if compiled is None:
                         compiled = _CompiledPages(
-                            res.store,
+                            store,
                             compile_started - _MTIME_SLACK_SECONDS,
                         )
                     if compiled.holds(_record_key(project.scope, file.path.name), staged):
@@ -1170,23 +1142,20 @@ def _cmd_import_memory(args: argparse.Namespace) -> int:
     local.ensure_cache_root(cache_dir)
     config = load_config(knowledge_root) if local.probe(knowledge_root).is_dir else None
     provider = resolve_provider(config)
-    store = None
     if local.probe(knowledge_root).is_dir:
         # Open the store before any staging write so it runs under the root's owner
         # and is gated and screened (athenaeum#3848); held for the whole command.
         store = facade_for(knowledge_root, config)
+    else:
+        store = storage.as_store(knowledge_root)
 
     discovered = discover_project_memories(args.projects_root)
 
-    # The open store stands for the knowledge root (athenaeum#3919); with no knowledge
-    # directory there is no store, and the path goes on as before.
-    root_arg: Any = store if store is not None else knowledge_root
-
     def _do_acquire() -> "RunLock | int":
-        return _acquire_or_exit(root_arg, args, config)
+        return _acquire_or_exit(store, args, config)
 
     return run_import(
-        store=root_arg,
+        store=store,
         cache_dir=cache_dir,
         provider=provider,
         discovered=discovered,

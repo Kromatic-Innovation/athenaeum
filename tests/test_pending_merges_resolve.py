@@ -20,7 +20,7 @@ from athenaeum.pending_merges import (
     resolve_merge,
     write_pending_merge,
 )
-from athenaeum.storage import StorageFacade, facade_for
+from athenaeum.storage import StorageFacade, facade_for, resolve_store_arg
 
 
 def _wiki_store(wiki: Path) -> StorageFacade:
@@ -1466,7 +1466,11 @@ def test_inbound_link_rewrite_replans_when_the_page_changed(
     details: list[dict[str, str]] = []
 
     n = pm._rewrite_inbound_wikilinks(
-        wiki, ["old-thing"], "canonical", touched=[], link_details=details
+        resolve_store_arg(wiki, "wiki_root").store,
+        ["old-thing"],
+        "canonical",
+        touched=[],
+        link_details=details,
     )
 
     assert n == 1

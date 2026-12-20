@@ -243,12 +243,13 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
             _opened.append(facade_for(knowledge_root, load_config(knowledge_root)))
         return _opened[0]
 
-    def _wiki_view() -> Any:
-        """What the collision check is handed for the wiki: the store of *wiki_root*'s root.
+    def _wiki_view() -> storage.Resolved:
+        """The store and location the collision check reads the wiki through.
 
         Called only after the page references resolved (``tests/test_hubs_store_forwarding_3919``
         pins that no store opens before). A read-only use, so an invalid storage
-        configuration falls back to the path (it surfaces at :func:`_store`, as before).
+        configuration falls back to the store of the path (it surfaces at :func:`_store`,
+        as before).
         """
         knowledge_root = _resolve_knowledge_root(args)
         opened = read_store(
@@ -368,8 +369,13 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
     # :func:`athenaeum.pending_merges.find_fold_target_collisions` so the
     # fold-QUESTION answer path (``_cmd_pending._resolve_fold_question``)
     # gets the identical guard instead of a second hand-rolled copy.
+    wiki_at = _wiki_view()
     colliding = find_fold_target_collisions(
-        merge_target_name, _wiki_view(), canonical_path=into_path, other_paths=source_paths
+        merge_target_name,
+        wiki_at.store,
+        canonical_path=into_path,
+        other_paths=source_paths,
+        location=wiki_at.location,
     )
     if colliding:
         others = ", ".join(colliding)
@@ -411,7 +417,11 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         # the canonical page's filename stem instead, and refuse where the
         # stem does not resolve back to the canonical page.
         key, shared = fold_key_for_canonical(
-            merge_target_name, _wiki_view(), canonical_path=into_path, source_paths=source_paths
+            merge_target_name,
+            wiki_at.store,
+            canonical_path=into_path,
+            source_paths=source_paths,
+            location=wiki_at.location,
         )
         if key is None:
             return _fail(
@@ -998,9 +1008,10 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
     # command has always acted on.
     store = storage.as_store(knowledge_root)
     if apply:
-        kept = _store_if_its_wiki(facade_for(knowledge_root, config), knowledge_root / "wiki")
-        if isinstance(kept, storage.StorageFacade):
-            store = kept
+        opened = facade_for(knowledge_root, config)
+        kept = _store_if_its_wiki(opened, knowledge_root / "wiki")
+        if kept.store is opened and kept.location in (None, storage.DEFAULT_ADAPTER_NAME):
+            store = opened
 
     if apply:
         # Issue athenaeum#2456: a bare `with RunLock(knowledge_root)` had no
@@ -1009,7 +1020,7 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
         # mutating command returns. `_acquire_or_exit` is that standard path:
         # it prints the holder to stderr and returns 75 on contention,
         # BEFORE any write is attempted.
-        lock = _acquire_or_exit(knowledge_root, args, config)
+        lock = _acquire_or_exit(storage.as_store(knowledge_root), args, config)
         if isinstance(lock, int):
             return lock
         try:
