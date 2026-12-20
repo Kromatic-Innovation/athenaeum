@@ -666,3 +666,49 @@ def _resolve_positive_int_knob(
                 if value is not None and value > 0:
                     return value
     return default
+
+
+def _find_top_level_block(lines: list[str], key: str) -> tuple[int, int] | None:
+    """Locate an UNCOMMENTED top-level (column-0) ``key:`` block's line span.
+
+    Returns ``(start, end)`` as a half-open ``[start, end)`` range over
+    *lines* (0-indexed), where ``start`` is the ``key:`` line itself and
+    ``end`` is one past the LAST line that is genuinely part of the block
+    (an indented continuation, or a column-0 ``- `` list item). Returns
+    ``None`` when no live (non-commented) ``key:`` line exists at column 0
+    — a commented-out example block (``# dimensions:``) does not count as a
+    match.
+
+    Deliberately does NOT extend ``end`` through a trailing blank line or
+    comment that follows the block's last real content line: a blank/
+    comment run between the block and the next top-level key (or between
+    the block and EOF) is NOT part of the block's own span and must be
+    preserved untouched by a caller that replaces ``[start, end)`` — see
+    :func:`write_dimensions_config`'s own "every comment elsewhere in the
+    file is left byte-identical" contract. The scan still has to look PAST
+    blank/comment lines (not stop at the first one) because a comment line
+    can legitimately sit BETWEEN two list items; it just never counts one
+    as the new ``end`` unless real content follows it.
+    """
+    pattern = f"{key}:"
+    start = None
+    for idx, line in enumerate(lines):
+        if line.startswith(pattern) and (len(line) == len(pattern) or line[len(pattern)] in " \n"):
+            start = idx
+            break
+    if start is None:
+        return None
+    last_content = start
+    idx = start + 1
+    while idx < len(lines):
+        line = lines[idx]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+        if line[0].isspace() or line.startswith("-"):
+            last_content = idx
+            idx += 1
+            continue
+        break
+    return start, last_content + 1
