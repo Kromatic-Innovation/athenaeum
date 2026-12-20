@@ -314,7 +314,7 @@ def remove_record_entry(
     res = merge_legacy(store, kind="knowledge_root")
     knowledge_path = legacy_path(res, "knowledge_root")
     placed = records.record_placement(
-        knowledge_path, config, uid, field=field, reader=res.store.content_reader()
+        res.store, config, uid, field=field, reader=res.store.content_reader()
     )
     if placed.kind == "vault":
         names: list[str] = list(placed.targets)
@@ -327,7 +327,7 @@ def remove_record_entry(
     changed = False
     for name in names:
         changed |= records.delete_record_section(
-            knowledge_path, config, uid, section, key, targets=(name,)
+            res.store, config, uid, section, key, targets=(name,)
         )
     return changed
 

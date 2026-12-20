@@ -589,13 +589,12 @@ def draft_attribution_threshold_proposal(
     second step knob; design §8.3 names only the rate/direction logic, not
     a distinct magnitude.
     """
-    wiki = _wiki_arg(store, location, store.directory("wiki", location=location))
     if _attribution_threshold_is_pinned_by_config(question_class, config):
         return None
     rate = attribution_overturn_rate(store, question_class, location=location)
     if rate is None:
         return None
-    current = threshold_for_class(question_class, config, store=wiki)
+    current = threshold_for_class(question_class, config, store=store, location=location)
     if current is None:
         return None
 

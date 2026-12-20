@@ -112,7 +112,7 @@ def _write_page(wiki_root: Path, uid: str, *, name: str) -> Path:
 def _write_record(
     knowledge: Path, filename: str, *, uid: str | None, emails: list[str]
 ) -> Path:
-    root = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+    root = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
     root.mkdir(parents=True, exist_ok=True)
     listed = "".join(f"  - {address}\n" for address in emails)
     uid_line = f"uid: {uid}\n" if uid is not None else ""
@@ -179,7 +179,7 @@ class TestWritePrimitive:
     def test_mints_a_record_carrying_the_uid_and_the_address(
         self, tmp_path: Path
     ) -> None:
-        contacts = pii.contacts_surface_root(tmp_path / "knowledge", EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(tmp_path / "knowledge"), EXCLUDED_CONFIG)
         written = pii.record_observed_contact_value(
             contacts,
             _ADDRESS,
@@ -200,7 +200,7 @@ class TestWritePrimitive:
         assert entry["observed_at"] == _OBSERVED_AT
 
     def test_re_observation_is_byte_identical(self, tmp_path: Path) -> None:
-        contacts = pii.contacts_surface_root(tmp_path / "knowledge", EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(tmp_path / "knowledge"), EXCLUDED_CONFIG)
         kwargs: dict[str, object] = {
             "uid": "uid-dana",
             "name": _DISPLAY,
@@ -221,7 +221,7 @@ class TestWritePrimitive:
         existing = _write_record(
             knowledge, "dana-contact.md", uid="uid-dana", emails=[_ADDRESS]
         )
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         written = pii.record_observed_contact_value(
             contacts,
             _ADDRESS,
@@ -242,7 +242,7 @@ class TestWritePrimitive:
             knowledge, "other-contact.md", uid="uid-someone-else", emails=[_ADDRESS]
         )
         before = other.read_text(encoding="utf-8")
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         written = pii.record_observed_contact_value(
             contacts,
             _ADDRESS,
@@ -263,7 +263,7 @@ class TestWritePrimitive:
             knowledge, "unowned-contact.md", uid=None, emails=[_ADDRESS]
         )
         before = unowned.read_text(encoding="utf-8")
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         written = pii.record_observed_contact_value(
             contacts,
             _ADDRESS,
@@ -283,7 +283,7 @@ class TestWritePrimitive:
     def test_blank_input_is_a_no_op(
         self, tmp_path: Path, address: str, uid: str
     ) -> None:
-        contacts = pii.contacts_surface_root(tmp_path / "knowledge", EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(tmp_path / "knowledge"), EXCLUDED_CONFIG)
         written = pii.record_observed_contact_value(
             contacts,
             address,
@@ -398,7 +398,7 @@ class TestAttributionSeamWiring:
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
         created = result.created[0]  # type: ignore[attr-defined]
 
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         records = pii.resolve_contact_records(contacts, _ADDRESS)
         assert len(records) == 1  # exactly the same shape TestProseCompileRecordsTheAddress asserts
         assert pii.uid_on_record(records[0]) == created.uid
@@ -426,7 +426,7 @@ class TestAttributionSeamWiring:
         )
         # The write primitive was never even called: no mint, no classify.
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         assert pii.resolve_contact_records(contacts, "noreply@example.org") == []
 
         suspects = list((contacts / "_attribution" / "suspects").glob("*.md"))
@@ -471,7 +471,7 @@ class TestEnforceModeWithholdsASuspectValue:
         )
         # The write primitive was never called under enforce: no mint.
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(knowledge, _ENFORCE_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), _ENFORCE_CONFIG)
         assert pii.resolve_contact_records(contacts, _ROLE_ADDRESS) == []
 
         suspects = list((contacts / "_attribution" / "suspects").glob("*.md"))
@@ -496,7 +496,7 @@ class TestEnforceModeWithholdsASuspectValue:
         # D1-narrow) never blocked the write before this issue.
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
         created = result.created[0]  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(knowledge, _OBSERVE_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), _OBSERVE_CONFIG)
         records = pii.resolve_contact_records(contacts, _ROLE_ADDRESS)
         assert len(records) == 1
         assert pii.uid_on_record(records[0]) == created.uid
@@ -523,7 +523,7 @@ class TestProseCompileRecordsTheAddress:
         created = result.created[0]  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
 
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         records = pii.resolve_contact_records(contacts, _ADDRESS)
         assert len(records) == 1, "exactly one contact record for the address"
         record = records[0]
@@ -566,7 +566,7 @@ class TestProseCompileRecordsTheAddress:
             content_reader=content_reader,
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         assert not contacts.exists() or list(contacts.rglob("*.md")) == []
 
     def test_a_created_company_page_never_gets_the_address(
@@ -590,7 +590,7 @@ class TestProseCompileRecordsTheAddress:
             content_reader=content_reader,
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         assert not contacts.exists() or list(contacts.rglob("*.md")) == []
 
 
@@ -680,7 +680,7 @@ class TestResolvedCorrespondentRecordsNothing:
 
         # Nothing new was recorded, and the incumbent's own record is
         # byte-identical to before the compile ran.
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         assert pii.resolve_contact_records(contacts, _ADDRESS) == [other]
         assert other.read_text(encoding="utf-8") == before
 
@@ -724,7 +724,7 @@ class TestAmbiguityIsPreserved:
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
 
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         assert pii.resolve_contact_records(contacts, _ADDRESS) == [other]
         assert other.read_text(encoding="utf-8") == before
 
@@ -748,7 +748,7 @@ class TestAmbiguityIsPreserved:
         )
         assert len(result.created) == 2  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         assert not contacts.exists() or list(contacts.rglob("*.md")) == []
         assert any(
             "cannot tell which one" in item.description
@@ -768,7 +768,7 @@ class TestAmbiguityIsPreserved:
         assert len(result.created) == 2  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
         dana = next(e for e in result.created if e.name == _DISPLAY)  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         records = pii.resolve_contact_records(contacts, _ADDRESS)
         assert len(records) == 1
         assert pii.uid_on_record(records[0]) == dana.uid
@@ -797,7 +797,7 @@ class TestAmbiguityIsPreserved:
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
         assert unowned.read_text(encoding="utf-8") == before
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         assert pii.resolve_contact_records(contacts, _ADDRESS) == [unowned]
         assert any(
             "no record says whose it is" in item.description
@@ -854,7 +854,7 @@ class TestNameRequiredWhenPresent:
         )
         assert len(result.created) == 1  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         records = pii.resolve_contact_records(contacts, _ADDRESS)
         assert len(records) == 1
         assert pii.uid_on_record(records[0]) == result.created[0].uid  # type: ignore[attr-defined]
@@ -872,7 +872,7 @@ class TestNameRequiredWhenPresent:
         )
         assert len(result.created) == 1  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         assert not contacts.exists() or list(contacts.rglob("*.md")) == []
         escalated = result.escalated  # type: ignore[attr-defined]
         assert any(
@@ -917,7 +917,7 @@ class TestNoNameLocalPartMatchEndToEnd:
         )
         assert len(result.created) == 1  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         assert not contacts.exists() or list(contacts.rglob("*.md")) == []
         escalated = result.escalated  # type: ignore[attr-defined]
         assert any(

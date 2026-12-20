@@ -53,7 +53,7 @@ from athenaeum.pii import (
     resolve_excluded_fields,
     surface_class_for_page_class,
 )
-from athenaeum.storage import content_reader_for, load_entity_index, loading
+from athenaeum.storage import as_store, content_reader_for, load_entity_index, loading
 
 EXCLUDED_CONFIG = {
     "storage": {
@@ -161,7 +161,7 @@ def _person_corpus(tmp_path: Path, *, with_record: bool = True) -> Path:
     _write_wiki_entity(knowledge / "wiki", "alex")
     if with_record:
         _write_record(
-            contacts_surface_root(knowledge, EXCLUDED_CONFIG),
+            contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG),
             "alex-contact.md",
             uid="alex",
             fields="emails:\n  - alex@example.org\nphones:\n  - '+15550000001'\n",
@@ -175,8 +175,8 @@ class TestSurfaceClassParameterization:
     def test_resolves_any_class_through_the_adapter_layer(self, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
 
-        pii_root = excluded_surface_root("pii", knowledge, TWO_SURFACE_CONFIG)
-        vendor_root = excluded_surface_root("vendor", knowledge, TWO_SURFACE_CONFIG)
+        pii_root = excluded_surface_root("pii", as_store(knowledge), TWO_SURFACE_CONFIG)
+        vendor_root = excluded_surface_root("vendor", as_store(knowledge), TWO_SURFACE_CONFIG)
 
         # Each class reaches its OWN adapter's root — the parameterization this
         # issue adds; before it, every caller got `pii`'s root and nothing else.
@@ -195,23 +195,23 @@ class TestSurfaceClassParameterization:
         knowledge = tmp_path / "knowledge"
         config = {"storage": {"mapping": {"pii": "excluded", "vendor": "excluded"}}}
 
-        assert excluded_surface_root("pii", knowledge, config) == excluded_surface_root(
-            "vendor", knowledge, config
+        assert excluded_surface_root("pii", as_store(knowledge), config) == excluded_surface_root(
+            "vendor", as_store(knowledge), config
         )
 
     def test_contacts_surface_root_is_the_pii_wrapper(self, tmp_path: Path) -> None:
         """The retained wrapper must resolve byte-identically to the generic call."""
         knowledge = tmp_path / "knowledge"
 
-        assert contacts_surface_root(knowledge, EXCLUDED_CONFIG) == excluded_surface_root(
-            "pii", knowledge, EXCLUDED_CONFIG
+        assert contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG) == excluded_surface_root(
+            "pii", as_store(knowledge), EXCLUDED_CONFIG
         )
 
     def test_unmapped_class_falls_back_to_the_default_surface(self, tmp_path: Path) -> None:
         """No mapping is a no-op convenience, not a silent leak."""
         knowledge = tmp_path / "knowledge"
 
-        assert excluded_surface_root("nobody-mapped-me", knowledge, EXCLUDED_CONFIG) == (
+        assert excluded_surface_root("nobody-mapped-me", as_store(knowledge), EXCLUDED_CONFIG) == (
             knowledge / "wiki"
         )
 
@@ -286,7 +286,7 @@ class TestRoutesOnlyConfigReadsThroughMappedClass:
 
         [(uid, read)] = list(
             read_entities(
-                knowledge,
+                as_store(knowledge),
                 EXCLUDED_CONFIG,
                 ["alex"],
                 surface_class="pii",
@@ -303,7 +303,7 @@ class TestRoutesOnlyConfigReadsThroughMappedClass:
         knowledge = _person_corpus(tmp_path)
 
         [(_, read)] = list(
-            read_entities(knowledge, EXCLUDED_CONFIG, ["alex"], surface_class="pii",
+            read_entities(as_store(knowledge), EXCLUDED_CONFIG, ["alex"], surface_class="pii",
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG))
         )
 
@@ -364,7 +364,8 @@ class TestReadEntitiesBatch:
         original = pii.iter_contact_records
         pii.iter_contact_records = _explode  # type: ignore[assignment]
         try:
-            found = read_entities(knowledge, EXCLUDED_CONFIG, [], surface_class=PERSON_SURFACE,
+            found = read_entities(
+                as_store(knowledge), EXCLUDED_CONFIG, [], surface_class=PERSON_SURFACE,
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG))
             assert list(found) == []
         finally:
@@ -378,7 +379,7 @@ class TestNonPersonSurfaceClass:
         knowledge = tmp_path / "knowledge"
         _write_wiki_entity(knowledge / "wiki", "acme", name="Acme Ltd", entity_type="vendor")
         _write_record(
-            excluded_surface_root("vendor", knowledge, TWO_SURFACE_CONFIG),
+            excluded_surface_root("vendor", as_store(knowledge), TWO_SURFACE_CONFIG),
             "acme-record.md",
             uid="acme",
             fields="account_numbers:\n  - A-1\n  - A-2\nbilling_contact:\n  - ap@example.org\n",
@@ -389,7 +390,7 @@ class TestNonPersonSurfaceClass:
         knowledge = self._vendor_corpus(tmp_path)
 
         read = read_entity(
-            knowledge,
+            as_store(knowledge),
             TWO_SURFACE_CONFIG,
             "acme",
             surface_class=VENDOR_SURFACE,
@@ -409,7 +410,8 @@ class TestNonPersonSurfaceClass:
         """Honest by construction — no field is silently neither value nor marker."""
         knowledge = self._vendor_corpus(tmp_path)
 
-        read = read_entity(knowledge, TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE,
+        read = read_entity(
+            as_store(knowledge), TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE,
         reader=content_reader_for(knowledge, TWO_SURFACE_CONFIG))
 
         assert read is not None
@@ -423,7 +425,8 @@ class TestNonPersonSurfaceClass:
         knowledge = tmp_path / "knowledge"
         _write_wiki_entity(knowledge / "wiki", "acme", entity_type="vendor")
 
-        read = read_entity(knowledge, TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE,
+        read = read_entity(
+            as_store(knowledge), TWO_SURFACE_CONFIG, "acme", surface_class=VENDOR_SURFACE,
         reader=content_reader_for(knowledge, TWO_SURFACE_CONFIG))
 
         assert read is not None
@@ -646,7 +649,7 @@ class TestLibrarianThreadsOneIndex:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         wiki_root.mkdir(parents=True)
-        contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
         contacts_root.mkdir(parents=True, exist_ok=True)
         index = ExcludedRecordIndex(contacts_root)
 
@@ -700,7 +703,7 @@ class TestReadEntityPreparedIndexes:
         knowledge = _person_corpus(tmp_path)
 
         result = read_entity(
-            knowledge,
+            as_store(knowledge),
             EXCLUDED_CONFIG,
             "alex",
             surface_class=PERSON_SURFACE,
@@ -715,17 +718,17 @@ class TestReadEntityPreparedIndexes:
         self, tmp_path: Path, content_reader
     ) -> None:
         knowledge = _person_corpus(tmp_path)
-        contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
 
         unprepared = read_entity(
-            knowledge,
+            as_store(knowledge),
             EXCLUDED_CONFIG,
             "alex",
             surface_class=PERSON_SURFACE,
             include_excluded=True, reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
         prepared = read_entity(
-            knowledge,
+            as_store(knowledge),
             EXCLUDED_CONFIG,
             "alex",
             surface_class=PERSON_SURFACE,
@@ -748,7 +751,7 @@ class TestReadEntityPreparedIndexes:
         """AC: ``resolve_contact_record_for_uid``'s full scan is replaced by
         ``excluded_index.by_uid(uid)`` on the prepared path."""
         knowledge = _person_corpus(tmp_path)
-        contacts_root = contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
 
         def _explode(*args: object, **kwargs: object) -> Path | None:
             raise AssertionError(
@@ -759,7 +762,7 @@ class TestReadEntityPreparedIndexes:
         monkeypatch.setattr(pii, "resolve_contact_record_for_uid", _explode)
 
         result = read_entity(
-            knowledge,
+            as_store(knowledge),
             EXCLUDED_CONFIG,
             "alex",
             surface_class=PERSON_SURFACE,
@@ -780,7 +783,7 @@ class TestReadEntityPreparedIndexes:
         exactly once and call ``iter_contact_records`` exactly once,
         regardless of N."""
         knowledge = tmp_path / "knowledge"
-        contacts_root = excluded_surface_root("pii", knowledge, EXCLUDED_CONFIG)
+        contacts_root = excluded_surface_root("pii", as_store(knowledge), EXCLUDED_CONFIG)
         n = 4
         uids = [f"p{i}" for i in range(n)]
         for uid in uids:
@@ -819,7 +822,7 @@ class TestReadEntityPreparedIndexes:
 
         for uid in uids:
             result = read_entity(
-                knowledge,
+                as_store(knowledge),
                 EXCLUDED_CONFIG,
                 uid,
                 surface_class=PERSON_SURFACE,

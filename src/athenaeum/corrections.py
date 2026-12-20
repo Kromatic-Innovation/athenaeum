@@ -646,7 +646,7 @@ def _resolve_email_handle(
         # existed — never an error, and never a create.
         return EmailHandleResolution(kind="unresolvable", reason="email-handle-unavailable")
 
-    contacts_root = pii.contacts_surface_root(store.directory(), config)
+    contacts_root = pii.contacts_surface_root(store, config)
     records = pii.resolve_contact_records(contacts_root, value, index=excluded_index)
     if not records:
         return EmailHandleResolution(kind="unresolvable", reason="email-handle-no-match")
@@ -730,7 +730,7 @@ class SurfaceRecordIndexes:
             self._by_root[key] = found
         return found
 
-    def contacts(self, store: storage.StoreArg | None, config: dict[str, Any] | None) -> Any:
+    def contacts(self, store: storage.StorageFacade, config: dict[str, Any] | None) -> Any:
         """The index over the contacts surface the ``email`` handle joins through."""
         from athenaeum import pii
 
@@ -2858,7 +2858,7 @@ def process_batch_file(
         from athenaeum import pii_attribution
 
         attribution_context = pii_attribution.build_attribution_context(
-            store.directory(), config, entity_index=index
+            store, config, entity_index=index
         )
 
     lines = _universal_lines(_read_text(path))
@@ -3391,7 +3391,6 @@ def store_withheld_corrections(
     """
     from athenaeum import pii
 
-    kpath = store.directory()
     placed: dict[str, str] = {}
     for r in outcome.results:
         if r.disposition != "raised-tier" or r.reason != ALLOWLIST_REJECTION_REASON:
@@ -3412,7 +3411,7 @@ def store_withheld_corrections(
         if uid is not None:
             try:
                 placement = pii.record_placement(
-                    kpath,
+                    store,
                     config,
                     uid,
                     field=r.field,
@@ -3426,7 +3425,7 @@ def store_withheld_corrections(
             if placement.kind == "vault" and placement.targets:
                 try:
                     pii.write_record_section(
-                        kpath,
+                        store,
                         config,
                         uid,
                         WITHHELD_CORRECTIONS_SECTION,
@@ -3759,7 +3758,7 @@ def retry_parked_corrections(
 
     knowledge_store = storage.as_store(knowledge_root)
     attribution_context = pii_attribution.build_attribution_context(
-        knowledge_root, config, entity_index=index
+        knowledge_store, config, entity_index=index
     )
 
     # What this pass did to the store, as changes to rows: the write re-applies them to
@@ -4269,7 +4268,7 @@ def pending_vault_targets(
     if not vaulted and not whole.discarded:
         return None
     placement = pii.record_placement(
-        store.directory(),
+        store,
         config,
         uid,
         field=field_name,
@@ -4298,7 +4297,7 @@ def _pending_entries(
     from athenaeum import pii
 
     read = pii.entity_read_by_uid(
-        store.directory(),
+        store,
         config,
         uid,
         reader=store.content_reader(),
@@ -4360,7 +4359,7 @@ def store_pending_value(
     from athenaeum import pii
 
     pii.write_record_section(
-        store.directory(),
+        store,
         config,
         uid,
         PENDING_CORRECTIONS_SECTION,
@@ -4431,7 +4430,7 @@ def discard_pending_value(
     from athenaeum import pii
 
     pii.delete_record_section(
-        store.directory(),
+        store,
         config,
         uid,
         PENDING_CORRECTIONS_SECTION,

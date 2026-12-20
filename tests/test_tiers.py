@@ -22,7 +22,7 @@ from athenaeum.models import (
     RawFileOverBudgetError,
     TokenUsage,
 )
-from athenaeum.storage import load_entity_index, resolve_store_arg
+from athenaeum.storage import as_store, load_entity_index, resolve_store_arg
 from athenaeum.tiers import (
     _MERGE_MAX_TOKENS,
     _MERGE_PATCH_MAX_TOKENS,
@@ -126,7 +126,7 @@ def _attribution_context(tmp_path: Path) -> pii_attribution.AttributionContext:
     """
     knowledge = tmp_path / "knowledge"
     return pii_attribution.build_attribution_context(
-        knowledge, {"storage": {"mapping": {"pii": "excluded"}}}
+        as_store(knowledge), {"storage": {"mapping": {"pii": "excluded"}}}
     )
 
 

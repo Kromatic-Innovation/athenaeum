@@ -1080,13 +1080,13 @@ def _read_entity_to_stdout(
     presentation, never behaviour.
     """
     from athenaeum.pii import json_date_default, read_entity, surface_class_for_page_class
-    from athenaeum.storage import content_reader_for, facade_for, load_config
+    from athenaeum.storage import as_store, content_reader_for, facade_for, load_config
 
     knowledge_root = local.probe(path.expanduser()).resolved
     config = load_config(knowledge_root)
 
     result = read_entity(
-        knowledge_root,
+        as_store(knowledge_root),
         config,
         uid,
         reader=content_reader_for(knowledge_root, config),

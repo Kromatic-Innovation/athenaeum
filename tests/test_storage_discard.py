@@ -291,7 +291,7 @@ def test_contact_write_discards_the_address_and_keeps_the_page(
     page = knowledge / "wiki" / result.created[0].filename  # type: ignore[attr-defined]
     assert page.is_file()
     assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-    contacts = pii.contacts_surface_root(knowledge, cfg)
+    contacts = pii.contacts_surface_root(as_store(knowledge), cfg)
     assert not contacts.exists() or list(contacts.rglob("*.md")) == []
     assert discard_counts() == {"storage.routes[0]": 1}
 

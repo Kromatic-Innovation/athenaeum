@@ -1148,7 +1148,9 @@ def merge_duplicate_persons(
             else None
         )
         attribution_context = pii_attribution.build_attribution_context(
-            wiki_path.parent if wiki_path is not None else Path(contacts_root).parent,
+            storage.as_store(
+                wiki_path.parent if wiki_path is not None else Path(contacts_root).parent
+            ),
             None,
             excluded_index=contact_index,
             entity_index=entity_index,

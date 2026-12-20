@@ -29,7 +29,7 @@ from athenaeum.pii_verdicts import (
     record_is_pii,
     record_not_pii,
 )
-from athenaeum.storage import load_entity_index, resolve_store_arg
+from athenaeum.storage import as_store, load_entity_index, resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 
 VALUE = "user@example-ssh-host.test"
@@ -89,17 +89,26 @@ def test_pii_restore_reads_take_a_store(store: Any, wiki: Path, tmp_path: Path) 
 
 
 def test_pii_scans_and_roots_take_a_store(store: Any, wiki: Path, tmp_path: Path) -> None:
-    assert pii.iter_corpus_files(store) == pii.iter_corpus_files(wiki)
-    assert pii.scan_corpus_pii(store) == pii.scan_corpus_pii(wiki) != []
-    assert pii.scan_excluded_by_name(store, {"alice001-alice-zhang.md"}) == (
-        pii.scan_excluded_by_name(wiki, {"alice001-alice-zhang.md"})
+    # The store a command resolves a bare directory to, and the store of its root.
+    wiki_at = resolve_store_arg(wiki, "wiki_root")
+    detached = as_store(tmp_path)
+    assert pii.iter_corpus_files(store) == pii.iter_corpus_files(
+        wiki_at.store, location=wiki_at.location
     )
-    assert pii.contacts_surface_root(store, None) == pii.contacts_surface_root(tmp_path, None)
+    assert pii.scan_corpus_pii(store) == pii.scan_corpus_pii(
+        wiki_at.store, location=wiki_at.location
+    ) != []
+    assert pii.scan_excluded_by_name(store, {"alice001-alice-zhang.md"}) == (
+        pii.scan_excluded_by_name(
+            wiki_at.store, {"alice001-alice-zhang.md"}, location=wiki_at.location
+        )
+    )
+    assert pii.contacts_surface_root(store, None) == pii.contacts_surface_root(detached, None)
     assert pii.excluded_surface_root("pii", store, None) == pii.excluded_surface_root(
-        "pii", tmp_path, None
+        "pii", detached, None
     )
     assert pii.vault_page_path(store, None, "alice001") == pii.vault_page_path(
-        tmp_path, None, "alice001"
+        detached, None, "alice001"
     )
 
 
@@ -109,7 +118,8 @@ def test_pii_entity_reads_take_a_store(store: Any, wiki: Path, tmp_path: Path) -
         store, None, "alice001", reader=reader, surface_class="pii", include_excluded=False
     )
     by_path = pii.read_entity(
-        tmp_path, None, "alice001", reader=reader, surface_class="pii", include_excluded=False
+        as_store(tmp_path),
+        None, "alice001", reader=reader, surface_class="pii", include_excluded=False
     )
     assert by_store is not None and by_path is not None
     assert by_store.frontmatter == by_path.frontmatter
@@ -148,11 +158,14 @@ def test_attribution_context_and_threshold_take_a_store(
     store: Any, wiki: Path, tmp_path: Path
 ) -> None:
     by_store = pii_attribution.build_attribution_context(store, None)
-    by_path = pii_attribution.build_attribution_context(tmp_path, None)
+    by_path = pii_attribution.build_attribution_context(as_store(tmp_path), None)
     assert by_store.contacts_root == by_path.contacts_root
     assert by_store.wiki_root == by_path.wiki_root == wiki
+    wiki_at = resolve_store_arg(wiki, "wiki_root")
     assert pii_attribution.threshold_for_class("x", None, store=store) == (
-        pii_attribution.threshold_for_class("x", None, wiki_root=wiki)
+        pii_attribution.threshold_for_class(
+            "x", None, store=wiki_at.store, location=wiki_at.location
+        )
     )
 
 

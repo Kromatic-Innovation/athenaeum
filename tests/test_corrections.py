@@ -43,7 +43,13 @@ from athenaeum.corrections import (
 )
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.rules import CorrectionSpec, build_correction_record
-from athenaeum.storage import content_reader_for, facade_for, has_raw_hold, load_entity_index
+from athenaeum.storage import (
+    as_store,
+    content_reader_for,
+    facade_for,
+    has_raw_hold,
+    load_entity_index,
+)
 from athenaeum.transcript_receipts import ReceiptEntry, ledger_dir
 from athenaeum.trust_graph import TrustGraphConfigError, parse_edge
 from tests.reader_support import reader_over
@@ -2338,7 +2344,7 @@ class TestSensitivityRoutingUsageClass:
         # And readable through `read_entity`, filterable by usage_classes,
         # exactly as a directly-classified value is.
         read = pii.read_entity(
-            tmp_path,
+            as_store(tmp_path),
             self._config(),
             "person-alex",
             surface_class=pii.surface_class_for_page_class("person", self._config()),
@@ -2377,7 +2383,7 @@ class TestSensitivityRoutingUsageClass:
         assert classification.outreach_eligible is False
 
         read = pii.read_entity(
-            tmp_path,
+            as_store(tmp_path),
             self._config(),
             "person-alex",
             surface_class=pii.surface_class_for_page_class("person", self._config()),
@@ -3400,7 +3406,7 @@ class TestVolumeBounds:
 def _write_contact_record(
     knowledge_root: Path, config: dict, filename: str, *, uid: str, emails: list[str]
 ) -> Path:
-    root = pii.contacts_surface_root(knowledge_root, config)
+    root = pii.contacts_surface_root(as_store(knowledge_root), config)
     root.mkdir(parents=True, exist_ok=True)
     listed = "".join(f"  - {address}\n" for address in emails)
     path = root / filename
@@ -4232,7 +4238,7 @@ class TestAttributionSeamWiring:
         before = (excluded_root / "person-alex.md").read_text(encoding="utf-8")
 
         tmp_path_2 = tmp_path.parent / (tmp_path.name + "-with-context")
-        context = pii_attribution.build_attribution_context(tmp_path_2, self._config())
+        context = pii_attribution.build_attribution_context(as_store(tmp_path_2), self._config())
         with_context = self._add(
             tmp_path_2, "quinn@example.org", attribution_context=context
         )
@@ -4252,7 +4258,7 @@ class TestAttributionSeamWiring:
         )
 
     def test_d1_narrow_is_enforced_as_noop(self, tmp_path: Path, content_reader) -> None:
-        context = pii_attribution.build_attribution_context(tmp_path, self._config())
+        context = pii_attribution.build_attribution_context(as_store(tmp_path), self._config())
         result = self._add(
             tmp_path, "noreply@example.org", attribution_context=context
         )
@@ -4275,7 +4281,7 @@ class TestAttributionSeamWiring:
         """Seer PR review finding (athenaeum#2210): calling the seam at all
         appends a log row as its own side effect, so a dry-run correction
         must never call it — even to preview a D1-narrow enforcement."""
-        context = pii_attribution.build_attribution_context(tmp_path, self._config())
+        context = pii_attribution.build_attribution_context(as_store(tmp_path), self._config())
         result = self._add(
             tmp_path, "noreply@example.org", attribution_context=context, dry_run=True
         )
@@ -4346,7 +4352,7 @@ class TestEnforceModeEscalatesASuspectValue:
         self, tmp_path: Path, content_reader
     ) -> None:
         config = self._config("enforce")
-        context = pii_attribution.build_attribution_context(tmp_path, config)
+        context = pii_attribution.build_attribution_context(as_store(tmp_path), config)
         result = self._add(
             tmp_path, self._ROLE_ADDRESS, config=config, attribution_context=context
         )
@@ -4367,7 +4373,7 @@ class TestEnforceModeEscalatesASuspectValue:
         self, tmp_path: Path, content_reader
     ) -> None:
         config = self._config("observe")
-        context = pii_attribution.build_attribution_context(tmp_path, config)
+        context = pii_attribution.build_attribution_context(as_store(tmp_path), config)
         result = self._add(
             tmp_path, self._ROLE_ADDRESS, config=config, attribution_context=context
         )
@@ -5892,7 +5898,7 @@ class TestSurfaceScanPerBatchNotPerRecord:
             content_reader,
         )
         assert [r.disposition for r in outcome.results] == ["routed-elsewhere"] * 2
-        surface = pii.contacts_surface_root(tmp_path, config)
+        surface = pii.contacts_surface_root(as_store(tmp_path), config)
         records = [p for p in pii.iter_contact_records(surface) if p.name != "other.md"]
         assert len(records) == 1, records
         listed = pii.read_bounce_record(records[0]).get("emails")

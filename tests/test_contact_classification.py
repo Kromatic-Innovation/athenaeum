@@ -177,7 +177,8 @@ class TestStoreAndReadBackBothClasses:
         knowledge, _ = _person_with_two_addresses(tmp_path)
 
         result = read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
+            _store(knowledge),
+            EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
@@ -206,7 +207,8 @@ class TestStoreAndReadBackBothClasses:
     def test_to_dict_is_json_serializable(self, tmp_path: Path) -> None:
         knowledge, _ = _person_with_two_addresses(tmp_path)
         result = read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
+            _store(knowledge),
+            EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
         assert result is not None
@@ -233,7 +235,7 @@ class TestClassFilteredRead:
         knowledge, _ = _person_with_two_addresses(tmp_path)
 
         result = read_entity(
-            knowledge,
+            _store(knowledge),
             EXCLUDED_CONFIG,
             "alex",
             surface_class=ROUTED_SURFACE,
@@ -281,7 +283,7 @@ class TestClassFilteredRead:
         )
 
         result = read_entity(
-            knowledge,
+            _store(knowledge),
             EXCLUDED_CONFIG,
             "alex",
             surface_class=ROUTED_SURFACE,
@@ -317,7 +319,7 @@ class TestClassFilteredRead:
         )
 
         result = read_entity(
-            knowledge,
+            _store(knowledge),
             EXCLUDED_CONFIG,
             "alex",
             surface_class=ROUTED_SURFACE,
@@ -336,7 +338,8 @@ class TestClassFilteredRead:
         knowledge, _ = _person_with_two_addresses(tmp_path)
 
         result = read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
+            _store(knowledge),
+            EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
@@ -349,7 +352,7 @@ class TestClassFilteredRead:
         knowledge, _ = _person_with_two_addresses(tmp_path)
 
         result = read_entity(
-            knowledge,
+            _store(knowledge),
             EXCLUDED_CONFIG,
             "alex",
             surface_class=ROUTED_SURFACE,
@@ -366,7 +369,7 @@ class TestClassFilteredRead:
         knowledge, _ = _person_with_two_addresses(tmp_path)
 
         result = read_entity(
-            knowledge,
+            _store(knowledge),
             EXCLUDED_CONFIG,
             "alex",
             surface_class=ROUTED_SURFACE,
@@ -547,7 +550,8 @@ class TestUnclassifiedLegacyValue:
         )
 
         result = read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
+            _store(knowledge),
+            EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
@@ -608,7 +612,8 @@ class TestOutreachEligibility:
         assert is_outreach_eligible(meta, PROVIDER_ADDRESS) is False
 
         result = read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
+            _store(knowledge),
+            EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
         assert result is not None
@@ -884,7 +889,8 @@ class TestOrphanedClassificationEntriesAreInvisible:
         )
 
         result = read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
+            _store(knowledge),
+            EXCLUDED_CONFIG, "alex", surface_class=ROUTED_SURFACE, include_excluded=True,
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 

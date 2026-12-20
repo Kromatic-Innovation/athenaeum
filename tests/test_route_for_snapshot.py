@@ -109,10 +109,10 @@ def test_read_path_join_is_unchanged(tmp_path: Path, name: str) -> None:
         # athenaeum#3170: a sensitive read of an off-corpus mapping that no rule
         # declares is refused rather than answered from a built-in field list.
         with pytest.raises(importlib.import_module("athenaeum.storage").UndeclaredVaultDataError):
-            pii.read_entity(root, cfg, UID, surface_class=surface, include_excluded=True,
+            pii.read_entity(as_store(root), cfg, UID, surface_class=surface, include_excluded=True,
             reader=content_reader_for(root, cfg))
         return
-    read = pii.read_entity(root, cfg, UID, surface_class=surface, include_excluded=True,
+    read = pii.read_entity(as_store(root), cfg, UID, surface_class=surface, include_excluded=True,
     reader=content_reader_for(root, cfg))
     expected = _reference_read_fields(cfg, record)
     assert read is not None
