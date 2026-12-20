@@ -32,6 +32,7 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main
+from athenaeum.storage import as_store
 from athenaeum.storage import facade as facade_mod
 from tests.test_decision_answers import _seed_audit_item, _write_merge, _write_question_block
 from tests.test_decisions_cli import _RAISE_ARGV
@@ -393,7 +394,7 @@ def test_mcp_review_audit_item_bound(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert result["ok"] is True
     from athenaeum.calibration import read_calibration_ledger
 
-    assert [r for r in read_calibration_ledger(root / "wiki") if r.get("kind") == "review"]
+    assert [r for r in read_calibration_ledger(as_store(root)) if r.get("kind") == "review"]
     _assert_bound(writes)
 
 

@@ -16,7 +16,7 @@ from athenaeum.decisions import (
     retraction_to_decision,
 )
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
-from athenaeum.storage import StorageFacade, facade_for
+from athenaeum.storage import StorageFacade, as_store, facade_for
 
 CFG = {
     "librarian": {
@@ -50,7 +50,7 @@ def test_audit_record_carries_sources_and_item_names_them(tmp_path: Path) -> Non
     a = _page(wiki, "aaaa1111-roadmap.md", "Product Roadmap")
     b = _page(wiki, "bbbb2222-plan.md", "Roadmap Plan")
     rec = sample_tier_decision(
-        wiki,
+        as_store(wiki.parent),
         tier="T1",
         verdict="reject",
         proposal_id="deadbeef0001",
@@ -117,7 +117,7 @@ def test_attribution_audit_resolves_uids_to_page_title_and_path(tmp_path: Path) 
     wiki = _wiki(tmp_path)
     alice = _page(wiki, "12345678-alice-example.md", "Alice Example")
     rec = sample_tier_decision(
-        wiki,
+        as_store(wiki.parent),
         tier=ATTRIBUTION_TIER_NAME,
         verdict="own",
         proposal_id="suspect-1",

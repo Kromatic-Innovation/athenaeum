@@ -882,8 +882,9 @@ def resolve_auto_apply_threshold_for(
     # a wiki_root; every pre-athenaeum#2018 call site omits it, so this layer
     # is a pure no-op for them.
     if wiki_root is not None:
+        resolved = storage.resolve_store_arg(wiki_root, "wiki_root")
         ledger_override = auto_apply_threshold_ledger_override_for(
-            action, wiki_root=wiki_root, config=config, as_of=as_of
+            action, store=resolved.store, location=resolved.location, config=config, as_of=as_of
         )
         if ledger_override is not None:
             return ledger_override

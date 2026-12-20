@@ -177,14 +177,12 @@ _QUARTER_WINDOW_DAYS = 92
 
 
 def default_calibration_ledger_path(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> Path:
     """Default calibration ledger path: ``<wiki_root>/_calibration.jsonl``."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_dir = store.directory("wiki", location=location)
     return Path(wiki_dir) / CALIBRATION_LEDGER_FILENAME
 
 
@@ -232,10 +230,10 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_calibration_ledger(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed ledger record, tolerating a torn trailing line.
 
@@ -244,7 +242,7 @@ def read_calibration_ledger(
     """
     target = (
         ledger_path if ledger_path is not None
-        else default_calibration_ledger_path(store, wiki_root=wiki_root)
+        else default_calibration_ledger_path(store, location=location)
     )
     try:
         raw_bytes = storage.read_file(target)
@@ -268,7 +266,7 @@ def read_calibration_ledger(
 
 
 def sample_tier_decision(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     tier: str,
     verdict: str,
@@ -281,7 +279,7 @@ def sample_tier_decision(
     cluster_id: str | None = None,
     sources: Sequence[str] | None = None,
     uids: Sequence[str] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any] | None:
     """Sample one finalized tier decision for human audit, if selected.
 
@@ -360,7 +358,7 @@ def sample_tier_decision(
     item_id = audit_item_id(tier, proposal_id)
     existing_audit_records = [
         r
-        for r in read_calibration_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
+        for r in read_calibration_ledger(store, ledger_path=ledger_path, location=location)
         if r.get("kind") == AUDIT_KIND
     ]
     existing_ids = {str(r.get("id")) for r in existing_audit_records}
@@ -398,20 +396,20 @@ def sample_tier_decision(
         record["uids"] = [str(u) for u in uids if u]
     target = (
         ledger_path if ledger_path is not None
-        else default_calibration_ledger_path(store, wiki_root=wiki_root)
+        else default_calibration_ledger_path(store, location=location)
     )
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
     return record
 
 
 def sample_default_acceptance(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     decision_id: str,
     answer_source: str,
     config: dict[str, Any] | None = None,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any] | None:
     """Sample one recorded DEFAULT-ACCEPTANCE for second review (issue
     athenaeum#1996 ratchet guard 2).
@@ -470,7 +468,7 @@ def sample_default_acceptance(
     item_id = audit_item_id(DEFAULT_ACCEPTANCE_TIER, decision_id)
     existing = {
         str(r.get("id"))
-        for r in read_calibration_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
+        for r in read_calibration_ledger(store, ledger_path=ledger_path, location=location)
         if r.get("kind") == AUDIT_KIND
     }
     if item_id in existing:
@@ -494,17 +492,17 @@ def sample_default_acceptance(
     }
     target = (
         ledger_path if ledger_path is not None
-        else default_calibration_ledger_path(store, wiki_root=wiki_root)
+        else default_calibration_ledger_path(store, location=location)
     )
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
     return record
 
 
 def default_acceptance_rubber_stamp_rate(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """The measured rubber-stamp rate for human DEFAULT-ACCEPTANCES (issue
     athenaeum#1996 ratchet guard 2): of reviewed samples, the fraction a
@@ -522,7 +520,7 @@ def default_acceptance_rubber_stamp_rate(
     sample asserts nothing about accuracy yet, so it must not render as a
     misleading ``0.0`` or ``1.0``.
     """
-    bucket = calibration_summary(store, ledger_path=ledger_path, wiki_root=wiki_root).get(
+    bucket = calibration_summary(store, ledger_path=ledger_path, location=location).get(
         DEFAULT_ACCEPTANCE_TIER, _empty_tier_bucket()
     )
     reviewed = bucket["reviewed"]
@@ -542,13 +540,13 @@ def _reviewed_ids(records: list[dict[str, Any]]) -> set[str]:
 
 
 def list_pending_audit(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Audit items awaiting a human review (sampled but not yet confirmed/overturned)."""
-    records = read_calibration_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
+    records = read_calibration_ledger(store, ledger_path=ledger_path, location=location)
     reviewed = _reviewed_ids(records)
     return [
         r
@@ -558,13 +556,13 @@ def list_pending_audit(
 
 
 def record_audit_review(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     audit_id: str,
     human_verdict: str,
     note: str = "",
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Record a human's review of an audit item (confirm or overturn).
 
@@ -591,7 +589,7 @@ def record_audit_review(
     Raises ``ValueError`` if ``audit_id`` is unknown or already reviewed —
     each audit item is reviewed at most once.
     """
-    records = read_calibration_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
+    records = read_calibration_ledger(store, ledger_path=ledger_path, location=location)
     audit = next(
         (
             r
@@ -634,19 +632,19 @@ def record_audit_review(
         record["question_class"] = audit.get("question_class")
     target = (
         ledger_path if ledger_path is not None
-        else default_calibration_ledger_path(store, wiki_root=wiki_root)
+        else default_calibration_ledger_path(store, location=location)
     )
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
     return record
 
 
 def record_audit_not_applicable(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     audit_id: str,
     note: str,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Close an audit item as NOT APPLICABLE (issue athenaeum#2079 AC3).
 
@@ -661,7 +659,7 @@ def record_audit_not_applicable(
     """
     if not note or not note.strip():
         raise ValueError("a not-applicable closure needs a non-blank ledger note")
-    records = read_calibration_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
+    records = read_calibration_ledger(store, ledger_path=ledger_path, location=location)
     audit = next(
         (
             r
@@ -694,17 +692,17 @@ def record_audit_not_applicable(
         record["question_class"] = audit.get("question_class")
     target = (
         ledger_path if ledger_path is not None
-        else default_calibration_ledger_path(store, wiki_root=wiki_root)
+        else default_calibration_ledger_path(store, location=location)
     )
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
     return record
 
 
 def calibration_summary(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Per-tier calibration counts:
     ``{tier: {sampled, reviewed, overturned, applied, overturned_applied}}``.
@@ -749,7 +747,7 @@ def calibration_summary(
     # never change.
     t1_tier_name, t2_tier_name = "T1", "T2"
 
-    records = read_calibration_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
+    records = read_calibration_ledger(store, ledger_path=ledger_path, location=location)
     summary: dict[str, dict[str, Any]] = {
         t1_tier_name: _empty_tier_bucket(),
         t2_tier_name: _empty_tier_bucket(),
@@ -848,14 +846,14 @@ def _bump_review(bucket: dict[str, Any], *, overturned: bool, overturned_applied
 
 
 def sample_triage_decision(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     proposal_id: str,
     verdict: str,
     reason: str,
     config: dict[str, Any] | None = None,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any] | None:
     """Sample one agent-triage resolution for human audit, if selected.
 
@@ -890,7 +888,7 @@ def sample_triage_decision(
     item_id = audit_item_id(TRIAGE_TIER_NAME, proposal_id)
     existing = {
         str(r.get("id"))
-        for r in read_calibration_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
+        for r in read_calibration_ledger(store, ledger_path=ledger_path, location=location)
         if r.get("kind") == AUDIT_KIND
     }
     if item_id in existing:
@@ -910,7 +908,7 @@ def sample_triage_decision(
     }
     target = (
         ledger_path if ledger_path is not None
-        else default_calibration_ledger_path(store, wiki_root=wiki_root)
+        else default_calibration_ledger_path(store, location=location)
     )
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
     return record
@@ -934,11 +932,11 @@ def _parse_review_day(value: Any) -> date | None:
 
 
 def triage_confirmed_wrong_count(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     as_of: datetime | None = None,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> int:
     """Count agent-triage reviews CONFIRMED WRONG within a trailing quarter.
 
@@ -964,7 +962,7 @@ def triage_confirmed_wrong_count(
     ref_day = ref.date()
     window_start = ref_day - timedelta(days=_QUARTER_WINDOW_DAYS - 1)
     count = 0
-    for record in read_calibration_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root):
+    for record in read_calibration_ledger(store, ledger_path=ledger_path, location=location):
         if record.get("kind") != REVIEW_KIND:
             continue
         if record.get("tier") != TRIAGE_TIER_NAME:
@@ -980,11 +978,11 @@ def triage_confirmed_wrong_count(
 
 
 def triage_confirmed_wrong_threshold_breached(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     as_of: datetime | None = None,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> bool:
     """Whether the agent-triage confirmed-wrong rate trips a review (issue athenaeum#1995 AC7).
 
@@ -998,7 +996,7 @@ def triage_confirmed_wrong_threshold_breached(
     """
     return (
         triage_confirmed_wrong_count(
-            store, as_of=as_of, ledger_path=ledger_path, wiki_root=wiki_root
+            store, as_of=as_of, ledger_path=ledger_path, location=location
         )
         >= CONFIRMED_WRONG_QUARTER_THRESHOLD
     )
@@ -1022,10 +1020,10 @@ def _parse_auto_apply_ledger_timestamp(value: Any) -> datetime | None:
 def auto_apply_threshold_ledger_override_for(
     action: str,
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     config: dict[str, Any] | None = None,
     as_of: str | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> float | None:
     """A ledger-backed override for one resolver action's auto-apply floor
     (issue athenaeum#2018, athenaeum#719 Plan step 6).
@@ -1043,7 +1041,7 @@ def auto_apply_threshold_ledger_override_for(
     ledger back for the MOST RECENT approved, not-yet-superseded record for
     *action* and returns its value.
 
-    Returns ``None`` when *wiki_root* is ``None``, the ledger does not
+    Returns ``None`` when no *store* is given, the ledger does not
     exist, or no approved record names *action* -- the caller
     (:func:`athenaeum.resolutions.resolve_auto_apply_threshold_for`) treats
     ``None`` as "no override", falling through to its own lower-precedence
@@ -1087,11 +1085,9 @@ def auto_apply_threshold_ledger_override_for(
     ledger overrides" knob.
     """
     del config  # unused today; see docstring
-    if store is None and wiki_root is None:
+    if store is None:
         return None
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_dir = store.directory("wiki", location=location)
 
     as_of_dt: datetime | None = None
     if as_of is not None:

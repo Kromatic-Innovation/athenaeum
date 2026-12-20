@@ -43,6 +43,16 @@ from athenaeum.quarantine import (
 from tests.test_librarian_deadline import _seed_knowledge_root
 from tests.test_librarian_quarantine import _entity_pages, _make_over_budget_client
 
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
+
+
+
 _ENV = (
     "ATHENAEUM_QUARANTINE_MAX_ATTEMPTS",
     "ATHENAEUM_QUARANTINE_RETRY_DELAYS_DAYS",
@@ -300,7 +310,7 @@ def test_retries_over_days_relax_bound_then_park_with_history(
     assert all(a["used"] > a["limit"] for a in parked[0]["attempts"])
 
     # AC2: every attempt is in the ledger (3 attempt rows + the quarantine row).
-    kinds = [r["kind"] for r in read_quarantine_ledger(wiki)]
+    kinds = [r["kind"] for r in read_quarantine_ledger(_kstore(wiki))]
     assert kinds.count("attempt") == 3 and kinds.count("quarantine") == 1
 
     # AC4: the decision item states the history and the bound it finally failed.
@@ -363,18 +373,18 @@ class TestRequeue:
             content_reader=content_reader,
         )
         wiki, rawroot = tmp_path / "wiki", tmp_path / "raw"
-        dry = requeue_legacy_quarantine(wiki, rawroot, apply=False)
+        dry = requeue_legacy_quarantine(_kstore(wiki), _kstore(rawroot), apply=False)
         assert sorted(r["status"] for r in dry) == ["eligible", "eligible", "skipped", "skipped"]
-        assert len(list_pending_quarantine(wiki)) == 4  # dry run changed nothing
+        assert len(list_pending_quarantine(_kstore(wiki))) == 4  # dry run changed nothing
 
-        done = requeue_legacy_quarantine(wiki, rawroot, apply=True)
+        done = requeue_legacy_quarantine(_kstore(wiki), _kstore(rawroot), apply=True)
         assert sorted(r["id"] for r in done if r["status"] == "requeued") == sorted(
             [a["id"], b["id"]]
         )
         assert (rawroot / "retros" / "20240407T120000Z-aaaaaaaa.md").exists()
-        assert {r["id"] for r in list_pending_quarantine(wiki)} == {c["id"], d["id"]}
+        assert {r["id"] for r in list_pending_quarantine(_kstore(wiki))} == {c["id"], d["id"]}
 
-        again = requeue_legacy_quarantine(wiki, rawroot, apply=True)
+        again = requeue_legacy_quarantine(_kstore(wiki), _kstore(rawroot), apply=True)
         assert not [r for r in again if r["status"] == "requeued"]
 
     def test_cli_dry_run_by_default(
@@ -385,10 +395,10 @@ class TestRequeue:
         )
         assert main(["quarantine", "requeue", "--path", str(tmp_path)]) == 0
         assert "DRY RUN" in capsys.readouterr().out
-        assert [r["id"] for r in list_pending_quarantine(tmp_path / "wiki")] == [a["id"]]
+        assert [r["id"] for r in list_pending_quarantine(_kstore(tmp_path / "wiki"))] == [a["id"]]
         assert main(["quarantine", "requeue", "--path", str(tmp_path), "--apply"]) == 0
         assert "APPLY" in capsys.readouterr().out
-        assert list_pending_quarantine(tmp_path / "wiki") == []
+        assert list_pending_quarantine(_kstore(tmp_path / "wiki")) == []
         assert (tmp_path / "raw" / "retros" / "20240407T120000Z-aaaaaaaa.md").exists()
 
     def test_cli_exits_1_when_a_release_errors(
@@ -411,4 +421,4 @@ class TestRequeue:
         assert rc == 1
         assert "error:RuntimeError" in out
         # the failed entry is left pending, not silently dropped
-        assert [r["id"] for r in list_pending_quarantine(tmp_path / "wiki")] == [a["id"]]
+        assert [r["id"] for r in list_pending_quarantine(_kstore(tmp_path / "wiki"))] == [a["id"]]

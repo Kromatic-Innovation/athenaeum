@@ -5979,10 +5979,14 @@ def _quarantine_and_surface(
     retry-eligible).
     """
     try:
+        wiki_res = _wiki_res(ctx)
+        raw_res = _raw_res(ctx)
         record = _quarantine_file(
             raw,
-            wiki_root=ctx.wiki_root,
-            raw_root=ctx.raw_root,
+            wiki_store=wiki_res.store,
+            raw_store=raw_res.store,
+            location=wiki_res.location,
+            raw_location=raw_res.location,
             bound=bound,
             detail=detail,
             violations=int(entry.get("violations", 0)),
@@ -6053,9 +6057,11 @@ def _handle_bound_violation(
     entry = candidates.get(raw.ref)
     if entry and entry.get("history") and bound in ("llm_calls", "wall_clock"):
         try:
+            wiki_res = _wiki_res(ctx)
             _record_quarantine_attempt(
                 raw,
-                wiki_root=ctx.wiki_root,
+                wiki_store=wiki_res.store,
+                location=wiki_res.location,
                 attempt={**entry["history"][-1], "max_attempts": max_attempts},
             )
         except Exception:

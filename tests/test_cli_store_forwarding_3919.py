@@ -51,6 +51,8 @@ _DETACHED_ON_INVALID_CONFIG = {
     "athenaeum._cmd_fold_lint.scan_fold_graph",
     "athenaeum._cmd_uid_collision_lint.scan_uid_collisions",
     "athenaeum.recurring_claims.extract_claim_occurrences",
+    "athenaeum.registry.build_registry",
+    "athenaeum.registry.build_body_email_index",
 }
 
 

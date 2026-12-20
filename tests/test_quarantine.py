@@ -12,6 +12,7 @@ of the consecutive-bound-violation counting that decides WHEN to call it
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -24,6 +25,15 @@ from athenaeum.quarantine import (
     read_quarantine_ledger,
     release_quarantine,
 )
+
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
+
 
 
 class _FakeRaw:
@@ -74,8 +84,8 @@ class TestQuarantineFile:
         raw_root, wiki_root, raw = _make_tree(tmp_path)
         quarantine_file(
             raw,
-            wiki_root=wiki_root,
-            raw_root=raw_root,
+            wiki_store=_kstore(wiki_root),
+            raw_store=_kstore(raw_root),
             bound="bytes",
             detail="9,700,000 bytes exceeds the 5,242,880-byte limit",
             violations=2,
@@ -91,8 +101,8 @@ class TestQuarantineFile:
         raw_root, wiki_root, raw = _make_tree(tmp_path)
         record = quarantine_file(
             raw,
-            wiki_root=wiki_root,
-            raw_root=raw_root,
+            wiki_store=_kstore(wiki_root),
+            raw_store=_kstore(raw_root),
             bound="llm_calls",
             detail="12 call(s) > 8-call limit",
             violations=2,
@@ -104,15 +114,15 @@ class TestQuarantineFile:
         assert record["detail"] == "12 call(s) > 8-call limit"
         assert record["violations"] == 2
 
-        ledger = read_quarantine_ledger(wiki_root)
+        ledger = read_quarantine_ledger(_kstore(wiki_root))
         assert ledger == [record]
 
     def test_returns_reconstructable_paths(self, tmp_path: Path) -> None:
         raw_root, wiki_root, raw = _make_tree(tmp_path)
         record = quarantine_file(
             raw,
-            wiki_root=wiki_root,
-            raw_root=raw_root,
+            wiki_store=_kstore(wiki_root),
+            raw_store=_kstore(raw_root),
             bound="wall_clock",
             detail="900.0s > 120s limit",
             violations=2,
@@ -142,15 +152,15 @@ class TestQuarantineFile:
         with pytest.raises(OSError, match="simulated disk-full"):
             quarantine_file(
                 raw,
-                wiki_root=wiki_root,
-                raw_root=raw_root,
+                wiki_store=_kstore(wiki_root),
+                raw_store=_kstore(raw_root),
                 bound="bytes",
                 detail="d",
                 violations=2,
             )
 
         # The ledger record landed anyway (detectable) ...
-        ledger = read_quarantine_ledger(wiki_root)
+        ledger = read_quarantine_ledger(_kstore(wiki_root))
         assert len(ledger) == 1
         assert ledger[0]["ref"] == raw.ref
         # ... and the file was never moved (still exactly where it was).
@@ -178,8 +188,8 @@ class TestMoveWithoutACommonDirectory:
 
         record = quarantine_file(
             raw,
-            wiki_root=wiki_root,
-            raw_root=raw_root,
+            wiki_store=_kstore(wiki_root),
+            raw_store=_kstore(raw_root),
             bound="bytes",
             detail="d",
             violations=2,
@@ -188,14 +198,14 @@ class TestMoveWithoutACommonDirectory:
         held = wiki_root / record["quarantine_path"]
         assert held.read_text(encoding="utf-8") == "Some content.\n"
 
-        release_quarantine(wiki_root, raw_root, quarantine_id=record["id"])
+        release_quarantine(_kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"])
         assert raw.path.read_text(encoding="utf-8") == "Some content.\n"
         assert not held.exists()
 
 
 class TestReadQuarantineLedger:
     def test_missing_ledger_returns_empty(self, tmp_path: Path) -> None:
-        assert read_quarantine_ledger(tmp_path / "wiki") == []
+        assert read_quarantine_ledger(_kstore(tmp_path / "wiki")) == []
 
     def test_torn_trailing_line_skipped(self, tmp_path: Path) -> None:
         wiki_root = tmp_path / "wiki"
@@ -205,7 +215,7 @@ class TestReadQuarantineLedger:
             '{"v": 1, "kind": "quarantine", "id": "abc"}\n{"v": 1, "kind": "quar',
             encoding="utf-8",
         )
-        records = read_quarantine_ledger(wiki_root)
+        records = read_quarantine_ledger(_kstore(wiki_root))
         assert len(records) == 1
         assert records[0]["id"] == "abc"
 
@@ -219,21 +229,31 @@ class TestListPendingQuarantine:
     def test_quarantine_without_release_is_pending(self, tmp_path: Path) -> None:
         raw_root, wiki_root, raw = _make_tree(tmp_path)
         quarantine_file(
-            raw, wiki_root=wiki_root, raw_root=raw_root, bound="bytes", detail="d", violations=2
+            raw,
+            wiki_store=_kstore(wiki_root),
+            raw_store=_kstore(raw_root),
+            bound="bytes",
+            detail="d",
+            violations=2,
         )
-        pending = list_pending_quarantine(wiki_root)
+        pending = list_pending_quarantine(_kstore(wiki_root))
         assert len(pending) == 1
         assert pending[0]["ref"] == raw.ref
 
     def test_released_item_is_not_pending(self, tmp_path: Path) -> None:
         raw_root, wiki_root, raw = _make_tree(tmp_path)
         record = quarantine_file(
-            raw, wiki_root=wiki_root, raw_root=raw_root, bound="bytes", detail="d", violations=2
+            raw,
+            wiki_store=_kstore(wiki_root),
+            raw_store=_kstore(raw_root),
+            bound="bytes",
+            detail="d",
+            violations=2,
         )
         release_quarantine(
-            wiki_root, raw_root, quarantine_id=record["id"], note="false positive"
+            _kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"], note="false positive"
         )
-        assert list_pending_quarantine(wiki_root) == []
+        assert list_pending_quarantine(_kstore(wiki_root)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -245,11 +265,16 @@ class TestReleaseQuarantine:
     def test_moves_file_back_to_discovery_set(self, tmp_path: Path) -> None:
         raw_root, wiki_root, raw = _make_tree(tmp_path)
         record = quarantine_file(
-            raw, wiki_root=wiki_root, raw_root=raw_root, bound="bytes", detail="d", violations=2
+            raw,
+            wiki_store=_kstore(wiki_root),
+            raw_store=_kstore(raw_root),
+            bound="bytes",
+            detail="d",
+            violations=2,
         )
         assert not raw.path.exists()
 
-        release_quarantine(wiki_root, raw_root, quarantine_id=record["id"])
+        release_quarantine(_kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"])
 
         assert raw.path.exists()
         assert raw.path.read_text(encoding="utf-8") == "Some content.\n"
@@ -259,16 +284,24 @@ class TestReleaseQuarantine:
     def test_writes_release_record(self, tmp_path: Path) -> None:
         raw_root, wiki_root, raw = _make_tree(tmp_path)
         record = quarantine_file(
-            raw, wiki_root=wiki_root, raw_root=raw_root, bound="bytes", detail="d", violations=2
+            raw,
+            wiki_store=_kstore(wiki_root),
+            raw_store=_kstore(raw_root),
+            bound="bytes",
+            detail="d",
+            violations=2,
         )
         release = release_quarantine(
-            wiki_root, raw_root, quarantine_id=record["id"], note="reviewed, false positive"
+            _kstore(wiki_root),
+            _kstore(raw_root),
+            quarantine_id=record["id"],
+            note="reviewed, false positive",
         )
         assert release["kind"] == RELEASE_KIND
         assert release["id"] == record["id"]
         assert release["note"] == "reviewed, false positive"
 
-        ledger = read_quarantine_ledger(wiki_root)
+        ledger = read_quarantine_ledger(_kstore(wiki_root))
         kinds = {r["kind"] for r in ledger}
         assert kinds == {QUARANTINE_KIND, RELEASE_KIND}
 
@@ -278,16 +311,21 @@ class TestReleaseQuarantine:
         raw_root = tmp_path / "raw"
         raw_root.mkdir()
         with pytest.raises(ValueError, match="unknown quarantine item id"):
-            release_quarantine(wiki_root, raw_root, quarantine_id="nope")
+            release_quarantine(_kstore(wiki_root), _kstore(raw_root), quarantine_id="nope")
 
     def test_already_released_raises(self, tmp_path: Path) -> None:
         raw_root, wiki_root, raw = _make_tree(tmp_path)
         record = quarantine_file(
-            raw, wiki_root=wiki_root, raw_root=raw_root, bound="bytes", detail="d", violations=2
+            raw,
+            wiki_store=_kstore(wiki_root),
+            raw_store=_kstore(raw_root),
+            bound="bytes",
+            detail="d",
+            violations=2,
         )
-        release_quarantine(wiki_root, raw_root, quarantine_id=record["id"])
+        release_quarantine(_kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"])
         with pytest.raises(ValueError, match="already released"):
-            release_quarantine(wiki_root, raw_root, quarantine_id=record["id"])
+            release_quarantine(_kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"])
 
     def test_missing_file_on_disk_still_releases_the_record(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -297,13 +335,20 @@ class TestReleaseQuarantine:
         item because the underlying file evaporated."""
         raw_root, wiki_root, raw = _make_tree(tmp_path)
         record = quarantine_file(
-            raw, wiki_root=wiki_root, raw_root=raw_root, bound="bytes", detail="d", violations=2
+            raw,
+            wiki_store=_kstore(wiki_root),
+            raw_store=_kstore(raw_root),
+            bound="bytes",
+            detail="d",
+            violations=2,
         )
         (wiki_root / record["quarantine_path"]).unlink()
 
-        release = release_quarantine(wiki_root, raw_root, quarantine_id=record["id"])
+        release = release_quarantine(
+            _kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"]
+        )
         assert release["kind"] == RELEASE_KIND
-        assert list_pending_quarantine(wiki_root) == []
+        assert list_pending_quarantine(_kstore(wiki_root)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -335,9 +380,7 @@ class TestQuarantinedContentInvisibleToKeywordRecall:
             encoding="utf-8",
         )
 
-        hits = KeywordBackend().query(
-            "zebrafish", tmp_path / "cache", n=10, wiki_root=wiki_root
-        )
+        hits = KeywordBackend().query("zebrafish", tmp_path / "cache", n=10, wiki_root=wiki_root)
         names = [h[0] for h in hits]
         assert names == ["alice.md"], (
             "a quarantined file was returned as a recall hit — the exact "
@@ -345,16 +388,12 @@ class TestQuarantinedContentInvisibleToKeywordRecall:
             "that matters most"
         )
 
-    def test_quarantined_file_excluded_from_keyword_backend_count(
-        self, tmp_path: Path
-    ) -> None:
+    def test_quarantined_file_excluded_from_keyword_backend_count(self, tmp_path: Path) -> None:
         from athenaeum.search import KeywordBackend
 
         wiki_root = tmp_path / "wiki"
         (wiki_root / "_quarantine" / "contacts").mkdir(parents=True)
-        (wiki_root / "alice.md").write_text(
-            "---\ntype: person\n---\n\nAlice.\n", encoding="utf-8"
-        )
+        (wiki_root / "alice.md").write_text("---\ntype: person\n---\n\nAlice.\n", encoding="utf-8")
         (wiki_root / "_quarantine" / "contacts" / "poison.md").write_text(
             "---\ntype: person\n---\n\nPoison.\n", encoding="utf-8"
         )
@@ -392,9 +431,9 @@ def test_record_attempt_in_a_store_above_the_wiki_still_writes(tmp_path: Path) -
     with storage.acting_as(RequestContext.system("cli")):
         kr, raw, store = _store_above_the_wiki(tmp_path)
         try:
-            record = record_attempt(raw, wiki_root=kr / "wiki", attempt={"outcome": "x"})
+            record = record_attempt(raw, wiki_store=_kstore(kr / "wiki"), attempt={"outcome": "x"})
             assert record["kind"] == "attempt"
-            assert read_quarantine_ledger(kr / "wiki")[0]["kind"] == "attempt"
+            assert read_quarantine_ledger(_kstore(kr / "wiki"))[0]["kind"] == "attempt"
         finally:
             close = getattr(store, "close", None)
             if callable(close):
@@ -411,18 +450,22 @@ def test_quarantine_and_release_in_a_store_above_the_wiki(tmp_path: Path) -> Non
         try:
             record = quarantine_file(
                 raw,
-                wiki_root=kr / "wiki",
-                raw_root=kr / "raw",
+                wiki_store=_kstore(kr / "wiki"),
+                raw_store=_kstore(kr / "raw"),
                 bound="bytes",
                 detail="d",
                 violations=2,
             )
             assert record["original_path"] == "auto-memory/m.md"
             assert not raw.path.exists()
-            assert [r["id"] for r in list_pending_quarantine(kr / "wiki")] == [record["id"]]
-            release_quarantine(kr / "wiki", kr / "raw", quarantine_id=record["id"])
+            assert [r["id"] for r in list_pending_quarantine(_kstore(kr / "wiki"))] == [
+                record["id"]
+            ]
+            release_quarantine(
+                _kstore(kr / "wiki"), _kstore(kr / "raw"), quarantine_id=record["id"]
+            )
             assert raw.path.exists()
-            assert list_pending_quarantine(kr / "wiki") == []
+            assert list_pending_quarantine(_kstore(kr / "wiki")) == []
         finally:
             close = getattr(store, "close", None)
             if callable(close):
@@ -430,29 +473,24 @@ def test_quarantine_and_release_in_a_store_above_the_wiki(tmp_path: Path) -> Non
 
 
 def test_the_store_reference_arguments_name_the_same_directories(tmp_path: Path) -> None:
-    """``wiki_store=`` / ``raw_store=`` and the old keywords write the same ledger and move."""
+    """``wiki_store=`` / ``raw_store=`` name the directories the ledger and the move use."""
     raw_root, wiki_root, raw = _make_tree(tmp_path)
     record = quarantine_file(
         raw,
-        wiki_store=wiki_root,
-        raw_store=raw_root,
+        wiki_store=_kstore(wiki_root),
+        raw_store=_kstore(raw_root),
         bound="llm_calls",
         detail="d",
         violations=3,
     )
     assert (wiki_root / record["quarantine_path"]).exists()
-    assert [r["id"] for r in list_pending_quarantine(wiki_store=wiki_root)] == [record["id"]]
-    assert [r["id"] for r in list_pending_quarantine(wiki_root=wiki_root)] == [record["id"]]
-    release_quarantine(wiki_store=wiki_root, raw_store=raw_root, quarantine_id=record["id"])
+    assert [r["id"] for r in list_pending_quarantine(wiki_store=_kstore(wiki_root))] == [
+        record["id"]
+    ]
+    release_quarantine(
+        wiki_store=_kstore(wiki_root), raw_store=_kstore(raw_root), quarantine_id=record["id"]
+    )
     assert raw.path.exists()
-
-
-def test_a_wiki_directory_may_not_be_given_twice(tmp_path: Path) -> None:
-    _raw_root, wiki_root, _raw = _make_tree(tmp_path)
-    with pytest.raises(TypeError):
-        read_quarantine_ledger(wiki_root, wiki_root=wiki_root)
-    with pytest.raises(TypeError):
-        read_quarantine_ledger()
 
 
 def test_a_raw_file_reached_through_a_symlink_keeps_its_relative_key(tmp_path: Path) -> None:
@@ -478,8 +516,8 @@ def test_a_raw_file_reached_through_a_symlink_keeps_its_relative_key(tmp_path: P
             )
             record = quarantine_file(
                 via_link,
-                wiki_root=kr / "wiki",
-                raw_root=kr / "raw",
+                wiki_store=_kstore(kr / "wiki"),
+                raw_store=_kstore(kr / "raw"),
                 bound="bytes",
                 detail="d",
                 violations=2,

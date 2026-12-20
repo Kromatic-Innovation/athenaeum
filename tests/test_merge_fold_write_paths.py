@@ -43,6 +43,14 @@ from athenaeum.provenance import read_merge_provenance
 from tests.conftest import init_git_repo
 
 
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
+
+
 def _wiki_store(wiki: Path) -> Any:
     """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
     (athenaeum#3919)."""
@@ -2065,7 +2073,7 @@ class TestWidenQuestionReadBack:
         pending = wiki / "_pending_questions.md"
         (question,) = parse_pending_questions(pending)
         resolve_by_id(pending, question.id, "guideline")
-        ingest_answers(pending, tmp_path / "raw", quiet=True)
+        ingest_answers(pending, _kstore(tmp_path / "raw"), quiet=True)
         assert (wiki / "_pending_questions_archive.md").exists()
         assert parse_pending_questions(pending) == []
 

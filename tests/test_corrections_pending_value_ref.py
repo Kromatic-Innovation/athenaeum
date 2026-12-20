@@ -18,6 +18,13 @@ from athenaeum.models import parse_frontmatter
 from athenaeum.storage import content_reader_for
 from tests.test_librarian_corrections import _batch, _make_ctx
 
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
 UID = "person-a"
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 VALUE = "zz-value-sentinel-zz"
@@ -123,7 +130,7 @@ def _answer(tmp_path: Path, config: dict[str, Any], token: str) -> int:
         pending.read_text(encoding="utf-8").replace("- [ ]", "- [x]", 1) + f"\n{token}\n",
         encoding="utf-8",
     )
-    return ingest_answers(pending, tmp_path / "raw", config=config)
+    return ingest_answers(pending, _kstore(tmp_path / "raw"), config=config)
 
 
 def test_block_carries_a_reference_and_the_value_is_on_the_vault_record(tmp_path: Path) -> None:

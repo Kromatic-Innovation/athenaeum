@@ -45,6 +45,16 @@ from athenaeum import quarantine
 from athenaeum.storage.filestore import FilesystemStore, Store, StoreKey
 from tests.store_fakes import InMemoryStore
 
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
+
+
+
 _WIKI_SURFACE = quarantine._WIKI_SURFACE
 _RAW_SURFACE = quarantine._RAW_SURFACE
 
@@ -168,7 +178,7 @@ class TestQuarantineFileParity:
             store=store,
         )
 
-        ledger = quarantine.read_quarantine_ledger(wiki_root, store=store)
+        ledger = quarantine.read_quarantine_ledger(_kstore(wiki_root), store=store)
         assert ledger == [record]
         assert record["kind"] == quarantine.QUARANTINE_KIND
         assert record["bound"] == "llm_calls"
@@ -206,7 +216,7 @@ class TestQuarantineFileParity:
             )
 
         # The ledger record landed anyway (detectable) ...
-        ledger = quarantine.read_quarantine_ledger(wiki_root, store=store)
+        ledger = quarantine.read_quarantine_ledger(_kstore(wiki_root), store=store)
         assert len(ledger) == 1
         assert ledger[0]["ref"] == raw.ref
         # ... and the source object was never moved (still exactly where it
@@ -236,7 +246,7 @@ class TestReleaseQuarantineParity:
         wiki_root, raw_root = tmp_path / "wiki", tmp_path / "raw"
         record = self._quarantine_one(store, wiki_root, raw_root)
 
-        pending = quarantine.list_pending_quarantine(wiki_root, store=store)
+        pending = quarantine.list_pending_quarantine(_kstore(wiki_root), store=store)
         assert len(pending) == 1
         assert pending[0]["id"] == record["id"]
 
@@ -247,8 +257,8 @@ class TestReleaseQuarantineParity:
         record = self._quarantine_one(store, wiki_root, raw_root)
 
         release = quarantine.release_quarantine(
-            wiki_root,
-            raw_root,
+            _kstore(wiki_root),
+            _kstore(raw_root),
             quarantine_id=record["id"],
             note="reviewed, false positive",
             store=store,
@@ -261,24 +271,24 @@ class TestReleaseQuarantineParity:
         # ... and gone from the wiki-surface holding key.
         with pytest.raises((FileNotFoundError, KeyError)):
             store.read(StoreKey(surface=_WIKI_SURFACE, key=record["quarantine_path"]))
-        assert quarantine.list_pending_quarantine(wiki_root, store=store) == []
+        assert quarantine.list_pending_quarantine(_kstore(wiki_root), store=store) == []
 
     def test_unknown_id_raises(self, store: Store, tmp_path: Path) -> None:
         wiki_root, raw_root = tmp_path / "wiki", tmp_path / "raw"
         with pytest.raises(ValueError, match="unknown quarantine item id"):
             quarantine.release_quarantine(
-                wiki_root, raw_root, quarantine_id="nope", store=store
+                _kstore(wiki_root), _kstore(raw_root), quarantine_id="nope", store=store
             )
 
     def test_already_released_raises(self, store: Store, tmp_path: Path) -> None:
         wiki_root, raw_root = tmp_path / "wiki", tmp_path / "raw"
         record = self._quarantine_one(store, wiki_root, raw_root)
         quarantine.release_quarantine(
-            wiki_root, raw_root, quarantine_id=record["id"], store=store
+            _kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"], store=store
         )
         with pytest.raises(ValueError, match="already released"):
             quarantine.release_quarantine(
-                wiki_root, raw_root, quarantine_id=record["id"], store=store
+                _kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"], store=store
             )
 
     def test_missing_object_at_release_time_still_releases_the_record(
@@ -294,10 +304,10 @@ class TestReleaseQuarantineParity:
         store.delete(StoreKey(surface=_WIKI_SURFACE, key=record["quarantine_path"]))
 
         release = quarantine.release_quarantine(
-            wiki_root, raw_root, quarantine_id=record["id"], store=store
+            _kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"], store=store
         )
         assert release["kind"] == quarantine.RELEASE_KIND
-        assert quarantine.list_pending_quarantine(wiki_root, store=store) == []
+        assert quarantine.list_pending_quarantine(_kstore(wiki_root), store=store) == []
 
 
 # ---------------------------------------------------------------------------
@@ -325,14 +335,14 @@ class TestDiscardParity:
     ) -> None:
         wiki_root, raw_root, record = self._park(store, tmp_path)
         closing = quarantine.discard_quarantine(
-            wiki_root, raw_root, quarantine_id=record["id"], store=store
+            _kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"], store=store
         )
         assert closing["disposition"] == "discarded"
         with pytest.raises((FileNotFoundError, KeyError)):
             store.read(StoreKey(surface=_WIKI_SURFACE, key=record["quarantine_path"]))
         with pytest.raises((FileNotFoundError, KeyError)):
             store.read(StoreKey(surface=_RAW_SURFACE, key="sessions/x.md"))
-        assert quarantine.list_pending_quarantine(wiki_root, store=store) == []
+        assert quarantine.list_pending_quarantine(_kstore(wiki_root), store=store) == []
 
     def test_discard_of_already_missing_object_still_closes(
         self, store: Store, tmp_path: Path, caplog: pytest.LogCaptureFixture
@@ -341,15 +351,17 @@ class TestDiscardParity:
         store.delete(StoreKey(surface=_WIKI_SURFACE, key=record["quarantine_path"]))
         with caplog.at_level("WARNING"):
             quarantine.discard_quarantine(
-                wiki_root, raw_root, quarantine_id=record["id"], store=store
+                _kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"], store=store
             )
         assert any("missing on disk" in r.message for r in caplog.records)
-        assert quarantine.list_pending_quarantine(wiki_root, store=store) == []
+        assert quarantine.list_pending_quarantine(_kstore(wiki_root), store=store) == []
 
     def test_discard_twice_raises(self, store: Store, tmp_path: Path) -> None:
         wiki_root, raw_root, record = self._park(store, tmp_path)
-        quarantine.discard_quarantine(wiki_root, raw_root, quarantine_id=record["id"], store=store)
+        quarantine.discard_quarantine(
+            _kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"], store=store
+        )
         with pytest.raises(ValueError, match="already released"):
             quarantine.discard_quarantine(
-                wiki_root, raw_root, quarantine_id=record["id"], store=store
+                _kstore(wiki_root), _kstore(raw_root), quarantine_id=record["id"], store=store
             )

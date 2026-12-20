@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import gc
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,6 +26,16 @@ from tests.test_generic_heading_gate_3538 import _page
 from tests.test_page_recompile_plan import _BODY, _plan_responses, _StubClient, _write_page
 from tests.test_quarantine_retry_2075 import _legacy_park
 from tests.unbound_writes import record_unbound_writes
+
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
+
+
 
 _GROUP = (
     "_cmd_index.py",
@@ -110,7 +121,7 @@ def test_quarantine_requeue_bound(tmp_path: Path) -> None:
     with record_unbound_writes() as writes:
         assert main(["quarantine", "requeue", "--path", str(tmp_path), "--apply"]) == 0
     assert (tmp_path / "raw" / "retros" / _NAME).is_file()
-    assert list_pending_quarantine(tmp_path / "wiki") == []
+    assert list_pending_quarantine(_kstore(tmp_path / "wiki")) == []
     _assert_bound(writes)
 
 

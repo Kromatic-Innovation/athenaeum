@@ -10,6 +10,7 @@ the ``storage_wave`` marker from the tests it makes pass. Helpers:
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from athenaeum.storage import facade_for
 from tests.storage_wave.support import (
@@ -17,6 +18,16 @@ from tests.storage_wave.support import (
     assert_lane_clean,
     memory_config,
 )
+
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
+
+
 
 LANE = "wb09-retire-erasure"
 
@@ -133,7 +144,12 @@ def test_quarantine_fallback_move_recopies_a_source_changed_after_the_read(
 
     monkeypatch.setattr(_Files, "read", racing)
     record = quarantine_file(
-        raw, wiki_root=wiki_root, raw_root=raw_root, bound="bytes", detail="d", violations=2
+        raw,
+        wiki_store=_kstore(wiki_root),
+        raw_store=_kstore(raw_root),
+        bound="bytes",
+        detail="d",
+        violations=2,
     )
 
     held = wiki_root / record["quarantine_path"]
@@ -157,7 +173,5 @@ def test_quarantine_move_propagates_a_refusal_that_is_not_the_shared_view(
 
     monkeypatch.setattr(_Files, "move", refuse)
     with pytest.raises(local.LocalRefusal, match="another reason"):
-        _ViewOps(dir_view(wiki_root), dir_view(raw_root)).hold(
-            "sessions/" + raw.path.name, "q.md"
-        )
+        _ViewOps(dir_view(wiki_root), dir_view(raw_root)).hold("sessions/" + raw.path.name, "q.md")
     assert raw.path.exists()

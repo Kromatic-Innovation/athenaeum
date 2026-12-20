@@ -37,6 +37,7 @@ from athenaeum.calibration import (
 )
 from athenaeum.models import TokenUsage
 from athenaeum.reasoning_screens import t1_screen_rejects_merge_proposal
+from athenaeum.storage import as_store
 from athenaeum.t1_census import (
     T1_SKIP_CEILING,
     T1_SKIP_DISABLED,
@@ -173,11 +174,11 @@ class TestT1ScreenDecision:
         client.messages.create.assert_not_called()
         assert usage.api_calls == 1
         # ...and surfaced for the human-audit calibration loop.
-        assert calibration_summary(wiki)["T1"]["sampled"] == 1
+        assert calibration_summary(as_store(wiki.parent))["T1"]["sampled"] == 1
         # Issue athenaeum#2520: the audit record names the pages it decided
         # over, so the audit item can show them by title.
         (audit,) = [
-            r for r in read_calibration_ledger(wiki) if r.get("kind") == AUDIT_KIND
+            r for r in read_calibration_ledger(as_store(wiki.parent)) if r.get("kind") == AUDIT_KIND
         ]
         assert audit["sources"] == _cross_class_paths(tmp_path)
         # Issue athenaeum#1620 AC3: a reject is still the screen RUNNING —
@@ -201,7 +202,7 @@ class TestT1ScreenDecision:
         )
         assert dropped is True
         client.messages.create.assert_called_once()
-        assert calibration_summary(wiki)["T1"]["sampled"] == 1
+        assert calibration_summary(as_store(wiki.parent))["T1"]["sampled"] == 1
 
     def test_passup_flows_through_to_human_queue(self, tmp_path: Path) -> None:
         paths = [

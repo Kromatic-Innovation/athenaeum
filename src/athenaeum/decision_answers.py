@@ -872,8 +872,7 @@ def preflight_audit(
     """
     from athenaeum.calibration import AUDIT_KIND, REVIEW_KIND, read_calibration_ledger
 
-    wiki_dir = store.directory("wiki", location=location)
-    records = read_calibration_ledger(_side_arg(store, location, wiki_dir))
+    records = read_calibration_ledger(store, location=location)
     has_audit = any(
         r.get("kind") == AUDIT_KIND and str(r.get("id")) == decision_id for r in records
     )
@@ -1894,13 +1893,12 @@ def _apply_audit_answer(
     *,
     location: str | None = None,
 ) -> DecisionAnswerOutcome:
-    wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _side_arg(store, location, wiki_dir)
     from athenaeum.calibration import record_audit_review
 
     try:
         record_audit_review(
-            wiki_arg,
+            store,
+            location=location,
             audit_id=answer.decision_id,
             human_verdict=answer.verdict,
             note=answer.note,
@@ -3724,7 +3722,6 @@ def _raised_at_for(
     zero.
     """
     try:
-        wiki_arg = _side_arg(store, location, store.directory("wiki", location=location))
         if decision_type == "question":
             from athenaeum.answers import parse_pending_questions
 
@@ -3742,7 +3739,7 @@ def _raised_at_for(
         if decision_type == "audit":
             from athenaeum.calibration import AUDIT_KIND, read_calibration_ledger
 
-            for rec in read_calibration_ledger(wiki_arg):
+            for rec in read_calibration_ledger(store, location=location):
                 if rec.get("kind") == AUDIT_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
@@ -3776,7 +3773,7 @@ def _raised_at_for(
         if decision_type == "quarantine":
             from athenaeum.quarantine import QUARANTINE_KIND, read_quarantine_ledger
 
-            for rec in read_quarantine_ledger(wiki_arg):
+            for rec in read_quarantine_ledger(store, location=location):
                 if rec.get("kind") == QUARANTINE_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
@@ -4102,7 +4099,8 @@ def _apply_loaded_answer(
                 # whose source is a human decision_answer (the operator
                 # cannot meaningfully re-review their own ruling).
                 sample_default_acceptance(
-                    wiki_arg,
+                    store,
+                    location=location,
                     decision_id=answer.decision_id,
                     answer_source=answer.source,
                     config=config,
