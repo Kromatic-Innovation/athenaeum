@@ -50,7 +50,7 @@ from athenaeum.pii import (
 )
 from athenaeum.schemas import PersonWiki, validate_wiki_meta
 from athenaeum.search import FTS5Backend, KeywordBackend
-from athenaeum.storage import surface_root_for_class
+from athenaeum.storage import BackendKeyError, surface_root_for_class
 from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 from tests.fixtures.phone_2027_fixtures import FALSE_POSITIVES, STILL_MATCHES
 from tests.fixtures.phone_2031_fixtures import (
@@ -992,6 +992,55 @@ class TestObservationLog:
         assert sup.at  # timestamp auto-stamped
         recs = read_supersessions(root)
         assert recs == [sup]
+
+    def test_a_ledger_under_a_symlinked_folder_of_the_surface_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """A ledger inside the contacts surface is appended through the surface's view
+        (athenaeum#3919): a folder between the surface and the ledger that is a symlink
+        out of it is not followed, so nothing is written outside the surface."""
+        root = tmp_path / "contacts"
+        root.mkdir()
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (root / "ledgers").symlink_to(outside)
+
+        with pytest.raises(BackendKeyError):
+            append_observation(
+                root,
+                obs_id="obs-1",
+                identifier="a@example.com",
+                person_id="p1",
+                observed_at="2026-01-01T00:00:00Z",
+                source_msg_id="m1",
+                log_path=root / "ledgers" / "observations.jsonl",
+            )
+        with pytest.raises(BackendKeyError):
+            append_supersession(
+                root,
+                retracts="obs-1",
+                reason="typo",
+                log_path=root / "ledgers" / "supersessions.jsonl",
+            )
+
+        assert list(outside.iterdir()) == []
+
+    def test_a_log_path_outside_the_surface_is_still_appended(self, tmp_path: Path) -> None:
+        """Counter-example: an arbitrary ``log_path`` outside the surface is not refused;
+        it is appended through its own folder, as before."""
+        root = tmp_path / "contacts"
+        elsewhere = tmp_path / "elsewhere" / "observations.jsonl"
+        elsewhere.parent.mkdir()
+        append_observation(
+            root,
+            obs_id="obs-1",
+            identifier="a@example.com",
+            person_id="p1",
+            observed_at="2026-01-01T00:00:00Z",
+            source_msg_id="m1",
+            log_path=elsewhere,
+        )
+        assert elsewhere.read_text(encoding="utf-8").count("\n") == 1
 
     def test_supersession_explicit_at(self, tmp_path: Path) -> None:
         root = tmp_path / "contacts"

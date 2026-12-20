@@ -2122,10 +2122,26 @@ def default_supersession_log_path(contacts_root: Path) -> Path:
     return Path(contacts_root) / SUPERSESSION_LOG_FILENAME
 
 
-def _append_jsonl_line(path: Path, line: str) -> None:
-    """Append one line to *path* durably (``O_APPEND`` + fsync), through
-    :func:`athenaeum.storage.append_file`."""
-    append_file(path, line.encode("utf-8"))
+def _append_jsonl_line(
+    path: Path, line: str, *, view: "storage.DirView | None" = None
+) -> None:
+    """Append one line to *path* durably (``O_APPEND`` + fsync).
+
+    A ledger inside *view* (the contacts surface's directory) goes through that view, so
+    the folders between the surface and the ledger are not followed through a symlink
+    (only a view's own root is); an arbitrary ``log_path`` outside it goes through
+    :func:`athenaeum.storage.append_file`.
+    """
+    data = line.encode("utf-8")
+    if view is not None:
+        try:
+            relative = Path(path).relative_to(view.root)
+        except ValueError:
+            pass
+        else:
+            view.files.append(relative.as_posix(), data)
+            return
+    append_file(path, data)
 
 
 def _placement_root(where: "storage.Destination | Path") -> Path:
@@ -2194,6 +2210,7 @@ def append_observation(
     must surface to the caller rather than be silently dropped.
     """
     contacts_root = _placement_root(contacts_root)
+    surface = Path(contacts_root)
     record = build_observation_record(
         obs_id=obs_id,
         identifier=identifier,
@@ -2206,7 +2223,11 @@ def append_observation(
         if log_path is not None
         else default_observation_log_path(contacts_root)
     )
-    _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
+    _append_jsonl_line(
+        target,
+        json.dumps(record, separators=(",", ":")) + "\n",
+        view=dir_view(surface),
+    )
     return Observation(
         obs_id=obs_id,
         identifier=identifier,
@@ -2246,13 +2267,18 @@ def append_supersession(
     an :class:`Observation`.
     """
     contacts_root = _placement_root(contacts_root)
+    surface = Path(contacts_root)
     record = build_supersession_record(retracts=retracts, reason=reason, at=at)
     target = (
         log_path
         if log_path is not None
         else default_supersession_log_path(contacts_root)
     )
-    _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
+    _append_jsonl_line(
+        target,
+        json.dumps(record, separators=(",", ":")) + "\n",
+        view=dir_view(surface),
+    )
     return Supersession(
         retracts=record["retracts"], reason=record["reason"], at=record["at"]
     )
@@ -5548,6 +5574,7 @@ def retire_contact_record(
     _append_jsonl_line(
         default_record_retirement_log_path(root),
         json.dumps(row, separators=(",", ":")) + "\n",
+        view=dir_view(root),
     )
     return RecordRetirement(
         record=src,

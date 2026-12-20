@@ -1563,6 +1563,20 @@ def _load_retired_names(
     return _parse_retired_names(text)
 
 
+def _load_index_retired_names(index: "EntityIndex") -> dict[str, RetiredNameRecord]:
+    """:func:`_load_retired_names` for the wiki *index* was built over.
+
+    Fail-open like that function: a wiki the store seam refuses (a ``TypeError`` from
+    resolving ``index.wiki_root``) degrades to no retired names, as it did while
+    :func:`_load_retired_names` resolved the path itself inside its own ``try``.
+    """
+    try:
+        res = storage.resolve_store_arg(index.wiki_root, "wiki_root")
+    except TypeError:
+        return {}
+    return _load_retired_names(res.store, location=res.location)
+
+
 def _parse_retired_names(text: str | None) -> dict[str, RetiredNameRecord]:
     """The name/alias-keyed records of the sidecar's *text* (``None``: no sidecar)."""
     if text is None:
@@ -1994,8 +2008,7 @@ def validate_create_name(
             name, f"short single lowercase token (<= {max_chars} chars)"
         )
     if index is not None:
-        _rres = storage.resolve_store_arg(index.wiki_root, "wiki_root")
-        retired = _load_retired_names(_rres.store, location=_rres.location)
+        retired = _load_index_retired_names(index)
         retired_hit = retired.get(name.strip().lower())
         if retired_hit is not None:
             raise CreateNameDemotedError(

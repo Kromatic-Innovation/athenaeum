@@ -1243,6 +1243,21 @@ class TestValidateCreateNameRetiredGuard:
                 "Dijkstra the Developer", index=index, entity_type="person"
             )
 
+    def test_an_index_whose_wiki_the_seam_refuses_degrades_to_no_retired_names(
+        self,
+    ) -> None:
+        """Fail-open (athenaeum#3919): a ``wiki_root`` the store seam cannot resolve
+        (a ``TypeError``) means no retired names, as it did while
+        ``_load_retired_names`` resolved the path inside its own ``try``. It must not
+        raise out of the create gate."""
+        index = MagicMock()
+        index.wiki_root = object()  # not a path: resolve_store_arg raises TypeError
+        index.lookup.return_value = None
+
+        validate_create_name("Someone Else Entirely", index=index, entity_type=None)
+
+        index.lookup.assert_called_once_with("Someone Else Entirely")
+
     def test_a_name_that_was_never_demoted_still_passes(
         self, tmp_path: Path, content_reader
     ) -> None:
