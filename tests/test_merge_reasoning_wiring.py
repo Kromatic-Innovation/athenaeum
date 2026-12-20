@@ -37,6 +37,7 @@ from athenaeum.calibration import (
 )
 from athenaeum.models import TokenUsage
 from athenaeum.reasoning_screens import t1_screen_rejects_merge_proposal
+from athenaeum.storage import resolve_store_arg
 from athenaeum.t1_census import (
     T1_SKIP_CEILING,
     T1_SKIP_DISABLED,
@@ -98,7 +99,7 @@ def _screen(tmp_path: Path, *, member_paths: list[str] | None = None, **override
         cluster_id="c1",
         client=MagicMock(),
         usage=TokenUsage(),
-        wiki_root=_wiki(tmp_path),
+        store=resolve_store_arg(_wiki(tmp_path), "wiki_root").store,
         config=_SAMPLE_CFG,
         provider="claude-cli",
         authority_manifest=None,
@@ -161,11 +162,11 @@ class TestT1ScreenDecision:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(screens_mod.spend, "ceiling_tripped", lambda *a, **k: None)
-        wiki = _wiki(tmp_path)
+        wiki = resolve_store_arg(_wiki(tmp_path), "wiki_root").store
         usage = TokenUsage()
         client = MagicMock()
         dropped, _ = _screen(
-            tmp_path, client=client, usage=usage, wiki_root=wiki
+            tmp_path, client=client, usage=usage
         )
         assert dropped is True
         # A cross-class reject is deterministic — no model call — but the
@@ -186,7 +187,7 @@ class TestT1ScreenDecision:
         assert get_t1_census().unscreened_by_reason == {}
 
     def test_model_reject_drops(self, tmp_path: Path) -> None:
-        wiki = _wiki(tmp_path)
+        wiki = resolve_store_arg(_wiki(tmp_path), "wiki_root").store
         # Same class → deterministic checks pass → model path; model rejects.
         paths = [
             _write_source(tmp_path / "a.md", name="Alpha", memory_class="fact"),
@@ -197,7 +198,7 @@ class TestT1ScreenDecision:
             '"reason_code": "different_entities"}'
         )
         dropped, _ = _screen(
-            tmp_path, member_paths=paths, client=client, usage=None, wiki_root=wiki
+            tmp_path, member_paths=paths, client=client, usage=None
         )
         assert dropped is True
         client.messages.create.assert_called_once()

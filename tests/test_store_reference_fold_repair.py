@@ -151,15 +151,11 @@ def test_resolve_contacts_root_takes_a_store(store: Any) -> None:
     assert resolve_contacts_root(store, None) is None
 
 
-def test_plan_contact_record_repair_takes_a_store_or_the_old_keyword(
-    store: Any, tmp_path: Path
-) -> None:
+def test_plan_contact_record_repair_takes_a_store(store: Any, tmp_path: Path) -> None:
     _wiki(tmp_path)
     contacts = tmp_path / "contacts"
     contacts.mkdir()
-    by_store = plan_contact_record_repair(store, contacts)
-    assert plan_contact_record_repair(None, contacts, knowledge_root=tmp_path) == by_store
-    assert plan_contact_record_repair(tmp_path, contacts) == by_store
+    assert plan_contact_record_repair(store, contacts).records_scanned == 0
 
 
 def test_the_never_raising_wrappers_degrade_on_a_seam_refusal(tmp_path: Path) -> None:

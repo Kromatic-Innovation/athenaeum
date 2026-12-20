@@ -44,7 +44,7 @@ from typing import Any
 from athenaeum import schema_migrations, storage
 from athenaeum.ledger_records import count_by_reason
 from athenaeum.models import parse_frontmatter
-from athenaeum.schema_text import _MISSING, _wiki_path
+from athenaeum.schema_text import _MISSING
 
 log = logging.getLogger(__name__)
 
@@ -137,7 +137,10 @@ def discover_wiki_pages(
     are separate copies by convention (see either module's docstring) and keep
     their own rule.
     """
-    root = _wiki_path(store, wiki_root)
+    _wres = storage.merge_legacy(
+        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
+    )
+    root = _wres.store.directory("wiki", location=_wres.location)
     return sorted(root / item.key.name for item in storage.wiki_view(root).pages.list())
 
 
@@ -149,7 +152,10 @@ def _page(
 ) -> tuple[storage.WikiView, str]:
     """The view and page name for *path*: under the wiki root when it holds the page."""
     if store is not None or wiki_root is not None:
-        root = _wiki_path(store, wiki_root)
+        _wres = storage.merge_legacy(
+            None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
+        )
+        root = _wres.store.directory("wiki", location=_wres.location)
         try:
             return storage.wiki_view(root), path.relative_to(root).as_posix()
         except ValueError:
@@ -213,7 +219,10 @@ def build_migrate_report(
     is written here; :func:`apply_migrations` is the only writer, so
     ``--dry-run``/the default is this function called alone.
     """
-    root = _wiki_path(store, wiki_root)
+    _wres = storage.merge_legacy(
+        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
+    )
+    root = _wres.store.directory("wiki", location=_wres.location)
     report = MigrateReport(wiki_root=root)
     # athenaeum#3919: forward the store the caller passed; a path caller keeps its path.
     wiki: storage.StoreArg = store if isinstance(store, storage.StorageFacade) else root

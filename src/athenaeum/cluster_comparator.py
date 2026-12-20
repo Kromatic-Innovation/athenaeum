@@ -328,8 +328,8 @@ def run_cluster_comparator(
     *,
     cluster_id: str = "",
     screen: ClusterScreenContext | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
     lock: "RunLock | None" = None,
 ) -> ClusterComparatorResult:
     """Run the comparator over one auto-memory cluster's members.
@@ -386,11 +386,12 @@ def run_cluster_comparator(
             obeys its OWN default-OFF knob
             (:func:`~athenaeum.config.resolve_reasoning_tier_auditing_enabled`);
             see :func:`_t1_rejects_pair`.
-        wiki_root: Issue athenaeum#1678. The corpus/wiki root this run's
-            ledger keys and page ids are resolved against — passed
-            VERBATIM as :func:`~athenaeum.comparator.record_comparison`'s
-            first positional argument (where the verdict ledger under
-            ``<wiki_root>/_verdicts/`` lives) AND as
+        store: Issue athenaeum#1678. The store whose wiki this run's
+            ledger keys and page ids are resolved against — passed as
+            :func:`~athenaeum.comparator.record_comparison`'s first
+            positional argument (where the verdict ledger under
+            ``<wiki>/_verdicts/`` lives), and the wiki folder it names (the
+            *location* of it in the store, ``None`` for the default wiki) is
             :func:`page_from_auto_memory_file`'s ``root=`` (and the
             screened-out branch's own :func:`~athenaeum.verdicts.page_id_for_path`
             calls), so the ledger's pair keys and the ids this run computes
@@ -400,10 +401,10 @@ def run_cluster_comparator(
             athenaeum#1677 — but is only viable at all while every pair
             in the cluster is screened out; the first
             pair that actually reaches ``record_comparison`` with
-            *wiki_root* still ``None`` raises :class:`ValueError`.
+            *store* still ``None`` raises :class:`ValueError`.
         lock: Issue athenaeum#1678. The caller's already-acquired
             :class:`~athenaeum.storage.runlock.RunLock` — see "Single-appender
-            contract" above. Like *wiki_root*, only required once a pair
+            contract" above. Like *store*, only required once a pair
             actually reaches :func:`~athenaeum.comparator.record_comparison`.
 
     Returns:
@@ -412,14 +413,9 @@ def run_cluster_comparator(
     Raises:
         ValueError: A candidate pair survived the T1 screen (or no screen
             ran) and reached :func:`~athenaeum.comparator.record_comparison`
-            while *wiki_root* or *lock* was still ``None``.
+            while *store* or *lock* was still ``None``.
     """
-    res = (
-        None
-        if store is None and wiki_root is None
-        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    )
-    wiki_path = None if res is None else storage.legacy_path(res, "wiki_root")
+    wiki_path = None if store is None else store.directory("wiki", location=location)
     pair_count = planned_pair_count(members)
 
     # Issue athenaeum#1257: T1's own knob, read ONCE per cluster rather than
@@ -463,10 +459,10 @@ def run_cluster_comparator(
             )
             continue
 
-        if res is None or wiki_path is None or lock is None:
+        if store is None or wiki_path is None or lock is None:
             raise ValueError(
                 "run_cluster_comparator: a cluster-domain pair reached "
-                "record_comparison without both wiki_root= and an "
+                "record_comparison without both store= and an "
                 "already-acquired lock= -- every athenaeum.verdicts mutator "
                 "is single-appender by contract (issue athenaeum#712), the "
                 "SAME contract athenaeum.recompare.recompare_pending_merges "
@@ -475,20 +471,20 @@ def run_cluster_comparator(
                 "RunLock(knowledge_root) once per run (mirroring "
                 "athenaeum.merge.merge_clusters_to_wiki's caller-held lock "
                 "lifecycle -- see this function's own docstring) and pass "
-                "both wiki_root= and lock= through."
+                "both store= and lock= through."
             )
 
         page_a = page_from_auto_memory_file(member_a, root=wiki_path)
         page_b = page_from_auto_memory_file(member_b, root=wiki_path)
         record = record_comparison(
-            res.store,
+            store,
             _json_safe_page(page_a),
             _json_safe_page(page_b),
             client=client,
             config=config,
             usage=usage,
             lock=lock,
-            location=res.location,
+            location=location,
         )
         if not record["ok"]:
             # Gate 2 unavailable, or an erasure-class (PII-flagged) refusal
@@ -587,13 +583,15 @@ def t1_rejects_pair_paths(
     not ``AutoMemoryFile`` members) is the live caller, via a
     :class:`ClusterScreenContext` it builds once per run.
     """
+    wiki_res = storage.resolve_store_arg(screen.wiki_root, "wiki_root")
     return t1_screen_rejects_merge_proposal(
         member_paths=member_paths,
         merge_target_name=screen.merge_target_name,
         cluster_id=cluster_id,
         client=screen.client if screen.client is not None else fallback_client,
         usage=usage,
-        wiki_root=screen.wiki_root,
+        store=wiki_res.store,
+        location=wiki_res.location,
         config=config,
         provider=screen.provider,
         authority_manifest=authority_manifest,

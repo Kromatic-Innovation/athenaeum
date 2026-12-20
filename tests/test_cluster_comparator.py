@@ -26,6 +26,7 @@ from athenaeum.cluster_comparator import (
 )
 from athenaeum.comparator import ContentRelation
 from athenaeum.models import AutoMemoryFile, TokenUsage
+from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import page_id_for_path
 
@@ -275,7 +276,7 @@ class TestRunClusterComparator:
                 client,
                 config=_AUTO_ON,
                 cluster_id="c2",
-                wiki_root=tmp_path,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
                 lock=lock,
             )
 
@@ -296,7 +297,9 @@ class TestRunClusterComparator:
 
         with RunLock(tmp_path) as lock:
             result = run_cluster_comparator(
-                [a, b], client, config=_AUTO_ON, wiki_root=tmp_path, lock=lock
+                [a, b], client, config=_AUTO_ON,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
 
         assert len(result.outcomes) == 1
@@ -311,7 +314,9 @@ class TestRunClusterComparator:
 
         with RunLock(tmp_path) as lock:
             run_cluster_comparator(
-                [a, b], client, config=_AUTO_ON, usage=usage, wiki_root=tmp_path, lock=lock
+                [a, b], client, config=_AUTO_ON, usage=usage,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
         # No exception is the assertion; exact token counts are Gate 2's own
         # contract (tests/test_comparator.py), not this driver's.
@@ -327,7 +332,9 @@ class TestRunClusterComparator:
 
         with RunLock(tmp_path) as lock:
             result = run_cluster_comparator(
-                [a, b], None, config=_AUTO_ON, wiki_root=tmp_path, lock=lock
+                [a, b], None, config=_AUTO_ON,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
 
         assert result.pair_count == 1
@@ -367,7 +374,9 @@ class TestClusterComparatorResultToRow:
 
         with RunLock(tmp_path) as lock:
             result = run_cluster_comparator(
-                [a, b], client, config=_AUTO_ON, cluster_id="c4", wiki_root=tmp_path, lock=lock
+                [a, b], client, config=_AUTO_ON, cluster_id="c4",
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
         row = result.to_row()
 
@@ -408,7 +417,9 @@ class TestClusterComparatorMemoization:
 
         with RunLock(tmp_path) as lock:
             first = run_cluster_comparator(
-                [a, b], client, config=_AUTO_ON, wiki_root=tmp_path, lock=lock
+                [a, b], client, config=_AUTO_ON,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
             assert len(first.outcomes) == 1
             assert first.memoised == []
@@ -418,7 +429,9 @@ class TestClusterComparatorMemoization:
             assert first_verdict is not None
 
             second = run_cluster_comparator(
-                [a, b], client, config=_AUTO_ON, wiki_root=tmp_path, lock=lock
+                [a, b], client, config=_AUTO_ON,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
 
         # Memoized: no fresh CompareOutcome, no second LLM dispatch, and the
@@ -434,7 +447,7 @@ class TestClusterComparatorMemoization:
     def test_wiki_root_required_once_a_pair_reaches_record_comparison(
         self, tmp_path: Path, content_reader
     ) -> None:
-        """Without wiki_root/lock, a pair that survives to the comparison
+        """Without store/lock, a pair that survives to the comparison
         step raises rather than silently falling back to an unrecorded
         ``compare_pages`` call (issue athenaeum#1678's single-appender
         contract -- see run_cluster_comparator's docstring)."""
@@ -442,5 +455,5 @@ class TestClusterComparatorMemoization:
         b = _write_am(tmp_path, "beta.md", "text b", content_reader=content_reader)
         client = _fake_client(ContentRelation.COMPATIBLE)
 
-        with pytest.raises(ValueError, match="wiki_root"):
+        with pytest.raises(ValueError, match="store="):
             run_cluster_comparator([a, b], client, config=_AUTO_ON)

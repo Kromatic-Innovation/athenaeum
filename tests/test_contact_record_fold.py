@@ -49,6 +49,7 @@ from athenaeum.contact_record_repair import (
 )
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.models import FOLDED_INTO_FIELD, parse_frontmatter
+from athenaeum.storage import as_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -846,7 +847,7 @@ class TestMergePathsCallTheHook:
         assert not absorbed.exists()
         # And the repair would now map the tombstone the fold left (bare
         # `folded_into` slug) to the uid-prefixed canonical: nothing left to do.
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         assert plan.actionable == 0
 
     def test_concept_fold_never_scans_the_contacts_surface(
@@ -913,7 +914,7 @@ class TestRepairAbsorbedOrphans:
         canon = _record(root, f"{CANON}.md", CANON, emails=["c@example.org"])
         absorbed = _record(root, f"{ABSORBED}.md", ABSORBED, emails=["c2@example.org"])
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
 
         assert plan.counts()["absorbed_uids_to_fold"] == 1
         assert plan.counts()["absorbed_values_to_add"] == 1
@@ -929,7 +930,7 @@ class TestRepairAbsorbedOrphans:
         _record(root, f"{CANON}.md", CANON, emails=["x@example.org"])
         _record(root, f"{ABSORBED}.md", ABSORBED, emails=["x2@example.org"])
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
 
         assert [(u, c) for u, c, _ in plan.orphan_folds] == [(ABSORBED, CANON)]
 
@@ -948,7 +949,7 @@ class TestRepairAbsorbedOrphans:
         )
         _record(root, f"{ABSORBED}.md", ABSORBED, emails=["g@example.org"])
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
 
         assert [(u, c) for u, c, _ in plan.orphan_folds] == [(ABSORBED, CANON)]
 
@@ -959,7 +960,7 @@ class TestRepairAbsorbedOrphans:
         lonely = _record(root, f"{OTHER}.md", OTHER, emails=["lonely@example.org"])
         before = lonely.read_bytes()
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         apply_contact_record_repair(plan, root)
 
         assert plan.counts()["pageless_no_merge_record"] == 1
@@ -974,7 +975,7 @@ class TestRepairAbsorbedOrphans:
         _page(wiki, f"{OTHER}.md", OTHER, "Two", extra=["merged_from:", f"- {ABSORBED}"])
         absorbed = _record(root, f"{ABSORBED}.md", ABSORBED, emails=["a@example.org"])
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         apply_contact_record_repair(plan, root)
 
         assert plan.counts()["absorbed_ambiguous_canonical"] == 1
@@ -1004,7 +1005,7 @@ class TestRepairAbsorbedOrphans:
         _record(root, f"{ABSORBED}.md", ABSORBED, emails=["a@example.org"])
         _record(root, f"{OTHER}.md", OTHER, emails=["o@example.org"])
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
 
         assert sorted((u, c) for u, c, _ in plan.orphan_folds) == sorted(
             [(ABSORBED, CANON), (OTHER, CANON)]
@@ -1024,7 +1025,7 @@ class TestRepairAbsorbedOrphans:
         )
         absorbed = _record(root, f"{ABSORBED}.md", ABSORBED, emails=["a@example.org"])
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         apply_contact_record_repair(plan, root)
 
         assert plan.counts()["absorbed_canonical_unresolved"] == 1
@@ -1051,7 +1052,7 @@ class TestRepairAbsorbedOrphans:
         )
         _record(root, f"{ABSORBED}.md", ABSORBED, emails=["a@example.org"])
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
 
         assert [(u, c) for u, c, _ in plan.orphan_folds] == [(ABSORBED, CANON)]
 
@@ -1073,7 +1074,7 @@ class TestRepairDuplicates:
         keep = _record(root, f"{CANON}-casey-lee.md", CANON, emails=["c@example.org"])
         copy = _record(root, "casey-lee.md", CANON, emails=["c@example.org"])
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         assert plan.counts()["duplicate_copies_to_retire"] == 1
         result = apply_contact_record_repair(plan, root)
 
@@ -1104,7 +1105,7 @@ class TestRepairDuplicates:
         )
         copy = _record(root, "casey-lee.md", CANON, emails=["C@example.org"], phones=["5550100"])
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         apply_contact_record_repair(plan, root)
 
         assert not copy.exists()
@@ -1116,7 +1117,7 @@ class TestRepairDuplicates:
             root, "casey-lee.md", CANON, emails=["c@example.org"], former_emails=["old@example.org"]
         )
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         assert plan.counts()["duplicate_divergent_to_fold"] == 1
         assert plan.counts()["duplicate_divergent_values_to_add"] == 1
         assert plan.counts()["duplicate_divergent_reported"] == 0
@@ -1149,7 +1150,7 @@ class TestRepairDuplicates:
         )
         _record(root, "casey-lee.md", CANON, emails=["a@example.org", "c@example.org"])
 
-        apply_contact_record_repair(plan_contact_record_repair(tmp_path, root), root)
+        apply_contact_record_repair(plan_contact_record_repair(as_store(tmp_path), root), root)
 
         meta = _meta(keep)
         assert meta["emails"] == ["a@example.org", "b@example.org", "c@example.org"]
@@ -1170,7 +1171,8 @@ class TestRepairDuplicates:
             ],
         )
 
-        result = apply_contact_record_repair(plan_contact_record_repair(tmp_path, root), root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
+        result = apply_contact_record_repair(plan, root)
 
         assert result.duplicates_folded.facts_carried == 1
         assert not copy.exists()
@@ -1193,7 +1195,7 @@ class TestRepairDuplicates:
             ],
         )
 
-        apply_contact_record_repair(plan_contact_record_repair(tmp_path, root), root)
+        apply_contact_record_repair(plan_contact_record_repair(as_store(tmp_path), root), root)
 
         entries = pii.contact_classification_entries(_meta(keep))
         assert [(e["identifier"], e["usage_class"]) for e in entries] == [
@@ -1240,7 +1242,8 @@ class TestRepairDuplicates:
             root, "casey-lee.md", CANON, emails=["C@example.org"], extra=cls(copy_cls, copy_at)
         )
 
-        result = apply_contact_record_repair(plan_contact_record_repair(tmp_path, root), root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
+        result = apply_contact_record_repair(plan, root)
 
         assert not copy.exists()
         entries = pii.contact_classification_entries(_meta(keep))
@@ -1268,7 +1271,7 @@ class TestRepairDuplicates:
         )
         before = (keep.read_bytes(), copy.read_bytes())
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         result = apply_contact_record_repair(plan, root)
 
         assert plan.counts()["duplicate_divergent_reported"] == 1
@@ -1294,7 +1297,7 @@ class TestRepairDuplicates:
             extra=["name: 'casey  lee.'"],
         )
 
-        apply_contact_record_repair(plan_contact_record_repair(tmp_path, root), root)
+        apply_contact_record_repair(plan_contact_record_repair(as_store(tmp_path), root), root)
 
         assert not copy.exists()
 
@@ -1315,7 +1318,7 @@ class TestRepairDuplicates:
         )
         before = (keep.read_bytes(), copy.read_bytes())
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         apply_contact_record_repair(plan, root)
 
         assert plan.counts()["duplicate_divergent_validity_differs"] == 1
@@ -1349,12 +1352,12 @@ class TestRepairDuplicates:
         copy = _record(root, "casey-lee.md", CANON, emails=["d@example.org"])
         before = (keep.read_bytes(), copy.read_bytes())
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         assert (keep.read_bytes(), copy.read_bytes()) == before
         assert plan.actionable == 1
 
         apply_contact_record_repair(plan, root)
-        again = plan_contact_record_repair(tmp_path, root)
+        again = plan_contact_record_repair(as_store(tmp_path), root)
 
         assert again.actionable == 0
         assert again.counts()["duplicate_divergent_to_fold"] == 0
@@ -1364,7 +1367,7 @@ class TestRepairDuplicates:
         a = _record(root, f"{CANON}-casey-lee.md", CANON, emails=["c@example.org"])
         b = _record(root, f"{CANON}-casey-lee-2.md", CANON, emails=["c@example.org"])
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         apply_contact_record_repair(plan, root)
 
         assert plan.counts()["duplicate_both_uid_prefixed"] == 1
@@ -1399,7 +1402,7 @@ class TestRepairOrphanFactEntries:
             ],
         )
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
 
         assert plan.counts()["orphan_fact_entries"] == 1
         assert plan.actionable == 1
@@ -1425,7 +1428,7 @@ class TestRepairOrphanFactEntries:
             ],
         )
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         assert plan.counts()["orphan_fact_entries"] == 2
         result = apply_contact_record_repair(plan, root)
 
@@ -1436,7 +1439,7 @@ class TestRepairOrphanFactEntries:
         assert meta.get(pii.IDENTIFIER_VALIDITY_FIELD) is None
 
         # A rerun is clean.
-        rerun = plan_contact_record_repair(tmp_path, root)
+        rerun = plan_contact_record_repair(as_store(tmp_path), root)
         assert rerun.counts()["orphan_fact_entries"] == 0
 
     def test_a_copy_holding_only_orphaned_facts_is_retired_not_folded(
@@ -1461,7 +1464,7 @@ class TestRepairOrphanFactEntries:
             ],
         )
 
-        plan = plan_contact_record_repair(tmp_path, root)
+        plan = plan_contact_record_repair(as_store(tmp_path), root)
         assert plan.counts()["duplicate_copies_to_retire"] == 1
         assert plan.counts()["duplicate_divergent_to_fold"] == 0
 

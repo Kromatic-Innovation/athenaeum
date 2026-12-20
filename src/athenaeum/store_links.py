@@ -221,7 +221,7 @@ def _violations_for(
 
 
 def guard_entity_store_links(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     filename: str,
     rendered: str,
     meta: dict[str, Any],
@@ -231,7 +231,7 @@ def guard_entity_store_links(
     config: dict[str, Any] | None,
     previous_text: str | None = None,
     source: str = "unknown",
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> bool:
     """Admit (``True``) or refuse (``False``) a page write by its link directions.
 
@@ -240,12 +240,9 @@ def guard_entity_store_links(
     judgement to links the write ADDS: a pre-existing bad link is the lint's
     business, not a reason to block an unrelated edit. A refusal parks
     *rendered* under ``_store_link_rejected/``, appends a ledger record, and
-    logs both uids and both surface names; the caller skips its write.
+    logs both uids and both surface names; the caller skips its write. *location* names
+    the location whose wiki the refusal is parked in (``None``: the default wiki).
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
     if not index.locator.surfaces:
         return True
     skip: set[tuple[str, str]] | None = None
@@ -264,24 +261,21 @@ def guard_entity_store_links(
     )
     if not violations:
         return True
-    _refuse_write(wiki_dir, filename, rendered, violations, source)
+    _refuse_write(store, filename, rendered, violations, source, location=location)
     return False
 
 
 def _refuse_write(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     filename: str,
     rendered: str,
     violations: list[LinkViolation],
     source: str,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
     """Park *rendered*, ledger the *violations* and log them (the refusal's side effects)."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    wiki_dir = store.directory("wiki", location=location)
     view = storage.dir_view(wiki_dir)
     view.files.put(f"{STORE_LINK_REJECTED_DIR_NAME}/{filename}", rendered.encode("utf-8"))
     for v in violations:
@@ -364,14 +358,14 @@ def _vault_link_violations(
 
 
 def admit_page_write(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     page_path: Path,
     content: str,
     *,
     index: EntityIndex | None = None,
     config: Mapping[str, Any] | None = None,
     source: str = "unknown",
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> bool:
     """The ONE call every page-writing path makes before it writes (athenaeum#2619).
 
@@ -382,12 +376,9 @@ def admit_page_write(
     judged. Cheap when it cannot matter: no extra surface configured, or a page
     on a rank-0 surface, returns before any index is built.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    wiki_dir = store.directory("wiki", location=location)
     cfg: dict[str, Any] | None = dict(config) if config is not None else None
-    knowledge_root = Path(wiki_dir).parent
+    knowledge_root = store.directory()
     if cfg is None:
         cfg = load_config(knowledge_root)
     surfaces = (
@@ -404,7 +395,9 @@ def admit_page_write(
             content_reader_for(knowledge_root, cfg),
         )
         if vault_violations:
-            _refuse_write(wiki_dir, page_path.name, content, vault_violations, source)
+            _refuse_write(
+                store, page_path.name, content, vault_violations, source, location=location
+            )
             return False
     specs = resolve_locator_surfaces(knowledge_root, cfg)
     if not specs:
@@ -419,7 +412,7 @@ def admit_page_write(
     previous = _page_text(page_path)
     meta, _ = parse_frontmatter(content)
     return guard_entity_store_links(
-        wiki_dir,
+        store,
         page_path.name,
         content,
         meta if isinstance(meta, dict) else {},
@@ -428,6 +421,7 @@ def admit_page_write(
         config=cfg,
         previous_text=previous,
         source=source,
+        location=location,
     )
 
 
@@ -442,18 +436,13 @@ class StoreLinkReport:
 
 
 def _scan(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     config: dict[str, Any],
     surface_override: Mapping[Path, str] | None,
     involving: set[Path] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> StoreLinkReport:
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
-    wiki_root = knowledge_dir / "wiki"
+    knowledge_dir = store.directory()
+    wiki_root = store.directory("wiki")
     index = load_entity_index(
         wiki_root,
         resolve_locator_surfaces(knowledge_dir, config),
@@ -488,27 +477,19 @@ def _scan(
 
 
 def scan_store_links(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> StoreLinkReport:
     """Every existing link that breaks the visibility rule (read-only)."""
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
     if config is None:
-        config = load_config(knowledge_dir)
-    return _scan(knowledge_dir, config, None)
+        config = load_config(store.directory())
+    return _scan(store, config, None)
 
 
 def scan_links_after_move(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     moves: Mapping[Path, str],
     config: dict[str, Any] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> StoreLinkReport:
     """The links that WOULD break the visibility rule once *moves* happened (athenaeum#2620).
 
@@ -519,10 +500,6 @@ def scan_links_after_move(
     (as source or target) are returned: a link that is already bad and untouched
     by the move is the lint's business. Read-only.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
     if config is None:
-        config = load_config(knowledge_dir)
-    return _scan(knowledge_dir, config, moves, involving={_resolved(p) for p in moves})
+        config = load_config(store.directory())
+    return _scan(store, config, moves, involving={_resolved(p) for p in moves})

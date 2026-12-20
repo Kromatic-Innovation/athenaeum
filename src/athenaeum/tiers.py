@@ -193,7 +193,6 @@ from athenaeum.schema_text import (  # noqa: F401
     _MISSING,
     _SCHEMA_FRAGMENT_MAX_CHARS,
     _load_schema_text,
-    _wiki_path,
 )
 from athenaeum.search import embed_texts
 from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local
@@ -420,7 +419,10 @@ def schema_fragment_state(
     defaults are read as ``athenaeum.schema`` package resources, the
     same source ``init`` copies out from.
     """
-    wiki = _wiki_path(store, wiki_root)
+    _wres = storage.merge_legacy(
+        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
+    )
+    wiki = _wres.store.directory("wiki", location=_wres.location)
     schema = dir_view(wiki).schema
     state: dict[str, tuple[str, bool]] = {}
     for fname in _ATTRIBUTED_SCHEMA_FRAGMENTS:
@@ -1141,7 +1143,10 @@ def resolve_address_named_classifications(
             storage.merge_legacy(None, kind="knowledge_root", knowledge_root=knowledge_root),
             "knowledge_root",
         )
-        wiki = _wiki_path(None, wiki_root)
+        _wres = storage.merge_legacy(
+            None, kind="wiki_root", wiki_root=wiki_root
+        )
+        wiki = _wres.store.directory("wiki", location=_wres.location)
         # athenaeum#3919: what the identity lookup is handed (the paths, here).
         knowledge_arg: Any = knowledge
         wiki_arg: Any = wiki
@@ -1352,7 +1357,10 @@ def _find_short_name_matches(
 
     Returns matches sorted by path, for determinism.
     """
-    wiki = _wiki_path(store, wiki_root)
+    _wres = storage.merge_legacy(
+        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
+    )
+    wiki = _wres.store.directory("wiki", location=_wres.location)
     token_key = token.strip().lower()
     entity_type_key = entity_type.strip().lower() if entity_type else ""
     read_keys = EntityIndex._INDEX_KEYS | {"status", "folded_into"}
@@ -1564,7 +1572,11 @@ class RetiredNameRecord:
 def _retired_names_path(
     store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
 ) -> Path:
-    return _wiki_path(store, wiki_root) / _RETIRED_NAMES_FILENAME
+    _wres = storage.merge_legacy(
+        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
+    )
+    _wiki = _wres.store.directory("wiki", location=_wres.location)
+    return _wiki / _RETIRED_NAMES_FILENAME
 
 
 def _load_retired_names(
@@ -2986,7 +2998,14 @@ def tier2_request_params(
     """
     obs_filter = ""
     if store is not None or wiki_root is not None:
-        obs_text = _load_schema_text(store, "observation-filter.md", wiki_root=wiki_root)
+        try:
+            _obs_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        except TypeError:  # the argument cannot stand for a wiki directory: no fragment
+            obs_text = ""
+        else:
+            obs_text = _load_schema_text(
+                _obs_res.store, "observation-filter.md", location=_obs_res.location
+            )
         if obs_text:
             obs_filter = f"\n## Observation filter (what to capture)\n{obs_text}\n"
 
@@ -4173,16 +4192,23 @@ def tier3_create_params(
     ``action.entity_type`` (a create's own classified type); see
     :func:`resolve_type_guidance` for the validation it passes first.
     """
-    wiki = _wiki_path(store, wiki_root, optional=True)
+    wiki_res = (
+        None
+        if store is None and wiki_root is None
+        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    )
     # athenaeum#3919: the store over the knowledge root above the wiki. A store given for
     # a bare wiki directory has that directory as its own, so *wiki* is read, not it.
     type_frag = resolve_type_guidance(
-        storage.as_store(wiki.parent) if wiki else None, action.entity_type
+        None
+        if wiki_res is None
+        else storage.as_store(wiki_res.store.directory("wiki", location=wiki_res.location).parent),
+        action.entity_type,
     )
     tmpl_section = ""
-    if wiki:
+    if wiki_res is not None:
         tmpl_text = type_frag.template or _load_schema_text(
-            store, "_entity-template.md", wiki_root=wiki_root
+            wiki_res.store, "_entity-template.md", location=wiki_res.location
         )
         if tmpl_text:
             tmpl_section = (
@@ -4603,7 +4629,10 @@ def attach_contradiction_writeback_copy(
     fields at their default ``""`` — there is either no existing compiled
     page to point at (create) or the field doesn't apply.
     """
-    wiki = _wiki_path(store, wiki_root)
+    _wres = storage.merge_legacy(
+        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
+    )
+    wiki = _wres.store.directory("wiki", location=_wres.location)
     try:
         rel = str(existing_path.relative_to(wiki))
     except ValueError:
@@ -5204,7 +5233,16 @@ def _merge_type_guidance_section(
     wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
     """The ``{type_guidance_section}`` slot for the three merge builders (athenaeum#2590)."""
-    wiki = _wiki_path(store, wiki_root, optional=True)
+    wiki_res = (
+        None
+        if store is None and wiki_root is None
+        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    )
+    wiki = (
+        None
+        if wiki_res is None
+        else wiki_res.store.directory("wiki", location=wiki_res.location)
+    )
     return render_type_guidance_section(
         target_type,
         resolve_type_guidance(
@@ -7309,7 +7347,10 @@ def _perform_oversize_log_demote(
     ``uid``/``name`` frontmatter (not the shape of this issue's five named
     pages) still demotes, just without a record -- there is no name to guard.
     """
-    wiki = _wiki_path(store, wiki_root)
+    _wres = storage.merge_legacy(
+        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
+    )
+    wiki = _wres.store.directory("wiki", location=_wres.location)
     from athenaeum.rules import preserve_raw_file
 
     preserved_dir = resolve_preserved_log_dir(config)

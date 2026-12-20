@@ -96,7 +96,14 @@ from athenaeum.models import (
 )
 from athenaeum.provider import resolve_max_tokens
 from athenaeum.shadow_linkage import _get_git_sha, _get_version
-from athenaeum.storage import ConflictError, RunLock, content_reader_for, dir_view, local
+from athenaeum.storage import (
+    ConflictError,
+    RunLock,
+    content_reader_for,
+    dir_view,
+    local,
+    resolve_store_arg,
+)
 from athenaeum.verdicts import VERDICT_VALUES
 
 if TYPE_CHECKING:
@@ -1121,6 +1128,7 @@ def run_shadow_parity(
     # see this function's own docstring.
     dir_view(workdir).ensure_dir()
     reader = content_reader_for(workdir)
+    workdir_res = resolve_store_arg(workdir, "wiki_root")
     with RunLock(workdir) as lock:
         for case in cases:
             dest_dir = _case_scope_dir(workdir, case)
@@ -1155,7 +1163,8 @@ def run_shadow_parity(
                     config=config,
                     usage=usage,
                     cluster_id=f"{case.source}-{case.case_id}",
-                    wiki_root=workdir,
+                    store=workdir_res.store,
+                    location=workdir_res.location,
                     lock=lock,
                 )
             except _CostCeilingExceeded as exc:

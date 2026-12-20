@@ -75,7 +75,13 @@ from pathlib import Path
 
 from athenaeum._cli_shared import _refuse_external_wiki_root, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import facade_for, load_config, records_root_for_read
+from athenaeum.storage import (
+    Resolved,
+    facade_for,
+    load_config,
+    records_root_for_read,
+    resolve_store_arg,
+)
 
 
 def cmd_surface_divergence(args: argparse.Namespace) -> int:
@@ -102,10 +108,17 @@ def cmd_surface_divergence(args: argparse.Namespace) -> int:
     )
 
     # athenaeum#3919: the default wiki is read through the root's store. An explicit
-    # --wiki-root (inside the root, but not necessarily <root>/wiki) is passed as the path it
-    # names, as before.
-    wiki = args.wiki_root if args.wiki_root is not None else facade_for(knowledge_root, config)
-    report = spec.compute(wiki, contacts_root, None)
+    # --wiki-root (inside the root, but not necessarily <root>/wiki) resolves to the store
+    # and location that directory stands for, as before.
+    if args.wiki_root is None:
+        wiki_res = Resolved(facade_for(knowledge_root, config), None)
+    else:
+        try:
+            wiki_res = resolve_store_arg(args.wiki_root, "wiki_root")
+        except TypeError as exc:  # the path cannot stand for a wiki directory
+            sys.stderr.write(f"error: wiki surface is not a wiki root: {exc}\n")
+            return EXIT_SURFACE_UNREADABLE
+    report = spec.compute(wiki_res.store, contacts_root, None, wiki_res.location)
 
     if args.json:
         # athenaeum#1111: "diverged" is overridden to track exceeds_allowance

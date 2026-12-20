@@ -266,7 +266,7 @@ def plan_move(
     violations: tuple[LinkViolation, ...] = ()
     if moves:
         violations = scan_links_after_move(
-            store.directory(), {m.src: target_name for m in moves}, config
+            store, {m.src: target_name for m in moves}, config
         ).violations
     mapped = routed_storage_mapping(config).get(entity_type) == target_name
     return MovePlan(

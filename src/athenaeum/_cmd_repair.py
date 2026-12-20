@@ -740,7 +740,7 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
     # athenaeum#3919: the lock and the plan take the root's store; a dry run opens
     # no store, so it keeps the path.
     lock: RunLock | int | None = None
-    store: Any = knowledge_root
+    store: StorageFacade = storage.as_store(knowledge_root)
     if args.apply:
         store = facade_for(knowledge_root, cfg)  # the writes below run under it
         lock = _acquire_or_exit(store, args, cfg)
