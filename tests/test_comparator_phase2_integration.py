@@ -462,7 +462,7 @@ class TestCoordinateAnswerLoopIsANarrowAuthorizedException:
                 elif isinstance(node, ast.Constant) and isinstance(node.value, str):
                     text = node.value
                 if text and any(n in text for n in needles):
-                    if path.name == "config.py" and text in (
+                    if path.name in ("config.py", "config_core.py") and text in (
                         "librarian.comparator_enabled",
                         "ATHENAEUM_COMPARATOR_ENABLED",
                     ):

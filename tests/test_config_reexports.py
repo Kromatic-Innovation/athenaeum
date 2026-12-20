@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: Apache-2.0
+"""``athenaeum.config`` keeps offering every name that moved into
+``config_core`` and the per-area ``*_settings.py`` modules (athenaeum#3335).
+
+Importers keep writing ``from athenaeum.config import resolve_recall_hybrid``;
+the settings modules never import ``config``, so there is no cycle. This file
+pins the names ``config`` offers from those modules:
+
+* a pinned name missing from ``config`` (or no longer the SAME object the
+  settings module defines) fails, so a move cannot drop an old import address;
+* a name a settings module defines and ``config`` offers, but that is not
+  pinned here, fails, so every move is a deliberate, reviewed pin edit;
+* a settings module that is not in the pin fails, so a new area cannot be
+  added without pinning what it offers.
+
+Modules are discovered by glob (``config_core.py`` and ``*_settings.py``), not
+a hand-kept list; only the NAMES each one offers are pinned.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+from pathlib import Path
+
+import pytest
+
+from athenaeum import config
+
+_PKG = Path(config.__file__).resolve().parent
+
+PINNED: dict[str, tuple[str, ...]] = {
+    # ``logger`` is the one logger both modules share: ``config_core`` names it
+    # ``athenaeum.config`` so records and ``caplog`` filters keep that address.
+    "config_core": (
+        "ACCESS_MIGRATION_GUIDE",
+        "DEFAULT_CACHE_DIR",
+        "DEFAULT_KNOWLEDGE_ROOT",
+        "KNOWN_CONFIG_SECTIONS",
+        "_DEFAULTS",
+        "_NEVER_EXPIRING_REMOVED_CONFIG_KEYS",
+        "_REFUSING_REMOVED_CONFIG_KEYS",
+        "_REMOVED_ACCESS_ENV_VARS",
+        "_REMOVED_ACCESS_YAML_KEYS",
+        "_REMOVED_CONFIG_KEYS",
+        "_REMOVED_CONFIG_KEY_RELEASES",
+        "_REMOVED_CONFIG_VALUES",
+        "_REMOVED_ENV_VARS",
+        "_T",
+        "_env_number",
+        "_load_config_from_disk",
+        "_resolve_positive_int_knob",
+        "find_refusing_removed_config_keys",
+        "find_removed_config_keys",
+        "find_removed_config_values",
+        "find_removed_env_vars",
+        "find_unknown_config_keys",
+        "format_removed_access_refusal",
+        "format_removed_env_notice",
+        "format_removed_key_notice",
+        "logger",
+        "parse_config",
+        "removed_access_settings",
+        "removed_config_keys_in_file",
+        "resolve_cache_dir",
+    ),
+    "recall_settings": (
+        "PUSH_CONTEXT_CARRYOVER_DEFAULT",
+        "PUSH_EXCERPT_CHARS_DEFAULT",
+        "PUSH_EXCERPT_CHARS_MAX",
+        "RECALL_CAP_CEILING_DEFAULT",
+        "RECALL_HYBRID_FTS5_WEIGHT_DEFAULT",
+        "RECALL_HYBRID_GUARD_RANK_DEFAULT",
+        "RECALL_HYBRID_K_DEFAULT",
+        "_RECALL_FLOOR_ENV",
+        "resolve_person_registry_root",
+        "resolve_push_context_carryover",
+        "resolve_push_excerpt_chars",
+        "resolve_push_metrics_enabled",
+        "resolve_push_record_query_terms",
+        "resolve_push_token_budget",
+        "resolve_recall_cap_ceiling",
+        "resolve_recall_hybrid",
+        "resolve_recall_hybrid_fts5_weight",
+        "resolve_recall_hybrid_guard_rank",
+        "resolve_recall_hybrid_k",
+        "resolve_recall_relevance_floor",
+        "resolve_recall_sub_pages_cap",
+        "resolve_search_backend",
+    ),
+}
+
+
+def _discovered_modules() -> list[str]:
+    return sorted(["config_core", *(p.stem for p in _PKG.glob("*_settings.py"))])
+
+
+def _defined_names(module_name: str) -> set[str]:
+    """Names a module defines at top level (functions, classes, assignments)."""
+    tree = ast.parse((_PKG / f"{module_name}.py").read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Assign):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            names.add(node.target.id)
+    return names
+
+
+def test_pin_covers_exactly_the_discovered_modules() -> None:
+    assert sorted(PINNED) == _discovered_modules()
+
+
+@pytest.mark.parametrize("module_name", sorted(PINNED))
+def test_every_pinned_name_is_offered_by_config(module_name: str) -> None:
+    module = importlib.import_module(f"athenaeum.{module_name}")
+    for name in PINNED[module_name]:
+        assert hasattr(module, name), f"{module_name} no longer defines {name}"
+        assert hasattr(config, name), f"athenaeum.config no longer offers {name}"
+        assert getattr(config, name) is getattr(module, name), (
+            f"athenaeum.config.{name} is not the object {module_name} defines"
+        )
+
+
+@pytest.mark.parametrize("module_name", sorted(PINNED))
+def test_config_offers_no_unpinned_name_from_the_module(module_name: str) -> None:
+    module = importlib.import_module(f"athenaeum.{module_name}")
+    offered = {
+        name
+        for name in _defined_names(module_name)
+        if hasattr(config, name) and getattr(config, name) is getattr(module, name)
+    }
+    unpinned = sorted(offered - set(PINNED[module_name]))
+    assert not unpinned, f"config offers names from {module_name} that are not pinned: {unpinned}"
+
+
+def test_pins_have_no_duplicates() -> None:
+    every = [name for names in PINNED.values() for name in names]
+    assert len(every) == len(set(every)), "a name is pinned under two modules"

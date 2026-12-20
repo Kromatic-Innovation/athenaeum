@@ -1263,16 +1263,22 @@ class TestRunRemovedConfigKeys:
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         import athenaeum.librarian as librarian_mod
+        from athenaeum import config as config_mod
 
         monkeypatch.setattr(librarian_mod, "run", lambda **kw: 0)
-        (tmp_path / "athenaeum.yaml").write_text(
-            "librarian:\n  scope_aware_recall_enabled: true\n"
+        # No ignored-only removed key is left in the table since 0.36.0, so
+        # the test registers a stand-in one.
+        monkeypatch.setitem(
+            config_mod._REMOVED_CONFIG_KEYS,
+            "librarian.example_removed_key",
+            "removed for this test; no longer read",
         )
+        (tmp_path / "athenaeum.yaml").write_text("librarian:\n  example_removed_key: true\n")
         rc = main(["run", "--knowledge-root", str(tmp_path), "--dry-run"])
         assert rc == 0
         err = capsys.readouterr().err
         assert "WARNING:" in err
-        assert "librarian.scope_aware_recall_enabled" in err
+        assert "librarian.example_removed_key" in err
         assert "no longer read" in err
 
     def test_no_removed_key_prints_nothing(

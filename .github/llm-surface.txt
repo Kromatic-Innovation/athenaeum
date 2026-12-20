@@ -300,21 +300,21 @@ src/athenaeum/config.py::resolve_embedding_model
 # which reasoning screens run
 src/athenaeum/config.py::resolve_screening
 # which index answers a recall
-src/athenaeum/config.py::resolve_search_backend
+src/athenaeum/recall_settings.py::resolve_search_backend
 # the recall relevance floor
-src/athenaeum/config.py::resolve_recall_relevance_floor
+src/athenaeum/recall_settings.py::resolve_recall_relevance_floor
 # the recall cap ceiling
-src/athenaeum/config.py::resolve_recall_cap_ceiling
+src/athenaeum/recall_settings.py::resolve_recall_cap_ceiling
 # whether recall is hybrid at all
-src/athenaeum/config.py::resolve_recall_hybrid
+src/athenaeum/recall_settings.py::resolve_recall_hybrid
 # the hybrid weighting
-src/athenaeum/config.py::resolve_recall_hybrid_fts5_weight
+src/athenaeum/recall_settings.py::resolve_recall_hybrid_fts5_weight
 # the hybrid guard rank
-src/athenaeum/config.py::resolve_recall_hybrid_guard_rank
+src/athenaeum/recall_settings.py::resolve_recall_hybrid_guard_rank
 # the hybrid candidate count
-src/athenaeum/config.py::resolve_recall_hybrid_k
+src/athenaeum/recall_settings.py::resolve_recall_hybrid_k
 # whether the per-turn topic extractor sees the previous turn (athenaeum#3105)
-src/athenaeum/config.py::resolve_push_context_carryover
+src/athenaeum/recall_settings.py::resolve_push_context_carryover
 # what of the previous turn reaches the topic extractor (athenaeum#3105)
 src/athenaeum/turn_context.py::read_previous_turn
 # the cohesion floor a cluster must clear to be compared

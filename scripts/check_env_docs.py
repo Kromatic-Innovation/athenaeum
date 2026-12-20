@@ -155,8 +155,8 @@ def _scan(text: str) -> set[str]:
     return set(_ENV_RE.findall(text))
 
 
-#: Module-level assignments in ``config.py`` that only NAME retired settings so a
-#: stale config gets a notice. An ``ATHENAEUM_*`` literal inside one is not a
+#: Module-level assignments in ``config.py`` / ``config_core.py`` that only NAME
+#: retired settings so a stale config gets a notice. An ``ATHENAEUM_*`` literal inside one is not a
 #: live variable and must not be listed as one. Mirrored in
 #: ``scripts/gen_config_reference.py`` (the two scripts share no code).
 _REMOVED_SETTINGS_TABLES = frozenset(
@@ -194,7 +194,8 @@ def scan_tree(root: Path) -> set[str]:
     found: set[str] = set()
     for path in root.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
-        if path.name == "config.py":
+        # ``config_core.py`` holds the removed-settings tables since athenaeum#3335.
+        if path.name in ("config.py", "config_core.py"):
             text = _without_removed_settings_tables(text)
         found |= _scan(text)
     return found

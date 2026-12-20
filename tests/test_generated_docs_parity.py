@@ -317,15 +317,19 @@ class TestCoverage:
     def test_every_resolver_in_config_py_is_documented(self) -> None:
         import ast
 
-        src = gen_config_reference.CONFIG_PY.read_text(encoding="utf-8")
-        tree = ast.parse(src)
+        # config.py, config_core.py and every *_settings.py (athenaeum#3335):
+        # a resolver moved out of config.py must still be counted and documented.
+        sources = gen_config_reference.settings_sources()
+        assert {p.name for p in sources} >= {"config.py", "config_core.py"}
         resolver_names = sorted(
             n.name
-            for n in tree.body
+            for source_path in sources
+            for n in ast.parse(source_path.read_text(encoding="utf-8")).body
             if isinstance(n, ast.FunctionDef) and n.name.startswith("resolve_")
         )
         assert len(resolver_names) >= 100, (
-            f"only found {len(resolver_names)} resolve_* functions in config.py — "
+            f"only found {len(resolver_names)} resolve_* functions in config.py, "
+            "config_core.py and the *_settings.py modules — "
             "expected 100+; enumeration may be broken"
         )
         committed = CONFIG_REFERENCE_DOC.read_text(encoding="utf-8")
@@ -335,6 +339,11 @@ class TestCoverage:
         # (rather than an exact `` `name` `` match) covers that shape too.
         missing = [name for name in resolver_names if name not in committed]
         assert not missing, f"resolve_* functions missing from configuration.md: {missing}"
+
+    def test_settings_modules_are_discovered_by_glob(self) -> None:
+        names = {p.name for p in gen_config_reference.settings_sources()}
+        on_disk = {p.name for p in gen_config_reference.CONFIG_PY.parent.glob("*_settings.py")}
+        assert on_disk and on_disk <= names
 
     def test_config_reference_names_the_two_ac2_surfaces(self) -> None:
         committed = CONFIG_REFERENCE_DOC.read_text(encoding="utf-8")
