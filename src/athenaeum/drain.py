@@ -296,7 +296,7 @@ def run_drain(
             discover_raw_files(root, config, reader=content_reader_for(root.parent, config))
         )
     )
-    ledger_path = ledger_path or spend.resolve_ledger_path(config, wiki_root=wiki_root)
+    ledger_path = ledger_path or spend.resolve_ledger_path(config)
 
     # Issue athenaeum#568 (H1): the cumulative dollar ceiling below is only as trustworthy
     # as the ledger it reads. Verify the ledger is writable BEFORE spending a

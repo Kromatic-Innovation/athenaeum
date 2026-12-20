@@ -2025,7 +2025,6 @@ def _propose_via_jev(
             run_type=spend.RUN_TYPE_RERESOLVE,
             provider="jev",
             config=config,
-            wiki_root=wiki_root,
         )
     except Exception:
         log.debug("resolutions: jev spend-ledger write failed", exc_info=True)

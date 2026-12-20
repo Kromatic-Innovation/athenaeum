@@ -116,7 +116,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root, _resolve_wiki_root
+from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import as_store, facade_for
 from athenaeum.storage import local as _local_storage
@@ -169,7 +169,6 @@ def cmd_push_metrics(args: argparse.Namespace) -> int:
         window = args.window if args.window is not None else push_metrics.LIVENESS_WINDOW
         result = push_metrics.check_sidecar_liveness(
             cache_dir=args.cache_dir,
-            wiki_root=_resolve_wiki_root(args),
             window=window,
         )
         if args.json:
@@ -199,7 +198,6 @@ def cmd_push_metrics(args: argparse.Namespace) -> int:
                 since=since,
                 cache_dir=args.cache_dir,
                 exclude_sessions=getattr(args, "exclude_session", None),
-                wiki_root=_resolve_wiki_root(args),
             )
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
@@ -319,9 +317,8 @@ def _cmd_push_metrics_record(args: argparse.Namespace) -> int:
     fixed ``--session-id`` flag with a per-call stdin ``ids`` array if it
     wants to.
 
-    ``--cache-dir`` isolation (issue athenaeum#1512): see
-    :func:`_resolve_record_wiki_root` for why this subcommand resolves its
-    own ``wiki_root`` instead of the shared :func:`_resolve_wiki_root`.
+    The ledger always lives under ``--cache-dir`` (issue athenaeum#1591), so a
+    scratch ``--cache-dir`` isolates the write (issue athenaeum#1512).
     """
     from athenaeum import push_metrics
 
@@ -346,14 +343,12 @@ def _cmd_push_metrics_record(args: argparse.Namespace) -> int:
     if not session_id:
         session_id = push_metrics.resolve_session_id()
 
-    record_wiki_root = _resolve_record_wiki_root(args)
     wrote = push_metrics.record_hook_push(
         session_id,
         ids,
         query=query,
         backend=backend,
         cache_dir=args.cache_dir,
-        wiki_root=record_wiki_root,
     )
     if args.json:
         # athenaeum#1592 AC3: report the resolved destination path so
@@ -363,51 +358,9 @@ def _cmd_push_metrics_record(args: argparse.Namespace) -> int:
         # rather than threaded back out of the write call so a read-only
         # resolution failure can never turn a successful write into a
         # reported failure.
-        path = str(
-            push_metrics.durable_push_records_path(record_wiki_root, cache_dir=args.cache_dir)
-        )
+        path = str(push_metrics.durable_push_records_path(cache_dir=args.cache_dir))
         sys.stdout.write(json.dumps({"wrote": wrote, "path": path}) + "\n")
     return 0
-
-
-def _resolve_record_wiki_root(args: argparse.Namespace) -> Path:
-    """``wiki_root`` resolution for ``push-metrics record`` ONLY (issue
-    athenaeum#1512) — every other ``push-metrics`` subcommand keeps using
-    the shared :func:`athenaeum._cli_shared._resolve_wiki_root`.
-
-    ``durable_push_records_path`` cannot itself tell "the operator typed
-    ``--cache-dir`` to isolate a test/scratch run" apart from "a caller
-    resolved ``cache_dir`` eagerly as part of its own plumbing" — both
-    arrive as a concrete, non-``None`` :class:`Path`. Its ``new_path``
-    branch is governed entirely by ``wiki_root`` / ``--path``, which
-    ``--cache-dir`` does not touch. Left alone, ``--cache-dir <scratch>``
-    with no ``--path`` override resolves ``wiki_root`` to the live default
-    (``~/knowledge/wiki``), and an empty scratch dir makes the legacy
-    branch's ``not legacy_path.exists()`` true — so the "isolated" call
-    writes straight into the real wiki root. That is the exact incident
-    this issue reports (399 rows orphaned by one scratch-dir invocation).
-
-    Chosen semantics ("scope both branches", the issue's own suggested
-    option, judged safer than a refusal here because ``record`` is
-    documented fire-and-forget and must keep exiting 0 — see this
-    subcommand's own docstring): when ``--cache-dir`` was given AND
-    ``--path`` was left at its argparse default (i.e. the operator did not
-    also scope the wiki root away from the live default), root
-    ``wiki_root`` under the SAME explicit ``--cache-dir`` value instead of
-    falling through to the live default. ``.expanduser()`` only (no
-    ``.resolve()``) deliberately matches :func:`athenaeum.config.resolve_cache_dir`
-    exactly, so ``durable_push_records_path``'s ``new_path`` and
-    ``legacy_path`` become the IDENTICAL :class:`Path` in this case — the
-    two-branch check can no longer matter, because there is only one branch
-    left to land in.
-
-    A caller who explicitly passes ``--path`` (to any value, including one
-    that happens to equal the default) is left alone: providing ``--path``
-    at all is treated as an informed, deliberate choice of wiki root.
-    """
-    if args.cache_dir is not None and args.path == DEFAULT_KNOWLEDGE_ROOT:
-        return args.cache_dir.expanduser()
-    return _resolve_wiki_root(args)
 
 
 def _print_tail_row(rec: dict) -> None:
@@ -475,7 +428,6 @@ def _cmd_push_metrics_tail(args: argparse.Namespace) -> int:
 
     records = push_metrics.tail_records(
         cache_dir=args.cache_dir,
-        wiki_root=_resolve_wiki_root(args),
         session_id=getattr(args, "session", None),
         since=since,
         follow=getattr(args, "follow", False),

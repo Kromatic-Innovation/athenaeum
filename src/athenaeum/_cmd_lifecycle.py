@@ -601,13 +601,13 @@ def cmd_spend(args: argparse.Namespace) -> int:
 
     target = _resolved(args.path.expanduser())
     config = load_config(target) if _local_storage.probe(target).exists else None
-    # The wiki the reservation and ledger readers take: the store when one opens over
-    # an existing knowledge root, the path (as before) otherwise.
-    wiki_kw: dict[str, Any] = {"wiki_root": target / "wiki"}
+    # The store the reservation reader takes: the opened one over an existing knowledge
+    # root, else a detached store over the directory (nothing is opened or registered).
+    reservation_store = as_store(target)
     if config is not None:
         opened = _read_store(lambda: facade_for(target, config), None)
         if opened is not None:
-            wiki_kw = {"store": opened}
+            reservation_store = opened
 
     if args.ledger is not None:
         ledger_path = _resolved(args.ledger.expanduser())
@@ -615,7 +615,6 @@ def cmd_spend(args: argparse.Namespace) -> int:
         ledger_path = spend.resolve_ledger_path(
             config,
             cache_dir=_resolved(resolve_cache_dir(args.cache_dir)),
-            **wiki_kw,
         )
 
     try:
@@ -719,8 +718,8 @@ def cmd_spend(args: argparse.Namespace) -> int:
     # ledger. Additive and best-effort, exactly like the budget window above.
     try:
         outstanding = spend.outstanding_reservations(
+            reservation_store,
             cache_dir=_resolved(resolve_cache_dir(args.cache_dir)),
-            **wiki_kw,
         )
     except Exception:  # noqa: BLE001 — additive section, never breaks the report
         outstanding = []

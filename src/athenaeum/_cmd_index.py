@@ -1180,9 +1180,7 @@ def _per_day_limit_reached(store: StorageFacade, config: dict[str, Any]) -> str 
         provider = resolve_provider(config)
     except ProviderConfigError:
         return None
-    return spend.per_day_limit_reached(
-        provider=provider, config=config, wiki_root=store.directory("wiki")
-    )
+    return spend.per_day_limit_reached(provider=provider, config=config, store=store)
 
 
 def _log_spend_limit_once(reason: str, config: dict[str, Any], cache_dir: Path | None) -> None:
@@ -1253,7 +1251,6 @@ def _run_references_only(
     *reported* status for it to log — the determination itself stays
     best-effort and never raises.
     """
-    wiki_dir = store.directory("wiki")
     knowledge_dir = store.directory()
     import json
 
@@ -1279,7 +1276,7 @@ def _run_references_only(
         session,
         cache_dir=args.cache_dir,
         config=load_config(knowledge_dir),
-        wiki_root=wiki_dir,
+        store=store,
     )
     payload = {"command": "session-end", "mode": "references-only"}
     payload.update(status.to_dict())

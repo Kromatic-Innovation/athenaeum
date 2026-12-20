@@ -3058,8 +3058,8 @@ class TestDurableLedgerPath:
             cache_dir
         )
 
-    def test_resolve_ledger_path_with_wiki_root_prefers_override(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    def test_resolve_ledger_path_with_a_store_prefers_override(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_over: Any
     ) -> None:
         # The session/function-scoped isolation fixtures (tests/conftest.py)
         # already pin ATHENAEUM_SPEND_LEDGER for hermeticity; clear it here so
@@ -3069,10 +3069,10 @@ class TestDurableLedgerPath:
         wiki_root.mkdir()
         override = tmp_path / "explicit-override.jsonl"
         config = {"spend": {"ledger_path": str(override)}}
-        assert spend.resolve_ledger_path(config, wiki_root=wiki_root) == override
+        assert spend.resolve_ledger_path(config, store=open_over(tmp_path)) == override
 
     def test_no_split_brain_on_a_fresh_store(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_over: Any
     ) -> None:
         """The production WRITE path (record_spend/record_spend_per_knob_provider,
         as librarian.py calls them) and the production READ path
@@ -3081,8 +3081,8 @@ class TestDurableLedgerPath:
         store's ledger lives, and neither may put it under wiki_root (issue
         athenaeum#1601)."""
         monkeypatch.delenv("ATHENAEUM_SPEND_LEDGER", raising=False)
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
+        wiki_root = tmp_path / "kr" / "wiki"
+        wiki_root.mkdir(parents=True)
         cache_dir = tmp_path / "cache"
 
         usage = TokenUsage()
@@ -3093,7 +3093,7 @@ class TestDurableLedgerPath:
                 run_type="librarian",
                 provider="claude-cli",
                 cache_dir=cache_dir,
-                wiki_root=wiki_root,
+                store=open_over(wiki_root.parent),
             )
             is True
         )
@@ -3102,8 +3102,10 @@ class TestDurableLedgerPath:
         assert (cache_dir / spend.LEDGER_FILENAME).exists()
         assert not (wiki_root / spend.LEDGER_FILENAME).exists()
 
-        # The production read path, with or without wiki_root=, must agree.
-        read_path = spend.resolve_ledger_path(cache_dir=cache_dir, wiki_root=wiki_root)
+        # The production read path, with or without a store, must agree.
+        read_path = spend.resolve_ledger_path(
+            cache_dir=cache_dir, store=open_over(wiki_root.parent)
+        )
         records = spend.read_ledger(read_path)
         assert any(r.get("models") == ["split-brain-probe-model"] for r in records)
 
@@ -3118,6 +3120,32 @@ class TestDurableLedgerPath:
 # record into the cache-dir file and removes the old one, via
 # spend._migrate_legacy_ledger.
 # ---------------------------------------------------------------------------
+
+
+class TestReservationWithoutAStore:
+    """A reservation needs the store whose wiki may hold the legacy ledger (athenaeum#3919)."""
+
+    def test_the_path_resolver_refuses_no_store(self, tmp_path: Path) -> None:
+        with pytest.raises(TypeError):
+            spend.reservation_ledger_path(None, cache_dir=tmp_path / "cache")
+
+    def test_recording_without_a_store_fails_open(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        cache_dir = tmp_path / "cache"
+        with caplog.at_level(logging.WARNING, logger="athenaeum.spend"):
+            wrote = spend.record_reservation(
+                None,
+                batch_id="b-no-store",
+                knob="write",
+                est_input_tokens=1,
+                est_output_tokens=1,
+                est_usd=1.0,
+                cache_dir=cache_dir,
+            )
+        assert wrote is False
+        assert "could not resolve the batch-reservation ledger" in caplog.text
+        assert not cache_dir.exists()
 
 
 class TestReservationLedgerPathMigration:

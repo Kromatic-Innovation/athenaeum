@@ -17,7 +17,8 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import _resolve_wiki_root
+from athenaeum import storage
+from athenaeum._cli_shared import _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 
@@ -32,7 +33,9 @@ def cmd_usage_report(args: argparse.Namespace) -> int:
         since = parse_since(args.since)
 
     report = usage_report.compute_usage_report(
-        cache_dir=args.cache_dir, since=since, wiki_root=_resolve_wiki_root(args)
+        cache_dir=args.cache_dir,
+        since=since,
+        store=storage.as_store(_resolve_knowledge_root(args)),
     )
 
     claim_id = getattr(args, "claim_id", None)

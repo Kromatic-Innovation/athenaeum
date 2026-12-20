@@ -11162,7 +11162,6 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     run_type=ctx.run_type or spend.RUN_TYPE_LIBRARIAN,
                     default_provider=ctx.provider,
                     files_processed=ctx.processed_count,
-                    wiki_root=_wiki_arg(ctx),
                 )
                 open_store(ctx.config, ctx.knowledge_root).snapshot(
                     f"librarian: partial run (interrupted after {ctx.processed_count} "
@@ -11642,7 +11641,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 # spilled a large batch earlier must not then
                                 # spend the rest of the day's allowance
                                 # synchronously as if that batch were free.
-                                wiki_root=_wiki_arg(ctx),
+                                store=_wiki_res(ctx).store,
                             )
                             if _ceiling is not None:
                                 log.error(
@@ -13673,7 +13672,7 @@ def _format_budget_window_spend(ctx: "RunContext") -> str | None:
         is_subscription = (
             spend.ledger_provider(ctx.provider) == spend.PROVIDER_CLAUDE_CLI
         )
-        ledger_path = spend.resolve_ledger_path(ctx.config, wiki_root=_wiki_arg(ctx))
+        ledger_path = spend.resolve_ledger_path(ctx.config)
         today = spend.spend_today(ledger_path, config=ctx.config)
         if is_subscription:
             token_cap = resolve_spend_max_tokens_per_day(ctx.config)
@@ -13917,7 +13916,6 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             run_type=ctx.run_type or spend.RUN_TYPE_LIBRARIAN,
             default_provider=ctx.provider,
             files_processed=ctx.files_processed_count,
-            wiki_root=_wiki_arg(ctx),
         )
         if not _ledger_written and (
             ctx.usage.api_calls > 0 or ctx.usage.total_tokens > 0
@@ -14174,7 +14172,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                     discover_raw_files(_raw_arg(ctx), ctx.config, reader=ctx.content_reader())
                 ),
                 ledger_records=spend.read_ledger(
-                    spend.resolve_ledger_path(ctx.config, wiki_root=_wiki_arg(ctx))
+                    spend.resolve_ledger_path(ctx.config)
                 ),
                 warn_days=resolve_drain_warn_days(ctx.config),
                 this_run_files=ctx.files_processed_count,
@@ -16734,7 +16732,10 @@ def session_end(
         from athenaeum import push_metrics
 
         push_metrics.run_reference_determination(
-            session, cache_dir=cache_dir, config=config, wiki_root=_fwd(wiki_store, wiki_root)
+            session,
+            cache_dir=cache_dir,
+            config=config,
+            store=_storage.resolve_store_arg(_fwd(wiki_store, wiki_root), "wiki_root").store,
         )
 
     # Issue athenaeum#1728: stamp the live-session-guard marker for this session's
@@ -16778,7 +16779,8 @@ def session_end(
     from athenaeum import push_metrics
 
     liveness = push_metrics.check_sidecar_liveness(
-        cache_dir=cache_dir, wiki_root=_fwd(wiki_store, wiki_root)
+        cache_dir=cache_dir,
+        store=_storage.resolve_store_arg(_fwd(wiki_store, wiki_root), "wiki_root").store,
     )
     # athenaeum#1592: STALE is warned exactly like FAIL — a ledger that has
     # stopped advancing is the same "fail loud" case as one whose recent

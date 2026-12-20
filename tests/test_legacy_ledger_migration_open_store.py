@@ -23,6 +23,12 @@ RECORDS = (
     '{"v":1,"state":"reserved","batch_id":"b"}\n'
 )
 
+def _reservation_over_wiki(wiki_root: Path, *, cache_dir: Path) -> Path:
+    """The reservation resolver takes a store: the one whose wiki is *wiki_root*."""
+    store = storage.as_store(wiki_root.parent)
+    return spend.reservation_ledger_path(store, cache_dir=cache_dir)
+
+
 def _reconcile_over_wiki(wiki_root: Path, *, cache_dir: Path) -> Path:
     """The reconcile resolver takes a store: the one whose wiki is *wiki_root*."""
     store = storage.as_store(wiki_root.parent)
@@ -30,7 +36,7 @@ def _reconcile_over_wiki(wiki_root: Path, *, cache_dir: Path) -> Path:
 
 
 _RESERVATION = pytest.param(
-    spend.reservation_ledger_path, spend.RESERVATION_LEDGER_FILENAME, id="reservation"
+    _reservation_over_wiki, spend.RESERVATION_LEDGER_FILENAME, id="reservation"
 )
 CASES = [
     _RESERVATION,
@@ -132,31 +138,3 @@ def test_a_thread_with_no_ambient_caller_still_migrates(
 
     assert errors == []
     _assert_migrated(wiki_root, out[0], filename)
-
-
-# Only the reservation resolver takes a surface: the reconcile resolver takes a store, whose
-# legacy ledger is in its own wiki.
-@pytest.mark.parametrize(("resolve", "filename"), [_RESERVATION])
-def test_a_surface_root_migrates_only_its_own_ledger(
-    tmp_path: Path, resolve: Callable[..., Path], filename: str
-) -> None:
-    """A live store's ``excluded/`` surface passed as the wiki side reads and moves only
-    the surface's legacy ledger, never the main wiki's, and a second call is a no-op."""
-    root = tmp_path / "kr"
-    for sub in ("wiki", "raw", "excluded"):
-        (root / sub).mkdir(parents=True)
-    cache_dir = tmp_path / "cache"
-    cache_dir.mkdir()
-    surface_records = RECORDS.replace('"a"', '"s1"').replace('"b"', '"s2"')
-    (root / "excluded" / filename).write_text(surface_records, encoding="utf-8")
-    (root / "wiki" / filename).write_text(RECORDS, encoding="utf-8")
-
-    with storage.acting_as(storage.Caller.system("cli")):
-        storage.open_facade({"storage": {"history": "none"}}, root)
-        first = resolve(root / "excluded", cache_dir=cache_dir)
-        second = resolve(root / "excluded", cache_dir=cache_dir)
-
-    assert first == second == cache_dir / filename
-    assert first.read_text(encoding="utf-8") == surface_records
-    assert not (root / "excluded" / filename).exists()
-    assert (root / "wiki" / filename).read_text(encoding="utf-8") == RECORDS

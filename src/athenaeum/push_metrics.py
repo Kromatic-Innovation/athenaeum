@@ -536,14 +536,13 @@ def push_records_path(cache_dir: Path | None = None) -> Path:
 
 
 def durable_push_records_path(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     *,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> Path:
     """Always ``<cache_dir>/_push_records.jsonl`` — NEVER ``<wiki_root>/``.
 
-    *store* (or the legacy *wiki_root*) is retained (every caller passes it) but is
+    *store* is retained (every caller passes it) but is
     unused here, so it is not resolved: it
     is no longer a write target, and — since issue athenaeum#2467 removed
     the one-time stranded-ledger warning this function used to emit — it is
@@ -593,13 +592,6 @@ def durable_push_records_path(
     gets committed either way. What the cache dir buys is that the ledger sits
     outside ``knowledge_root`` entirely, which is what athenaeum#749's AC
     actually asks for.
-
-    The athenaeum#1512 *cache_dir*-is-not-an-isolation-signal caveat is now
-    moot here — there is only one branch — but the CLI-layer fix in
-    :func:`athenaeum._cmd_push_metrics._resolve_record_wiki_root` is kept: it
-    is the surface that scopes ``--cache-dir`` for the operator, and this
-    function is no longer the only thing standing between a scratch run and
-    the live store.
     """
     canonical_path = push_records_path(cache_dir)
     return canonical_path
@@ -984,8 +976,7 @@ def record_push(
     record: PushRecord,
     *,
     cache_dir: Path | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
     config: dict[str, Any] | None = None,
 ) -> bool:
     """Append one push record to the durable ledger. Best-effort.
@@ -1003,10 +994,10 @@ def record_push(
     (``record_hook_push``, ``context.record_context_push``, the MCP ``recall`` path)
     wraps this call in its own best-effort guard, so recall is unaffected.
 
-    *wiki_root*, when supplied, routes through
+    *store*, when supplied, routes through
     :func:`durable_push_records_path`. Since issue athenaeum#1591 that
     resolves to the cache dir either way — both branches below now yield the
-    same path, and *wiki_root* is otherwise unused (issue athenaeum#2467
+    same path, and *store* is otherwise unused (issue athenaeum#2467
     removed the stranded-ledger warning it used to enable).
     """
     try:
@@ -1021,8 +1012,8 @@ def record_push(
         if not record.items and not record.skip_reason:
             return False
         path = (
-            durable_push_records_path(store, cache_dir=cache_dir, wiki_root=wiki_root)
-            if store is not None or wiki_root is not None
+            durable_push_records_path(store, cache_dir=cache_dir)
+            if store is not None
             else push_records_path(cache_dir)
         )
         _append_line(path, json.dumps(record.to_dict(), separators=(",", ":")) + "\n")
@@ -1046,8 +1037,7 @@ def record_hook_push(
     query: str = "",
     backend: str = "",
     cache_dir: Path | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
     config: dict[str, Any] | None = None,
 ) -> bool:
     """Route one hook-path push into the durable ledger, tagged :data:`SOURCE_HOOK`
@@ -1136,7 +1126,7 @@ def record_hook_push(
             source=SOURCE_HOOK,
         )
         return record_push(
-            record, cache_dir=cache_dir, store=store, wiki_root=wiki_root, config=config
+            record, cache_dir=cache_dir, store=store, config=config
         )
     except Exception:  # must never break the turn this hook instruments
         log.debug("push-metrics: hook-path push recording failed", exc_info=True)
@@ -1146,8 +1136,7 @@ def record_hook_push(
 def read_push_records(
     cache_dir: Path | None = None,
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
     include_skips: bool = False,
 ) -> list[dict[str, Any]]:
     """Read every push record. Tolerates a torn trailing line; never raises.
@@ -1158,7 +1147,7 @@ def read_push_records(
     liveness, usage) keeps counting only real pushes. Pass
     ``include_skips=True`` -- or use :func:`read_skip_records` -- to see them.
 
-    *wiki_root*, when supplied, resolves via :func:`durable_push_records_path`
+    *store*, when supplied, resolves via :func:`durable_push_records_path`
     — the SAME resolution :func:`record_push` uses, so a read against a given
     store always finds exactly what the matching write produced (never split
     across two locations). Since issue athenaeum#1591 both branches resolve to
@@ -1166,8 +1155,8 @@ def read_push_records(
     matching-resolver construction.
     """
     path = (
-        durable_push_records_path(store, cache_dir=cache_dir, wiki_root=wiki_root)
-        if store is not None or wiki_root is not None
+        durable_push_records_path(store, cache_dir=cache_dir)
+        if store is not None
         else push_records_path(cache_dir)
     )
     rows = _read_jsonl(path)
@@ -1179,14 +1168,13 @@ def read_push_records(
 def read_skip_records(
     cache_dir: Path | None = None,
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
 ) -> list[dict[str, Any]]:
     """Only the skip rows (issue athenaeum#2914), so the skip rate is
     ``len(skips) / (len(skips) + len(pushes))`` over a window."""
     return [
         r
-        for r in read_push_records(cache_dir, store=store, wiki_root=wiki_root, include_skips=True)
+        for r in read_push_records(cache_dir, store=store, include_skips=True)
         if r.get("skip_reason")
     ]
 
@@ -1326,8 +1314,7 @@ class LivenessResult:
 def check_sidecar_liveness(
     *,
     cache_dir: Path | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
     window: int = LIVENESS_WINDOW,
     now: datetime | None = None,
     running_version: str | None = None,
@@ -1439,7 +1426,7 @@ def check_sidecar_liveness(
             installed_version_mtime=installed_version_mtime,
         )
 
-    records = read_push_records(cache_dir, store=store, wiki_root=wiki_root)
+    records = read_push_records(cache_dir, store=store)
     total = len(records)
     if total < window:
         return _result(
@@ -1704,8 +1691,7 @@ def _tail_sort_key(rec: dict[str, Any]) -> datetime:
 def tail_records(
     *,
     cache_dir: Path | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
     session_id: str | None = None,
     since: datetime | None = None,
     follow: bool = False,
@@ -1767,7 +1753,7 @@ def tail_records(
         # (``declared``, ``harness_injected``) is still dropped here, so the
         # contract is unchanged for them.
         all_rows = read_push_records(
-            cache_dir, store=store, wiki_root=wiki_root, include_skips=True
+            cache_dir, store=store, include_skips=True
         )
         refs = read_reference_records(cache_dir)
         new_rows = all_rows[seen_push:]
@@ -1975,10 +1961,8 @@ def _strip_frontmatter(text: str) -> str:
 
 
 def _pushed_page_texts(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     pushed_ids: Sequence[str],
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, str]:
     """Best-effort ``push id -> page prose``, for ids resolvable by FILENAME.
 
@@ -1993,16 +1977,9 @@ def _pushed_page_texts(
     (which would read as "the page says nothing", a different claim).
     """
     wanted = [pid for pid in pushed_ids if pid]
-    if (store is None and wiki_root is None) or not wanted:
+    if store is None or not wanted:
         return {}
-    try:
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-        )
-    except TypeError:
-        # A store argument naming no usable wiki: no content signal, like an unlistable one.
-        return {}
-    files = dir_view(wiki_dir).files
+    files = dir_view(store.directory("wiki")).files
     try:
         names = sorted(meta.key.name for meta in files.list(recursive=False))
     except (OSError, *_STORAGE_REFUSALS):
@@ -2128,8 +2105,7 @@ def determine_references(
     *,
     cache_dir: Path | None = None,
     projects_root: Path | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
 ) -> ReferenceResult | None:
     """Determine which of *session_id*'s pushed ids were referenced afterward.
 
@@ -2145,7 +2121,6 @@ def determine_references(
         cache_dir=cache_dir,
         projects_root=projects_root,
         store=store,
-        wiki_root=wiki_root,
     )[0]
 
 
@@ -2154,8 +2129,7 @@ def _determine_references_with_reason(
     *,
     cache_dir: Path | None = None,
     projects_root: Path | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
 ) -> tuple[ReferenceResult | None, str | None]:
     """:func:`determine_references`, plus WHY it declined when it returns ``None``.
 
@@ -2193,20 +2167,20 @@ def _determine_references_with_reason(
     User-authored text still counts, which is why this must differ from
     ``verify_user_stated`` — see the module docstring.
 
-    *wiki_root* is what makes the content signal available: pushed page text is
+    *store* is what makes the content signal available: pushed page text is
     resolved from it by filename prefix. Without it, only citation can fire.
 
     Returns ``None`` when there are no push records for this session (nothing
     to determine) or the transcript cannot be located (rolled off / never
     existed — an honest "cannot determine", never a fabricated 0 or 1).
 
-    *wiki_root* (issue athenaeum#1591): forwarded to :func:`read_push_records`.
+    *store* (issue athenaeum#1591): forwarded to :func:`read_push_records`.
     """
     from athenaeum.transcript_verify import _iter_session_records, default_projects_root
 
     session_rows = [
         r
-        for r in read_push_records(cache_dir, store=store, wiki_root=wiki_root, include_skips=True)
+        for r in read_push_records(cache_dir, store=store, include_skips=True)
         if r.get("session_id") == session_id
     ]
     records = [r for r in session_rows if not r.get("skip_reason")]
@@ -2248,7 +2222,7 @@ def _determine_references_with_reason(
     author_blob, assistant_blob, echo_blob = split_transcript_text_by_provenance(
         transcript_records
     )
-    page_texts = _pushed_page_texts(store, pushed_ids, wiki_root=wiki_root)
+    page_texts = _pushed_page_texts(store, pushed_ids)
 
     referenced: list[str] = []
     for pid in pushed_ids:
@@ -2338,8 +2312,7 @@ def run_reference_determination_status(
     cache_dir: Path | None = None,
     projects_root: Path | None = None,
     config: dict[str, Any] | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
 ) -> ReferenceDeterminationStatus:
     """Determine + durably record one session's reference outcome, REPORTING why.
 
@@ -2352,7 +2325,7 @@ def run_reference_determination_status(
     ``pending`` in the viewer is no longer indistinguishable from a
     determination that was never attempted.
 
-    *wiki_root* (issue athenaeum#1591): forwarded to :func:`determine_references`
+    *store* (issue athenaeum#1591): forwarded to :func:`determine_references`
     for the push-records read half only — the reference-determination WRITE
     below stays under *cache_dir* (``_push_references.jsonl`` is not one of
     the artifacts §5.2's table names for relocation).
@@ -2377,7 +2350,6 @@ def run_reference_determination_status(
             cache_dir=cache_dir,
             projects_root=projects_root,
             store=store,
-            wiki_root=wiki_root,
         )
         if result is None:
             outcome = (
@@ -2432,8 +2404,7 @@ def run_reference_determination(
     cache_dir: Path | None = None,
     projects_root: Path | None = None,
     config: dict[str, Any] | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
 ) -> ReferenceResult | None:
     """Determine + durably record one session's reference outcome. Best-effort.
 
@@ -2452,7 +2423,6 @@ def run_reference_determination(
         projects_root=projects_root,
         config=config,
         store=store,
-        wiki_root=wiki_root,
     ).result
 
 
@@ -2609,8 +2579,7 @@ def compute_baseline(
     cache_dir: Path | None = None,
     repo_root: Path | None = None,
     exclude_sessions: Iterable[str] | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
 ) -> BaselineWindow:
     """Compute the push-precision baseline over ``[since, now]``.
 
@@ -2644,13 +2613,13 @@ def compute_baseline(
     (issue athenaeum#987); a value matching zero or more-than-one known
     session ids raises ``ValueError`` rather than silently excluding nothing.
 
-    *wiki_root* (issue athenaeum#1591): forwarded to :func:`read_push_records`
+    *store* (issue athenaeum#1591): forwarded to :func:`read_push_records`
     for the push-records half of this window. The reference-determination
     ledger (``_push_references.jsonl``) is a separate artifact §5.2's table
     does not name, so it keeps resolving under *cache_dir* unchanged.
     """
     now = datetime.now(tz=timezone.utc)
-    all_rows = read_push_records(cache_dir, store=store, wiki_root=wiki_root, include_skips=True)
+    all_rows = read_push_records(cache_dir, store=store, include_skips=True)
     pushes = [r for r in all_rows if not r.get("skip_reason")]
     skips = [r for r in all_rows if r.get("skip_reason")]
     refs = _read_jsonl(reference_records_path(cache_dir))
@@ -2873,8 +2842,7 @@ def sample_sessions(
     *,
     seed: int | None = None,
     exclude_sessions: Iterable[str] | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
 ) -> list[str]:
     """Return up to *n* distinct session ids from the push-records ledger.
 
@@ -2887,10 +2855,10 @@ def sample_sessions(
     synthetic session ids are removed from the sampling pool entirely, so an
     excluded session can never be drawn into the sample.
 
-    *wiki_root* (issue athenaeum#1591): forwarded to :func:`read_push_records`.
+    *store* (issue athenaeum#1591): forwarded to :func:`read_push_records`.
     """
     exclude_set = {s for s in (exclude_sessions or ()) if s}
-    records = read_push_records(cache_dir, store=store, wiki_root=wiki_root)
+    records = read_push_records(cache_dir, store=store)
     sessions = sorted(
         {
             sid
@@ -2996,12 +2964,11 @@ def _policy_set_bounds(pushed_count: int, candidate_pool_size: int) -> dict[str,
 def build_coverage_worksheet(
     *,
     n: int,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     cache_dir: Path | None = None,
     seed: int | None = None,
     search_backend: str = "fts5",
     exclude_sessions: Iterable[str] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> dict[str, Any]:
     """Build the coverage-audit worksheet payload for *n* sampled sessions.
 
@@ -3048,10 +3015,8 @@ def build_coverage_worksheet(
     more-than-one known session ids raises ``ValueError`` rather than
     silently excluding nothing.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    records = read_push_records(cache_dir, store=store, wiki_root=wiki_root)
+    wiki_dir = store.directory("wiki")
+    records = read_push_records(cache_dir, store=store)
     known_session_ids = {
         sid for r in records if isinstance(sid := r.get("session_id"), str) and sid
     }
@@ -3063,7 +3028,7 @@ def build_coverage_worksheet(
         records = [r for r in records if r.get("session_id") not in exclude_set]
 
     session_ids = sample_sessions(
-        cache_dir, n, seed=seed, exclude_sessions=exclude_set, store=store, wiki_root=wiki_root
+        cache_dir, n, seed=seed, exclude_sessions=exclude_set, store=store
     )
 
     by_session: dict[str, list[dict[str, Any]]] = {sid: [] for sid in session_ids}

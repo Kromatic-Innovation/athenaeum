@@ -93,11 +93,11 @@ class TestUsageReportStoreForwarding:
         )
         assert len(seen) == 1 and isinstance(seen[0], StorageFacade)
 
-    def test_a_surface_location_forwards_the_folder(
+    def test_a_surface_location_still_forwards_the_store(
         self, wiki: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Pages and usage come from the same wiki: a surface's folder is forwarded as a
-        path, because the store alone would drop that location."""
+        """The usage ledgers live in the cache dir whatever the location, so a surface scan
+        forwards the same store a default-wiki scan does."""
         store = _wiki_store(wiki)
         surface = wiki.parent / "excluded"
         surface.mkdir()
@@ -110,7 +110,7 @@ class TestUsageReportStoreForwarding:
             now=_NOW,
             cache_dir=wiki.parent / "cache",
         )
-        assert seen == [surface]
+        assert seen == [store]
         assert [e.uid for e in found] == ["uids"]
 
     def test_the_nightly_drain_forwards_its_store(

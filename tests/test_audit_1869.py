@@ -326,19 +326,19 @@ class TestSpendCeilingEnforcement:
         for _path, reason in report.skipped:
             assert "spend ceiling reached" in reason
 
-    def test_wiki_root_passed_to_ceiling_check_only_on_the_batch_path(
+    def test_store_passed_to_ceiling_check_only_on_the_batch_path(
         self, wiki: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Issue athenaeum#1147: outstanding batch reservations only exist on
         the batch submit path — ``ceiling_tripped``'s own docstring says
-        *wiki_root* should be omitted everywhere else so behaviour matches
+        *store* should be omitted everywhere else so behaviour matches
         every pre-athenaeum#1147 / non-batch caller byte-for-byte.
         """
         self._three_pages(wiki)
-        seen_wiki_roots: list[Any] = []
+        seen_stores: list[Any] = []
 
         def _fake_ceiling_tripped(usage: Any, *, provider: Any, **kwargs: Any) -> None:
-            seen_wiki_roots.append(kwargs.get("wiki_root"))
+            seen_stores.append(kwargs.get("store"))
             return None
 
         monkeypatch.setattr("athenaeum.spend.ceiling_tripped", _fake_ceiling_tripped)
@@ -356,11 +356,12 @@ class TestSpendCeilingEnforcement:
             )
         )
 
-        seen_wiki_roots.clear()
+        seen_stores.clear()
         build_audit_report(_wiki_store(wiki), client=client, model="m", use_batch=False)
-        assert seen_wiki_roots
-        assert all(w is None for w in seen_wiki_roots)
+        assert seen_stores
+        assert all(w is None for w in seen_stores)
 
-        seen_wiki_roots.clear()
-        build_audit_report(_wiki_store(wiki), client=client, model="m", use_batch=True)
-        assert seen_wiki_roots == [wiki]
+        seen_stores.clear()
+        store = _wiki_store(wiki)
+        build_audit_report(store, client=client, model="m", use_batch=True)
+        assert seen_stores == [store]

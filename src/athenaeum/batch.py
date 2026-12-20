@@ -373,7 +373,7 @@ class _SpendReservation:
     the third.
     """
 
-    store: storage.StoreArg
+    store: storage.StorageFacade
     config: dict[str, object] | None
     cache_dir: Path | None = None
 
@@ -533,7 +533,7 @@ def _estimate_batch_tokens(
     requests: list[BatchRequest],
     *,
     config: dict[str, object] | None,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     cache_dir: Path | None = None,
 ) -> tuple[int, int, str | None]:
     """Estimate ``(input, output, model)`` for an assembled batch (AC2).
@@ -1378,9 +1378,7 @@ def process_batch_run(
     )
     # Issue athenaeum#1147: one reservation recorder for the whole run, shared by
     # both phase submits and by the collect path.
-    reservation = _SpendReservation(
-        store=wiki_arg, config=config, cache_dir=effective_cache_dir
-    )
+    reservation = _SpendReservation(store=store, config=config, cache_dir=effective_cache_dir)
     from athenaeum.config import resolve_owner
     from athenaeum.storage import load_config
 
@@ -1663,7 +1661,7 @@ def process_batch_run(
             # Issue athenaeum#1147 AC4/AC7: the athenaeum#483 pre-submit check is
             # PRESERVED, not replaced — it simply now counts committed
             # in-flight cost as well as this run's own accrual.
-            store=wiki_arg,
+            store=store,
             cache_dir=effective_cache_dir,
         )
     )
@@ -2219,7 +2217,7 @@ def process_batch_run(
             usage,
             provider=provider,
             config=config,
-            store=wiki_arg,
+            store=store,
             cache_dir=effective_cache_dir,
         )
     )
@@ -3300,7 +3298,6 @@ def collect_pending_batches(
     """
     wiki_res = storage.Resolved(store, location)
     wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _wiki_arg(wiki_res, wiki_dir)
     # athenaeum#3919: the knowledge root's store when the wiki is the default one of a store
     # rooted at the wiki's parent. A wiki given as a bare path is a detached store rooted at
     # the wiki itself, so its parent stays a path and nothing is read from the wrong directory.
@@ -3314,9 +3311,7 @@ def collect_pending_batches(
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
     )
-    reservation = _SpendReservation(
-        store=wiki_arg, config=config, cache_dir=effective_cache_dir
-    )
+    reservation = _SpendReservation(store=store, config=config, cache_dir=effective_cache_dir)
     out = BatchCollectResult()
     relevance_policy: RelevancePolicy | None = None  # athenaeum#2644, loaded lazily
     handles = batch_state.load(effective_cache_dir)

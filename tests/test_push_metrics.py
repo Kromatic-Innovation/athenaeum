@@ -2272,17 +2272,17 @@ class TestDurablePushRecordsPath:
         assert push_metrics.record_push(record, cache_dir=cache_dir) is True
         assert (cache_dir / push_metrics.PUSH_RECORDS_FILENAME).exists()
 
-    def test_record_push_with_wiki_root_never_writes_into_the_corpus(
-        self, tmp_path: Path
+    def test_record_push_with_a_store_never_writes_into_the_corpus(
+        self, tmp_path: Path, store: Any
     ) -> None:
-        """Issue athenaeum#1591 AC1, at the production WRITE path: passing
-        ``wiki_root=`` — which every production caller does — must put nothing
-        under it. This is the test the observed incident would have failed:
-        112 telemetry rows accrued at ``<wiki_root>/_push_records.jsonl`` and a
+        """Issue athenaeum#1591 AC1, at the production WRITE path: passing a
+        store — which every production caller does — must put nothing under its
+        wiki. This is the test the observed incident would have failed:
+        112 telemetry rows accrued at ``<wiki>/_push_records.jsonl`` and a
         librarian run committed them into the knowledge corpus."""
-        wiki_root = tmp_path / "wiki"
+        wiki_root = store.directory("wiki")
         wiki_root.mkdir()
-        cache_dir = tmp_path / "cache"
+        cache_dir = _cache_outside(tmp_path)
         record = push_metrics.build_push_record(
             session_id="s1",
             query="q",
@@ -2291,9 +2291,9 @@ class TestDurablePushRecordsPath:
                 ("p.md", {}, push_metrics.estimate_tokens("snip")),
             ]
         )
-        assert push_metrics.record_push(record, cache_dir=cache_dir, wiki_root=wiki_root) is True
+        assert push_metrics.record_push(record, cache_dir=cache_dir, store=store) is True
         assert (cache_dir / push_metrics.PUSH_RECORDS_FILENAME).exists()
-        assert list(wiki_root.iterdir()) == [], "nothing may be written under wiki_root"
+        assert list(wiki_root.iterdir()) == [], "nothing may be written under the wiki"
 
     def test_empty_wiki_path_never_captures_resolution(self, tmp_path: Path) -> None:
         """Issue athenaeum#1512 AC3 held that an EMPTY
@@ -2319,13 +2319,6 @@ class TestDurablePushRecordsPath:
         how one scratch invocation orphaned 399 rows. It is now isolated by
         construction — ``cache_dir`` is the only input that can affect the
         answer.
-
-        The CLI-layer fix in ``_resolve_record_wiki_root`` is deliberately
-        retained (see ``test_push_metrics_cli.py::
-        test_cache_dir_alone_does_not_leak_into_the_live_wiki_root``): it
-        scopes ``--cache-dir`` for every push-metrics surface, and this
-        function should not be the only thing standing between a scratch run
-        and the live store.
         """
         would_be_live_wiki_root = tmp_path / "wiki"
         would_be_live_wiki_root.mkdir()
@@ -2337,28 +2330,26 @@ class TestDurablePushRecordsPath:
 
         assert resolved == scratch_cache_dir / push_metrics.PUSH_RECORDS_FILENAME
 
-    def test_no_split_brain_on_a_fresh_store(self, tmp_path: Path) -> None:
+    def test_no_split_brain_on_a_fresh_store(self, tmp_path: Path, store: Any) -> None:
         """The production WRITE path (record_push, as mcp_server.py calls it)
         and the production READ path (read_push_records, as
         build_coverage_worksheet/compute_baseline/determine_references call
         it) must agree on where a fresh store's ledger lives — issue
         athenaeum#980 AC4, now trivially true in both directions because
         athenaeum#1591 left exactly one location."""
-        wiki_root = tmp_path / "wiki"
-        wiki_root.mkdir()
-        cache_dir = tmp_path / "cache"
+        cache_dir = _cache_outside(tmp_path)
         record = push_metrics.build_push_record(
             session_id="split-brain-probe-session",
             query="q",
             backend="fts5",
             hits=[("p.md", {}, push_metrics.estimate_tokens("snip"))],
         )
-        assert push_metrics.record_push(record, cache_dir=cache_dir, wiki_root=wiki_root) is True
+        assert push_metrics.record_push(record, cache_dir=cache_dir, store=store) is True
 
-        records = push_metrics.read_push_records(cache_dir, wiki_root=wiki_root)
+        records = push_metrics.read_push_records(cache_dir, store=store)
         assert any(r.get("session_id") == "split-brain-probe-session" for r in records)
 
-        # And a reader that forgets wiki_root= now sees the SAME rows rather
+        # And a reader that forgets the store now sees the SAME rows rather
         # than an empty ledger — the split-brain shape is gone, not merely
         # avoided by every caller remembering to pass the same argument.
         assert push_metrics.read_push_records(cache_dir) == records

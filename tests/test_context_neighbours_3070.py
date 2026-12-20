@@ -437,7 +437,7 @@ class TestPerTurnPath:
     def _ledger(self, s: Store) -> list[dict]:
         from athenaeum.push_metrics import read_push_records
 
-        return read_push_records(wiki_root=s.wiki, cache_dir=s.cache)
+        return read_push_records( cache_dir=s.cache)
 
     def test_per_turn_push_carries_the_block_by_default(self, tmp_path: Path) -> None:
         s = _wide_store(tmp_path)

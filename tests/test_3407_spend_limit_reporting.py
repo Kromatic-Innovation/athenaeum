@@ -124,17 +124,18 @@ class TestDrainStopNoteCountsReservations:
     def test_in_flight_reservations_alone_trigger_the_note(self, tmp_path: Path) -> None:
         from athenaeum.drain import per_day_limit_stop_note
 
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        # The knowledge root sits beside, not around, the machine-local cache and ledger.
+        (tmp_path / "kr" / "wiki").mkdir(parents=True)
+        store = _store(tmp_path / "kr")
         ledger = tmp_path / "ledger.jsonl"
         ts = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         ledger.write_text(
             f'{{"ts": "{ts}", "provider": "anthropic", "estimated_cost_usd": 5.0}}\n',
             encoding="utf-8",
         )
-        assert per_day_limit_stop_note({}, ledger, wiki) is None
+        assert per_day_limit_stop_note({}, ledger, store) is None
         spend.record_reservation(
-            wiki,
+            store,
             batch_id="b1",
             knob="k",
             est_input_tokens=1,
@@ -142,10 +143,10 @@ class TestDrainStopNoteCountsReservations:
             est_usd=16.0,
             cache_dir=None,
         )
-        note = per_day_limit_stop_note({}, ledger, wiki)
+        note = per_day_limit_stop_note({}, ledger, store)
         assert note is not None
         assert "per-day dollar limit stopped it" in note
         assert "$21.00 spent today" in note
         assert "$16.00 committed in flight" in note
-        # Without the wiki root the reservation is invisible (the old behaviour).
+        # Without the store the reservation is invisible (the old behaviour).
         assert per_day_limit_stop_note({}, ledger) is None
