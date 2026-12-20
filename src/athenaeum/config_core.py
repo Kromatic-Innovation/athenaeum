@@ -784,3 +784,13 @@ def _resolve_optional_positive_number(
                 if value is not None and value > 0:
                     return value
     return None
+
+
+def _structured_upsert_str_list(raw: object) -> tuple[str, ...]:
+    if not isinstance(raw, list):
+        return ()
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item.strip() and item.strip() not in out:
+            out.append(item.strip())
+    return tuple(out)

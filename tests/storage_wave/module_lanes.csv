@@ -130,6 +130,7 @@ intake,wb14-intake
 intake_audit,wb14-intake
 intake_check,wb29-uncovered-modules
 intake_destination,wb14-intake
+intake_settings,wa1-config
 killswitch,wb23-spend-batch
 layout_migrate,wb21-storage-ops
 librarian,wl1-wl3-librarian
@@ -161,6 +162,7 @@ page_recompile_plan,wb12-page-recompile
 page_recompile_queue,wb12-page-recompile
 page_recompile_undo,wb12-page-recompile
 page_relations,wb13-page-structure
+page_settings,wa1-config
 parked_recovery,wb15-raw-recovery
 pending_merges,wb04-pending-merges
 pending_merges_pii,wb04-pending-merges
