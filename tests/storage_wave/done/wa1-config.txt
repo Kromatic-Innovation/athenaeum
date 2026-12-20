@@ -3,9 +3,12 @@ _cmd_schema
 attribution_settings
 config
 config_core
+decision_settings
 entity_schema
 init
+owner_settings
 recall_settings
 receipt_settings
+run_settings
 schema_migrate
 schema_text
