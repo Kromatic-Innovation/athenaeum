@@ -43,6 +43,7 @@ anything under ``~/knowledge``.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -65,6 +66,13 @@ from tests.evals.corpus import build_corpus, load_redundant_clusters
 BARE = "project-keelbridge"
 QUALIFIED = "project-keelbridge-rollout"
 TEAM = "team-keelbridge-desk"
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store over exactly the *wiki* folder (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(wiki, "wiki_root").store
 
 
 def _assert_disposable(root: Path) -> None:
@@ -102,7 +110,7 @@ def _pairs(wiki_root: Path) -> set[frozenset[str]]:
     """Proposed pairs as ``{frozenset({uid, uid})}``, keyed on page stems."""
     return {
         frozenset({s.bare_path.stem, s.qualified_path.stem})
-        for s in scan_qualified_name_splits(wiki_root)
+        for s in scan_qualified_name_splits(_wiki_store(wiki_root))
     }
 
 
@@ -224,7 +232,7 @@ class TestClusterBVerdict:
 class TestTheProposalIsQueuedAndNeverAutoApplied:
     def test_it_reaches_list_pending_merges_unresolved(self, core_wiki: Path) -> None:
         """AC2. ``docs/north-star.md`` §2.8 -- evals grade PROPOSALS."""
-        propose_qualified_name_merges(core_wiki)
+        propose_qualified_name_merges(_wiki_store(core_wiki))
         merges = list_pending_merges(core_wiki / "_pending_merges.md")
         ours = [
             m
@@ -240,7 +248,7 @@ class TestTheProposalIsQueuedAndNeverAutoApplied:
     def test_no_page_is_touched_by_proposing(self, core_wiki: Path) -> None:
         """The proposal is inert until a human resolves it."""
         before = {p.name: p.read_bytes() for p in sorted(core_wiki.glob("*.md"))}
-        propose_qualified_name_merges(core_wiki)
+        propose_qualified_name_merges(_wiki_store(core_wiki))
         after = {
             p.name: p.read_bytes()
             for p in sorted(core_wiki.glob("*.md"))
@@ -282,11 +290,11 @@ class TestTheProposalIsQueuedAndNeverAutoApplied:
         config = {"storage": {"mapping": {"project": "excluded"}}}
         with_policy = {
             frozenset({s.bare_path.stem, s.qualified_path.stem})
-            for s in scan_qualified_name_splits(core_wiki, config=config)
+            for s in scan_qualified_name_splits(_wiki_store(core_wiki), config=config)
         }
         assert frozenset({BARE, QUALIFIED}) not in with_policy
 
-        counts = propose_qualified_name_merges(core_wiki, config=config)
+        counts = propose_qualified_name_merges(_wiki_store(core_wiki), config=config)
         assert counts["queued"] == 0
         assert not (core_wiki / "_pending_merges.md").exists()
 
@@ -306,7 +314,7 @@ class TestTheProposalIsQueuedAndNeverAutoApplied:
         (core_wiki / f"{BARE}.md").rename(core_wiki / f"{long_stem}.md")
         (core_wiki / f"{QUALIFIED}.md").rename(core_wiki / f"{long_stem}-rollout.md")
 
-        counts = propose_qualified_name_merges(core_wiki)
+        counts = propose_qualified_name_merges(_wiki_store(core_wiki))
         assert counts["splits"] >= 1
         assert counts["unfoldable"] >= 1
         assert counts["splits"] == counts["queued"] + counts["unfoldable"]
@@ -429,7 +437,7 @@ class TestRetrievalAfterTheVerdictIsEnacted:
             "fixture changed and this eval needs re-pinning, not patching"
         )
 
-        propose_qualified_name_merges(small_wiki)
+        propose_qualified_name_merges(_wiki_store(small_wiki))
         merges_path = small_wiki / "_pending_merges.md"
         merge_id = next(
             m["id"]
@@ -455,7 +463,7 @@ class TestRetrievalAfterTheVerdictIsEnacted:
         """The team page is a standing staffing arrangement that outlives the
         programme. Enacting the merge must not touch it."""
         team_before = (small_wiki / f"{TEAM}.md").read_bytes()
-        propose_qualified_name_merges(small_wiki)
+        propose_qualified_name_merges(_wiki_store(small_wiki))
         merges_path = small_wiki / "_pending_merges.md"
         merge_id = next(
             m["id"]

@@ -79,7 +79,7 @@ def _unresolved(wiki: Path) -> list:
 
 def _scan(wiki: Path, config: dict | None = None) -> dict:
     return resolve_name_collisions(
-        wiki, auto_merge=False, dry_run=False, config=config
+        _wiki_store(wiki), auto_merge=False, dry_run=False, config=config
     )
 
 
@@ -129,7 +129,7 @@ class TestNameCollisionScanHonoursPriorRulings:
         )["ok"]
         ingest_resolved_merges(merges)
 
-        counts = resolve_name_collisions(wiki, auto_merge=False, dry_run=True)
+        counts = resolve_name_collisions(_wiki_store(wiki), auto_merge=False, dry_run=True)
         assert counts["ruled_out"] == 1
         assert counts["queued"] == 0
         assert counts["ambiguous"] == 0
@@ -259,13 +259,13 @@ class TestArchivedProposalsAreNotReproposed:
         wiki = tmp_path / "wiki"
         _page(wiki, "orca.md", name="ORCA")
         qualified = _page(wiki, "orca-coaching.md", name="ORCA (coaching)")
-        assert propose_qualified_name_merges(wiki)["queued"] == 1
+        assert propose_qualified_name_merges(_wiki_store(wiki))["queued"] == 1
         # The qualified-name scan stores its own (higher) fixed confidence,
         # so the floor that retires it has to clear that instead.
         self._archive(wiki, floor=1.0)
         assert _unresolved(wiki) == []
 
-        assert propose_qualified_name_merges(wiki)["ruled_out"] == 1
+        assert propose_qualified_name_merges(_wiki_store(wiki))["ruled_out"] == 1
         assert _unresolved(wiki) == []
 
         # ...until a source changes.
@@ -273,7 +273,7 @@ class TestArchivedProposalsAreNotReproposed:
             qualified.read_text(encoding="utf-8") + "\nNew material.\n",
             encoding="utf-8",
         )
-        assert propose_qualified_name_merges(wiki)["queued"] == 1
+        assert propose_qualified_name_merges(_wiki_store(wiki))["queued"] == 1
 
     def test_archived_block_with_no_digest_keeps_binding(
         self, colliding_wiki: Path
