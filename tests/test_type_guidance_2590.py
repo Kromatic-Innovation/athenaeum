@@ -276,12 +276,9 @@ class TestNotPages:
             "---\nuid: abc12345\ntype: recipe\nname: Lemon Tart\n---\n\n" + _BODY,
             encoding="utf-8",
         )
-        # page_description's walker takes the store (athenaeum#3919); audit's still a path.
-        for walker, arg in (
-            (audit.discover_wiki_pages, wiki),
-            (page_description.discover_wiki_pages, _store(tmp_path)),
-        ):
-            names = [p.name for p in walker(arg)]
+        # Both walkers take the store (athenaeum#3919).
+        for walker in (audit.discover_wiki_pages, page_description.discover_wiki_pages):
+            names = [p.name for p in walker(_store(tmp_path))]
             assert "lemon-tart.md" in names
             assert not [n for n in names if n.startswith(("_type-guidance-", "_entity-template-"))]
         index = load_entity_index(wiki, reader=content_reader)
