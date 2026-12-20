@@ -4242,7 +4242,7 @@ def resolve_merge(
             from athenaeum.contact_record_fold import fold_contact_records_after_merge
 
             contact_fold = fold_contact_records_after_merge(
-                root.parent,
+                storage.as_store(root.parent),
                 contact_fold_pairs,
                 absorbed_page_types=contact_fold_types,
             )

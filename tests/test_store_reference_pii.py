@@ -68,11 +68,10 @@ def test_pii_verdicts_take_a_store(store: Any, wiki: Path, tmp_path: Path) -> No
             lock=lock,
         )
     assert entry.verdict == CLASS_NOT_PII_ALIAS
-    for target in (store, wiki):
-        assert lookup_not_pii_verdict(target, page_id="auto-example-ssh", value=VALUE) is not None
-        assert is_marked_not_pii(target, page_id="auto-example-ssh", value=VALUE)
-        assert VALUE in load_not_pii_allowlist(target)
-    assert ledger_scan_exclusions(store) == ledger_scan_exclusions(wiki) != []
+    assert lookup_not_pii_verdict(store, page_id="auto-example-ssh", value=VALUE) is not None
+    assert is_marked_not_pii(store, page_id="auto-example-ssh", value=VALUE)
+    assert VALUE in load_not_pii_allowlist(store)
+    assert ledger_scan_exclusions(store) != []
     assert not is_marked_not_pii(store, page_id="other", value=VALUE)
 
 

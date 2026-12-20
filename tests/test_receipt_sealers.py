@@ -812,6 +812,22 @@ class TestReceiptsVerifyCli:
         assert payload["unsealed"] == [{"month": MONTH, "start_line": 3, "end_line": 3}]
         assert secret not in json.dumps(payload)
 
+    def test_verify_opens_no_store_so_an_invalid_storage_config_does_not_stop_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """A read-only verb reads through the root's detached store (athenaeum#3919)."""
+        from athenaeum.cli import main
+        from athenaeum.storage import StorageConfigError
+
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            raise StorageConfigError("invalid storage configuration (test)")
+
+        knowledge_root, _key = self._fixture(tmp_path, "zzsecretzz")
+        monkeypatch.setattr("athenaeum._cmd_receipts.facade_for", refuse)
+        monkeypatch.setattr("athenaeum.storage.facade_for", refuse)
+        assert main(["receipts", "verify", "--path", str(knowledge_root)]) == 3
+        assert "1 verified, 1 failed, 1 unsealed range(s)" in capsys.readouterr().out
+
     def test_verify_runs_with_no_credential_and_no_op_binary(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:

@@ -98,6 +98,34 @@ class TestNotPiiDirection:
         assert found is not None
         assert found.verdict == CLASS_NOT_PII_ALIAS
 
+    def test_surface_verdict_lands_in_the_surface_not_the_default_wiki(
+        self, tmp_path: Path
+    ) -> None:
+        """A surface wiki's not-PII verdict stays in that surface (athenaeum#3919)."""
+        for d in ("wiki", "raw", "excluded"):
+            (tmp_path / d).mkdir()
+        store = _store(tmp_path)
+
+        with RunLock(tmp_path) as lock:
+            record_not_pii(
+                store,
+                location="excluded",
+                page_id="auto-example-ssh",
+                value=SYNTHETIC_ALIAS_VALUE,
+                verdict_class=CLASS_NOT_PII_ALIAS,
+                decided_by="human:test",
+                lock=lock,
+            )
+
+        assert list((tmp_path / "excluded" / "_verdicts").glob("*.jsonl"))
+        assert not (tmp_path / "wiki" / "_verdicts").exists()
+        assert is_marked_not_pii(
+            store, page_id="auto-example-ssh", value=SYNTHETIC_ALIAS_VALUE, location="excluded"
+        )
+        assert SYNTHETIC_ALIAS_VALUE in load_not_pii_allowlist(store, location="excluded")
+        assert not is_marked_not_pii(store, page_id="auto-example-ssh", value=SYNTHETIC_ALIAS_VALUE)
+        assert load_not_pii_allowlist(store) == {}
+
     def test_ledger_readers_hand_iter_live_entries_the_store(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -138,7 +166,7 @@ class TestNotPiiDirection:
         wiki_root.mkdir(parents=True)
 
         assert not is_marked_not_pii(
-            wiki_root, page_id="auto-example-page", value=SYNTHETIC_ALIAS_VALUE
+            _wiki_store(wiki_root), page_id="auto-example-page", value=SYNTHETIC_ALIAS_VALUE
         )
 
         with RunLock(knowledge_root) as lock:
@@ -152,7 +180,7 @@ class TestNotPiiDirection:
             )
 
         assert is_marked_not_pii(
-            wiki_root, page_id="auto-example-page", value=SYNTHETIC_ALIAS_VALUE
+            _wiki_store(wiki_root), page_id="auto-example-page", value=SYNTHETIC_ALIAS_VALUE
         )
 
     def test_record_not_pii_rejects_is_pii_class(self, tmp_path: Path) -> None:
@@ -248,11 +276,13 @@ class TestNotPiiDirection:
 
 
 class TestIsPiiDirection:
-    def test_refuses_without_off_corpus_configured(self) -> None:
+    def test_refuses_without_off_corpus_configured(self, tmp_path: Path) -> None:
+        (tmp_path / "wiki").mkdir()
         result = record_is_pii(
             page_id="auto-example-client-page",
             value=SYNTHETIC_PERSONAL_VALUE,
             decided_by="human:test",
+            store=_store(tmp_path),
         )
         assert result == {"ok": False, "error_code": "erasure_class_refused", "pair": None}
 

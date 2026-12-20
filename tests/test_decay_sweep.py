@@ -162,11 +162,13 @@ def wiki_with_bucket_pages(tmp_path: Path) -> Path:
 class TestDiscoverDailyBucketPages:
     def test_finds_only_daily_bucket_pages(self, wiki_with_bucket_pages: Path) -> None:
         wiki = wiki_with_bucket_pages / "wiki"
-        found = {p.name for p in discover_daily_bucket_pages(wiki)}
+        found = {p.name for p in discover_daily_bucket_pages(_wiki_store(wiki))}
         assert found == {"status-monday.md", "status-open.md", "status-future.md"}
 
     def test_missing_wiki_root_is_empty(self, tmp_path: Path) -> None:
-        assert discover_daily_bucket_pages(tmp_path / "nonexistent") == []
+        from athenaeum.storage import as_store
+
+        assert discover_daily_bucket_pages(as_store(tmp_path / "nonexistent")) == []
 
 
 class TestBuildSweepReport:
@@ -753,7 +755,7 @@ def test_archive_with_a_held_untracked_page_completes_and_never_commits_it(
 
     monkeypatch.setitem(git_backend._RAW_HOLDS, root.resolve(), hold)
     result = archive_via_two_commit_git_rm(
-        root,
+        _root_store(root),
         ["wiki/a.md", "raw/held.md"],
         snapshot_message="snap",
         archive_message="archive",
@@ -773,23 +775,18 @@ def test_archive_with_a_held_untracked_page_completes_and_never_commits_it(
 
 
 class TestStoreReferenceArguments:
-    """``build_sweep_report`` and ``discover_daily_bucket_pages`` take a store or a directory."""
+    """``build_sweep_report`` and ``discover_daily_bucket_pages`` take a store."""
 
-    def test_the_wiki_may_be_given_as_store_or_old_keyword(self, tmp_path: Path) -> None:
+    def test_the_wiki_is_given_as_a_store(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         (wiki / "old.md").write_text(
             _page(name="old", bucket="daily", valid_until="2020-01-01", body="b"),
             encoding="utf-8",
         )
-        assert [p.name for p in discover_daily_bucket_pages(wiki_root=wiki)] == ["old.md"]
-        assert [p.name for p in discover_daily_bucket_pages(wiki)] == ["old.md"]
-        for report in (
-            build_sweep_report(_wiki_store(wiki)),
-            build_sweep_report(wiki_root=wiki),
-            build_sweep_report(_wiki_store(wiki), knowledge_root=tmp_path),
-        ):
-            assert [c.path.name for c in report.kill] == ["old.md"]
+        assert [p.name for p in discover_daily_bucket_pages(_wiki_store(wiki))] == ["old.md"]
+        report = build_sweep_report(_wiki_store(wiki))
+        assert [c.path.name for c in report.kill] == ["old.md"]
 
     def test_a_wiki_nested_in_a_store_opened_higher_up(self, tmp_path: Path) -> None:
         from athenaeum import storage
@@ -803,10 +800,10 @@ class TestStoreReferenceArguments:
         with acting_as(Caller.system("cli")):
             store = storage.open_facade({"storage": {"history": "none"}}, tmp_path, create=True)
             try:
-                assert [p.name for p in discover_daily_bucket_pages(wiki)] == ["old.md"]
-                report = build_sweep_report(
-                    _wiki_store(wiki), knowledge_root=tmp_path / "knowledge"
-                )
+                assert [p.name for p in discover_daily_bucket_pages(_wiki_store(wiki))] == [
+                    "old.md"
+                ]
+                report = build_sweep_report(_wiki_store(wiki))
                 assert [c.path.name for c in report.kill] == ["old.md"]
                 assert report.errors == []
             finally:

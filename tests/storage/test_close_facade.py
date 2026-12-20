@@ -90,13 +90,15 @@ def test_the_undo_copy_step_closes_its_store_without_a_collection(
     root.mkdir()
     with _collector_off():
         before = len(facade_module._OPEN_FACADES)
-        error = decay_sweep._put_undo_copies(root, ["wiki/a.md"], GIT, tmp_path / "cache")
+        undo_store = storage.as_store(root)
+        error = decay_sweep._put_undo_copies(undo_store, ["wiki/a.md"], GIT, tmp_path / "cache")
         assert error is None
         assert seen == [before + 1]  # open while the copy is made
         assert len(facade_module._OPEN_FACADES) == before  # closed after
 
         outcome[0] = OSError("disk full")
-        error = decay_sweep._put_undo_copies(root, ["wiki/a.md"], GIT, tmp_path / "cache")
+        undo_store = storage.as_store(root)
+        error = decay_sweep._put_undo_copies(undo_store, ["wiki/a.md"], GIT, tmp_path / "cache")
         assert error is not None and "nothing was removed" in error
         assert len(facade_module._OPEN_FACADES) == before  # closed on a failure too
 

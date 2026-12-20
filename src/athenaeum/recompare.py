@@ -434,7 +434,7 @@ def recompare_pending_merges(
     cleared_tokens: frozenset[tuple[str, str]] | None = None
     if hazard_mode in SCORING_MODES:
         classifier_collector = ShadowCollector(surface="recompare")
-        is_pii_values = load_is_pii_values(knowledge_root=wiki_path.parent, config=config)
+        is_pii_values = load_is_pii_values(store, config=config)
     if hazard_mode == MODE_PREFILTER:
         # Issue athenaeum#2064: here the model's verdict decides the ROUTE,
         # and the route is decided inside the loop below -- so the batch has

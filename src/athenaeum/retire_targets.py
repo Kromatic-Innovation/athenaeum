@@ -356,7 +356,7 @@ class _Stores:
 
         self.wiki = self._visible(wiki_uid_map(store))
 
-        self.contacts_root = resolve_contacts_root(kdir, config)
+        self.contacts_root = resolve_contacts_root(store, config)
         self.contact_index: pii.ExcludedRecordIndex | None = None
         self.contacts_hidden = False
         if self.contacts_root is not None:
@@ -783,7 +783,7 @@ def _apply_contacts(
         else ""
     )
     result = archive_via_two_commit_git_rm(
-        kr,
+        store if store is not None else storage.as_store(kdir),
         rel_paths,
         snapshot_message=(
             f"chore(retire): provenance snapshot before retiring "

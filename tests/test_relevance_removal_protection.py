@@ -160,6 +160,20 @@ class TestRetirePages:
         assert "Forced past" not in _git(repo, "log", "-1", "--format=%B").stdout
         assert not (repo / "wiki" / "_relevance_policy_audit.jsonl").exists()
 
+    def test_dry_run_reports_on_an_invalid_storage_configuration(
+        self, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """The dry run reads through a detached store when none can be opened (athenaeum#3919)."""
+        from athenaeum.storage import StorageConfigError
+
+        def refuse(*args: object, **kwargs: object) -> object:
+            raise StorageConfigError("invalid storage configuration (test)")
+
+        _policy(repo, ALWAYS)
+        monkeypatch.setattr("athenaeum.storage.facade_for", refuse)
+        cli.main(["decay-sweep", "--path", str(repo)])
+        assert "protected by policy: 1" in capsys.readouterr().out
+
     def test_no_policy_file_behaves_as_before(self, repo: Path) -> None:
         _policy(repo, None)
         assert _retire(repo, "aaaa1111", "bbbb2222") == 0
@@ -197,10 +211,10 @@ class TestRetirePages:
 class TestDecaySweep:
     def test_protected_page_is_skipped_and_counted(self, repo: Path) -> None:
         _policy(repo, ALWAYS)
-        report = build_sweep_report(repo / "wiki", as_of=None, knowledge_root=repo)
+        report = build_sweep_report(as_store(repo), as_of=None)
         assert [p.name for c in report.kill for p in [c.path]] == ["bbbb2222-bob.md"]
         assert [p.name for p, _ in report.protected] == ["aaaa1111-ann.md"]
-        apply_sweep(repo, report)
+        apply_sweep(as_store(repo), report)
         assert (repo / "wiki" / "aaaa1111-ann.md").exists()
         assert not (repo / "wiki" / "bbbb2222-bob.md").exists()
 
@@ -211,7 +225,7 @@ class TestDecaySweep:
 
     def test_no_policy_file_behaves_as_before(self, repo: Path) -> None:
         _policy(repo, None)
-        report = build_sweep_report(repo / "wiki", knowledge_root=repo)
+        report = build_sweep_report(as_store(repo))
         assert len(report.kill) == 2 and report.protected == []
 
     def test_sweep_consults_the_shared_helper(
@@ -219,12 +233,12 @@ class TestDecaySweep:
     ) -> None:
         _policy(repo, ALWAYS)
         seen = _protect_all(monkeypatch)
-        report = build_sweep_report(repo / "wiki", knowledge_root=repo)
+        report = build_sweep_report(as_store(repo))
         assert seen and report.kill == [] and len(report.protected) == 2
 
     def test_invalid_policy_fails_closed(self, repo: Path) -> None:
         _policy(repo, HEADER + "| bogus | person | | |\n")
-        report = build_sweep_report(repo / "wiki", knowledge_root=repo)
+        report = build_sweep_report(as_store(repo))
         assert report.kill == [] and report.errors
 
 
