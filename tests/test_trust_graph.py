@@ -545,7 +545,8 @@ class TestLayeringAndNoCallers:
         removal. TG4 (`resolutions.py`, issue athenaeum#2332) wires the
         second -- seam 3, the LLM-resolver's per-pair
         ``DOMAIN TRUST OVERRIDES`` rendering. Both are now expected
-        alongside `config.py`'s existing lazy, function-local import.
+        alongside the existing lazy, function-local import in
+        `merge_settings.py` (moved out of `config.py` by athenaeum#3340).
         This test's job is unchanged: catch an UNEXPECTED new importer,
         not merely count mentions."""
         src_dir = Path(__file__).resolve().parents[1] / "src" / "athenaeum"
@@ -554,7 +555,7 @@ class TestLayeringAndNoCallers:
             for path in src_dir.glob("*.py")
             if path.name != "trust_graph.py" and "trust_graph" in path.read_text()
         )
-        assert importers == ["config.py", "corrections.py", "resolutions.py"]
+        assert importers == ["corrections.py", "merge_settings.py", "resolutions.py"]
 
 
 # ---------------------------------------------------------------------------

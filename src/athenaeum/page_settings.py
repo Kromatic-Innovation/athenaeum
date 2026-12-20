@@ -126,7 +126,7 @@ def resolve_page_flag_bytes(config: dict[str, Any] | None) -> int:
 #: its own pre-existing (issue athenaeum#1577) reason it must never be
 #: imported BY ``tiers`` -- so the resolver had to move rather than either
 #: side importing the other, the SAME ``DEFAULT_CLASSIFY_MODEL`` /
-#: issue athenaeum#640 precedent this file already carries a few lines up.
+#: issue athenaeum#640 precedent :mod:`athenaeum.config` carries.
 #: Re-imported into :mod:`athenaeum.tiers` and stays reachable as
 #: ``athenaeum.tiers.DEFAULT_PAGE_SIZE_THRESHOLD_CHARS`` for backwards
 #: compatibility.
@@ -664,11 +664,11 @@ def resolve_page_recompile_never_auto_types(
 
 
 # ---------------------------------------------------------------------------
-# Issue athenaeum#2197 -- `librarian.field_groups.<page_type>`. Appended
-# here, at the end of the file, per this module's own established
-# convention (see the `dedupe.strong_identifier_keys` block above) of
+# Issue athenaeum#2197 -- `librarian.field_groups.<page_type>`. First
+# appended at the end of `athenaeum.config`, per that file's convention of
 # giving a concurrently-landing lane's resolver its own append point so two
-# lanes' diffs don't collide on the same hunk.
+# lanes' diffs don't collide on the same hunk; moved here with the other
+# page settings (athenaeum#3339).
 # ---------------------------------------------------------------------------
 
 
@@ -759,11 +759,10 @@ def resolve_page_type_field_groups(
 
 
 # ---------------------------------------------------------------------------
-# Issue athenaeum#2589 -- `librarian.shared_content_page_type`. Appended
-# here, at the end of the file, per this module's own established
-# convention (see `resolve_page_type_field_groups` above) of giving a
-# concurrently-landing lane's resolver its own append point so two lanes'
-# diffs don't collide on the same hunk.
+# Issue athenaeum#2589 -- `librarian.shared_content_page_type`. First
+# appended at the end of `athenaeum.config`, under the same convention as
+# `resolve_page_type_field_groups` above; moved here with the other page
+# settings (athenaeum#3339).
 # ---------------------------------------------------------------------------
 
 

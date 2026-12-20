@@ -141,6 +141,7 @@ measurement_docs,wb24-metrics
 memory_class_backfill,wb05-mcp-memory
 memory_discovery,wb05-mcp-memory
 merge,wb10-merge-dedupe
+merge_settings,wa1-config
 merge_type_gate,wb10-merge-dedupe
 migrate_ledger_merge,wb21-storage-ops
 models,wa2-models
