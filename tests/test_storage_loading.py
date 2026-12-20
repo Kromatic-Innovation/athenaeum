@@ -179,6 +179,12 @@ class TestLoadConfig:
         assert str(tmp_path / "athenaeum.yaml") in caplog.text
 
 
+def _in_storage_package(name: str) -> bool:
+    """True for ``athenaeum.storage`` and its submodules, not for a sibling such as
+    ``athenaeum.storage_settings`` (athenaeum#3342)."""
+    return name == "athenaeum.storage" or name.startswith("athenaeum.storage.")
+
+
 def _storage_import_offenders(source: str, *, allow_local_module_import: bool) -> list[int]:
     """Line numbers of ``athenaeum.storage*`` imports other than the tier-0 ``local``.
 
@@ -189,7 +195,7 @@ def _storage_import_offenders(source: str, *, allow_local_module_import: bool) -
     """
     offenders: list[int] = []
     for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("athenaeum.storage"):
+        if isinstance(node, ast.ImportFrom) and _in_storage_package(node.module or ""):
             if not (
                 node.module == "athenaeum.storage" and [a.name for a in node.names] == ["local"]
             ):
@@ -198,7 +204,7 @@ def _storage_import_offenders(source: str, *, allow_local_module_import: bool) -
             offenders += [
                 node.lineno
                 for a in node.names
-                if a.name.startswith("athenaeum.storage")
+                if _in_storage_package(a.name)
                 and not (allow_local_module_import and a.name == "athenaeum.storage.local")
             ]
         elif (
@@ -238,6 +244,16 @@ class TestConfigAndModelsStayPure:
         "line", ["import athenaeum.storage.local", "from athenaeum.storage import local"]
     )
     def test_config_allows_exactly_the_local_imports(self, line: str) -> None:
+        assert _storage_import_offenders(line, allow_local_module_import=True) == []
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "from athenaeum.storage_settings import resolve_storage_routes",
+            "import athenaeum.storage_settings",
+        ],
+    )
+    def test_a_sibling_module_is_not_the_storage_package(self, line: str) -> None:
         assert _storage_import_offenders(line, allow_local_module_import=True) == []
 
     def test_moved_names_are_gone_from_config_and_models(self) -> None:
