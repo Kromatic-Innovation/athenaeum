@@ -473,7 +473,7 @@ def test_a_redacting_link_rewrite_keeps_no_copy_of_the_old_link(tmp_path: Path) 
     view.put("sibling.md", b"---\nname: sibling\n---\nSee [[jane-example-com]] again.\n")
     assert any(b"jane-example-com" in body for _head, body in _entries(cache))
 
-    assert _rewrite_inbound_wikilinks(wiki, ["jane-example-com"], "jane-doe", redact=True) == 1
+    assert _rewrite_inbound_wikilinks(store, ["jane-example-com"], "jane-doe", redact=True) == 1
 
     assert b"[[jane-doe]]" in sibling.read_bytes()
     assert not any(b"jane-example-com" in body for _head, body in _entries(cache))

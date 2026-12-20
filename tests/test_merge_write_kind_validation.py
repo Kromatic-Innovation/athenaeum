@@ -36,7 +36,14 @@ from athenaeum.pending_merges import (
     resolve_target_page,
     write_pending_merge,
 )
+from athenaeum.storage import resolve_store_arg
 from tests.conftest import init_git_repo
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose wiki is the folder *wiki* (a detached one over it)."""
+    return resolve_store_arg(wiki, "wiki_root").store
+
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -187,9 +194,9 @@ class TestWriteKindDerived:
     def test_classify_write_kind_matches_resolve_target_path(
         self, tmp_path: Path
     ) -> None:
-        assert classify_write_kind("Nope", tmp_path) == "create-merged"
+        assert classify_write_kind("Nope", _wiki_store(tmp_path)) == "create-merged"
         _write_wiki_page(tmp_path / f"{slugify('Yep')}.md", name="Yep")
-        assert classify_write_kind("Yep", tmp_path) == "fold-into-existing"
+        assert classify_write_kind("Yep", _wiki_store(tmp_path)) == "fold-into-existing"
 
 
 class TestEmptyFoldDraftFailsClosed:
@@ -436,8 +443,11 @@ class TestIdentityTargetResolution:
         ``create-merged`` because ``learn-s-i-m-p-l-e.md`` does not exist."""
         canonical = tmp_path / "f351b6a1-learn-s-i-m-p-l-e.md"
         _write_uid_wiki_page(canonical, uid="f351b6a1", name="Learn S.I.M.P.L.E.")
-        assert classify_write_kind("Learn S.I.M.P.L.E.", tmp_path) == "fold-into-existing"
-        assert resolve_target_page("Learn S.I.M.P.L.E.", tmp_path) == canonical
+        assert (
+            classify_write_kind("Learn S.I.M.P.L.E.", _wiki_store(tmp_path))
+            == "fold-into-existing"
+        )
+        assert resolve_target_page("Learn S.I.M.P.L.E.", _wiki_store(tmp_path)) == canonical
 
     def test_absent_target_still_classifies_create_merged(
         self, tmp_path: Path
@@ -449,8 +459,11 @@ class TestIdentityTargetResolution:
             uid="f351b6a1",
             name="Learn S.I.M.P.L.E.",
         )
-        assert classify_write_kind("Something Else Entirely", tmp_path) == "create-merged"
-        assert resolve_target_page("Something Else Entirely", tmp_path) is None
+        assert (
+            classify_write_kind("Something Else Entirely", _wiki_store(tmp_path))
+            == "create-merged"
+        )
+        assert resolve_target_page("Something Else Entirely", _wiki_store(tmp_path)) is None
 
     def test_uid_shaped_prefix_without_matching_uid_does_not_resolve(
         self, tmp_path: Path
@@ -473,8 +486,8 @@ class TestIdentityTargetResolution:
         _write_wiki_page(
             tmp_path / "cccc3333-maria-springer.md", name="Maria Springer"
         )
-        assert classify_write_kind("Maria Springer", tmp_path) == "create-merged"
-        assert find_identity_pages("Maria Springer", tmp_path) == []
+        assert classify_write_kind("Maria Springer", _wiki_store(tmp_path)) == "create-merged"
+        assert find_identity_pages("Maria Springer", _wiki_store(tmp_path)) == []
 
     def test_bare_slug_page_still_wins_and_needs_no_frontmatter(
         self, tmp_path: Path
@@ -486,16 +499,16 @@ class TestIdentityTargetResolution:
         bare.write_text("no frontmatter at all\n", encoding="utf-8")
         uid_page = tmp_path / "aaaa1111-maria-springer.md"
         _write_uid_wiki_page(uid_page, uid="aaaa1111", name="Maria Springer")
-        assert classify_write_kind("Maria Springer", tmp_path) == "fold-into-existing"
-        assert resolve_target_page("Maria Springer", tmp_path) == bare
-        assert find_identity_pages("Maria Springer", tmp_path) == [bare, uid_page]
+        assert classify_write_kind("Maria Springer", _wiki_store(tmp_path)) == "fold-into-existing"
+        assert resolve_target_page("Maria Springer", _wiki_store(tmp_path)) == bare
+        assert find_identity_pages("Maria Springer", _wiki_store(tmp_path)) == [bare, uid_page]
 
     def test_sidecar_files_are_never_fold_targets(self, tmp_path: Path) -> None:
         """``_``-prefixed files are machinery, not corpus pages."""
         (tmp_path / "_pending-merges.md").write_text(
             "---\nuid: _pending\nname: Pending Merges\n---\nx\n", encoding="utf-8"
         )
-        assert find_identity_pages("Pending Merges", tmp_path) == []
+        assert find_identity_pages("Pending Merges", _wiki_store(tmp_path)) == []
 
     def test_classify_and_approve_agree_for_uid_prefixed_target(
         self, tmp_path: Path

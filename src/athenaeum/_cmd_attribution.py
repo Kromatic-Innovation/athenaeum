@@ -383,7 +383,7 @@ def _merge_proposer(
         # owner's own page is still the right content to carry into the new
         # canonical, and ``_cmd_place`` has already refused a uid with no
         # page at all, so the empty fallback is unreachable.
-        fold_target = resolve_target_page(owner_name, wiki_dir) or owner_page
+        fold_target = resolve_target_page(owner_name, store) or owner_page
         draft_merged_body = _read_page_text(fold_target) if fold_target is not None else ""
         return write_pending_merge(
             wiki_dir / "_pending_merges.md",

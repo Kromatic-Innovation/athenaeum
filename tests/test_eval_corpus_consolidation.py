@@ -445,7 +445,10 @@ class TestRetrievalAfterTheVerdictIsEnacted:
             for m in list_pending_merges(merges_path)
             if any(QUALIFIED in str(s) for s in m.get("sources", []))
         )
-        result = resolve_merge(merges_path, merge_id, "approve", wiki_root=small_wiki)
+        result = resolve_merge(
+            merges_path, merge_id, "approve",
+            store=resolve_store_arg(small_wiki, "wiki_root").store,
+        )
         # Asserted positively. "not one of these two known refusals" would
         # also pass for a refusal nobody anticipated, and the failure would
         # then surface as a confusing downstream assertion instead of here.
@@ -471,7 +474,10 @@ class TestRetrievalAfterTheVerdictIsEnacted:
             for m in list_pending_merges(merges_path)
             if any(QUALIFIED in str(s) for s in m.get("sources", []))
         )
-        resolve_merge(merges_path, merge_id, "approve", wiki_root=small_wiki)
+        resolve_merge(
+            merges_path, merge_id, "approve",
+            store=resolve_store_arg(small_wiki, "wiki_root").store,
+        )
         assert (small_wiki / f"{TEAM}.md").exists()
         assert (small_wiki / f"{TEAM}.md").read_bytes() == team_before
 

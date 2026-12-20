@@ -270,8 +270,6 @@ def _resolve_fold_question(
     except Exception as exc:  # converted to the "held" outcome
         log.exception("fold question %s: unusable store argument", pq.id)
         return "held", f"unexpected error resolving fold question: {exc}"
-    # A surface location is not the store's own wiki: keep passing its directory then.
-    wiki_arg = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
 
     def _attempt() -> tuple[str, str]:
         # "approve"/"accept"/"yes"/... -> "ratify"; "reject"/"decline"/... ->
@@ -341,7 +339,11 @@ def _resolve_fold_question(
         # for exactly this reuse) gets the IDENTICAL detection rather than a
         # second hand-rolled copy.
         collisions = find_fold_target_collisions(
-            merge_target_name, wiki_arg, canonical_path=canonical_path, other_paths=[other_path]
+            merge_target_name,
+            res.store,
+            canonical_path=canonical_path,
+            other_paths=[other_path],
+            location=res.location,
         )
         if collisions:
             return "held", (
@@ -355,7 +357,11 @@ def _resolve_fold_question(
         # canonical page's filename stem, as `merges propose-fold` does.
         display_name: str | None = None
         key, shared = fold_key_for_canonical(
-            merge_target_name, wiki_arg, canonical_path=canonical_path, source_paths=[other_path]
+            merge_target_name,
+            res.store,
+            canonical_path=canonical_path,
+            source_paths=[other_path],
+            location=res.location,
         )
         if key is None:
             return "held", (
@@ -401,7 +407,8 @@ def _resolve_fold_question(
             merge_id,
             decision,
             note=f"{decision} via fold question {pq.id} (athenaeum#2518)",
-            wiki_root=wiki_arg,
+            store=res.store,
+            location=res.location,
             # Issue athenaeum#2546 review finding: consistent with every
             # other resolve_merge("approve") call site that has a config
             # in scope. Always exactly two pages here (canonical_path,
