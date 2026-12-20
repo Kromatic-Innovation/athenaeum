@@ -50,7 +50,7 @@ The raw intake is intentionally append-only. Attacks that rely on overwriting tr
 
 ## chromadb advisories
 
-Four advisories are open against every `chromadb` release in the range Athenaeum allows (`>=0.5.0,<2.0`, the optional `[vector]` extra), and no chromadb release fixes them yet. Last re-checked on 2026-12-19: the newest chromadb release is still 1.5.9, every advisory's affected range still ends at 1.5.9 (`<= 1.5.9`), and none lists a patched version:
+Four advisories are open against every `chromadb` release in the range Athenaeum allows (`>=0.5.0,<2.0`, the optional `[vector]` extra), and no chromadb release fixes them yet. Last re-checked on 2026-12-20: the newest chromadb release is still 1.5.9, every advisory's affected range still ends at 1.5.9 (`<= 1.5.9`), and none lists a patched version:
 
 | Advisory | Severity | What it is |
 | --- | --- | --- |
