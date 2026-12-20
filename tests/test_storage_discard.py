@@ -33,6 +33,7 @@ from athenaeum.sensitivity_routing import (
     refuse_unrouted_value_classes,
 )
 from athenaeum.storage import (
+    as_store,
     configured_routes,
     discard_counts,
     discarded_page_types,
@@ -345,7 +346,7 @@ def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any], content_read
         record,
         ENVELOPE,
         index=load_entity_index(root / "wiki", reader=content_reader),
-        knowledge_root=root,
+        store=as_store(root),
         registry_entities={UID: {"type": "person", "handles": {}}},
         config=cfg,
     )
@@ -452,7 +453,7 @@ def test_ledger_denominator_counts_a_discarded_record(tmp_path: Path, content_re
         ENVELOPE,
         "intake-bot",
         index=load_entity_index(root / "wiki", reader=content_reader),
-        knowledge_root=root,
+        store=as_store(root),
         config=_corr_cfg(DISCARD_SSN),
         registry_entities={UID: {"type": "person", "handles": {}}},
     )

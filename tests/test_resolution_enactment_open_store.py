@@ -156,7 +156,7 @@ def test_ingest_answers_approves_a_rule_proposal_bound(tmp_path: Path) -> None:
     _settle(tmp_path)
     with record_unbound_writes() as writes:
         assert main(["ingest-answers", "--path", str(tmp_path)]) == 0
-    rules, errors = load_rules(tmp_path)
+    rules, errors = load_rules(as_store(tmp_path))
     assert errors == [] and len(rules) == 1  # approve_rule_proposal: put
     _assert_bound(writes)
 
@@ -173,7 +173,7 @@ def test_decisions_answer_approves_a_rule_proposal_bound(tmp_path: Path) -> None
     _settle(tmp_path)
     with record_unbound_writes() as writes:
         assert main(argv) == 0
-    rules, _ = load_rules(tmp_path)
+    rules, _ = load_rules(as_store(tmp_path))
     assert len(rules) == 1
     _assert_bound(writes)
 

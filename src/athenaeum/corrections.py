@@ -546,7 +546,7 @@ def compute_correction_id(
 
 
 def load_registry(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
+    store: StorageFacade,
 ) -> dict[str, Any]:
     """Load the store's ``registry.json`` ``entities`` map.
 
@@ -556,9 +556,8 @@ def load_registry(
     entity identity needs reasoning, so it goes up the ladder"), never a
     crash.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     try:
-        data = dir_view(storage.legacy_path(res, "knowledge_root")).files.read("registry.json")
+        data = dir_view(store.directory()).files.read("registry.json")
         if data is None:
             return {}
         raw = json.loads(data.decode("utf-8"))
@@ -616,10 +615,9 @@ def _resolve_email_handle(
     declared_type: str | None,
     *,
     index: EntityIndex,
-    store: storage.StoreArg | None,
+    store: StorageFacade | None,
     config: dict[str, Any] | None,
     excluded_index: Any | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> EmailHandleResolution:
     """Resolve ``email -> contact record -> uid -> wiki page`` (issue athenaeum#884).
 
@@ -642,14 +640,13 @@ def _resolve_email_handle(
     """
     from athenaeum import pii
 
-    if store is None and knowledge_root is None:
+    if store is None:
         # No knowledge root supplied means this caller cannot reach the
         # excluded surface at all. Unresolvable, exactly as before this branch
         # existed — never an error, and never a create.
         return EmailHandleResolution(kind="unresolvable", reason="email-handle-unavailable")
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    contacts_root = pii.contacts_surface_root(storage.legacy_path(res, "knowledge_root"), config)
+    contacts_root = pii.contacts_surface_root(store.directory(), config)
     records = pii.resolve_contact_records(contacts_root, value, index=excluded_index)
     if not records:
         return EmailHandleResolution(kind="unresolvable", reason="email-handle-no-match")
@@ -772,11 +769,10 @@ def resolve_target(
     *,
     index: EntityIndex,
     registry_entities: dict[str, Any],
-    store: storage.StoreArg | None = None,
+    store: StorageFacade | None = None,
     config: dict[str, Any] | None = None,
     excluded_index: Any | None = None,
     dry_run_pages: DryRunPageOverlay | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path | None:
     """Resolve a §3.3 target shape to an existing entity-format page path.
 
@@ -856,7 +852,6 @@ def resolve_target(
                 etype_str,
                 index=index,
                 store=store,
-                knowledge_root=knowledge_root,
                 config=config,
                 excluded_index=excluded_index,
             ).path
@@ -945,11 +940,10 @@ def resolve_target_for_apply(
     *,
     index: EntityIndex,
     registry_entities: dict[str, Any],
-    store: storage.StoreArg | None = None,
+    store: StorageFacade | None = None,
     config: dict[str, Any] | None = None,
     excluded_index: Any | None = None,
     dry_run_pages: DryRunPageOverlay | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> TargetResolution:
     """§3.3 resolution, extended with the athenaeum#865 tier-0 create branch.
 
@@ -981,7 +975,6 @@ def resolve_target_for_apply(
         index=index,
         registry_entities=registry_entities,
         store=store,
-        knowledge_root=knowledge_root,
         config=config,
         excluded_index=excluded_index,
         dry_run_pages=dry_run_pages,
@@ -1015,7 +1008,6 @@ def resolve_target_for_apply(
             etype.strip() if isinstance(etype, str) and etype.strip() else None,
             index=index,
             store=store,
-            knowledge_root=knowledge_root,
             config=config,
             excluded_index=excluded_index,
         )
@@ -1623,14 +1615,13 @@ def process_correction_record(
     envelope: dict[str, Any],
     *,
     index: EntityIndex,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     registry_entities: dict[str, Any],
     config: dict[str, Any] | None,
     dry_run: bool = False,
     dry_run_pages: DryRunPageOverlay | None = None,
     ratified_source: Any | None = None,
     attribution_context: "AttributionContext | None" = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     surface_indexes: "SurfaceRecordIndexes | None" = None,
 ) -> CorrectionRecordResult:
     """Process one correction record against a target entity (the tier-0 applier);
@@ -1645,7 +1636,6 @@ def process_correction_record(
         envelope,
         index=index,
         store=store,
-        knowledge_root=knowledge_root,
         registry_entities=registry_entities,
         config=config,
         dry_run=dry_run,
@@ -1734,7 +1724,7 @@ def _process_correction_record(
     envelope: dict[str, Any],
     *,
     index: EntityIndex,
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     registry_entities: dict[str, Any],
     config: dict[str, Any] | None,
     dry_run: bool,
@@ -1743,7 +1733,6 @@ def _process_correction_record(
     attribution_context: "AttributionContext | None",
     replans: int,
     batch_touches: "dict[Path, list[Any]] | None" = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     surface_indexes: SurfaceRecordIndexes | None = None,
 ) -> CorrectionRecordResult:
     """Process one correction record against a target entity — the tier-0
@@ -1793,7 +1782,6 @@ def _process_correction_record(
        called, because the operator has already resolved the precedence
        question §6.2 exists to answer.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     schema_version = envelope.get("schema_version")
     submitter = envelope.get("submitter")
     defaults = envelope.get("defaults")
@@ -1995,10 +1983,10 @@ def _process_correction_record(
         target,
         index=index,
         registry_entities=registry_entities,
-        store=res.store,
+        store=store,
         config=config,
         excluded_index=(
-            surface_indexes.contacts(res.store, config)
+            surface_indexes.contacts(store, config)
             if surface_indexes is not None and _is_email_handle_target(target)
             else None
         ),
@@ -2046,7 +2034,7 @@ def _process_correction_record(
             raw_record,
             envelope,
             index=index,
-            store=res.store,
+            store=store,
             registry_entities=registry_entities,
             config=config,
             dry_run=dry_run,
@@ -2116,7 +2104,7 @@ def _process_correction_record(
         # the matching semantics, not a fourth variant.
         schema_path = index.wiki_root / "_schema"
         valid_types = load_schema_list(
-            res.store.content_reader(), schema_path, "types.md"
+            store.content_reader(), schema_path, "types.md"
         ) or sorted(KNOWN_TYPES)
         if resolution.entity_type not in valid_types:
             return _raised(
@@ -2300,7 +2288,7 @@ def _process_correction_record(
             raise route_error
         assert surface_target is not None
         surface_root = _routed_surface_root(
-            res.store, config, uid=uid, field=field_name, location=surface_target
+            store, config, uid=uid, field=field_name, location=surface_target
         )
         surface_path, surface_meta, surface_body = _read_surface_record(
             surface_root, uid, surface_indexes=surface_indexes
@@ -2665,7 +2653,7 @@ def _process_correction_record(
     validate_wiki_meta(
         merged_read,
         declared_types=load_schema_list(
-            res.store.content_reader(),
+            store.content_reader(),
             index.wiki_root / "_schema",
             "types.md",
         )
@@ -2810,13 +2798,12 @@ def process_batch_file(
     source: str,
     *,
     index: EntityIndex,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     dry_run: bool = False,
     registry_entities: dict[str, Any] | None = None,
     dry_run_pages: DryRunPageOverlay | None = None,
     attribution_context: "AttributionContext | None" = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     surface_indexes: SurfaceRecordIndexes | None = None,
 ) -> BatchOutcome:
     """Process every correction record in one batch file.
@@ -2861,9 +2848,8 @@ def process_batch_file(
     dry-run preview shows the ordinary (non-attribution) result, never a
     predicted enforcement it cannot act on without writing.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     if registry_entities is None:
-        registry_entities = load_registry(res.store)
+        registry_entities = load_registry(store)
     if dry_run_pages is None:
         dry_run_pages = {}
     if surface_indexes is None:
@@ -2872,7 +2858,7 @@ def process_batch_file(
         from athenaeum import pii_attribution
 
         attribution_context = pii_attribution.build_attribution_context(
-            storage.legacy_path(res, "knowledge_root"), config, entity_index=index
+            store.directory(), config, entity_index=index
         )
 
     lines = _universal_lines(_read_text(path))
@@ -2915,7 +2901,7 @@ def process_batch_file(
                 raw_record,
                 envelope,
                 index=index,
-                store=res.store,
+                store=store,
                 registry_entities=registry_entities,
                 config=config,
                 dry_run=dry_run,
@@ -2996,7 +2982,8 @@ def _dry_pass(
     batches (e.g. :func:`run_trust_dryrun`'s baseline vs. candidate) cannot
     see each other's in-memory-only creates."""
     index = load_entity_index(wiki_root, reader=content_reader_for(knowledge_root, config))
-    registry_entities = load_registry(knowledge_root)
+    knowledge_store = storage.as_store(knowledge_root)
+    registry_entities = load_registry(knowledge_store)
     dry_run_pages: DryRunPageOverlay = {}
     outcomes: list[BatchOutcome] = []
     for path, source, envelope in find_correction_batches(raw_root):
@@ -3006,7 +2993,7 @@ def _dry_pass(
                 envelope,
                 source,
                 index=index,
-                knowledge_root=knowledge_root,
+                store=knowledge_store,
                 config=config,
                 dry_run=True,
                 registry_entities=registry_entities,
@@ -3349,9 +3336,8 @@ def _withheld_target_uid(
     *,
     index: EntityIndex,
     registry_entities: dict[str, Any],
-    store: storage.StoreArg | None = None,
+    store: StorageFacade | None = None,
     config: dict[str, Any] | None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str | None:
     """The uid of the ONE existing entity *target* names, else ``None``. Read-only.
 
@@ -3369,7 +3355,6 @@ def _withheld_target_uid(
             index=index,
             registry_entities=registry_entities,
             store=store,
-            knowledge_root=knowledge_root,
             config=config,
         )
         if path is None:
@@ -3384,11 +3369,10 @@ def _withheld_target_uid(
 def store_withheld_corrections(
     outcome: BatchOutcome,
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     index: EntityIndex,
     registry_entities: dict[str, Any],
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, str]:
     """Keep each value withheld by an allowlist rejection in a vault, or nowhere.
 
@@ -3407,8 +3391,7 @@ def store_withheld_corrections(
     """
     from athenaeum import pii
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    kpath = storage.legacy_path(res, "knowledge_root")
+    kpath = store.directory()
     placed: dict[str, str] = {}
     for r in outcome.results:
         if r.disposition != "raised-tier" or r.reason != ALLOWLIST_REJECTION_REASON:
@@ -3420,7 +3403,7 @@ def store_withheld_corrections(
             r.target,
             index=index,
             registry_entities=registry_entities,
-            store=res.store,
+            store=store,
             config=config,
         )
         kind = WITHHELD_NOWHERE
@@ -3434,7 +3417,7 @@ def store_withheld_corrections(
                     uid,
                     field=r.field,
                     sensitive=True,
-                    reader=res.store.content_reader(),
+                    reader=store.content_reader(),
                 )
             except UndeclaredVaultDataError:
                 # A sensitive read refuses while vault data is undeclared, so
@@ -3457,7 +3440,7 @@ def store_withheld_corrections(
                             "ref": correction_ref(outcome.batch_id, r.ordinal),
                         },
                         targets=placement.targets,
-                        reader=res.store.content_reader(),
+                        reader=store.content_reader(),
                     )
                     kind = WITHHELD_VAULT
                 except Exception as exc:  # noqa: BLE001 — a refused write stores nothing
@@ -3487,7 +3470,7 @@ def append_corrections_ledger(
     if knowledge_root is not None and index is not None and registry_entities is not None:
         store_withheld_corrections(
             outcome,
-            knowledge_root=knowledge_root,
+            store=storage.as_store(knowledge_root),
             config=config,
             index=index,
             registry_entities=registry_entities,
@@ -3774,6 +3757,7 @@ def retry_parked_corrections(
     # built only once there is actually something parked to retry.
     from athenaeum import pii_attribution
 
+    knowledge_store = storage.as_store(knowledge_root)
     attribution_context = pii_attribution.build_attribution_context(
         knowledge_root, config, entity_index=index
     )
@@ -3797,7 +3781,7 @@ def retry_parked_corrections(
             raw_record,
             envelope,
             index=index,
-            knowledge_root=knowledge_root,
+            store=knowledge_store,
             registry_entities=registry_entities,
             config=config,
             dry_run=False,
@@ -3840,7 +3824,7 @@ def retry_parked_corrections(
                 outcome = _row_outcome(row, envelope, result)
                 store_withheld_corrections(
                     outcome,
-                    knowledge_root=knowledge_root,
+                    store=knowledge_store,
                     config=config,
                     index=index,
                     registry_entities=registry_entities,
@@ -3869,7 +3853,7 @@ def retry_parked_corrections(
         if result.disposition == "raised-tier":
             store_withheld_corrections(
                 outcome,
-                knowledge_root=knowledge_root,
+                store=knowledge_store,
                 config=config,
                 index=index,
                 registry_entities=registry_entities,
@@ -3902,11 +3886,9 @@ def retry_parked_corrections(
 
 
 def _adopt_held_batch(
-    knowledge_store: storage.StoreArg | None,
+    knowledge_store: StorageFacade,
     rel: str,
     config: dict[str, Any] | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> bool:
     """Adopt (screen) the raw batch *rel* through the storage facade when the raw hold
     keeps it out of history; ``True`` when nothing is held or the batch is now adopted,
@@ -3915,17 +3897,14 @@ def _adopt_held_batch(
     processed here). The hold is read from the run's *config*, not from disk."""
     from athenaeum import raw_screening
 
-    res = storage.merge_legacy(
-        knowledge_store, kind="knowledge_root", knowledge_root=knowledge_root
-    )
     if not rel.startswith("raw/") or not (
         raw_screening.hold_active(config)
-        or has_raw_hold(storage.legacy_path(res, "knowledge_root"))
+        or has_raw_hold(knowledge_store.directory())
     ):
         return True
     name = rel[len("raw/") :]
     try:
-        raw = res.store.raw
+        raw = knowledge_store.raw
         if name not in raw.unadopted():
             return True
         raw.adopt(name)
@@ -3936,12 +3915,11 @@ def _adopt_held_batch(
 
 
 def retire_batch(
-    knowledge_store: storage.StoreArg | None,
+    knowledge_store: StorageFacade,
     batch_path: Path,
     *,
     store: Store | None = None,
     cache_dir: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> bool:
     """§5.4 batch retirement with no run config: see :func:`_retire_batch`. The
     signature takes no run config, so the run's config travels through the private
@@ -3952,18 +3930,15 @@ def retire_batch(
         store=store,
         config=None,
         cache_dir=cache_dir,
-        knowledge_root=knowledge_root,
     )
 
 
 def _put_batch_undo_copy(
-    knowledge_store: storage.StoreArg | None,
+    knowledge_store: StorageFacade,
     batch_path: Path,
     store: Store,
     config: dict[str, Any] | None,
     cache_dir: Path | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Copy *batch_path* into the shared undo area before it is removed (athenaeum#3618).
 
@@ -3973,9 +3948,7 @@ def _put_batch_undo_copy(
     if isinstance(store, StorageFacade):
         facade = store
     else:
-        facade = storage.merge_legacy(
-            knowledge_store, kind="knowledge_root", knowledge_root=knowledge_root
-        ).store
+        facade = knowledge_store
     put_undo(facade, storage.as_ref(facade, batch_path), cache_dir=cache_dir)
 
 
@@ -3983,13 +3956,12 @@ def _put_batch_undo_copy(
 # the operation's copy, so the storage layer does not file a second (athenaeum#3790).
 @undo_operation()
 def _retire_batch(
-    knowledge_store: storage.StoreArg | None,
+    knowledge_store: StorageFacade,
     batch_path: Path,
     *,
     store: Store | None = None,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> bool:
     """§5.4: once every record in a batch is terminal, retire it.
 
@@ -4006,27 +3978,16 @@ def _retire_batch(
     is removed after its undo copy. A ``git`` step that fails falls back to the plain
     removal, the undo copy being in place.
 
-    *store* is injectable for tests. Defaults to the store opened over *knowledge_root*.
+    *store* is injectable for tests. Defaults to the store opened over *knowledge_store*'s root.
     *cache_dir* holds the undo area; defaults to the configured cache directory.
     Returns ``True`` on success.
     """
     if not _exists(batch_path):
         return True
-    res = storage.merge_legacy(
-        knowledge_store, kind="knowledge_root", knowledge_root=knowledge_root
-    )
-    kpath = storage.legacy_path(res, "knowledge_root")
+    kpath = knowledge_store.directory()
     if store is None:
         store = open_store(config if config is not None else load_config(kpath), kpath)
-    # Adoption and the undo copy go through the configured facade of this root, as before
-    # the rename: a detached store from the seam carries no screening or hold, so a caller
-    # that passed a path (no store open) must not be left with one.
-    run_config = config if config is not None else load_config(kpath)
-    knowledge = (
-        res.store
-        if isinstance(knowledge_store, StorageFacade)
-        else storage.facade_for(kpath, run_config)
-    )
+    knowledge = knowledge_store
     try:
         _put_batch_undo_copy(knowledge, batch_path, store, config, cache_dir)
     except Exception as exc:  # noqa: BLE001 - fail closed: no undo copy, no removal
@@ -4285,13 +4246,11 @@ def new_pending_ref() -> str:
 
 
 def pending_vault_targets(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     uid: str,
     field_name: str,
     page_type: str,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[str, ...] | None:
     """The vault targets a correction to *field_name* of *uid* is kept in, or ``None``.
 
@@ -4309,13 +4268,12 @@ def pending_vault_targets(
     vaulted = (by_field.targets and by_field.sensitive) or (whole.targets and whole.sensitive)
     if not vaulted and not whole.discarded:
         return None
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     placement = pii.record_placement(
-        storage.legacy_path(res, "knowledge_root"),
+        store.directory(),
         config,
         uid,
         field=field_name,
-        reader=res.store.content_reader(),
+        reader=store.content_reader(),
     )
     if placement.kind == "vault":
         if len(placement.targets) != 1:
@@ -4326,12 +4284,11 @@ def pending_vault_targets(
 
 
 def _pending_entries(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     uid: str,
     *,
     vault_read_allowed: Callable[[str], bool] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, Any] | None:
     """The ``pending_corrections`` entries of *uid*'s vault record, read through the entity read.
 
@@ -4340,12 +4297,11 @@ def _pending_entries(
     """
     from athenaeum import pii
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     read = pii.entity_read_by_uid(
-        storage.legacy_path(res, "knowledge_root"),
+        store.directory(),
         config,
         uid,
-        reader=res.store.content_reader(),
+        reader=store.content_reader(),
         include_excluded=True,
         vault_read_allowed=vault_read_allowed,
     )
@@ -4356,7 +4312,7 @@ def _pending_entries(
 
 
 def find_open_pending_ref(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     uid: str,
     *,
@@ -4364,14 +4320,13 @@ def find_open_pending_ref(
     op: str,
     value: Any,
     open_refs: Iterable[str],
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str | None:
     """The open reference already holding this correction, else ``None``.
 
     How a second pass over the same batch recognises a vault correction as open
     without any identifier computed from its value.
     """
-    entries = _pending_entries(store, config, uid, knowledge_root=knowledge_root)
+    entries = _pending_entries(store, config, uid)
     if not entries:
         return None
     open_set = set(open_refs)
@@ -4388,7 +4343,7 @@ def find_open_pending_ref(
 
 
 def store_pending_value(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     uid: str,
     ref: str,
@@ -4400,14 +4355,12 @@ def store_pending_value(
     source: Any,
     observed_at: Any,
     schema_version: Any,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Put the proposed value on the target's vault record, before the block is written."""
     from athenaeum import pii
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     pii.write_record_section(
-        storage.legacy_path(res, "knowledge_root"),
+        store.directory(),
         config,
         uid,
         PENDING_CORRECTIONS_SECTION,
@@ -4421,17 +4374,16 @@ def store_pending_value(
             "schema_version": schema_version,
         },
         targets=targets,
-        reader=res.store.content_reader(),
+        reader=store.content_reader(),
     )
 
 
 def resolve_pending_value(
     parsed: EscalatedCorrection,
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     *,
     vault_read_allowed: Callable[[str], bool] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> "EscalatedCorrection | str":
     """Fetch the value a reference block stands for, through the entity read.
 
@@ -4451,7 +4403,6 @@ def resolve_pending_value(
         config,
         uid,
         vault_read_allowed=vault_read_allowed,
-        knowledge_root=knowledge_root,
     )
     if entries is None:
         return "pending value could not be read: target unreadable"
@@ -4469,20 +4420,18 @@ def resolve_pending_value(
 
 
 def discard_pending_value(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     uid: str,
     ref: str,
     *,
     targets: Sequence[str],
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Undo :func:`store_pending_value` for a block that was never written."""
     from athenaeum import pii
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     pii.delete_record_section(
-        storage.legacy_path(res, "knowledge_root"),
+        store.directory(),
         config,
         uid,
         PENDING_CORRECTIONS_SECTION,
@@ -4493,10 +4442,8 @@ def discard_pending_value(
 
 def drop_pending_value(
     parsed: EscalatedCorrection,
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Remove the pending entry of a reference block from the vault that holds it.
 
@@ -4508,9 +4455,8 @@ def drop_pending_value(
     if ref is None:
         return
     uid = str(parsed.target.get("uid", "") or "").strip()
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     storage.remove_record_entry(
-        res.store,
+        store,
         config,
         uid=uid,
         field=parsed.field,
@@ -4521,12 +4467,11 @@ def drop_pending_value(
 
 def description_value_views(
     description: str,
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     config: dict[str, Any] | None,
     *,
     include_sensitive: bool,
     vault_read_allowed: Callable[[str], bool] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> dict[str, str]:
     """``{reference: text}`` for each reference block in a description, as a listing shows it.
 
@@ -4553,7 +4498,6 @@ def description_value_views(
             store,
             config,
             vault_read_allowed=vault_read_allowed,
-            knowledge_root=knowledge_root,
         )
         if not isinstance(resolved, str):
             shown = repr(resolved.value)
@@ -4662,7 +4606,8 @@ def run_correction_phase(
         "dispositions": {},
         "records_total": 0,
     }
-    registry_entities = load_registry(knowledge_root)
+    knowledge_store = storage.as_store(knowledge_root)
+    registry_entities = load_registry(knowledge_store)
     # issue athenaeum#873: shared across every batch file this run processes,
     # same lifetime as `registry_entities` above — a dry-run create in one
     # batch file must be readable by a later record even if that record
@@ -4714,7 +4659,7 @@ def run_correction_phase(
             envelope,
             source,
             index=index,
-            knowledge_root=knowledge_root,
+            store=knowledge_store,
             config=config,
             dry_run=dry_run,
             registry_entities=registry_entities,
@@ -4771,7 +4716,7 @@ def run_correction_phase(
                 # note can say whether a vault holds each one.
                 store_withheld_corrections(
                     outcome,
-                    knowledge_root=knowledge_root,
+                    store=knowledge_store,
                     config=config,
                     index=index,
                     registry_entities=registry_entities,
@@ -4790,7 +4735,12 @@ def run_correction_phase(
         )
 
         if outcome.all_terminal(escalations_recorded=escalations_recorded):
-            _retire_batch(knowledge_root, path, config=config, cache_dir=cache_dir)
+            _retire_batch(
+                storage.facade_for(knowledge_root, config),
+                path,
+                config=config,
+                cache_dir=cache_dir,
+            )
         else:
             summary["batches_carried_over"] += 1
 

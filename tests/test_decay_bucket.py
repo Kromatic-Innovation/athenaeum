@@ -56,6 +56,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.rules import CorrectionSpec, build_correction_record
+from athenaeum.storage import as_store
 
 # ---------------------------------------------------------------------------
 # AC1 (boundary primitives): coerce_bucket / parse_bucket
@@ -288,7 +289,7 @@ class TestCorrectionsBucketApply:
             self._record(bucket="daily"),
             _correction_envelope(),
             index=index,
-            knowledge_root=tmp_path,
+            store=as_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )
@@ -306,7 +307,7 @@ class TestCorrectionsBucketApply:
             self._record(bucket="monthly"),
             _correction_envelope(),
             index=index,
-            knowledge_root=tmp_path,
+            store=as_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )
@@ -328,7 +329,7 @@ class TestCorrectionsBucketApply:
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),
             index=index,
-            knowledge_root=tmp_path,
+            store=as_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )
@@ -357,7 +358,7 @@ class TestCorrectionsBucketApply:
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),
             index=index,
-            knowledge_root=tmp_path,
+            store=as_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )

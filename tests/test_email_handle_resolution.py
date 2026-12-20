@@ -79,7 +79,7 @@ def _resolve(knowledge: Path, target: dict, content_reader, **kwargs: object):
         target,
         index=load_entity_index(knowledge / "wiki", reader=content_reader),
         registry_entities={},
-        knowledge_root=_open_store(knowledge, EXCLUDED_CONFIG),
+        store=_open_store(knowledge, EXCLUDED_CONFIG),
         config=EXCLUDED_CONFIG,
         **kwargs,
     )
@@ -90,7 +90,7 @@ def _resolve_for_apply(knowledge: Path, target: dict, content_reader, **kwargs: 
         target,
         index=load_entity_index(knowledge / "wiki", reader=content_reader),
         registry_entities={},
-        knowledge_root=_open_store(knowledge, EXCLUDED_CONFIG),
+        store=_open_store(knowledge, EXCLUDED_CONFIG),
         config=EXCLUDED_CONFIG,
         **kwargs,
     )
