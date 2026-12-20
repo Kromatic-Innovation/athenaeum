@@ -32,13 +32,14 @@ def knowledge(tmp_path: Path) -> Path:
 
 def test_bare_raw_path_store_excludes_a_compiled_exempt_file(knowledge: Path) -> None:
     with storage.acting_as(RequestContext.system("cli")):
-        detached = storage.merge_legacy(
-            None, kind="raw_root", raw_root=knowledge / "raw"
-        ).store
+        detached_res = storage.resolve_store_arg(knowledge / "raw", "raw_root")
+        detached = detached_res.store
         try:
             reader = detached.content_reader()
-            by_path = discover_raw_files(knowledge / "raw", {}, reader=reader)
-            by_store = discover_raw_files(detached, {}, reader=reader)
+            by_path = discover_raw_files(
+                detached, {}, reader=reader, location=detached_res.location
+            )
+            by_store = discover_raw_files(storage.as_store(knowledge), {}, reader=reader)
         finally:
             close = getattr(detached, "close", None)
             if callable(close):

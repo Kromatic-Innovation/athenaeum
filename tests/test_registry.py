@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 import yaml
 
+from athenaeum import storage
 from athenaeum.cli import main
 from athenaeum.registry import (
     LIST_HANDLE_KEYS,
@@ -123,7 +124,8 @@ def test_handles_roundtrip_through_tier0_passthrough(tmp_path: Path, content_rea
     )
     index = load_entity_index(wiki, reader=content_reader)
 
-    entity = tier0_passthrough(raw, index, wiki, ["company"])
+    wiki_res = storage.resolve_store_arg(wiki, "wiki_root")
+    entity = tier0_passthrough(raw, index, wiki_res.store, ["company"], location=wiki_res.location)
     assert entity is not None
 
     written = (wiki / "company-acme-acme.md").read_text(encoding="utf-8")

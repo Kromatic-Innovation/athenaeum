@@ -23,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.models import (
     AutoMemoryFile,
     is_inactive_memory,
@@ -336,7 +337,7 @@ class TestDiscoverRoundTripAndFilter:
     def test_fields_round_trip_into_dataclass(self, temporal_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(temporal_root, reader=content_reader)
+        files = discover_auto_memory_files(storage.as_store(temporal_root), reader=content_reader)
         by_name = {f.path.name: f for f in files}
         valid = by_name["project_valid_target.md"]
         assert valid.valid_from == "2026-01-01"
@@ -360,7 +361,7 @@ class TestDiscoverRoundTripAndFilter:
             / "project_valid_target.md"
         )
         before = member.read_bytes()
-        discover_auto_memory_files(temporal_root, reader=content_reader)
+        discover_auto_memory_files(storage.as_store(temporal_root), reader=content_reader)
         assert member.read_bytes() == before
 
     def test_compile_filter_excludes_expired(self, temporal_root: Path, content_reader) -> None:
@@ -368,7 +369,7 @@ class TestDiscoverRoundTripAndFilter:
         # in merge.py (``[am for am in files if not am.is_inactive()]``).
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(temporal_root, reader=content_reader)
+        files = discover_auto_memory_files(storage.as_store(temporal_root), reader=content_reader)
         active = [am for am in files if not am.is_inactive(as_of=ANCHOR)]
         active_names = {am.name for am in active}
         assert "expired-target" not in active_names

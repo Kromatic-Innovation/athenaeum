@@ -9198,7 +9198,9 @@ def _reresolve_open_questions_impl(
     # recovered refs might use. Use the defaulted disk config so intake roots
     # resolve even when the caller's config omits ``recall.extra_intake_roots``.
     am_files = discover_auto_memory_files(
-        knowledge_root, config=disk_config, reader=content_reader_for(knowledge_root, disk_config)
+        storage.as_store(knowledge_root),
+        config=disk_config,
+        reader=content_reader_for(knowledge_root, disk_config),
     )
     am_by_ref: dict[str, AutoMemoryFile] = {}
     for am in am_files:

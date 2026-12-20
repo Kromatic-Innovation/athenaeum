@@ -19,6 +19,7 @@ import pytest
 
 import athenaeum._cmd_repair as cmd_mod
 import athenaeum.repair as repair_mod
+from athenaeum import storage
 from athenaeum._cmd_repair import add_repair_subparser, cmd_repair
 from athenaeum.footnote_markers import relocate_trailing_prose
 from athenaeum.models import EntityAction
@@ -138,7 +139,7 @@ def test_batched_write_fallback_relocates_trailing_prose(
 
     client.messages.create = create  # type: ignore[method-assign]
     result = process_batch_run(
-        discover_raw_files(root / "raw", reader=content_reader),
+        discover_raw_files(storage.as_store(root), reader=content_reader),
         load_entity_index(root / "wiki", reader=content_reader),
         resolve_store_arg(root / "wiki", "wiki_root").store,
         client,

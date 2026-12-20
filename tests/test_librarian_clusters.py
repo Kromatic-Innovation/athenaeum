@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -348,7 +349,10 @@ class TestClusterVoltaireFixture:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(voltaire_near_duplicate_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(voltaire_near_duplicate_root),
+            reader=content_reader,
+        )
         indexed_roots = resolve_extra_intake_roots(voltaire_near_duplicate_root)
         cache_dir = _build_vector_index(voltaire_near_duplicate_root, indexed_roots)
         clusters = cluster_auto_memory_files(
@@ -390,7 +394,10 @@ class TestClusterVoltaireFixture:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(voltaire_near_duplicate_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(voltaire_near_duplicate_root),
+            reader=content_reader,
+        )
         indexed_roots = resolve_extra_intake_roots(voltaire_near_duplicate_root)
         cache_dir = _build_vector_index(voltaire_near_duplicate_root, indexed_roots)
         clusters = cluster_auto_memory_files(
@@ -503,7 +510,10 @@ class TestClusterContradictionFixture:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(contradiction_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(contradiction_root),
+            reader=content_reader,
+        )
         indexed_roots = resolve_extra_intake_roots(contradiction_root)
         cache_dir = _build_vector_index(contradiction_root, indexed_roots)
         clusters = cluster_auto_memory_files(
@@ -528,7 +538,10 @@ class TestSingletonPassthrough:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(singleton_pair_root),
+            reader=content_reader,
+        )
         indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
         cache_dir = _build_vector_index(singleton_pair_root, indexed_roots)
         clusters = cluster_auto_memory_files(
@@ -565,7 +578,10 @@ class TestFallbackEmbedder:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(singleton_pair_root),
+            reader=content_reader,
+        )
         indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
         # Intentionally point at a cache dir with no vector index.
         clusters = cluster_auto_memory_files(
@@ -606,7 +622,10 @@ class TestFallbackEmbedder:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(singleton_pair_root),
+            reader=content_reader,
+        )
         indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
 
         caplog.set_level(logging.INFO, logger="athenaeum.clusters")
@@ -659,7 +678,10 @@ class TestFallbackEmbedder:
         from athenaeum.librarian import discover_auto_memory_files
         from athenaeum.search import VectorBackend
 
-        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(singleton_pair_root),
+            reader=content_reader,
+        )
         assert len(files) == 2
         indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
         served_id = _indexed_id_for(files[0], indexed_roots)
@@ -697,7 +719,10 @@ class TestFallbackEmbedder:
         from athenaeum.config import resolve_extra_intake_roots
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(singleton_pair_root),
+            reader=content_reader,
+        )
         indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
         clusters = cluster_auto_memory_files(
             files,
@@ -732,7 +757,10 @@ class TestFallbackEmbedder:
         from athenaeum.librarian import discover_auto_memory_files
         from athenaeum.search import VectorBackend
 
-        files = discover_auto_memory_files(singleton_pair_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(singleton_pair_root),
+            reader=content_reader,
+        )
         indexed_roots = resolve_extra_intake_roots(singleton_pair_root)
         expected_ids = {_indexed_id_for(am, indexed_roots) for am in files}
 
@@ -774,11 +802,13 @@ class TestFallbackEmbedder:
             "from athenaeum.clusters import _fallback_embeddings\n"
             "from athenaeum.librarian import discover_auto_memory_files\n"
             "from athenaeum.request_context import RequestContext, acting_as\n"
-            "from athenaeum.storage import content_reader_for\n"
+            "from athenaeum.storage import as_store, content_reader_for\n"
             f"root = Path({str(singleton_pair_root)!r})\n"
             # athenaeum#3225: a store read with no caller refuses; run as an entry point would.
             "with acting_as(RequestContext.system('cli')):\n"
-            "    files = discover_auto_memory_files(root, reader=content_reader_for(root))\n"
+            "    files = discover_auto_memory_files(\n"
+            "        as_store(root), reader=content_reader_for(root)\n"
+            "    )\n"
             "vecs = _fallback_embeddings(files)\n"
             "payload = json.dumps(vecs, sort_keys=True).encode()\n"
             "sys.stdout.write(hashlib.sha256(payload).hexdigest())\n"

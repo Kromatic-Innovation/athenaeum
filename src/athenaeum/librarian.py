@@ -3779,10 +3779,11 @@ def process_one(
     passthrough = tier0_passthrough(
         raw,
         index,
-        _fwd(store, wiki_root),
+        _wres.store,
         valid_types,
         dry_run=dry_run,
         person_registry=person_registry,
+        location=_wres.location,
     )
     if passthrough is not None:
         log.info(
@@ -8880,7 +8881,22 @@ def _run_raw_retention_phase(ctx: RunContext) -> None:
     `docs/design/shape-rules.md` §3.5 for the full rationale (size is a reported
     condition, never a shape-rule match predicate).
     """
-    summary = check_raw_retention(_raw_arg(ctx), ctx.config)
+    summary: dict[str, Any]
+    try:
+        _retention_raw = _raw_res(ctx)
+    except TypeError:
+        # A raw root the store seam refuses degrades like a missing raw tree: the
+        # all-zero summary (athenaeum#1269), as before the store conversion.
+        summary = {
+            "raw-oversize-file": 0,
+            "raw-oversize-source": 0,
+            "oversize_files": [],
+            "oversize_sources": [],
+        }
+    else:
+        summary = check_raw_retention(
+            _retention_raw.store, ctx.config, location=_retention_raw.location
+        )
     ctx.raw_retention_summary = summary
     if summary["raw-oversize-file"] or summary["raw-oversize-source"]:
         log.warning(
@@ -10884,8 +10900,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # run summary.
         ctx.unsupported_format_files = []
         _unsupported = ctx.unsupported_format_files
+        _rstore, _rloc = _raw_res(ctx)
         ctx.raw_files = discover_raw_files(
-            _raw_arg(ctx), ctx.config, reader=_raw_reader, unsupported=_unsupported
+            _rstore, ctx.config, reader=_raw_reader, unsupported=_unsupported, location=_rloc
         )
         _discovered_raw = list(ctx.raw_files)
         _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable
@@ -13157,7 +13174,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # on each record so the tier pipeline and the cluster pass both see
     # the same routing key.
     auto_memory_files = discover_auto_memory_files(
-        _knowledge_arg(ctx),
+        _storage.as_store(_knowledge_arg(ctx)),
         config=ctx.config,
         projects_root=ctx.projects_root,  # issue athenaeum#1452
         lock=ctx.lock,  # issue athenaeum#2038: persist a recovered origin session
@@ -14189,9 +14206,15 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             from athenaeum.config import resolve_drain_warn_days
             from athenaeum.drain_advisor import build_advisory
 
+            _advisory_raw = _raw_res(ctx)
             _advisory = build_advisory(
                 backlog=len(
-                    discover_raw_files(_raw_arg(ctx), ctx.config, reader=ctx.content_reader())
+                    discover_raw_files(
+                        _advisory_raw.store,
+                        ctx.config,
+                        reader=ctx.content_reader(),
+                        location=_advisory_raw.location,
+                    )
                 ),
                 ledger_records=spend.read_ledger(
                     spend.resolve_ledger_path(ctx.config)

@@ -730,18 +730,6 @@ def _identity_pages_in_root(target_slug: str, root: Path, *, recursive: bool) ->
     return found
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
-    """What a function that resolved its wiki to *res* hands its callees (athenaeum#3919).
-
-    The store, when *res* names its default wiki: the callee reads the same directory
-    from it, and the call crosses no path seam. A surface's root is not the store's
-    wiki directory and the store alone would drop that location, so *wiki_dir* stays.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
 def _store_if_its_wiki(store: Any, wiki_dir: Path) -> storage.Resolved:
     """The store and location to read *wiki_dir* through (athenaeum#3919).
 
@@ -795,7 +783,7 @@ def find_identity_pages(
     found = _identity_pages_in_root(target_slug, wiki_root, recursive=False)
     # athenaeum#2619: the extra surfaces are part of the same lookup space, so a
     # target that lives on one resolves to its real page (wiki pages first).
-    for extra in extra_surface_roots(_wiki_arg(storage.Resolved(store, location), wiki_root)):
+    for extra in extra_surface_roots(store, location=location):
         found.extend(_identity_pages_in_root(target_slug, extra, recursive=True))
     return found
 
@@ -1235,7 +1223,7 @@ def resolve_source_path(
     if _is_file(candidate):
         return candidate
     # athenaeum#2619: a page on an extra surface is part of the same lookup space.
-    for extra in extra_surface_roots(Path(wiki_path).expanduser()):
+    for extra in extra_surface_roots(store, location=location):
         rel = extra / Path(source)
         if not Path(source).is_absolute() and _is_file(rel):
             return rel
@@ -3906,7 +3894,7 @@ def resolve_merge(
             # No store given: the one the directory holding the queue belongs to.
             store, location = storage.resolve_store_arg(merges_path.parent, "wiki_root")
         _guard_root = wiki_path
-        _guard_locator = locator_for(_guard_root)
+        _guard_locator = locator_for(store, location=location)
         if _guard_locator.surfaces:
             _guard_pages = [
                 p

@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.librarian import (
     ZERO_YIELD_PREFIX,
@@ -187,7 +188,7 @@ class TestD3Message:
         (root / "athenaeum.yaml").write_text(
             "recall:\n  extra_intake_roots:\n    - raw/auto-memory\n"
         )
-        files = discover_auto_memory_files(root, reader=content_reader)
+        files = discover_auto_memory_files(storage.as_store(root), reader=content_reader)
         prior = [
             {"cluster_id": "a", "member_paths": ["alpha/project_x.md"], "centroid_score": 1.0}
         ]

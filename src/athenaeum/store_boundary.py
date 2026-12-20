@@ -50,14 +50,14 @@ class StoreBoundaryLinkError(StoreBoundaryError):
 
 
 def locator_for(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> PageLocator:
-    """The multi-surface :class:`PageLocator` for the store holding the wiki *store* names."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    """The multi-surface :class:`PageLocator` for the store holding *store*'s wiki
+    (the surface at *location*, when that is not the default wiki)."""
+    wiki_path = store.directory("wiki", location=location)
     knowledge_path = wiki_path.parent
     if config is None:
         config = load_config(knowledge_path)
@@ -73,13 +73,13 @@ UNPLACED_SURFACE = "(unplaced)"
 
 
 def extra_surface_roots(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[Path]:
     """The roots of the extra page surfaces beside the wiki (``[]`` when none)."""
-    return [Path(root) for _, root in locator_for(store, config, wiki_root=wiki_root).surfaces]
+    return [Path(root) for _, root in locator_for(store, config, location=location).surfaces]
 
 
 def surface_name_of(locator: PageLocator, path: Path) -> str:

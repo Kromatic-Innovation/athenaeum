@@ -1505,7 +1505,7 @@ def process_batch_run(
                         continue
                     raw._content = _rp_gate.kept_content
 
-            passthrough = tier0_passthrough(raw, index, wiki_arg, valid_types)
+            passthrough = tier0_passthrough(raw, index, store, valid_types, location=location)
             if passthrough is not None:
                 log.info(
                     "  T0 passthrough: %s → %s",

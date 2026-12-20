@@ -12,6 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from athenaeum import librarian as lib
+from athenaeum import storage
 from athenaeum.clusters import Cluster
 from athenaeum.delta import (
     AffectedScope,
@@ -78,7 +79,7 @@ def test_d1_no_prior_report_returns_none(tmp_path: Path, content_reader) -> None
     from athenaeum.config import resolve_extra_intake_roots
     from athenaeum.librarian import discover_auto_memory_files
 
-    files = discover_auto_memory_files(root, reader=content_reader)
+    files = discover_auto_memory_files(storage.as_store(root), reader=content_reader)
     scope = compute_affected_clusters(
         {p},
         [],  # D1: empty prior report
@@ -100,7 +101,7 @@ def test_d3_changed_file_missing_from_index_returns_none(tmp_path: Path, content
     from athenaeum.config import resolve_extra_intake_roots
     from athenaeum.librarian import discover_auto_memory_files
 
-    files = discover_auto_memory_files(root, reader=content_reader)
+    files = discover_auto_memory_files(storage.as_store(root), reader=content_reader)
     # Prior report references the file, but NO chromadb index exists at cache_dir
     # → fetch_embeddings returns {} → the changed file is live but not a hit → D3.
     prior = [
@@ -132,7 +133,7 @@ def test_new_file_missing_index_is_ok_not_d3(tmp_path: Path, content_reader) -> 
     from athenaeum.config import resolve_extra_intake_roots
     from athenaeum.librarian import discover_auto_memory_files
 
-    files = discover_auto_memory_files(root, reader=content_reader)
+    files = discover_auto_memory_files(storage.as_store(root), reader=content_reader)
     prior = [
         {
             "cluster_id": "alpha-old",
@@ -217,7 +218,7 @@ def test_d5_live_client_delta_eligible_by_default(
     from athenaeum.storage import load_config
 
     config = load_config(root)
-    files = discover_auto_memory_files(root, config=config, reader=content_reader)
+    files = discover_auto_memory_files(storage.as_store(root), config=config, reader=content_reader)
     seen: dict[str, object] = {}
 
     def fake_cluster(
@@ -273,7 +274,7 @@ def test_d5_live_client_full_compile_due_forces_whole_corpus(
     from athenaeum.storage import load_config
 
     config = load_config(root)
-    files = discover_auto_memory_files(root, config=config, reader=content_reader)
+    files = discover_auto_memory_files(storage.as_store(root), config=config, reader=content_reader)
     seen = _capture_compile(monkeypatch)
     lib._compile_auto_memory(
         files,
@@ -308,7 +309,7 @@ def test_delta_live_client_key_removed_no_longer_forces_whole_corpus(
     from athenaeum.storage import load_config
 
     config = load_config(root)
-    files = discover_auto_memory_files(root, config=config, reader=content_reader)
+    files = discover_auto_memory_files(storage.as_store(root), config=config, reader=content_reader)
     seen: dict[str, object] = {}
 
     def fake_cluster(
@@ -366,7 +367,7 @@ def test_delta_enabled_key_removed_no_longer_forces_whole_corpus(
     from athenaeum.storage import load_config
 
     config = load_config(root)
-    files = discover_auto_memory_files(root, config=config, reader=content_reader)
+    files = discover_auto_memory_files(storage.as_store(root), config=config, reader=content_reader)
 
     seen: dict[str, object] = {}
 
@@ -415,7 +416,7 @@ def test_delta_engages_on_client_none(tmp_path: Path, monkeypatch, content_reade
     from athenaeum.storage import load_config
 
     config = load_config(root)
-    files = discover_auto_memory_files(root, config=config, reader=content_reader)
+    files = discover_auto_memory_files(storage.as_store(root), config=config, reader=content_reader)
 
     seen: dict[str, object] = {}
 

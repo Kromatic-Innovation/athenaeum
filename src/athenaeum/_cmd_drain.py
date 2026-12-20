@@ -115,7 +115,13 @@ def cmd_drain(args: argparse.Namespace) -> int:
         _refuse_external_wiki_root,
     )
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, discover_raw_files
-    from athenaeum.storage import as_store, content_reader_for, facade_for, load_config
+    from athenaeum.storage import (
+        as_store,
+        content_reader_for,
+        facade_for,
+        load_config,
+        resolve_store_arg,
+    )
 
     knowledge_root = (args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT).expanduser()
     raw_root = (args.raw_root or (knowledge_root / "raw")).expanduser()
@@ -155,11 +161,17 @@ def cmd_drain(args: argparse.Namespace) -> int:
 
     # Backlog + up-front cost estimate.
     # athenaeum#3919: the store's own raw namespace when --raw-root is the default one.
-    backlog_arg = (
-        facade_for(knowledge_root, config) if raw_root == knowledge_root / "raw" else raw_root
-    )
+    if raw_root == knowledge_root / "raw":
+        backlog_store, backlog_location = facade_for(knowledge_root, config), None
+    else:
+        backlog_store, backlog_location = resolve_store_arg(raw_root, "raw_root")
     backlog = len(
-        discover_raw_files(backlog_arg, config, reader=content_reader_for(raw_root.parent, config))
+        discover_raw_files(
+            backlog_store,
+            config,
+            reader=content_reader_for(raw_root.parent, config),
+            location=backlog_location,
+        )
     )
     if backlog == 0:
         print("Raw backlog is empty — nothing to drain.")

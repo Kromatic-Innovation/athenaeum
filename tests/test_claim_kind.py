@@ -19,6 +19,7 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
+from athenaeum import storage
 from athenaeum.claim_kind import classify_claim_kind, stamp_claim_kind
 from athenaeum.librarian import tier0_passthrough
 from athenaeum.models import (
@@ -217,7 +218,14 @@ class TestClaimKindRoundTrip:
             reader=content_reader,
         )
         index = load_entity_index(wiki_root, reader=content_reader)
-        entity = tier0_passthrough(rf, index, wiki_root, ["reference"])
+        wiki_res = storage.resolve_store_arg(wiki_root, "wiki_root")
+        entity = tier0_passthrough(
+            rf,
+            index,
+            wiki_res.store,
+            ["reference"],
+            location=wiki_res.location,
+        )
         assert entity is not None
         written = (wiki_root / entity.filename).read_text(encoding="utf-8")
         meta, _ = parse_frontmatter(written)

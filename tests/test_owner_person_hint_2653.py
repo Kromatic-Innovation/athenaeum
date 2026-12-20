@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.batch import process_batch_run
 from athenaeum.intake import PERSON_OBSERVATION_MAX_FANOUT
 from athenaeum.librarian import process_one
@@ -465,7 +466,7 @@ class TestSourceAgnostic:
         remember_write(raw_root, "I never want release notes in prose.", "remote-session")
         from athenaeum.intake import discover_raw_files
 
-        files = discover_raw_files(raw_root, reader=content_reader)
+        files = discover_raw_files(storage.as_store(raw_root.parent), reader=content_reader)
         assert len(files) == 2
         auto = _raw(
             raw_root / "auto-memory" / "scope" / "feedback_notes.md",

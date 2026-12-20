@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.config import resolve_transcript_receipts_enabled
 from athenaeum.models import AutoMemoryFile
 from athenaeum.resolutions import ResolutionProposal, _transcript_authorizes_correct
@@ -215,7 +216,11 @@ def test_ledger_lives_outside_auto_memory_intake_roots(tmp_path: Path, content_r
     scope_dir = knowledge_root / "raw" / "auto-memory" / "scopeA"
     member = _write_member(scope_dir, "feedback_real.md", body="a real memory")
 
-    found = discover_auto_memory_files(knowledge_root, config=None, reader=content_reader)
+    found = discover_auto_memory_files(
+        storage.as_store(knowledge_root),
+        config=None,
+        reader=content_reader,
+    )
     assert [f.path for f in found] == [member]
 
 
@@ -1573,7 +1578,11 @@ class TestWriteReceiptsForFiles:
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
 
-        files = discover_auto_memory_files(knowledge_root, projects_root=pr, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(knowledge_root),
+            projects_root=pr,
+            reader=content_reader,
+        )
         wiki = knowledge_root / "wiki"
         store = _wiki_store(wiki)
         lock = RunLock(knowledge_root)
@@ -1600,7 +1609,11 @@ class TestWriteReceiptsForFiles:
         pr = tmp_path / "projects"
         _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
 
-        files = discover_auto_memory_files(knowledge_root, projects_root=pr, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(knowledge_root),
+            projects_root=pr,
+            reader=content_reader,
+        )
         assert len(files) == 1
         wiki = knowledge_root / "wiki"
         store = _wiki_store(wiki)
@@ -2154,7 +2167,7 @@ class TestRecoveredSessionIntegration:
         )
 
         files = discover_auto_memory_files(
-            knowledge_root, projects_root=projects_root, reader=content_reader
+            storage.as_store(knowledge_root), projects_root=projects_root, reader=content_reader
         )
         assert len(files) == 1
         # Pin that recovery actually resolved via the WRITE-CITED rung
