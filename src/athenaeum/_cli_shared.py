@@ -526,6 +526,8 @@ def rebuild_recall_index(
 def refresh_index_after_run(
     store: storage.StorageFacade,
     cache_dir: Path | None,
+    *,
+    wiki: Path | None = None,
 ) -> None:
     """Bring the search index up to date with what ``run`` just changed.
 
@@ -539,18 +541,25 @@ def refresh_index_after_run(
     uses, gated on the same cheap manifest diff so an unchanged corpus costs
     no embedding work. A failure here is reported on stderr but never changes
     the compile's exit code: the compile succeeded or failed on its own terms.
+
+    *wiki* is the wiki folder the command compiled into when the caller named one
+    (``--wiki-root``); it is handed to the reindex as given, as before, so a wiki
+    other than the store's default one is the one indexed. ``None`` means the
+    store's own wiki.
     """
     from athenaeum.librarian import _reindex_would_change, reindex
     from athenaeum.storage import load_config
 
     try:
         config = load_config(store.directory())
+        wiki_store = wiki if wiki is not None else store
         if not _reindex_would_change(
-            store, store, cache_dir=cache_dir, config=config, backend=None
+            store, wiki_store, cache_dir=cache_dir, config=config, backend=None
         ):
             return
         reindex(
             store,
+            wiki_store,
             cache_dir=cache_dir,
             config=config,
             incremental=True,

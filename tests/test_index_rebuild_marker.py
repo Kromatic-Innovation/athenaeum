@@ -606,3 +606,39 @@ def test_killed_rebuild_that_left_a_reusable_looking_index_is_rebuilt_full(
     reindex(knowledge_root=root, cache_dir=cache, backend="fts5")
     assert builds == [False], "the build after a killed attempt must run full"
     assert index_rebuild_marker.read_marker(cache) is None
+
+
+def test_run_refresh_indexes_the_wiki_the_run_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``run --wiki-root`` inside the store: the refresh indexes that wiki (athenaeum#3919).
+
+    Without *wiki* the store's own wiki is indexed.
+    """
+    from athenaeum._cli_shared import refresh_index_after_run
+    from athenaeum.storage import as_store
+
+    root = tmp_path / "kr"
+    (root / "wiki").mkdir(parents=True)
+    named = root / "mywiki"
+    named.mkdir()
+    cache = tmp_path / "cache"
+    seen: list[object] = []
+
+    def _would_change(store: object, wiki_store: object, **_kw: object) -> int:
+        seen.append(wiki_store)
+        return 1
+
+    def _reindex(store: object, wiki_store: object = None, **_kw: object) -> tuple[str, int]:
+        seen.append(wiki_store)
+        return ("fts5", 0)
+
+    monkeypatch.setattr("athenaeum.librarian._reindex_would_change", _would_change)
+    monkeypatch.setattr("athenaeum.librarian.reindex", _reindex)
+
+    store = as_store(root)
+    refresh_index_after_run(store, cache, wiki=named)
+    assert seen == [named, named]
+    seen.clear()
+    refresh_index_after_run(store, cache)
+    assert seen == [store, store]
