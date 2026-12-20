@@ -5,8 +5,9 @@ A resolver nothing calls documents a key as live while doing nothing: the
 generated configuration reference lists it and an operator sets it to no
 effect. This test walks every module under ``src/`` with ``ast`` and fails
 when a ``resolve_*`` defined in ``config.py``, ``config_core.py`` or a
-``*_settings.py`` module is referenced nowhere outside its own body. A reference is a ``Name`` / ``Attribute`` / import alias, or a
-string constant equal to the name (``getattr`` and string-keyed tables).
+``*_settings.py`` module is referenced nowhere outside its own body. A
+reference is a ``Name`` / ``Attribute`` / import alias, or a string constant
+equal to the name (``getattr`` and string-keyed tables).
 A test-only caller does not count, and neither does the import in
 ``config.py`` that offers a moved resolver under its old address
 (athenaeum#3336): that import is a re-export, not a caller.
