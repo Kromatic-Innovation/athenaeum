@@ -228,11 +228,13 @@ schema_text,wa1-config
 search,wb16-search-index
 sensitivity_lint,wb21-storage-ops
 sensitivity_routing,wb21-storage-ops
+serve_settings,wa1-config
 session_recovery,wb14-intake
 shadow_linkage,wb20-raise-witness
 shadow_parity,wb24-metrics
 signal_mining,wb24-metrics
 spend,wb23-spend-batch
+spend_settings,wa1-config
 status,wb26-ops-health
 storage_migrate,wb21-storage-ops
 storage_move,wb21-storage-ops

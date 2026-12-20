@@ -794,3 +794,16 @@ def _structured_upsert_str_list(raw: object) -> tuple[str, ...]:
         if isinstance(item, str) and item.strip() and item.strip() not in out:
             out.append(item.strip())
     return tuple(out)
+
+
+class StorageConfigError(ValueError):
+    """Raised when the storage layer is misconfigured.
+
+    Loud by design (mirrors :class:`athenaeum.provider.ProviderConfigError`):
+    a mapping that names an adapter that does not exist, or a custom adapter
+    definition with a malformed policy, must never silently fall back to the
+    default surface — that would route a class the operator meant to *exclude*
+    straight into the recalled corpus. Defined here (and re-exported by
+    :mod:`athenaeum.storage`) so the config resolvers can raise it without
+    importing the storage layer.
+    """

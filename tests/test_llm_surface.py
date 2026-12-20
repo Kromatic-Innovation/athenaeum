@@ -22,7 +22,7 @@ legal:
    on the surface.
 2. **D2 prompts.** Every `prompt_registry.PROMPT_META` row, as
    ``path::CONSTANT``. Replaces the old whole-module requirement.
-3. **D3 routing seam.** `config.py::resolve_model`, every module-level
+3. **D3 routing seam.** `spend_settings.py::resolve_model`, every module-level
    ``DEFAULT_*_MODEL``, every ``_get_*model`` function,
    `provider.py::resolve_max_tokens`, `provider.py::resolve_thinking` and
    `prompt_registry.py::_META_ROWS` — found by AST name pattern.
@@ -85,7 +85,7 @@ _MODEL_CALL_SUFFIXES = (".messages.create", ".messages.batches.create")
 _DEFAULT_MODEL_RE = re.compile(r"DEFAULT_.*_MODEL")
 _GET_MODEL_RE = re.compile(r"_get_.*model")
 _FIXED_SEAM: tuple[tuple[str, str], ...] = (
-    ("config.py", "resolve_model"),
+    ("spend_settings.py", "resolve_model"),
     ("provider.py", "resolve_max_tokens"),
     ("provider.py", "resolve_thinking"),
     ("prompt_registry.py", "_META_ROWS"),
@@ -521,19 +521,19 @@ def test_d3_counter_example_an_unlisted_routing_symbol_fails(tmp_path: Path) -> 
         tmp_path / "newmod.py",
         "DEFAULT_SUMMARY_MODEL = 'claude-haiku-4-5'\n\n\ndef _get_summary_model():\n    return 1\n",
     )
-    _write(tmp_path / "config.py", "def resolve_model(config):\n    return 'm'\n")
+    _write(tmp_path / "spend_settings.py", "def resolve_model(config):\n    return 'm'\n")
     required = routing_seam_entries(tmp_path)
     assert required == {
         "src/athenaeum/newmod.py::DEFAULT_SUMMARY_MODEL",
         "src/athenaeum/newmod.py::_get_summary_model",
-        "src/athenaeum/config.py::resolve_model",
+        "src/athenaeum/spend_settings.py::resolve_model",
     }
     assert _missing(set(), required) == sorted(required)
 
 
 def test_d3_does_not_require_a_seam_symbol_that_does_not_exist(tmp_path: Path) -> None:
     """Removing a seam function removes its requirement, rather than wedging CI."""
-    _write(tmp_path / "config.py", "def something_else():\n    return 1\n")
+    _write(tmp_path / "spend_settings.py", "def something_else():\n    return 1\n")
     assert routing_seam_entries(tmp_path) == set()
 
 
@@ -617,7 +617,7 @@ def test_every_derivation_finds_something_in_the_real_tree() -> None:
 @pytest.mark.parametrize(
     "entry",
     [
-        "src/athenaeum/config.py::resolve_model",
+        "src/athenaeum/spend_settings.py::resolve_model",
         "src/athenaeum/provider.py::resolve_max_tokens",
         "src/athenaeum/provider.py::resolve_thinking",
         "src/athenaeum/prompt_registry.py::_META_ROWS",

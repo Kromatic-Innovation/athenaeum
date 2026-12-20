@@ -17,3 +17,5 @@ receipt_settings
 run_settings
 schema_migrate
 schema_text
+serve_settings
+spend_settings
