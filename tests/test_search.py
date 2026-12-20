@@ -1028,7 +1028,7 @@ class TestTombstoneExcludedFromEveryIndex:
         )
         cache = tmp_path / "cache"
         results = KeywordBackend().query(
-            "folded source content lives", cache, wiki_root=wiki_with_pages
+            "folded source content lives", cache, wiki_store=wiki_with_pages
         )
         assert "folded-source.md" not in [r[0] for r in results]
 
@@ -1049,7 +1049,7 @@ class TestKeywordCheapLocalScan:
             backend.query(
                 "lean startup",
                 cache,
-                wiki_root=wiki_with_pages,
+                wiki_store=wiki_with_pages,
                 store=NoCheapScanStore(),
             )
 
@@ -1061,7 +1061,7 @@ class TestKeywordCheapLocalScan:
         results = backend.query(
             "lean startup",
             cache,
-            wiki_root=wiki_with_pages,
+            wiki_store=wiki_with_pages,
             store=FilesystemStore(wiki_with_pages, {}),
         )
         filenames = {fn for fn, _n, _s in results}
@@ -1074,7 +1074,7 @@ class TestKeywordCheapLocalScan:
         the zero-setup fallback is unchanged (AC3)."""
         backend = KeywordBackend()
         cache = tmp_path / "cache"
-        results = backend.query("lean startup", cache, wiki_root=wiki_with_pages)
+        results = backend.query("lean startup", cache, wiki_store=wiki_with_pages)
         filenames = {fn for fn, _n, _s in results}
         assert "lean-startup.md" in filenames
 
@@ -1453,7 +1453,7 @@ class TestFTS5MetadataOnly:
         # Sanity: with body indexed (default), the body-only term DOES
         # match -- proves the fixture actually exercises body indexing.
         default_results = FTS5Backend().query(
-            "zzzquokkabodyterm", cache, n=10, wiki_root=body_only_wiki
+            "zzzquokkabodyterm", cache, n=10, wiki_store=body_only_wiki
         )
         default_filenames = {r[0] for r in default_results}
         assert "body-only.md" in default_filenames
@@ -1461,7 +1461,7 @@ class TestFTS5MetadataOnly:
         # metadata_only=True must exclude the body-only page entirely --
         # only the page matching in NAME surfaces.
         meta_results = FTS5Backend().query(
-            "zzzquokkabodyterm", cache, n=10, wiki_root=body_only_wiki, metadata_only=True
+            "zzzquokkabodyterm", cache, n=10, wiki_store=body_only_wiki, metadata_only=True
         )
         meta_filenames = {r[0] for r in meta_results}
         assert "body-only.md" not in meta_filenames
@@ -3444,5 +3444,5 @@ class TestStoreOpenedAboveTheWiki:
         cache = tmp_path_factory.mktemp("cache")
         assert FTS5Backend().build_index(wiki, cache) == 1
         assert [h[0] for h in FTS5Backend().query("lean", cache)] == ["lean-startup.md"]
-        hits = KeywordBackend().query("lean", cache, wiki_root=wiki)
+        hits = KeywordBackend().query("lean", cache, wiki_store=wiki)
         assert [h[0] for h in hits] == ["lean-startup.md"]

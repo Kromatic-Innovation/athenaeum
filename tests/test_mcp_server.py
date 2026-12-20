@@ -1732,7 +1732,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         # Confirm the raw note really does outscore the wiki page on pure
         # relevance, so the demotion asserted below is proven, not vacuous.
         raw_hits = FTS5Backend().query(
-            "zephyr launch code", cache, n=5, wiki_root=wiki
+            "zephyr launch code", cache, n=5, wiki_store=wiki
         )
         assert raw_hits[0][1] != "Project Overview"
 

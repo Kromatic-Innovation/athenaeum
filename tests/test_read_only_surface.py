@@ -532,7 +532,7 @@ class TestPullAndPush:
         hits = get_backend("fts5").query(
             "quokkabread",
             cache,
-            wiki_root=kr / "wiki",
+            wiki_store=kr / "wiki",
         )
         assert hits
 

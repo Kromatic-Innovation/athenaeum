@@ -83,7 +83,7 @@ def test_keyword_p95(benchmark, bench_wiki: Path, bench_cache: Path) -> None:
 
     def run() -> None:
         for q in BENCH_QUERIES:
-            backend.query(q, bench_cache, n=5, wiki_root=bench_wiki)
+            backend.query(q, bench_cache, n=5, wiki_store=bench_wiki)
 
     benchmark(run)
     _assert_within_budget("keyword", _p95_ms(benchmark))

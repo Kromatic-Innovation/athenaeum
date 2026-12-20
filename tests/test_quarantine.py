@@ -380,7 +380,7 @@ class TestQuarantinedContentInvisibleToKeywordRecall:
             encoding="utf-8",
         )
 
-        hits = KeywordBackend().query("zebrafish", tmp_path / "cache", n=10, wiki_root=wiki_root)
+        hits = KeywordBackend().query("zebrafish", tmp_path / "cache", n=10, wiki_store=wiki_root)
         names = [h[0] for h in hits]
         assert names == ["alice.md"], (
             "a quarantined file was returned as a recall hit — the exact "
