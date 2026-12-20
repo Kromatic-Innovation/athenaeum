@@ -39,21 +39,6 @@ def test_wiki_family_reads_through_a_store(store: Any, tmp_path: Path) -> None:
     assert list(iter_months(store)) == ["2026-01"]
 
 
-def test_wiki_family_keeps_the_old_keyword(store: Any, tmp_path: Path) -> None:
-    wiki = tmp_path / "wiki"
-    assert seals_dir(wiki_root=wiki) == seals_dir(store)
-
-
-def test_wiki_family_refuses_a_store_and_the_keyword_together(store: Any, tmp_path: Path) -> None:
-    with pytest.raises(TypeError, match="not both"):
-        seals_dir(store, wiki_root=tmp_path / "wiki")
-
-
-def test_wiki_family_refuses_no_store_at_all() -> None:
-    with pytest.raises(TypeError, match="a store is required"):
-        seals_dir()
-
-
 def test_load_registry_takes_a_store_or_the_old_keyword(store: Any, tmp_path: Path) -> None:
     (tmp_path / "registry.json").write_text(
         json.dumps({"entities": {"e1": {"name": "Ada"}}}), encoding="utf-8"

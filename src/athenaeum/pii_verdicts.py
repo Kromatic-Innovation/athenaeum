@@ -88,7 +88,7 @@ from __future__ import annotations
 
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.off_corpus import OffCorpusConfigError, off_corpus_root
@@ -106,6 +106,9 @@ from athenaeum.verdicts import (
     ledger_dir,
     make_pair_key,
 )
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Prefix stamped on a PII verdict's ``authority_basis`` so it is
 #: unambiguously distinguishable from a comparator verdict's basis, which
@@ -138,9 +141,9 @@ def _basis_for(verdict_class: str) -> Basis:
 
 
 def record_not_pii(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
     page_id: str,
     value: str,
     verdict_class: str,
@@ -175,13 +178,12 @@ def record_not_pii(
         decided_by=decided_by,
         at=at or date.today().isoformat(),
     )
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    # The store when it names its default wiki; a surface's root keeps its path,
-    # because the store alone would drop that location (athenaeum#3919).
-    target = (
-        res.store
-        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else storage.legacy_path(res, "wiki_root")
+    # The store when *location* names its default wiki; a surface's root keeps its
+    # path, because the store alone would drop that location (athenaeum#3919).
+    target: Any = (
+        store
+        if location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else store.directory("wiki", location=location)
     )
     append_verdict(target, entry, lock=lock)
     return entry
@@ -192,8 +194,7 @@ def record_is_pii(
     page_id: str,
     value: str,
     decided_by: str,
-    store: storage.StoreArg | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: StorageFacade,
     config: dict[str, Any] | None = None,
     at: str | None = None,
 ) -> dict[str, Any]:
@@ -205,7 +206,7 @@ def record_is_pii(
     :func:`athenaeum.verdicts.record_pair_decision`'s existing erasure-class
     routing exactly:
 
-    * ``config``/``knowledge_root`` supplied and off-corpus enabled: written
+    * ``config`` supplied and off-corpus enabled: written
       to :func:`athenaeum.off_corpus.append_verdict_off_corpus`. Returns
       ``{"ok": True, "error_code": None, "pair": <pair_key>}``.
     * otherwise: refused and reported, never silently dropped. Returns
@@ -234,11 +235,8 @@ def record_is_pii(
         at=at or date.today().isoformat(),
     )
 
-    if config is not None and (store is not None or knowledge_root is not None):
-        kroot = storage.legacy_path(
-            storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-            "knowledge_root",
-        )
+    if config is not None:
+        kroot = store.directory()
         try:
             storage.append_erasure_class_verdict(config, kroot, entry.to_dict(), at=entry.at)
         except OffCorpusConfigError:
@@ -252,11 +250,11 @@ def record_is_pii(
 
 
 def lookup_not_pii_verdict(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     page_id: str,
     value: str,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> VerdictEntry | None:
     """The live in-git "not PII" verdict for *value* on *page_id*, or ``None``.
 
@@ -266,12 +264,11 @@ def lookup_not_pii_verdict(
     reachable.
     """
     pair_key = _pii_pair_key(page_id, value)
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    # athenaeum#3919: the store when *res* is its default wiki; a surface keeps its path.
-    wiki_arg = (
-        res.store
-        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else storage.legacy_path(res, "wiki_root")
+    # athenaeum#3919: the store when *location* is its default wiki; a surface keeps its path.
+    wiki_arg: Any = (
+        store
+        if location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else store.directory("wiki", location=location)
     )
     candidates = [
         e
@@ -283,9 +280,7 @@ def lookup_not_pii_verdict(
     return max(candidates, key=lambda e: e.at)
 
 
-def ledger_scan_exclusions(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> list[Path]:
+def ledger_scan_exclusions(store: StorageFacade) -> list[Path]:
     """Every file under the in-git ledger directory, to exclude from a PII scan.
 
     The ledger legitimately stores a not-PII value's raw text (see module
@@ -298,13 +293,12 @@ def ledger_scan_exclusions(
     itself from its own scan (see :func:`athenaeum._cmd_storage._cmd_storage_lint_pii`).
     This is that same exclusion, extended to this ledger's directory.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    d = ledger_dir(storage.legacy_path(res, "wiki_root"))
+    d = ledger_dir(store.directory("wiki"))
     return [d / listed.key.name for listed in dir_view(d).files.list(recursive=False)]
 
 
 def load_not_pii_allowlist(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: StorageFacade, *, location: str | None = None
 ) -> dict[str, str]:
     """Every sticky "not PII" verdict in the in-git ledger, as ``{value: reason}``.
 
@@ -324,11 +318,10 @@ def load_not_pii_allowlist(
     across pages, so entries are sorted by ``at`` before folding, mirroring
     :func:`lookup_not_pii_verdict`'s own "latest wins" rule.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_arg = (
-        res.store
-        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else storage.legacy_path(res, "wiki_root")
+    wiki_arg: Any = (
+        store
+        if location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else store.directory("wiki", location=location)
     )
     entries = [
         e
@@ -346,28 +339,25 @@ def load_not_pii_allowlist(
 
 
 def is_marked_not_pii(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     page_id: str,
     value: str,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> bool:
     """True when *value* on *page_id* carries a sticky "not PII" verdict."""
     return (
-        lookup_not_pii_verdict(store, page_id=page_id, value=value, wiki_root=wiki_root)
+        lookup_not_pii_verdict(store, page_id=page_id, value=value, location=location)
         is not None
     )
 
 
 def _iter_off_corpus_pii_entries(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: StorageFacade,
 ) -> list[VerdictEntry]:
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     try:
-        root = off_corpus_root(config, res.store)
+        root = off_corpus_root(config, store)
     except OffCorpusConfigError:
         return []
     if root is None:
@@ -398,8 +388,7 @@ def lookup_is_pii_verdict(
     page_id: str,
     value: str,
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: StorageFacade,
 ) -> VerdictEntry | None:
     """The live off-corpus "is PII" verdict for *value* on *page_id*, or ``None``.
 
@@ -411,7 +400,7 @@ def lookup_is_pii_verdict(
     pair_key = _pii_pair_key(page_id, value)
     candidates = [
         e
-        for e in _iter_off_corpus_pii_entries(config, store, knowledge_root=knowledge_root)
+        for e in _iter_off_corpus_pii_entries(config, store)
         if e.pair == pair_key and e.verdict == CLASS_IS_PII
     ]
     if not candidates:
@@ -424,8 +413,7 @@ def is_marked_is_pii_migrated(
     page_id: str,
     value: str,
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: StorageFacade,
 ) -> bool:
     """True when *value* on *page_id* already carries a sticky "is PII" verdict.
 
@@ -443,17 +431,15 @@ def is_marked_is_pii_migrated(
             value=value,
             config=config,
             store=store,
-            knowledge_root=knowledge_root,
         )
         is not None
     )
 
 
 def load_is_pii_values(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     config: dict[str, Any] | None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> frozenset[str]:
     """Every value already carrying a sticky off-corpus "is PII" verdict.
 
@@ -476,7 +462,7 @@ def load_is_pii_values(
     """
     return frozenset(
         e.separator[0]
-        for e in _iter_off_corpus_pii_entries(config, store, knowledge_root=knowledge_root)
+        for e in _iter_off_corpus_pii_entries(config, store)
         if e.separator and e.verdict == CLASS_IS_PII
     )
 

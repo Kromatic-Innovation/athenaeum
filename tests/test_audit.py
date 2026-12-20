@@ -1119,16 +1119,16 @@ class TestTransitoryClassStamping:
         apply_audit_report(report, wiki)
 
         # Selected purely on `bucket: daily` — no decay-sweep code changes.
-        assert path in discover_daily_bucket_pages(wiki)
+        assert path in discover_daily_bucket_pages(_wiki_store(wiki))
 
         # Not yet expired the day after the audit ran.
-        not_yet = build_sweep_report(wiki, as_of=date(2026, 1, 2))
+        not_yet = build_sweep_report(_wiki_store(wiki), as_of=date(2026, 1, 2))
         assert path not in [c.path for c in not_yet.kill]
         assert path in [p for p, _reason in not_yet.retained]
 
         # Once valid_until (2026-01-01 + 90 days = 2026-04-01) is in the
         # past, the existing decay-sweep dry run's kill-list selects it.
-        expired = build_sweep_report(wiki, as_of=date(2026, 6, 1))
+        expired = build_sweep_report(_wiki_store(wiki), as_of=date(2026, 6, 1))
         assert path in [c.path for c in expired.kill]
 
 

@@ -156,11 +156,8 @@ def test_uid_collisions_take_a_store(store: Any, tmp_path: Path) -> None:
     assert [c.uid for c in by_store.collisions] == ["aaaa1111"]
 
 
-def test_resolve_contacts_root_takes_a_store_or_the_old_keyword(store: Any, tmp_path: Path) -> None:
+def test_resolve_contacts_root_takes_a_store(store: Any) -> None:
     assert resolve_contacts_root(store, None) is None
-    assert resolve_contacts_root(knowledge_root=tmp_path, config=None) is None
-    with pytest.raises(TypeError, match="not both"):
-        resolve_contacts_root(store, None, knowledge_root=tmp_path)
 
 
 def test_plan_contact_record_repair_takes_a_store_or_the_old_keyword(
@@ -175,11 +172,14 @@ def test_plan_contact_record_repair_takes_a_store_or_the_old_keyword(
 
 
 def test_the_never_raising_wrappers_degrade_on_a_seam_refusal(tmp_path: Path) -> None:
-    """With neither a store nor the keyword the wrappers log and return their error summary."""
-    folded = fold_contact_records_after_merge(None, [("a", "b")])
+    """With no usable store the wrappers log and return their error summary."""
+    folded = fold_contact_records_after_merge(None, [("a", "b")])  # type: ignore[arg-type]
     assert folded.errors and not folded.records_folded
     settled = settle_removed_uid_records_after_removal(
-        None, "aaaa1111", successor_uid=None, reason="x"
+        None,  # type: ignore[arg-type]
+        "aaaa1111",
+        successor_uid=None,
+        reason="x",
     )
     assert settled.errors and not settled.records_retired
 

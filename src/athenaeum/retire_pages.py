@@ -363,7 +363,7 @@ def apply_retirement(
             )
 
     archive_result = archive_via_two_commit_git_rm(
-        kroot,
+        res.store,
         rel_paths,
         snapshot_message=(
             f"chore(retire-pages): provenance snapshot before retiring "
@@ -408,7 +408,7 @@ def apply_retirement(
             if not cand.settle_contacts:
                 continue
             settle_removed_uid_records_after_removal(
-                kroot,
+                res.store,
                 cand.uid,
                 successor_uid=cand.successor_uid,
                 reason=REASON_PAGE_REMOVED,

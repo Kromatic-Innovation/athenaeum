@@ -7364,7 +7364,7 @@ def _perform_oversize_log_demote(
     # merge target, so there is never a successor.
     if uid:
         settle_removed_uid_records_after_removal(
-            knowledge_root,
+            storage.as_store(knowledge_root),
             uid,
             successor_uid=None,
             reason=REASON_PAGE_REMOVED,

@@ -84,7 +84,7 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         2 - dry-run found pages that WOULD be archived (CI / sign-off signal).
     """
     from athenaeum.decay_sweep import apply_sweep, build_sweep_report
-    from athenaeum.storage import facade_for, load_config, local
+    from athenaeum.storage import as_store, facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -95,10 +95,10 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
     cfg = load_config(knowledge_root)
     # The report is read-only: with an invalid storage configuration it still reads the
     # paths (``None`` here), as before (athenaeum#3919).
-    store = read_store(lambda: facade_for(knowledge_root, cfg), None)
-    report = build_sweep_report(
-        store if store is not None else wiki_root, as_of=args.as_of, config=cfg
-    )
+    opened = read_store(lambda: facade_for(knowledge_root, cfg), None)
+    # No store is opened to read it when the configuration is invalid: a detached one.
+    store = opened if opened is not None else as_store(knowledge_root)
+    report = build_sweep_report(store, as_of=args.as_of, config=cfg)
 
     mode = "APPLY" if args.apply else "DRY RUN"
     print(f"=== decay sweep ({mode}) ===")
@@ -140,7 +140,7 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         return 2 if (report.kill or report.routed_off_corpus) else 0
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
-    lock = _acquire_or_exit(store if store is not None else knowledge_root, args, cfg)
+    lock = _acquire_or_exit(opened if opened is not None else knowledge_root, args, cfg)
     if isinstance(lock, int):
         return lock
     try:

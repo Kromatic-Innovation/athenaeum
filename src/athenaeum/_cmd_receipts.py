@@ -55,7 +55,6 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _resolve_knowledge_root,
-    _resolve_wiki_root,
     add_path_json_args,
 )
 from athenaeum.storage import as_store, facade_for, load_config
@@ -106,8 +105,8 @@ def _cmd_seal(args: argparse.Namespace) -> int:
     if sealer is None:
         return 2
     knowledge_root = _resolve_knowledge_root(args)
-    facade_for(knowledge_root, load_config(knowledge_root))  # the seal writes are gated
-    report = seal_all_unsealed(_resolve_wiki_root(args), sealer)  # type: ignore[arg-type]
+    store = facade_for(knowledge_root, load_config(knowledge_root))  # the seal writes are gated
+    report = seal_all_unsealed(store, sealer)  # type: ignore[arg-type]
 
     if args.json:
         sys.stdout.write(json.dumps(report.to_dict()) + "\n")
@@ -129,7 +128,9 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     sealer = _sealer_for(args)
     if sealer is None:
         return 2
-    report = verify_all(_resolve_wiki_root(args), sealer)  # type: ignore[arg-type]
+    # Read-only: the root's detached store reads the ledger as the wiki path did, with no
+    # store opened (athenaeum#3919).
+    report = verify_all(as_store(_resolve_knowledge_root(args)), sealer)  # type: ignore[arg-type]
 
     if args.json:
         sys.stdout.write(json.dumps(report.to_dict()) + "\n")
