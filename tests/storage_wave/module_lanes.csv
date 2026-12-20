@@ -141,6 +141,7 @@ measurement_docs,wb24-metrics
 memory_class_backfill,wb05-mcp-memory
 memory_discovery,wb05-mcp-memory
 merge,wb10-merge-dedupe
+merge_settings,wa1-config
 merge_type_gate,wb10-merge-dedupe
 migrate_ledger_merge,wb21-storage-ops
 models,wa2-models
@@ -227,11 +228,13 @@ schema_text,wa1-config
 search,wb16-search-index
 sensitivity_lint,wb21-storage-ops
 sensitivity_routing,wb21-storage-ops
+serve_settings,wa1-config
 session_recovery,wb14-intake
 shadow_linkage,wb20-raise-witness
 shadow_parity,wb24-metrics
 signal_mining,wb24-metrics
 spend,wb23-spend-batch
+spend_settings,wa1-config
 status,wb26-ops-health
 storage_migrate,wb21-storage-ops
 storage_move,wb21-storage-ops

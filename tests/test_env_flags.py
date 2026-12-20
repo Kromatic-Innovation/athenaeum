@@ -126,7 +126,7 @@ _ALLOWED: dict[tuple[str, str], str] = {
         "*",
     ): "kill-switch env value also takes 'all'; same scope vocabulary as killswitch",
     (
-        "config.py",
+        "serve_settings.py",
         "resolve_serve_sensitive_reads",
     ): "closed on/off vocabulary of a PII-egress knob that rejects 1/true; widening is separate",
 }

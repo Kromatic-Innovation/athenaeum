@@ -25,7 +25,6 @@ audit -> batch
 bounce_contract -> pii
 config -> dimensions
 config -> screening
-config -> serve_auth
 fingerprint -> search
 identity_resolution -> corrections
 outbound_pii -> pii
