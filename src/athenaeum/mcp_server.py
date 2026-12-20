@@ -1014,7 +1014,7 @@ def recall_search(
     handle_resolution = identity_resolution.resolve_handle_query(
         res.store
         if default_wiki and res.store.directory() == wiki_path.parent
-        else wiki_path.parent,
+        else storage.as_store(wiki_path.parent),
         res.store if default_wiki else wiki_path,
         query,
         config=config,
@@ -5939,8 +5939,9 @@ def create_server(
 
         return mark_digest_items(
             _queue_digest(
-                wiki_path,
+                _wiki_store_arg,
                 config=load_config(wiki_path.parent),
+                location=_wiki_location,
             )
         )
 

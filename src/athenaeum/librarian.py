@@ -3383,7 +3383,7 @@ def _apply_tier3_results(
         rendered_meta, _ = parse_frontmatter(rendered)
         validate_wiki_meta(
             rendered_meta,
-            declared_types=resolve_admitted_wiki_types(_fwd(store, wiki_root)),
+            declared_types=resolve_admitted_wiki_types(_wres.store, location=_wres.location),
             config=config,
         )
         # Write-boundary type guard (issue athenaeum#1196): a backstop BEHIND
@@ -3394,7 +3394,12 @@ def _apply_tier3_results(
         # wiki_root/_type_rejected/ and ledgered, never applied to wiki/, and
         # never counted in result.created.
         if not guard_entity_write_type(
-            _fwd(store, wiki_root), entity.filename, rendered, rendered_meta, source="tier3-create"
+            _wres.store,
+            entity.filename,
+            rendered,
+            rendered_meta,
+            source="tier3-create",
+            location=_wres.location,
         ):
             result.type_rejected += 1
             continue
@@ -4952,7 +4957,7 @@ def _compile_auto_memory(
     # nothing, so it opens nothing.
     with contextlib.nullcontext() if dry_run else open_store_scope(knowledge_root, config):
         return merge_clusters_to_wiki(
-            _fwd(store, knowledge_root),
+            _storage.as_store(_fwd(store, knowledge_root)),
             auto_memory_files=auto_memory_files,
             config=config,
             dry_run=dry_run,
@@ -9041,8 +9046,10 @@ def _run_audit_nightly_drain_phase(ctx: RunContext) -> None:
 
         # The re-audit write-back is gated by the open store (athenaeum#3859).
         with open_store_scope(ctx.knowledge_root, ctx.config):
+            _drain_wiki = _wiki_res(ctx)
             summary = run_nightly_drain(
-                _wiki_arg(ctx),
+                _drain_wiki.store,
+                location=_drain_wiki.location,
                 client=ctx.classify_client,
                 model=ctx.knob_models.get("classify", ""),
                 config=ctx.config,
@@ -10321,7 +10328,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
 
             with open_store_scope(ctx.knowledge_root, ctx.config):
                 _decided_pairs = propose_wiki_page_merges(
-                    _knowledge_arg(ctx),
+                    _storage.as_store(_knowledge_arg(ctx)),
                     config=ctx.config,
                     dry_run=ctx.dry_run,
                     client=_client,
@@ -10440,7 +10447,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
             else open_store_scope(ctx.knowledge_root, ctx.config)
         ):
             ctx.merged_entries = merge_clusters_to_wiki(
-                _knowledge_arg(ctx),
+                _storage.as_store(_knowledge_arg(ctx)),
                 config=ctx.config,
                 dry_run=ctx.dry_run,
                 deadline=ctx.run_deadline,  # issue athenaeum#396
@@ -10737,10 +10744,11 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     assert ctx.max_api_calls is not None
     # The collected batches' page writes and raw moves are gated by the open store
     # (athenaeum#3860).
+    _collect_wiki = _wiki_res(ctx)
     with open_store_scope(ctx.knowledge_root, ctx.config):
         outcome = collect_pending_batches(
             index,
-            _wiki_arg(ctx),
+            _collect_wiki.store,
             ctx.classify_client,
             valid_types,
             valid_tags,
@@ -10763,6 +10771,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
                 ctx.entity_deadline if ctx.entity_deadline is not None else ctx.run_deadline
             ),
             cache_dir=cache_dir,
+            location=_collect_wiki.location,
         )
 
     ctx.total_created += outcome.created
@@ -11237,11 +11246,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     # The batch run's page writes and raw moves are gated by the open
                     # store (athenaeum#3860).
+                    _batch_wiki = _wiki_res(ctx)
                     with open_store_scope(ctx.knowledge_root, ctx.config):
                         outcome = process_batch_run(
                             ctx.raw_files,
                             index,
-                            _wiki_arg(ctx),
+                            _batch_wiki.store,
                             classify_client,
                             valid_types,
                             valid_tags,
@@ -11282,6 +11292,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # below (`never_ingest_manifest=never_ingest_manifest`).
                             never_ingest_manifest=never_ingest_manifest,
                             relevance_policy=relevance_policy,
+                            location=_batch_wiki.location,
                         )
                     ctx.total_created = outcome.created
                     ctx.total_updated = outcome.updated
@@ -12853,9 +12864,7 @@ def _stamp_unclassified_claim_kinds(
             if path is None:
                 continue
             try:
-                kind = stamp_claim_kind(
-                    path, client, config=config, usage=usage, wiki_root=_fwd(store, wiki_root)
-                )
+                kind = stamp_claim_kind(path, client, config=config, usage=usage)
             except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
                 log.warning("claim_kind: the store refused the stamp on %s (%s)", path, exc)
                 continue
@@ -12954,9 +12963,7 @@ def _stamp_unbucketed_auto_memory(
             if path is None:
                 continue
             try:
-                bucket = stamp_decay_bucket(
-                    path, client, config=config, usage=usage, wiki_root=_fwd(store, wiki_root)
-                )
+                bucket = stamp_decay_bucket(path, client, config=config, usage=usage)
             except (_storage.AccessDenied, _storage_local.LocalRefusal) as exc:
                 log.warning("decay_bucket: the store refused the stamp on %s (%s)", path, exc)
                 continue

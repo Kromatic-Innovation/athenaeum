@@ -39,6 +39,7 @@ from athenaeum.storage import (
     discarded_page_types,
     load_entity_index,
     reset_discard_counts,
+    resolve_store_arg,
     route_for,
     route_for_sensitivity_class,
     routed_storage_mapping,
@@ -199,7 +200,7 @@ def _batch_compile(tmp_path: Path, cfg: dict[str, Any], raw_text: str, content_r
     process_batch_run(
         discover_raw_files(knowledge / "raw", reader=content_reader),
         load_entity_index(wiki, reader=content_reader),
-        wiki,
+        resolve_store_arg(wiki, "wiki_root").store,
         _FakeClient(lambda params: "[]", allow_sync=False),
         ["reference"],
         FALLBACK_TAGS,

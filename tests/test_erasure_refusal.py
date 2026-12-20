@@ -19,6 +19,7 @@ import pytest
 
 from athenaeum import merge, storage
 from athenaeum.merge import MergedWikiEntry, _route_merged_entry_write
+from athenaeum.storage import as_store
 
 
 def _store(root: Path) -> Any:
@@ -106,7 +107,7 @@ def test_tainted_compiled_page_is_refused_and_nothing_lands_in_the_corpus(tmp_pa
         _route_merged_entry_write(
             _entry(),
             _TAINTED,
-            store=kroot,
+            store=as_store(kroot),
             wiki_root=wiki,
             config=None,
             erasure_class_slugs={"fact-a"},
@@ -124,7 +125,7 @@ def test_untainted_compiled_page_is_written_as_before(tmp_path: Path) -> None:
     path = _route_merged_entry_write(
         entry,
         "---\nname: Plain\n---\nA plain page.\n",
-        store=kroot,
+        store=as_store(kroot),
         wiki_root=wiki,
         config=None,
         erasure_class_slugs={"fact-a"},

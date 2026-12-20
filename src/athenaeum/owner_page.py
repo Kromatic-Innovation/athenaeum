@@ -63,14 +63,8 @@ def single_word_alias_warning(alias: str) -> str:
     )
 
 
-def _find_page(
-    store: storage.StoreArg | None,
-    uid: str,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
-) -> Path | None:
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
+def _find_page(store: storage.StorageFacade, uid: str) -> Path | None:
+    wiki = store.directory("wiki")
     # Direct children only: the nested pages of a ``wiki/`` sub-directory are not matches.
     names = sorted(
         meta.key.name
@@ -94,15 +88,12 @@ def _read_versioned(path: Path) -> tuple[str, str]:
 
 
 def set_owner(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     name: str,
     aliases: list[str] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> OwnerSetResult:
     """Create/refresh the owner page and ``owner:`` config block. Idempotent."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
+    root = store.directory()
     name = " ".join(name.split())
     if not name:
         raise ValueError("owner name must not be empty")
@@ -137,7 +128,7 @@ def set_owner(
 
     result = OwnerSetResult(uid=uid, page_path=wiki_root, warnings=warnings)
     for _ in range(_ATTEMPTS):
-        page = _find_page(res.store, uid)
+        page = _find_page(store, uid)
         result.page_path = page or wiki_root
         if page is None:
             today = date.today().isoformat()

@@ -281,7 +281,7 @@ def _run_batch(
     return process_batch_run(
         [raw],
         load_entity_index(wiki, reader=content_reader),
-        wiki,
+        resolve_store_arg(wiki, "wiki_root").store,
         client,
         VALID_TYPES,
         VALID_TAGS,

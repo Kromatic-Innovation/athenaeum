@@ -326,9 +326,10 @@ def _cmd_digest(args: argparse.Namespace) -> int:
     """
     from athenaeum.decision_digest import queue_digest
 
-    wiki_root = _resolve_wiki_root(args)
-    config = load_config(_resolve_knowledge_root(args))
-    digest = queue_digest(wiki_root, config=config)
+    knowledge_root = _resolve_knowledge_root(args)
+    config = load_config(knowledge_root)
+    # Read-only: the dispatcher already opened this root's store; ``as_store`` finds it.
+    digest = queue_digest(as_store(knowledge_root), config=config)
     if args.json:
         sys.stdout.write(json.dumps(digest) + "\n")
         return 0
@@ -541,7 +542,8 @@ def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
     wiki_root = _resolve_wiki_root(args)
     config = load_config(knowledge_root)
     actionable_ids = [
-        str(i["id"]) for i in queue_digest(wiki_root, config=config)["actionable_now"]
+        str(i["id"])
+        for i in queue_digest(as_store(knowledge_root), config=config)["actionable_now"]
     ]
     if not actionable_ids:
         print("No decisions need you")

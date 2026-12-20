@@ -169,15 +169,15 @@ class StalePageEntry:
 
 
 def compute_stale_pages(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     stale_after_days: int,
     audit_version: str = AUDIT_VERSION,
     now: datetime | None = None,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[StalePageEntry]:
-    """Scan *wiki_root* and return every stale page, in queue order.
+    """Scan the store's wiki and return every stale page, in queue order.
 
     Order (issue athenaeum#1630 AC1/AC2): never-audited pages first, then
     pages sorted by ``last_audited`` ascending (oldest first — a
@@ -191,18 +191,11 @@ def compute_stale_pages(
     Read-only: never writes to a page, never mutates the usage ledgers it
     reads via :func:`athenaeum.usage_report.compute_usage_report`.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_dir = storage.legacy_path(res, "wiki_root")
+    wiki_dir = store.directory("wiki", location=location)
     # athenaeum#3919: the usage ledgers are read through the store this scan was given,
     # when the scanned wiki is that store's default wiki, so pages and usage come from
     # the same wiki. A path stays a path.
-    given = store if store is not None else wiki_root
-    usage_store = (
-        res.store
-        if isinstance(given, storage.StorageFacade)
-        and res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else wiki_dir
-    )
+    usage_store = store if location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
     from athenaeum.usage_report import compute_usage_report
 
     now = now if now is not None else datetime.now(timezone.utc)
@@ -213,7 +206,7 @@ def compute_stale_pages(
     usage = compute_usage_report(cache_dir=cache_dir, store=usage_store)
 
     entries: list[StalePageEntry] = []
-    for path in discover_wiki_pages(wiki_dir):
+    for path in discover_wiki_pages(store, location=location):
         text = _read(path)
         if text is None:
             continue
@@ -382,7 +375,7 @@ def _select_within_budget(
 
 
 def run_nightly_drain(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     client: Any,
     model: str,
@@ -391,7 +384,7 @@ def run_nightly_drain(
     run_usage: TokenUsage | None = None,
     max_tokens: int = 1024,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> NightlyDrainSummary | None:
     """Run the bounded nightly re-audit drain. ``None`` when config-gated off.
 
@@ -409,10 +402,7 @@ def run_nightly_drain(
     supplied, is never handed to a second spend-ledger write here — the
     caller owns spend accounting.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    wiki_dir = store.directory("wiki", location=location)
     from athenaeum.config import (
         resolve_audit_nightly_max_pages,
         resolve_audit_nightly_spend_share,
@@ -427,7 +417,7 @@ def run_nightly_drain(
     stale_after_days = resolve_audit_stale_after_days(config)
     queue = compute_stale_pages(
         store,
-        wiki_root=wiki_root,
+        location=location,
         stale_after_days=stale_after_days,
         now=now,
         cache_dir=cache_dir,
@@ -499,7 +489,7 @@ def run_nightly_drain(
         usage=usage,
     )
     report = AuditReport(scanned=len(selected), verdicts=verdicts, used_batch=True)
-    apply_audit_report(report, wiki_dir)
+    apply_audit_report(report, store, location=location)
 
     return NightlyDrainSummary(
         stale_queue_size=len(queue),

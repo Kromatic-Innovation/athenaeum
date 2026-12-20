@@ -32,6 +32,7 @@ from athenaeum.resolutions import (
     resolve_auto_apply_threshold_for,
 )
 from athenaeum.search import FTS5Backend, KeywordBackend
+from athenaeum.storage import as_store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -232,7 +233,7 @@ class TestMergeHonorsMarkers:
                 ),
             ],
         )
-        entries = merge_clusters_to_wiki(root)
+        entries = merge_clusters_to_wiki(as_store(root))
         assert len(entries) == 1
         body = entries[0].body
         assert "ACTIVELIVECLAIM" in body
@@ -254,7 +255,7 @@ class TestMergeHonorsMarkers:
                 ),
             ],
         )
-        entries = merge_clusters_to_wiki(root)
+        entries = merge_clusters_to_wiki(as_store(root))
         # Every member inactive → no live claim → row skipped.
         assert entries == []
 

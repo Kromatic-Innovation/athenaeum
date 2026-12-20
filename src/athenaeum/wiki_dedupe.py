@@ -438,11 +438,11 @@ def _chunk_page_text(text: str, *, chunk_chars: int = _CHUNK_CHARS) -> list[str]
 
 
 def discover_wiki_dedupe_candidates(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     reader: ContentReader,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[AutoMemoryFile]:
     """Load ``wiki/*.md`` pages eligible for the dedup pass.
 
@@ -480,8 +480,7 @@ def discover_wiki_dedupe_candidates(
 
     Returns records sorted by filename for deterministic ordering.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_root = store.directory("wiki", location=location)
     if not local.probe(wiki_root).is_dir:
         return []
 
@@ -828,29 +827,15 @@ def _warn_wiki_fallback_engaged_once(n_candidates: int) -> None:
     )
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
-    """What a caller that resolved its wiki to *res* hands a store-taking reader
-    (athenaeum#3919).
-
-    The store, when *res* names its default wiki: the reader finds the same directory
-    through it and the call crosses no path seam. A surface's root is not the store's
-    wiki directory, and the store alone would drop that location, so the directory
-    stays what is passed.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
 def find_wiki_page_clusters(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     threshold: float,
     embedding_provider: EmbeddingProvider | None = None,
     config: dict[str, Any] | None = None,
     out_embeddings: dict[str, list[float]] | None = None,
     cache_dir: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[Cluster]:
     """Cluster eligible wiki pages; returns only clusters of size >= 2.
 
@@ -870,12 +855,12 @@ def find_wiki_page_clusters(
     the storage-adapter merge-eligibility policy (athenaeum#429) is honored; ``None``
     keeps behavior byte-identical.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     files = discover_wiki_dedupe_candidates(
-        _wiki_arg(res, wiki_path),
+        store,
         config=config,
         reader=content_reader_for(wiki_path.parent, config),
+        location=location,
     )
     if len(files) < 2:
         return []
@@ -903,17 +888,17 @@ def find_wiki_page_clusters(
     )
     if reuse is not None and cache_dir is not None:
         _store_pair_reuse(cache_dir, scope, page_keys, threshold, reuse.result_edges)
-    clusters = _split_rejected_pairs(clusters, files, _wiki_arg(res, wiki_path), config=config)
+    clusters = _split_rejected_pairs(clusters, files, store, config=config, location=location)
     return [c for c in clusters if len(c.member_paths) >= 2]
 
 
 def _split_rejected_pairs(
     clusters: list[Cluster],
     files: Sequence[AutoMemoryFile],
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     config: dict[str, Any] | None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[Cluster]:
     """Drop a cluster member whenever it and another member of the SAME
     cluster are linked by a still-in-force ``merge_rejected_with:`` (issue
@@ -949,14 +934,11 @@ def _split_rejected_pairs(
     function's caller, which already drops every size-1 cluster for the
     same "no signal" reason).
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     from athenaeum.prior_rulings import rejection_still_binds
 
     def _still_binding(name_i: str, name_j: str) -> bool:
-        return rejection_still_binds(
-            res.store, name_i, name_j, config=config, location=res.location
-        )
+        return rejection_still_binds(store, name_i, name_j, config=config, location=location)
 
     by_relpath: dict[str, AutoMemoryFile] = {}
     for am in files:
@@ -1157,7 +1139,7 @@ def _queue_cross_store_question(
 
 
 def propose_wiki_page_merges(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     threshold: float | None = None,
@@ -1170,7 +1152,6 @@ def propose_wiki_page_merges(
     deadline: float | None = None,
     out_stop: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[dict[str, Any]]:
     """Compare candidate duplicate wiki pages via the five-verdict comparator.
 
@@ -1268,20 +1249,19 @@ def propose_wiki_page_merges(
         plus a ``batch_ref`` key naming the ONE queue item this pair's
         request ended up in — never a synthetic extra row.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    knowledge_path = store.directory()
     resolved_config = config if config is not None else load_config(knowledge_path)
     wiki_root = knowledge_path / "wiki"
     # athenaeum#3919: readers of the wiki take the store, whose default wiki is
     # ``<knowledge root>/wiki``; ``wiki_root`` stays for the path uses below.
-    wiki = res.store
+    wiki = store
     if not local.probe(wiki_root).is_dir:
         return []
 
     resolved_threshold = (
         threshold
         if threshold is not None
-        else resolve_cluster_threshold(res.store, resolved_config)
+        else resolve_cluster_threshold(store, resolved_config)
     )
 
     files = discover_wiki_dedupe_candidates(
@@ -1495,7 +1475,7 @@ def propose_wiki_page_merges(
             client=None,
             dry_run=dry_run,
         )
-        t1_manifest = load_authority_manifest_for_pipeline(res.store)
+        t1_manifest = load_authority_manifest_for_pipeline(store)
         # A pair T1 already rejected stays a ledgered ``duplicate`` with no
         # fold evidence, so it would look "fresh and unenacted" on every run
         # and re-spend a Gate 2 redo plus a T1 call each time. The decision
@@ -1668,7 +1648,7 @@ def propose_wiki_page_merges(
 
                 assert lock is not None  # guarded above
                 record = record_comparison(
-                    wiki,
+                    store,
                     page_a,
                     page_b,
                     client=client,
@@ -1735,7 +1715,7 @@ def propose_wiki_page_merges(
                         # (athenaeum#715). ``verdict is None`` (Gate 2
                         # unavailable) makes no call worth memoizing and
                         # stays retryable.
-                        ledger_outcome(wiki, page_a, page_b, redo, lock=lock)
+                        ledger_outcome(store, page_a, page_b, redo, lock=lock)
                         record["verdict"] = redo.verdict
                         # A folded tombstone must not be re-flagged live by
                         # enacting a queue effect (review finding): ledger

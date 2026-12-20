@@ -45,8 +45,8 @@ from athenaeum.librarian import (
 from athenaeum.mcp_server import remember_write
 from athenaeum.merge import compile_as_of
 from athenaeum.models import TokenUsage
+from athenaeum.storage import as_store, facade_for, load_config, wiki_dir
 from athenaeum.storage import facade as facade_mod
-from athenaeum.storage import facade_for, load_config, wiki_dir
 from athenaeum.storage.runlock import RunLock
 from tests.reader_support import facade_over
 from tests.test_3178_raw_screen_hold import (  # noqa: F401  (the autouse fixture is imported)
@@ -301,7 +301,7 @@ def _compile_as_of_scenario(
     out = root / "scratch" / "asof-2024"  # inside the store's locations
 
     def run_() -> None:
-        entries = compile_as_of(root, date(2024, 6, 1), out)  # compile_as_of: mkdir
+        entries = compile_as_of(as_store(root), date(2024, 6, 1), out)  # compile_as_of: mkdir
         assert len(entries) == 1
         assert list(out.glob("auto-*.md"))
 

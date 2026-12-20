@@ -49,6 +49,7 @@ import logging
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -64,6 +65,13 @@ from athenaeum.tiers import tier1_programmatic_match
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+def _store_of(root: Path) -> Any:
+    """The detached store over *root*, as a caller holding only a path builds it."""
+    from athenaeum.storage import as_store
+
+    return as_store(root)
 
 
 def _write_person(
@@ -207,7 +215,7 @@ class TestAC2RegistryConsult:
         registry = PersonRegistry(registry_root)
 
         entry = resolve_person_mention(
-            "Alice Zhang", wiki_root=wiki, entity_index=index, registry=registry
+            "Alice Zhang", store=_store_of(tmp_path), entity_index=index, registry=registry
         )
         assert entry is not None
         assert entry.uid == "person1a"
@@ -227,7 +235,7 @@ class TestAC2RegistryConsult:
         registry = PersonRegistry(wiki)
 
         entry = resolve_person_mention(
-            "Alice Zhang", wiki_root=wiki, entity_index=index, registry=registry
+            "Alice Zhang", store=_store_of(tmp_path), entity_index=index, registry=registry
         )
         assert entry is not None
         assert entry.uid == "person1a"
@@ -246,7 +254,7 @@ class TestAC2RegistryConsult:
         registry = PersonRegistry(registry_root)
 
         entry = resolve_person_mention(
-            "Alice Zhang", wiki_root=wiki, entity_index=index, registry=registry
+            "Alice Zhang", store=_store_of(tmp_path), entity_index=index, registry=registry
         )
         assert entry is None
 
@@ -258,7 +266,7 @@ class TestAC2RegistryConsult:
         index = load_entity_index(wiki, reader=content_reader)
         registry = PersonRegistry(tmp_path / "registry")
         entry = resolve_person_mention(
-            "Nobody At All", wiki_root=wiki, entity_index=index, registry=registry
+            "Nobody At All", store=_store_of(tmp_path), entity_index=index, registry=registry
         )
         assert entry is None
 

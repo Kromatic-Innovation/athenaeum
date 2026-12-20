@@ -298,7 +298,7 @@ class TestApply:
         report = build_audit_report(
             _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
         )
-        changed = apply_audit_report(report, wiki)
+        changed = apply_audit_report(report, _wiki_store(wiki))
         assert changed == 1
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -333,7 +333,7 @@ class TestApply:
             return got
 
         monkeypatch.setattr(audit_mod, "_read_page", read_then_race)
-        assert apply_audit_report(report, wiki) == 1
+        assert apply_audit_report(report, _wiki_store(wiki)) == 1
         text = path.read_text(encoding="utf-8")
         assert "A concurrent edit." in text
         meta, _body = parse_frontmatter(text)
@@ -359,7 +359,7 @@ class TestApply:
             return got
 
         monkeypatch.setattr(audit_mod, "_read_page", read_then_race)
-        assert apply_audit_report(report, wiki) == 0
+        assert apply_audit_report(report, _wiki_store(wiki)) == 0
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert "audit_version" not in meta
 
@@ -368,7 +368,7 @@ class TestApply:
         report = build_audit_report(
             _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["valid_from"] == "2026-01-01"
@@ -380,7 +380,7 @@ class TestApply:
         report = build_audit_report(
             _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert "valid_from" not in meta
@@ -394,7 +394,7 @@ class TestApply:
         report = build_audit_report(
             _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["claimed_scope"] == "team:pre-existing"
@@ -406,13 +406,13 @@ class TestApply:
         report1 = build_audit_report(
             _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
         )
-        apply_audit_report(report1, wiki)
+        apply_audit_report(report1, _wiki_store(wiki))
         after_first = path.read_text(encoding="utf-8")
 
         report2 = build_audit_report(
             _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
         )
-        apply_audit_report(report2, wiki)
+        apply_audit_report(report2, _wiki_store(wiki))
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         # last_audited advances (re-stamped), but the coordinate fields
         # themselves are untouched by the second pass.
@@ -564,7 +564,7 @@ class TestNoClient:
         report = build_audit_report(_wiki_store(wiki), client=None, model="m")
         assert report.llm_available is False
         assert report.skipped
-        changed = apply_audit_report(report, wiki)
+        changed = apply_audit_report(report, _wiki_store(wiki))
         assert changed == 0
         assert path.read_bytes() == before
 
@@ -661,7 +661,7 @@ class TestNonStringPopulatedCoordinates:
         report = build_audit_report(
             _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert str(meta["valid_from"]) == "2019-05-04"
@@ -686,7 +686,7 @@ class TestResolvedFindingsAreCleared:
         report = build_audit_report(
             _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["valid_from"] == "2026-01-01"
@@ -698,7 +698,7 @@ class TestResolvedFindingsAreCleared:
         report = build_audit_report(
             _wiki_store(wiki), client=_client(), model="claude-haiku-4-5-20251001"
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert set(meta["audit_findings"]) == {"valid_from", "valid_until"}
@@ -785,7 +785,7 @@ class TestSchemaVersionBump:
             client=self._client_for(fully_resolved),
             model="claude-haiku-4-5-20251001",
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["schema_version"] == 2
@@ -806,7 +806,7 @@ class TestSchemaVersionBump:
         report = build_audit_report(
             _wiki_store(wiki), client=self._client_for(mixed), model="claude-haiku-4-5-20251001"
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["schema_version"] == 2
@@ -828,7 +828,7 @@ class TestSchemaVersionBump:
         report = build_audit_report(
             _wiki_store(wiki), client=self._client_for(partial), model="claude-haiku-4-5-20251001"
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert "schema_version" not in meta
@@ -849,7 +849,7 @@ class TestSchemaVersionBump:
             client=self._client_for(fully_resolved),
             model="claude-haiku-4-5-20251001",
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["schema_version"] == 2
@@ -870,7 +870,7 @@ class TestSchemaVersionBump:
             client=self._client_for(fully_resolved),
             model="claude-haiku-4-5-20251001",
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["schema_version"] == 2
@@ -938,7 +938,7 @@ class TestTransitoryClassStamping:
         report = build_audit_report(
             _wiki_store(wiki), client=self._client(), model="m", now=lambda: fixed_now
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["bucket"] == "daily"
@@ -953,7 +953,7 @@ class TestTransitoryClassStamping:
             "An operational note citing an upstream status feed.\n",
         )
         report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["bucket"] == "daily"
@@ -970,7 +970,7 @@ class TestTransitoryClassStamping:
             "for local search convenience.\n",
         )
         report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["bucket"] == "daily"
@@ -989,7 +989,7 @@ class TestTransitoryClassStamping:
         report = build_audit_report(
             _wiki_store(wiki), client=self._client(), model="m", now=lambda: fixed_now
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["bucket"] == "daily"
@@ -1007,7 +1007,7 @@ class TestTransitoryClassStamping:
             "A reference page with no GitHub issue citation at all.\n",
         )
         report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert "bucket" not in meta
@@ -1040,7 +1040,7 @@ class TestTransitoryClassStamping:
             ),
         ]
         report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         for path in durable_pages:
             meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -1058,7 +1058,7 @@ class TestTransitoryClassStamping:
             "An incident with an operator-set expiry already.\n",
         )
         report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert str(meta["valid_until"]) == "2030-01-01"
@@ -1074,7 +1074,7 @@ class TestTransitoryClassStamping:
             "An incident an operator already pinned durable.\n",
         )
         report = build_audit_report(_wiki_store(wiki), client=self._client(), model="m")
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["bucket"] == "durable"
@@ -1096,7 +1096,7 @@ class TestTransitoryClassStamping:
         report = build_audit_report(
             _wiki_store(wiki), client=self._client(), model="m", now=lambda: fixed_now
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert str(meta["valid_until"]) == "2026-01-11"  # 2026-01-01 + 10 days
@@ -1116,7 +1116,7 @@ class TestTransitoryClassStamping:
         report = build_audit_report(
             _wiki_store(wiki), client=self._client(), model="m", now=lambda: fixed_now
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         # Selected purely on `bucket: daily` — no decay-sweep code changes.
         assert path in discover_daily_bucket_pages(_wiki_store(wiki))
@@ -1151,7 +1151,9 @@ def test_audit_page_selection_on_a_surface_root_reads_only_that_surface(
     (surface / "surface-page.md").write_text(body.format(uid="surf1"), encoding="utf-8")
 
     for _ in range(2):
-        assert [p.name for p in discover_wiki_pages(surface)] == ["surface-page.md"]
-        picked = select_audit_pages(surface)
+        assert [p.name for p in discover_wiki_pages(store, location="excluded")] == [
+            "surface-page.md"
+        ]
+        picked = select_audit_pages(store, location="excluded")
         assert [item[0].name for item in picked] == ["surface-page.md"]
-    assert [p.name for p in discover_wiki_pages(main)] == ["main-page.md"]
+    assert [p.name for p in discover_wiki_pages(store)] == ["main-page.md"]

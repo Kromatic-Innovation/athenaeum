@@ -23,7 +23,7 @@ from athenaeum import audit, page_description
 from athenaeum.batch import process_batch_run
 from athenaeum.librarian import _render_run_summary, process_one
 from athenaeum.models import EntityAction, RawFile, TokenUsage
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, resolve_store_arg
 from athenaeum.tiers import (
     TYPE_GUIDANCE_PROMPT,
     resolve_type_guidance,
@@ -276,12 +276,9 @@ class TestNotPages:
             "---\nuid: abc12345\ntype: recipe\nname: Lemon Tart\n---\n\n" + _BODY,
             encoding="utf-8",
         )
-        # page_description's walker takes the store (athenaeum#3919); audit's still a path.
-        for walker, arg in (
-            (audit.discover_wiki_pages, wiki),
-            (page_description.discover_wiki_pages, _store(tmp_path)),
-        ):
-            names = [p.name for p in walker(arg)]
+        # Both walkers take the store (athenaeum#3919).
+        for walker in (audit.discover_wiki_pages, page_description.discover_wiki_pages):
+            names = [p.name for p in walker(_store(tmp_path))]
             assert "lemon-tart.md" in names
             assert not [n for n in names if n.startswith(("_type-guidance-", "_entity-template-"))]
         index = load_entity_index(wiki, reader=content_reader)
@@ -431,7 +428,7 @@ class TestFallbackAndParity:
         process_batch_run(
             [raw_b],
             load_entity_index(wiki_b, reader=content_reader),
-            wiki_b,
+            resolve_store_arg(wiki_b, "wiki_root").store,
             _Queued([classify]),
             types,
             tags,

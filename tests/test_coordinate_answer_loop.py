@@ -47,6 +47,7 @@ from athenaeum.decision_framing import (
     validate_coordinate_payload,
 )
 from athenaeum.decisions import list_pending_decisions
+from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdict_effects import (
     apply_verdict_effect,
@@ -110,7 +111,9 @@ def _seed_underdetermined_coordinate_item(store: Any, lock: RunLock) -> tuple:
     assert outcome.verdict == VERDICT_UNDERDETERMINED
     assert outcome.missing == ["subject"]
 
-    record_comparison(store, page_a, page_b, client=client, lock=lock)
+    record_comparison(
+        resolve_store_arg(store, "wiki_root").store, page_a, page_b, client=client, lock=lock
+    )
     effect = apply_verdict_effect(
         page_a, page_b, outcome, store=store, path_a=path_a, path_b=path_b, config=None
     )
@@ -166,7 +169,9 @@ def _seed_two_pair_coordinate_batch(store: Any, lock: RunLock) -> tuple:
         assert outcome.verdict == VERDICT_UNDERDETERMINED
         assert outcome.missing == ["subject"]
 
-        record_comparison(store, page_a, page_b, client=client, lock=lock)
+        record_comparison(
+        resolve_store_arg(store, "wiki_root").store, page_a, page_b, client=client, lock=lock
+    )
         effect = apply_verdict_effect(
             page_a,
             page_b,

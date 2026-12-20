@@ -26,6 +26,7 @@ import pytest
 from athenaeum.librarian import ENTITY_FILE_FAILURE_PREFIX, run
 from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.models import EscalationItem
+from athenaeum.storage import as_store
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
 from athenaeum.wiki_dedupe import propose_wiki_page_merges
 from tests.test_batch_mode import (
@@ -155,7 +156,7 @@ class TestMergeHeartbeats:
         """
         caplog.set_level(logging.INFO, logger="athenaeum")
         entries = merge_clusters_to_wiki(
-            merge_root_two_clusters,
+            as_store(merge_root_two_clusters),
             config=None,
             dry_run=False,
         )

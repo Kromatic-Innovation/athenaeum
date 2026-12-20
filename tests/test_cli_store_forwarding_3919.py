@@ -47,6 +47,7 @@ _READERS: dict[str, tuple[list[str], list[str]]] = {
 #: readers that take a store only: an invalid storage configuration hands them a detached store
 _DETACHED_ON_INVALID_CONFIG = {
     "athenaeum._cmd_audit._cmd_audit_stale",
+    "athenaeum.dedupe.find_duplicate_persons",
     "athenaeum._cmd_fold_lint.scan_fold_graph",
     "athenaeum._cmd_uid_collision_lint.scan_uid_collisions",
     "athenaeum.recurring_claims.extract_claim_occurrences",
@@ -153,8 +154,8 @@ def test_a_wiki_root_that_is_not_the_stores_wiki_is_still_read_as_named(
 ) -> None:
     """``--wiki-root <root>/mywiki`` is inside the store but is not its ``wiki/``.
 
-    The store stands for ``<root>/wiki``, so the folder that was named is handed on
-    as a path, as before, and its pages are the ones read.
+    The store stands for ``<root>/wiki``, so the store handed on is the one resolved from
+    the folder that was named, and its pages are the ones read.
     """
     root = _root(tmp_path)
     other = root / "mywiki"
@@ -166,14 +167,16 @@ def test_a_wiki_root_that_is_not_the_stores_wiki_is_still_read_as_named(
     found = _record(monkeypatch, ["athenaeum.dedupe.find_duplicate_persons"])
     out = tmp_path / "found.yaml"
     assert _persons(root, other, ["--find", "--out", str(out)]) == 0
-    assert found[0][1] == other.resolve()
+    assert isinstance(found[0][1], StorageFacade)
+    assert found[0][1].directory("wiki") == other.resolve()
     assert "u-a" in out.read_text() and "u-ada" not in out.read_text()
 
     pairs = tmp_path / "pairs.yaml"
     pairs.write_text("[]\n")
     merged = _record_kwargs(monkeypatch, "athenaeum.dedupe.merge_duplicate_persons")
     assert _persons(root, other, ["--apply", "--from", str(pairs)]) == 0
-    assert merged[0]["store"] == other.resolve()
+    assert isinstance(merged[0]["store"], StorageFacade)
+    assert merged[0]["store"].directory("wiki") == other.resolve()
 
 
 @pytest.mark.parametrize(

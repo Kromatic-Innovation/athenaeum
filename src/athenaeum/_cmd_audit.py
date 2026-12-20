@@ -130,6 +130,10 @@ def cmd_audit(args: argparse.Namespace) -> int:
             )
             return 1
 
+    # Detached: the command's dry run opens no live store, and ``wiki_root`` is
+    # ``<knowledge_root>/wiki`` (athenaeum#3919).
+    audit_store = storage.as_store(knowledge_root)
+
     lock: "RunLock | None" = None
     if args.apply:
         acquired = _acquire_or_exit(knowledge_root, args, config)
@@ -139,7 +143,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
     try:
         report = build_audit_report(
-            wiki_root,
+            audit_store,
             client=client,
             model=model,
             audit_version=AUDIT_VERSION,
@@ -151,7 +155,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
             config=config,
         )
 
-        changed = apply_audit_report(report, wiki_root) if args.apply else 0
+        changed = apply_audit_report(report, audit_store) if args.apply else 0
 
         if args.json:
             payload = report.to_dict()

@@ -15,7 +15,7 @@ import pytest
 
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.schemas import KNOWN_TYPES
-from athenaeum.storage import as_store, load_entity_index
+from athenaeum.storage import as_store, load_entity_index, resolve_store_arg
 
 TYPE = "dishware"  # declared by the deployment, not built in
 assert TYPE not in KNOWN_TYPES
@@ -213,7 +213,7 @@ def test_batch_create_passes_declared_types(tmp_path: Path, content_reader) -> N
     result = process_batch_run(
         discover_raw_files(root / "raw", reader=content_reader),
         load_entity_index(root / "wiki", reader=content_reader),
-        root / "wiki",
+        resolve_store_arg(root / "wiki", "wiki_root").store,
         _FakeClient(responder, allow_sync=False),
         [TYPE, "concept"],
         FALLBACK_TAGS,

@@ -1323,9 +1323,7 @@ def render_merged_entry(entry: MergedWikiEntry) -> str:
 
 def _off_corpus_erasure_class_slugs(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: storage.StorageFacade,
 ) -> set[str]:
     """Slugs already present in the off-corpus store (issue athenaeum#1116 AC1).
 
@@ -1342,8 +1340,7 @@ def _off_corpus_erasure_class_slugs(
     common case today) — see :func:`_route_merged_entry_write`'s docstring
     for the off-corpus-absent posture that follows from that.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    knowledge_path = store.directory()
     slugs: set[str] = set()
     for stem in storage.off_corpus_page_stems(config, knowledge_path):
         slugs.add(stem)
@@ -1356,9 +1353,8 @@ def _route_merged_entry_write(
     entry: MergedWikiEntry,
     text: str,
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     wiki_root: Path,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
     config: dict[str, Any] | None,
     erasure_class_slugs: set[str],
 ) -> Path | None:
@@ -1389,8 +1385,7 @@ def _route_merged_entry_write(
     # The store is the knowledge root's. *wiki_root* stays a path: a compile-as-of write goes
     # to a scratch directory that may lie inside the store, which a wiki_root conversion would
     # refuse (transition seam rule 5).
-    kres = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(kres, "knowledge_root")
+    knowledge_path = store.directory()
     tainted = classify_inference_taint(text, erasure_class_slugs=erasure_class_slugs)
     if tainted:
         basis_slugs = sorted({basis for block in tainted for basis in block.basis})
@@ -1421,7 +1416,7 @@ def _route_merged_entry_write(
 
 
 def merge_clusters_to_wiki(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     auto_memory_files: Iterable[AutoMemoryFile] | None = None,
     config: dict[str, Any] | None = None,
@@ -1432,13 +1427,12 @@ def merge_clusters_to_wiki(
     deadline: float | None = None,
     out_stats: dict | None = None,
     projects_root: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[MergedWikiEntry]:
     """Read the canonical cluster JSONL and emit one wiki entry per cluster.
 
     Args:
-        knowledge_root: Root of the knowledge directory (where ``wiki/``,
-            ``raw/``, and ``athenaeum.yaml`` live).
+        store: The knowledge store (where ``wiki/``, ``raw/``, and
+            ``athenaeum.yaml`` live).
         auto_memory_files: Optional pre-discovered list of
             :class:`AutoMemoryFile` records (pass the exact list C1's
             discovery returned in the same run to avoid double-scanning).
@@ -1497,14 +1491,13 @@ def merge_clusters_to_wiki(
         ``wiki/``. ``out_stats`` counts them (``erasure_refused``,
         ``erasure_routed_off_corpus``). A dry run returns every entry it would build.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    knowledge_path = store.directory()
     resolved_config = config if config is not None else load_config(knowledge_path)
     # Issue athenaeum#398: resolved once and threaded into the merge-write
     # PhaseHeartbeat below so an operator can tune the tick cadence via
     # ATHENAEUM_HEARTBEAT_INTERVAL / yaml without touching call sites.
     heartbeat_interval = resolve_heartbeat_interval(resolved_config)
-    cluster_path = resolve_cluster_output_path(res.store, config=resolved_config)
+    cluster_path = resolve_cluster_output_path(store, config=resolved_config)
     rows = read_cluster_rows(cluster_path)
     if not rows:
         log.info("merge pass: no clusters at %s — nothing to merge", cluster_path)
@@ -1539,7 +1532,7 @@ def merge_clusters_to_wiki(
 
     if auto_memory_files is None:
         auto_memory_files = discover_auto_memory_files(
-            res.store,
+            store,
             reader=reader,
             config=resolved_config,
             # Issue athenaeum#1452: this is the discovery whose records feed
@@ -1649,7 +1642,7 @@ def merge_clusters_to_wiki(
         # Issue athenaeum#1116 AC1: the set of slugs a tainted ``## Inference``
         # basis is checked against, seeded from current off-corpus store
         # membership and grown in-run as entries get routed off-corpus below.
-        erasure_class_slugs = _off_corpus_erasure_class_slugs(resolved_config, res.store)
+        erasure_class_slugs = _off_corpus_erasure_class_slugs(resolved_config, store)
         refused = 0
         # Only the entries now under ``wiki_root``: a refused or off-corpus-routed entry is
         # not in the wiki, and the retire pass moves a cluster's raw into the entry it is
@@ -1661,7 +1654,7 @@ def merge_clusters_to_wiki(
                 page_path = _route_merged_entry_write(
                     entry,
                     text,
-                    store=res.store,
+                    store=store,
                     wiki_root=wiki_root,
                     config=resolved_config,
                     erasure_class_slugs=erasure_class_slugs,
@@ -1710,7 +1703,7 @@ def merge_clusters_to_wiki(
 
 
 def compile_as_of(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     as_of: date,
     out_dir: Path,
     *,
@@ -1765,8 +1758,7 @@ def compile_as_of(
     Returns:
         The list of :class:`MergedWikiEntry` records written to ``out_dir``.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root")
-    knowledge_root = storage.legacy_path(res, "knowledge_root")
+    knowledge_root = store.directory()
     resolved_config = config if config is not None else load_config(knowledge_root)
     out_dir = local.probe(out_dir.expanduser()).resolved
     live_wiki = local.probe((knowledge_root / "wiki").expanduser()).resolved
@@ -1783,7 +1775,7 @@ def compile_as_of(
     with open_store_scope(knowledge_root, resolved_config):
         dir_view(out_dir).ensure_dir()
         return merge_clusters_to_wiki(
-            knowledge_root,
+            store,
             config=resolved_config,
             as_of=as_of,
             out_wiki_root=out_dir,

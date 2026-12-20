@@ -43,6 +43,7 @@ from athenaeum.storage import (
     open_store,
     require_writable_path,
     resolve_locator_surfaces,
+    resolve_store_arg,
 )
 from athenaeum.storage.filestore import StoreKey
 from athenaeum.storage_migrate import NameEmailRenamePlan, apply_name_email_rename
@@ -356,7 +357,9 @@ class TestEveryWritePathRefuses:
             match_signal="name_exact",
         )
         (kb / "athenaeum.yaml").write_text(json.dumps(cfg), encoding="utf-8")
-        report = merge_duplicate_persons([pair], apply=True, wiki_root=kb / "wiki")
+        report = merge_duplicate_persons(
+            [pair], apply=True, store=resolve_store_arg(kb / "wiki", "wiki_root").store
+        )
         assert any("ReadOnlySurfaceError" in e for e in report.errors), report.errors
         assert report.merged == 0
         assert (ro_page.read_bytes(), other.read_bytes()) == before
