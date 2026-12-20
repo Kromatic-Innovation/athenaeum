@@ -29,7 +29,7 @@ import pytest
 
 from athenaeum.models import EntityAction, RawFile, TokenUsage
 from athenaeum.provider import text_or_truncated
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import as_store, load_entity_index
 from athenaeum.tiers import (
     MAX_PARKED_OBSERVATION_CHARS,
     TIER3_CREATE_TRUNCATED_MARKER,
@@ -302,7 +302,7 @@ class TestTier3DeriveActionsEscalatesATruncatedCreate:
                 raw,
                 [_create_action("WidgetTruncated"), _create_action("WidgetGood")],
                 index,
-                wiki_dir,
+                as_store(wiki_dir.parent),
                 client,
                 usage=TokenUsage(),
             )

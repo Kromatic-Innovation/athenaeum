@@ -316,7 +316,6 @@ def run_create_case(case: dict[str, Any], model: str, client: Any) -> list[TierR
                 action,
                 str(case["source_ref"]),
                 client,
-                wiki_root=None,
                 usage=usage,
                 config=config,
             )

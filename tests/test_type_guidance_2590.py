@@ -251,8 +251,10 @@ class TestNoOp:
         raw.path.write_text("I like my onions diced very fine.\n", encoding="utf-8")
 
         def build(wiki: Path) -> dict[str, Any]:
+            from athenaeum.storage import as_store
+
             return tier2_request_params(
-                raw, [], ["recipe", "preference"], ["food"], ["internal"], wiki_root=wiki
+                raw, [], ["recipe", "preference"], ["food"], ["internal"], as_store(wiki.parent)
             )
 
         bare = tmp_path / "bare"

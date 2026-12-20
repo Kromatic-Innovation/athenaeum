@@ -56,7 +56,7 @@ from athenaeum.models import (
     render_frontmatter,
     stamp_tombstone,
 )
-from athenaeum.storage import load_entity_index, resolve_store_arg
+from athenaeum.storage import as_store, load_entity_index, resolve_store_arg
 from athenaeum.tiers import (
     DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS,
     CreateNameCollisionError,
@@ -1218,7 +1218,7 @@ def _demoted_wiki(
     wiki = tmp_path / "wiki"
     target = _write_page(wiki, f"{uid}.md", uid=uid, name=name, type_="person", aliases=aliases)
     config = {"librarian": {"preserved_log_dir": "logs"}}
-    dest = _perform_oversize_log_demote(target, wiki, config)
+    dest = _perform_oversize_log_demote(target, as_store(wiki.parent), config)
     assert dest is not None
     return wiki
 

@@ -40,6 +40,7 @@ from typing import Any
 import pytest
 
 from athenaeum.models import RawFile, TokenUsage
+from athenaeum.storage import as_store
 from athenaeum.tiers import tier2_classify
 from tests.evals.decomposition import Case, load_cases, materialize
 from tests.evals.harness import (
@@ -138,7 +139,7 @@ def test_decomposed_hub_keeps_facet_intake_off_a_new_page(
         list(case.page.tags),
         [case.page.access],
         client,
-        wiki_root=wiki,
+        store=as_store(wiki.parent),
         usage=usage,
     )
 
