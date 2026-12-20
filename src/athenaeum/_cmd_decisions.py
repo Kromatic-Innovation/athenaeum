@@ -287,7 +287,9 @@ def _cmd_budget(args: argparse.Namespace) -> int:
     # Issue athenaeum#1996: the SAME shared surface slice (a) built for the other
     # five figures, extended with one more -- never a third rendering (see
     # format_budget_report's own docstring).
-    report["default_acceptance_rubber_stamp"] = default_acceptance_rubber_stamp_rate(wiki_root)
+    report["default_acceptance_rubber_stamp"] = default_acceptance_rubber_stamp_rate(
+        as_store(wiki_root.parent)
+    )
     if args.json:
         sys.stdout.write(json.dumps(report) + "\n")
         return 0

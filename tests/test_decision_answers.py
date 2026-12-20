@@ -47,6 +47,7 @@ from athenaeum.decision_answers import (
     write_decision_answer,
 )
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
+from athenaeum.storage import as_store
 from tests.conftest import init_git_repo
 
 # ---------------------------------------------------------------------------
@@ -197,7 +198,7 @@ def _seed_audit_item(wiki_root: Path, *, pid: str) -> str:
     from athenaeum.calibration import sample_tier_decision
 
     rec = sample_tier_decision(
-        wiki_root,
+        as_store(wiki_root.parent),
         tier="T2",
         verdict="approve",
         proposal_id=pid,
@@ -804,7 +805,7 @@ class TestDefaultAcceptanceTaggedAtAnswerTime:
         )
         assert report.applied == 1
 
-        ledger = read_calibration_ledger(wiki_root)
+        ledger = read_calibration_ledger(as_store(wiki_root.parent))
         audit_records = [r for r in ledger if r.get("kind") == "audit"]
         assert audit_records == [], (
             "default_acceptance is RETIRED (athenaeum#2079): a human "
@@ -833,7 +834,7 @@ class TestDefaultAcceptanceTaggedAtAnswerTime:
             _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
-        assert read_calibration_ledger(wiki_root) == []
+        assert read_calibration_ledger(as_store(wiki_root.parent)) == []
 
     def test_a_free_text_question_answer_is_never_sampled(
         self, wiki_root: Path, raw_root: Path
@@ -856,7 +857,7 @@ class TestDefaultAcceptanceTaggedAtAnswerTime:
             _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
-        assert read_calibration_ledger(wiki_root) == []
+        assert read_calibration_ledger(as_store(wiki_root.parent)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -921,7 +922,7 @@ class TestEveryDeclaredDefaultAcceptanceTypeIsReachable:
         )
         assert report.applied == 1
 
-        ledger = read_calibration_ledger(wiki_root)
+        ledger = read_calibration_ledger(as_store(wiki_root.parent))
         audit_records = [r for r in ledger if r.get("kind") == "audit"]
         assert audit_records == [], (
             "default_acceptance is RETIRED (athenaeum#2079): a human "
@@ -979,7 +980,7 @@ class TestEveryDeclaredDefaultAcceptanceTypeIsReachable:
         )
         assert report.applied == 1
 
-        ledger = read_calibration_ledger(wiki_root)
+        ledger = read_calibration_ledger(as_store(wiki_root.parent))
         audit_records = [r for r in ledger if r.get("kind") == "audit"]
         assert audit_records == [], (
             "default_acceptance is RETIRED (athenaeum#2079): a human "
@@ -1050,7 +1051,7 @@ class TestConfirmationGuard2ThroughTheRealCliPath:
         )
         assert report.applied == 1
 
-        ledger = read_calibration_ledger(wiki_root)
+        ledger = read_calibration_ledger(as_store(wiki_root.parent))
         audit_records = [r for r in ledger if r.get("kind") == "audit"]
         assert audit_records == [], (
             "default_acceptance is RETIRED (athenaeum#2079): a human "
@@ -1074,7 +1075,7 @@ class TestConfirmationGuard2ThroughTheRealCliPath:
             _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
-        assert read_calibration_ledger(wiki_root) == []
+        assert read_calibration_ledger(as_store(wiki_root.parent)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -1651,7 +1652,7 @@ class TestApplyAudit:
         report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
-        records = read_calibration_ledger(wiki_root)
+        records = read_calibration_ledger(as_store(wiki_root.parent))
         reviews = [r for r in records if r.get("kind") == "review"]
         assert len(reviews) == 1
         assert reviews[0]["id"] == audit_id
@@ -1921,7 +1922,7 @@ def _seed_auto_apply_threshold_pending(wiki_root: Path) -> str:
         human_verdict = "approve" if idx < 3 else "reject"
         proposal_id = f"prop-{idx}"
         sample_tier_decision(
-            wiki_root,
+            as_store(wiki_root.parent),
             tier="T1",
             verdict="reject",
             proposal_id=proposal_id,
@@ -1930,10 +1931,12 @@ def _seed_auto_apply_threshold_pending(wiki_root: Path) -> str:
         )
         audit_id = next(
             r["id"]
-            for r in read_calibration_ledger(wiki_root)
+            for r in read_calibration_ledger(as_store(wiki_root.parent))
             if r.get("kind") == "audit" and r.get("proposal_id") == proposal_id
         )
-        record_audit_review(wiki_root, audit_id=audit_id, human_verdict=human_verdict)
+        record_audit_review(
+            as_store(wiki_root.parent), audit_id=audit_id, human_verdict=human_verdict
+        )
 
     run_auto_apply_proposal_detection(
         ["not_a_conflict"], store=_wiki_store(wiki_root), config=_RATCHET_AUTO_APPLY_CONFIG
@@ -2453,7 +2456,7 @@ class TestFailSoft:
         from athenaeum.calibration import record_audit_review
 
         audit_id = _seed_audit_item(wiki_root, pid="dup-proposal")
-        record_audit_review(wiki_root, audit_id=audit_id, human_verdict="approve")
+        record_audit_review(as_store(wiki_root.parent), audit_id=audit_id, human_verdict="approve")
 
         write_decision_answer(
             _raw_store(raw_root), decision_id=audit_id, decision_type="audit", verdict="reject"
@@ -2772,7 +2775,7 @@ class TestMutatorsDefer:
         # Not yet applied -- no review record in the ledger.
         from athenaeum.calibration import read_calibration_ledger
 
-        records = read_calibration_ledger(wiki)
+        records = read_calibration_ledger(as_store(wiki.parent))
         assert not [r for r in records if r.get("kind") == "review"]
         assert not (_LEGACY_MCP_RESPONSE_KEYS & set(result))
 
@@ -2903,7 +2906,7 @@ class TestPreflightHelpers:
         from athenaeum.calibration import record_audit_review
 
         audit_id = _seed_audit_item(wiki_root, pid="preflight-proposal")
-        record_audit_review(wiki_root, audit_id=audit_id, human_verdict="approve")
+        record_audit_review(as_store(wiki_root.parent), audit_id=audit_id, human_verdict="approve")
         ok, code, _ = preflight_audit(_wiki_store(wiki_root), audit_id)
         assert ok is False
         assert code == "already_resolved"

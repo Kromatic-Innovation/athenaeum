@@ -1900,7 +1900,6 @@ def migrate_legacy_queues(
     """
     res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     wiki_root = res.store.directory("wiki", location=res.location)
-    wiki_arg = _wiki_arg(res, wiki_root)
     merges_path = wiki_root / "_pending_merges.md"
     questions_path = wiki_root / "_pending_questions.md"
     resolver = SubjectResolver(wiki_root)
@@ -1980,7 +1979,7 @@ def migrate_legacy_queues(
         )
     question_count = len(records) - merge_count
 
-    ledger_records = read_calibration_ledger(wiki_arg)
+    ledger_records = read_calibration_ledger(res.store, location=res.location)
     reviews_by_id = {
         str(r.get("id")): r for r in ledger_records if r.get("kind") == REVIEW_KIND
     }

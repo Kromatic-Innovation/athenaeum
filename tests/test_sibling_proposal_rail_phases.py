@@ -31,6 +31,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -135,9 +136,9 @@ def _master_config(
     return {"librarian": librarian_cfg}
 
 
-def _sample_and_review(wiki_root: Path, *, proposal_id: str, human_verdict: str) -> None:
+def _sample_and_review(store: Any, *, proposal_id: str, human_verdict: str) -> None:
     sample_tier_decision(
-        wiki_root,
+        store,
         tier="T1",
         verdict="reject",
         proposal_id=proposal_id,
@@ -146,13 +147,13 @@ def _sample_and_review(wiki_root: Path, *, proposal_id: str, human_verdict: str)
     )
     audit_id = next(
         r["id"]
-        for r in read_calibration_ledger(wiki_root)
+        for r in read_calibration_ledger(store)
         if r.get("kind") == "audit" and r.get("proposal_id") == proposal_id
     )
-    record_audit_review(wiki_root, audit_id=audit_id, human_verdict=human_verdict)
+    record_audit_review(store, audit_id=audit_id, human_verdict=human_verdict)
 
 
-def _seed_t1_disagreement(wiki_root: Path, *, overturned: int, confirmed: int) -> None:
+def _seed_t1_disagreement(store: Any, *, overturned: int, confirmed: int) -> None:
     """Sample + review N T1-reject audits so
     ``auto_apply_proposals.disagreement_rate`` reports a real, non-trivial
     rate -- same pattern as ``tests/test_auto_apply_proposals.py``'s own
@@ -160,10 +161,10 @@ def _seed_t1_disagreement(wiki_root: Path, *, overturned: int, confirmed: int) -
     idx = 0
     for _ in range(overturned):
         idx += 1
-        _sample_and_review(wiki_root, proposal_id=f"prop-{idx}", human_verdict="approve")
+        _sample_and_review(store, proposal_id=f"prop-{idx}", human_verdict="approve")
     for _ in range(confirmed):
         idx += 1
-        _sample_and_review(wiki_root, proposal_id=f"prop-{idx}", human_verdict="reject")
+        _sample_and_review(store, proposal_id=f"prop-{idx}", human_verdict="reject")
 
 
 def _usage(id_: str = "low-value", *, pushed: int = 10, referenced: int = 0) -> ClaimUsage:
@@ -413,7 +414,7 @@ class TestAutoApplyPhaseActionListDerivation:
 
 
 def _sample_and_review_attribution(
-    wiki_root: Path,
+    store: Any,
     *,
     proposal_id: str,
     question_class: str,
@@ -425,7 +426,7 @@ def _sample_and_review_attribution(
     from athenaeum.calibration import ATTRIBUTION_TIER_NAME
 
     sample_tier_decision(
-        wiki_root,
+        store,
         tier=ATTRIBUTION_TIER_NAME,
         verdict=verdict,
         proposal_id=proposal_id,
@@ -436,14 +437,14 @@ def _sample_and_review_attribution(
     )
     audit_id = next(
         r["id"]
-        for r in read_calibration_ledger(wiki_root)
+        for r in read_calibration_ledger(store)
         if r.get("kind") == "audit" and r.get("proposal_id") == proposal_id
     )
-    record_audit_review(wiki_root, audit_id=audit_id, human_verdict=human_verdict)
+    record_audit_review(store, audit_id=audit_id, human_verdict=human_verdict)
 
 
 def _seed_attribution_disagreement(
-    wiki_root: Path, *, question_class: str, overturned: int, confirmed: int
+    store: Any, *, question_class: str, overturned: int, confirmed: int
 ) -> None:
     """Sample + review N attribution ``own`` audits for *question_class*:
     *overturned* reviewed as ``alias`` (differs -> overturned), *confirmed*
@@ -452,7 +453,7 @@ def _seed_attribution_disagreement(
     for _ in range(overturned):
         idx += 1
         _sample_and_review_attribution(
-            wiki_root,
+            store,
             proposal_id=f"attr-{question_class}-{idx}",
             question_class=question_class,
             human_verdict="alias",
@@ -460,7 +461,7 @@ def _seed_attribution_disagreement(
     for _ in range(confirmed):
         idx += 1
         _sample_and_review_attribution(
-            wiki_root,
+            store,
             proposal_id=f"attr-{question_class}-{idx}",
             question_class=question_class,
             human_verdict="own",

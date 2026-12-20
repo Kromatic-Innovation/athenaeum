@@ -246,7 +246,7 @@ class TestCompetenceScopeExclusions:
         from athenaeum.calibration import sample_tier_decision
 
         rec = sample_tier_decision(
-            wiki_root,
+            storage.as_store(wiki_root.parent),
             tier="T2",
             verdict="approve",
             proposal_id="prop-1",

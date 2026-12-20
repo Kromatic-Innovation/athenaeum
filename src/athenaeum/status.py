@@ -1022,7 +1022,7 @@ def status(
         from athenaeum.calibration import default_acceptance_rubber_stamp_rate
 
         decision_budget["default_acceptance_rubber_stamp"] = (
-            default_acceptance_rubber_stamp_rate(wiki_root)
+            default_acceptance_rubber_stamp_rate(res.store)
         )
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug(

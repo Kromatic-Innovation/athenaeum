@@ -2701,22 +2701,13 @@ def threshold_for_class(
         return float(override)
     if store is not None or wiki_root is not None:
         res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        # The store when it names its default wiki; a surface's root keeps its path,
-        # because the store alone would drop that location (athenaeum#3919).
-        if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-            ledger_override = auto_apply_threshold_ledger_override_for(
-                attribution_threshold_action_id(question_class),
-                store=res.store,
-                config=config,
-                as_of=as_of,
-            )
-        else:
-            ledger_override = auto_apply_threshold_ledger_override_for(
-                attribution_threshold_action_id(question_class),
-                wiki_root=storage.legacy_path(res, "wiki_root"),
-                config=config,
-                as_of=as_of,
-            )
+        ledger_override = auto_apply_threshold_ledger_override_for(
+            attribution_threshold_action_id(question_class),
+            store=res.store,
+            location=res.location,
+            config=config,
+            as_of=as_of,
+        )
         if ledger_override is not None:
             return ledger_override
     entry = _valid_calibration_entry(question_class)
@@ -3970,7 +3961,7 @@ def _escalate_suspect_inner(
             # ledger too) -- only the masked address and the measured
             # numbers a human reviewing the item needs.
             sample_tier_decision(
-                context.wiki_root,
+                storage.as_store(context.wiki_root.parent),
                 tier=ATTRIBUTION_TIER_NAME,
                 verdict=judgement.verdict,
                 proposal_id=suspect_id,
@@ -4128,7 +4119,7 @@ def record_attribution_audit_review(
             "this AttributionContext has no wiki_root; there is no calibration "
             "ledger to read or write"
         )
-    records = read_calibration_ledger(context.wiki_root)
+    records = read_calibration_ledger(storage.as_store(context.wiki_root.parent))
     audit = next(
         (
             r
@@ -4144,7 +4135,10 @@ def record_attribution_audit_review(
     suspect_id = str(audit.get("proposal_id") or "")
 
     review = record_audit_review(
-        context.wiki_root, audit_id=audit_id, human_verdict=human_verdict, note=note
+        storage.as_store(context.wiki_root.parent),
+        audit_id=audit_id,
+        human_verdict=human_verdict,
+        note=note,
     )
     if not review["overturned"]:
         return AttributionAuditReviewOutcome(review=review, placement=None)

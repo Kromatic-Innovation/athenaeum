@@ -247,7 +247,7 @@ def _cmd_close_not_applicable(args: argparse.Namespace) -> int:
     wanted = set(getattr(args, "id", None) or [])
     pending = [
         r
-        for r in list_pending_audit(wiki_root)
+        for r in list_pending_audit(storage.as_store(wiki_root.parent))
         if r.get("tier") == DEFAULT_ACCEPTANCE_TIER
         and (not wanted or str(r.get("id")) in wanted)
     ]
@@ -261,12 +261,12 @@ def _cmd_close_not_applicable(args: argparse.Namespace) -> int:
         return 1
     apply = bool(getattr(args, "apply", False))
     closed = []
-    if apply and pending:
-        facade_for(wiki_root.parent)  # the ledger appends run under an open store
+    # the ledger appends run under an open store
+    write_store = facade_for(wiki_root.parent) if apply and pending else None
     for r in pending:
-        if apply:
+        if write_store is not None:
             record_audit_not_applicable(
-                wiki_root, audit_id=str(r["id"]), note=args.note
+                write_store, audit_id=str(r["id"]), note=args.note
             )
         closed.append(str(r["id"]))
     if args.json:
@@ -314,7 +314,7 @@ def cmd_calibration(args: argparse.Namespace) -> int:
         return 0 if sub == "summary" else 1
 
     if sub == "summary":
-        summary = calibration_summary(wiki_root)
+        summary = calibration_summary(storage.as_store(wiki_root.parent))
         # Issue athenaeum#1487: layer the UNSAMPLED decision-log activity (count +
         # last-decision timestamp, per tier) on top of the sampled calibration
         # counts above — see `_reasoning_tier_activity`'s docstring for why
@@ -370,10 +370,11 @@ def cmd_calibration(args: argparse.Namespace) -> int:
         return 0
 
     # sub == "review"
-    facade_for(wiki_root.parent, config)  # the ledger append runs under an open store
+    # the ledger append runs under an open store
+    review_store = facade_for(wiki_root.parent, config)
     try:
         record = record_audit_review(
-            wiki_root,
+            review_store,
             audit_id=args.id,
             human_verdict=args.verdict,
             note=getattr(args, "note", "") or "",
