@@ -130,5 +130,4 @@ def test_staged_path_store_matches_path(store: Any, tmp_path: Path) -> None:
 
     file = MemoryFile(path=tmp_path / "src" / "n.md", size_bytes=1, mtime=1.0)
     project = ProjectMemory(scope="proj", memory_dir=tmp_path / "src", files=(file,))
-    assert _staged_path(store, project, file) == _staged_path(tmp_path, project, file)
     assert _staged_path(store, project, file) == tmp_path / "raw" / "auto-memory" / "proj" / "n.md"

@@ -259,7 +259,7 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     # athenaeum#3857: the merge's page writes run under the store; athenaeum#3919: the
     # merge is handed that store, whose wiki is ``wiki_root``.
     store = facade_for(wiki_root.parent, cfg)
-    lock = _acquire_or_exit(wiki_root.parent, args, cfg)
+    lock = _acquire_or_exit(store, args, cfg)
     if isinstance(lock, int):
         return lock
     try:
@@ -377,7 +377,7 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
     # real run ledgers verdicts and enacts effects → locked.
     lock: RunLock | int | None = None
     if not args.dry_run:
-        lock = _acquire_or_exit(knowledge_root, args, config)
+        lock = _acquire_or_exit(store, args, config)
         if isinstance(lock, int):
             return lock
     try:

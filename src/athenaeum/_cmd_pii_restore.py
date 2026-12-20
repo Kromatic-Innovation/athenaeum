@@ -114,7 +114,7 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
     refused_wiki = _refuse_external_wiki_root("pii-restore", args.wiki_root, knowledge_root)
     if refused_wiki is not None:
         return refused_wiki
-    if _no_history_declared(knowledge_root, "pii-restore"):
+    if _no_history_declared(storage.as_store(knowledge_root), "pii-restore"):
         return 0
     wiki_probe = local.probe((args.wiki_root or (knowledge_root / "wiki")).expanduser())
     wiki_root = wiki_probe.resolved
@@ -165,7 +165,7 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
         print(render_report(plan, applied=False))
         return 2 if plan.restorations else 0
 
-    lock: "RunLock | int" = _acquire_or_exit(knowledge_root, args, config)
+    lock: "RunLock | int" = _acquire_or_exit(storage.as_store(knowledge_root), args, config)
     if isinstance(lock, int):
         return lock
     try:

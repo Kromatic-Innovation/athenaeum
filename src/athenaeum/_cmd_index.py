@@ -647,7 +647,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
 
     # Rebuilding the index always writes — acquire the run lock so it can't
     # race a concurrent `run` rebuilding the same index (issue athenaeum#309).
-    lock = _acquire_or_exit(knowledge_root, args, cfg)
+    lock = _acquire_or_exit(storage.as_store(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
     # Issue athenaeum#3320: this command is one of the two owners of the full
@@ -929,7 +929,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     # nightly-run lock. A --dry-run reads only, so it does not take the lock.
     lock: RunLock | int | None = None
     if not args.dry_run:
-        lock = _acquire_or_exit(knowledge_root, args, cfg)
+        lock = _acquire_or_exit(storage.as_store(knowledge_root), args, cfg)
         if isinstance(lock, int):
             return lock
     try:
@@ -960,7 +960,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             # Issue athenaeum#3223: the same refresh `run` does, shared, so a page
             # this run wrote is recallable without another command. Inside the
             # lock, as `run` does it; a dry run writes no index.
-            refresh_index_after_run(knowledge_root, wiki_root, args.cache_dir)
+            refresh_index_after_run(storage.as_store(knowledge_root), args.cache_dir)
     except RawTargetError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -1421,7 +1421,7 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     # only, so it does not take the lock.
     lock: RunLock | int | None = None
     if not args.dry_run:
-        lock = _acquire_or_exit(knowledge_root, args, cfg)
+        lock = _acquire_or_exit(storage.as_store(knowledge_root), args, cfg)
         if isinstance(lock, int):
             return lock
     # Issue athenaeum#896: derive the INNER wall-clock deadline from the

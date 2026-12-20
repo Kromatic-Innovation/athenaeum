@@ -296,7 +296,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         return 2
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
-    lock = _acquire_or_exit(knowledge_root, args, cfg)
+    lock = _acquire_or_exit(storage.as_store(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
     # athenaeum#3858: the page, contact-record and ledger writes of the retirement run
@@ -318,7 +318,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         pages_done = bool(report.pages and report.pages.committed)
         if pages_done:
             print(f"\n  retired {len(pages)} page(s); committed.")
-            rebuild_recall_index(knowledge_root, cfg, args)
+            rebuild_recall_index(storage.as_store(knowledge_root), cfg, args)
         if report.contact_records_retired:
             print(f"  retired {report.contact_records_retired} contact record(s); committed.")
         if report.off_corpus_erased:
@@ -426,7 +426,7 @@ def _cmd_retire_reversible(
                     f"{len(report.withdrawn_items)} question/coordinate item(s)."
                 )
                 print("  Undo: `athenaeum retire --restore --uids <uid-or-stem> ... --apply`.")
-            rebuild_recall_index(knowledge_path, cfg, args)
+            rebuild_recall_index(store, cfg, args)
         return 1 if report.errors else 0
     finally:
         lock.release()

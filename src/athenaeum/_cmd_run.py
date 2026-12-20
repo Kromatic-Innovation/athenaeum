@@ -381,7 +381,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     from athenaeum.storage import load_config
 
     lock = _acquire_or_exit(
-        knowledge_root,
+        storage.as_store(knowledge_root),
         args,
         load_config(knowledge_root),
         default_wait=RUN_DEFAULT_LOCK_WAIT_SECONDS,
@@ -421,7 +421,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             # librarian.verdict_ledger_enabled is on.
             lock=lock,
         )
-        refresh_index_after_run(knowledge_root, wiki_root, cache_dir)
+        refresh_index_after_run(storage.as_store(knowledge_root), cache_dir)
         _purge_undo_area(storage.as_store(knowledge_root), cache_dir)
         return rc
     finally:

@@ -41,6 +41,7 @@ from athenaeum._cmd_import_memory import (
     select_projects,
 )
 from athenaeum.memory_discovery import MemoryFile, ProjectMemory, discover_project_memories
+from athenaeum.storage import as_store
 
 
 def _store(root: Path) -> Any:
@@ -55,7 +56,7 @@ def _write(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
 
 
-def _retire_everything(knowledge_root: Path, **_: object) -> int:
+def _retire_everything(store: Any, **_: object) -> int:
     """A ``compile_fn`` fake that simulates a FULLY successful real compile:
     the default-on move-then-retire pass unlinks every raw file it
     processes. Every ``run_import`` test whose fixture wants "the compile
@@ -66,7 +67,7 @@ def _retire_everything(knowledge_root: Path, **_: object) -> int:
     marked_imported``), so "succeeded" fakes must actually remove what they
     claim to have compiled.
     """
-    for p in (knowledge_root / "raw" / "auto-memory").rglob("*.md"):
+    for p in (store.directory() / "raw" / "auto-memory").rglob("*.md"):
         p.unlink()
     return 0
 
@@ -190,10 +191,8 @@ class TestRunImport:
         discovered = _discover(tmp_path, {"proj-a": ["MEMORY.md"]})
         knowledge_root = self._knowledge_root(tmp_path)
         compile_calls = []
-        # Kept on the path form on purpose: the legacy keyword alone still works
-        # (athenaeum#3919 wave 1).
         rc = run_import(
-            knowledge_root=knowledge_root,
+            store=_store(knowledge_root),
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
@@ -214,11 +213,8 @@ class TestRunImport:
         discovered = _discover(tmp_path, {"proj-a": ["MEMORY.md"]})
         knowledge_root = self._knowledge_root(tmp_path)
         compile_calls = []
-        # Kept on the store-plus-legacy-root form on purpose: the store is the scope
-        # gate and the root comes from the keyword (athenaeum#3919 wave 1).
         rc = run_import(
             store=_store(knowledge_root),
-            knowledge_root=knowledge_root,
             cache_dir=tmp_path / "cache",
             provider="claude-cli",
             discovered=discovered,
@@ -281,7 +277,8 @@ class TestRunImport:
         cache_dir = tmp_path / "cache"
         staged_during_compile: dict[str, str] = {}
 
-        def _compile(knowledge_root: Path, **_: object) -> int:
+        def _compile(store: Any, **_: object) -> int:
+            knowledge_root = store.directory()
             # Capture staging's effect WHILE the staged copy still exists,
             # then retire it -- exactly what a fully successful real
             # compile does by default, and what `run_import`'s post-compile
@@ -405,7 +402,8 @@ class TestRunImport:
         cache_dir = tmp_path / "cache"
         out = io.StringIO()
 
-        def _compile(knowledge_root: Path, **_: object) -> int:
+        def _compile(store: Any, **_: object) -> int:
+            knowledge_root = store.directory()
             # "kept.md" compiles and is retired; "dropped.md" is silently
             # skipped by intake (e.g. ephemeral) and stays on disk. Exit
             # code is 0 either way -- intake surfaces no signal of its own.
@@ -499,7 +497,7 @@ class TestRunImport:
 
         discovered = discover_project_memories(root)
         project = discovered[0]
-        staged = _stage_file(knowledge_root, project, project.files[0])
+        staged = _stage_file(_store(knowledge_root), project, project.files[0])
 
         assert staged.read_text(encoding="utf-8") == "line one\nline two\n"
         assert staged.stat().st_mtime == pytest.approx(old_time, abs=1.0)
@@ -635,7 +633,8 @@ class TestRelevanceRefusalHandled:
         cache_dir = tmp_path / "cache"
         compiles: list[dict[str, object]] = []
 
-        def _compile(kr: Path, **kw: object) -> int:
+        def _compile(store: Any, **kw: object) -> int:
+            kr = store.directory()
             compiles.append(kw)
             # real pipeline: compiles+retires everything except the refused file
             for p in (kr / "raw" / "auto-memory").rglob("*.md"):
@@ -701,7 +700,7 @@ class TestDefaultCompileBatch:
         monkeypatch.setattr("athenaeum.librarian.run", _fake_run)
 
         knowledge_root = tmp_path / "named-root"
-        rc = _default_compile_batch(knowledge_root, max_files=7, max_api_calls=42)
+        rc = _default_compile_batch(as_store(knowledge_root), max_files=7, max_api_calls=42)
 
         assert rc == 0
         # Fails loudly (KeyError) if either kwarg is missing, as the
@@ -746,7 +745,7 @@ class TestDefaultCompileBatch:
         monkeypatch.setattr("athenaeum.librarian.run", _fake_run)
 
         knowledge_root = tmp_path / "named-root"
-        rc = _default_compile_batch(knowledge_root, max_files=5, max_api_calls=10)
+        rc = _default_compile_batch(as_store(knowledge_root), max_files=5, max_api_calls=10)
 
         assert rc == 0
         assert (knowledge_root / "raw" / "touched.marker").exists()
@@ -865,14 +864,14 @@ class TestAllClassifyCallsFailed:
     def test_every_call_failing_exits_nonzero_and_marks_nothing(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        def _compile(knowledge_root: Path, **_: object) -> int:
+        def _compile(store: Any, **_: object) -> int:
             for name in ("claim_kind", "decay_bucket"):
                 logging.getLogger(f"athenaeum.{name}").warning(
                     "%s: classify call failed (%s); unclassified",
                     name,
                     "claude CLI exited 1: (no stderr)",
                 )
-            return _retire_everything(knowledge_root)
+            return _retire_everything(store)
 
         rc, _root, cache_dir = self._run(tmp_path, _compile)
         assert rc == EXIT_INCOMPLETE
@@ -881,14 +880,14 @@ class TestAllClassifyCallsFailed:
         assert "every classify call failed" in err
 
     def test_some_calls_succeeding_is_not_all_failed(self, tmp_path: Path) -> None:
-        def _compile(knowledge_root: Path, **_: object) -> int:
+        def _compile(store: Any, **_: object) -> int:
             logging.getLogger("athenaeum.claim_kind").warning(
                 "claim_kind: classify call failed (x); unclassified"
             )
             logging.getLogger("athenaeum.decay_bucket").info(
                 "decay_bucket: stamped durable on one.md"
             )
-            return _retire_everything(knowledge_root)
+            return _retire_everything(store)
 
         rc, _root, cache_dir = self._run(tmp_path, _compile)
         assert rc == 0
@@ -911,7 +910,8 @@ class TestHeldButCompiledFilesConverge:
         compiled and retired EXCEPT the two-member cluster, which the retire
         pass holds (raw kept) while its merged page is written."""
 
-        def _compile(knowledge_root: Path, **_: object) -> int:
+        def _compile(store: Any, **_: object) -> int:
+            knowledge_root = store.directory()
             staged = sorted(
                 (knowledge_root / "raw" / "auto-memory").rglob("*.md")
             )
@@ -1084,7 +1084,8 @@ class TestHeldDetectionEdges:
 
         text = "The ledger rounds toward the vendor. It never rounds toward the buyer."
 
-        def _compile(knowledge_root: Path, **_: object) -> int:
+        def _compile(store: Any, **_: object) -> int:
+            knowledge_root = store.directory()
             wiki = knowledge_root / "wiki"
             wiki.mkdir(parents=True, exist_ok=True)
             body = synthesize_body(
@@ -1191,9 +1192,10 @@ class TestCostEstimateIsPerFileAndPerBatch:
         (knowledge_root / "raw" / "auto-memory").mkdir(parents=True)
         staged_counts: list[int] = []
 
-        def _compile(root: Path, **_: object) -> int:
+        def _compile(store: Any, **_: object) -> int:
+            root = store.directory()
             staged_counts.append(len(list((root / "raw" / "auto-memory").rglob("*.md"))))
-            return _retire_everything(root)
+            return _retire_everything(store)
 
         run_import(
             store=_store(knowledge_root),

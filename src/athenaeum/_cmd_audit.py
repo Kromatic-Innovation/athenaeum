@@ -136,7 +136,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
 
     lock: "RunLock | None" = None
     if args.apply:
-        acquired = _acquire_or_exit(knowledge_root, args, config)
+        acquired = _acquire_or_exit(storage.as_store(knowledge_root), args, config)
         if isinstance(acquired, int):
             return acquired
         lock = acquired

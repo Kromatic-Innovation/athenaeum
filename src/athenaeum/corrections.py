@@ -3232,7 +3232,7 @@ def write_correction_handoff(
     # (every handoff note, not just allowlist-redacted ones) — mirrors the
     # `retain` disposition's own idiom (docs/design/shape-rules.md §5): not
     # deleted, not compiled, permanently exempt.
-    mark_exempt(knowledge_root, [f"{outcome.source}/{out_path.name}"])
+    mark_exempt(storage.as_store(knowledge_root), [f"{outcome.source}/{out_path.name}"])
     return out_path
 
 

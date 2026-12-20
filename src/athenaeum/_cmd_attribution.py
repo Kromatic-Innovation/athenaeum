@@ -294,7 +294,7 @@ def _cmd_ack_observe_report(args: argparse.Namespace) -> int:
     knowledge_root, config, contacts_place = _resolve_roots(args)
     contacts_root = _root_path(contacts_place)
 
-    lock: "RunLock | int" = _acquire_or_exit(knowledge_root, args, config)
+    lock: "RunLock | int" = _acquire_or_exit(as_store(knowledge_root), args, config)
     if isinstance(lock, int):
         return lock
     facade_for(knowledge_root, config)  # athenaeum#3858: the ack row runs under the store
@@ -498,7 +498,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
             pii_attribution.check_contact_attribution, context=context
         )
 
-    lock: "RunLock | int" = _acquire_or_exit(knowledge_root, args, config)
+    lock: "RunLock | int" = _acquire_or_exit(as_store(knowledge_root), args, config)
     if isinstance(lock, int):
         return lock
     try:

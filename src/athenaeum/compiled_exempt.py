@@ -61,12 +61,9 @@ SCHEMA_VERSION = 1
 _ATTEMPTS = 5
 
 
-def compiled_exempt_path(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> Path:
+def compiled_exempt_path(store: storage.StorageFacade) -> Path:
     """The manifest path for the store's knowledge root."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    return storage.legacy_path(res, "knowledge_root") / COMPILED_EXEMPT_FILENAME
+    return store.directory() / COMPILED_EXEMPT_FILENAME
 
 
 def _unreadable(path: Path) -> set[str]:
@@ -78,9 +75,7 @@ def _unreadable(path: Path) -> set[str]:
     return set()
 
 
-def _load(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> tuple[set[str], str | None | object]:
+def _load(store: storage.StorageFacade) -> tuple[set[str], str | None | object]:
     """The exempt set and the manifest's version, read together.
 
     The version is ``None`` when the manifest is absent (create-only) and
@@ -88,9 +83,8 @@ def _load(
     replaced, as before). The text is read after the version, so a manifest replaced
     in between makes the later ``put`` conflict instead of being overwritten.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    path = compiled_exempt_path(res.store)
-    files = storage.dir_view(storage.legacy_path(res, "knowledge_root")).files
+    path = compiled_exempt_path(store)
+    files = storage.dir_view(store.directory()).files
     try:
         found = files.meta(COMPILED_EXEMPT_FILENAME)
         data = None if found is None else files.read(COMPILED_EXEMPT_FILENAME)
@@ -110,25 +104,17 @@ def _load(
     return {str(e) for e in entries if isinstance(e, (str, int))}, found.version
 
 
-def load_exempt(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
-) -> set[str]:
+def load_exempt(store: storage.StorageFacade) -> set[str]:
     """Load the set of compiled-exempt ``RawFile.ref`` keys.
 
     Fails open: absent / unreadable / malformed => ``set()``. A storage refusal
     (``AccessDenied``, ``LocalRefusal``, ``BackendKeyError``) is not "unreadable" and
     propagates.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    return _load(res.store)[0]
+    return _load(store)[0]
 
 
-def mark_exempt(
-    store: storage.StoreArg | None,
-    refs: list[str] | set[str],
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> set[str]:
+def mark_exempt(store: storage.StorageFacade, refs: list[str] | set[str]) -> set[str]:
     """Merge *refs* into the compiled-exempt manifest and persist it.
 
     Idempotent: re-marking an already-exempt ref is a no-op on disk. Returns the full
@@ -139,10 +125,10 @@ def mark_exempt(
     stale set), up to :data:`_ATTEMPTS` times, then
     :class:`~athenaeum.storage.ConflictError` is raised.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    files = storage.dir_view(storage.legacy_path(res, "knowledge_root")).files
+    manifest_dir = store.directory()
+    files = storage.dir_view(manifest_dir).files
     for _attempt in range(_ATTEMPTS):
-        current, version = _load(res.store)
+        current, version = _load(store)
         merged = current | {str(r) for r in refs}
         if merged == current and version is not None:
             return merged
@@ -156,7 +142,6 @@ def mark_exempt(
         except storage.ConflictError:
             continue
         return merged
-    manifest_dir = storage.legacy_path(res, "knowledge_root")
     raise storage.ConflictError(
         f"compiled-exempt manifest under {manifest_dir} kept changing; "
         f"gave up after {_ATTEMPTS} attempts"

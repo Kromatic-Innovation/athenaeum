@@ -130,7 +130,7 @@ def cmd_access_migrate(args: argparse.Namespace) -> int:
         except StorageConfigError:
             # The lock never needed a store; a configuration that does not open is
             # refused by the migration itself, as before (athenaeum#3919).
-            lock_store = knowledge_root
+            lock_store = as_store(knowledge_root)
         lock = _acquire_or_exit(lock_store, args, lock_config)
         if isinstance(lock, int):
             return lock

@@ -228,7 +228,7 @@ class TestOneCommandEveryStore:
         calls: list[Path] = []
         monkeypatch.setattr(
             "athenaeum._cmd_retire.rebuild_recall_index",
-            lambda root, cfg, args: calls.append(root),
+            lambda store, cfg, args: calls.append(store.directory()),
         )
         invalidated: list[Path] = []
         import athenaeum.retire_targets as rt

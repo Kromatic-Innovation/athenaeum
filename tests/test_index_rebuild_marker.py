@@ -212,6 +212,7 @@ def test_nightly_refresh_rebuilds_once_clears_marker_then_session_end_is_increme
 ) -> None:
     import athenaeum.search as search
     from athenaeum._cli_shared import refresh_index_after_run
+    from athenaeum.storage import as_store
 
     root, cache = _built_store(tmp_path, "fts5")
     _roll_fts5_db_back(cache)
@@ -230,7 +231,7 @@ def test_nightly_refresh_rebuilds_once_clears_marker_then_session_end_is_increme
     (root / "athenaeum.yaml").write_text("search_backend: fts5\n")
 
     # The nightly `athenaeum run` path.
-    refresh_index_after_run(root, root / "wiki", cache)
+    refresh_index_after_run(as_store(root), cache)
     assert len(builds) == 1, "the nightly path must perform the rebuild exactly once"
     assert index_rebuild_marker.read_marker(cache) is None
     conn = sqlite3.connect(str(cache / "wiki-index.db"))
@@ -240,7 +241,7 @@ def test_nightly_refresh_rebuilds_once_clears_marker_then_session_end_is_increme
         conn.close()
 
     # A second nightly run has nothing to rebuild.
-    refresh_index_after_run(root, root / "wiki", cache)
+    refresh_index_after_run(as_store(root), cache)
     assert len(builds) == 1
 
     # The next session end is incremental: idle, no deferral, no marker.
