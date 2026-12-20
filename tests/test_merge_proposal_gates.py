@@ -11,6 +11,9 @@ is covered in ``test_librarian_merge.py``.
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
+
 import pytest
 
 from athenaeum.config import (
@@ -19,6 +22,12 @@ from athenaeum.config import (
 )
 from athenaeum.merge_type_gate import _merge_proposal_suppression_reason
 from athenaeum.pending_merges import classify_write_kind
+from athenaeum.storage import resolve_store_arg
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose wiki is the folder *wiki* (a detached one over it)."""
+    return resolve_store_arg(wiki, "wiki_root").store
 
 
 class TestResolveMaxMergeSources:
@@ -204,7 +213,7 @@ class TestClassifyMergeWriteKind:
     def test_create_merged_when_slug_free(self, tmp_path) -> None:
         (tmp_path).mkdir(parents=True, exist_ok=True)
         assert (
-            classify_write_kind("Brand New Topic", tmp_path) == "create-merged"
+            classify_write_kind("Brand New Topic", _wiki_store(tmp_path)) == "create-merged"
         )
 
     def test_fold_into_existing_when_slug_taken(self, tmp_path) -> None:
@@ -212,7 +221,7 @@ class TestClassifyMergeWriteKind:
 
         name = "Existing Topic"
         (tmp_path / f"{slugify(name)}.md").write_text("# existing", encoding="utf-8")
-        assert classify_write_kind(name, tmp_path) == "fold-into-existing"
+        assert classify_write_kind(name, _wiki_store(tmp_path)) == "fold-into-existing"
 
     def test_mirrors_approve_time_target_path(self, tmp_path) -> None:
         # The precheck's existence check must match resolve_merge(approve)'s
@@ -225,6 +234,6 @@ class TestClassifyMergeWriteKind:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         target = wiki / f"{slugify(name)}.md"
-        assert classify_write_kind(name, wiki) == "create-merged"
+        assert classify_write_kind(name, _wiki_store(wiki)) == "create-merged"
         target.write_text("x", encoding="utf-8")
-        assert classify_write_kind(name, wiki) == "fold-into-existing"
+        assert classify_write_kind(name, _wiki_store(wiki)) == "fold-into-existing"

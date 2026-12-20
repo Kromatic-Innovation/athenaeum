@@ -31,7 +31,7 @@ from athenaeum._cmd_attribution import _AS_FORMS
 from athenaeum.cli import main
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, resolve_store_arg
 from athenaeum.store_decisions import open_store_scope
 from tests.conftest import init_git_repo
 
@@ -482,7 +482,10 @@ class TestPlaceAsMergeDoesNotDestroyTheOwnerPage:
         merges_path = wiki / "_pending_merges.md"
         init_git_repo(wiki)
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(
+            merges_path, pm_id, "approve",
+            store=resolve_store_arg(wiki, "wiki_root").store,
+        )
         assert result["ok"] is True, result
 
         written = owner_page.read_text(encoding="utf-8")

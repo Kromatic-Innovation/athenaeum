@@ -815,7 +815,8 @@ def resolve_name_collisions(
                         merge_id,
                         "approve",
                         note="athenaeum#1170 nightly name-collision auto-merge",
-                        wiki_root=wiki_path,
+                        store=store,
+                        location=location,
                         auto_applied=True,
                         # Issue athenaeum#2546 review finding: `sources` may
                         # carry more than two pages (a name collision among
@@ -890,7 +891,8 @@ def resolve_name_collisions(
                         "verdict against the canonical page "
                         "(librarian.reversible_verdict_auto_apply_enabled)."
                     ),
-                    wiki_root=wiki_path,
+                    store=store,
+                    location=location,
                     auto_applied=True,
                     rejection_cooldown_lapsed=all_pairs_rejection_lapsed(
                         store,

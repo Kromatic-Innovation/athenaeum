@@ -39,7 +39,7 @@ from athenaeum.pending_merges import (
     render_block,
     revalidate_pending_merges,
 )
-from athenaeum.storage import StorageFacade, facade_for
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, StorageFacade, facade_for
 
 _FIXED_NOW = datetime(2026, 7, 28, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -694,8 +694,10 @@ def test_store_if_its_wiki_keeps_only_the_store_that_owns_the_wiki(tmp_path: Pat
     own = _wiki_store(wiki)
     other = _wiki_store(other_wiki)
 
-    assert _store_if_its_wiki(own, wiki) is own
-    assert _store_if_its_wiki(other, wiki) == wiki
-    assert _store_if_its_wiki(wiki, wiki) == wiki
+    kept = _store_if_its_wiki(own, wiki)
+    assert kept.store is own and kept.location in (None, DEFAULT_ADAPTER_NAME)
+    # A store that does not own the wiki is not kept: the wiki's own store is read.
+    assert _store_if_its_wiki(other, wiki).store is not other
+    assert _store_if_its_wiki(wiki, wiki).store is not other
     elsewhere = tmp_path / "elsewhere" / "wiki"
-    assert _store_if_its_wiki(own, elsewhere) == elsewhere
+    assert _store_if_its_wiki(own, elsewhere).store is not own

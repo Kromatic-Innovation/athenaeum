@@ -99,7 +99,7 @@ class _WikiFacts:
     slug_to_uid: dict[str, str] = field(default_factory=dict)
     provenance_folds: list[tuple[str, str]] = field(default_factory=list)  # (stem, slug)
     wiki_root: Path | None = None
-    #: What :func:`resolve_target_page` is handed: the store whose default wiki this is
+    #: The store whose default wiki this is, which :func:`resolve_target_page` reads
     #: (athenaeum#3919).
     wiki: Any = None
     reader: ContentReader | None = None
@@ -118,8 +118,8 @@ class _WikiFacts:
         if slug in self._slug_cache:
             return self._slug_cache[slug]
         uid: str | None = None
-        if self.wiki_root is not None and self.reader is not None and slug:
-            page = resolve_target_page(slug, self.wiki if self.wiki is not None else self.wiki_root)
+        if self.wiki is not None and self.reader is not None and slug:
+            page = resolve_target_page(slug, self.wiki)
             if page is not None:
                 parsed = EntityIndex.read_page_record(page, reader=self.reader)
                 if parsed is not None and str(parsed[0].uid or "").strip():

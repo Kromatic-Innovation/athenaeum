@@ -71,7 +71,9 @@ class TestFoldedIntoStampsFileIdentity:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(
+            merges_path, pm_id, "approve", store=resolve_store_arg(wiki, "wiki_root").store
+        )
 
         assert result["ok"] is True, result
         src_meta, _ = parse_frontmatter(src.read_text(encoding="utf-8"))
@@ -104,7 +106,9 @@ class TestFoldedIntoStampsFileIdentity:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(
+            merges_path, pm_id, "approve", store=resolve_store_arg(wiki, "wiki_root").store
+        )
 
         assert result["ok"] is True, result
         src_meta, _ = parse_frontmatter(src.read_text(encoding="utf-8"))
@@ -170,7 +174,9 @@ class TestLedgerStaysConsistentWithTombstoneValue:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(
+            merges_path, pm_id, "approve", store=resolve_store_arg(wiki, "wiki_root").store
+        )
         assert result["ok"] is True, result
 
         src_meta, _ = parse_frontmatter(src.read_text(encoding="utf-8"))
@@ -208,7 +214,9 @@ class TestLedgerStaysConsistentWithTombstoneValue:
             write_kind="fold-into-existing",
         )
         pm_id = parse_pending_merges(merges_path)[0].id
-        result = resolve_merge(merges_path, pm_id, "approve", wiki_root=wiki)
+        result = resolve_merge(
+            merges_path, pm_id, "approve", store=resolve_store_arg(wiki, "wiki_root").store
+        )
         assert result["ok"] is True, result
 
         src_meta, _ = parse_frontmatter(src.read_text(encoding="utf-8"))

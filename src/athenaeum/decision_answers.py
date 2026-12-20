@@ -1823,7 +1823,8 @@ def _apply_merge_answer(
         merge_id=answer.decision_id,
         decision=decision,  # type: ignore[arg-type]
         note=answer.note,
-        store=wiki_arg,
+        store=store,
+        location=location,
         cache_dir=cache_dir,
         search_backend=search_backend,
         rejection_cooldown_lapsed=rejection_cooldown_lapsed,
