@@ -686,7 +686,7 @@ def _cmd_storage_move_type(args: argparse.Namespace) -> int:
             # athenaeum#3170: a move rewrites pages; refuse undeclared vault data.
             from athenaeum.vault_declaration import refuse_if_undeclared
 
-            refused = refuse_if_undeclared(config, knowledge_root)
+            refused = refuse_if_undeclared(config, store)
             if refused is not None:
                 return refused
             # athenaeum#3919: an apply writes, so it runs through the knowledge root's store.
@@ -1097,7 +1097,7 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
     if args.apply:
         from athenaeum.vault_declaration import refuse_if_undeclared
 
-        refused = refuse_if_undeclared(config, knowledge_root)
+        refused = refuse_if_undeclared(config, store)
         if refused is not None:
             return refused
         # Open the store of the knowledge root so the record, page, rename and
@@ -1246,7 +1246,7 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
     if args.apply:
         from athenaeum.vault_declaration import refuse_if_undeclared
 
-        refused = refuse_if_undeclared(config, knowledge_root)
+        refused = refuse_if_undeclared(config, store)
         if refused is not None:
             return refused
         # Open the store of the knowledge root so the record, page, rename and

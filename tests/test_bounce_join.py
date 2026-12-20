@@ -394,25 +394,10 @@ class TestReReportContract:
 
 
 class TestStoreReferenceRename:
-    """The wiki directory is a store's own ``wiki/`` or one below an open store (athenaeum#3913)."""
+    """The wiki directory is a store's own ``wiki/`` (athenaeum#3913)."""
 
     def test_store_open_at_the_root_reads_its_wiki(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
         page = _wiki_page(wiki_root)
 
         assert wiki_page_for_uid(store, "19052") == page
-        assert wiki_page_for_uid(wiki_root, "19052") == page
-
-    def test_wiki_below_the_open_store_but_no_store_there_is_read_as_given(
-        self, tmp_path: Path, store: Any
-    ) -> None:
-        wiki_root = tmp_path / "knowledge" / "wiki"
-        page = _wiki_page(wiki_root)
-
-        assert wiki_page_for_uid(wiki_root, "19052") == page
-
-    def test_no_store_open_reads_the_directory(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "somewhere"
-        page = _wiki_page(wiki_root)
-
-        assert wiki_page_for_uid(wiki_root, "19052") == page

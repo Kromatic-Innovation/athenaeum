@@ -471,7 +471,7 @@ class TestEveryWritePathRefuses:
             excluded_page_text="x",
         )
         with pytest.raises(ReadOnlySurfaceError):
-            apply_name_email_rename(plan, kb / "wiki")
+            apply_name_email_rename(plan, as_store(kb))
         assert ro_page.read_bytes() == before
         assert not (kb / "recipes" / "renamed.md").exists()
         assert not (kb / "excluded" / "x.md").exists()

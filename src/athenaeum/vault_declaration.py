@@ -100,7 +100,7 @@ def _record_meta(path: Path) -> dict[str, Any]:
 def _is_page_root(root: Path, store: storage.StorageFacade) -> bool:
     """True when *root* is the wiki tree or inside it: it holds pages, not records."""
     try:
-        wiki = local.probe(storage.legacy_path(store, "wiki_root")).resolved
+        wiki = local.probe(store.directory("wiki")).resolved
         resolved = local.probe(root).resolved
     except OSError:
         return False
@@ -110,9 +110,7 @@ def _is_page_root(root: Path, store: storage.StorageFacade) -> bool:
 def previous_field_list(
     surface_class: str,
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: storage.StorageFacade,
 ) -> tuple[str, ...]:
     """The field list the previous release used for *surface_class*.
 
@@ -122,9 +120,8 @@ def previous_field_list(
     """
     if surface_class == pii.PII_ENTITY_CLASS:
         return pii.BUILTIN_CONTACT_FIELDS
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    root = storage.records_root_for_read(res.store, config, surface_class=surface_class)
-    if _is_page_root(root, res.store):
+    root = storage.records_root_for_read(store, config, surface_class=surface_class)
+    if _is_page_root(root, store):
         return ()
     names: dict[str, None] = {}
     for path in pii.iter_contact_records(root):
@@ -146,10 +143,8 @@ def _page_types_for_surface(surface_class: str) -> list[str]:
 
 def suggested_routes(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     mappings: tuple[UndeclaredMapping, ...] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> tuple[SuggestedRoute, ...]:
     """The ``storage.routes`` entries that reproduce the previous behaviour.
 
@@ -162,11 +157,10 @@ def suggested_routes(
     """
     if mappings is None:
         mappings = undeclared_vault_mappings(config)
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
     adapters = available_adapters(config)
     out: list[SuggestedRoute] = []
     for mapping in mappings:
-        fields = previous_field_list(mapping.surface_class, config, res.store)
+        fields = previous_field_list(mapping.surface_class, config, store)
         sensitive = bool(getattr(adapters.get(mapping.location), "sensitive", False))
         for page_type in _page_types_for_surface(mapping.surface_class):
             replaces: list[str] = []
@@ -213,15 +207,13 @@ CHOOSE_OTHERWISE = (
 
 def refusal_message(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     mappings: tuple[UndeclaredMapping, ...] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """The full refusal: what is undeclared, the exact rules, and the choices."""
     if mappings is None:
         mappings = undeclared_vault_mappings(config)
-    routes = suggested_routes(config, store, mappings, knowledge_root=knowledge_root)
+    routes = suggested_routes(config, store, mappings)
     lines = [
         "Undeclared vault data. These storage.mapping entries send records to a "
         "location outside the corpus, but no rule says which fields are kept there:",
@@ -258,9 +250,7 @@ def refusal_message(
 
 def require_declared_vault_data(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: storage.StorageFacade,
 ) -> None:
     """Refuse to start a writing command on undeclared vault data (athenaeum#3170).
 
@@ -272,9 +262,7 @@ def require_declared_vault_data(
     """
     mappings = undeclared_vault_mappings(config)
     if mappings:
-        raise UndeclaredVaultDataError(
-            refusal_message(config, store, mappings, knowledge_root=knowledge_root), mappings
-        )
+        raise UndeclaredVaultDataError(refusal_message(config, store, mappings), mappings)
 
 
 def _covered_fields(config: dict[str, Any] | None) -> dict[str, set[str]]:
@@ -301,9 +289,7 @@ def _whole_page_types(config: dict[str, Any] | None) -> dict[str, set[str]]:
 
 def scan_undeclared_fields(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: storage.StorageFacade,
 ) -> tuple[UncoveredField, ...]:
     """Every field held outside the corpus that no rule covers, with its record count.
 
@@ -311,7 +297,6 @@ def scan_undeclared_fields(
     sends there whole is a page, covered as a whole. Bookkeeping keys are the
     record's own machinery and never count. Names and counts only. Read-only.
     """
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
     covered = _covered_fields(config)
     whole = _whole_page_types(config)
     out: list[UncoveredField] = []
@@ -319,13 +304,13 @@ def scan_undeclared_fields(
     for name, adapter in sorted(available_adapters(config).items()):
         if adapter.corpus_policy.in_corpus:
             continue
-        root = adapter.resolve_root(storage.legacy_path(res, "knowledge_root"))
+        root = adapter.resolve_root(store.directory())
         try:
             seen = local.probe(root)
         except OSError:
             continue
         resolved = seen.resolved
-        if resolved in roots_seen or not seen.is_dir or _is_page_root(root, res.store):
+        if resolved in roots_seen or not seen.is_dir or _is_page_root(root, store):
             continue
         roots_seen.add(resolved)
         counts: dict[str, int] = {}
@@ -349,18 +334,15 @@ def scan_undeclared_fields(
 
 def undeclared_report(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: storage.StorageFacade,
 ) -> dict[str, Any]:
     """Both halves as one plain dict, for ``doctor`` and ``storage status``.
 
     ``undeclared`` is true when either half finds something.
     """
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
     mappings = undeclared_vault_mappings(config)
-    uncovered = scan_undeclared_fields(config, res.store)
-    routes = suggested_routes(config, res.store, mappings)
+    uncovered = scan_undeclared_fields(config, store)
+    routes = suggested_routes(config, store, mappings)
     return {
         "undeclared": bool(mappings or uncovered),
         "mappings": [{"surface_class": m.surface_class, "location": m.location} for m in mappings],
@@ -386,9 +368,7 @@ EXIT_UNDECLARED_VAULT_DATA = 2
 
 def refuse_if_undeclared(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: storage.StorageFacade,
 ) -> int | None:
     """For a writing command: print the refusal to stderr and return its exit status.
 
@@ -399,7 +379,7 @@ def refuse_if_undeclared(
     import sys
 
     try:
-        require_declared_vault_data(config, store, knowledge_root=knowledge_root)
+        require_declared_vault_data(config, store)
     except UndeclaredVaultDataError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_UNDECLARED_VAULT_DATA

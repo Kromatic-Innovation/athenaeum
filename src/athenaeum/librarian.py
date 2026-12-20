@@ -14693,7 +14693,7 @@ def _run_pipeline(
     # is compiled or any correction is processed. The message prints the rules.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    if refuse_if_undeclared(ctx.config, _fwd(store, knowledge_root)) is not None:
+    if refuse_if_undeclared(ctx.config, _storage.as_store(_fwd(store, knowledge_root))) is not None:
         return 1
 
     # athenaeum#3178: a non-boolean librarian.hold_unscreened_raw is a configuration error.

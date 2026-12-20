@@ -320,7 +320,7 @@ class TestWritersRefuse:
                 "routes": [{"page_type": "person", "fields": ["emails"], "to": ["excluded"]}],
             }
         }
-        require_declared_vault_data(config, tmp_path)
+        require_declared_vault_data(config, _store(tmp_path, config))
 
 
 class TestRefusalMessage:

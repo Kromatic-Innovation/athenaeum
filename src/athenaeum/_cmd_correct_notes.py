@@ -162,7 +162,7 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
     cfg = load_config(knowledge_root)
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    refused = refuse_if_undeclared(cfg, knowledge_root)
+    refused = refuse_if_undeclared(cfg, storage.as_store(knowledge_root))
     if refused is not None:
         return refused
     store = facade_for(knowledge_root, cfg)  # the page and ledger writes run under this store
