@@ -362,9 +362,9 @@ def run_drain(
         )
 
         rc = run_fn(
-            raw_root=raw_root,
-            wiki_root=wiki_root,
-            knowledge_root=knowledge_root,
+            raw_store=raw_root,
+            wiki_store=wiki_root,
+            store=knowledge_root,
             max_files=max_files,
             max_runtime=0,
             batch_mode=True,

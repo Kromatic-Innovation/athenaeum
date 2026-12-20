@@ -454,9 +454,9 @@ def compile_observation_stream(
     with _dummy_api_key_if_unset():
         with patch("anthropic.Anthropic", lambda **kwargs: tracking):
             exit_code = librarian_run(
-                raw_root=knowledge_root / "raw",
-                wiki_root=knowledge_root / "wiki",
-                knowledge_root=knowledge_root,
+                raw_store=knowledge_root / "raw",
+                wiki_store=knowledge_root / "wiki",
+                store=knowledge_root,
                 **run_options,
             )
 
@@ -600,9 +600,9 @@ def compile_native_memory_files(
     with _dummy_api_key_if_unset():
         with patch("anthropic.Anthropic", lambda **kwargs: tracking):
             exit_code = librarian_run(
-                raw_root=knowledge_root / "raw",
-                wiki_root=knowledge_root / "wiki",
-                knowledge_root=knowledge_root,
+                raw_store=knowledge_root / "raw",
+                wiki_store=knowledge_root / "wiki",
+                store=knowledge_root,
                 **run_options,
             )
 
