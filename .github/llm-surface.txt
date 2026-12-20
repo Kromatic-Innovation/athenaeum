@@ -337,9 +337,9 @@ src/athenaeum/config.py::resolve_wiki_dedupe_min_confidence
 # the size floor for dedupe candidates
 src/athenaeum/config.py::resolve_wiki_dedupe_min_body_chars
 # whether any reasoning screen runs
-src/athenaeum/config.py::resolve_reasoning_tier_any_screen_enabled
+src/athenaeum/audit_settings.py::resolve_reasoning_tier_any_screen_enabled
 # whether a T2 verdict is applied automatically
-src/athenaeum/config.py::resolve_reasoning_tier_t2_auto_apply_enabled
+src/athenaeum/audit_settings.py::resolve_reasoning_tier_t2_auto_apply_enabled
 # whether a reversible verdict is applied automatically
 src/athenaeum/config.py::resolve_reversible_verdict_auto_apply_enabled
 # the unmarked-sentence ratio a model answer must clear
@@ -357,9 +357,9 @@ src/athenaeum/config.py::resolve_page_size_threshold_chars
 # the hard ceiling above which nothing is asked
 src/athenaeum/config.py::resolve_oversize_hard_ceiling_chars
 # the threshold that triggers a rule proposal
-src/athenaeum/config.py::resolve_rule_proposals_threshold
+src/athenaeum/corrections_settings.py::resolve_rule_proposals_threshold
 # how many exemplars go into the proposal prompt
-src/athenaeum/config.py::resolve_rule_proposals_exemplar_count
+src/athenaeum/corrections_settings.py::resolve_rule_proposals_exemplar_count
 
 # --- Whole-file entries, deliberately. These are small enough, or uniform
 # enough, that symbol granularity would buy nothing. ---

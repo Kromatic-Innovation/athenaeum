@@ -56,6 +56,7 @@ attribution_settings,wa1-config
 audit,wb26-ops-health
 audit_log,wb26-ops-health
 audit_queue,wb26-ops-health
+audit_settings,wa1-config
 authority,wb27-cli-ledgers
 auto_apply,wb29-uncovered-modules
 auto_apply_proposals,wb27-cli-ledgers
@@ -89,6 +90,7 @@ contradictions,wb06-answers
 convergence,wb24-metrics
 coordinate_coverage,wb24-metrics
 corrections,wb08-corrections
+corrections_settings,wa1-config
 decay_bucket,wb09-retire-erasure
 decay_sweep,wb09-retire-erasure
 decision_answers,wb06-answers

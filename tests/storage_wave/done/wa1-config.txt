@@ -1,8 +1,10 @@
 # Storage wave lane WA1: modules with zero storage-boundary hits (athenaeum#3467).
 _cmd_schema
 attribution_settings
+audit_settings
 config
 config_core
+corrections_settings
 decision_settings
 entity_schema
 init

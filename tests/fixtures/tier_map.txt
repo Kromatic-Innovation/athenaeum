@@ -133,6 +133,7 @@ audit 6 routines
 audit_log 3 access
 audit_on_touch 6 routines
 audit_queue 7 orchestration
+audit_settings 1 settings
 authority 0 foundation
 auto_apply 6 routines
 auto_apply_proposals 6 routines
@@ -171,6 +172,7 @@ contradictions 6 routines
 convergence 7 orchestration
 coordinate_coverage 7 orchestration
 corrections 6 routines
+corrections_settings 1 settings
 decay_bucket 6 routines
 decay_sweep 6 routines
 decision_answers 7 orchestration
