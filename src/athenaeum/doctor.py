@@ -1651,12 +1651,11 @@ def check_undeclared_vault_data(
     every writing command refuses to start until it is declared. An
     installation with no location outside the corpus in use is "ok".
     """
-    knowledge_dir = store.directory()
     from athenaeum.storage import SUGGEST_ROUTES_COMMAND, StorageConfigError
     from athenaeum.vault_declaration import undeclared_report
 
     try:
-        report = undeclared_report(config, knowledge_dir)
+        report = undeclared_report(config, store)
     except StorageConfigError as exc:
         return CheckResult("undeclared_vault_data", "skip", f"storage config invalid: {exc}")
     if not report["undeclared"]:
