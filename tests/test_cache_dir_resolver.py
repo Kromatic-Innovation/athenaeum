@@ -126,7 +126,7 @@ class TestServeHonoursCacheDir:
 
 
 def test_cache_dir_literal_constructed_in_exactly_one_module() -> None:
-    """L3 guard: only ``config.py`` constructs the ``~/.cache/athenaeum`` literal.
+    """L3 guard: only ``config_core.py`` constructs the ``~/.cache/athenaeum`` literal.
 
     Matches the two code shapes the literal took across the tree —
     ``Path("~/.cache/athenaeum")`` and ``Path.home() / ".cache" / "athenaeum"``.
@@ -139,8 +139,8 @@ def test_cache_dir_literal_constructed_in_exactly_one_module() -> None:
     )
     offenders: list[str] = []
     for py in src_root.rglob("*.py"):
-        if py.name == "config.py":
-            continue  # the single canonical home of DEFAULT_CACHE_DIR
+        if py.name == "config_core.py":
+            continue  # the single canonical home of DEFAULT_CACHE_DIR (athenaeum#3335)
         text = py.read_text(encoding="utf-8")
         for lineno, line in enumerate(text.splitlines(), 1):
             # The regex only matches an actual Path construction, which never
@@ -149,7 +149,7 @@ def test_cache_dir_literal_constructed_in_exactly_one_module() -> None:
             if construction.search(line):
                 offenders.append(f"{py.name}:{lineno}")
     assert offenders == [], (
-        "The ~/.cache/athenaeum literal must be constructed only in config.py; "
+        "The ~/.cache/athenaeum literal must be constructed only in config_core.py; "
         f"found constructions at: {offenders}"
     )
 

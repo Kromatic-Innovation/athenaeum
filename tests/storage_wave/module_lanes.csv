@@ -78,6 +78,7 @@ comparator,wb10-merge-dedupe
 compile_routing,wb21-storage-ops
 compiled_exempt,wb18-relevance-rules
 config,wa1-config
+config_core,wa1-config
 contact_index_cache,wb17-recall-surfaces
 contact_record_fold,wb11-fold-repair
 contact_record_repair,wb11-fold-repair
@@ -188,6 +189,7 @@ reasoning_screens,wb29-uncovered-modules
 reasoning_tiers,wb27-cli-ledgers
 recall_metrics,wb17-recall-surfaces
 recall_overflow,wb17-recall-surfaces
+recall_settings,wa1-config
 receipt_sealers,wb08-corrections
 recompare,wb04-pending-merges
 reconcile,wb15-raw-recovery

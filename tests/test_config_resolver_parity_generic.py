@@ -136,6 +136,7 @@ from __future__ import annotations
 import ast
 import inspect
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -145,13 +146,23 @@ from athenaeum import config as config_mod
 
 # ---------------------------------------------------------------------------
 # Enumeration (NOT a hand-maintained list): every `resolve_*` function that
-# is actually DEFINED in athenaeum.config (excludes re-exports, if any).
+# is actually DEFINED in athenaeum.config or in a module whose names it
+# offers: ``config_core`` and every ``*_settings.py`` next to it, found by glob
+# (athenaeum#3335). A resolver moved into a settings module stays covered.
 # ---------------------------------------------------------------------------
+
+_DEFINING_MODULES = frozenset(
+    {config_mod.__name__, "athenaeum.config_core"}
+    | {
+        f"athenaeum.{p.stem}"
+        for p in Path(config_mod.__file__).parent.glob("*_settings.py")
+    }
+)
 
 _ALL_RESOLVERS: list[tuple[str, Any]] = [
     (name, fn)
     for name, fn in inspect.getmembers(config_mod, inspect.isfunction)
-    if name.startswith("resolve_") and fn.__module__ == config_mod.__name__
+    if name.startswith("resolve_") and fn.__module__ in _DEFINING_MODULES
 ]
 
 _RESOLVER_NAMES = sorted(name for name, _ in _ALL_RESOLVERS)
@@ -317,7 +328,9 @@ def _env_and_yaml_literals(fn: Any) -> tuple[list[str], list[str]]:
     source = inspect.getsource(fn)
     literals = list(_call_site_string_literals(source))
     for helper_name in _called_private_helpers(source):
-        helper = getattr(config_mod, helper_name, None)
+        helper = getattr(sys.modules[fn.__module__], helper_name, None) or getattr(
+            config_mod, helper_name, None
+        )
         if helper is not None:
             literals += _call_site_string_literals(inspect.getsource(helper))
 

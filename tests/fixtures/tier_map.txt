@@ -158,6 +158,7 @@ comparator 6 routines
 compile_routing 6 routines
 compiled_exempt 2 policy
 config 1 settings
+config_core 1 settings
 contact_index_cache 4 records
 contact_record_fold 6 routines
 contact_record_repair 6 routines
@@ -308,6 +309,7 @@ reasoning_tiers 6 routines
 reasoning_triggers 2 policy
 recall_metrics 7 orchestration
 recall_overflow 0 foundation
+recall_settings 1 settings
 receipt_sealers 4 records
 recompare 7 orchestration
 reconcile 6 routines
