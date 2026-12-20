@@ -8094,7 +8094,7 @@ def tier4_escalate(
     # (3 strategies: exact fingerprint, member-pair key, embedding cosine), so
     # load_resolved / load_resolved_records are no longer called directly here.
     knowledge_root = knowledge_root_from_pending(pending_path)
-    resolved_store: Any = store if store is not None else knowledge_root
+    resolved_store = storage.as_store(store if store is not None else knowledge_root)
     suppressed_count = 0
 
     # Issue athenaeum#211: embedder resolved once per call (not per item). The

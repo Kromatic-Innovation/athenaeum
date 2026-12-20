@@ -28,6 +28,7 @@ import pytest
 from athenaeum.answers import ingest_answers
 from athenaeum.fingerprint import claim_pair_fingerprint, load_resolved_records, record_resolution
 from athenaeum.models import EscalationItem
+from athenaeum.storage import as_store
 from athenaeum.tiers import tier4_escalate
 
 CLAIM_A = "Acme is headquartered in Boston."
@@ -136,8 +137,8 @@ class TestEscalationAnswerIsRecordedAsHuman:
         root = _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            root, fingerprint=fp, verdict="not_a_conflict", resolved_by="human-unverified"
+            as_store(root), fingerprint=fp, verdict="not_a_conflict", resolved_by="human-unverified"
         )
-        assert load_resolved_records(root)[fp]["resolved_by"] == "human-unverified"
+        assert load_resolved_records(as_store(root))[fp]["resolved_by"] == "human-unverified"
         assert _resurfaced(root) == 0
         assert "AcmeOnPageY" in (root / "wiki" / "_pending_questions.md").read_text()

@@ -25,6 +25,7 @@ from athenaeum.fingerprint import (
     record_resolution,
 )
 from athenaeum.models import EscalationItem
+from athenaeum.storage import as_store
 from athenaeum.tiers import tier4_escalate
 
 
@@ -126,23 +127,23 @@ class TestCacheRoundTrip:
         root = _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            root,
+            as_store(root),
             fingerprint=fp,
             verdict="correct_a",
             resolved_by="human",
             source_verdict_id="abc123",
         )
-        assert fp in load_resolved_records(root)
+        assert fp in load_resolved_records(as_store(root))
 
     def test_missing_file_is_empty(self, tmp_path: Path) -> None:
         root = _knowledge_root(tmp_path)
-        assert load_resolved_records(root) == {}
+        assert load_resolved_records(as_store(root)) == {}
 
     def test_record_writes_resolved_by(self, tmp_path: Path) -> None:
         root = _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            root, fingerprint=fp, verdict="auto-applied", resolved_by="auto"
+            as_store(root), fingerprint=fp, verdict="auto-applied", resolved_by="auto"
         )
         cache = (root / "raw" / "_resolved_contradictions.jsonl").read_text()
         rec = json.loads(cache.splitlines()[0])
@@ -168,7 +169,7 @@ class TestSingleAuthoritativeActionKey:
         root = _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            root, fingerprint=fp, verdict="correct_a", resolved_by="human"
+            as_store(root), fingerprint=fp, verdict="correct_a", resolved_by="human"
         )
         rec = _resolved_records(root)[0]
         assert rec["action"] == "correct_a"
@@ -193,7 +194,7 @@ class TestSingleAuthoritativeActionKey:
             + "\n",
             encoding="utf-8",
         )
-        records = load_resolved_records(root)
+        records = load_resolved_records(as_store(root))
         assert fp in records
         assert _action_of(records[fp]) == "keep_a"
 
@@ -202,8 +203,8 @@ class TestSingleAuthoritativeActionKey:
         for the athenaeum#199 auto-apply path."""
         root = _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
-        record_resolution(root, fingerprint=fp, verdict="forget_b", resolved_by="human")
-        records = load_resolved_records(root)
+        record_resolution(as_store(root), fingerprint=fp, verdict="forget_b", resolved_by="human")
+        records = load_resolved_records(as_store(root))
         assert _action_of(records[fp]) == "forget_b"
 
 
@@ -241,7 +242,7 @@ class TestEndToEndSuppression:
         # rather than silently suppress. not_a_conflict suppresses unchanged.
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            root, fingerprint=fp, verdict="not_a_conflict", resolved_by="human"
+            as_store(root), fingerprint=fp, verdict="not_a_conflict", resolved_by="human"
         )
 
         # Page Y carries the SAME claim-pair (swapped order, different members).
@@ -271,7 +272,7 @@ class TestEndToEndSuppression:
         # Resolve the original pair.
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            root, fingerprint=fp, verdict="correct_a", resolved_by="human"
+            as_store(root), fingerprint=fp, verdict="correct_a", resolved_by="human"
         )
 
         # Page Y carries a MATERIALLY edited claim → new fingerprint → escalates.

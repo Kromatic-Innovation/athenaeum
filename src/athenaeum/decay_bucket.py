@@ -46,7 +46,6 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from athenaeum import storage
 from athenaeum._retry import with_retry
 from athenaeum.claim_kind import _snippet
 from athenaeum.config import get_classify_model as _get_classify_model
@@ -66,7 +65,7 @@ from athenaeum.provider import (
     resolve_thinking,
     response_text,
 )
-from athenaeum.storage import AccessDenied, BackendKeyError, local, read_file, write_file
+from athenaeum.storage import BackendKeyError, local, read_file, write_file
 
 if TYPE_CHECKING:
     from anthropic.types import MessageParam, ThinkingConfigParam
@@ -127,33 +126,11 @@ Return STRICT JSON, no prose, no markdown fence:
 )
 
 
-def _wiki_path(store: storage.StoreArg | None, wiki_root: storage.LegacyWikiRoot) -> Path | None:
-    """The wiki directory the optional store or legacy ``wiki_root`` names, or ``None``.
-
-    Only the observation sink uses it, and the classifier never raises, so a directory the
-    argument seam refuses (or both a store and ``wiki_root``, or an unusable path) leaves
-    the observations unrecorded instead of failing the classification.
-    """
-    if store is None and wiki_root is None:
-        return None
-    try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        return storage.legacy_path(res, "wiki_root")
-    except (AccessDenied, local.LocalRefusal, BackendKeyError):
-        raise
-    except (TypeError, ValueError, OSError) as exc:
-        log.warning("decay_bucket: observations not recorded (%s)", exc)
-        return None
-
-
 def classify_decay_bucket(
     text: str,
     client: "LLMBackend | None",
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
-    *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
     """Classify a memory snippet into one of :data:`MEMORY_BUCKETS`, or ``""``.
 
@@ -166,8 +143,6 @@ def classify_decay_bucket(
             ``models.classify`` to the call.
         usage: Optional run-level :class:`TokenUsage`; token + cache counts
             accumulate via :meth:`TokenUsage.add`.
-        store: Optional store (or wiki directory) the parse-failure observations are
-            recorded against; ``wiki_root`` is the old keyword for it.
 
     Returns:
         A member of :data:`MEMORY_BUCKETS`, or ``""`` on any failure (no
@@ -181,9 +156,6 @@ def classify_decay_bucket(
     if not snippet:
         return ""
 
-    # Validates the store arguments only: the observation sink takes no directory
-    # any more (athenaeum#3954), but a refused argument still raises or logs as before.
-    _wiki_path(store, wiki_root)
     model = _get_classify_model(config)
     # Fence the untrusted snippet via the shared prompt_safety helper. `_snippet`
     # already truncated + defanged; the two defences are complementary and
@@ -288,9 +260,6 @@ def stamp_decay_bucket(
     client: "LLMBackend | None",
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
-    *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> str:
     """Classify + stamp ``bucket:`` into a raw file's frontmatter, once.
 
@@ -326,7 +295,7 @@ def stamp_decay_bucket(
         return existing
 
     bucket = classify_decay_bucket(
-        content, client, config=config, usage=usage, store=store, wiki_root=wiki_root
+        content, client, config=config, usage=usage
     )
     if not bucket:
         return ""

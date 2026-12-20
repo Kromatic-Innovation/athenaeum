@@ -91,17 +91,8 @@ def _budget_key(decision_type: str) -> str:
     return answerable_as(decision_type) or decision_type
 
 
-def _answered_today(
-    store: storage.StoreArg, today: str, *, wiki_root: storage.LegacyWikiRoot = None
-) -> Counter[str]:
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+def _answered_today(wiki_arg: storage.StoreArg, today: str) -> Counter[str]:
     counts: Counter[str] = Counter()
-    # The store for the default wiki, a surface's root otherwise (athenaeum#3919).
-    wiki_arg: Any = (
-        res.store
-        if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else storage.legacy_path(res, "wiki_root")
-    )
     for event in read_decision_budget_events(wiki_arg):
         answered_at = event.get("answered_at")
         if isinstance(answered_at, str) and answered_at[:10] == today:
@@ -110,16 +101,12 @@ def _answered_today(
 
 
 def _page_recompile_backlog(
-    store: storage.StoreArg,
-    config: dict[str, Any] | None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade, config: dict[str, Any] | None, location: str | None
 ) -> int | None:
     try:
         from athenaeum.page_recompile import find_recompile_candidates
 
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        scan = find_recompile_candidates(res.store, config, location=res.location)
+        scan = find_recompile_candidates(store, config, location=location)
         return len(scan.candidates)
     except Exception as exc:  # noqa: BLE001 - a digest must not fail on a backlog count
         log.warning("decision digest: page-recompile backlog unavailable: %s", exc)
@@ -140,22 +127,25 @@ def _headline(actionable: list[dict[str, Any]]) -> str:
 
 
 def queue_digest(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """The decision-queue digest.
 
     ``config`` is the loaded ``athenaeum.yaml`` mapping (caps, batch size,
     recompile thresholds); ``None`` uses the built-in defaults. ``now`` is
     injectable for tests. See the module docstring for the semantics of each
-    field.
+    field. ``location`` names a surface wiki of ``store`` (``None`` is its own wiki).
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    wiki_arg: Any = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
+    # The store for the default wiki, a surface's directory otherwise (athenaeum#3919).
+    wiki_arg: Any = (
+        store
+        if location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else store.directory("wiki", location=location)
+    )
     when = now or datetime.now(timezone.utc)
     today = when.astimezone(timezone.utc).date()
     caps = resolve_decisions_surface_caps(config)
@@ -238,7 +228,7 @@ def queue_digest(
     ).hexdigest()
 
     backlog: dict[str, int] = {}
-    count = _page_recompile_backlog(wiki_arg, config)
+    count = _page_recompile_backlog(store, config, location)
     if count is not None:
         backlog["page_recompile"] = count
 

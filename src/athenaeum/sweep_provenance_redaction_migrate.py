@@ -100,9 +100,7 @@ def _move(ctx: MigrateContext, txn: Any, pending: PendingMove) -> None:
     if not missing:
         return
     if pending.location == REDACTION_LOCATION:
-        refuse_local_key_inside_a_store(
-            ctx.config, knowledge_root=ctx.knowledge_root, cache_dir=ctx.cache_dir
-        )
+        refuse_local_key_inside_a_store(ctx.config, ctx.store, cache_dir=ctx.cache_dir)
     # The location and key a ``store.ledgers`` call would use: the facade's own rule.
     ((location, key),) = route(ctx.store.ledgers.ref(name), config=ctx.config)
     txn.put(location, key, appended(stored, missing), expect=version)

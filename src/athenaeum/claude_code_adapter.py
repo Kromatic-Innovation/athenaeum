@@ -864,7 +864,7 @@ def _session_start_headline(store: storage.StorageFacade) -> str:
     from athenaeum.decision_digest import queue_digest
     from athenaeum.storage import load_config
 
-    digest = queue_digest(store.directory("wiki"), config=load_config(store.directory()))
+    digest = queue_digest(store, config=load_config(store.directory()))
     if not digest["actionable_now"]:
         return ""
     return " ".join(str(digest["headline"]).split())

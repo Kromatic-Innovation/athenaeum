@@ -340,13 +340,7 @@ def maybe_notify(
         if last_attempt is not None and when - last_attempt < timedelta(minutes=wait):
             return NotifyResult("throttled")
 
-        # A surface location is not the store's own wiki: keep passing its directory then
-        # (athenaeum#3919).
-        digest = queue_digest(
-            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_root,
-            config=config,
-            now=when,
-        )
+        digest = queue_digest(res.store, config=config, now=when, location=res.location)
         if not digest.get("actionable_now"):
             return NotifyResult("nothing-to-send")
 

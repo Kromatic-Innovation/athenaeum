@@ -757,7 +757,7 @@ def _apply_contacts(
         # retired so a refused configuration retires nothing. *store* is the store of
         # *kdir* when the caller holds it (athenaeum#3919).
         key_source = key_source_from_config(
-            config, store if store is not None else kdir, cache_dir=cache_dir
+            config, store if store is not None else storage.as_store(kdir), cache_dir=cache_dir
         )
     except StorageConfigError as exc:
         report.errors.append(

@@ -776,7 +776,6 @@ def prepare_excluded_index(
     from athenaeum import pii
 
     res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
     contacts_root = storage.records_root_for_read(
         res.store, config, surface_class=pii.PII_ENTITY_CLASS
     )
@@ -793,7 +792,7 @@ def prepare_excluded_index(
         # retire path invalidates with. A refused configuration reads no key
         # and answers uncached; it never falls back to another key.
         key_source = key_source_from_config(
-            config, knowledge_root=root, cache_dir=cache_dir
+            config, res.store, cache_dir=cache_dir
         )
     except StorageConfigError as exc:
         log.warning("contact index cache: %s; answering uncached", exc)
