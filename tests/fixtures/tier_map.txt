@@ -180,6 +180,7 @@ decision_framing 6 routines
 decision_notify 7 orchestration
 decision_presentations 4 records
 decision_provider 3 provider
+decision_settings 1 settings
 decisions 7 orchestration
 declared_relationships 0 foundation
 dedupe 6 routines
@@ -253,6 +254,7 @@ outbound_pii 2 policy
 owner 0 foundation
 owner_memory_bridge 6 routines
 owner_page 6 routines
+owner_settings 1 settings
 page_decompose 6 routines
 page_description 6 routines
 page_merge 0 foundation
@@ -339,6 +341,7 @@ rule_examples 0 foundation
 rule_proposals 6 routines
 rules 6 routines
 run_overrides 1 settings
+run_settings 1 settings
 run_summary_log 4 records
 schedule 7 orchestration
 schema 0 foundation

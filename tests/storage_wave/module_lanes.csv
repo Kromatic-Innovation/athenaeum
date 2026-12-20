@@ -96,6 +96,7 @@ decision_budget,wb07-decisions-verdicts
 decision_digest,wb29-uncovered-modules
 decision_notify,wb07-decisions-verdicts
 decision_presentations,wb07-decisions-verdicts
+decision_settings,wa1-config
 decisions,wb07-decisions-verdicts
 dedupe,wb10-merge-dedupe
 delta,wb10-merge-dedupe
@@ -148,6 +149,7 @@ off_corpus,wb16-search-index
 ordinary_night_table,wb24-metrics
 owner_memory_bridge,wb05-mcp-memory
 owner_page,wb22-subjects-owner
+owner_settings,wa1-config
 page_decompose,wb13-page-structure
 page_description,wb13-page-structure
 page_recompile,wb12-page-recompile
@@ -212,6 +214,7 @@ retire_tombstone,wb09-retire-erasure
 retraction_cascade,wb07-decisions-verdicts
 rule_proposals,wb18-relevance-rules
 rules,wb18-relevance-rules
+run_settings,wa1-config
 run_summary_log,wb23-spend-batch
 schedule,wb25-ops-host
 schema_amendment_proposals,wb27-cli-ledgers
