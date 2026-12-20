@@ -289,7 +289,7 @@ def test_dismiss_archives_the_parked_observation_without_attaching(
         note="agent governance",
         answerer={"kind": "human", "id": "operator"},
     )
-    report = apply_decision_answers(store, store)
+    report = apply_decision_answers(store)
 
     assert report.applied == 1
     outcome = report.outcomes[0]

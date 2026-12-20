@@ -85,6 +85,14 @@ def _shown(wiki: Path, decision_type: str, decision_id: str) -> str:
         return min(current_fingerprints(kstore, decision_type, decision_id), default="")
 
 
+def _write_answer(root: Path, **kwargs: Any) -> None:
+    """Record a decision answer under a store that is closed again before this returns."""
+    from athenaeum.decision_answers import write_decision_answer
+
+    with _store_over(root) as kstore:
+        write_decision_answer(kstore, **kwargs)
+
+
 # --- ingest-answers: resolutions.enact_resolution -------------------------------------
 
 
@@ -134,15 +142,15 @@ def _seed_proposal(tmp_path: Path) -> str:
 
 
 def test_ingest_answers_approves_a_rule_proposal_bound(tmp_path: Path) -> None:
-    from athenaeum.decision_answers import write_decision_answer
     from athenaeum.rules import load_rules
 
     item_id = _seed_proposal(tmp_path)
-    write_decision_answer(
-        tmp_path / "raw",
+    shown = _shown(tmp_path / "wiki", "proposed-rule", item_id)
+    _write_answer(
+        tmp_path,
         decision_id=item_id,
         decision_type="proposed-rule",
-        shown_fingerprint=_shown(tmp_path / "wiki", "proposed-rule", item_id),
+        shown_fingerprint=shown,
         verdict="approve",
     )
     _settle(tmp_path)
@@ -212,17 +220,15 @@ def _assert_edit_applied(kb: Path) -> None:
 
 
 def test_ingest_answers_approves_a_relevance_edit_bound(tmp_path: Path) -> None:
-    from athenaeum.decision_answers import write_decision_answer
-
     kb = _policy_kb(tmp_path)
     proposal_id = _seed_relevance_edit(kb)
-    write_decision_answer(
-        kb / "raw",
+    shown = _shown(kb / "wiki", "relevance-policy-edit", proposal_id)
+    _write_answer(
+        kb,
         decision_id=proposal_id,
         decision_type="relevance-policy-edit",
-        shown_fingerprint=_shown(kb / "wiki", "relevance-policy-edit", proposal_id),
+        shown_fingerprint=shown,
         verdict="approve",
-        wiki_root=kb / "wiki",
     )
     _settle(tmp_path)
     with record_unbound_writes() as writes:

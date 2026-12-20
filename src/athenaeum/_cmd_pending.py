@@ -600,7 +600,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         # record a verdict-ledger entry when librarian.verdict_ledger_enabled
         # is on — see apply_decision_answers's `lock` docstring.
         decision_report = apply_decision_answers(
-            store, store, config=cfg, lock=lock, client=classify_client
+            store, config=cfg, lock=lock, client=classify_client
         )
         # Issue athenaeum#1446: `--quiet` suppresses the per-block
         # `log.warning` noise `_parse_block`/`ingest_answers` emit by

@@ -289,7 +289,6 @@ class TestStaleWidenQuestionWithdrawal:
 
         wiki = tmp_path / "wiki"
         _, pm_id = self._stalled(wiki)
-        raw_root = tmp_path / "raw"
         pending = wiki / "_pending_questions.md"
         raise_pending_question(
             pending,
@@ -302,14 +301,13 @@ class TestStaleWidenQuestionWithdrawal:
             source=str(wiki / "canonical.md"),
         )
         write_decision_answer(
-            raw_root,
+            _wiki_store(wiki),
             decision_id=pm_id,
             decision_type="merge",
             verdict="approve",
-            wiki_root=wiki,
         )
 
-        report = apply_decision_answers(wiki, raw_root)
+        report = apply_decision_answers(_wiki_store(wiki))
 
         # The merge answer could not be applied -- the fold refused.
         (outcome,) = report.outcomes

@@ -234,6 +234,26 @@ def _answer_tool_response(result: Any, decision_id: str) -> dict:
     }
 
 
+def _answers_layout_refusal() -> dict:
+    """The refusal when this server's raw tree is not its store's (athenaeum#3919).
+
+    The answer writers take ONE store and file the record under that store's own
+    ``raw/answers/``, so a server given a raw folder that is not that store's cannot write
+    one without filing it somewhere the server was not told to.
+    """
+    return {
+        "ok": False,
+        "error_code": "unsupported_layout",
+        "message": (
+            "this server's raw directory is not the raw directory of the store its wiki "
+            "belongs to, so a decision answer cannot be recorded here"
+        ),
+        "deferred": False,
+        "answer_file": None,
+        "decision_id": None,
+    }
+
+
 #: ``channel.adapter`` the adjudication tools record (issue athenaeum#2530).
 _MCP_ANSWER_ADAPTER = "athenaeum-mcp"
 
@@ -4086,6 +4106,11 @@ def create_server(
         _wiki_store_arg, _wiki_location = _server_store, None
     else:
         _wiki_store_arg, _wiki_location = wiki_res.store, wiki_res.location
+    # The decision-answer tools: that store and location, when the raw folder this server was
+    # given is the store's own (the answer writers file under the store's ``raw/answers/``).
+    _answers_store: StorageFacade | None = (
+        _wiki_store_arg if _wiki_store_arg.directory("raw") == raw_path else None
+    )
 
     # Issue athenaeum#964 wired the entity-class registry here, resolved ONCE at
     # construction, to back BOTH the ``recall``/``enumerate_entities`` tool
@@ -5525,6 +5550,8 @@ def create_server(
         if record_refusal is not None:
             return record_refusal
 
+        if _answers_store is None:
+            return _answers_layout_refusal()
         pending_path = wiki_path / "_pending_questions.md"
         ok, error_code, message = preflight_question(pending_path, id)
         if not ok:
@@ -5539,8 +5566,8 @@ def create_server(
 
         return _answer_tool_response(
             write_and_apply_decision_answer(
-                raw_path,
-                wiki_path,
+                _answers_store,
+                location=_wiki_location,
                 apply=apply,
                 wait=wait,
                 config=load_config(wiki_path.parent),
@@ -6163,7 +6190,9 @@ def create_server(
         if record_refusal is not None:
             return record_refusal
 
-        ok, error_code, message = preflight_audit(wiki_path, id)
+        if _answers_store is None:
+            return _answers_layout_refusal()
+        ok, error_code, message = preflight_audit(_answers_store, id, location=_wiki_location)
         if not ok:
             return {
                 "ok": False,
@@ -6176,8 +6205,8 @@ def create_server(
 
         return _answer_tool_response(
             write_and_apply_decision_answer(
-                raw_path,
-                wiki_path,
+                _answers_store,
+                location=_wiki_location,
                 apply=apply,
                 wait=wait,
                 config=load_config(wiki_path.parent),
@@ -6321,6 +6350,8 @@ def create_server(
         if record_refusal is not None:
             return record_refusal
 
+        if _answers_store is None:
+            return _answers_layout_refusal()
         merges_path = wiki_path / "_pending_merges.md"
         ok, error_code, message = preflight_merge(merges_path, id, decision)
         if not ok:
@@ -6334,8 +6365,8 @@ def create_server(
             }
 
         result = write_and_apply_decision_answer(
-            raw_path,
-            wiki_path,
+            _answers_store,
+            location=_wiki_location,
             apply=apply,
             wait=wait,
             config=load_config(wiki_path.parent),

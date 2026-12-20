@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -137,6 +138,13 @@ def _scope_client(sameness: str) -> MagicMock:
     return client
 
 
+def _store(wiki: Path) -> Any:
+    """The store whose wiki is *wiki*, the fixture's ``<knowledge root>/wiki`` (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(wiki.parent)
+
+
 @pytest.fixture
 def tmp_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """A ``wiki/`` directory under its own knowledge root (athenaeum#3901).
@@ -170,16 +178,14 @@ class TestClearSameJudgementWrites:
                 scope_a="the job-hunt automation redesign",
                 scope_b="job hunt automation, redesign phase two",
             )
-            raw_root = tmp_path / "raw"
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=_same_subject_verdict(pair_key, id_a, id_b),
             )
             client = _scope_client(ScopeSameness.SAME)
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock, client=client)
+            report = apply_decision_answers(_store(tmp_path), lock=lock, client=client)
 
         assert report.applied == 1
         client.messages.create.assert_called_once()
@@ -218,16 +224,14 @@ class TestUnclearJudgementRaisesOnceOnly:
                 scope_a="the job-hunt automation redesign",
                 scope_b="a newsletter subject-line calibration pass",
             )
-            raw_root = tmp_path / "raw"
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=_same_subject_verdict(pair_key, id_a, id_b),
             )
             client = _scope_client(ScopeSameness.UNCLEAR)
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock, client=client)
+            report = apply_decision_answers(_store(tmp_path), lock=lock, client=client)
 
             full_pair_key = make_pair_key(id_a, id_b)
             status_right_after = get_verdict_status(tmp_path, full_pair_key)
@@ -337,16 +341,14 @@ class TestScopeProvenanceRecordsDecider:
                 scope_a="the job-hunt automation redesign",
                 scope_b="job hunt automation, redesign phase two",
             )
-            raw_root = tmp_path / "raw"
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=_same_subject_verdict(pair_key, id_a, id_b),
             )
             client = _scope_client(ScopeSameness.SAME)
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock, client=client)
+            report = apply_decision_answers(_store(tmp_path), lock=lock, client=client)
 
         assert report.applied == 1
         assert captured["coord_origins"]["subject"] == pq.id
@@ -377,10 +379,8 @@ class TestScopeProvenanceRecordsDecider:
             path_a, path_b, id_a, id_b, pair_key, pq = _seed_same_subject_scope_pending(
                 tmp_path, scope_a=None, scope_b=None
             )
-            raw_root = tmp_path / "raw"
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -401,7 +401,7 @@ class TestScopeProvenanceRecordsDecider:
             # touches the judge (the judge would short-circuit on
             # ``client=None`` anyway, but this proves it is never even
             # reached: ``"scope" in dims_for_pair`` already excludes it).
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock)
+            report = apply_decision_answers(_store(tmp_path), lock=lock)
 
         assert report.applied == 1
         assert captured["coord_origins"]["scope"] == pq.id
@@ -430,17 +430,15 @@ class TestUnavailableJudgeRaisesInsteadOfGuessing:
                 scope_a="the job-hunt automation redesign",
                 scope_b="a newsletter subject-line calibration pass",
             )
-            raw_root = tmp_path / "raw"
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=_same_subject_verdict(pair_key, id_a, id_b),
             )
             # No `client=` at all -- the default, matching every
             # pre-athenaeum#2515 caller.
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock)
+            report = apply_decision_answers(_store(tmp_path), lock=lock)
 
         assert report.applied == 1
         pending_path = tmp_path / "_pending_questions.md"
@@ -465,16 +463,14 @@ class TestUnavailableJudgeRaisesInsteadOfGuessing:
                 scope_a="the job-hunt automation redesign",
                 scope_b="a newsletter subject-line calibration pass",
             )
-            raw_root = tmp_path / "raw"
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=_same_subject_verdict(pair_key, id_a, id_b),
             )
             client = _raising_client()
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock, client=client)
+            report = apply_decision_answers(_store(tmp_path), lock=lock, client=client)
 
         assert report.applied == 1
         client.messages.create.assert_called_once()
@@ -500,16 +496,14 @@ class TestClearDifferentJudgementAlsoRaises:
                 scope_a="the job-hunt automation redesign",
                 scope_b="a newsletter subject-line calibration pass",
             )
-            raw_root = tmp_path / "raw"
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=_same_subject_verdict(pair_key, id_a, id_b),
             )
             client = _scope_client(ScopeSameness.DIFFERENT)
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock, client=client)
+            report = apply_decision_answers(_store(tmp_path), lock=lock, client=client)
 
         assert report.applied == 1
         pending_path = tmp_path / "_pending_questions.md"
@@ -536,10 +530,8 @@ class TestJudgeNeverRunsOutsideItsTriggerShape:
                 scope_a="the job-hunt automation redesign",
                 scope_b="a newsletter subject-line calibration pass",
             )
-            raw_root = tmp_path / "raw"
             write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps(
@@ -554,7 +546,7 @@ class TestJudgeNeverRunsOutsideItsTriggerShape:
                 ),
             )
             client = _scope_client(ScopeSameness.SAME)
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock, client=client)
+            report = apply_decision_answers(_store(tmp_path), lock=lock, client=client)
 
         assert report.applied == 1
         client.messages.create.assert_not_called()
