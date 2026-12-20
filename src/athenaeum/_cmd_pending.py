@@ -531,7 +531,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     # athenaeum#3170: refuse undeclared vault data before writing anything.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    refused = refuse_if_undeclared(cfg, target)
+    refused = refuse_if_undeclared(cfg, storage.as_store(target))
     if refused is not None:
         return refused
 

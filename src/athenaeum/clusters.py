@@ -952,14 +952,11 @@ def prune_cluster_rotations(output_path: Path, *, keep: int) -> list[Path]:
 
 
 def resolve_cluster_output_path(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path:
-    """Resolve the cluster report path from config, relative to *knowledge_root*."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    """Resolve the cluster report path from config, relative to the store's root."""
+    knowledge_path = store.directory()
     if config is None:
         from athenaeum.storage import load_config
 
@@ -975,14 +972,11 @@ def resolve_cluster_output_path(
 
 
 def resolve_cluster_threshold(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> float:
     """Resolve the cluster threshold from config; fall back to default."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    knowledge_path = store.directory()
     if config is None:
         from athenaeum.storage import load_config
 
@@ -991,10 +985,8 @@ def resolve_cluster_threshold(
 
 
 def resolve_rotation_retention(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> int:
     """Resolve the rotation-retention window (issue athenaeum#311).
 
@@ -1006,8 +998,7 @@ def resolve_rotation_retention(
     pruning (keep all rotations). ``bool`` yaml values (an ``int`` subclass)
     are rejected so ``rotation_retention: yes`` cannot become ``1``.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = storage.legacy_path(res, "knowledge_root")
+    knowledge_path = store.directory()
     env = os.environ.get("ATHENAEUM_ROTATION_RETENTION")
     if env is not None:
         try:

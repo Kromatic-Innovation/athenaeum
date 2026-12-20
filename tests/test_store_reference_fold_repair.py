@@ -38,8 +38,9 @@ from athenaeum.repair import (
     repair_trailing_prose,
     repair_value_quoting,
 )
+from athenaeum.storage import resolve_store_arg
 from athenaeum.uid_collision_lint import scan_uid_collisions
-from athenaeum.unfold import find_fold_record, unfold_page, unsupersede_page
+from athenaeum.unfold import find_fold_record
 
 
 def _wiki(tmp_path: Path) -> Path:
@@ -75,23 +76,14 @@ WIKI_READERS: list[tuple[str, Any]] = [
 
 
 @pytest.mark.parametrize("name,func", WIKI_READERS, ids=[n for n, _ in WIKI_READERS])
-def test_wiki_family_takes_a_store_a_path_or_the_old_keyword(
+def test_wiki_family_takes_a_store_and_no_path_or_keyword(
     name: str, func: Any, store: Any, tmp_path: Path
 ) -> None:
     wiki = _wiki(tmp_path)
-    by_store = func(store)
-    assert _same(by_store, func(wiki))
-    assert _same(by_store, func(wiki_root=wiki))
-
-
-@pytest.mark.parametrize("name,func", WIKI_READERS, ids=[n for n, _ in WIKI_READERS])
-def test_wiki_family_refuses_a_store_with_the_keyword_and_neither(
-    name: str, func: Any, store: Any, tmp_path: Path
-) -> None:
-    wiki = _wiki(tmp_path)
-    with pytest.raises(TypeError, match="not both"):
+    func(store)
+    with pytest.raises(TypeError):
         func(store, wiki_root=wiki)
-    with pytest.raises(TypeError, match="a store is required"):
+    with pytest.raises(TypeError):
         func()
 
 
@@ -119,11 +111,9 @@ def test_repair_family_takes_a_store_and_no_path_or_keyword(
         func()
 
 
-def test_a_bare_wiki_path_resolves_the_same_with_no_store_open(
-    store: Any, tmp_path: Path
-) -> None:
+def test_a_bare_wiki_path_resolves_the_same_with_no_store_open(store: Any, tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
-    collisions = scan_name_collisions(wiki)
+    collisions = scan_name_collisions(resolve_store_arg(wiki, "wiki_root").store)
     assert [c.name for c in collisions] == ["Ada"]
     assert scan_fold_graph(store).pages_scanned == 4
 
@@ -134,19 +124,20 @@ def test_a_wiki_under_a_nonstandard_directory_of_an_open_store_still_reads(
     """Store open at ``tmp_path``; the wiki sits at ``tmp_path/knowledge/wiki``."""
     (tmp_path / "knowledge").mkdir()
     wiki = _wiki(tmp_path / "knowledge")
-    assert [c.name for c in scan_name_collisions(wiki)] == ["Ada"]
+    assert [c.name for c in scan_name_collisions(resolve_store_arg(wiki, "wiki_root").store)] == [
+        "Ada"
+    ]
 
 
-def test_fold_target_resolves_takes_a_store_or_the_old_keyword(store: Any, tmp_path: Path) -> None:
+def test_fold_target_resolves_takes_a_store_and_no_keyword(store: Any, tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
     bare = wiki / "ada.md"
     assert fold_target_resolves(store, bare) is True
-    assert fold_target_resolves(wiki_root=wiki, bare_path=bare) is True
     with pytest.raises(TypeError):
         fold_target_resolves(store)
-    with pytest.raises(TypeError, match="a store is required"):
+    with pytest.raises(TypeError):
         fold_target_resolves(bare_path=bare)
-    with pytest.raises(TypeError, match="not both"):
+    with pytest.raises(TypeError):
         fold_target_resolves(store, bare, wiki_root=wiki)
 
 
@@ -184,9 +175,7 @@ def test_the_never_raising_wrappers_degrade_on_a_seam_refusal(tmp_path: Path) ->
     assert settled.errors and not settled.records_retired
 
 
-def test_find_fold_record_and_unfold_take_a_store_or_the_old_keyword(
-    store: Any, tmp_path: Path
-) -> None:
+def test_find_fold_record_takes_a_store(store: Any, tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
     ledger = provenance.default_merge_provenance_path(wiki)
     ledger.parent.mkdir(parents=True, exist_ok=True)
@@ -202,14 +191,3 @@ def test_find_fold_record_and_unfold_take_a_store_or_the_old_keyword(
     ledger.write_text(json.dumps(record) + "\n", encoding="utf-8")
     tomb = wiki / "src.md"
     assert find_fold_record(store, tomb, "gone") == record
-    assert find_fold_record(wiki_root=wiki, tombstone_path=tomb, canonical_slug="gone") == record
-    with pytest.raises(TypeError, match="not both"):
-        find_fold_record(store, tomb, "gone", wiki_root=wiki)
-    with pytest.raises(TypeError):
-        find_fold_record(store)
-    with pytest.raises(TypeError, match="a store is required"):
-        unfold_page(tomb)
-    with pytest.raises(TypeError, match="a store is required"):
-        unsupersede_page(tomb)
-    with pytest.raises(TypeError, match="not both"):
-        unfold_page(tomb, store=store, wiki_root=wiki)

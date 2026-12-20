@@ -608,11 +608,10 @@ def _merge_excluded_record(
 def plan_pii_migration(
     page_path: Path,
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     allowlist: Mapping[str, str] | Iterable[PiiAllowlistEntry] | None = None,
     *,
     attribution_context: "pii_attribution.AttributionContext | None" = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> PiiMigrationPlan:
     """Compute the migration for one entity page — pure, writes nothing.
 
@@ -683,8 +682,7 @@ def plan_pii_migration(
     name_pii_values = name_field_pii_values(meta)
     name_field_pii = bool(name_pii_values)
 
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    excluded_root = record_destination(res.store, config, page_type=PII_ENTITY_CLASS).root
+    excluded_root = record_destination(store, config, page_type=PII_ENTITY_CLASS).root
     excluded_page_path = excluded_root / page_path.name
     target_uid = str(meta.get("uid") or "")
     raw_target_name = meta.get("name")
@@ -892,10 +890,9 @@ def _name_email_deferred_reason(email: str) -> str:
 def plan_name_email_rename(
     page_path: Path,
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     *,
     display_name_override: str | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> NameEmailRenamePlan:
     """Compute the rename migration for one name-is-an-email page — pure.
 
@@ -978,8 +975,7 @@ def plan_name_email_rename(
 
     rewritten_page_text = render_frontmatter(new_meta) + "\n" + body
 
-    res = storage.merge_legacy(store, knowledge_root=knowledge_root)
-    excluded_root = record_destination(res.store, config, page_type=PII_ENTITY_CLASS).root
+    excluded_root = record_destination(store, config, page_type=PII_ENTITY_CLASS).root
     excluded_page_path = excluded_root / new_filename
     excluded_page_text = _render_excluded_record(
         {"uid": meta.get("uid"), "name": display_name}, [email], []
@@ -1025,9 +1021,7 @@ class NameEmailRenameReport:
 
 def apply_name_email_rename(
     plan: NameEmailRenamePlan,
-    store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade,
 ) -> int:
     """Write one CONFIDENT rename plan: excluded record, rename, rewrite edges.
 
@@ -1058,8 +1052,7 @@ def apply_name_email_rename(
         raise ValueError(f"cannot apply a deferred rename plan: {plan.page_path}")
 
     assert plan.excluded_page_path is not None
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki")
     # Issue athenaeum#2621: refuse before any write when a page involved is on a read-only surface.
     require_writable_paths(
         [plan.excluded_page_path, plan.new_page_path, plan.page_path],
@@ -1079,25 +1072,18 @@ def apply_name_email_rename(
 
     old_slug = slugify(plan.page_path.stem)
     # The old slug is the contact datum itself: the link rewrites are redactions too.
-    # athenaeum#3919: the store when the wiki is its default location; a surface keeps its path.
-    wiki_arg: storage.StoreArg = (
-        res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
-    )
     return _rewrite_inbound_wikilinks(
-        wiki_arg, [old_slug], plan.new_slug, skip=plan.new_page_path, redact=True
+        store, [old_slug], plan.new_slug, skip=plan.new_page_path, redact=True
     )
 
 
 def bulk_rename_name_email_pages(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None,
-    knowledge_store: storage.StoreArg | None = None,
     *,
     apply: bool = False,
     pages: Iterable[Path] | None = None,
     display_name_override: str | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> NameEmailRenameReport:
     """Drive :func:`plan_name_email_rename` over every entity page (issue athenaeum#505).
 
@@ -1118,25 +1104,13 @@ def bulk_rename_name_email_pages(
     accepting every body migration ``--all`` would perform.
     """
     report = NameEmailRenameReport()
-    # The walk and the apply target come from the wiki argument alone; the knowledge
-    # root is its own argument (a surface wiki has a different root than its store).
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    if knowledge_store is None and knowledge_root is None:
-        knowledge = res.store
-    else:
-        knowledge = storage.merge_legacy(knowledge_store, knowledge_root=knowledge_root).store
-    # athenaeum#3919: the store when the wiki is its default location; a surface keeps its path.
-    wiki_arg: storage.StoreArg = (
-        res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
-    )
-    for page_path in iter_entity_pages(wiki_arg) if pages is None else pages:
+    for page_path in iter_entity_pages(store) if pages is None else pages:
         report.scanned += 1
         try:
             plan = plan_name_email_rename(
                 page_path,
                 config,
-                knowledge,
+                store,
                 display_name_override=display_name_override,
             )
         except (OSError, UnicodeDecodeError):
@@ -1150,7 +1124,7 @@ def bulk_rename_name_email_pages(
         report.renamed += 1
         report.renames.append((page_path.stem, plan.new_slug))
         if apply:
-            report.links_rewritten += apply_name_email_rename(plan, wiki_arg)
+            report.links_rewritten += apply_name_email_rename(plan, store)
     return report
 
 
@@ -1182,7 +1156,7 @@ def bulk_rename_name_email_pages(
 
 
 def iter_entity_pages(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: storage.StorageFacade, *, location: str | None = None
 ) -> Iterator[Path]:
     """Yield top-level ``wiki/*.md`` entity pages, skipping ``_``-prefixed files.
 
@@ -1195,9 +1169,7 @@ def iter_entity_pages(
     Missing wiki root yields nothing (never raises) so bulk mode is safe against
     an unconfigured knowledge base.
     """
-    wiki_path = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_path = store.directory("wiki", location=location)
     listed = dir_view(wiki_path).files.list(pattern="*.md", recursive=False)
     for path in sorted(wiki_path / meta.key.name for meta in listed):
         if path.name.startswith("_"):
@@ -1206,10 +1178,8 @@ def iter_entity_pages(
 
 
 def iter_glob_pages(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     pattern: str,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> Iterator[Path]:
     """Yield files under the wiki matching *pattern* (an operator-named set).
 
@@ -1220,9 +1190,7 @@ def iter_glob_pages(
     """
     # ``Path.glob`` rules, not ``fnmatch``: ``*`` stays inside one directory and
     # ``**`` spans any number of them, so list every file and match the names here.
-    wiki_path = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_path = store.directory("wiki")
     listed = dir_view(wiki_path).files.list()
     for path in sorted(
         wiki_path / meta.key.name

@@ -60,7 +60,7 @@ from typing import Any
 
 from athenaeum import storage
 from athenaeum.bounce_divergence import DivergenceEntry, SurfaceScan, SurfaceStatus
-from athenaeum.bounce_join import _wiki_arg, read_page_meta
+from athenaeum.bounce_join import read_page_meta
 from athenaeum.pii import do_not_email_state, iter_contact_records, read_bounce_record
 from athenaeum.storage import BackendKeyError, local, read_file
 from athenaeum.storage_migrate import iter_entity_pages
@@ -113,7 +113,7 @@ def _scan_wiki_for_do_not_email(
         )
 
     try:
-        pages = list(iter_entity_pages(_wiki_arg(res, root)))
+        pages = list(iter_entity_pages(res.store, location=res.location))
     except OSError as exc:
         return (
             SurfaceScan(status=SurfaceStatus.UNREADABLE, detail=f"could not list pages: {exc}"),

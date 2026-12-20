@@ -340,7 +340,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     # athenaeum#3170: refuse undeclared vault data before the lock or any write.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    refused = refuse_if_undeclared(_load_config(knowledge_root), knowledge_root)
+    refused = refuse_if_undeclared(_load_config(knowledge_root), storage.as_store(knowledge_root))
     if refused is not None:
         return refused
     # athenaeum#3659: refuse a store that still holds a legacy form a registered

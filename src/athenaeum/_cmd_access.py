@@ -33,7 +33,7 @@ from typing import Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import StorageConfigError, facade_for, load_config
+from athenaeum.storage import StorageConfigError, as_store, facade_for, load_config
 
 
 def cmd_access(args: argparse.Namespace) -> int:
@@ -145,7 +145,7 @@ def cmd_access_migrate(args: argparse.Namespace) -> int:
                 return 1
             from athenaeum.vault_declaration import refuse_if_undeclared
 
-            refused = refuse_if_undeclared(config, knowledge_root)
+            refused = refuse_if_undeclared(config, as_store(knowledge_root))
             if refused is not None:
                 return refused
             result = apply_migration(

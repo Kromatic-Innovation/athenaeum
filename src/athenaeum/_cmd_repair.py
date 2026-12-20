@@ -510,7 +510,7 @@ def _cmd_repair_bounce_fold(args: argparse.Namespace) -> int:
     # athenaeum#3170: refuse undeclared vault data before writing a record.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    refused = refuse_if_undeclared(cfg, knowledge_root)
+    refused = refuse_if_undeclared(cfg, storage.as_store(knowledge_root))
     if refused is not None:
         return refused
     # An explicit --contacts-root is a path; the default is the place the store issues.
@@ -709,7 +709,7 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
     # athenaeum#3170: refuse undeclared vault data before writing a record.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    refused = refuse_if_undeclared(cfg, knowledge_root)
+    refused = refuse_if_undeclared(cfg, storage.as_store(knowledge_root))
     if refused is not None:
         return refused
     # An explicit --contacts-root is a path; the default is the place the store issues.

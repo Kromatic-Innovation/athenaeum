@@ -164,9 +164,7 @@ class BackfillReport:
         """Assignment counts keyed by ``memory_class`` (AC2's dry-run report)."""
         counts: dict[str, int] = {}
         for outcome in self.assignments:
-            counts[outcome.memory_class or ""] = (
-                counts.get(outcome.memory_class or "", 0) + 1
-            )
+            counts[outcome.memory_class or ""] = counts.get(outcome.memory_class or "", 0) + 1
         return dict(sorted(counts.items()))
 
     def counts_by_reason(self) -> dict[str, int]:
@@ -184,17 +182,14 @@ class BackfillReport:
         }
 
 
-def discover_wiki_pages(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> list[Path]:
+def discover_wiki_pages(store: storage.StorageFacade) -> list[Path]:
     """Every ``.md`` page under the wiki, sorted, infra ledgers excluded.
 
     ``_``-prefixed files (``_pending_questions.md``, ``MEMORY.md`` siblings'
     ledgers, schema templates) are intake/infra surfaces, not memories, and
     carry no ``memory_class`` axis.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    root = storage.legacy_path(res, "wiki_root")
+    root = store.directory("wiki")
     return sorted(root / meta.key.name for meta in dir_view(root).pages.list(hidden=True))
 
 
@@ -251,11 +246,7 @@ def _classify_page(
         # empty page "unparseable" would send an operator hunting a YAML bug
         # that is not there. Neither is this command's to repair; both are
         # skipped and counted.
-        reason = (
-            "empty-frontmatter"
-            if not match.group(1).strip()
-            else "unparseable-frontmatter"
-        )
+        reason = "empty-frontmatter" if not match.group(1).strip() else "unparseable-frontmatter"
         return PageOutcome(path, None, reason), None, ""
 
     existing = meta.get("memory_class")
@@ -306,25 +297,9 @@ def _render_batch(items: list[tuple[int, Path, dict[str, Any], str]]) -> str:
         name = meta.get("name") or path.stem
         page_type = meta.get("type") or "(none)"
         blocks.append(
-            f"[{index}] name: {name}\n"
-            f"    type: {page_type}\n"
-            f"    body: {excerpt or '(empty)'}"
+            f"[{index}] name: {name}\n    type: {page_type}\n    body: {excerpt or '(empty)'}"
         )
     return "\n\n".join(blocks)
-
-
-def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
-    """What a caller that resolved its wiki to *res* hands a sibling function
-    (athenaeum#3919).
-
-    The store, when *res* names its default wiki: the sibling reads the same directory
-    from it and the call crosses no path seam. A surface's root is not the store's wiki
-    directory, and the store alone would drop that location, so the directory stays
-    what is passed.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
 
 
 def classify_residual(
@@ -333,8 +308,7 @@ def classify_residual(
     client: Any,
     config: dict[str, Any] | None = None,
     batch_size: int = DEFAULT_BATCH_SIZE,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
 ) -> tuple[dict[Path, str], int, int]:
     """Class the residual in batched LLM calls.
 
@@ -386,29 +360,21 @@ def classify_residual(
         response_text,
     )
 
-    wiki_path = None
-    if store is not None or wiki_root is not None:
-        wiki_path = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-        )
+    wiki_path = store.directory("wiki") if store is not None else None
     decisions: dict[Path, str] = {}
     calls = 0
     rejected = 0
     if not residual:
         return decisions, calls, rejected
 
-    model = resolve_model(
-        "classify", "ATHENAEUM_CLASSIFY_MODEL", "claude-haiku-4-5", config
-    )
+    model = resolve_model("classify", "ATHENAEUM_CLASSIFY_MODEL", "claude-haiku-4-5", config)
     max_tokens = resolve_max_tokens(
         "classify", "ATHENAEUM_CLASSIFY_MAX_TOKENS", _CLASSIFY_MAX_TOKENS, config
     )
     # Bounded-schema JSON over short excerpts — thinking buys nothing here and
     # costs latency on a pass that may make dozens of calls. Disabled
     # explicitly, mirroring the Tier-2 classify call site.
-    thinking = resolve_thinking(
-        "classify", "ATHENAEUM_CLASSIFY_THINKING", "disabled", config
-    )
+    thinking = resolve_thinking("classify", "ATHENAEUM_CLASSIFY_THINKING", "disabled", config)
     # The backend actually serving the ``classify`` knob (issue athenaeum#1007) —
     # recorded on every ledger row so an operator pinning this pass to a
     # different provider than the run default sees the real backend, never a
@@ -423,8 +389,7 @@ def classify_residual(
     for start in range(0, len(residual), max(1, batch_size)):
         chunk = residual[start : start + max(1, batch_size)]
         items = [
-            (offset, path, meta, excerpt)
-            for offset, (path, meta, excerpt) in enumerate(chunk)
+            (offset, path, meta, excerpt) for offset, (path, meta, excerpt) in enumerate(chunk)
         ]
 
         # Issue athenaeum#378/#1007: the spend ceiling is the actual mitigation —
@@ -451,9 +416,7 @@ def classify_residual(
                 messages=[
                     {
                         "role": "user",
-                        "content": _CLASSIFIER_USER_TEMPLATE.format(
-                            pages=_render_batch(items)
-                        ),
+                        "content": _CLASSIFIER_USER_TEMPLATE.format(pages=_render_batch(items)),
                     }
                 ],
             )
@@ -511,9 +474,8 @@ def classify_residual(
 
 
 def build_backfill_report(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
     use_classifier: bool = False,
     client: Any = None,
     config: dict[str, Any] | None = None,
@@ -527,19 +489,15 @@ def build_backfill_report(
     here; :func:`apply_backfill` is the only writer, so ``--dry-run`` is this
     function called alone.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     report = BackfillReport()
     residual: list[tuple[Path, dict[str, Any], str]] = []
-    wiki_arg = _wiki_arg(res, storage.legacy_path(res, "wiki_root"))
 
-    for path in discover_wiki_pages(wiki_arg):
+    for path in discover_wiki_pages(store):
         text = _read(path)
         if text is None:
             continue
         report.scanned += 1
-        outcome, meta, excerpt = _classify_page(
-            path, text, include_retired=include_retired
-        )
+        outcome, meta, excerpt = _classify_page(path, text, include_retired=include_retired)
         if outcome is not None:
             report.record(outcome)
             continue
@@ -556,17 +514,18 @@ def build_backfill_report(
         return report
 
     decisions, calls, rejected = classify_residual(
-        residual, client=client, config=config, batch_size=batch_size,
-        store=wiki_arg,
+        residual,
+        client=client,
+        config=config,
+        batch_size=batch_size,
+        store=store,
     )
     report.classifier_calls = calls
     report.classifier_rejected = rejected
     for path, _meta, _excerpt in residual:
         resolved = decisions.get(path)
         report.record(
-            PageOutcome(
-                path, resolved, "classifier" if resolved else "residual-undecided"
-            )
+            PageOutcome(path, resolved, "classifier" if resolved else "residual-undecided")
         )
     return report
 

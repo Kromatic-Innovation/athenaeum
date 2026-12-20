@@ -192,9 +192,9 @@ def _page_slug(path: Path) -> str:
     return slugify(path.stem)
 
 
-def _top_level_pages(store: storage.StoreArg) -> list[str]:
+def _top_level_pages(store: storage.StorageFacade) -> list[str]:
     """Sorted names of the top-level ``*.md`` files of the wiki (no ``_`` prefix)."""
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+    wiki_root = store.directory("wiki")
     view = dir_view(wiki_root)
     if not view.present():
         return []
@@ -217,8 +217,8 @@ def _read_text_versioned(path: Path) -> tuple[str, str]:
     return raw.decode("utf-8"), found.version
 
 
-def _wiki_relpath(store: storage.StoreArg, path: Path) -> str:
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+def _wiki_relpath(store: storage.StorageFacade, path: Path) -> str:
+    wiki_root = store.directory("wiki")
     try:
         return str(
             local.probe(Path(path)).resolved.relative_to(local.probe(Path(wiki_root)).resolved)
@@ -227,7 +227,7 @@ def _wiki_relpath(store: storage.StoreArg, path: Path) -> str:
         return str(path)
 
 
-def _path_for_slug(store: storage.StoreArg, slug: str) -> Path | None:
+def _path_for_slug(store: storage.StorageFacade, slug: str) -> Path | None:
     """The live wiki page whose slug is *slug*, or ``None``.
 
     Tries the direct filename first (``<slug>.md``). Issue athenaeum#2545: a
@@ -244,12 +244,12 @@ def _path_for_slug(store: storage.StoreArg, slug: str) -> Path | None:
     candidate) is broken by sorted filename, same arbitrary-but-deterministic
     choice :func:`athenaeum.pending_merges.resolve_target_page` makes.
     """
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+    wiki_root = store.directory("wiki")
     direct = wiki_root / f"{slug}.md"
     if local.probe(direct).is_file:
         return direct
     try:
-        names = _top_level_pages(wiki_root)
+        names = _top_level_pages(store)
     except _READ_ERRORS:
         names = []
     suffix = f"-{slug}.md"
@@ -263,7 +263,7 @@ def _path_for_slug(store: storage.StoreArg, slug: str) -> Path | None:
     return None
 
 
-def _source_matches(raw: str, store: storage.StoreArg, tombstone_path: Path) -> bool:
+def _source_matches(raw: str, store: storage.StorageFacade, tombstone_path: Path) -> bool:
     """Whether a ledger-recorded source path *raw* names *tombstone_path*.
 
     Defensive against the exact path SHAPE a landed lane-B ``folded_sources``
@@ -276,7 +276,7 @@ def _source_matches(raw: str, store: storage.StoreArg, tombstone_path: Path) -> 
     raw_path = Path(raw)
     if raw_path.name == tombstone_path.name:
         return True
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+    wiki_root = store.directory("wiki")
     try:
         tombstone_resolved = local.probe(tombstone_path).resolved
     except OSError:
@@ -295,11 +295,9 @@ def _source_matches(raw: str, store: storage.StoreArg, tombstone_path: Path) -> 
 
 
 def find_fold_record(
-    store: storage.StoreArg | None = None,
-    tombstone_path: Path | None = None,
-    canonical_slug: str | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade,
+    tombstone_path: Path,
+    canonical_slug: str,
 ) -> dict[str, Any] | None:
     """The most recent ``fold-into-existing`` provenance record that folded
     *tombstone_path* into *canonical_slug*, or ``None`` if none names it.
@@ -312,10 +310,7 @@ def find_fold_record(
     ledger, but the ledger is append-only and tolerates a hand-edit) is
     broken by the most recent ``ts``.
     """
-    if tombstone_path is None or canonical_slug is None:
-        raise TypeError("find_fold_record() requires tombstone_path and canonical_slug")
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki")
     records = provenance.read_merge_provenance(wiki_path, canonical_slug=canonical_slug)
     matches: list[dict[str, Any]] = []
     for record in records:
@@ -332,7 +327,7 @@ def find_fold_record(
         if not isinstance(candidates, list):
             continue
         if any(
-            isinstance(raw, str) and _source_matches(raw, wiki_path, tombstone_path)
+            isinstance(raw, str) and _source_matches(raw, store, tombstone_path)
             for raw in candidates
         ):
             matches.append(record)
@@ -402,7 +397,7 @@ def _restore_live_meta(meta: dict[str, object]) -> dict[str, object]:
 
 
 def _rewrite_links_back(
-    store: storage.StoreArg, links_rewritten: list[Any], my_slug: str
+    store: storage.StorageFacade, links_rewritten: list[Any], my_slug: str
 ) -> tuple[list[str], list[str]]:
     """Re-point every inbound wikilink THIS fold rewrote for *my_slug* back.
 
@@ -410,7 +405,7 @@ def _rewrite_links_back(
     "Known ledger-contract gap #2" for why a file is ever skipped rather
     than rewritten.
     """
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+    wiki_root = store.directory("wiki")
     collision_keys: dict[tuple[Any, Any], set[Any]] = {}
     for entry in links_rewritten:
         if not isinstance(entry, dict):
@@ -550,7 +545,7 @@ def _queue_unfold_proposal(
     tombstone_path: Path,
     *,
     canonical_slug: str | None,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     pending_path: Path | None,
     reason: str,
     diff_text: str | None,
@@ -571,7 +566,7 @@ def _queue_unfold_proposal(
     """
     from athenaeum.answers import raise_pending_question
 
-    wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
+    wiki_root = store.directory("wiki")
     pending_path = pending_path or (Path(wiki_root) / "_pending_questions.md")
     title = tombstone_path.stem
     target_desc = canonical_slug or "(no fold target recorded)"
@@ -600,7 +595,7 @@ def _queue_unfold_proposal(
         question,
         context,
         entity=title,
-        source=_wiki_relpath(wiki_root, tombstone_path),
+        source=_wiki_relpath(store, tombstone_path),
         now=now,
         kind="question",
     )
@@ -719,11 +714,10 @@ def _write_restored_tombstone(
 def unfold_page(
     tombstone_path: Path,
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     pending_path: Path | None = None,
     cache_dir: Path | None = None,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> UnfoldResult:
     """Unfold *tombstone_path* — the single entry point (issue athenaeum#716).
 
@@ -745,8 +739,6 @@ def unfold_page(
     touches nothing — never restoring an empty page; the message names the window and the
     storage medium to recover from.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
     tombstone_path = Path(tombstone_path)
     text, tombstone_version = _read_text_versioned(tombstone_path)
     meta, body = parse_frontmatter(text)
@@ -762,7 +754,7 @@ def unfold_page(
         _queue_unfold_proposal(
             tombstone_path,
             canonical_slug=None,
-            store=wiki_path,
+            store=store,
             pending_path=pending_path,
             reason="tombstone_missing_fold_target",
             diff_text=None,
@@ -776,8 +768,8 @@ def unfold_page(
             details={"reason": "tombstone_missing_fold_target"},
         )
 
-    canonical_path = _path_for_slug(wiki_path, canonical_slug)
-    record = find_fold_record(wiki_path, tombstone_path, canonical_slug)
+    canonical_path = _path_for_slug(store, canonical_slug)
+    record = find_fold_record(store, tombstone_path, canonical_slug)
     ok, reason = can_unfold_directly(record, canonical_path)
 
     if ok:
@@ -785,16 +777,12 @@ def unfold_page(
         links_rewritten = record.get("links_rewritten") or []
         if is_body_stripped(meta, body):
             # Restore the body first: an aged-out entry refuses here, with nothing changed.
-            restore_page(
-                storage.as_store(wiki_path.parent), str(meta[FOLD_BODY_UNDO_FIELD]), cache_dir
-            )
+            restore_page(store, str(meta[FOLD_BODY_UNDO_FIELD]), cache_dir)
             text, tombstone_version = _read_text_versioned(tombstone_path)
             meta, body = parse_frontmatter(text)
-        touched, skipped = _rewrite_links_back(wiki_path, links_rewritten, my_slug)
+        touched, skipped = _rewrite_links_back(store, links_rewritten, my_slug)
         if is_tombstone(meta):
-            _write_restored_tombstone(
-                tombstone_path, canonical_slug, meta, body, tombstone_version
-            )
+            _write_restored_tombstone(tombstone_path, canonical_slug, meta, body, tombstone_version)
         details: dict[str, Any] = {
             "merge_id": record.get("merge_id"),
             "links_repointed": touched,
@@ -830,7 +818,7 @@ def unfold_page(
     _queue_unfold_proposal(
         tombstone_path,
         canonical_slug=canonical_slug,
-        store=wiki_path,
+        store=store,
         pending_path=pending_path,
         reason=reason,
         diff_text=diff_text,
@@ -857,9 +845,8 @@ _SUPERSEDED_KEYS = ("superseded_by", "superseded_claim", "superseded_at")
 def unsupersede_page(
     page_path: Path,
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> UnfoldResult:
     """Reverse :func:`athenaeum.supersession.enact_supersession` for *page_path*.
 
@@ -871,7 +858,6 @@ def unsupersede_page(
     """
     from athenaeum import supersession
 
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
     page_path = Path(page_path)
     pages = dir_view(page_path.parent).pages
     for attempt in range(_MAX_RETRIES):
@@ -894,7 +880,7 @@ def unsupersede_page(
                 raise
     stamped_at = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
     supersession.append_supersession_record(
-        storage.legacy_path(res, "wiki_root"),
+        store.directory("wiki"),
         {
             "action": "reversed",
             "winner_id": winner_id,

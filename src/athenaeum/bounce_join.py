@@ -71,7 +71,6 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.pii import (
     identifiers_on_record,
@@ -153,18 +152,6 @@ def wiki_bounced_value(meta: dict[str, Any] | None) -> str | None:
         return "true" if value is True else None
     text = str(value).strip()
     return text or None
-
-
-def _wiki_arg(res: storage.Resolved, wiki: Path) -> Any:
-    """What a caller that resolved its wiki to *res* hands a store-taking reader (athenaeum#3919).
-
-    The store, when *res* names its default wiki: the reader finds the same directory from
-    it and the call crosses no path seam. A surface's root is not the store's wiki directory,
-    and the store alone would drop that location, so the directory stays what is passed.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki
 
 
 def wiki_page_for_uid(store: StorageFacade, uid: str) -> Path | None:

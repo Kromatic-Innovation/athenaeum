@@ -66,9 +66,7 @@ class TestDryRunDefault:
         canonical = wiki / "1a2b3c4d-release-checklist.md"
         _write_page(canonical, name="Release Checklist", uid="1a2b3c4d")
         tombstone = wiki / "old-checklist.md"
-        _write_tombstone(
-            tombstone, name="Old Checklist", folded_into="release-checklist"
-        )
+        _write_tombstone(tombstone, name="Old Checklist", folded_into="release-checklist")
 
         report = repair_dangling_fold_targets(_wiki_store(wiki), apply=False)
 
@@ -120,9 +118,7 @@ class TestApplyRewritesDanglingValue:
         canonical = wiki / "1a2b3c4d-release-checklist.md"
         _write_page(canonical, name="Release Checklist", uid="1a2b3c4d")
         tombstone = wiki / "old-checklist.md"
-        _write_tombstone(
-            tombstone, name="Old Checklist", folded_into="1a2b3c4d-release-checklist"
-        )
+        _write_tombstone(tombstone, name="Old Checklist", folded_into="1a2b3c4d-release-checklist")
 
         report = repair_dangling_fold_targets(_wiki_store(wiki), apply=True)
 
@@ -204,9 +200,7 @@ class TestRepairKeepsLedgerInSyncWithFoldedInto:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         canonical = wiki / "1a2b3c4d-release-checklist.md"
-        _write_page(
-            canonical, name="Release Checklist", uid="1a2b3c4d", body="canonical\n"
-        )
+        _write_page(canonical, name="Release Checklist", uid="1a2b3c4d", body="canonical\n")
         tombstone = wiki / "old-checklist.md"
         _write_tombstone(
             tombstone,
@@ -273,7 +267,7 @@ class TestRepairKeepsLedgerInSyncWithFoldedInto:
 
         meta, _ = parse_frontmatter(tombstone.read_text(encoding="utf-8"))
         canonical_slug = tombstone_target(meta)
-        canonical_path = _path_for_slug(wiki, canonical_slug)
+        canonical_path = _path_for_slug(_wiki_store(wiki), canonical_slug)
         assert canonical_path == canonical
 
         record = find_fold_record(_wiki_store(wiki), tombstone, canonical_slug)

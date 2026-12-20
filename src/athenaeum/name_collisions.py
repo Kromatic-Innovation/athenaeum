@@ -123,7 +123,7 @@ def _normalize_body(body: str) -> str:
 
 
 def scan_name_collisions(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: storage.StorageFacade, *, location: str | None = None
 ) -> list[NameCollision]:
     """Scan the store's wiki for pages that share a ``(name, type)`` key.
 
@@ -175,8 +175,7 @@ def scan_name_collisions(
     ordered: pages within a group sorted by path, and groups themselves
     sorted by ``(name, type)``.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     groups: dict[tuple[str, str | None], list[CollisionPage]] = {}
     view = dir_view(wiki_path)
     names = sorted(
@@ -359,7 +358,9 @@ def _collision_pages_still_live(collision: NameCollision) -> bool:
     return all(local.probe(page.path).is_file for page in collision.pages)
 
 
-def _fold_target_matches_canonical(store: storage.StoreArg, canonical: CollisionPage) -> bool:
+def _fold_target_matches_canonical(
+    store: storage.StorageFacade, canonical: CollisionPage, *, location: str | None = None
+) -> bool:
     """Backstop check: does the fold TARGET :func:`resolve_name_collisions`
     is about to pass actually resolve to the canonical page's own file
     (issue athenaeum#1170 safety guard)?
@@ -401,9 +402,9 @@ def _fold_target_matches_canonical(store: storage.StoreArg, canonical: Collision
     ``write_kind=None`` deriving ``create-merged`` and minting a spurious
     near-duplicate page at the wrong path.
     """
+    wiki_dir = store.directory("wiki", location=location)
     try:
-        wiki_root = storage.legacy_path(storage.merge_legacy(store, kind="wiki_root"), "wiki_root")
-        target_path = wiki_root / f"{slugify(canonical.path.stem)}.md"
+        target_path = wiki_dir / f"{slugify(canonical.path.stem)}.md"
         return local.probe(target_path).resolved == local.probe(canonical.path).resolved
     except (OSError, TypeError):
         return False
@@ -489,7 +490,7 @@ def _content_comparator_confidence(
 
 
 def resolve_name_collisions(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     auto_merge: bool,
     dry_run: bool,
@@ -500,7 +501,7 @@ def resolve_name_collisions(
     audit_counters: "AuditOnTouchCounters | None" = None,
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, int]:
     """Scan, propose, and (when enabled) auto-resolve name collisions.
 
@@ -633,9 +634,8 @@ def resolve_name_collisions(
     plus any unambiguous collision not auto-merged this run, MINUS any
     vanished collision, which was never written at all).
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
-    collisions = scan_name_collisions(wiki_path)
+    wiki_path = store.directory("wiki", location=location)
+    collisions = scan_name_collisions(store, location=location)
     unambiguous = 0
     ambiguous = 0
     merged = 0
@@ -652,7 +652,7 @@ def resolve_name_collisions(
     # and consulted BEFORE any write, so a ruled-on group costs no
     # ``write_pending_merge`` call, no audit-on-touch re-audit of its pages
     # and no comparator confidence computation.
-    rulings = load_prior_rulings(res.store, location=res.location)
+    rulings = load_prior_rulings(store, location=location)
     cooldown_days = resolve_rejected_merge_cooldown_days(config)
 
     if dry_run:
@@ -670,7 +670,7 @@ def resolve_name_collisions(
                 continue
             verdict = classify_collision(collision)
             if verdict == "unambiguous" and not _fold_target_matches_canonical(
-                wiki_path, canonical
+                store, canonical, location=location
             ):
                 verdict = "ambiguous"
             if verdict == "unambiguous":
@@ -721,7 +721,7 @@ def resolve_name_collisions(
             continue
         verdict = classify_collision(collision)
         if verdict == "unambiguous" and not _fold_target_matches_canonical(
-            wiki_path, canonical
+            store, canonical, location=location
         ):
             log.warning(
                 "name-collision-fold-target-mismatch name=%r canonical=%s — "
@@ -802,7 +802,7 @@ def resolve_name_collisions(
             audit_counters=audit_counters,
             audit_freshness_hours=audit_freshness_hours,
             audit_now=audit_now,
-            store=_wiki_store_of(res),
+            store=_wiki_store_of(storage.Resolved(store, location)),
         )
         merged_this_collision = False
         if verdict == "unambiguous":
@@ -821,10 +821,10 @@ def resolve_name_collisions(
                         # carry more than two pages (a name collision among
                         # 3+ pages), so this checks every pair.
                         rejection_cooldown_lapsed=all_pairs_rejection_lapsed(
-                            res.store,
+                            store,
                             [Path(s).name for s in sources],
                             cooldown_days=cooldown_days,
-                            location=res.location,
+                            location=location,
                         ),
                     )
                     if result.get("ok"):
@@ -893,10 +893,10 @@ def resolve_name_collisions(
                     wiki_root=wiki_path,
                     auto_applied=True,
                     rejection_cooldown_lapsed=all_pairs_rejection_lapsed(
-                        res.store,
+                        store,
                         [Path(s).name for s in sources],
                         cooldown_days=cooldown_days,
-                        location=res.location,
+                        location=location,
                     ),
                 )
                 if result.get("ok"):

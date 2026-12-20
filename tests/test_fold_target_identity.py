@@ -29,13 +29,12 @@ from athenaeum.pending_merges import (
     write_pending_merge,
 )
 from athenaeum.provenance import read_merge_provenance
+from athenaeum.storage import resolve_store_arg
 from athenaeum.unfold import _path_for_slug, can_unfold_directly, find_fold_record
 from tests.conftest import init_git_repo
 
 
-def _write_wiki_page(
-    path: Path, *, name: str, body: str = "", uid: str | None = None
-) -> None:
+def _write_wiki_page(path: Path, *, name: str, body: str = "", uid: str | None = None) -> None:
     fm = [f"name: {name}", "type: concept"]
     if uid:
         fm.append(f"uid: {uid}")
@@ -56,9 +55,7 @@ class TestFoldedIntoStampsFileIdentity:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         target = wiki / "1a2b3c4d-release-checklist.md"
-        _write_wiki_page(
-            target, name="Release Checklist", body="old\n", uid="1a2b3c4d"
-        )
+        _write_wiki_page(target, name="Release Checklist", body="old\n", uid="1a2b3c4d")
         src = wiki / "old-checklist.md"
         _write_source(src, name="Old Checklist")
         init_git_repo(wiki)
@@ -125,7 +122,9 @@ class TestTombstoneTargetReadersResolveBothForms:
         target = wiki / "1a2b3c4d-release-checklist.md"
         _write_wiki_page(target, name="Release Checklist", uid="1a2b3c4d")
 
-        resolved = _path_for_slug(wiki, "1a2b3c4d-release-checklist")
+        resolved = _path_for_slug(
+            resolve_store_arg(wiki, "wiki_root").store, "1a2b3c4d-release-checklist"
+        )
         assert resolved == target
 
     def test_resolves_old_bare_slug_form_as_fallback(self, tmp_path: Path) -> None:
@@ -138,7 +137,7 @@ class TestTombstoneTargetReadersResolveBothForms:
         _write_wiki_page(target, name="Release Checklist", uid="1a2b3c4d")
         assert not (wiki / "release-checklist.md").exists()
 
-        resolved = _path_for_slug(wiki, "release-checklist")
+        resolved = _path_for_slug(resolve_store_arg(wiki, "wiki_root").store, "release-checklist")
         assert resolved == target
 
 
@@ -151,15 +150,11 @@ class TestLedgerStaysConsistentWithTombstoneValue:
     into an always-queued one. Guards against reintroducing that mismatch.
     """
 
-    def test_ledger_canonical_slug_matches_stamped_folded_into(
-        self, tmp_path: Path
-    ) -> None:
+    def test_ledger_canonical_slug_matches_stamped_folded_into(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         target = wiki / "1a2b3c4d-release-checklist.md"
-        _write_wiki_page(
-            target, name="Release Checklist", body="old\n", uid="1a2b3c4d"
-        )
+        _write_wiki_page(target, name="Release Checklist", body="old\n", uid="1a2b3c4d")
         src = wiki / "old-checklist.md"
         _write_source(src, name="Old Checklist")
         init_git_repo(wiki)
@@ -186,22 +181,18 @@ class TestLedgerStaysConsistentWithTombstoneValue:
 
         # find_fold_record must still find it, by that same identity value —
         # this is the mechanism `unfold_page` actually relies on.
-        record = find_fold_record(wiki, src, canonical_slug)
+        record = find_fold_record(resolve_store_arg(wiki, "wiki_root").store, src, canonical_slug)
         assert record is not None
         assert record["merge_id"] == pm_id
 
-    def test_direct_unfold_still_possible_for_uid_prefixed_canonical(
-        self, tmp_path: Path
-    ) -> None:
+    def test_direct_unfold_still_possible_for_uid_prefixed_canonical(self, tmp_path: Path) -> None:
         """End-to-end: ``can_unfold_directly`` says yes for an untouched
         uid-prefixed canonical, exactly as it already does for a bare-slug
         one — proving the fix did not degrade unfold for the common shape."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         target = wiki / "1a2b3c4d-release-checklist.md"
-        _write_wiki_page(
-            target, name="Release Checklist", body="old\n", uid="1a2b3c4d"
-        )
+        _write_wiki_page(target, name="Release Checklist", body="old\n", uid="1a2b3c4d")
         src = wiki / "old-checklist.md"
         _write_source(src, name="Old Checklist")
         init_git_repo(wiki)
@@ -222,9 +213,9 @@ class TestLedgerStaysConsistentWithTombstoneValue:
 
         src_meta, _ = parse_frontmatter(src.read_text(encoding="utf-8"))
         canonical_slug = tombstone_target(src_meta)
-        canonical_path = _path_for_slug(wiki, canonical_slug)
+        canonical_path = _path_for_slug(resolve_store_arg(wiki, "wiki_root").store, canonical_slug)
         assert canonical_path == target
 
-        record = find_fold_record(wiki, src, canonical_slug)
+        record = find_fold_record(resolve_store_arg(wiki, "wiki_root").store, src, canonical_slug)
         ok, _reason = can_unfold_directly(record, canonical_path)
         assert ok is True
