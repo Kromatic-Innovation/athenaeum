@@ -22,7 +22,7 @@ from athenaeum.models import (
     RawFileOverBudgetError,
     TokenUsage,
 )
-from athenaeum.storage import load_entity_index, resolve_store_arg
+from athenaeum.storage import as_store, load_entity_index, resolve_store_arg
 from athenaeum.tiers import (
     _MERGE_MAX_TOKENS,
     _MERGE_PATCH_MAX_TOKENS,
@@ -547,7 +547,7 @@ class TestTier2:
             [],
             ["internal"],
             client,
-            wiki_root=wiki_dir,
+            store=as_store(wiki_dir.parent),
         )
         call_args = client.messages.create.call_args
         user_msg = call_args.kwargs["messages"][0]["content"]
@@ -901,7 +901,7 @@ class TestTier3Create:
             action,
             "ref.md",
             client,
-            wiki_root=wiki_dir,
+            store=as_store(wiki_dir.parent),
         )
         call_args = client.messages.create.call_args
         user_msg = call_args.kwargs["messages"][0]["content"]
@@ -1290,7 +1290,7 @@ class TestTier3DeriveActionsPreambleRejectionIsPerAction:
             raw,
             actions,
             index,
-            wiki_dir,
+            as_store(wiki_dir.parent),
             client,
             usage=usage,
         )
@@ -4717,7 +4717,7 @@ class TestTier3Write:
             raw,
             actions,
             index,
-            wiki_dir,
+            as_store(wiki_dir.parent),
             client,
         )
         result = ProcessingResult(raw_file=raw)
@@ -4768,7 +4768,7 @@ class TestTier3Write:
         )
 
         with pytest.raises(anthropic_mod.APIError):
-            tier3_derive_actions(raw, actions, index, wiki_dir, client)
+            tier3_derive_actions(raw, actions, index, as_store(wiki_dir.parent), client)
 
     def test_no_disk_write_on_partial_failure(self, wiki_dir: Path, content_reader) -> None:
         """If the second action fails, the first action's update must not be
@@ -4813,7 +4813,7 @@ class TestTier3Write:
         acme_before = (wiki_dir / "a1b2c3d4-acme-corp.md").read_text()
 
         with pytest.raises(anthropic_mod.APIError):
-            tier3_derive_actions(raw, actions, index, wiki_dir, client)
+            tier3_derive_actions(raw, actions, index, as_store(wiki_dir.parent), client)
 
         acme_after = (wiki_dir / "a1b2c3d4-acme-corp.md").read_text()
         assert (
@@ -4842,7 +4842,7 @@ class TestTier3Write:
             raw,
             actions,
             index,
-            wiki_dir,
+            as_store(wiki_dir.parent),
             client,
         )
         result = ProcessingResult(raw_file=raw)
@@ -4908,7 +4908,7 @@ class TestTier3DeriveActionsBudget:
                 raw,
                 actions,
                 index,
-                wiki_dir,
+                as_store(wiki_dir.parent),
                 client,
                 usage=usage,
                 max_api_calls_for_file=1,
@@ -4972,7 +4972,7 @@ class TestTier3DeriveActionsBudget:
                 raw,
                 actions,
                 index,
-                wiki_dir,
+                as_store(wiki_dir.parent),
                 client,
                 max_runtime_for_file=10.0,
                 started_at_file=0.0,
@@ -5041,7 +5041,7 @@ class TestTier3DeriveActionsBudget:
                 raw,
                 actions,
                 index,
-                wiki_dir,
+                as_store(wiki_dir.parent),
                 client,
                 usage=usage,
                 max_api_calls_for_file=1,
@@ -5082,7 +5082,7 @@ class TestTier3DeriveActionsBudget:
         client = _mock_client("# Alice Zhang\n\nProduct lead.")
 
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
-            raw, actions, index, wiki_dir, client
+            raw, actions, index, as_store(wiki_dir.parent), client
         )
         assert [e.name for e in new_entities] == ["Alice Zhang"]
         assert pending_updates == []
@@ -5188,7 +5188,7 @@ class TestTier3DeriveActionsAuditOnTouch:
             raw,
             [_acme_update_action()],
             index,
-            wiki_dir,
+            as_store(wiki_dir.parent),
             client,
             audit_hook=_make_audit_hook(client=client, counters=counters),
         )
@@ -5236,7 +5236,7 @@ class TestTier3DeriveActionsAuditOnTouch:
             raw,
             [_acme_update_action()],
             index,
-            wiki_dir,
+            as_store(wiki_dir.parent),
             client,
             audit_hook=_make_audit_hook(client=client, counters=counters, now=lambda: now),
         )
@@ -5263,7 +5263,7 @@ class TestTier3DeriveActionsAuditOnTouch:
             raw,
             [_acme_update_action()],
             index,
-            wiki_dir,
+            as_store(wiki_dir.parent),
             write_client,
             audit_hook=_make_audit_hook(client=None, counters=counters),
         )
@@ -5285,7 +5285,7 @@ class TestTier3DeriveActionsAuditOnTouch:
         client = _mock_client("# Acme Corp\n\nFintech startup. Expanded ops.")
 
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
-            raw, [_acme_update_action()], index, wiki_dir, client
+            raw, [_acme_update_action()], index, as_store(wiki_dir.parent), client
         )
 
         assert updated_uids == ["a1b2c3d4"]
@@ -5384,7 +5384,7 @@ class TestTier3Provenance:
         ]
         client = _mock_client("# Acme Corp\n\nFintech startup. Expanded ops.")
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
-            raw, actions, index, wiki_dir, client
+            raw, actions, index, as_store(wiki_dir.parent), client
         )
         result = ProcessingResult(raw_file=raw)
         _apply_tier3_results(
@@ -6368,13 +6368,13 @@ class TestPendingRewriteConflictRetry:
             if not raced:
                 raced.append(True)
                 real_write(path, "", expect=expect)  # placeholder so the sidecar exists
-                tiers._write_retired_names(tmp_path, {"u-2": theirs})
+                tiers._write_retired_names(as_store(tmp_path), {"u-2": theirs})
             real_write(path, text, expect=expect)
 
         monkeypatch.setattr(tiers, "_write_text", racing_write)
-        tiers._record_retired_name(tmp_path, mine)
+        tiers._record_retired_name(as_store(tmp_path), mine)
 
-        records = tiers._by_uid(tiers._load_retired_names(tmp_path))
+        records = tiers._by_uid(tiers._load_retired_names(as_store(tmp_path)))
         assert set(records) == {"u-1", "u-2"}
         assert raced == [True]
 
@@ -6390,7 +6390,7 @@ class TestPendingRewriteConflictRetry:
         monkeypatch.setattr(tiers, "_write_text", always_conflict)
         record = tiers.RetiredNameRecord("u-1", "One", (), "x/one.md", "2026-01-01")
         with pytest.raises(ConflictError):
-            tiers._record_retired_name(tmp_path, record)
+            tiers._record_retired_name(as_store(tmp_path), record)
 
     def test_archive_append_survives_a_concurrent_archive_write(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -6547,16 +6547,15 @@ def _seed_3899(tmp_path: Path) -> Path:
 def test_3899_schema_text_and_fragment_state_store_form(store: Any, tmp_path: Path) -> None:
     wiki = _seed_3899(tmp_path)
     assert _stx._load_schema_text(store, "observation-filter.md") == "keep it short"
-    assert _ti.schema_fragment_state(store) == _ti.schema_fragment_state(wiki)
+    assert wiki.is_dir()
+    assert _ti.schema_fragment_state(store)["observation-filter.md"][1] is False
 
 
 def test_3899_schema_migrate_store_form(store: Any, tmp_path: Path) -> None:
     wiki = _seed_3899(tmp_path)
-    assert _sm.discover_wiki_pages(store) == _sm.discover_wiki_pages(wiki)
+    assert _sm.discover_wiki_pages(store) == [wiki / "a.md"]
     by_store = _sm.build_migrate_report(store)
-    by_path = _sm.build_migrate_report(wiki)
-    assert by_store.counts_by_reason() == by_path.counts_by_reason()
-    assert by_store.scanned == by_path.scanned == 1
+    assert by_store.scanned == 1
     assert _sm.apply_migrations(by_store, store) == len(by_store.migrations)
 
 
@@ -6570,27 +6569,21 @@ def test_3899_retired_names_store_form(store: Any, tmp_path: Path) -> None:
     wiki = _seed_3899(tmp_path)
     record = _ti.RetiredNameRecord("u-1", "Old Name", ("alias",), "log/old.md", "2026-01-01")
     _ti._record_retired_name(store, record)
-    assert _ti._load_retired_names(store) == _ti._load_retired_names(wiki)
     assert "old name" in _ti._load_retired_names(store)
-    assert _ti._retired_names_path(store) == _ti._retired_names_path(wiki)
+    assert _ti._retired_names_path(store) == wiki / "_retired_names.yaml"
 
 
 def test_3899_prompt_builders_store_form(store: Any, tmp_path: Path) -> None:
     wiki = _seed_3899(tmp_path)
+    (wiki / "_schema" / "types.md").write_text(
+        "| Type | Description |\n|------|-------------|\n| widget | A part |\n", encoding="utf-8"
+    )
     (wiki / "_schema" / "_type-guidance-widget.md").write_text(
         "widgets are small", encoding="utf-8"
     )
     by_store = _ti._merge_type_guidance_section(store, "widget")
-    assert by_store == _ti._merge_type_guidance_section(wiki, "widget")
-    assert by_store == _ti._merge_type_guidance_section(None, "widget", wiki_root=wiki)
-
-
-def test_3899_legacy_keyword_and_store_together_is_refused(store: Any, tmp_path: Path) -> None:
-    wiki = _seed_3899(tmp_path)
-    with pytest.raises(TypeError):
-        _sm.discover_wiki_pages(store, wiki_root=wiki)
-    with pytest.raises(TypeError):
-        _sm.discover_wiki_pages()
+    assert "widgets are small" in by_store
+    assert _ti._merge_type_guidance_section(None, "widget") != by_store
 
 
 def test_3899_prompt_builders_and_gate_store_form(store: Any, tmp_path: Path) -> None:
@@ -6604,9 +6597,6 @@ def test_3899_prompt_builders_and_gate_store_form(store: Any, tmp_path: Path) ->
     wiki = _seed_3899(tmp_path)
     raw = _make_raw("raw text", MagicMock())
     valid = ["person"], ["tag"], ["internal"]
-    assert tier2_request_params(raw, [], *valid, store) == tier2_request_params(
-        raw, [], *valid, wiki
-    )
     assert "keep it short" in str(tier2_request_params(raw, [], *valid, store))
     assert tier2_request_params(raw, [], *valid) == tier2_request_params(
         raw, [], *valid, None
@@ -6620,9 +6610,10 @@ def test_3899_prompt_builders_and_gate_store_form(store: Any, tmp_path: Path) ->
         existing_uid=None,
         observations="o",
     )
-    assert tier3_create_params(action, "ref", store) == tier3_create_params(
-        action, "ref", wiki_root=wiki
+    (wiki / "_schema" / "_entity-template.md").write_text(
+        "## Overview unique-marker\n", encoding="utf-8"
     )
+    assert "unique-marker" in str(tier3_create_params(action, "ref", store))
     assert check_page_size_gate(action, "short", "ref", None, existing_meta={}, store=store) is None
 
 
@@ -6630,8 +6621,8 @@ def test_3899_store_open_with_nested_wiki_and_no_store(store: Any, tmp_path: Pat
     nested = tmp_path / "knowledge" / "wiki"
     (nested / "_schema").mkdir(parents=True)
     (nested / "_schema" / "observation-filter.md").write_text("nested", encoding="utf-8")
-    assert _ti.schema_fragment_state(wiki_root=nested)["observation-filter.md"][1] is False
     nested_store = resolve_store_arg(nested, "wiki_root").store
+    assert _ti.schema_fragment_state(nested_store)["observation-filter.md"][1] is False
     assert _stx._load_schema_text(nested_store, "observation-filter.md") == "nested"
 
 

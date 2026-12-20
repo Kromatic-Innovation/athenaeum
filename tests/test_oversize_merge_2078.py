@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 from athenaeum.answers import parse_pending_questions
 from athenaeum.config import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
 from athenaeum.models import EntityAction, EscalationItem, RawFile, parse_frontmatter
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import as_store, load_entity_index
 from athenaeum.tiers import (
     _MAX_EXISTING_BODY_CHARS,
     check_page_size_gate,
@@ -99,7 +99,11 @@ class TestAC1GateFlagsInsteadOfRefusing:
             json.dumps({"ops": [{"op": "append_section", "text": "Lisbon office opened."}]})
         )
         _new, pending, uids, escalations = tier3_derive_actions(
-            raw, [_action()], load_entity_index(wiki, reader=content_reader), wiki, client
+            raw,
+            [_action()],
+            load_entity_index(wiki, reader=content_reader),
+            as_store(wiki.parent),
+            client,
         )
         assert escalations == []
         assert uids == ["a1b2c3d4"]

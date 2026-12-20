@@ -4192,7 +4192,8 @@ def process_one(
             valid_tags,
             valid_access,
             client,
-            wiki_root=_fwd(store, wiki_root),
+            store=_wres.store,
+            location=_wres.location,
             usage=usage,
             config=config,
             stats=t2_stats,
@@ -4248,10 +4249,19 @@ def process_one(
         # pii_attribution calls in this same scope — so a candidate's
         # uid->page lookup reuses it instead of a fresh full scan per
         # candidate. See docs/design/librarian-email-gate-index-coherence.md.
+        # athenaeum#3919: the gate reads the knowledge root's identity records beside the
+        # wiki, so it needs the store over the wiki's parent. A wiki given as a bare folder is
+        # a detached store rooted at the wiki itself, so the knowledge root stays its parent.
+        _addr_store, _addr_location = _wres.store, _wres.location
+        if (
+            _addr_location in _DEFAULT_LOCATIONS
+            and Path(_addr_store.directory()).resolve() != wiki_root.parent.resolve()
+        ):
+            _addr_store, _addr_location = _storage.as_store(wiki_root.parent), None
         address_outcome = resolve_address_named_classifications(
             classified,
-            knowledge_root=wiki_root.parent,
-            wiki_root=_fwd(store, wiki_root),
+            store=_addr_store,
+            location=_addr_location,
             config=config,
             excluded_index=excluded_index,
             entity_index=index,
@@ -4469,8 +4479,9 @@ def process_one(
             raw,
             actions,
             index,
-            _fwd(store, wiki_root),
+            _wres.store,
             effective_write_client,
+            location=_wres.location,
             usage=usage,
             config=config,
             attribution_context=attribution_context,
@@ -7599,8 +7610,9 @@ class RunContext:
         # ever change an exit code, so any failure degrades to omitting the
         # key, never raises.
         try:
+            _frag_wiki = _wiki_res(self)
             frag_state: "dict[str, tuple[str, bool]] | None" = schema_fragment_state(
-                _wiki_arg(self)
+                _frag_wiki.store, location=_frag_wiki.location
             )
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive; helper is hardened
             log.debug("run-summary: schema_fragment_state skipped: %s", exc)

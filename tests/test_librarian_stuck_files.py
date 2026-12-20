@@ -165,7 +165,7 @@ def test_tier3_derive_actions_mid_file_failure_applies_no_writes_and_names_actio
 
     raw = _make_raw("Notes about Alice and Bob.", content_reader=content_reader)
     with pytest.raises(RuntimeError) as excinfo:
-        tier3_derive_actions(raw, actions, index, wiki, MagicMock())
+        tier3_derive_actions(raw, actions, index, as_store(wiki.parent), MagicMock())
 
     # The failing action is named on the exception.
     assert getattr(excinfo.value, "athenaeum_failing_action", None) == "update:Bob"

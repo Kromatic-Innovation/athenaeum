@@ -73,7 +73,7 @@ from athenaeum.models import (
     TokenUsage,
     parse_frontmatter,
 )
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import as_store, load_entity_index
 from athenaeum.tiers import (
     DEFAULT_OVERSIZE_PAGE_ACTION,
     OVERSIZE_ESCALATION_CONFLICT_TYPES,
@@ -374,7 +374,7 @@ class TestCheckPageSizeGate:
             config,
             existing_path=path,
             existing_meta=meta,
-            wiki_root=wiki,
+            store=as_store(wiki.parent),
         )
 
         assert result is None
@@ -440,7 +440,7 @@ class TestTier3DeriveActionsPageSizeGate:
         client.messages.create.return_value = response
 
         _new, pending_updates, updated_uids, escalations = tier3_derive_actions(
-            raw, actions, index, wiki_dir, client
+            raw, actions, index, as_store(wiki_dir.parent), client
         )
 
         client.messages.create.assert_called_once()
@@ -479,7 +479,7 @@ class TestTier3DeriveActionsPageSizeGate:
         client.messages.create.return_value = response
 
         _new, pending_updates, updated_uids, escalations = tier3_derive_actions(
-            raw, actions, index, wiki_dir, client
+            raw, actions, index, as_store(wiki_dir.parent), client
         )
 
         client.messages.create.assert_called_once()
@@ -518,7 +518,7 @@ class TestOversizePageLogDemote:
             config,
             existing_path=path,
             existing_meta=meta,
-            wiki_root=wiki,
+            store=as_store(wiki.parent),
         )
 
         assert isinstance(result, EscalationItem)
@@ -555,7 +555,7 @@ class TestOversizePageLogDemote:
             config,
             existing_path=path,
             existing_meta=meta,
-            wiki_root=wiki,
+            store=as_store(wiki.parent),
         )
 
         payload = yaml.safe_load((wiki / "_retired_names.yaml").read_text())
@@ -587,7 +587,7 @@ class TestOversizePageLogDemote:
             config,
             existing_path=path,
             existing_meta=meta,
-            wiki_root=wiki,
+            store=as_store(wiki.parent),
         )
 
         # athenaeum#2078: the degraded path flags the page and lets the merge run.
@@ -626,7 +626,7 @@ class TestOversizePageLogDemote:
             config,
             existing_path=path,
             existing_meta=meta,
-            wiki_root=wiki,
+            store=as_store(wiki.parent),
         )
 
         # athenaeum#2078: the degraded path flags the page and lets the merge run.
@@ -682,7 +682,7 @@ class TestTier3DeriveActionsSplitAndLogDemote:
         before_files = set(wiki_dir.glob("*.md"))
 
         _new, pending_updates, updated_uids, escalations = tier3_derive_actions(
-            raw, actions, index, wiki_dir, client, config=config
+            raw, actions, index, as_store(wiki_dir.parent), client, config=config
         )
 
         client.messages.create.assert_called_once()
@@ -714,7 +714,7 @@ class TestTier3DeriveActionsSplitAndLogDemote:
         }
 
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
-            raw, actions, index, wiki_dir, client, config=config
+            raw, actions, index, as_store(wiki_dir.parent), client, config=config
         )
 
         client.messages.create.assert_not_called()
@@ -829,7 +829,7 @@ class TestLogDemoteRetiredNameGuard:
         )
         config = {"librarian": {"preserved_log_dir": "logs"}}
 
-        dest = _perform_oversize_log_demote(target, wiki, config)
+        dest = _perform_oversize_log_demote(target, as_store(wiki.parent), config)
 
         assert dest is not None
         sidecar = wiki / "_retired_names.yaml"
@@ -852,7 +852,7 @@ class TestLogDemoteRetiredNameGuard:
         wiki = tmp_path / "wiki"
         target = _make_person_fixture_page(wiki)
         config = {"librarian": {"preserved_log_dir": "logs"}}
-        _perform_oversize_log_demote(target, wiki, config)
+        _perform_oversize_log_demote(target, as_store(wiki.parent), config)
 
         index = load_entity_index(wiki, reader=content_reader)
 
@@ -878,7 +878,7 @@ class TestLogDemoteRetiredNameGuard:
         (tmp_path / "logs").write_text("not a directory", encoding="utf-8")
         config = {"librarian": {"preserved_log_dir": "logs"}}
 
-        dest = _perform_oversize_log_demote(target, wiki, config)
+        dest = _perform_oversize_log_demote(target, as_store(wiki.parent), config)
 
         assert dest is None
         assert target.exists()
@@ -897,7 +897,7 @@ class TestLogDemoteRetiredNameGuard:
         path.write_text("Just prose, no frontmatter at all.\n")
         config = {"librarian": {"preserved_log_dir": "logs"}}
 
-        dest = _perform_oversize_log_demote(path, wiki, config)
+        dest = _perform_oversize_log_demote(path, as_store(wiki.parent), config)
 
         assert dest is not None
         assert not (wiki / "_retired_names.yaml").exists()
@@ -921,7 +921,7 @@ class TestLogDemoteRetiredNameGuard:
         target = _make_person_fixture_page(wiki, uid=uid, name=name)
         config = {"librarian": {"preserved_log_dir": "logs"}}
 
-        dest = _perform_oversize_log_demote(target, wiki, config)
+        dest = _perform_oversize_log_demote(target, as_store(wiki.parent), config)
 
         assert dest is not None
         payload = yaml.safe_load((wiki / "_retired_names.yaml").read_text())
@@ -963,7 +963,7 @@ class TestOversizeLogDemoteContactRecordSettle:
         target, _meta, _body = _make_flat_fixture_page(wiki)
         record = self._contact_record(tmp_path, "cccc3333")
 
-        dest = _perform_oversize_log_demote(target, wiki, self._config())
+        dest = _perform_oversize_log_demote(target, as_store(wiki.parent), self._config())
 
         assert dest is not None
         assert not record.exists()
@@ -983,7 +983,7 @@ class TestOversizeLogDemoteContactRecordSettle:
         target.write_text("---\nuid: cccc3333\ntype: session\n---\n\n" + body)
         record = self._contact_record(tmp_path, "cccc3333")
 
-        dest = _perform_oversize_log_demote(target, wiki, self._config())
+        dest = _perform_oversize_log_demote(target, as_store(wiki.parent), self._config())
 
         assert dest is not None
         assert not record.exists()
@@ -1001,7 +1001,7 @@ class TestOversizeLogDemoteContactRecordSettle:
         # whichever call performs it.
         (tmp_path / "logs").write_text("not a directory", encoding="utf-8")
 
-        dest = _perform_oversize_log_demote(target, wiki, self._config())
+        dest = _perform_oversize_log_demote(target, as_store(wiki.parent), self._config())
 
         assert dest is None
         assert record.exists()
@@ -1276,7 +1276,7 @@ class TestDemotedNameFullPipelineReMint:
             "Some persona/session-log content mistyped as person.\n"
         )
         config = {"librarian": {"preserved_log_dir": "logs"}}
-        dest = _perform_oversize_log_demote(target, wiki, config)
+        dest = _perform_oversize_log_demote(target, as_store(wiki.parent), config)
         assert dest is not None
         # The demoted page is gone -- nothing left in the wiki under that name.
         assert list(wiki.glob("*.md")) == []
@@ -1362,7 +1362,7 @@ class TestDemotedNameFullPipelineReMint:
             "---\nuid: bbbb2222\ntype: person\nname: cicero\n---\n\nPersona content.\n"
         )
         config = {"librarian": {"preserved_log_dir": "logs"}}
-        dest = _perform_oversize_log_demote(other_target, wiki, config)
+        dest = _perform_oversize_log_demote(other_target, as_store(wiki.parent), config)
         assert dest is not None
 
         raw_dir = knowledge / "raw" / "sessions"
