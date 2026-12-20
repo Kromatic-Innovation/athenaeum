@@ -675,17 +675,17 @@ def resolve_supersession_asserter_weekly_max(config: dict[str, Any] | None) -> i
 # are later slices, per the issue's "Out of scope") -- these two resolvers
 # exist so the knobs have a documented, discoverable home ahead of that
 # wiring, the same "resolver lands before its caller" shape the six
-# `receipt_anchor` resolvers above have ahead of athenaeum#2040. Appended at
-# the end of this file per this module's own stated convention just above
-# (a shared end-of-file append point lets concurrent lanes' diffs merge
-# without conflict; athenaeum#2158 made the same point for its own block).
+# `receipt_anchor` resolvers (now in `athenaeum.receipt_settings`) have ahead
+# of athenaeum#2040. The block was first appended at the end of
+# `athenaeum.config` under that file's end-of-file convention (a shared
+# append point lets concurrent lanes' diffs merge without conflict;
+# athenaeum#2158 made the same point for its own block), and moved here with
+# the other merge settings (athenaeum#3340).
 #
 # `athenaeum.trust_graph` is imported lazily, inside each resolver body,
-# rather than at module scope: this module's `select = ["E", ...]` ruff
-# config flags a non-top-of-file module-level import (E402), and adding a
-# new top-level import here would mean editing the shared import block at
-# the head of this file instead of only appending -- exactly the merge-
-# conflict surface the end-of-file convention exists to avoid.
+# rather than at module scope. In `athenaeum.config` a new top-level import
+# would have meant editing the shared import block at the head of that file
+# instead of only appending; the move to this module kept the import lazy.
 # ---------------------------------------------------------------------------
 
 
@@ -970,11 +970,11 @@ def resolve_structured_upsert(
 
 
 # ---------------------------------------------------------------------------
-# Issue athenaeum#2472 -- `dedupe.strong_identifier_keys`. Appended here, at
-# the end of the file, per this module's own established convention (see
-# the `librarian.witness.*` block above) of giving a concurrently-landing
-# lane's resolver its own append point so two lanes' diffs don't collide on
-# the same hunk.
+# Issue athenaeum#2472 -- `dedupe.strong_identifier_keys`. First appended at
+# the end of `athenaeum.config`, per that file's convention of giving a
+# concurrently-landing lane's resolver its own append point so two lanes'
+# diffs don't collide on the same hunk; moved here with the other merge
+# settings (athenaeum#3340).
 # ---------------------------------------------------------------------------
 
 
