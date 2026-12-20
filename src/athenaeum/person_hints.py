@@ -38,7 +38,7 @@ from athenaeum.config import resolve_owner
 from athenaeum.identity_resolution import match_person_mentions
 from athenaeum.intake import is_structured_jsonl_raw_file
 from athenaeum.models import EntityAction, parse_frontmatter
-from athenaeum.storage import DEFAULT_ADAPTER_NAME, BackendKeyError, local, read_file
+from athenaeum.storage import BackendKeyError, local, read_file
 
 if TYPE_CHECKING:
     from athenaeum.models import ClassifiedEntity, EntityIndex, RawFile
@@ -163,13 +163,7 @@ def build_person_hints(
     if is_structured_jsonl_raw_file(raw):
         return result
     if person_registry is not None:
-        # The store for the default wiki; a surface's root stays a path (athenaeum#3919).
-        wiki: Any = (
-            store
-            if location in (None, DEFAULT_ADAPTER_NAME)
-            else store.directory("wiki", location=location)
-        )
-        person_hits = match_person_mentions(raw, wiki, index, person_registry)
+        person_hits = match_person_mentions(raw, store, index, person_registry, location=location)
         if len(person_hits) > PERSON_HINT_MAX_CANDIDATES:
             skipped_hits = person_hits[PERSON_HINT_MAX_CANDIDATES:]
             person_hits = person_hits[:PERSON_HINT_MAX_CANDIDATES]

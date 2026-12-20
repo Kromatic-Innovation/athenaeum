@@ -115,7 +115,7 @@ class TestEnabledPath:
 
         captured: dict[str, Any] = {}
 
-        def _fake_drain(wiki_root, *, client, model, config, now, run_usage):
+        def _fake_drain(store, *, location, client, model, config, now, run_usage):
             captured["client"] = client
             captured["model"] = model
             captured["config"] = config

@@ -93,35 +93,25 @@ class TestUsageReportStoreForwarding:
         )
         assert len(seen) == 1 and isinstance(seen[0], StorageFacade)
 
-    def test_a_path_stays_a_path(self, wiki: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        seen = self._record(monkeypatch)
-        compute_stale_pages(
-            wiki_root=wiki, stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
-        )
-        assert seen == [wiki]
-
-    def test_a_wiki_path_under_an_open_store_stays_a_path(
+    def test_a_surface_location_forwards_the_folder(
         self, wiki: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Pages and usage come from the same wiki: a ``wiki_root=`` path keeps the folder
-        even while a store is open over its root (the default-location rule)."""
-        _wiki_store(wiki)
+        """Pages and usage come from the same wiki: a surface's folder is forwarded as a
+        path, because the store alone would drop that location."""
+        store = _wiki_store(wiki)
+        surface = wiki.parent / "excluded"
+        surface.mkdir()
+        _page(surface, "s.md", "uids")
         seen = self._record(monkeypatch)
-        compute_stale_pages(
-            wiki_root=wiki, stale_after_days=30, now=_NOW, cache_dir=wiki.parent / "cache"
+        found = compute_stale_pages(
+            store,
+            location="excluded",
+            stale_after_days=30,
+            now=_NOW,
+            cache_dir=wiki.parent / "cache",
         )
-        assert seen == [wiki]
-
-    def test_a_store_and_a_wiki_root_together_are_refused(self, wiki: Path) -> None:
-        """The scan never sees a store and a different ``wiki_root=`` at once."""
-        with pytest.raises(TypeError):
-            compute_stale_pages(
-                _wiki_store(wiki),
-                wiki_root=wiki,
-                stale_after_days=30,
-                now=_NOW,
-                cache_dir=wiki.parent / "cache",
-            )
+        assert seen == [surface]
+        assert [e.uid for e in found] == ["uids"]
 
     def test_the_nightly_drain_forwards_its_store(
         self, wiki: Path, monkeypatch: pytest.MonkeyPatch
@@ -206,7 +196,7 @@ class TestComputeStalePages:
             "b1",
             extra="last_audited: '2025-01-01T00:00:00Z'\naudit_version: audit-v1\n",
         )
-        cache_dir = wiki.parent / "cache"
+        cache_dir = wiki.parent.parent / "cache"  # machine-local: outside the store root
         # a1 referenced twice, b1 referenced once.
         push_metrics.record_push(
             push_metrics.build_push_record(
@@ -218,6 +208,7 @@ class TestComputeStalePages:
                 ]
             ),
             cache_dir=cache_dir,
+            store=_wiki_store(wiki),
         )
         push_metrics.record_reference_result(
             push_metrics.ReferenceResult(
@@ -239,7 +230,7 @@ class TestComputeStalePages:
         )
 
         entries = compute_stale_pages(
-            wiki, stale_after_days=30, now=_NOW, cache_dir=cache_dir
+            _wiki_store(wiki), stale_after_days=30, now=_NOW, cache_dir=cache_dir
         )
 
         assert [e.uid for e in entries] == ["a1", "b1"]

@@ -35,6 +35,13 @@ LEDGER = erasure.REDACTION_LEDGER_FILENAME
 MACHINE = {"erasure": {"redaction_ledger": "machine"}}
 
 
+def as_store(root: Path) -> Any:
+    """The detached store a caller holding only a path builds (athenaeum#3919)."""
+    from athenaeum.storage import as_store as detached
+
+    return detached(root)
+
+
 def _store(root: Path, config: Any = None) -> Any:
     """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
     from athenaeum.storage import facade_for
@@ -430,7 +437,7 @@ def test_handle_resolution_reads_the_key_from_the_configured_path(tmp_path: Path
     (knowledge / "wiki").mkdir(parents=True)
     _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
     result = identity_resolution.resolve_handle_query(
-        knowledge, knowledge / "wiki", "ada@example.org", config=config, cache_dir=cache
+        as_store(knowledge), knowledge / "wiki", "ada@example.org", config=config, cache_dir=cache
     )
     assert result is not None
     assert named.is_file()
@@ -446,10 +453,10 @@ def test_handle_resolution_with_a_refused_key_source_reads_no_key_and_makes_none
     (knowledge / "wiki").mkdir(parents=True)
     _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
     refused = identity_resolution.resolve_handle_query(
-        knowledge, knowledge / "wiki", "ada@example.org", config=config, cache_dir=cache
+        as_store(knowledge), knowledge / "wiki", "ada@example.org", config=config, cache_dir=cache
     )
     uncached = identity_resolution.resolve_handle_query(
-        knowledge, knowledge / "wiki", "ada@example.org", config=config
+        as_store(knowledge), knowledge / "wiki", "ada@example.org", config=config
     )
     assert refused is not None and uncached is not None
     assert refused.to_dict() == uncached.to_dict()  # answered, from the uncached scan

@@ -106,9 +106,8 @@ log = logging.getLogger(__name__)
 
 
 def _wiki_for(
-    res: storage.Resolved,
+    store: storage.StorageFacade,
     wiki_store: storage.StoreArg | None,
-    wiki_root: storage.LegacyWikiRoot,
 ) -> tuple[Path, Any]:
     """The wiki of a call: its directory, and what the readers that take it as a store get.
 
@@ -116,10 +115,10 @@ def _wiki_for(
     is the store when the wiki is a store's default wiki (athenaeum#3919); a surface's
     root stays its directory, because the store alone would drop that location.
     """
-    if wiki_store is None and wiki_root is None:
-        return storage.legacy_path(res, "wiki_root"), res.store
-    given = storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(given, "wiki_root")
+    if wiki_store is None:
+        return store.directory("wiki"), store
+    given = storage.resolve_store_arg(wiki_store, "wiki_root")
+    wiki = given.store.directory("wiki", location=given.location)
     if given.location in (None, storage.DEFAULT_ADAPTER_NAME):
         return wiki, given.store
     return wiki, wiki
@@ -127,7 +126,8 @@ def _wiki_for(
 
 def _wiki_of(wiki_store: storage.StoreArg) -> Path:
     """The wiki directory *wiki_store* stands for (a store, or the wiki directory itself)."""
-    return storage.legacy_path(storage.merge_legacy(wiki_store, kind="wiki_root"), "wiki_root")
+    res = storage.resolve_store_arg(wiki_store, "wiki_root")
+    return res.store.directory("wiki", location=res.location)
 
 
 def _email_tokens(text: str) -> list[str]:
@@ -756,11 +756,10 @@ def _finish(
 
 
 def prepare_excluded_index(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     config: dict[str, Any] | None,
     cache_dir: Path | None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ExcludedRecordIndex:
     """The contacts-surface index a handle lookup resolves email handles through.
 
@@ -775,10 +774,9 @@ def prepare_excluded_index(
     """
     from athenaeum import pii
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    root = storage.legacy_path(res, "knowledge_root")
+    root = store.directory()
     contacts_root = storage.records_root_for_read(
-        res.store, config, surface_class=pii.PII_ENTITY_CLASS
+        store, config, surface_class=pii.PII_ENTITY_CLASS
     )
     if cache_dir is None:
         return pii.ExcludedRecordIndex(contacts_root)
@@ -805,7 +803,7 @@ def prepare_excluded_index(
 
 
 def resolve_handle_query(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     wiki_store: storage.StoreArg | None,
     query: str,
     *,
@@ -818,8 +816,6 @@ def resolve_handle_query(
     vault_read_allowed: Callable[[str], bool] | None = None,
     registry_entities: dict[str, Any] | None = None,
     body_email_cache: dict[str, Any] | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> HandleResolution | None:
     """The one entry point both ``recall`` implementations call (D7).
 
@@ -833,7 +829,7 @@ def resolve_handle_query(
     order.
 
     Args:
-        store: The knowledge base (a store, or the path of its root).
+        store: The knowledge base's store.
         wiki_store: The compiled wiki directory; ``None`` is the store's own ``wiki/``.
         query: The raw recall query string, exactly as the caller received it.
         config: Resolved ``athenaeum.yaml``, threaded to every ``pii``/
@@ -901,8 +897,7 @@ def resolve_handle_query(
     """
     from athenaeum import corrections
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    wiki, wiki_arg = _wiki_for(res, wiki_store, wiki_root)
+    wiki, wiki_arg = _wiki_for(store, wiki_store)
     email_handle = _detect_email_handle(query)
     if email_handle is not None:
         from athenaeum import pii
@@ -922,10 +917,10 @@ def resolve_handle_query(
             # so a second scan would only repeat the first. The index loads
             # lazily, and `_assemble_contact_values` still builds its own for
             # a page class mapped to a different surface.
-            excluded_index = prepare_excluded_index(res.store, config=config, cache_dir=cache_dir)
+            excluded_index = prepare_excluded_index(store, config=config, cache_dir=cache_dir)
         normalized = pii.normalize_identifier(email_handle)
         walk = _walk_email_handle(
-            res.store,
+            store,
             normalized,
             config=config,
             excluded_index=excluded_index,
@@ -933,7 +928,7 @@ def resolve_handle_query(
             body_email_cache=body_email_cache,
         )
         return _finish(
-            res.store,
+            store,
             wiki_arg,
             normalized,
             walk,
@@ -951,7 +946,7 @@ def resolve_handle_query(
         return None
 
     if registry_entities is None:
-        registry_entities = corrections.load_registry(res.store)
+        registry_entities = corrections.load_registry(store)
     uids = _registry_handle_matches(registry_entities, stripped)
     if not uids:
         # Not handle-shaped: nothing in the registry matches this text, so it
@@ -960,7 +955,7 @@ def resolve_handle_query(
 
     walk = _walk_registry_handle(uids)
     return _finish(
-        res.store,
+        store,
         wiki_arg,
         stripped,
         walk,
@@ -994,7 +989,7 @@ def _batch_entity_index(
 
 
 def resolve_handles(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     wiki_store: storage.StoreArg | None,
     handles: Iterable[str],
     *,
@@ -1002,8 +997,6 @@ def resolve_handles(
     with_pii: bool = False,
     usage_classes: Collection[str] | None = None,
     cache_dir: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> Iterator[tuple[str, HandleResolution | None]]:
     """Resolve many handles in one process (issue athenaeum#3786).
 
@@ -1035,8 +1028,7 @@ def resolve_handles(
     from athenaeum import corrections
     from athenaeum.storage import content_reader_for
 
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    wiki, wiki_arg = _wiki_for(res, wiki_store, wiki_root)
+    wiki, wiki_arg = _wiki_for(store, wiki_store)
     reader = content_reader_for(wiki.parent)
     excluded_index: ExcludedRecordIndex | None = None
     registry_entities: dict[str, Any] | None = None
@@ -1045,15 +1037,15 @@ def resolve_handles(
 
     for handle in handles:
         if excluded_index is None:
-            excluded_index = prepare_excluded_index(res.store, config=config, cache_dir=cache_dir)
+            excluded_index = prepare_excluded_index(store, config=config, cache_dir=cache_dir)
         if registry_entities is None:
-            registry_entities = corrections.load_registry(res.store)
+            registry_entities = corrections.load_registry(store)
         if entity_index is None:
             entity_index = _batch_entity_index(wiki_arg, cache_dir, reader=reader)
         yield (
             handle,
             resolve_handle_query(
-                res.store,
+                store,
                 wiki_arg,
                 handle,
                 config=config,
@@ -1071,12 +1063,11 @@ def resolve_handles(
 def resolve_person_mention(
     mention: str,
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     entity_index: "EntityIndex",
     config: dict[str, Any] | None = None,
     registry: "PersonRegistry | None" = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> "PersonRegistryEntry | None":
     """Resolve a raw-text person MENTION through the consult-only person
     registry (issue athenaeum#1183 AC2).
@@ -1110,10 +1101,9 @@ def resolve_person_mention(
     :class:`~athenaeum.person_registry.PersonRegistry` (the O(corpus) scan
     cost paid once per run, mirroring *entity_index* itself). ``None`` (the
     default) builds one from :func:`athenaeum.config.resolve_person_registry_root`
-    — *knowledge_root* is required in that case (``wiki_root.parent`` when
-    the caller has no other knowledge root at hand, matching the convention
+    — the root is the parent of the store's wiki (at *location*), matching the convention
     :func:`athenaeum.librarian.process_one` already uses for
-    ``screen_raw_for_read``).
+    ``screen_raw_for_read``.
 
     Returns the matched :class:`~athenaeum.person_registry.PersonRegistryEntry`,
     or ``None`` when *mention* belongs to a different, non-person entity, or
@@ -1127,13 +1117,7 @@ def resolve_person_mention(
         from athenaeum.config import resolve_person_registry_root
         from athenaeum.person_registry import PersonRegistry as _PersonRegistry
 
-        if knowledge_root is not None:
-            base = storage.legacy_path(
-                storage.merge_legacy(None, knowledge_root=knowledge_root), "knowledge_root"
-            )
-        else:
-            res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-            base = storage.legacy_path(res, "wiki_root").parent
+        base = store.directory("wiki", location=location).parent
         root = resolve_person_registry_root(base, config)
         registry = _PersonRegistry(root)
 
@@ -1142,11 +1126,11 @@ def resolve_person_mention(
 
 def match_person_mentions(
     raw: "RawFile",
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     entity_index: "EntityIndex",
     registry: "PersonRegistry",
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list["PersonRegistryEntry"]:
     """Find every person-registry name/alias mentioned in *raw*'s content,
     word-boundary matched (issue athenaeum#1183 AC2).
@@ -1191,7 +1175,7 @@ def match_person_mentions(
         resolved = resolve_person_mention(
             name_key,
             store=store,
-            wiki_root=wiki_root,
+            location=location,
             entity_index=entity_index,
             registry=registry,
         )

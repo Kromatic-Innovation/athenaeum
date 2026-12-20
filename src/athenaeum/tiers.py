@@ -1193,7 +1193,7 @@ def resolve_address_named_classifications(
         # path that would discard them; resolution semantics are identical
         # either way.
         resolution = resolve_handle_query(
-            knowledge_arg,
+            storage.as_store(knowledge_arg),
             wiki_arg,
             address,
             with_pii=False,

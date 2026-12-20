@@ -471,7 +471,7 @@ def cmd_resolve_handles(args: argparse.Namespace) -> int:
     store = read_store(lambda: facade_for(knowledge_root, cfg), None)
 
     for handle, resolution in identity_resolution.resolve_handles(
-        knowledge_root if store is None else store,
+        storage.as_store(knowledge_root) if store is None else store,
         wiki_root if store is None else store,
         handles,
         config=cfg,
@@ -576,7 +576,6 @@ def cmd_recall(args: argparse.Namespace) -> int:
         if cache_dir.is_relative_to(knowledge_root)
         else read_store(lambda: facade_for(knowledge_root, cfg), None)
     )
-    root_arg: Any = knowledge_root if store is None else store
     wiki_arg: Any = wiki_root if store is None else store
     view_store = storage.as_store(knowledge_root) if store is None else store
 
@@ -594,7 +593,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
 
     include_sensitive = bool(getattr(args, "include_sensitive", False))
     handle_resolution = identity_resolution.resolve_handle_query(
-        root_arg,
+        view_store,
         wiki_arg,
         args.query,
         config=cfg,
