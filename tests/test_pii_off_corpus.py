@@ -171,7 +171,9 @@ class TestExcludedSurfaceFailsClosed:
     def test_excluded_from_keyword_recall(self, tmp_path: Path) -> None:
         knowledge_root, wiki_root, _contacts_root = self._build_knowledge(tmp_path)
         backend = KeywordBackend()
-        hits = backend.query("alice contact phone email", Path("unused"), wiki_root=wiki_root, n=10)
+        hits = backend.query(
+            "alice contact phone email", Path("unused"), wiki_store=wiki_root, n=10
+        )
         assert all("alice-contact" not in fname for fname, _name, _score in hits)
 
     def test_excluded_from_merge_proposals(self, tmp_path: Path, content_reader) -> None:
@@ -254,7 +256,7 @@ class TestPiiFlagBeltAndSuspenders:
             extra="pii: true\n",
         )
         backend = KeywordBackend()
-        hits = backend.query("XYZZY", Path("unused"), wiki_root=wiki_root, n=10)
+        hits = backend.query("XYZZY", Path("unused"), wiki_store=wiki_root, n=10)
         assert hits == []
 
     def test_flagged_page_excluded_from_merge_candidates(

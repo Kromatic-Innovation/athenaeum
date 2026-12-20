@@ -2284,7 +2284,7 @@ def build_push_sections_context(
     never raises.
     """
     backend = get_backend(search_backend)
-    hits = backend.query(query, cache_dir, n=top_k, wiki_root=wiki_root)
+    hits = backend.query(query, cache_dir, n=top_k, wiki_store=wiki_root)
 
     blocks: list[str] = []
     used = 0
@@ -4929,7 +4929,7 @@ def run_probe_all_arms(
         retrieval_hit_scores: list[float] | None = [
             score
             for (_filename, _name, score) in get_backend(search_backend).query(
-                probe.query, cache_dir, n=5, wiki_root=wiki_root
+                probe.query, cache_dir, n=5, wiki_store=wiki_root
             )
         ]
     except Exception:  # noqa: BLE001 -- diagnostic-only, never fatal to a rollout

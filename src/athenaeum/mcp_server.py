@@ -2222,7 +2222,7 @@ def _recall_via_backend(
             query,
             effective_cache,
             n=window,
-            wiki_root=wiki_path,
+            wiki_store=wiki_path,
             type_filter=type_filter,
         )
     except NotImplementedError as exc:
@@ -2379,7 +2379,7 @@ def _recall_via_backend(
                     query,
                     effective_cache,
                     n=window,
-                    wiki_root=wiki_path,
+                    wiki_store=wiki_path,
                     type_filter=type_filter,
                 )
                 # Issue athenaeum#1789 cross-lane regression (tracked against
@@ -2398,7 +2398,7 @@ def _recall_via_backend(
                     query,
                     effective_cache,
                     n=window,
-                    wiki_root=wiki_path,
+                    wiki_store=wiki_path,
                     type_filter=type_filter,
                     metadata_only=True,
                 )

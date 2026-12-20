@@ -126,12 +126,11 @@ class SearchBackend(Protocol):
         as_of: date | None = None,
         full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
         config: dict[str, Any] | None = None,
-        wiki_root: storage.LegacyWikiRoot = None,
     ) -> int:
         """Build or rebuild the search index.
 
         Args:
-            wiki_root: The primary wiki directory (shallow ``*.md`` scan,
+            store: The store (or path) of the primary wiki directory (shallow ``*.md`` scan,
                 underscore-prefixed files excluded). Entries indexed with a
                 bare filename (e.g. ``lean-startup.md``).
             cache_dir: Where the index is persisted.
@@ -237,7 +236,6 @@ class SearchBackend(Protocol):
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
-        wiki_root: storage.LegacyWikiRoot = None,
     ) -> list[tuple[str, str, float]]:
         """Search the index.
 
@@ -248,10 +246,10 @@ class SearchBackend(Protocol):
         ``FTS5Backend`` implements this (see its ``query`` docstring for the
         full rationale); every other backend accepts and ignores the
         parameter, matching this Protocol's existing pattern for a param one
-        backend needs and the rest don't act on (e.g. ``wiki_root``,
+        backend needs and the rest don't act on (e.g. ``wiki_store``,
         ``as_of`` below).
 
-        ``wiki_root`` is used by scan-on-query backends (e.g. keyword) that
+        ``wiki_store`` is used by scan-on-query backends (e.g. keyword) that
         don't maintain an on-disk index; indexed backends ignore it.
 
         ``as_of`` (issue athenaeum#308 slice 3) pins the temporal view. Indexed
@@ -499,9 +497,7 @@ def _md_relpaths(root: Path) -> list[Path]:
     return [Path(meta.key.name) for meta in found]
 
 
-def _iter_wiki_entries(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> Iterable[tuple[str, Path]]:
+def _iter_wiki_entries(store: storage.StoreArg | None = None) -> Iterable[tuple[str, Path]]:
     """Yield ``(filename, full_path)`` for wiki markdown pages.
 
     Wiki is a flat shallow scan — underscore-prefixed files are excluded
@@ -510,11 +506,12 @@ def _iter_wiki_entries(
     are no subdirectories to walk into in the first place.
     """
     try:
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-        )
+        if store is None:
+            raise TypeError("a store is required (athenaeum#3940)")
+        wiki_res = storage.resolve_store_arg(store, "wiki_root")
     except TypeError:  # a root the store refuses lists no pages, as an unreadable one does
         return
+    wiki_dir = wiki_res.store.directory("wiki", location=wiki_res.location)
     try:
         found = dir_view(wiki_dir).files.list(recursive=False, pattern="*.md")
     except (OSError, local.LocalRefusal):
@@ -824,7 +821,6 @@ def _scan_indexed_records(
     as_of: date | None = None,
     prior: dict[str, tuple[str, str, str]] | None = None,
     config: dict[str, Any] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> Iterator[tuple[str, Path, str, str, dict[str, Any], tuple[str, str]]]:
     """Yield ``(indexed_name, path, hash, text, meta, statrec)`` per active page.
 
@@ -832,7 +828,7 @@ def _scan_indexed_records(
     is built on the ``Store`` bulk primitives (design note §6.2) via
     :func:`_scan_surface` instead of a per-page ``path.stat()`` +
     ``path.read_bytes()`` walk. One :class:`~athenaeum.storage.filestore.FilesystemStore`
-    is constructed per call, scoped to *wiki_root* (surface ``"wiki"``, flat —
+    is constructed per call, scoped to *wiki_store* (surface ``"wiki"``, flat —
     a listed key nested under an operational subdirectory such as
     ``_quarantine`` is excluded exactly like the old non-recursive
     ``os.listdir`` walk) plus one synthetic surface per *indexed_roots* entry
@@ -885,9 +881,8 @@ def _scan_indexed_records(
     scanned record, so the placeholders would corrupt it. Callers pass
     ``prior`` only on the incremental-apply path.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
+    wiki_res = storage.resolve_store_arg(wiki_store, "wiki_root")
+    wiki_dir = wiki_res.store.directory("wiki", location=wiki_res.location)
     include = list(include_globs) if include_globs else None
     exclude = list(exclude_globs) if exclude_globs else None
     prior_map = prior or {}
@@ -1012,9 +1007,7 @@ def _scan_indexed_records(
             yield record
 
 
-def _load_intake_relevance_policy(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> Any:
+def _load_intake_relevance_policy(store: storage.StoreArg | None = None) -> Any:
     """The relevance policy for the index scan, or ``None`` (no-op / fail open)."""
     import logging
 
@@ -1022,7 +1015,9 @@ def _load_intake_relevance_policy(
 
     log = logging.getLogger(__name__)
     try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        if store is None:
+            raise TypeError("a store is required (athenaeum#3940)")
+        res = storage.resolve_store_arg(store, "wiki_root")
     except TypeError:  # a root the store refuses reads as an unreadable policy: fail open
         log.warning("relevance policy not read: wiki root refused", exc_info=True)
         return None
@@ -1587,7 +1582,6 @@ class FTS5Backend:
         as_of: date | None = None,
         full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
         config: dict[str, Any] | None = None,
-        wiki_root: storage.LegacyWikiRoot = None,
     ) -> int:
         """Scan wiki + extra intake roots and build an FTS5 index.
 
@@ -1600,8 +1594,8 @@ class FTS5Backend:
         ``full_rehash_max_age_days`` (issue athenaeum#373) periodically forces a full
         re-hash on the incremental path — see :meth:`SearchBackend.build_index`.
         """
-        wiki_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_dir = storage.legacy_path(wiki_res, "wiki_root")
+        wiki_res = storage.resolve_store_arg(store, "wiki_root")
+        wiki_dir = wiki_res.store.directory("wiki", location=wiki_res.location)
         db_path = cache_dir / _DB_NAME
         manifest_path = cache_dir / _FTS5_MANIFEST
 
@@ -1769,7 +1763,6 @@ class FTS5Backend:
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
-        wiki_root: storage.LegacyWikiRoot = None,
     ) -> list[tuple[str, str, float]]:
         """Query the FTS5 index. Returns ``(filename, name, score)`` triples.
 
@@ -1818,7 +1811,7 @@ class FTS5Backend:
         does not, and was not re-tested to, satisfy the fused path's tighter
         constraint.
         """
-        del wiki_store, wiki_root  # FTS5 reads the pre-built index, not the wiki files
+        del wiki_store  # FTS5 reads the pre-built index, not the wiki files
         del as_of  # athenaeum#308: FTS5 filters at build time; as-of view = as-of index
         if not _index_present(cache_dir):
             return []
@@ -1974,7 +1967,6 @@ class FTS5Backend:
         *,
         indexed_roots: Iterable[IndexedRoot] | None = None,
         config: dict[str, Any] | None = None,
-        wiki_root: storage.LegacyWikiRoot = None,
     ) -> list[str]:
         """Entity pages of *entity_type* the index leaves out for their ``valid_until``.
 
@@ -2004,9 +1996,8 @@ class FTS5Backend:
         :meth:`candidates_by_type`: with no index there is no way to tell
         which files it leaves out.
         """
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-        )
+        wiki_res = storage.resolve_store_arg(wiki_store, "wiki_root")
+        wiki_dir = wiki_res.store.directory("wiki", location=wiki_res.location)
         if not _index_present(cache_dir):
             return []
         try:
@@ -2091,8 +2082,6 @@ def find_personal_page_by_exact_name(
     query: str,
     cache_dir: Path,
     store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> tuple[str, str, str | None] | None:
     """Exact-name rescue for ``access: personal`` pages (issue athenaeum#1967).
 
@@ -2181,11 +2170,12 @@ def find_personal_page_by_exact_name(
     finally:
         conn.close()
     try:
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-        )
+        if store is None:
+            raise TypeError("a store is required (athenaeum#3940)")
+        wiki_res = storage.resolve_store_arg(store, "wiki_root")
     except TypeError:  # a root the store refuses reads as unreadable pages: no rescue
         return None
+    wiki_dir = wiki_res.store.directory("wiki", location=wiki_res.location)
     for (filename,) in rows:
         if not isinstance(filename, str):
             continue  # pragma: no cover - defensive: column is always TEXT
@@ -2909,7 +2899,6 @@ class VectorBackend:
         as_of: date | None = None,
         full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
         config: dict[str, Any] | None = None,
-        wiki_root: storage.LegacyWikiRoot = None,
     ) -> int:
         """Build a chromadb collection from wiki + extra intake roots.
 
@@ -2939,7 +2928,6 @@ class VectorBackend:
                 as_of=as_of,
                 full_rehash_max_age_days=full_rehash_max_age_days,
                 config=config,
-                wiki_root=wiki_root,
             )
 
     def _build_index_locked(
@@ -2954,10 +2942,9 @@ class VectorBackend:
         as_of: date | None,
         full_rehash_max_age_days: float,
         config: dict[str, Any] | None,
-        wiki_root: storage.LegacyWikiRoot = None,
     ) -> int:
-        wiki_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_dir = storage.legacy_path(wiki_res, "wiki_root")
+        wiki_res = storage.resolve_store_arg(store, "wiki_root")
+        wiki_dir = wiki_res.store.directory("wiki", location=wiki_res.location)
         chromadb = self._get_chromadb()
         vector_dir = cache_dir / _VECTOR_DIR
         manifest_path = cache_dir / _VECTOR_MANIFEST
@@ -3164,7 +3151,6 @@ class VectorBackend:
         as_of: date | None = None,
         type_filter: str | Sequence[str] | None = None,
         metadata_only: bool = False,
-        wiki_root: storage.LegacyWikiRoot = None,
     ) -> list[tuple[str, str, float]]:
         """Query the chromadb collection with semantic search.
 
@@ -3204,11 +3190,10 @@ class VectorBackend:
                 n=n,
                 exclude=exclude,
                 wiki_store=wiki_store,
-                wiki_root=wiki_root,
                 type_filter=type_filter,
                 metadata_only=metadata_only,
             )
-        del wiki_store, wiki_root  # Vector reads the pre-built chromadb collection
+        del wiki_store  # Vector reads the pre-built chromadb collection
         del metadata_only  # athenaeum#1789: FTS5-only knob, no-op here (Protocol-shared param)
 
         vector_dir = cache_dir / _VECTOR_DIR
@@ -3488,7 +3473,6 @@ class KeywordBackend:
         as_of: date | None = None,
         full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
         config: dict[str, Any] | None = None,
-        wiki_root: storage.LegacyWikiRoot = None,
     ) -> int:
         """No-op: the keyword backend rescans on every query.
 
@@ -3501,9 +3485,8 @@ class KeywordBackend:
         or re-hash, and the temporal filter is applied at QUERY time
         (:meth:`query`), not here.
         """
-        wiki_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-        )
+        wiki_res = storage.resolve_store_arg(store, "wiki_root")
+        wiki_dir = wiki_res.store.directory("wiki", location=wiki_res.location)
         del cache_dir, incremental, include_globs, exclude_globs, as_of
         del full_rehash_max_age_days
         # Issue athenaeum#532: the storage-adapter ``embedded`` policy is a persisted-index
@@ -3547,7 +3530,6 @@ class KeywordBackend:
         type_filter: str | Sequence[str] | None = None,
         store: Store | None = None,
         metadata_only: bool = False,
-        wiki_root: storage.LegacyWikiRoot = None,
     ) -> list[tuple[str, str, float]]:
         """Score every non-underscore wiki page and return the top-n hits.
 
@@ -3562,17 +3544,14 @@ class KeywordBackend:
         surface with ``cheap_local_scan``. Injectable so a test can supply a
         fake declaring ``capabilities.cheap_local_scan=False`` without a real
         non-filesystem adapter. Defaults to a
-        :class:`~athenaeum.storage.filestore.FilesystemStore` over *wiki_root*, which
+        :class:`~athenaeum.storage.filestore.FilesystemStore` over the wiki directory, which
         always declares ``cheap_local_scan=True`` — so the zero-setup
         filesystem fallback this backend exists for is unaffected.
         """
-        wiki_dir = (
-            None
-            if wiki_store is None and wiki_root is None
-            else storage.legacy_path(
-                storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-            )
-        )
+        wiki_dir = None
+        if wiki_store is not None:
+            wiki_res = storage.resolve_store_arg(wiki_store, "wiki_root")
+            wiki_dir = wiki_res.store.directory("wiki", location=wiki_res.location)
         del cache_dir
         del metadata_only  # athenaeum#1789: FTS5-only knob, no-op here (Protocol-shared param)
         if wiki_dir is None or not local.probe(wiki_dir).is_dir:
@@ -4074,7 +4053,6 @@ def build_fts5_index(
     as_of: date | str | None = None,
     full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
     config: dict[str, Any] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> int:
     """Build an FTS5 index. Callable from shell hooks via ``python3 -c``.
 
@@ -4105,7 +4083,6 @@ def build_fts5_index(
         as_of=_coerce_as_of(as_of),
         full_rehash_max_age_days=full_rehash_max_age_days,
         config=config,
-        wiki_root=wiki_root,
     )
 
 
@@ -4132,7 +4109,6 @@ def build_vector_index(
     as_of: date | str | None = None,
     full_rehash_max_age_days: float = _DEFAULT_FULL_REHASH_MAX_AGE_DAYS,
     config: dict[str, Any] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
 ) -> int:
     """Build a chromadb vector index. Callable from shell hooks.
 
@@ -4160,7 +4136,6 @@ def build_vector_index(
         as_of=_coerce_as_of(as_of),
         full_rehash_max_age_days=full_rehash_max_age_days,
         config=config,
-        wiki_root=wiki_root,
     )
 
 

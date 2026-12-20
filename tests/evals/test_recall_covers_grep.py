@@ -248,7 +248,7 @@ def _recall_scored_hits(
     instead. The coverage assertion itself also uses
     :func:`_recall_ranked_uids`, the real public entry point.
     """
-    hits = get_backend(search_backend).query(query, cache_dir, n=_TOP_K, wiki_root=wiki_root)
+    hits = get_backend(search_backend).query(query, cache_dir, n=_TOP_K, wiki_store=wiki_root)
     scored: list[tuple[str, float]] = []
     for filename, _name, score in hits:
         uid = filename[:-3] if filename.endswith(".md") else filename
@@ -361,7 +361,7 @@ def _hook_ranked_uids(
         uids = [name_to_uid[name] for name in names if name in name_to_uid]
         result = (uids, True)
     else:
-        hits = get_backend("fts5").query(query, fts5_cache_dir, n=_HOOK_TOP_K, wiki_root=wiki_root)
+        hits = get_backend("fts5").query(query, fts5_cache_dir, n=_HOOK_TOP_K, wiki_store=wiki_root)
         uids = [fname[:-3] if fname.endswith(".md") else fname for fname, _n, _s in hits]
         result = (uids, False)
     if cache is not None:

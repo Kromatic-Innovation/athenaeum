@@ -88,7 +88,7 @@ def build_goldens() -> dict[str, object]:
         for backend_name, (backend, cache_dir) in backends.items():
             per_query: dict[str, list[dict[str, object]]] = {}
             for query in golden_corpus.QUERIES:
-                hits = backend.query(query, cache_dir, n=3, wiki_root=wiki_root)
+                hits = backend.query(query, cache_dir, n=3, wiki_store=wiki_root)
                 per_query[query] = [
                     {"filename": fname, "name": name} for fname, name, _score in hits
                 ]

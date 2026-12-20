@@ -418,7 +418,7 @@ class TestRealRecallPath:
         count = backend.build_index(recall_wiki, cache)
         assert count == 2
 
-        results = backend.query("deployment", cache, n=10, wiki_root=recall_wiki)
+        results = backend.query("deployment", cache, n=10, wiki_store=recall_wiki)
         filenames = {r[0] for r in results}
         assert "expired-deploy.md" not in filenames
         assert "valid-deploy.md" in filenames
@@ -601,7 +601,7 @@ class TestKeywordAsOfQuery:
         feb = {
             r[0]
             for r in backend.query(
-                "rollout", cache, n=10, wiki_root=asof_wiki, as_of=date(2026, 2, 1)
+                "rollout", cache, n=10, wiki_store=asof_wiki, as_of=date(2026, 2, 1)
             )
         }
         assert feb == {"early.md", "mid.md", "always.md"}
@@ -609,7 +609,7 @@ class TestKeywordAsOfQuery:
         apr = {
             r[0]
             for r in backend.query(
-                "rollout", cache, n=10, wiki_root=asof_wiki, as_of=date(2026, 4, 1)
+                "rollout", cache, n=10, wiki_store=asof_wiki, as_of=date(2026, 4, 1)
             )
         }
         assert apr == {"mid.md", "always.md"}

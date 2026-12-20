@@ -244,13 +244,13 @@ class TestKeywordTypeFilter:
         backend = KeywordBackend()
         cache = tmp_path / "cache"
         before = backend.query(
-            "lean startup methodology", cache, n=10, wiki_root=typed_wiki
+            "lean startup methodology", cache, n=10, wiki_store=typed_wiki
         )
         after = backend.query(
             "lean startup methodology",
             cache,
             n=10,
-            wiki_root=typed_wiki,
+            wiki_store=typed_wiki,
             type_filter=None,
         )
         assert before == after
@@ -262,7 +262,7 @@ class TestKeywordTypeFilter:
             "lean startup",
             cache,
             n=10,
-            wiki_root=typed_wiki,
+            wiki_store=typed_wiki,
             type_filter="person",
         )
         filenames = {fn for fn, _n, _s in results}
@@ -277,7 +277,7 @@ class TestKeywordTypeFilter:
             "lean startup",
             cache,
             n=10,
-            wiki_root=typed_wiki,
+            wiki_store=typed_wiki,
             type_filter="no-such-type",
         )
         assert results == []
@@ -291,7 +291,7 @@ class TestKeywordTypeFilter:
             "lean startup",
             cache,
             n=10,
-            wiki_root=typed_wiki,
+            wiki_store=typed_wiki,
             type_filter="concept",
         )
         filenames = {fn for fn, _n, _s in results}

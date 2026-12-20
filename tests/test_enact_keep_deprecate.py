@@ -351,7 +351,7 @@ class TestRecallHonorsMarkers:
         wiki = _recall_wiki(tmp_path)
         cache = tmp_path / "cache"
         backend = KeywordBackend()
-        results = backend.query("widgets rule", cache, n=10, wiki_root=wiki)
+        results = backend.query("widgets rule", cache, n=10, wiki_store=wiki)
         filenames = [r[0] for r in results]
         assert any(f.endswith("active-topic.md") for f in filenames)
         assert any(f.endswith("superseded-topic.md") for f in filenames)
