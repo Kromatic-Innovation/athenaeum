@@ -194,9 +194,9 @@ def _run(root: Path, **kwargs) -> int:
     kwargs.setdefault("retire", False)
     kwargs.setdefault("max_runtime", 0)
     return run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        store=root,
         dry_run=False,
         **kwargs,
     )

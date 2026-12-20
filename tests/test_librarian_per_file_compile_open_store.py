@@ -313,7 +313,7 @@ def _apply(wiki: Path, reader: Any, **kw: Any) -> ProcessingResult:
         pending_updates=kw.pop("pending_updates", []),
         updated_uids=kw.pop("updated_uids", []),
         escalations=[],
-        wiki_root=wiki,
+        store=wiki,
         index=load_entity_index(wiki, reader=reader),
         config=None,
     )
@@ -388,9 +388,9 @@ def _entity_phase_batch(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
 
     def run_() -> None:
         code = run(  # batch.process_batch_run: put (page) + delete (raw)
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             batch_mode=True,
         )
         assert code == 0
@@ -415,9 +415,9 @@ def _collect_phase(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
 
     def run_() -> None:
         code = run(  # collected batch: process_batch_run-style put + raw delete
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             batch_mode=True,
         )
         assert code == 0

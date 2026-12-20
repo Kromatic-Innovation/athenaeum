@@ -2044,9 +2044,9 @@ class TestRootRouting:
         from athenaeum import storage
         from athenaeum.librarian import _given_store_res
 
-        assert _given_store_res(None, tmp_path / "wiki", "wiki_root") is None
-        assert _given_store_res(tmp_path, None, "knowledge_root") is None
-        assert _given_store_res(None, None, "raw_root") is None
-        res = _given_store_res(store, None, "wiki_root")
+        assert _given_store_res(tmp_path / "wiki", "wiki_root") is None
+        assert _given_store_res(tmp_path, "knowledge_root") is None
+        assert _given_store_res(None, "raw_root") is None
+        res = _given_store_res(store, "wiki_root")
         assert res == storage.Resolved(store, storage.DEFAULT_ADAPTER_NAME)
-        assert _given_store_res(None, store, "knowledge_root") == storage.Resolved(store, None)
+        assert _given_store_res(store, "knowledge_root") == storage.Resolved(store, None)

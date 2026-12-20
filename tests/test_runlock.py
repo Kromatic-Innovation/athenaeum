@@ -762,9 +762,9 @@ class TestIngestPathHeartbeatWiring:
         # does not short-circuit — this reaches `run()` exactly like a real
         # on-demand `athenaeum ingest` invocation would on an empty backlog.
         result = ingest(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             incremental=True,
             cache_dir=tmp_path / "cache",
             dry_run=False,
@@ -794,9 +794,9 @@ class TestIngestPathHeartbeatWiring:
             calls["n"] += 1
 
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             incremental=True,
             cache_dir=tmp_path / "cache",
             dry_run=False,

@@ -110,9 +110,9 @@ class TestRunHoldsTheOverrides:
         monkeypatch.setattr(librarian, "_run_pipeline", fake_pipeline)
         before = dict(os.environ)
         rc = librarian.run(
-            raw_root=tmp_path,
-            wiki_root=tmp_path,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path,
+            wiki_store=tmp_path,
+            store=tmp_path,
             max_runtime=0,
             provider_override="api",
             spend_max_usd_per_run_override=4.25,
@@ -130,5 +130,5 @@ class TestRunHoldsTheOverrides:
         monkeypatch.setattr(
             librarian, "_run_pipeline", lambda **_kw: seen.append(run_overrides.active()) or 0
         )
-        assert librarian.run(raw_root=tmp_path, wiki_root=tmp_path, knowledge_root=tmp_path) == 0
+        assert librarian.run(raw_store=tmp_path, wiki_store=tmp_path, store=tmp_path) == 0
         assert seen == [None]

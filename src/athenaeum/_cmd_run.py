@@ -358,9 +358,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     # (nightly cron + manual) don't race wiki writes or the API-call budget.
     if args.dry_run:
         return run(
-            raw_root=raw_root,
-            wiki_root=wiki_root,
-            knowledge_root=knowledge_root,
+            raw_store=raw_root,
+            wiki_store=wiki_root,
+            store=knowledge_root,
             dry_run=args.dry_run,
             max_files=args.max_files,
             max_api_calls=args.max_api_calls,
@@ -391,9 +391,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         _record_intake_roots(storage.as_store(knowledge_root))
         rc = run(
-            raw_root=raw_root,
-            wiki_root=wiki_root,
-            knowledge_root=knowledge_root,
+            raw_store=raw_root,
+            wiki_store=wiki_root,
+            store=knowledge_root,
             dry_run=args.dry_run,
             max_files=args.max_files,
             max_api_calls=args.max_api_calls,

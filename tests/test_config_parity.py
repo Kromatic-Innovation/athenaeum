@@ -130,9 +130,9 @@ class TestRunResolvesMaxFiles:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             dry_run=True,
         )
 
@@ -152,9 +152,9 @@ class TestRunResolvesMaxFiles:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             dry_run=True,
             max_files=2,
         )
@@ -181,9 +181,9 @@ class TestRunResolvesMaxFiles:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             dry_run=True,
         )
 
@@ -596,7 +596,7 @@ class TestModelPlumbingProductionPath:
         monkeypatch.delenv("ATHENAEUM_WRITE_MODEL", raising=False)
         monkeypatch.delenv("ATHENAEUM_MAX_FILES", raising=False)
 
-        rc = run(raw_root=root / "raw", wiki_root=root / "wiki", knowledge_root=root)
+        rc = run(raw_store=root / "raw", wiki_store=root / "wiki", store=root)
 
         assert rc == 0
         models = [

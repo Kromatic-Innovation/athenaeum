@@ -156,13 +156,13 @@ def test_session_end_still_forwards_paths_for_a_path_caller(
         librarian, "reindex", lambda *a, **k: seen.setdefault("reindex", k) and ("fts5", 0)
     )
     librarian.session_end(
-        raw_root=tmp_path / "raw",
-        wiki_root=tmp_path / "wiki",
-        knowledge_root=tmp_path,
+        raw_store=tmp_path / "raw",
+        wiki_store=tmp_path / "wiki",
+        store=tmp_path,
         config={},
     )
-    assert set(seen["ingest"]) >= {"raw_root", "wiki_root", "knowledge_root"}
-    assert set(seen["reindex"]) >= {"wiki_root", "knowledge_root"}
+    assert set(seen["ingest"]) >= {"raw_store", "wiki_store", "store"}
+    assert set(seen["reindex"]) >= {"wiki_store", "store"}
 
 
 class _Idle:
@@ -205,9 +205,9 @@ def test_session_end_hands_the_staleness_preview_paths_to_a_path_caller(
 
     monkeypatch.setattr(librarian, "_reindex_would_change", preview)
     librarian.session_end(
-        raw_root=tmp_path / "raw",
-        wiki_root=tmp_path / "wiki",
-        knowledge_root=tmp_path,
+        raw_store=tmp_path / "raw",
+        wiki_store=tmp_path / "wiki",
+        store=tmp_path,
         config={},
         dry_run=True,
     )

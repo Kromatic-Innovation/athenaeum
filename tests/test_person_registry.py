@@ -654,9 +654,9 @@ class TestProductionRoundTrip:
         caplog.set_level(logging.INFO, logger="athenaeum")
 
         exit_code = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             max_api_calls=10,
         )
 

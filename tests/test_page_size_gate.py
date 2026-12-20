@@ -778,7 +778,7 @@ class TestOversizeLogDemotedCounter:
             pending_updates=[],
             updated_uids=[],
             escalations=escalations,
-            wiki_root=wiki_root,
+            store=wiki_root,
             index=index,
             config=None,
         )

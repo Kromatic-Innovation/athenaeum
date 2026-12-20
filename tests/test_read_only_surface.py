@@ -215,7 +215,7 @@ class TestEveryWritePathRefuses:
                 ],
                 updated_uids=["recipe-loaf"],
                 escalations=[],
-                wiki_root=kb / "wiki",
+                store=kb / "wiki",
                 index=index,
                 config=cfg,
             )
@@ -254,7 +254,7 @@ class TestEveryWritePathRefuses:
             pending_updates=[],
             updated_uids=[],
             escalations=[],
-            wiki_root=kb / "wiki",
+            store=kb / "wiki",
             index=load_entity_index(kb / "wiki", reader=content_reader),
             config=cfg,
         )
@@ -319,7 +319,7 @@ class TestEveryWritePathRefuses:
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(kb.with_name(kb.name + "-cache")))
-        librarian.run(raw_root=kb / "raw", wiki_root=kb / "wiki", knowledge_root=kb)
+        librarian.run(raw_store=kb / "raw", wiki_store=kb / "wiki", store=kb)
         assert raw_path.exists(), "a read-only refusal must never consume the raw"
         assert page.read_bytes() == before
 
@@ -679,7 +679,7 @@ class TestRoutedCreateRefusesAReadOnlySurface:
             pending_updates=[],
             updated_uids=[],
             escalations=[],
-            wiki_root=kb / "wiki",
+            store=kb / "wiki",
             index=load_entity_index(kb / "wiki", reader=content_reader),
             config=_config(),
         )
@@ -712,9 +712,9 @@ class TestRoutedCreateRefusesAReadOnlySurface:
         monkeypatch.setattr(tbm.anthropic_mod, "Anthropic", lambda **kw: client)
         tbm._patch_uids(monkeypatch)
         tbm.run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             batch_mode=True,
             now=datetime(2026, 1, 1, tzinfo=timezone.utc),
         )
@@ -850,6 +850,6 @@ class TestRunEndSnapshotNeverCommitsInAMount:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
-        librarian.run(raw_root=kr / "raw", wiki_root=kr / "wiki", knowledge_root=kr)
+        librarian.run(raw_store=kr / "raw", wiki_store=kr / "wiki", store=kr)
         assert _git(repo, "rev-parse", "HEAD") == head
         assert _git(repo, "status", "--porcelain") == "?? dirty.md"

@@ -126,7 +126,7 @@ def _assert_deferred_then_rebuilt(result: object, root: Path, cache: Path, backe
     assert result.full_rebuild_deferred  # type: ignore[attr-defined]
     marker = index_rebuild_marker.read_marker(cache)
     assert marker is not None and marker.deferrals == 1
-    reindex(knowledge_root=root, wiki_root=root / "wiki", cache_dir=cache, backend=backend)
+    reindex(store=root, wiki_store=root / "wiki", cache_dir=cache, backend=backend)
     assert index_rebuild_marker.read_marker(cache) is None
 
 
@@ -161,9 +161,9 @@ class TestSessionEndComposition:
         cache = tmp_path / "cache"
 
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             incremental=True,
             cache_dir=cache,
             backend="fts5",
@@ -217,9 +217,9 @@ class TestSessionEndComposition:
         cache = tmp_path / "cache"
 
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             incremental=True,
             cache_dir=cache,
             backend="vector",
@@ -246,9 +246,9 @@ class TestSessionEndComposition:
         cache = tmp_path / "cache"
 
         first = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -256,9 +256,9 @@ class TestSessionEndComposition:
 
         # Nothing new since the last SessionEnd → ingest no-op → NO reindex.
         second = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -287,9 +287,9 @@ class TestSessionEndComposition:
         )
 
         result = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -309,9 +309,9 @@ class TestSessionEndComposition:
         cache = tmp_path / "cache"
 
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
             dry_run=True,
@@ -340,9 +340,9 @@ class TestSessionEndComposition:
         monkeypatch.setattr(lib, "cluster_auto_memory_files", _boom)
 
         result = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
             dry_run=True,
@@ -402,9 +402,9 @@ class TestSessionEndComposition:
             pass
 
         result = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
             dry_run=True,
@@ -450,9 +450,9 @@ class TestSessionEndComposition:
         )
 
         result = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             incremental=False,
             cache_dir=cache,
             backend="fts5",
@@ -502,9 +502,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -515,9 +515,9 @@ class TestReindexGateOnStaleness:
         (root / "wiki" / "lean.md").write_text("---\nname: Lean\n---\n\nbody\n")
 
         second = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -532,9 +532,9 @@ class TestReindexGateOnStaleness:
 
         # And the page is now actually retrievable — a third tick is idle again.
         third = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -555,9 +555,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -573,9 +573,9 @@ class TestReindexGateOnStaleness:
         )
 
         second = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -608,9 +608,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -623,9 +623,9 @@ class TestReindexGateOnStaleness:
         monkeypatch.setattr(VectorBackend, "_embedding_function", _boom)
 
         second = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -692,9 +692,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -712,9 +712,9 @@ class TestReindexGateOnStaleness:
         )
 
         second = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -729,9 +729,9 @@ class TestReindexGateOnStaleness:
 
         # And it stays idle on a THIRD tick too -- not a one-time settle.
         third = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -783,9 +783,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -801,16 +801,16 @@ class TestReindexGateOnStaleness:
         # page is new to the scan); the second must NOT — by then the build has
         # had its chance and the delta has to have converged to zero.
         session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
         third = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -851,9 +851,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -865,9 +865,9 @@ class TestReindexGateOnStaleness:
         db.unlink()  # the manifest stays: the corpus scan still matches it.
 
         second = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -878,9 +878,9 @@ class TestReindexGateOnStaleness:
         assert db.is_file()
 
         third = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -908,9 +908,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="keyword",
         )
@@ -922,9 +922,9 @@ class TestReindexGateOnStaleness:
         db.unlink()  # manifest stays, so the hash-diff alone still reports 0.
 
         second = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="keyword",
         )
@@ -933,9 +933,9 @@ class TestReindexGateOnStaleness:
         assert db.is_file()
 
         third = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="keyword",
         )
@@ -962,9 +962,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -975,9 +975,9 @@ class TestReindexGateOnStaleness:
         shutil.rmtree(vector_dir)  # the manifest stays.
 
         second = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -986,9 +986,9 @@ class TestReindexGateOnStaleness:
         assert vector_dir.is_dir()
 
         third = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -1014,9 +1014,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -1029,9 +1029,9 @@ class TestReindexGateOnStaleness:
         manifest.write_text(json.dumps(payload))
 
         second = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -1042,9 +1042,9 @@ class TestReindexGateOnStaleness:
         assert json.loads(manifest.read_text())["embedding_model"] == real_model
 
         third = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -1069,9 +1069,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -1084,9 +1084,9 @@ class TestReindexGateOnStaleness:
         manifest.write_text(json.dumps(payload))
 
         second = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -1099,9 +1099,9 @@ class TestReindexGateOnStaleness:
         )
 
         third = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -1147,18 +1147,18 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
         assert first.reindexed is True
 
         settled = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -1171,9 +1171,9 @@ class TestReindexGateOnStaleness:
         for _ in range(3):
             ticks.append(
                 session_end(
-                    raw_root=root / "raw",
-                    wiki_root=root / "wiki",
-                    knowledge_root=root,
+                    raw_store=root / "raw",
+                    wiki_store=root / "wiki",
+                    store=root,
                     cache_dir=cache,
                     backend="fts5",
                 )
@@ -1209,25 +1209,25 @@ class TestReindexGateOnStaleness:
         manifest = cache / "fts5-manifest.json"
 
         session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
         page = root / "wiki" / "stat-trap.md"
         page.write_text("---\nname: Stat Trap\n---\n\nalpha body\n")
         session_end(  # picks the new page up the ordinary way
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
         settled = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -1247,9 +1247,9 @@ class TestReindexGateOnStaleness:
         # Counter-example: within the interval the build would not catch it
         # either, so the preview must not claim it would.
         within = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -1259,9 +1259,9 @@ class TestReindexGateOnStaleness:
         self._age_full_rehash_stamp(manifest, days=8.0)
 
         caught = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -1272,9 +1272,9 @@ class TestReindexGateOnStaleness:
         )
 
         after = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -1294,18 +1294,18 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
         assert first.reindexed is True and first.backend == "vector"
 
         settled = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -1314,18 +1314,18 @@ class TestReindexGateOnStaleness:
         self._age_full_rehash_stamp(cache / "vector-manifest.json", days=8.0)
 
         due = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
         assert due.ingest.noop is True and due.reindexed is True
 
         after = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -1353,9 +1353,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -1363,9 +1363,9 @@ class TestReindexGateOnStaleness:
 
         for _ in range(2):
             idle = session_end(
-                raw_root=root / "raw",
-                wiki_root=root / "wiki",
-                knowledge_root=root,
+                raw_store=root / "raw",
+                wiki_store=root / "wiki",
+                store=root,
                 cache_dir=cache,
                 backend="fts5",
             )
@@ -1410,9 +1410,9 @@ class TestReindexGateOnStaleness:
         cache = tmp_path / "cache"
 
         first = lib.session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="vector",
         )
@@ -1639,9 +1639,9 @@ class TestCrossAgentRecall:
         # --- Session A's SessionEnd: change-gated ingest + reindex, scoped to
         #     the originating session id (the cwc hook use-case).
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             session="sess-A",
             cache_dir=cache,
             backend="fts5",
@@ -1718,9 +1718,9 @@ class TestSessionEndReferenceDetermination:
         )
 
         session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             session="sess-ref-1",
             cache_dir=cache,
             backend="fts5",
@@ -1745,9 +1745,9 @@ class TestSessionEndReferenceDetermination:
         )
 
         session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             session=None,
             cache_dir=cache,
             backend="fts5",
@@ -1772,9 +1772,9 @@ class TestSessionEndReferenceDetermination:
         )
 
         session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             session="sess-dry",
             cache_dir=cache,
             backend="fts5",
@@ -1805,9 +1805,9 @@ class TestSessionEndReferenceDetermination:
         )
 
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             session="sess-no-transcript",
             cache_dir=cache,
             backend="fts5",
@@ -1842,9 +1842,9 @@ class TestSessionEndRecordsLiveSessionMarker:
         monkeypatch.setattr(transcript_verify, "default_projects_root", lambda: projects_root)
 
         session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             session="sess-marker-1",
             cache_dir=cache,
             backend="fts5",
@@ -1865,9 +1865,9 @@ class TestSessionEndRecordsLiveSessionMarker:
         monkeypatch.setattr(transcript_verify, "default_projects_root", lambda: projects_root)
 
         session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             session="sess-no-transcript-marker",
             cache_dir=cache,
             backend="fts5",
@@ -1891,9 +1891,9 @@ class TestSessionEndRecordsLiveSessionMarker:
         monkeypatch.setattr(transcript_verify, "default_projects_root", lambda: projects_root)
 
         session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             session="sess-marker-dry",
             cache_dir=cache,
             backend="fts5",
@@ -1917,9 +1917,9 @@ class TestSessionEndRecordsLiveSessionMarker:
         monkeypatch.setattr(live_session_guard, "record_session_end", _boom)
 
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             session="sess-marker-boom",
             cache_dir=cache,
             backend="fts5",
@@ -2140,9 +2140,9 @@ class TestSessionEndReferencesOnly:
         assert rc == 0
 
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             session="sess-ro-e",
             cache_dir=cache,
             backend="fts5",
@@ -2376,9 +2376,9 @@ class TestSessionEndLiveness:
             )
 
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -2419,9 +2419,9 @@ class TestSessionEndLiveness:
         push_metrics.record_push(sidecar_record, cache_dir=cache)
 
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
         )
@@ -2439,9 +2439,9 @@ class TestSessionEndLiveness:
         cache = tmp_path / "cache"
 
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
             dry_run=True,
@@ -2726,9 +2726,9 @@ class TestSessionEndDerivedDeadlineGracefulStop:
 
         cache = tmp_path / "cache"
         result = session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=cache,
             backend="fts5",
             max_runtime=derived,

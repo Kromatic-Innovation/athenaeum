@@ -1858,8 +1858,8 @@ class TestLibrarianReceiptsInstrumentation:
         lock = RunLock(tmp_path)
         ctx = _receipts_ctx(tmp_path, {"librarian": {"transcript_receipts_enabled": True}}, lock)
         store = ctx.wiki_root  # a StorageFacade over <root>
-        ctx.knowledge_res = _root_res(store, None, "knowledge_root")
-        ctx.wiki_res = _root_res(store, None, "wiki_root")
+        ctx.knowledge_res = _root_res(store, "knowledge_root")
+        ctx.wiki_res = _root_res(store, "wiki_root")
         ctx.wiki_root = tmp_path / "knowledge" / "wiki"  # the path form a run also carries
         real = tr_mod.write_receipts_for_files
         seen: list[Any] = []

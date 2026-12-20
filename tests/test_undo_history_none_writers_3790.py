@@ -128,7 +128,7 @@ def test_tier3_merge_update_files_restorable_undo(tmp_path: Path) -> None:
         ],
         updated_uids=["a1b2c3d4"],
         escalations=[],
-        wiki_root=wiki,
+        store=wiki,
         index=index,
         config=None,
     )

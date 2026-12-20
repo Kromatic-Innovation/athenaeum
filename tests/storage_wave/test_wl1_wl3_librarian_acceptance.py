@@ -136,7 +136,7 @@ def test_run_acts_as_the_librarian_caller_and_restores_the_ambient_one(
     for name in ("raw", "wiki"):
         (root / name).mkdir(parents=True)
     with acting_as(Caller.system("cli")):
-        rc = librarian.run(raw_root=root / "raw", wiki_root=root / "wiki", knowledge_root=root)
+        rc = librarian.run(raw_store=root / "raw", wiki_store=root / "wiki", store=root)
         assert current_caller() == Caller.system("cli")
     assert rc == 1
     assert seen == ["librarian"]

@@ -91,7 +91,7 @@ def _compile(
         pending_updates=[],
         updated_uids=[],
         escalations=[],
-        wiki_root=wiki,
+        store=wiki,
         index=index,
         config=cfg,
         raw=_raw(tmp_path, content_reader=content_reader),

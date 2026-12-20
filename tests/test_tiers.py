@@ -4727,7 +4727,7 @@ class TestTier3Write:
             pending_updates=pending_updates,
             updated_uids=updated_uids,
             escalations=escalations,
-            wiki_root=wiki_dir,
+            store=wiki_dir,
             index=index,
             config=None,
         )
@@ -4852,7 +4852,7 @@ class TestTier3Write:
             pending_updates=pending_updates,
             updated_uids=updated_uids,
             escalations=escalations,
-            wiki_root=wiki_dir,
+            store=wiki_dir,
             index=index,
             config=None,
         )
@@ -5393,7 +5393,7 @@ class TestTier3Provenance:
             pending_updates=pending_updates,
             updated_uids=updated_uids,
             escalations=escalations,
-            wiki_root=wiki_dir,
+            store=wiki_dir,
             index=index,
             config=None,
         )

@@ -410,7 +410,7 @@ class TestTier3WriteAtomicity:
             pending_updates=pending_updates,
             updated_uids=updated_uids,
             escalations=escalations,
-            wiki_root=wiki,
+            store=wiki,
             index=index,
             config=None,
         )
