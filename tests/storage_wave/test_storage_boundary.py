@@ -1123,10 +1123,20 @@ def test_storage_route_resolvers_are_called_only_from_the_resolver() -> None:
     for path in sorted(SRC.rglob("*.py")):
         if path == resolver:
             continue
-        hit = sorted(
-            _called_or_imported_names(ast.parse(path.read_text(encoding="utf-8")))
-            & _ROUTE_RESOLVER_FUNCS
-        )
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if path.name == "config.py":
+            # ``config`` offers the names ``storage_settings`` defines under their old
+            # address (athenaeum#3342); that re-export import is not a second reader.
+            # A call in ``config`` still counts.
+            tree.body = [
+                node
+                for node in tree.body
+                if not (
+                    isinstance(node, ast.ImportFrom)
+                    and node.module == "athenaeum.storage_settings"
+                )
+            ]
+        hit = sorted(_called_or_imported_names(tree) & _ROUTE_RESOLVER_FUNCS)
         if hit:
             offenders.append((path.name, hit))
     assert not offenders, offenders

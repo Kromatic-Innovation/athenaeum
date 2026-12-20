@@ -406,6 +406,7 @@ storage.vault_records 3 storage
 storage.wiki_dir 3 storage
 storage_migrate 6 routines
 storage_move 6 routines
+storage_settings 1 settings
 storage_status 7 orchestration
 store_access 3 access
 store_access_check 3 access

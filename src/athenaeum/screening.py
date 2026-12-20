@@ -48,42 +48,28 @@ content itself. :func:`is_medical` is the underlying boolean predicate.
 
 **Factoring rule:** this module owns intake-side CLASSIFICATION only — it
 never writes the stamped label to disk (the ``remember()`` write path does
-that) and never decides the config schema (:mod:`athenaeum.config` owns
-``resolve_screening``, the sibling function this module's ``screening`` dict
-comes from).
+that) and never decides the config schema (:mod:`athenaeum.storage_settings`
+owns ``resolve_screening``, the sibling function this module's ``screening``
+dict comes from; :mod:`athenaeum.config` still offers it).
 
-**Layering:** L3 service. Module scope imports only stdlib (``re``) — no
-athenaeum imports at all. This is deliberate: :mod:`athenaeum.config` (L2)
-imports THIS module (``athenaeum.screening``) via a deferred, function-local
-import inside :func:`athenaeum.config.resolve_screening` — a module-scope
-import the other direction would be an L2-importing-L3 cycle. Reached from
-the ``remember()`` write path (L4) through that same config seam.
+**Layering:** policy (tier 2). It imports :data:`_ACCESS_RANK`,
+:data:`VALID_MEDICAL_ACTIONS` and :class:`ScreeningConfigError` from
+:mod:`athenaeum.storage_settings` (tier 1, settings), where
+``resolve_screening`` validates against them; they moved there from this
+module so that no settings module imports this one (athenaeum#3342). This
+module still offers all three. Reached from the ``remember()`` write path
+through that config seam.
 """
 
 from __future__ import annotations
 
 import re
 
-# Access levels ordered least → most restrictive (issue athenaeum#312). Only ``open``
-# is world-readable; ``internal``/``confidential``/``personal`` are all
-# owner-only for a restricted caller, so the ordering is used purely to
-# guarantee the screener never *downgrades* an already-restrictive label.
-# A literal on purpose: this module imports nothing from the package at module
-# scope (``config`` reaches it through a deferred import), so it cannot import
-# ``models.ACCESS_LEVELS``. ``tests/test_access_levels_single_definition.py``
-# binds this dict to that tuple (athenaeum#3159).
-_ACCESS_RANK: dict[str, int] = {
-    "open": 0,
-    "internal": 1,
-    "confidential": 2,
-    "personal": 3,
-}
-
-VALID_MEDICAL_ACTIONS = ("off", "label_restrict", "drop")
-
-
-class ScreeningConfigError(ValueError):
-    """Raised when the ``screening:`` config block is invalid or unsupported."""
+from athenaeum.storage_settings import (
+    _ACCESS_RANK,
+    VALID_MEDICAL_ACTIONS,
+    ScreeningConfigError,
+)
 
 
 def more_restrictive(a: str, b: str) -> str:

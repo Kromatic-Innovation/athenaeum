@@ -298,7 +298,7 @@ src/athenaeum/search.py::VectorBackend.query
 # which embedding model the recall path uses
 src/athenaeum/config.py::resolve_embedding_model
 # which reasoning screens run
-src/athenaeum/config.py::resolve_screening
+src/athenaeum/storage_settings.py::resolve_screening
 # which index answers a recall
 src/athenaeum/recall_settings.py::resolve_search_backend
 # the recall relevance floor
