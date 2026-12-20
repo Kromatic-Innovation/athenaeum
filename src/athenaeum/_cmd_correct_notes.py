@@ -166,7 +166,7 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
     if refused is not None:
         return refused
     store = facade_for(knowledge_root, cfg)  # the page and ledger writes run under this store
-    lock = _acquire_or_exit(knowledge_root, args, cfg)
+    lock = _acquire_or_exit(storage.as_store(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
     try:

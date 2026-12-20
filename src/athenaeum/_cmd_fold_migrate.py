@@ -49,7 +49,7 @@ def cmd_fold_migrate(args: argparse.Namespace) -> int:
     if args.restore or args.apply:
         # Both modes rewrite pages and the archive: hold the run lock so a nightly run
         # cannot write between this command's reads and its writes.
-        lock = _acquire_or_exit(wiki_root.parent, args)
+        lock = _acquire_or_exit(storage.as_store(wiki_root.parent), args)
         if isinstance(lock, int):
             return lock
         try:

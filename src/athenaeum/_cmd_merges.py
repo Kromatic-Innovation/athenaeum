@@ -1009,7 +1009,7 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
         # mutating command returns. `_acquire_or_exit` is that standard path:
         # it prints the holder to stderr and returns 75 on contention,
         # BEFORE any write is attempted.
-        lock = _acquire_or_exit(knowledge_root, args, config)
+        lock = _acquire_or_exit(storage.as_store(knowledge_root), args, config)
         if isinstance(lock, int):
             return lock
         try:

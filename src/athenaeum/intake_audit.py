@@ -179,7 +179,7 @@ def find_unclaimed_raw_files(
         config = load_config(knowledge_root)
 
     non_intake = resolve_non_intake_sources(config)
-    exempt_refs = load_exempt(store if store is not None else knowledge_root)
+    exempt_refs = load_exempt(storage.as_store(store if store is not None else knowledge_root))
     indexed_roots = {
         _resolved(p) for p in resolve_extra_intake_roots(knowledge_root, config=config)
     }

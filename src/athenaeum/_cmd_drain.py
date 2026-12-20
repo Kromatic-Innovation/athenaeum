@@ -115,7 +115,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
         _refuse_external_wiki_root,
     )
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, discover_raw_files
-    from athenaeum.storage import content_reader_for, facade_for, load_config
+    from athenaeum.storage import as_store, content_reader_for, facade_for, load_config
 
     knowledge_root = (args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT).expanduser()
     raw_root = (args.raw_root or (knowledge_root / "raw")).expanduser()
@@ -213,7 +213,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
             )
             return 1
 
-    lock = _acquire_or_exit(knowledge_root, args, config)
+    lock = _acquire_or_exit(as_store(knowledge_root), args, config)
     if isinstance(lock, int):
         return lock
     try:

@@ -140,7 +140,8 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         return 2 if (report.kill or report.routed_off_corpus) else 0
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
-    lock = _acquire_or_exit(opened if opened is not None else knowledge_root, args, cfg)
+    lock_store = opened if opened is not None else as_store(knowledge_root)
+    lock = _acquire_or_exit(lock_store, args, cfg)
     if isinstance(lock, int):
         return lock
     try:
@@ -155,7 +156,7 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
                 f"\n  archived {len(report.kill)} page(s), routed "
                 f"{len(report.routed_off_corpus)} page(s) off-corpus; committed."
             )
-            rebuild_recall_index(knowledge_root, cfg, args)
+            rebuild_recall_index(lock_store, cfg, args)
         else:
             print("\n  nothing archived or routed.")
         return 0
