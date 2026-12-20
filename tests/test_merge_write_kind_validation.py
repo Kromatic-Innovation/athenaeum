@@ -45,16 +45,6 @@ def _wiki_store(wiki: Path) -> Any:
     return resolve_store_arg(wiki, "wiki_root").store
 
 
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
-    from athenaeum.storage import facade_for
-
-    assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
-
-
 def _write_wiki_page(path: Path, *, name: str, body: str = "body\n") -> None:
     path.write_text(
         "---\n" f"name: {name}\n" "type: concept\n" "---\n" f"{body}",

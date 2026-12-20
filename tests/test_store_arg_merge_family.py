@@ -9,6 +9,7 @@ the same result. The legacy keyword (``wiki_root=`` / ``knowledge_root=``) is co
 from __future__ import annotations
 
 import json
+import subprocess
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -160,7 +161,10 @@ def test_pending_merges_lookups(store: Any, wiki: Path) -> None:
         ["src.md"], store=store, disposition="Retired", ts="2026-01-01", detail="d"
     )
     assert trailer.endswith("**Retired**: 2026-01-01 — d\n")
-    assert pm._find_git_repo(store) in (None, Path(wiki).parent, Path(wiki))
+    # Not a git repository yet: no repo; once the store's root is one, that root.
+    assert pm._find_git_repo(store) is None
+    subprocess.run(["git", "init", "-q", str(wiki.parent)], check=True)
+    assert pm._find_git_repo(store) == wiki.parent.resolve()
     assert pm._list_files(wiki, recursive=False) == sorted([target, src])
 
 

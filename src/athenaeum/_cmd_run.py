@@ -421,7 +421,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             # librarian.verdict_ledger_enabled is on.
             lock=lock,
         )
-        refresh_index_after_run(storage.as_store(knowledge_root), cache_dir, wiki=args.wiki_root)
+        refresh_index_after_run(storage.as_store(knowledge_root), cache_dir, wiki=wiki_root)
         _purge_undo_area(storage.as_store(knowledge_root), cache_dir)
         return rc
     finally:
