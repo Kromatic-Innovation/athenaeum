@@ -1053,16 +1053,15 @@ def _evaluate_ingest_trigger(
         raw_res = storage.merge_legacy(res.store, kind="raw_root")
     else:
         raw_res = storage.merge_legacy(raw_store, kind="raw_root", raw_root=raw_root)
-    raw_arg: storage.StoreArg = (
-        raw_res.store
-        if raw_res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else raw_res.store.directory("raw", location=raw_res.location)
-    )
     knowledge_dir = res.store.directory()
     quiesce_state = read_quiesce_state(knowledge_dir)
     reader = content_reader_for(knowledge_dir, config)
-    backlog_files = len(discover_raw_files(raw_arg, config, reader=reader))
-    backlog_bytes = discover_raw_backlog_bytes(raw_arg, config, reader=reader)
+    backlog_files = len(
+        discover_raw_files(raw_res.store, config, reader=reader, location=raw_res.location)
+    )
+    backlog_bytes = discover_raw_backlog_bytes(
+        raw_res.store, config, reader=reader, location=raw_res.location
+    )
     stamp_path = resolve_cache_dir(cache_dir) / REASONING_TRIGGER_STAMP_NAME
     last_run = _load_timestamp_stamp(stamp_path)
     since_last_run = (

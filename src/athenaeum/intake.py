@@ -171,17 +171,14 @@ def _resolved(path: Path) -> Path:
 
 
 def _raw_view(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
 ) -> storage.DirView:
     """A view of the raw tree. A scope directory under an intake root is ordinarily a
     symlink into the Claude Code projects directory: the view follows links that lead
     there, and only there."""
-    raw_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="raw_root", raw_root=raw_root),
-        "raw_root",
-    )
+    raw_dir = store.directory("raw", location=location)
     return storage.dir_view(raw_dir, external_roots=[default_projects_root()])
 
 
@@ -597,10 +594,8 @@ _AUTO_MEMORY_SKIP_NAMES: frozenset[str] = frozenset({"MEMORY.md"})
 
 
 def _raise_if_knowledge_root_is_actually_raw_root(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     config: dict[str, object] | None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> None:
     """Raise ``ValueError`` naming ``knowledge_root`` when *knowledge_root*
     looks like it is actually ``knowledge_root/raw`` -- the raw-intake
@@ -627,10 +622,7 @@ def _raise_if_knowledge_root_is_actually_raw_root(
     configured" empty-list return -- this guard flags a *positive* sign of
     misuse, never the mere absence of one.
     """
-    knowledge_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-        "knowledge_root",
-    )
+    knowledge_dir = store.directory()
     resolved_config = config if config is not None else load_config(knowledge_dir)
     recall_cfg = resolved_config.get("recall") if isinstance(resolved_config, dict) else None
     raw_entries = recall_cfg.get("extra_intake_roots") if isinstance(recall_cfg, dict) else None
@@ -655,10 +647,10 @@ def _raise_if_knowledge_root_is_actually_raw_root(
 
 
 def _raise_if_raw_root_is_actually_knowledge_root(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     param_name: str,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
 ) -> None:
     """Raise ``ValueError`` naming *param_name* when *raw_root* is not a
     plausible raw-intake root but the knowledge root one level up instead
@@ -680,10 +672,7 @@ def _raise_if_raw_root_is_actually_knowledge_root(
     empty-backlog call that existing callers rely on returning ``[]``,
     never raising.
     """
-    raw_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="raw_root", raw_root=raw_root),
-        "raw_root",
-    )
+    raw_dir = store.directory("raw", location=location)
     if not _is_dir(raw_dir):
         return
     for marker in ("wiki", "raw"):
@@ -761,14 +750,13 @@ def _record_recovery_yield(
 
 
 def discover_auto_memory_files(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     config: dict[str, object] | None = None,
     projects_root: Path | None = None,
     lock: RunLock | None = None,
     staged_import: bool = False,
     *,
     reader: ContentReader,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> list[AutoMemoryFile]:
     """Find all auto-memory intake files under ``raw/auto-memory/<scope>/``.
 
@@ -786,9 +774,9 @@ def discover_auto_memory_files(
     The ``_unscoped/`` directory is included as a scope alongside named
     scopes — its files are first-class memories, not metadata.
 
-    ``knowledge_root`` must be the KNOWLEDGE root (the parent of ``wiki/``
-    and ``raw/``), never ``raw_root`` itself -- the two are adjacent,
-    type-identical :class:`Path` values, and passing the wrong one used to
+    *store*'s knowledge root must be the KNOWLEDGE root (the parent of ``wiki/``
+    and ``raw/``), never the raw root itself -- the two are adjacent
+    folders, and a store built over the wrong one used to
     fail open (issue athenaeum#1134): it silently returned ``[]``, reading
     exactly like a truthful "nothing here" instead of the caller error it
     is. When the ordinary resolution finds no extra intake roots, this
@@ -799,7 +787,7 @@ def discover_auto_memory_files(
 
     ``config`` distinguishes two DIFFERENT callers (issue athenaeum#1134 AC3):
 
-    - ``config=None`` (the default) loads ``knowledge_root``'s
+    - ``config=None`` (the default) loads the store's
       ``athenaeum.yaml`` merged with the code defaults (see
       :func:`athenaeum.storage.load_config`) -- the default
       ``recall.extra_intake_roots`` is ``["raw/auto-memory"]``, so a caller
@@ -856,25 +844,14 @@ def discover_auto_memory_files(
     it is left out of the recovery-yield denominator (``uncited``). A
     RECOVERED one still counts, so a genuine recovery is still credited.
     """
-    if store is None and knowledge_root is None:
-        knowledge_dir = Path.home() / "knowledge"
-    else:
-        knowledge_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root),
-            "knowledge_root",
-        )
+    knowledge_dir = store.directory()
 
     # resolve_extra_intake_roots returns absolute paths for every
     # configured intake root; in the default config the only entry is
     # raw/auto-memory but callers can configure more, so we iterate all.
     roots = resolve_extra_intake_roots(knowledge_dir, config=config)
     if not roots:
-        if store is None and knowledge_root is None:
-            _raise_if_knowledge_root_is_actually_raw_root(knowledge_dir, config)
-        else:
-            _raise_if_knowledge_root_is_actually_raw_root(
-                store, config, knowledge_root=knowledge_root
-            )
+        _raise_if_knowledge_root_is_actually_raw_root(store, config)
         # Issue athenaeum#1453: this pass recovered nothing because there was
         # nothing to scan -- which is a truthful reading (`uncited=0` evaluates
         # to "no-data", never a breach), and recording it is what stops a
@@ -1291,10 +1268,10 @@ def _discover_raw_files_in_dir(
 
 
 def store_raw_dir(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     store_id: str,
     *,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
 ) -> Path:
     """The raw intake directory of store *store_id*: ``raw/_stores/<store_id>/``.
 
@@ -1303,19 +1280,16 @@ def store_raw_dir(
     compiles. Raises ``ValueError`` for a *store_id* that is not a valid one, so
     a caller can never build a path out of an arbitrary name.
     """
-    raw_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="raw_root", raw_root=raw_root),
-        "raw_root",
-    )
+    raw_dir = store.directory("raw", location=location)
     if not is_store_id(store_id):
         raise ValueError(f"not a store id: {store_id!r}")
     return raw_dir / STORE_RAW_DIRNAME / store_id
 
 
 def discover_store_raw_dirs(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
 ) -> tuple[dict[str, Path], list[str]]:
     """``({store_id: directory}, [invalid directory names])`` under ``raw/_stores/``.
 
@@ -1323,10 +1297,7 @@ def discover_store_raw_dirs(
     element) and never read; a stray file directly under ``_stores`` is ignored.
     Sorted, so the answer does not depend on directory order.
     """
-    raw_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="raw_root", raw_root=raw_root),
-        "raw_root",
-    )
+    raw_dir = store.directory("raw", location=location)
     stores: dict[str, Path] = {}
     invalid: list[str] = []
     base = raw_dir / STORE_RAW_DIRNAME
@@ -1341,20 +1312,18 @@ def discover_store_raw_dirs(
 
 
 def _knowledge_arg(
-    store: Any, res: storage.Resolved, raw_dir: Path, store_root: Path
+    store: storage.StorageFacade, location: str | None, raw_dir: Path, store_root: Path
 ) -> Any:
-    """What a function that resolved its raw root to *res* hands a reader of the knowledge
-    root (athenaeum#3919): the store the caller passed when it names the default raw
-    directory and is rooted at the knowledge root (*store_root*, its folder, is the
-    directory above *raw_dir*), so the read crosses no path seam; otherwise the directory
-    above *raw_dir*, because a raw path alone resolves to a store rooted at the raw
-    directory, not at the knowledge root (``compiled-exempt.json`` lives at the root), and
-    a surface's parent is not the store's root either."""
-    if (
-        store is not None
-        and res.store is store
-        and res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        and _same_directory(store_root, raw_dir.parent)
+    """What a function that reads the raw directory *raw_dir* of *store* at *location*
+    hands a reader of the knowledge root (athenaeum#3919): *store* itself when *location*
+    is its default one and the store is rooted at the directory above *raw_dir* (*store_root*
+    is its folder), so the
+    read crosses no path seam; otherwise the directory above *raw_dir*, because a raw
+    path alone resolves to a store rooted at the raw directory, not at the knowledge root
+    (``compiled-exempt.json`` lives at the root), and a surface's parent is not the
+    store's root either."""
+    if location in (None, storage.DEFAULT_ADAPTER_NAME) and _same_directory(
+        store_root, raw_dir.parent
     ):
         return store
     return raw_dir.parent
@@ -1367,12 +1336,12 @@ def _same_directory(left: Path, right: Path) -> bool:
 
 
 def discover_raw_files(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None = None,
     *,
     reader: ContentReader,
     unsupported: list[str] | None = None,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
 ) -> list[RawFile]:
     """Find all raw intake files, sorted by timestamp.
 
@@ -1442,23 +1411,22 @@ def discover_raw_files(
     pre-athenaeum#974 behaviour, it only stops this issue's new code from
     reaching into a tree a sibling function already owns.
 
-    ``raw_root`` must be the raw-intake root (``knowledge_root / "raw"``),
-    never ``knowledge_root`` itself -- issue athenaeum#1134: the two are
-    adjacent, type-identical :class:`Path` values, and passing
-    ``knowledge_root`` here used to silently mis-scan ``wiki/`` and
-    ``raw/`` as if they were ordinary source directories rather than
-    raising. Raises ``ValueError`` naming ``raw_root`` when *raw_root*
+    The raw intake read is *store*'s raw directory (the raw directory of the
+    surface at *location*, when that is not its default one). It must be the
+    raw-intake root (``knowledge_root / "raw"``), never the knowledge root itself --
+    issue athenaeum#1134: a store built over the wrong folder used to silently mis-scan
+    ``wiki/`` and ``raw/`` as if they were ordinary source directories rather than
+    raising. Raises ``ValueError`` naming ``raw_root`` when that directory
     exists and has a ``wiki/`` or ``raw/`` child of its own (see
     :func:`_raise_if_raw_root_is_actually_knowledge_root`) -- the shape
     only the knowledge root, never a genuine raw root, ever has.
     """
-    res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
-    raw_dir = storage.legacy_path(res, "raw_root")
+    raw_dir = store.directory("raw", location=location)
     files: list[RawFile] = []
-    raw_view = _raw_view(store, raw_root=raw_root)
+    raw_view = _raw_view(store, location=location)
     if not raw_view.present():
         return files
-    _raise_if_raw_root_is_actually_knowledge_root(store, param_name="raw_root", raw_root=raw_root)
+    _raise_if_raw_root_is_actually_knowledge_root(store, param_name="raw_root", location=location)
 
     non_intake = resolve_non_intake_sources(config)
     raw_file_max_bytes = resolve_raw_file_max_bytes(config)
@@ -1469,7 +1437,7 @@ def discover_raw_files(
     # the entity loop, the drain backlog count and `status` alike, without
     # touching a single caller. Fails open to an empty set.
     exempt_refs = load_exempt(
-        storage.as_store(_knowledge_arg(store, res, raw_dir, res.store.directory()))
+        storage.as_store(_knowledge_arg(store, location, raw_dir, store.directory()))
     )
     # Issue athenaeum#974: resolved once, same `raw_root.parent`-as-knowledge-root
     # convention `load_exempt` above already uses in this function -- the
@@ -1651,11 +1619,11 @@ def round_robin_by_source(
 
 
 def discover_shape_rule_extra_intake_files(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None = None,
     *,
     reader: ContentReader,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
 ) -> list[RawFile]:
     """Find raw files one level below each ``recall.extra_intake_roots``
     entry (default ``raw/auto-memory``), for the SHAPE-RULE PHASE only
@@ -1703,23 +1671,22 @@ def discover_shape_rule_extra_intake_files(
     ordinary intake discovery (compile, drain, status, merge, ...) is
     provably unchanged by this function's existence.
 
-    ``raw_root`` must be the raw-intake root, never ``knowledge_root``
-    itself -- same adjacent-wrong-root mistake documented on
+    *store*'s raw directory (at *location*) must be the raw-intake root, never the
+    knowledge root itself -- same adjacent-wrong-root mistake documented on
     :func:`discover_raw_files` (issue athenaeum#1134); raises ``ValueError``
     naming ``raw_root`` under the same condition.
     """
-    res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
-    raw_dir = storage.legacy_path(res, "raw_root")
+    raw_dir = store.directory("raw", location=location)
     files: list[RawFile] = []
-    raw_view = _raw_view(store, raw_root=raw_root)
+    raw_view = _raw_view(store, location=location)
     if not raw_view.present():
         return files
-    _raise_if_raw_root_is_actually_knowledge_root(store, param_name="raw_root", raw_root=raw_root)
+    _raise_if_raw_root_is_actually_knowledge_root(store, param_name="raw_root", location=location)
 
     non_intake = resolve_non_intake_sources(config)
     raw_file_max_bytes = resolve_raw_file_max_bytes(config)
     exempt_refs = load_exempt(
-        storage.as_store(_knowledge_arg(store, res, raw_dir, res.store.directory()))
+        storage.as_store(_knowledge_arg(store, location, raw_dir, store.directory()))
     )
     extra_intake_roots = {
         _resolved(p) for p in resolve_extra_intake_roots(raw_dir.parent, config)
@@ -1747,16 +1714,16 @@ def discover_shape_rule_extra_intake_files(
 
 
 def discover_raw_backlog_bytes(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None = None,
     *,
     reader: ContentReader,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
 ) -> int:
     """Sum on-disk byte size of the pending raw-intake backlog (issue athenaeum#909).
 
     Literal disk bytes, not a cost/token estimate: ``sum(path.stat().st_size
-    for path in discover_raw_files(raw_root, config))``. Companion to
+    for path in discover_raw_files(store, config))``. Companion to
     :func:`discover_raw_files`'s existing file-COUNT backlog usage (``len(...)``,
     e.g. ``drain.py``/``_cmd_drain.py``/``status.py``) — this is the "M bytes"
     half of the athenaeum#909 backlog-depth trigger
@@ -1768,11 +1735,11 @@ def discover_raw_backlog_bytes(
     stat-failure tolerance.
 
     Delegates entirely to :func:`discover_raw_files` for discovery, so the
-    adjacent-wrong-root guard on ``raw_root`` (issue athenaeum#1134) applies
+    adjacent-wrong-root guard on the raw directory (issue athenaeum#1134) applies
     here too, transitively -- no separate check needed.
     """
     total = 0
-    for raw in discover_raw_files(store, config, reader=reader, raw_root=raw_root):
+    for raw in discover_raw_files(store, config, reader=reader, location=location):
         size = local.probe(raw.path).size
         if size is not None:
             total += size
@@ -1780,10 +1747,10 @@ def discover_raw_backlog_bytes(
 
 
 def check_raw_retention(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None = None,
     *,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Report raw-intake files/sources exceeding configured size ceilings
     (issue athenaeum#1269) — detect and report ONLY, never act.
@@ -1826,7 +1793,7 @@ def check_raw_retention(
 
     With BOTH thresholds unset (the default) this returns the all-zero
     summary immediately, without walking the filesystem at all — a fresh
-    install pays no cost for a check it never armed. *raw_root* need not
+    install pays no cost for a check it never armed. the raw directory need not
     exist (mirrors :func:`discover_raw_files`'s tolerance of a
     not-yet-created raw tree): returns the all-zero summary rather than
     raising. Tolerant of a file vanishing mid-walk (race with a concurrent
@@ -1842,18 +1809,12 @@ def check_raw_retention(
     max_source_bytes = resolve_raw_retention_max_source_bytes(config)
     if max_file_bytes is None and max_source_bytes is None:
         return summary
-    try:
-        raw_dir = storage.legacy_path(
-            storage.merge_legacy(store, kind="raw_root", raw_root=raw_root),
-            "raw_root",
-        )
-    except TypeError:  # a root the store seam refuses degrades like a missing raw tree
-        return summary
+    raw_dir = store.directory("raw", location=location)
     # Plain view: ``os.walk`` never entered a symlinked directory, so neither does this.
     raw_view = storage.dir_view(raw_dir)
     if not raw_view.present():
         return summary
-    _raise_if_raw_root_is_actually_knowledge_root(store, param_name="raw_root", raw_root=raw_root)
+    _raise_if_raw_root_is_actually_knowledge_root(store, param_name="raw_root", location=location)
 
     for source in sorted(raw_view.files.dirs()):
         source_total = 0
@@ -1873,12 +1834,12 @@ def check_raw_retention(
 def tier0_passthrough(
     raw: RawFile,
     index: EntityIndex,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     valid_types: list[str],
     dry_run: bool = False,
     *,
     person_registry: "PersonRegistry | None" = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> WikiEntity | None:
     """Promote a pre-structured raw-intake file to wiki/ verbatim.
 
@@ -1905,22 +1866,19 @@ def tier0_passthrough(
     *person_registry* (issue athenaeum#1183, keyword-only, ``None`` default):
     when supplied AND the raw declares ``type: person``, this passthrough
     targets :class:`~athenaeum.person_registry.PersonRegistry` instead of
-    the general *wiki_root*/*index* — the new person page is written under
-    ``person_registry.root`` (which defaults to *wiki_root* itself, see
+    the general wiki/*index* — the new person page is written under
+    ``person_registry.root`` (which defaults to the wiki itself, see
     :func:`athenaeum.config.resolve_person_registry_root`, so an unmigrated
     corpus sees byte-identical placement) and registered into *that*
     registry rather than *index*, so it never gains a NAME-keyed entry in
     *index* (:meth:`~athenaeum.models.EntityIndex.register` also guards this
     independently — see its docstring). ``None`` (every pre-athenaeum#1183
-    caller) leaves a ``type: person`` raw on the ORIGINAL *wiki_root*/*index*
+    caller) leaves a ``type: person`` raw on the ORIGINAL wiki/*index*
     path, byte-for-byte unchanged. No LLM client is imported by this
     function or by :mod:`athenaeum.person_registry`, so this branch cannot
     make a provider call regardless of *person_registry*.
     """
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root),
-        "wiki_root",
-    )
+    wiki_dir = store.directory("wiki", location=location)
     meta, body = parse_frontmatter(raw.content)
     if not meta:
         return None

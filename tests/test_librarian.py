@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.models import RawFile, RawFileTooLargeError
 from athenaeum.storage import load_entity_index
 from tests.test_batch_mode import (
@@ -114,7 +115,7 @@ class TestDiscoverRawFiles:
             "Met with a new prospect about lean coaching.\n"
         )
 
-        files = discover_raw_files(raw, reader=content_reader)
+        files = discover_raw_files(storage.as_store(tmp_path), reader=content_reader)
         sources = {f.source for f in files}
         assert "answers" not in sources
         assert all(f.path.parent.name != "answers" for f in files)
@@ -175,7 +176,7 @@ class TestDiscoverRawFiles:
         )
 
         config = {"librarian": {"non_intake_sources": ["contact-sync"]}}
-        files = discover_raw_files(raw, config, reader=content_reader)
+        files = discover_raw_files(storage.as_store(tmp_path), config, reader=content_reader)
 
         sources = {f.source for f in files}
         assert "contact-sync" not in sources
@@ -186,7 +187,7 @@ class TestDiscoverRawFiles:
 
         # Without the config the same tree yields all three files, proving the
         # exclusion (not some other filter) is what removed them.
-        assert len(discover_raw_files(raw, reader=content_reader)) == 3
+        assert len(discover_raw_files(storage.as_store(tmp_path), reader=content_reader)) == 3
 
     def test_non_intake_sources_tolerates_malformed_config(
         self, tmp_path: Path, content_reader
@@ -211,12 +212,14 @@ class TestDiscoverRawFiles:
             {"librarian": {"non_intake_sources": [None, 7, {}]}},  # no str members
             {"librarian": {"non_intake_sources": ["", "   "]}},  # blank members
         ):
-            files = discover_raw_files(raw, bad, reader=content_reader)
+            files = discover_raw_files(storage.as_store(tmp_path), bad, reader=content_reader)
             assert len(files) == 1, f"malformed config changed discovery: {bad!r}"
 
         # A well-formed list with junk mixed in still honours its string members.
         files = discover_raw_files(
-            raw, {"librarian": {"non_intake_sources": [None, "sessions", 7]}}, reader=content_reader
+            storage.as_store(tmp_path),
+            {"librarian": {"non_intake_sources": [None, "sessions", 7]}},
+            reader=content_reader,
         )
         assert files == []
 
@@ -247,13 +250,19 @@ class TestDiscoverRawFiles:
 
         empty = tmp_path / "empty_raw"
         empty.mkdir()
-        files = discover_raw_files(empty, reader=content_reader)
+        empty_res = storage.resolve_store_arg(empty, "raw_root")
+        files = discover_raw_files(
+            empty_res.store, reader=content_reader, location=empty_res.location
+        )
         assert files == []
 
     def test_nonexistent_dir(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        files = discover_raw_files(tmp_path / "does_not_exist", reader=content_reader)
+        missing_res = storage.resolve_store_arg(tmp_path / "does_not_exist", "raw_root")
+        files = discover_raw_files(
+            missing_res.store, reader=content_reader, location=missing_res.location
+        )
         assert files == []
 
     def test_characterization_md_corpus_unchanged_by_jsonl_widening(

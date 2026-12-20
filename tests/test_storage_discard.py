@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import pii
+from athenaeum import pii, storage
 from athenaeum.corrections import (
     build_ledger_record,
     process_batch_file,
@@ -198,7 +198,7 @@ def _batch_compile(tmp_path: Path, cfg: dict[str, Any], raw_text: str, content_r
     from athenaeum.intake import discover_raw_files
 
     process_batch_run(
-        discover_raw_files(knowledge / "raw", reader=content_reader),
+        discover_raw_files(storage.as_store(knowledge), reader=content_reader),
         load_entity_index(wiki, reader=content_reader),
         resolve_store_arg(wiki, "wiki_root").store,
         _FakeClient(lambda params: "[]", allow_sync=False),

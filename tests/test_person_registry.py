@@ -54,6 +54,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.identity_resolution import resolve_person_mention
 from athenaeum.intake import tier0_passthrough
 from athenaeum.librarian import process_one, tier0_handle_upsert
@@ -292,7 +293,15 @@ class TestAC3TierZeroNoLLM:
             content_reader=content_reader,
         )
 
-        entity = tier0_passthrough(raw, index, wiki, ["person"], person_registry=registry)
+        wiki_res = storage.resolve_store_arg(wiki, "wiki_root")
+        entity = tier0_passthrough(
+            raw,
+            index,
+            wiki_res.store,
+            ["person"],
+            person_registry=registry,
+            location=wiki_res.location,
+        )
         assert entity is not None
         assert entity.type == "person"
 
@@ -324,7 +333,15 @@ class TestAC3TierZeroNoLLM:
             "aliases:\n  - AZ\n  - Ali\n---\n\n# Alice Zhang\n\nProduct lead.\n",
             content_reader=content_reader,
         )
-        entity = tier0_passthrough(raw, index, wiki, ["person"], person_registry=registry)
+        wiki_res = storage.resolve_store_arg(wiki, "wiki_root")
+        entity = tier0_passthrough(
+            raw,
+            index,
+            wiki_res.store,
+            ["person"],
+            person_registry=registry,
+            location=wiki_res.location,
+        )
         assert entity is not None
 
         # Same in-memory registry object, no reload from disk -- proves the
@@ -346,7 +363,14 @@ class TestAC3TierZeroNoLLM:
             "# Alice Zhang\n\nProduct lead.\n",
             content_reader=content_reader,
         )
-        entity = tier0_passthrough(raw, index, wiki, ["person"])
+        wiki_res = storage.resolve_store_arg(wiki, "wiki_root")
+        entity = tier0_passthrough(
+            raw,
+            index,
+            wiki_res.store,
+            ["person"],
+            location=wiki_res.location,
+        )
         assert entity is not None
         assert (wiki / "person1a-alice-zhang.md").exists()
         assert index.get_by_uid("person1a") is not None

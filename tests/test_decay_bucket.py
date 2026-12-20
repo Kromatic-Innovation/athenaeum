@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
+from athenaeum import storage
 from athenaeum.config import resolve_decay_horizon_days
 from athenaeum.intake import discover_auto_memory_files
 from athenaeum.mcp_server import (
@@ -113,20 +114,20 @@ class TestAutoMemoryFileBucket:
 
     def test_bucket_propagates_from_frontmatter(self, tmp_path: Path, content_reader) -> None:
         self._write_member(tmp_path, bucket="daily")
-        files = discover_auto_memory_files(tmp_path, reader=content_reader)
+        files = discover_auto_memory_files(storage.as_store(tmp_path), reader=content_reader)
         assert len(files) == 1
         assert files[0].bucket == "daily"
 
     def test_unset_bucket_is_empty_string(self, tmp_path: Path, content_reader) -> None:
         self._write_member(tmp_path, bucket=None)
-        files = discover_auto_memory_files(tmp_path, reader=content_reader)
+        files = discover_auto_memory_files(storage.as_store(tmp_path), reader=content_reader)
         assert len(files) == 1
         assert files[0].bucket == ""
 
     def test_invalid_on_disk_bucket_fails_open(self, tmp_path: Path, content_reader) -> None:
         # A hand-edited/corrupted bucket must not crash discovery.
         self._write_member(tmp_path, bucket="monthly")
-        files = discover_auto_memory_files(tmp_path, reader=content_reader)
+        files = discover_auto_memory_files(storage.as_store(tmp_path), reader=content_reader)
         assert len(files) == 1
         assert files[0].bucket == ""
 

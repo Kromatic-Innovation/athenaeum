@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import models
+from athenaeum import models, storage
 from athenaeum.models import (
     AutoMemoryFile,
     EntityIndex,
@@ -341,7 +341,12 @@ def test_a_declared_symlinked_scope_is_read_through_the_store(
     monkeypatch.setattr(local.Export, "read", spy)
     reader = store.content_reader()
     # The listing follows a scope link only into the projects directory it is given.
-    found = discover_auto_memory_files(root, config, projects_root=outside.parent, reader=reader)
+    found = discover_auto_memory_files(
+        storage.as_store(root),
+        config,
+        projects_root=outside.parent,
+        reader=reader,
+    )
     assert [(f.origin_scope, f.path.name) for f in found] == [("proj", "feedback_note.md")]
     assert found[0].content == "remembered"
     # Both spellings of the file (through the link, and the outside folder) are the

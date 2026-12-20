@@ -108,7 +108,6 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
-from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.compiled_exempt import mark_exempt
 from athenaeum.config import (
@@ -2021,13 +2020,6 @@ def run_shape_rule_phase(
     knowledge_path = knowledge_store.directory()
     wiki_store = wiki_store if wiki_store is not None else knowledge_store
     raw_store = raw_store if raw_store is not None else knowledge_store
-    # What the raw discovery is handed: the knowledge store when the raw directory is its
-    # own default one (no path seam crossed), else the directory itself.
-    raw_arg: Any = (
-        knowledge_store
-        if raw_store is knowledge_store and raw_location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else raw_store.directory("raw", location=raw_location)
-    )
     rules, load_errors = load_rules(knowledge_store)
     summary["rules_loaded"] = len(rules)
     summary["rules_skipped_malformed"] = len(load_errors)
@@ -2059,8 +2051,10 @@ def run_shape_rule_phase(
     candidates: list[tuple[RawFile, bool]] = [
         (r, False)
         for r in (
-            discover_raw_files(raw_arg, config, reader=reader)
-            + discover_shape_rule_extra_intake_files(raw_arg, config, reader=reader)
+            discover_raw_files(raw_store, config, reader=reader, location=raw_location)
+            + discover_shape_rule_extra_intake_files(
+                raw_store, config, reader=reader, location=raw_location
+            )
         )
     ]
     if unclaimed_candidates:

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.storage import as_store, facade_for
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
@@ -233,7 +234,10 @@ class TestDiscoverAutoMemoryFiles:
     def test_discovers_files_across_scopes(self, auto_memory_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         # voltaire: 5 project + 1 typo clone = 6
         # _unscoped: 2 feedback
         # some-scope: user + reference + Recall = 3
@@ -248,7 +252,10 @@ class TestDiscoverAutoMemoryFiles:
     ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         names = {f.path.name for f in files}
         # Dedup is C2's job — the ingest path must surface the typo
         # as its own record.
@@ -258,13 +265,19 @@ class TestDiscoverAutoMemoryFiles:
     def test_memory_md_excluded(self, auto_memory_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         assert not any(f.path.name == "MEMORY.md" for f in files)
 
     def test_migration_log_excluded(self, auto_memory_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         assert not any(f.path.name == "_migration-log.jsonl" for f in files)
         # And it wasn't somehow reinterpreted as a scope dir:
         assert "_migration-log.jsonl" not in {f.origin_scope for f in files}
@@ -272,7 +285,10 @@ class TestDiscoverAutoMemoryFiles:
     def test_unscoped_is_included(self, auto_memory_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         unscoped = [f for f in files if f.origin_scope == "_unscoped"]
         assert len(unscoped) == 2
 
@@ -283,7 +299,10 @@ class TestDiscoverAutoMemoryFiles:
     ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         unscoped = {f.path.name: f for f in files if f.origin_scope == "_unscoped"}
         # _unscoped files have originSessionId populated even though the
         # scope itself is _unscoped — the AC from the issue body
@@ -294,7 +313,10 @@ class TestDiscoverAutoMemoryFiles:
     def test_scope_preserved_verbatim(self, auto_memory_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         scopes = {f.origin_scope for f in files}
         # Scope dirname is the canonical identifier — path-hash kept
         # in full, not normalized.
@@ -309,7 +331,10 @@ class TestDiscoverAutoMemoryFiles:
     ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         by_name = {f.path.name: f for f in files}
         assert by_name["project_voltaire_part0.md"].memory_type == "project"
         assert by_name["feedback_unscoped_rule_a.md"].memory_type == "feedback"
@@ -321,7 +346,10 @@ class TestDiscoverAutoMemoryFiles:
     def test_frontmatter_fields_preserved(self, auto_memory_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         by_name = {f.path.name: f for f in files}
         ref = by_name["reference_sentry_projects.md"]
         assert ref.sources == ["sentry.io"]
@@ -330,7 +358,10 @@ class TestDiscoverAutoMemoryFiles:
     def test_entity_schema_file_ignored(self, auto_memory_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         # The planted 20260422T120000Z-a1b2c3d4.md must NOT appear —
         # it doesn't match AUTO_MEMORY_FILE_RE. The entity-intake path
         # owns those files; auto-memory must not poach them.
@@ -344,7 +375,7 @@ class TestDiscoverAutoMemoryFiles:
         # must return an empty list, not crash.
         bare = tmp_path / "bare"
         bare.mkdir()
-        assert discover_auto_memory_files(bare, reader=content_reader) == []
+        assert discover_auto_memory_files(storage.as_store(bare), reader=content_reader) == []
 
 
 # ---------------------------------------------------------------------------
@@ -356,7 +387,10 @@ class TestAutoMemoryRecord:
     def test_ref_format(self, auto_memory_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         unscoped = [f for f in files if f.origin_scope == "_unscoped"]
         assert unscoped[0].ref.startswith("_unscoped/")
         assert unscoped[0].ref.endswith(".md")
@@ -364,7 +398,10 @@ class TestAutoMemoryRecord:
     def test_content_accessor(self, auto_memory_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         target = next(f for f in files if f.path.name == "project_voltaire_part0.md")
         assert "Body for part 0." in target.content
 
@@ -405,7 +442,7 @@ class TestSelfReferenceLint:
             "  - Other Memory\n",
         )
         with caplog.at_level("WARNING"):
-            files = discover_auto_memory_files(root, reader=content_reader)
+            files = discover_auto_memory_files(storage.as_store(root), reader=content_reader)
         assert len(files) == 1
         assert files[0].refines == ["Other Memory"]
         assert any("refines self" in r.message for r in caplog.records)
@@ -429,7 +466,7 @@ class TestSelfReferenceLint:
             "    reason: real\n",
         )
         with caplog.at_level("WARNING"):
-            files = discover_auto_memory_files(root, reader=content_reader)
+            files = discover_auto_memory_files(storage.as_store(root), reader=content_reader)
         assert len(files) == 1
         assert [s["name"] for s in files[0].supersedes] == ["Other Memory"]
         assert any("supersedes self" in r.message for r in caplog.records)
@@ -735,7 +772,10 @@ class TestAutoMemoryFileSourceFields:
     def test_defaults_to_inferred_when_absent(self, auto_memory_root: Path, content_reader) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(auto_memory_root, reader=content_reader)
+        files = discover_auto_memory_files(
+            storage.as_store(auto_memory_root),
+            reader=content_reader,
+        )
         by_name = {f.path.name: f for f in files}
         # Files without explicit citation provenance default to inferred.
         assert by_name["user_tristan_profile.md"].source_type == "inferred"
@@ -759,7 +799,7 @@ class TestAutoMemoryFileSourceFields:
             "---\nHome address.\n",
             encoding="utf-8",
         )
-        files = discover_auto_memory_files(knowledge_root, reader=content_reader)
+        files = discover_auto_memory_files(storage.as_store(knowledge_root), reader=content_reader)
         assert len(files) == 1
         assert files[0].source_type == "user-stated"
         assert files[0].source_ref == "sess9#turn3"

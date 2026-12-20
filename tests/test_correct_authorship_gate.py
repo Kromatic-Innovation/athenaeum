@@ -38,6 +38,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal, _transcript_authorizes_correct
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
@@ -590,7 +591,7 @@ class TestRecoveredAndPersistedSessionAuthorizesOnNextRun:
         # RunLock (issue athenaeum#2038).
         with RunLock(knowledge_root) as lock:
             discovered = discover_auto_memory_files(
-                knowledge_root, projects_root=pr, lock=lock, reader=content_reader
+                storage.as_store(knowledge_root), projects_root=pr, lock=lock, reader=content_reader
             )
         recovered_names = {am.name: am.origin_session_id for am in discovered}
         assert recovered_names.get("winning") == "sess1"
