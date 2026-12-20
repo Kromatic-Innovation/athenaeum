@@ -174,7 +174,7 @@ def test_several_targets_are_refused_and_nothing_is_written(root: Path) -> None:
 def test_read_entity_returns_sections_only_under_the_flag(root: Path) -> None:
     _write(root)
     cfg = _cfg()
-    shown = read_entity(root, cfg, UID, surface_class="pii", include_excluded=True,
+    shown = read_entity(_store(root), cfg, UID, surface_class="pii", include_excluded=True,
     reader=content_reader_for(root, cfg))
     assert shown is not None
     assert shown.sections == {"test_section": {"k1": {"v": SENTINEL}}}
@@ -182,7 +182,7 @@ def test_read_entity_returns_sections_only_under_the_flag(root: Path) -> None:
     # The record's own fields are untouched by a section (no "sections" data field).
     assert "sections" not in shown.contact
 
-    hidden = read_entity(root, cfg, UID, surface_class="pii", include_excluded=False,
+    hidden = read_entity(_store(root), cfg, UID, surface_class="pii", include_excluded=False,
     reader=content_reader_for(root, cfg))
     assert hidden is not None
     assert hidden.sections == {}

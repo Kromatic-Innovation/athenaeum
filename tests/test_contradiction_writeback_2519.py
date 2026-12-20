@@ -40,7 +40,7 @@ from athenaeum.answers import (
 )
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, EntityAction, RawFile
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import as_store, load_entity_index
 from athenaeum.tiers import (
     MAX_CONFLICTING_CLAIMS_CHARS,
     attach_contradiction_writeback_copy,
@@ -97,7 +97,7 @@ class TestAttachContradictionWritebackCopy:
         attach_contradiction_writeback_copy(
             esc,
             existing_path=page,
-            wiki_root=wiki,
+            store=as_store(wiki.parent),
             observations="Acme pivoted away from fintech.",
             existing_body="Fintech.\n",
         )
@@ -124,7 +124,7 @@ class TestAttachContradictionWritebackCopy:
         attach_contradiction_writeback_copy(
             esc,
             existing_path=page,
-            wiki_root=wiki,
+            store=as_store(wiki.parent),
             observations=huge,
             existing_body=huge,
         )
@@ -168,7 +168,7 @@ class TestRaiseStoresCopyEndToEnd:
         attach_contradiction_writeback_copy(
             esc,
             existing_path=page,
-            wiki_root=wiki,
+            store=as_store(wiki.parent),
             observations=action.observations,
             existing_body=existing_body,
         )

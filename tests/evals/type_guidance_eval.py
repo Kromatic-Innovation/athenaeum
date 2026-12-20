@@ -47,6 +47,7 @@ from typing import Any
 
 from athenaeum import tiers, type_guidance
 from athenaeum.models import EntityAction, TokenUsage, _rates_for_model
+from athenaeum.storage import as_store
 
 ENTITY_TYPE = "preference"
 
@@ -197,7 +198,7 @@ class CountingClient:
 def merge_once(
     client: Any,
     mode: str,
-    wiki_root: Path,
+    wiki: Path,
     body: str,
     observation: str,
     source_ref: str,
@@ -211,7 +212,7 @@ def merge_once(
     action = _action("ingrid-valmar-working-preferences", observation)
     counting = CountingClient(client)
     kwargs = dict(
-        usage=TokenUsage(), wiki_root=wiki_root, target_type=ENTITY_TYPE
+        usage=TokenUsage(), store=as_store(wiki.parent), target_type=ENTITY_TYPE
     )
     if mode == "patch":
         out, esc = tiers.tier3_merge(action, body, source_ref, counting, **kwargs)

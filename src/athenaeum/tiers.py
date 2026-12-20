@@ -403,7 +403,7 @@ _ATTRIBUTED_SCHEMA_FRAGMENTS = ("observation-filter.md", "_entity-template.md")
 
 
 def schema_fragment_state(
-    store: storage.StoreArg = _MISSING, *, wiki_root: storage.LegacyWikiRoot = None
+    store: storage.StorageFacade, *, location: str | None = None
 ) -> dict[str, tuple[str, bool]]:
     """Report the live vs. shipped-default state of each attributed schema fragment.
 
@@ -419,10 +419,7 @@ def schema_fragment_state(
     defaults are read as ``athenaeum.schema`` package resources, the
     same source ``init`` copies out from.
     """
-    _wres = storage.merge_legacy(
-        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
-    )
-    wiki = _wres.store.directory("wiki", location=_wres.location)
+    wiki = store.directory("wiki", location=location)
     schema = dir_view(wiki).schema
     state: dict[str, tuple[str, bool]] = {}
     for fname in _ATTRIBUTED_SCHEMA_FRAGMENTS:
@@ -1026,9 +1023,8 @@ class AddressResolutionOutcome:
 def resolve_address_named_classifications(
     classified: list[ClassifiedEntity],
     *,
-    store: storage.StoreArg | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade,
+    location: str | None = None,
     config: dict[str, Any] | None = None,
     excluded_index: "ExcludedRecordIndex | None" = None,
     entity_index: EntityIndex | None = None,
@@ -1101,9 +1097,9 @@ def resolve_address_named_classifications(
     Args:
         classified: This file's tier-2 classifications, already passed
             through :func:`partition_code_artifact_classifications`.
-        knowledge_root: Root of the knowledge base (parent of ``wiki/``) —
-            threaded straight through to :func:`resolve_handle_query`.
-        wiki_root: The compiled wiki directory — likewise threaded through.
+        store: The store of the knowledge base — threaded straight through to
+            :func:`resolve_handle_query`.
+        location: The wiki surface to look in (``None``: the default wiki).
         config: Resolved ``athenaeum.yaml`` dict, threaded to the lookup.
         excluded_index: An already-built
             :class:`~athenaeum.pii.ExcludedRecordIndex` (issue athenaeum#883),
@@ -1135,34 +1131,13 @@ def resolve_address_named_classifications(
         (one ``(address_or_name, reason)`` tuple per declined classification,
         for a WARNING log line and an escalation).
     """
-    if store is None:
-        # The two old keywords named two directories; each stands for its own kind.
-        if knowledge_root is None or wiki_root is None:
-            raise TypeError("pass a store, or both knowledge_root= and wiki_root=")
-        knowledge = storage.legacy_path(
-            storage.merge_legacy(None, kind="knowledge_root", knowledge_root=knowledge_root),
-            "knowledge_root",
-        )
-        _wres = storage.merge_legacy(
-            None, kind="wiki_root", wiki_root=wiki_root
-        )
-        wiki = _wres.store.directory("wiki", location=_wres.location)
-        # athenaeum#3919: what the identity lookup is handed (the paths, here).
-        knowledge_arg: Any = knowledge
-        wiki_arg: Any = wiki
-    else:
-        if not isinstance(store, storage.StorageFacade):
-            raise TypeError("a path cannot name both the knowledge root and its wiki; pass a store")
-        res = storage.merge_legacy(
-            store, kind="knowledge_root", knowledge_root=knowledge_root, wiki_root=wiki_root
-        )
-        knowledge = storage.legacy_path(res, "knowledge_root")
-        wiki = storage.legacy_path(res, "wiki_root")
-        # athenaeum#3919: the store itself, except a wiki that is a surface's root.
-        knowledge_arg = res.store
-        wiki_arg = (
-            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki
-        )
+    # athenaeum#3919: the store itself names the wiki, except a surface's root, which is
+    # handed on as its directory.
+    wiki_arg: Any = (
+        store
+        if location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else store.directory("wiki", location=location)
+    )
     from athenaeum.identity_resolution import carries_email_shape, sole_email_token
 
     kept: list[ClassifiedEntity] = []
@@ -1198,7 +1173,7 @@ def resolve_address_named_classifications(
         # path that would discard them; resolution semantics are identical
         # either way.
         resolution = resolve_handle_query(
-            storage.as_store(knowledge_arg),
+            store,
             wiki_arg,
             address,
             with_pii=False,
@@ -1293,11 +1268,11 @@ class _ShortNameMatch(NamedTuple):
 
 
 def _find_short_name_matches(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     token: str,
     *,
     entity_type: str | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[_ShortNameMatch]:
     """Every LIVE page whose ``name:`` or an ``aliases:`` entry matches *token*
     (issue athenaeum#2527).
@@ -1310,7 +1285,7 @@ def _find_short_name_matches(
     name this guard would otherwise have escalated and a name/alias already
     on disk are judged equal under exactly one rule.
 
-    A full ``wiki_root.glob("*.md")`` scan, not an
+    A full scan of the wiki's top-level pages, not an
     :class:`~athenaeum.models.EntityIndex` lookup, DELIBERATELY: ``EntityIndex
     ._by_name`` is a dict keyed by lower-cased name/alias — last write wins
     per key (:meth:`~athenaeum.models.EntityIndex._apply_record`) — so two
@@ -1357,10 +1332,7 @@ def _find_short_name_matches(
 
     Returns matches sorted by path, for determinism.
     """
-    _wres = storage.merge_legacy(
-        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
-    )
-    wiki = _wres.store.directory("wiki", location=_wres.location)
+    wiki = store.directory("wiki", location=location)
     token_key = token.strip().lower()
     entity_type_key = entity_type.strip().lower() if entity_type else ""
     read_keys = EntityIndex._INDEX_KEYS | {"status", "folded_into"}
@@ -1569,18 +1541,12 @@ class RetiredNameRecord:
     demoted_on: str
 
 
-def _retired_names_path(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> Path:
-    _wres = storage.merge_legacy(
-        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
-    )
-    _wiki = _wres.store.directory("wiki", location=_wres.location)
-    return _wiki / _RETIRED_NAMES_FILENAME
+def _retired_names_path(store: storage.StorageFacade, *, location: str | None = None) -> Path:
+    return store.directory("wiki", location=location) / _RETIRED_NAMES_FILENAME
 
 
 def _load_retired_names(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: storage.StorageFacade, *, location: str | None = None
 ) -> dict[str, RetiredNameRecord]:
     """Load the retired-name sidecar, keyed by lower-cased name AND each alias.
 
@@ -1591,10 +1557,24 @@ def _load_retired_names(
     pre-fix behavior for that one name, not a hard failure).
     """
     try:
-        text = _read_text(_retired_names_path(store, wiki_root=wiki_root))
+        text = _read_text(_retired_names_path(store, location=location))
     except (*_STORE_IO_ERRORS, UnicodeDecodeError, TypeError):
         return {}
     return _parse_retired_names(text)
+
+
+def _load_index_retired_names(index: "EntityIndex") -> dict[str, RetiredNameRecord]:
+    """:func:`_load_retired_names` for the wiki *index* was built over.
+
+    Fail-open like that function: a wiki the store seam refuses (a ``TypeError`` from
+    resolving ``index.wiki_root``) degrades to no retired names, as it did while
+    :func:`_load_retired_names` resolved the path itself inside its own ``try``.
+    """
+    try:
+        res = storage.resolve_store_arg(index.wiki_root, "wiki_root")
+    except TypeError:
+        return {}
+    return _load_retired_names(res.store, location=res.location)
 
 
 def _parse_retired_names(text: str | None) -> dict[str, RetiredNameRecord]:
@@ -1654,10 +1634,10 @@ def _by_uid(by_key: dict[str, RetiredNameRecord]) -> dict[str, RetiredNameRecord
 
 
 def _record_retired_name(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     record: RetiredNameRecord,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
     """Add *record* to the sidecar: re-read, replace only what was read, retry on conflict.
 
@@ -1665,7 +1645,7 @@ def _record_retired_name(
     A sidecar another writer changed between the read and the write is read again
     and *record* is added to that.
     """
-    path = _retired_names_path(store, wiki_root=wiki_root)
+    path = _retired_names_path(store, location=location)
     for attempt in range(_CAS_ATTEMPTS):
         try:
             text, version = _read_text_versioned(path)
@@ -1676,7 +1656,7 @@ def _record_retired_name(
         records = _by_uid(_parse_retired_names(text))
         records[record.uid] = record
         try:
-            _write_retired_names(store, records, expect=version, wiki_root=wiki_root)
+            _write_retired_names(store, records, expect=version, location=location)
         except ConflictError:
             if attempt == _CAS_ATTEMPTS - 1:
                 raise
@@ -1685,11 +1665,11 @@ def _record_retired_name(
 
 
 def _write_retired_names(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     records_by_uid: dict[str, RetiredNameRecord],
     *,
     expect: Any = ANY,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
     """Persist *records_by_uid* to the sidecar via one atomic write.
 
@@ -1711,7 +1691,7 @@ def _write_retired_names(
         ]
     }
     _write_text(
-        _retired_names_path(store, wiki_root=wiki_root),
+        _retired_names_path(store, location=location),
         yaml.safe_dump(payload, sort_keys=False),
         expect=expect,
     )
@@ -2000,8 +1980,9 @@ def validate_create_name(
             # Issue athenaeum#2527: resolve the token against existing
             # pages/aliases BEFORE escalating — see this function's
             # docstring, step 2.
+            _wres = storage.resolve_store_arg(index.wiki_root, "wiki_root")
             matches = _find_short_name_matches(
-                index.wiki_root, name, entity_type=entity_type
+                _wres.store, name, entity_type=entity_type, location=_wres.location
             )
             if len(matches) == 1:
                 match = matches[0]
@@ -2027,7 +2008,7 @@ def validate_create_name(
             name, f"short single lowercase token (<= {max_chars} chars)"
         )
     if index is not None:
-        retired = _load_retired_names(index.wiki_root)
+        retired = _load_index_retired_names(index)
         retired_hit = retired.get(name.strip().lower())
         if retired_hit is not None:
             raise CreateNameDemotedError(
@@ -2974,10 +2955,10 @@ def tier2_request_params(
     valid_types: list[str],
     valid_tags: list[str],
     valid_access: list[str],
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     config: dict[str, Any] | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
 ) -> dict[str, Any]:
@@ -2997,15 +2978,8 @@ def tier2_request_params(
     issue for the overwhelming majority of calls.
     """
     obs_filter = ""
-    if store is not None or wiki_root is not None:
-        try:
-            _obs_res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        except TypeError:  # the argument cannot stand for a wiki directory: no fragment
-            obs_text = ""
-        else:
-            obs_text = _load_schema_text(
-                _obs_res.store, "observation-filter.md", location=_obs_res.location
-            )
+    if store is not None:
+        obs_text = _load_schema_text(store, "observation-filter.md", location=location)
         if obs_text:
             obs_filter = f"\n## Observation filter (what to capture)\n{obs_text}\n"
 
@@ -3064,12 +3038,12 @@ def tier2_classify(
     valid_tags: list[str],
     valid_access: list[str],
     client: LLMBackend,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     usage: TokenUsage | None = None,
     config: dict[str, Any] | None = None,
     stats: Tier2ParseStats | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
 ) -> list[ClassifiedEntity]:
@@ -3113,7 +3087,7 @@ def tier2_classify(
         valid_tags,
         valid_access,
         store=store,
-        wiki_root=wiki_root,
+        location=location,
         config=config,
         person_candidates=person_candidates,
         relevance_policy=relevance_policy,
@@ -3159,7 +3133,6 @@ def tier2_classify(
         stats=stats,
         stop_reason=first_stop_reason,
         store=store,
-        wiki_root=wiki_root,
         person_candidates=person_candidates,
     )
     first_truncated = stats.truncated > truncated_before
@@ -3180,7 +3153,7 @@ def tier2_classify(
             valid_access,
             client,
             store=store,
-            wiki_root=wiki_root,
+            location=location,
             usage=usage,
             config=config,
             owner=owner,
@@ -3243,7 +3216,6 @@ def tier2_classify(
             stats=retry_stats,
             stop_reason=retry_stop_reason,
             store=store,
-            wiki_root=wiki_root,
             person_candidates=person_candidates,
         )
         if not retry_stats.degraded and not retry_stats.truncated:
@@ -3362,8 +3334,7 @@ def parse_tier2_entities(
     stats: Tier2ParseStats | None = None,
     stop_reason: str | None = None,
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
 ) -> list[ClassifiedEntity]:
     """Parse a Tier-2 classification response into entities.
@@ -3623,12 +3594,12 @@ def tier2_reclassify_larger_budget(
     valid_tags: list[str],
     valid_access: list[str],
     client: LLMBackend,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     usage: TokenUsage | None = None,
     config: dict[str, Any] | None = None,
     owner: dict[str, Any] | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
 ) -> tuple[list[ClassifiedEntity], Tier2ParseStats]:
@@ -3673,7 +3644,7 @@ def tier2_reclassify_larger_budget(
         valid_tags,
         valid_access,
         store=store,
-        wiki_root=wiki_root,
+        location=location,
         config=config,
         person_candidates=person_candidates,
         relevance_policy=relevance_policy,
@@ -3718,7 +3689,6 @@ def tier2_reclassify_larger_budget(
         stats=retry_stats,
         stop_reason=retry_stop_reason,
         store=store,
-        wiki_root=wiki_root,
         person_candidates=person_candidates,
     )
     return entities, retry_stats
@@ -4176,10 +4146,10 @@ the conflict, and nothing else.
 def tier3_create_params(
     action: EntityAction,
     source_ref: str,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     config: dict[str, Any] | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Build the Messages API kwargs for one Tier-3 create call.
 
@@ -4192,23 +4162,18 @@ def tier3_create_params(
     ``action.entity_type`` (a create's own classified type); see
     :func:`resolve_type_guidance` for the validation it passes first.
     """
-    wiki_res = (
-        None
-        if store is None and wiki_root is None
-        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    )
     # athenaeum#3919: the store over the knowledge root above the wiki. A store given for
     # a bare wiki directory has that directory as its own, so *wiki* is read, not it.
     type_frag = resolve_type_guidance(
         None
-        if wiki_res is None
-        else storage.as_store(wiki_res.store.directory("wiki", location=wiki_res.location).parent),
+        if store is None
+        else storage.as_store(store.directory("wiki", location=location).parent),
         action.entity_type,
     )
     tmpl_section = ""
-    if wiki_res is not None:
+    if store is not None:
         tmpl_text = type_frag.template or _load_schema_text(
-            wiki_res.store, "_entity-template.md", location=wiki_res.location
+            store, "_entity-template.md", location=location
         )
         if tmpl_text:
             tmpl_section = (
@@ -4422,11 +4387,11 @@ def tier3_create(
     action: EntityAction,
     source_ref: str,
     client: LLMBackend,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     usage: TokenUsage | None = None,
     config: dict[str, Any] | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
     attribution_context: AttributionContext | None = None,
 ) -> WikiEntity:
     """Use a capable LLM to create a new entity page.
@@ -4446,7 +4411,7 @@ def tier3_create(
     function's docstring for the scrub itself.
     """
     params = tier3_create_params(
-        action, source_ref, store=store, wiki_root=wiki_root, config=config
+        action, source_ref, store=store, location=location, config=config
     )
 
     response = _timed_llm_call(
@@ -4602,15 +4567,15 @@ def attach_contradiction_writeback_copy(
     escalation: EscalationItem,
     *,
     existing_path: Path,
-    store: storage.StoreArg = _MISSING,
+    store: storage.StorageFacade,
     observations: str,
     existing_body: str,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
     """Stamp *escalation* with a durable write-back copy (issue athenaeum#2519).
 
     Mutates *escalation* in place: ``compiled_page`` becomes *existing_path*
-    relative to *wiki_root* — the compiled page this contradiction's raw
+    relative to the store's wiki — the compiled page this contradiction's raw
     claim would have merged into — and ``conflicting_claims`` becomes a
     bounded copy of both sides of the conflict (the new raw observation and
     the page's current body). This lets the human answer be applied later
@@ -4629,10 +4594,7 @@ def attach_contradiction_writeback_copy(
     fields at their default ``""`` — there is either no existing compiled
     page to point at (create) or the field doesn't apply.
     """
-    _wres = storage.merge_legacy(
-        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
-    )
-    wiki = _wres.store.directory("wiki", location=_wres.location)
+    wiki = store.directory("wiki", location=location)
     try:
         rel = str(existing_path.relative_to(wiki))
     except ValueError:
@@ -5227,22 +5189,13 @@ def _person_hint_verify_note(
 
 
 def _merge_type_guidance_section(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     target_type: str | None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> str:
     """The ``{type_guidance_section}`` slot for the three merge builders (athenaeum#2590)."""
-    wiki_res = (
-        None
-        if store is None and wiki_root is None
-        else storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    )
-    wiki = (
-        None
-        if wiki_res is None
-        else wiki_res.store.directory("wiki", location=wiki_res.location)
-    )
+    wiki = None if store is None else store.directory("wiki", location=location)
     return render_type_guidance_section(
         target_type,
         resolve_type_guidance(
@@ -5258,13 +5211,13 @@ def tier3_merge_params(
     config: dict[str, Any] | None = None,
     *,
     usage: TokenUsage | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
     target_type: str | None = None,
 ) -> dict[str, Any]:
     """Build the Messages API kwargs for one patch-mode Tier-3 merge call.
 
-    *wiki_root* / *target_type* (issue athenaeum#2590, keyword-only, ``None``
+    *location* / *target_type* (issue athenaeum#2590, keyword-only, ``None``
     default): select the operator's per-type guidance section. *target_type*
     is the TARGET page's ``resolve_page_type(meta)``, never
     ``action.entity_type`` (always ``""`` on a merge action). With either
@@ -5367,7 +5320,7 @@ def tier3_merge_params(
         observations=fence_untrusted(
             action.observations, tag="user_document", max_chars=3000
         ),
-        type_guidance_section=_merge_type_guidance_section(store, target_type, wiki_root=wiki_root),
+        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
     )
     model = _get_write_model(config)
     return {
@@ -5400,13 +5353,13 @@ def tier3_merge_full_params(
     source_ref: str,
     config: dict[str, Any] | None = None,
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
     target_type: str | None = None,
 ) -> dict[str, Any]:
     """Build the Messages API kwargs for the full-echo fallback merge call.
 
-    *wiki_root* / *target_type*: same per-type guidance selection as
+    *location* / *target_type*: same per-type guidance selection as
     :func:`tier3_merge_params` (issue athenaeum#2590), so a fallback never
     quietly writes without the guidance the patch attempt carried.
 
@@ -5424,7 +5377,7 @@ def tier3_merge_full_params(
         observations=fence_untrusted(
             action.observations, tag="user_document", max_chars=3000
         ),
-        type_guidance_section=_merge_type_guidance_section(store, target_type, wiki_root=wiki_root),
+        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
     )
     model = _get_write_model(config)
     return {
@@ -5451,13 +5404,13 @@ def tier3_merge_append_params(
     source_ref: str,
     config: dict[str, Any] | None = None,
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
     target_type: str | None = None,
 ) -> dict[str, Any]:
     """Build the Messages API kwargs for the append-mode full-echo call.
 
-    *wiki_root* / *target_type*: same per-type guidance selection as
+    *location* / *target_type*: same per-type guidance selection as
     :func:`tier3_merge_params` (issue athenaeum#2590).
 
     Issue athenaeum#2078 AC2: used instead of :func:`tier3_merge_full_params`
@@ -5478,7 +5431,7 @@ def tier3_merge_append_params(
         observations=fence_untrusted(
             action.observations, tag="user_document", max_chars=3000
         ),
-        type_guidance_section=_merge_type_guidance_section(store, target_type, wiki_root=wiki_root),
+        type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
     )
     model = _get_write_model(config)
     return {
@@ -6264,8 +6217,7 @@ def parse_merge_ops_response(
     existing_body: str,
     *,
     stop_reason: str | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
     usage: TokenUsage | None = None,
     attribution_context: AttributionContext | None = None,
     target_type: str | None = None,
@@ -6550,8 +6502,8 @@ def tier3_merge(
     usage: TokenUsage | None = None,
     config: dict[str, Any] | None = None,
     *,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
     surface: str | None = None,
     attribution_context: AttributionContext | None = None,
     target_type: str | None = None,
@@ -6623,7 +6575,7 @@ def tier3_merge(
             usage=usage,
             config=config,
             store=store,
-            wiki_root=wiki_root,
+            location=location,
             attribution_context=attribution_context,
             target_type=target_type,
         )
@@ -6647,7 +6599,7 @@ def tier3_merge(
         config=config,
         usage=usage,
         store=store,
-        wiki_root=wiki_root,
+        location=location,
         target_type=target_type,
     )
 
@@ -6683,7 +6635,6 @@ def tier3_merge(
         existing_body,
         stop_reason=stop_reason,
         store=store,
-        wiki_root=wiki_root,
         usage=usage,
         attribution_context=attribution_context,
         target_type=target_type,
@@ -6716,7 +6667,7 @@ def tier3_merge(
         usage=usage,
         config=config,
         store=store,
-        wiki_root=wiki_root,
+        location=location,
         attribution_context=attribution_context,
         target_type=target_type,
     )
@@ -6732,12 +6683,12 @@ def tier3_merge_full(
     *,
     attribution_context: AttributionContext | None = None,
     target_type: str | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
 ) -> tuple[str | None, EscalationItem | None]:
     """Full-echo merge fallback (issue athenaeum#469).
 
-    *wiki_root* (issue athenaeum#2590, keyword-only, ``None`` default):
+    *location* (issue athenaeum#2590, keyword-only, ``None`` default):
     together with *target_type*, selects the operator's per-type guidance
     for the full-echo and append-mode requests, so the fallback carries the
     same guidance as the patch attempt it replaces.
@@ -6807,7 +6758,7 @@ def tier3_merge_full(
             source_ref,
             config=config,
             store=store,
-            wiki_root=wiki_root,
+            location=location,
             target_type=target_type,
         )
         append_response = _timed_llm_call(
@@ -6855,7 +6806,7 @@ def tier3_merge_full(
         source_ref,
         config=config,
         store=store,
-        wiki_root=wiki_root,
+        location=location,
         target_type=target_type,
     )
 
@@ -7309,10 +7260,10 @@ def resolve_oversize_page_action(config: dict[str, Any] | None = None) -> str:
 
 def _perform_oversize_log_demote(
     existing_path: Path,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> Path | None:
     """MOVE an over-threshold wiki page into the operator-configured
     preserved-log area (issue athenaeum#1248) by calling
@@ -7347,10 +7298,7 @@ def _perform_oversize_log_demote(
     ``uid``/``name`` frontmatter (not the shape of this issue's five named
     pages) still demotes, just without a record -- there is no name to guard.
     """
-    _wres = storage.merge_legacy(
-        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
-    )
-    wiki = _wres.store.directory("wiki", location=_wres.location)
+    wiki = store.directory("wiki", location=location)
     from athenaeum.rules import preserve_raw_file
 
     preserved_dir = resolve_preserved_log_dir(config)
@@ -7432,7 +7380,7 @@ def _perform_oversize_log_demote(
                 demoted_to=str(dest),
                 demoted_on=date.today().isoformat(),
             ),
-            wiki_root=wiki_root,
+            location=location,
         )
     except (*_STORE_IO_ERRORS, UnicodeDecodeError):
         log.error(
@@ -7454,8 +7402,8 @@ def check_page_size_gate(
     *,
     existing_meta: dict[str, Any],
     existing_path: Path | None = None,
-    store: storage.StoreArg | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
 ) -> EscalationItem | None:
     """Enforce the page-size invariant BEFORE a merge is dispatched (issue athenaeum#1182).
 
@@ -7483,7 +7431,7 @@ def check_page_size_gate(
 
     Returns an :class:`~athenaeum.models.EscalationItem` ONLY when
     :func:`resolve_oversize_page_action` resolves to ``"log_demote"``,
-    the caller supplied *existing_path*/*wiki_root* (both keyword-only),
+    the caller supplied *existing_path*/*store* (both keyword-only),
     and :func:`_perform_oversize_log_demote` actually moved the page --
     ``conflict_type="oversize_log_demote"``. The caller MUST NOT dispatch
     the merge this call was about to make in that one case; instead it
@@ -7492,7 +7440,7 @@ def check_page_size_gate(
     ``_pending_questions.md`` rather than losing it. Every other shape --
     ``log_demote`` configured but unable to proceed (no
     ``preserved_log_dir``, or the move failed and was rolled back), or a
-    caller that omits *existing_path*/*wiki_root* -- falls through to the
+    caller that omits *existing_path*/*store* -- falls through to the
     flag-and-allow-merge path above. *existing_meta* is the page's
     already-parsed frontmatter dict (the caller has it in hand from the
     same ``parse_frontmatter`` call that produced *existing_body* -- this
@@ -7528,10 +7476,10 @@ def check_page_size_gate(
     if (
         configured_action == "log_demote"
         and existing_path is not None
-        and (store is not None or wiki_root is not None)
+        and store is not None
     ):
         try:
-            dest = _perform_oversize_log_demote(existing_path, store, config, wiki_root=wiki_root)
+            dest = _perform_oversize_log_demote(existing_path, store, config, location=location)
         except (OSError, TypeError):
             log.warning(
                 "oversize-page-gate: log_demote of %s raised -- falling "
@@ -7602,7 +7550,7 @@ def tier3_derive_actions(
     raw: RawFile,
     actions: list[EntityAction],
     index: EntityIndex,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     client: LLMBackend,
     usage: TokenUsage | None = None,
     config: dict[str, Any] | None = None,
@@ -7613,7 +7561,7 @@ def tier3_derive_actions(
     started_at_file: float | None = None,
     audit_hook: "Callable[[str, Path, dict[str, Any], str], object] | None" = None,
     attribution_context: AttributionContext | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> tuple[list[WikiEntity], list[tuple[Path, str]], list[str], list[EscalationItem]]:
     """The LLM-call phase of Tier 3 — makes every call, writes NOTHING.
 
@@ -7752,7 +7700,7 @@ def tier3_derive_actions(
                         raw.ref,
                         client,
                         store=store,
-                        wiki_root=wiki_root,
+                        location=location,
                         usage=usage,
                         config=config,
                         attribution_context=attribution_context,
@@ -7793,7 +7741,7 @@ def tier3_derive_actions(
                 # check_page_size_gate's docstring for the full contract. An
                 # over-threshold page is never merged into; the escalation
                 # carries the would-be observation so it is not lost.
-                # Issue athenaeum#1248: existing_path/wiki_root/existing_meta
+                # Issue athenaeum#1248: existing_path/location/existing_meta
                 # let the gate actually perform split/log_demote when
                 # configured — review's own contract (page left
                 # byte-for-byte unmodified) is unchanged.
@@ -7805,7 +7753,7 @@ def tier3_derive_actions(
                     existing_path=existing_path,
                     existing_meta=meta,
                     store=store,
-                    wiki_root=wiki_root,
+                    location=location,
                 )
                 if oversize_escalation is not None:
                     escalations.append(oversize_escalation)
@@ -7831,7 +7779,7 @@ def tier3_derive_actions(
                     usage=usage,
                     config=config,
                     store=store,
-                    wiki_root=wiki_root,
+                    location=location,
                     attribution_context=attribution_context,
                     # Issue athenaeum#2216: the scrub's real target type,
                     # resolved from the TARGET page's own frontmatter — never
@@ -7853,7 +7801,7 @@ def tier3_derive_actions(
                         esc,
                         existing_path=existing_path,
                         store=store,
-                        wiki_root=wiki_root,
+                        location=location,
                         observations=action.observations,
                         existing_body=existing_body,
                     )
@@ -9263,7 +9211,9 @@ def _reresolve_open_questions_impl(
     # recovered refs might use. Use the defaulted disk config so intake roots
     # resolve even when the caller's config omits ``recall.extra_intake_roots``.
     am_files = discover_auto_memory_files(
-        knowledge_root, config=disk_config, reader=content_reader_for(knowledge_root, disk_config)
+        storage.as_store(knowledge_root),
+        config=disk_config,
+        reader=content_reader_for(knowledge_root, disk_config),
     )
     am_by_ref: dict[str, AutoMemoryFile] = {}
     for am in am_files:

@@ -71,7 +71,7 @@ from athenaeum.resolutions import (
     enact_resolution,
     propose_resolution,
 )
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import as_store, load_entity_index
 from athenaeum.tiers import tier3_create, tier3_derive_actions, tier3_merge
 
 # ---------------------------------------------------------------------------
@@ -392,7 +392,7 @@ class TestTier3WriteAtomicity:
             raw,
             actions,
             index,
-            wiki,
+            as_store(wiki.parent),
             client,
         )
         assert new_entities == []

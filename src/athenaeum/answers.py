@@ -2044,7 +2044,7 @@ def _apply_field_correction(
     from athenaeum import pii_attribution
 
     attribution_context = pii_attribution.build_attribution_context(
-        knowledge_arg, config, entity_index=index
+        store, config, entity_index=index
     )
     result = corrections.process_correction_record(
         raw_record,

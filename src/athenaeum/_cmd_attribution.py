@@ -460,7 +460,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
         owner_name = str(raw_name).strip() if isinstance(raw_name, str) else owner_uid
 
     context = pii_attribution.build_attribution_context(
-        knowledge_root, config, entity_index=index, contacts_root=contacts_place
+        store, config, entity_index=index, contacts_root=contacts_place
     )
 
     # Design §7.2's re-check. For the two forms design §9.4's rollback covers

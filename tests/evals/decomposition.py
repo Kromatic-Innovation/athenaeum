@@ -81,6 +81,7 @@ import yaml
 
 from athenaeum.models import EntityAction, EscalationItem, parse_frontmatter, render_frontmatter
 from athenaeum.name_structure import merged_body_within_page_size_threshold
+from athenaeum.storage import as_store
 from athenaeum.tiers import check_page_size_gate, resolve_page_size_threshold_chars
 
 CASES_PATH = Path(__file__).parent / "data" / "decomposition" / "cases.yaml"
@@ -399,7 +400,7 @@ def observe_default_disposition(case: Case, root: Path) -> Outcome:
         {},
         existing_path=path,
         existing_meta=meta,
-        wiki_root=wiki,
+        store=as_store(wiki.parent),
     )
     after = path.read_text(encoding="utf-8")
     if after != before:
@@ -445,7 +446,7 @@ def run_split_disposition(case: Case, root: Path) -> Outcome:
         {"librarian": {"oversize_page_action": "split"}},
         existing_path=path,
         existing_meta=meta,
-        wiki_root=wiki,
+        store=as_store(wiki.parent),
     )
 
     hub_meta, hub_body = parse_frontmatter(path.read_text(encoding="utf-8"))

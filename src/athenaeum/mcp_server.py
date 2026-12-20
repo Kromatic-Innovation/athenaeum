@@ -1182,7 +1182,7 @@ def entity_read(
     # pii.read_entity finds it by uid in the vault itself.
     # Keyed on the vault page's own type, not on *page_class*'s surface class,
     # which can differ from the type (``person`` is on ``pii``).
-    _vault_page = pii.vault_page_holder(knowledge_path, config, uid) if page_path is None else None
+    _vault_page = pii.vault_page_holder(res.store, config, uid) if page_path is None else None
     _vault_read = _vault_page is not None
     if page_path is None and not _vault_read:
         return json.dumps(

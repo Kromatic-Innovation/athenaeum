@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.librarian import discover_auto_memory_files
 from athenaeum.merge import AUTO_WIKI_PREFIX, merge_clusters_to_wiki
 
@@ -92,7 +93,7 @@ class TestDiscoverDropsEphemeral:
     def test_ephemeral_scope_and_flag_dropped_legit_kept(
         self, intake_root: Path, content_reader
     ) -> None:
-        files = discover_auto_memory_files(intake_root, reader=content_reader)
+        files = discover_auto_memory_files(storage.as_store(intake_root), reader=content_reader)
         names = {f.path.name for f in files}
         # Legit note kept...
         assert "reference_recall_architecture.md" in names
@@ -102,7 +103,7 @@ class TestDiscoverDropsEphemeral:
         assert len(files) == 1
 
     def test_legit_record_unaffected(self, intake_root: Path, content_reader) -> None:
-        files = discover_auto_memory_files(intake_root, reader=content_reader)
+        files = discover_auto_memory_files(storage.as_store(intake_root), reader=content_reader)
         (legit,) = files
         assert legit.origin_scope == LEGIT_SCOPE
         assert legit.name == "Recall architecture"

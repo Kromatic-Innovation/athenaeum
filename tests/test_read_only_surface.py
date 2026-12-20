@@ -443,12 +443,12 @@ class TestEveryWritePathRefuses:
         (kb / "athenaeum.yaml").write_text(json.dumps(cfg), encoding="utf-8")
         before = ro_page.read_bytes()
         # schema migration
-        report = build_migrate_report(kb / "wiki")
+        report = build_migrate_report(as_store(kb))
         report.outcomes.append(
             PageOutcome(path=ro_page, to_version=1, fields={"x": "y"}, reason="migrated")
         )
         with pytest.raises(ReadOnlySurfaceError):
-            apply_migrations(report, kb)
+            apply_migrations(report, as_store(kb))
         # entity rename
         preview = RenamePreview(
             page_path=ro_page,

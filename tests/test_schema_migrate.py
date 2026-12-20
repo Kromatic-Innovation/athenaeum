@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.cli import main
 from athenaeum.models import parse_frontmatter
 from athenaeum.schema_migrate import (
@@ -48,7 +49,7 @@ class TestDiscoverWikiPages:
     def test_skips_underscore_prefixed_infra_files(self, wiki: Path) -> None:
         _page(wiki, "a.md", "uid: '1'\ntype: concept\nname: A")
         (wiki / "_pending_questions.md").write_text("infra\n", encoding="utf-8")
-        found = discover_wiki_pages(wiki)
+        found = discover_wiki_pages(storage.as_store(wiki.parent))
         assert [p.name for p in found] == ["a.md"]
 
     def test_pins_the_result_set_on_a_mixed_tree(self, wiki: Path) -> None:
@@ -81,7 +82,8 @@ class TestDiscoverWikiPages:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text("x\n", encoding="utf-8")
 
-        found = [p.relative_to(wiki).as_posix() for p in discover_wiki_pages(wiki)]
+        pages = discover_wiki_pages(storage.as_store(wiki.parent))
+        found = [p.relative_to(wiki).as_posix() for p in pages]
         assert found == [
             "a.md",
             "people/ada.md",
@@ -95,9 +97,9 @@ class TestDiscoverWikiPages:
         hidden = _page(wiki, "_archive/old.md", "uid: '2'\ntype: concept\nname: Old")
         before = hidden.read_bytes()
 
-        report = build_migrate_report(wiki)
+        report = build_migrate_report(storage.as_store(wiki.parent))
         assert report.scanned == 1
-        assert apply_migrations(report) == 1
+        assert apply_migrations(report, storage.as_store(wiki.parent)) == 1
         assert hidden.read_bytes() == before
 
 
@@ -109,7 +111,7 @@ class TestBuildAndApply:
         path = _page(wiki, "a.md", "uid: '1'\ntype: concept\nname: A")
         before = path.read_text(encoding="utf-8")
 
-        report = build_migrate_report(wiki)
+        report = build_migrate_report(storage.as_store(wiki.parent))
         assert len(report.migrations) == 1
 
         after = path.read_text(encoding="utf-8")
@@ -117,8 +119,8 @@ class TestBuildAndApply:
 
     def test_apply_stamps_schema_version_one(self, wiki: Path) -> None:
         path = _page(wiki, "a.md", "uid: '1'\ntype: concept\nname: A")
-        report = build_migrate_report(wiki)
-        changed = apply_migrations(report)
+        report = build_migrate_report(storage.as_store(wiki.parent))
+        changed = apply_migrations(report, storage.as_store(wiki.parent))
         assert changed == 1
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -133,9 +135,9 @@ class TestBuildAndApply:
         link.parent.mkdir(parents=True)
         link.symlink_to(Path("..") / "orgs" / "x.md")
 
-        report = build_migrate_report(wiki)
+        report = build_migrate_report(storage.as_store(wiki.parent))
         assert {o.path for o in report.migrations} == {target, link}
-        assert apply_migrations(report) >= 1
+        assert apply_migrations(report, storage.as_store(wiki.parent)) >= 1
 
         meta, _body = parse_frontmatter(target.read_text(encoding="utf-8"))
         assert meta["schema_version"] == 1
@@ -144,8 +146,8 @@ class TestBuildAndApply:
 
     def test_apply_touches_only_the_frontmatter_block(self, wiki: Path) -> None:
         path = _page(wiki, "a.md", "uid: '1'\ntype: concept\nname: A", body="Untouched body.\n")
-        report = build_migrate_report(wiki)
-        apply_migrations(report)
+        report = build_migrate_report(storage.as_store(wiki.parent))
+        apply_migrations(report, storage.as_store(wiki.parent))
 
         text = path.read_text(encoding="utf-8")
         assert text.endswith("---\nUntouched body.\n")
@@ -153,15 +155,15 @@ class TestBuildAndApply:
 
     def test_second_apply_is_idempotent_and_byte_identical(self, wiki: Path) -> None:
         path = _page(wiki, "a.md", "uid: '1'\ntype: concept\nname: A")
-        report1 = build_migrate_report(wiki)
-        apply_migrations(report1)
+        report1 = build_migrate_report(storage.as_store(wiki.parent))
+        apply_migrations(report1, storage.as_store(wiki.parent))
         after_first = path.read_text(encoding="utf-8")
 
-        report2 = build_migrate_report(wiki)
+        report2 = build_migrate_report(storage.as_store(wiki.parent))
         # Nothing eager left to apply -- schema_version is now 1, and the
         # only pending migration (v1->v2) is model-derivation.
         assert report2.migrations == []
-        changed = apply_migrations(report2)
+        changed = apply_migrations(report2, storage.as_store(wiki.parent))
         assert changed == 0
 
         after_second = path.read_text(encoding="utf-8")
@@ -172,41 +174,41 @@ class TestBuildAndApply:
             wiki, "b.md", "uid: '2'\ntype: concept\nname: B\nschema_version: 1\n"
         )
         before = path.read_text(encoding="utf-8")
-        report = build_migrate_report(wiki)
+        report = build_migrate_report(storage.as_store(wiki.parent))
         [outcome] = report.outcomes
         assert outcome.reason == "next-pending-is-model"
         assert outcome.migrated is False
 
-        changed = apply_migrations(report)
+        changed = apply_migrations(report, storage.as_store(wiki.parent))
         assert changed == 0
         assert path.read_text(encoding="utf-8") == before
 
     def test_fully_current_page_reports_already_current(self, wiki: Path) -> None:
         _page(wiki, "c.md", "uid: '3'\ntype: concept\nname: C\nschema_version: 2\n")
-        report = build_migrate_report(wiki)
+        report = build_migrate_report(storage.as_store(wiki.parent))
         [outcome] = report.outcomes
         assert outcome.reason == "already-current"
 
     def test_no_frontmatter_page_is_skipped_never_synthesized(self, wiki: Path) -> None:
         path = wiki / "plain.md"
         path.write_text("Just a plain markdown file, no frontmatter.\n", encoding="utf-8")
-        report = build_migrate_report(wiki)
+        report = build_migrate_report(storage.as_store(wiki.parent))
         [outcome] = report.outcomes
         assert outcome.reason == "no-frontmatter"
 
-        changed = apply_migrations(report)
+        changed = apply_migrations(report, storage.as_store(wiki.parent))
         assert changed == 0
         assert path.read_text(encoding="utf-8") == "Just a plain markdown file, no frontmatter.\n"
 
     def test_concurrent_advance_between_scan_and_apply_is_not_clobbered(self, wiki: Path) -> None:
         path = _page(wiki, "a.md", "uid: '1'\ntype: concept\nname: A")
-        report = build_migrate_report(wiki)
+        report = build_migrate_report(storage.as_store(wiki.parent))
         # Simulate a concurrent writer landing schema_version: 1 first.
         path.write_text(
             "---\nuid: '1'\ntype: concept\nname: A\nschema_version: 1\n---\nBody text.\n",
             encoding="utf-8",
         )
-        changed = apply_migrations(report)
+        changed = apply_migrations(report, storage.as_store(wiki.parent))
         assert changed == 0
 
 

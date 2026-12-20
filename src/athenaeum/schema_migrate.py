@@ -44,7 +44,6 @@ from typing import Any
 from athenaeum import schema_migrations, storage
 from athenaeum.ledger_records import count_by_reason
 from athenaeum.models import parse_frontmatter
-from athenaeum.schema_text import _MISSING
 
 log = logging.getLogger(__name__)
 
@@ -103,6 +102,9 @@ class MigrateReport:
     #: written through one view of it, so a page that is a symlink into a
     #: sibling directory resolves as it did when it was listed (athenaeum#3474).
     wiki_root: Path | None = None
+    #: The surface the scan read (``None`` is the default wiki); :func:`apply_migrations`
+    #: reads and writes the same one.
+    location: str | None = None
 
     def record(self, outcome: PageOutcome) -> None:
         self.outcomes.append(outcome)
@@ -123,9 +125,9 @@ class MigrateReport:
 
 
 def discover_wiki_pages(
-    store: storage.StoreArg = _MISSING, *, wiki_root: storage.LegacyWikiRoot = None
+    store: storage.StorageFacade, *, location: str | None = None
 ) -> list[Path]:
-    """Every page under *wiki_root*, sorted; ``[]`` when *wiki_root* is missing.
+    """Every page under the store's wiki, sorted; ``[]`` when the wiki is missing.
 
     A page is what :func:`athenaeum.storage.wiki_view` calls one: a ``.md`` file
     with no ``_``- or ``.``-prefixed path segment. Engine files (``_index.md``)
@@ -137,25 +139,19 @@ def discover_wiki_pages(
     are separate copies by convention (see either module's docstring) and keep
     their own rule.
     """
-    _wres = storage.merge_legacy(
-        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
-    )
-    root = _wres.store.directory("wiki", location=_wres.location)
+    root = store.directory("wiki", location=location)
     return sorted(root / item.key.name for item in storage.wiki_view(root).pages.list())
 
 
 def _page(
     path: Path,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> tuple[storage.WikiView, str]:
-    """The view and page name for *path*: under the wiki root when it holds the page."""
-    if store is not None or wiki_root is not None:
-        _wres = storage.merge_legacy(
-            None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
-        )
-        root = _wres.store.directory("wiki", location=_wres.location)
+    """The view and page name for *path*: under the store's wiki when it holds the page."""
+    if store is not None:
+        root = store.directory("wiki", location=location)
         try:
             return storage.wiki_view(root), path.relative_to(root).as_posix()
         except ValueError:
@@ -165,12 +161,12 @@ def _page(
 
 def _read(
     path: Path,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> str | None:
     try:
-        view, name = _page(path, store, wiki_root=wiki_root)
+        view, name = _page(path, store, location=location)
         data = view.pages.read(name)
         if data is None:
             return None
@@ -211,23 +207,18 @@ def _plan_page(meta: dict[str, Any]) -> tuple[int | None, dict[str, Any]]:
 
 
 def build_migrate_report(
-    store: storage.StoreArg = _MISSING, *, wiki_root: storage.LegacyWikiRoot = None
+    store: storage.StorageFacade, *, location: str | None = None
 ) -> MigrateReport:
-    """Scan *wiki_root* and decide the eager-migration outcome for every page.
+    """Scan the store's wiki and decide the eager-migration outcome for every page.
 
     Pure with respect to the tree — reads files, makes zero writes. Nothing
     is written here; :func:`apply_migrations` is the only writer, so
     ``--dry-run``/the default is this function called alone.
     """
-    _wres = storage.merge_legacy(
-        None if store is _MISSING else store, kind="wiki_root", wiki_root=wiki_root
-    )
-    root = _wres.store.directory("wiki", location=_wres.location)
-    report = MigrateReport(wiki_root=root)
-    # athenaeum#3919: forward the store the caller passed; a path caller keeps its path.
-    wiki: storage.StoreArg = store if isinstance(store, storage.StorageFacade) else root
-    for path in discover_wiki_pages(wiki):
-        text = _read(path, wiki)
+    root = store.directory("wiki", location=location)
+    report = MigrateReport(wiki_root=root, location=location)
+    for path in discover_wiki_pages(store, location=location):
+        text = _read(path, store, location=location)
         if text is None:
             continue
         report.scanned += 1
@@ -277,12 +268,7 @@ def insert_schema_fields(text: str, to_version: int, fields: dict[str, Any]) -> 
     return f"{text[:end]}{newline}{newline.join(lines)}{text[end:]}"
 
 
-def apply_migrations(
-    report: MigrateReport,
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
-) -> int:
+def apply_migrations(report: MigrateReport, store: storage.StorageFacade) -> int:
     """Write every migration outcome in *report*. Returns files-changed count.
 
     Re-reads each page and re-checks its CURRENT ``schema_version`` at write
@@ -294,29 +280,16 @@ def apply_migrations(
     from athenaeum.storage import require_writable_paths
 
     # Issue athenaeum#2621: refuse whole, before the first write, when any page
-    # to be migrated lives on a read-only surface. *knowledge_root* defaults to
-    # the parent of the ``wiki`` directory the page sits under.
+    # to be migrated lives on a read-only surface.
     if report.migrations:
-        first = report.migrations[0].path
-        root: Path | None = None
-        if store is not None or knowledge_root is not None:
-            res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-            root = storage.legacy_path(res, "knowledge_root")
-        if root is None:
-            root = next((a.parent for a in first.parents if a.name == "wiki"), first.parent)
         require_writable_paths(
-            [o.path for o in report.migrations], root, op="schema migration"
+            [o.path for o in report.migrations], store.directory(), op="schema migration"
         )
 
-    # athenaeum#3919: read pages through the store when it is the one whose wiki the report
-    # scanned; any other shape keeps the report's wiki path.
-    pages: storage.StoreArg = report.wiki_root
-    if isinstance(store, storage.StorageFacade) and store.directory("wiki") == report.wiki_root:
-        pages = store
     changed = 0
     for outcome in report.migrations:
         assert outcome.to_version is not None  # report.migrations already filters this
-        text = _read(outcome.path, pages)
+        text = _read(outcome.path, store, location=report.location)
         if text is None:
             continue
         meta, _body = parse_frontmatter(text)
@@ -325,7 +298,7 @@ def apply_migrations(
         updated = insert_schema_fields(text, outcome.to_version, outcome.fields)
         if updated is None or updated == text:
             continue
-        view, name = _page(outcome.path, pages)
+        view, name = _page(outcome.path, store, location=report.location)
         view.pages.put(name, updated.encode("utf-8"))
         changed += 1
     return changed

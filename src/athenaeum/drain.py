@@ -291,11 +291,18 @@ def run_drain(
     run_fn = run_fn or librarian_run
     from athenaeum.storage import content_reader_for
 
-    backlog_fn = backlog_fn or (
-        lambda root: len(
-            discover_raw_files(root, config, reader=content_reader_for(root.parent, config))
+    def _raw_backlog(root: Path) -> int:
+        raw_store, raw_location = storage.resolve_store_arg(root, "raw_root")
+        return len(
+            discover_raw_files(
+                raw_store,
+                config,
+                reader=content_reader_for(root.parent, config),
+                location=raw_location,
+            )
         )
-    )
+
+    backlog_fn = backlog_fn or _raw_backlog
     ledger_path = ledger_path or spend.resolve_ledger_path(config)
 
     # Issue athenaeum#568 (H1): the cumulative dollar ceiling below is only as trustworthy

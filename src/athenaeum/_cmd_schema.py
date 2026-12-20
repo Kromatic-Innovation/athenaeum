@@ -47,7 +47,9 @@ def cmd_schema(args: argparse.Namespace) -> int:
     # run lock before any write, same helper every other writing _cmd_*
     # module uses. A dry-run never reaches this branch, and opens no store.
     lock: Any = None  # a ``RunLock`` once acquired
-    store: Any = wiki_root  # a dry run scans the wiki path, as before
+    from athenaeum.storage import as_store
+
+    store: Any = as_store(knowledge_root)  # a dry run opens nothing
     if should_write:
         from athenaeum.storage import facade_for, load_config
 

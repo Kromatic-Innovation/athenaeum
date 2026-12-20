@@ -34,6 +34,7 @@ from unittest.mock import MagicMock
 import anthropic as anthropic_mod
 import pytest
 
+from athenaeum import storage
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import (
     DEFAULT_QUARANTINE_THRESHOLD,
@@ -276,7 +277,7 @@ def test_oversized_file_is_quarantined_after_n_runs(
 
     # Moved out of the discovery set (AC 4).
     assert not raw_file.exists()
-    assert discover_raw_files(root / "raw", reader=content_reader) == []
+    assert discover_raw_files(storage.as_store(root), reader=content_reader) == []
     moved = root / "wiki" / "_quarantine" / "sessions" / raw_file.name
     assert moved.exists()
 
@@ -740,7 +741,7 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
         note="reviewed",
     )
     assert raw_file.exists()
-    refs = {f.ref for f in discover_raw_files(root / "raw", reader=content_reader)}
+    refs = {f.ref for f in discover_raw_files(storage.as_store(root), reader=content_reader)}
     assert "sessions/" + raw_file.name in refs
     assert list_pending_quarantine(_kstore(root / "wiki")) == []
 
@@ -771,7 +772,7 @@ def test_release_quarantine_returns_file_to_discovery_set(
         max_runtime=0,
     )
     assert not raw_file.exists()
-    assert discover_raw_files(root / "raw", reader=content_reader) == []
+    assert discover_raw_files(storage.as_store(root), reader=content_reader) == []
 
     pending = list_pending_quarantine(_kstore(root / "wiki"))
     assert len(pending) == 1
@@ -787,6 +788,6 @@ def test_release_quarantine_returns_file_to_discovery_set(
     # Back in the discovery set (AC 6) — no code change, no automatic
     # un-quarantine, purely the operator decision.
     assert raw_file.exists()
-    refs = {f.ref for f in discover_raw_files(root / "raw", reader=content_reader)}
+    refs = {f.ref for f in discover_raw_files(storage.as_store(root), reader=content_reader)}
     assert "sessions/" + raw_file.name in refs
     assert list_pending_quarantine(_kstore(root / "wiki")) == []

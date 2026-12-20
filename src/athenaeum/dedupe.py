@@ -362,20 +362,6 @@ def owner_signal(meta: dict[str, Any], owner: dict[str, Any] | None) -> str | No
 # --- Wiki loading ---
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
-    """What a caller that resolved its wiki to *res* hands a store-taking reader
-    (athenaeum#3919).
-
-    The store, when *res* names its default wiki: the reader finds the same directory
-    through it and the call crosses no path seam. A surface's root is not the store's
-    wiki directory, and the store alone would drop that location, so the directory
-    stays what is passed.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
 def _load_persons(
     store: storage.StorageFacade, identifier_key: str | None, *, location: str | None = None
 ) -> list[dict[str, Any]]:
@@ -500,12 +486,10 @@ def find_duplicate_persons(
     not surfaced through this API — that path requires human triage via
     the CSV worksheet workflow which lives in the cwc scripts.
     """
-    wiki_path = store.directory("wiki", location=location)
     keys = tuple(strong_identifier_keys)
     identifier_key = keys[0] if keys else None
-    wiki_arg = _wiki_arg(storage.Resolved(store, location), wiki_path)
     persons = _load_persons(store, identifier_key, location=location)
-    locator = locator_for(wiki_arg)
+    locator = locator_for(store, location=location)
     seen: dict[tuple[str, str], DuplicatePair] = {}
 
     def record(
@@ -1112,11 +1096,6 @@ def merge_duplicate_persons(
     default) leaves the contacts surface untouched.
     """
     wiki_path = None if store is None else store.directory("wiki", location=location)
-    wiki_arg = (
-        None
-        if store is None or wiki_path is None
-        else _wiki_arg(storage.Resolved(store, location), wiki_path)
-    )
     gc_keys = tuple(google_contact_keys)
     si_keys = tuple(strong_identifier_keys)
     report = MergeReport(dry_run=not apply)
@@ -1148,7 +1127,9 @@ def merge_duplicate_persons(
             else None
         )
         attribution_context = pii_attribution.build_attribution_context(
-            wiki_path.parent if wiki_path is not None else Path(contacts_root).parent,
+            storage.as_store(
+                wiki_path.parent if wiki_path is not None else Path(contacts_root).parent
+            ),
             None,
             excluded_index=contact_index,
             entity_index=entity_index,
@@ -1159,7 +1140,7 @@ def merge_duplicate_persons(
     pair_list = list(pairs)
     if wiki_path is not None:
         # athenaeum#2619: refuse BEFORE any write if any pair spans two surfaces.
-        guard_locator = locator_for(wiki_arg)
+        guard_locator = locator_for(store, location=location)
         if guard_locator.surfaces:
             for pair in pair_list:
                 assert_same_surface(

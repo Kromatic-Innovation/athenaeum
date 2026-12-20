@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.answers import (
     IngestAnswersReport,
     ingest_answers,
@@ -113,9 +114,10 @@ class TestAnswerAppliesAfterRawConsumed:
         assert meta["original_source"] == f"raw/{RAW_REF}"
         assert "program lead at Example Labs" in body
         assert answer in body
-        discovered = {f.path for f in discover_raw_files(raw, reader=content_reader)}
+        raw_store = storage.as_store(raw.parent)
+        discovered = {f.path for f in discover_raw_files(raw_store, reader=content_reader)}
         assert note in discovered
-        (rf,) = [f for f in discover_raw_files(raw, reader=content_reader) if f.path == note]
+        (rf,) = [f for f in discover_raw_files(raw_store, reader=content_reader) if f.path == note]
         assert rf.uuid8 == qid[:8]  # canonical `<ts>-<8hex>.md` name
 
     def test_rerun_is_idempotent(self, roots: tuple[Path, Path]) -> None:

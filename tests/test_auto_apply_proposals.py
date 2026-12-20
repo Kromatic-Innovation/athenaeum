@@ -834,5 +834,5 @@ class TestAttributionThresholdApprovalIsRequired:
 
         explicit_config = _attr_config_with_threshold("held-elsewhere", 0.9)
         assert threshold_for_class(
-            "held-elsewhere", explicit_config, wiki_root=store
+            "held-elsewhere", explicit_config, store=store
         ) == pytest.approx(0.9)  # the explicit override, NOT the approved 0.85

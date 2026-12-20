@@ -30,7 +30,7 @@ def _prompt(root: Path, policy_text: str | None, content_reader) -> str:
     raw_path.write_text("Some note.\n")
     raw = RawFile(raw_path, "sessions", "20260101T000000Z", "aaaaaaaa", reader=content_reader)
     params = tier2_request_params(
-        raw, [], ["person"], ["personal"], ["internal"], root / "wiki",
+        raw, [], ["person"], ["personal"], ["internal"], as_store(root),
         relevance_policy=policy,
     )
     return str(params["messages"][0]["content"])

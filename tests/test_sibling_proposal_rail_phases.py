@@ -617,7 +617,7 @@ class TestAttributionThresholdPhaseRoundTrip:
         # Nothing changed yet -- AC5's "no threshold changes without
         # approval" -- the shipped entry's own threshold still reads back.
         assert threshold_for_class(
-            question_class, config, wiki_root=store
+            question_class, config, store=store
         ) == pytest.approx(0.9)
 
         # Approve through the REAL approval path.
@@ -625,7 +625,7 @@ class TestAttributionThresholdPhaseRoundTrip:
 
         # NOW the real reader honours the approved ledger override -- no
         # explicit config exists to outrank it.
-        overridden = threshold_for_class(question_class, config, wiki_root=store)
+        overridden = threshold_for_class(question_class, config, store=store)
         assert overridden == pytest.approx(0.85)  # 0.9 - the default widen step (0.05)
         assert overridden < 0.9
 
@@ -633,7 +633,7 @@ class TestAttributionThresholdPhaseRoundTrip:
         # wins UNCONDITIONALLY (AC5's own precedence).
         config_with_explicit = _attribution_threshold_config(question_class, 0.9)
         assert threshold_for_class(
-            question_class, config_with_explicit, wiki_root=store
+            question_class, config_with_explicit, store=store
         ) == pytest.approx(0.9)
 
 

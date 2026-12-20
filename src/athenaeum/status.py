@@ -831,7 +831,7 @@ def status(store: storage.StorageFacade) -> StatusInfo:
     # Issue athenaeum#567: schema-fragment divergence — which operator-tunable fragments
     # differ from the bundled default. Observational (read-only); mirrors the
     # attribution the librarian run-summary line records.
-    schema_fragments = schema_fragment_state(wiki_root)
+    schema_fragments = schema_fragment_state(store)
 
     # Issue athenaeum#899: the persisted consecutive-zero-yield run count. Read-only
     # (this module never writes the sidecar — the librarian finalize phase

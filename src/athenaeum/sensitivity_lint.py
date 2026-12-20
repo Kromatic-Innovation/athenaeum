@@ -88,6 +88,7 @@ from athenaeum.storage import (
     local,
     read_file,
     resolve_adapter_for_class,
+    resolve_store_arg,
     routed_storage_mapping,
 )
 
@@ -145,7 +146,9 @@ def scan_sensitivity_class_names(corpus_root: Path) -> dict[str, list[Path]]:
     name's matching paths sorted, for deterministic reporting.
     """
     found: dict[str, list[Path]] = {}
-    for path in iter_corpus_files(corpus_root):
+    # Read-only: the folder as a bare directory, resolved without opening a store.
+    corpus = resolve_store_arg(corpus_root, "wiki_root")
+    for path in iter_corpus_files(corpus.store, location=corpus.location):
         try:
             raw_bytes = read_file(path)
             if raw_bytes is None:

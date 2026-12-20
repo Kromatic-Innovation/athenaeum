@@ -341,16 +341,6 @@ class BatchRequest:
 _CHARS_PER_TOKEN = 4.0
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> storage.StoreArg:
-    """What a function that resolved its wiki to *res* hands the next store-taking function
-    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
-    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would
-    drop it."""
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
 def _same_dir(left: Path, right: Path) -> bool:
     """Whether two paths name one directory (athenaeum#3919), however each is spelled."""
     probe = storage.local.probe
@@ -1355,7 +1345,6 @@ def process_batch_run(
     """
     wiki_res = storage.Resolved(store, location)
     wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _wiki_arg(wiki_res, wiki_dir)
     # athenaeum#3919: the knowledge root's store when the wiki is the default one of a store
     # rooted at the wiki's parent. A wiki given as a bare path is a detached store rooted at
     # the wiki itself, so its parent stays a path and nothing is read from the wrong directory.
@@ -1505,7 +1494,7 @@ def process_batch_run(
                         continue
                     raw._content = _rp_gate.kept_content
 
-            passthrough = tier0_passthrough(raw, index, wiki_arg, valid_types)
+            passthrough = tier0_passthrough(raw, index, store, valid_types, location=location)
             if passthrough is not None:
                 log.info(
                     "  T0 passthrough: %s → %s",
@@ -1592,7 +1581,8 @@ def process_batch_run(
                         valid_tags,
                         valid_access,
                         AnthropicBatchClientBackend(client),
-                        store=wiki_arg,
+                        store=store,
+                        location=location,
                         usage=usage,
                         config=config,
                         stats=sync_stats,
@@ -1616,7 +1606,8 @@ def process_batch_run(
                                 valid_types,
                                 valid_tags,
                                 valid_access,
-                                store=wiki_arg,
+                                store=store,
+                                location=location,
                                 config=config,
                                 person_candidates=st.hint_set.candidates or None,
                                 relevance_policy=relevance_policy,
@@ -1772,7 +1763,7 @@ def process_batch_run(
                 owner=owner,
                 stats=t2_stats,
                 stop_reason=getattr(msg, "stop_reason", None),
-                store=wiki_arg,
+                store=store,
                 person_candidates=_hint_candidates,
             )
             # athenaeum#476: a batch response TRUNCATED at max_tokens dropped every
@@ -1792,7 +1783,8 @@ def process_batch_run(
                     valid_tags,
                     valid_access,
                     AnthropicBatchClientBackend(client),
-                    store=wiki_arg,
+                    store=store,
+                    location=location,
                     usage=usage,
                     config=config,
                     owner=owner,
@@ -1844,16 +1836,22 @@ def process_batch_run(
         # entity_index=index threading (e.g. pii_attribution.
         # build_attribution_context above) — see
         # docs/design/librarian-email-gate-index-coherence.md.
-        # athenaeum#3919: one store names both the knowledge root and its wiki when the wiki is
-        # the default one of a store rooted at the wiki's parent; any other shape stays paths.
-        address_scope: dict[str, Any] = (
-            {"store": root_arg}
-            if isinstance(root_arg, storage.StorageFacade)
-            else {"knowledge_root": wiki_dir.parent, "wiki_root": wiki_dir}
-        )
+        # athenaeum#3919: the gate reads the knowledge root's identity records beside the
+        # wiki, so it needs the store over the wiki's parent: *root_arg* when the wiki is the
+        # default one of a store rooted there, the run's store for a surface, else the parent's.
+        address_store: storage.StorageFacade
+        address_location: str | None
+        if isinstance(root_arg, storage.StorageFacade) or location not in (
+            None,
+            storage.DEFAULT_ADAPTER_NAME,
+        ):
+            address_store, address_location = store, location
+        else:
+            address_store, address_location = storage.as_store(root_arg), None
         address_outcome = resolve_address_named_classifications(
             classified,
-            **address_scope,
+            store=address_store,
+            location=address_location,
             config=config,
             excluded_index=None,
             entity_index=index,
@@ -2082,7 +2080,8 @@ def process_batch_run(
                             params=tier3_create_params(
                                 action,
                                 st.raw.ref,
-                                store=wiki_arg,
+                                store=store,
+                                location=location,
                                 config=config,
                             ),
                         )
@@ -2136,7 +2135,8 @@ def process_batch_run(
                         config,
                         existing_path=existing_path,
                         existing_meta=meta,
-                        store=wiki_arg,
+                        store=store,
+                        location=location,
                     )
                     if oversize_escalation is not None:
                         st.address_escalations.append(oversize_escalation)
@@ -2176,7 +2176,8 @@ def process_batch_run(
                                 # Issue athenaeum#2590: same per-type guidance
                                 # keying as the sync transport — the TARGET
                                 # page's type, never action.entity_type.
-                                store=wiki_arg,
+                                store=store,
+                                location=location,
                                 target_type=resolve_page_type(meta) or None,
                             ),
                         )
@@ -2298,7 +2299,7 @@ def process_batch_run(
     # (design `attribution-verification.md` §10.2) runs on this transport's
     # output exactly as it does on the synchronous one.
     attribution_context = build_attribution_context(
-        root_arg, resolved_config, entity_index=index
+        storage.as_store(root_arg), resolved_config, entity_index=index
     )
     deferred_now: list[str] = []
     sync_merges_started = False
@@ -2443,7 +2444,7 @@ def process_batch_run(
                     st.raw.ref,
                     existing_body,
                     stop_reason=merge_stop_reason,
-                    store=wiki_arg,
+                    store=store,
                     # Issue athenaeum#1463: same shared ``usage`` instance the
                     # synchronous transport threads through — accumulates
                     # citation_only_merges/full_merges identically on both
@@ -2462,7 +2463,8 @@ def process_batch_run(
                         config=config,
                         attribution_context=attribution_context,
                         target_type=merge_target_type,
-                        store=wiki_arg,
+                        store=store,
+                        location=location,
                     )
                 if esc:
                     # Issue athenaeum#2519: same durable write-back stamp as
@@ -2477,7 +2479,8 @@ def process_batch_run(
                     attach_contradiction_writeback_copy(
                         esc,
                         existing_path=page_path,
-                        store=wiki_arg,
+                        store=store,
+                        location=location,
                         observations=action.observations,
                         existing_body=existing_body,
                     )
@@ -2502,7 +2505,8 @@ def process_batch_run(
                         action,
                         st.raw.ref,
                         AnthropicBatchClientBackend(effective_write_client),
-                        store=wiki_arg,
+                        store=store,
+                        location=location,
                         usage=usage,
                         config=config,
                         attribution_context=attribution_context,
@@ -2550,7 +2554,8 @@ def process_batch_run(
                     config,
                     existing_path=existing_path,
                     existing_meta=meta,
-                    store=wiki_arg,
+                    store=store,
+                    location=location,
                 )
                 if oversize_escalation is not None:
                     escalations.append(oversize_escalation)
@@ -2570,7 +2575,8 @@ def process_batch_run(
                     AnthropicBatchClientBackend(effective_write_client),
                     usage=usage,
                     config=config,
-                    store=wiki_arg,
+                    store=store,
+                    location=location,
                     # Issue athenaeum#1289: this loop (``st.sync_merges``) is
                     # reached for THREE reasons (see the append sites above:
                     # ``not batch_write``, a same-page multi-merge group, or
@@ -2602,7 +2608,8 @@ def process_batch_run(
                     attach_contradiction_writeback_copy(
                         esc,
                         existing_path=existing_path,
-                        store=wiki_arg,
+                        store=store,
+                        location=location,
                         observations=action.observations,
                         existing_body=existing_body,
                     )

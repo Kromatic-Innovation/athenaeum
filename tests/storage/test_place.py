@@ -15,6 +15,7 @@ from athenaeum.storage import (
     DiscardedPlacement,
     PlacementConflictError,
     append_ledger,
+    as_store,
     field_destination,
     is_issued,
     location_destination,
@@ -325,17 +326,17 @@ def test_contacts_surface_root_is_a_wrapper_over_the_table(tmp_path: Path) -> No
         (_cfg(mapping={"pii": "vault"}), "vault"),
         (_cfg(), "wiki"),
     ):
-        root = pii.contacts_surface_root(tmp_path, cfg)
+        root = pii.contacts_surface_root(as_store(tmp_path), cfg)
         assert root == record_destination(tmp_path, cfg, page_type=pii.PII_ENTITY_CLASS).root
         assert root == tmp_path / expected
-        assert pii.excluded_surface_root(pii.PII_ENTITY_CLASS, tmp_path, cfg) == root
+        assert pii.excluded_surface_root(pii.PII_ENTITY_CLASS, as_store(tmp_path), cfg) == root
 
 
 def test_the_resolver_follows_the_table_not_the_mapping_alone(tmp_path: Path) -> None:
     # A whole-type route is a record entry of the table; the resolver reads it from there.
     cfg = _cfg([{"page_type": "recipe", "to": ["vault"]}])
     assert record_destination(tmp_path, cfg, page_type="recipe").location == "vault"
-    assert pii.excluded_surface_root("recipe", tmp_path, cfg) == tmp_path / "vault"
+    assert pii.excluded_surface_root("recipe", as_store(tmp_path), cfg) == tmp_path / "vault"
 
 
 def test_place_module_takes_no_contact_name() -> None:

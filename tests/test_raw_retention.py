@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.config import (
     resolve_raw_retention_max_file_bytes,
     resolve_raw_retention_max_source_bytes,
@@ -373,5 +374,6 @@ class TestCheckRawRetention:
         (knowledge_root / "raw").mkdir(parents=True)
         cfg = {"librarian": {"raw_retention": {"max_file_bytes": 1}}}
 
+        wrong = storage.resolve_store_arg(knowledge_root, "raw_root")
         with pytest.raises(ValueError, match="raw_root"):
-            check_raw_retention(knowledge_root, config=cfg)
+            check_raw_retention(wrong.store, config=cfg, location=wrong.location)

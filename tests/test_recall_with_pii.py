@@ -543,7 +543,8 @@ class TestHandleShapedPathFieldParity:
             )
         )
         entity_read = pii.read_entity(
-            knowledge, EXCLUDED_CONFIG, "alex", surface_class=PERSON_SURFACE, include_excluded=True,
+            _store(knowledge),
+            EXCLUDED_CONFIG, "alex", surface_class=PERSON_SURFACE, include_excluded=True,
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
@@ -564,7 +565,8 @@ class TestHandleShapedPathFieldParity:
             )
         )
         entity_read = pii.read_entity(
-            corpus, EXCLUDED_CONFIG, "alex", surface_class=PERSON_SURFACE, include_excluded=True,
+            _store(corpus),
+            EXCLUDED_CONFIG, "alex", surface_class=PERSON_SURFACE, include_excluded=True,
             reader=content_reader_for(corpus, EXCLUDED_CONFIG)
         )
 

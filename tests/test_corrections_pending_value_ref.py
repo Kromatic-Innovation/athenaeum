@@ -15,7 +15,7 @@ from athenaeum.answers import ingest_answers, parse_pending_questions
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import _run_correction_phase
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import content_reader_for
+from athenaeum.storage import as_store, content_reader_for
 from tests.test_librarian_corrections import _batch, _make_ctx
 
 
@@ -296,7 +296,9 @@ def test_an_unreadable_value_holds_the_answer_and_writes_nothing(tmp_path: Path)
     before = vault_file.read_text(encoding="utf-8")
     # Drop the pending entry: the value can no longer be read.
     (ref,) = _entries(tmp_path)
-    pii.delete_record_section(tmp_path, cfg, UID, "pending_corrections", ref, targets=("vault",))
+    pii.delete_record_section(
+        as_store(tmp_path), cfg, UID, "pending_corrections", ref, targets=("vault",)
+    )
     kept = vault_file.read_text(encoding="utf-8")
     assert kept != before
     _answer(tmp_path, cfg, "ratify")
@@ -329,7 +331,7 @@ def test_a_block_edited_to_point_at_another_reference_is_held(tmp_path: Path) ->
     )
     # Another record's reference on the same entity with a different field is held.
     pii.write_record_section(
-        tmp_path,
+        as_store(tmp_path),
         cfg,
         UID,
         "pending_corrections",

@@ -19,6 +19,7 @@ from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.search import FTS5Backend, query_fts5_index
 from athenaeum.storage import (
     SurfaceNotIndexedError,
+    as_store,
     content_reader_for,
     load_entity_index,
     note_vault_page,
@@ -314,7 +315,8 @@ class TestReadByUid:
     def test_read_with_the_flag_returns_the_page(self, tmp_path: Path, content_reader) -> None:
         self._seed(tmp_path, content_reader=content_reader)
         got = pii.read_entity(
-            tmp_path, _cfg(), "ref-0001", surface_class="reference", include_excluded=True,
+            as_store(tmp_path),
+            _cfg(), "ref-0001", surface_class="reference", include_excluded=True,
             reader=content_reader_for(tmp_path, _cfg())
         )
         assert got is not None and not got.withheld
@@ -324,7 +326,7 @@ class TestReadByUid:
         self, tmp_path: Path, content_reader
     ) -> None:
         self._seed(tmp_path, content_reader=content_reader)
-        got = pii.read_entity(tmp_path, _cfg(), "ref-0001", surface_class="reference",
+        got = pii.read_entity(as_store(tmp_path), _cfg(), "ref-0001", surface_class="reference",
         reader=content_reader_for(tmp_path, _cfg()))
         assert got is not None and got.withheld is True
         payload = json.dumps(got.to_dict(), default=str)
@@ -336,12 +338,12 @@ class TestReadByUid:
         self, tmp_path: Path, content_reader
     ) -> None:
         self._seed(tmp_path, content_reader=content_reader)
-        assert pii.read_entity(tmp_path, _cfg(), "nope", surface_class="reference",
+        assert pii.read_entity(as_store(tmp_path), _cfg(), "nope", surface_class="reference",
         reader=content_reader_for(tmp_path, _cfg())) is None
         # same files, but no page-type rule: a record found by uid is not a page
         cfg = {"storage": {"mapping": {"reference": "excluded"}}}
         assert (
-            pii.read_entity(tmp_path, cfg, "ref-0001", surface_class="reference",
+            pii.read_entity(as_store(tmp_path), cfg, "ref-0001", surface_class="reference",
             reader=content_reader_for(tmp_path, cfg)) is None
         )
 
@@ -360,11 +362,11 @@ class TestReadByUid:
         )
         surface = pii.surface_class_for_page_class("person", cfg)
         got = pii.read_entity(
-            tmp_path, cfg, "per-0001", surface_class=surface, include_excluded=True,
+            as_store(tmp_path), cfg, "per-0001", surface_class=surface, include_excluded=True,
             reader=content_reader_for(tmp_path, cfg)
         )
         assert got is not None and MARKER in got.body
-        shut = pii.read_entity(tmp_path, cfg, "per-0001", surface_class=surface,
+        shut = pii.read_entity(as_store(tmp_path), cfg, "per-0001", surface_class=surface,
         reader=content_reader_for(tmp_path, cfg))
         assert shut is not None and shut.withheld is True
         via_mcp = json.loads(
@@ -440,9 +442,11 @@ def test_record_placement_places_a_record_about_a_vault_page_in_its_vault(
     # the vault its type is routed to, never "unplaceable".
     cfg = _cfg()
     _compile(tmp_path, [_entity()], cfg, content_reader=content_reader)
-    got = pii.record_placement(tmp_path, cfg, "ref-0001", reader=content_reader_for(tmp_path, cfg))
+    got = pii.record_placement(
+        as_store(tmp_path), cfg, "ref-0001", reader=content_reader_for(tmp_path, cfg)
+    )
     assert (got.kind, got.targets) == ("vault", ("vault",))
-    assert pii.record_placement(tmp_path, cfg, "no-such-uid", field="x",
+    assert pii.record_placement(as_store(tmp_path), cfg, "no-such-uid", field="x",
     reader=content_reader_for(tmp_path, cfg)).kind == "unplaceable"
 
 

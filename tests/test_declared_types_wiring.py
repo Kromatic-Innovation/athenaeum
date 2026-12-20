@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.schemas import KNOWN_TYPES
 from athenaeum.storage import as_store, load_entity_index, resolve_store_arg
@@ -215,7 +216,7 @@ def test_batch_create_passes_declared_types(tmp_path: Path, content_reader) -> N
     root = _seed_root(tmp_path, "k", ["Standalone fact about WidgetPlate gadget.\n"])
     _declare(root / "wiki")
     result = process_batch_run(
-        discover_raw_files(root / "raw", reader=content_reader),
+        discover_raw_files(storage.as_store(root), reader=content_reader),
         load_entity_index(root / "wiki", reader=content_reader),
         resolve_store_arg(root / "wiki", "wiki_root").store,
         _FakeClient(responder, allow_sync=False),

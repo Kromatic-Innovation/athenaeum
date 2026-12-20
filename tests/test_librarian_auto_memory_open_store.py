@@ -32,6 +32,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum import storage
 from athenaeum._cmd_index import cmd_compile_as_of
 from athenaeum.librarian import (
     _bridge_owner_memories,
@@ -227,7 +228,7 @@ def _bridge_scenario(
     detached = facade_over(env.knowledge)
     facade_mod._OPEN_FACADES.discard(detached)
     reader = detached.content_reader()
-    files = discover_auto_memory_files(env.knowledge, reader=reader)
+    files = discover_auto_memory_files(storage.as_store(env.knowledge), reader=reader)
     ctx = SimpleNamespace(
         config=load_config(env.knowledge),
         raw_root=env.knowledge / "raw",
@@ -256,7 +257,7 @@ def _compile_auto_memory_scenario(
     root = request.getfixturevalue("temporal_root")
     detached = facade_over(root)
     facade_mod._OPEN_FACADES.discard(detached)
-    files = discover_auto_memory_files(root, reader=detached.content_reader())
+    files = discover_auto_memory_files(storage.as_store(root), reader=detached.content_reader())
     _detach_readers(root, mp)
 
     def run_() -> None:

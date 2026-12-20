@@ -41,6 +41,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum import storage
 from athenaeum.contradictions import ContradictionResult
 from athenaeum.librarian import (
     _stamp_unclassified_claim_kinds,
@@ -262,7 +263,14 @@ class TestAC3RoundTripIntegration:
             reader=content_reader,
         )
         index = load_entity_index(wiki_root, reader=content_reader)
-        entity = tier0_passthrough(rf_after_stamp, index, wiki_root, ["reference"])
+        wiki_res = storage.resolve_store_arg(wiki_root, "wiki_root")
+        entity = tier0_passthrough(
+            rf_after_stamp,
+            index,
+            wiki_res.store,
+            ["reference"],
+            location=wiki_res.location,
+        )
         assert entity is not None
 
         written = (wiki_root / entity.filename).read_text(encoding="utf-8")
