@@ -1762,6 +1762,7 @@ class TestApplyProposedRule:
     ) -> None:
         from athenaeum.rule_proposals import list_pending_rule_proposals
         from athenaeum.rules import load_rules
+        from athenaeum.storage import as_store
 
         item_id = _seed_rule_proposal(wiki_root)
         write_decision_answer(
@@ -1787,7 +1788,7 @@ class TestApplyProposedRule:
         # _apply_proposed_rule_answer's docstring) -- this asserts against
         # that SAME layout, not an assumption about it.
         knowledge_root = wiki_root.parent
-        rules, errors = load_rules(knowledge_root)
+        rules, errors = load_rules(as_store(knowledge_root))
         assert errors == []
         assert len(rules) == 1
         assert rules[0].mode == "observe"

@@ -358,7 +358,7 @@ def _walk_email_fallback(
     from athenaeum.registry import lookup_body_email
 
     if registry_entities is None:
-        registry_entities = corrections.load_registry(store)
+        registry_entities = corrections.load_registry(storage.as_store(store))
     uids = _registry_handle_matches(registry_entities, value)
     if not uids:
         uids = lookup_body_email(store, value, sidecar_cache=body_email_cache)

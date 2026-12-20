@@ -38,7 +38,7 @@ from athenaeum.registry import (
     collect_handles,
 )
 from athenaeum.rules import load_rules, run_shape_rule_phase
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import as_store, load_entity_index
 
 _RULESET = ("contact-sync-skip.yaml", "contact-sync-email-removal.yaml")
 
@@ -136,12 +136,7 @@ def _run(tmp_path: Path):
             ("config", "user.name", "Contact Sync Test"),
         ):
             subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
-    return run_shape_rule_phase(
-        raw_root=tmp_path / "raw",
-        wiki_root=tmp_path / "wiki",
-        knowledge_root=tmp_path,
-        config=None,
-    )
+    return run_shape_rule_phase(knowledge_store=as_store(tmp_path), config=None)
 
 
 # ---------------------------------------------------------------------------
@@ -234,13 +229,13 @@ class TestPackagedRuleset:
     def test_not_an_engine_default(self, tmp_path: Path) -> None:
         # Nothing loads from the package: a knowledge root with no rules/
         # directory has no rules at all.
-        rules, errors = load_rules(tmp_path)
+        rules, errors = load_rules(as_store(tmp_path))
         assert rules == []
         assert errors == []
 
     def test_packaged_rules_are_schema_valid(self, tmp_path: Path) -> None:
         copy_example_rules(tmp_path / "rules")
-        rules, errors = load_rules(tmp_path)
+        rules, errors = load_rules(as_store(tmp_path))
         assert errors == []
         names = {r.name for r in rules}
         assert "example-contact-sync-skip" in names
@@ -387,7 +382,7 @@ class TestEmailRemovalCorrection:
         # bring a person into existence -- and the `{uid: ...}` target shape
         # is one §3.3 explicitly does not create against.
         _copy_ruleset(tmp_path)
-        rules, _ = load_rules(tmp_path)
+        rules, _ = load_rules(as_store(tmp_path))
         ops = {r.correction.op for r in rules if r.correction is not None}
         assert ops <= {"add"}
         assert "create" not in ops
@@ -403,7 +398,7 @@ class TestEmailRemovalCorrection:
         # sensitivity routing disposes. The rule carries no routing directive
         # of its own — there is no field by which it could.
         _copy_ruleset(tmp_path)
-        rules, _ = load_rules(tmp_path)
+        rules, _ = load_rules(as_store(tmp_path))
         rule = next(r for r in rules if r.name == "example-contact-sync-email-removal")
         assert rule.correction is not None
         assert not hasattr(rule.correction, "route")
@@ -517,7 +512,7 @@ class TestUnresolvedTargetIsADefinedNoop:
             record,
             envelope,
             index=index,
-            knowledge_root=_open_store(tmp_path, self._config()),
+            store=_open_store(tmp_path, self._config()),
             registry_entities={},
             config=self._config(),
         )

@@ -20,7 +20,7 @@ from athenaeum.corrections import (
     run_trust_dryrun,
 )
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import as_store, load_entity_index
 
 # athenaeum#3170: nothing is private unless declared; these tests declare the contact fields.
 _CF = ["emails", "phones", "former_emails", "alt_emails"]
@@ -75,7 +75,7 @@ def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any], content_read
         record,
         envelope,
         index=load_entity_index(root / "wiki", reader=content_reader),
-        knowledge_root=root,
+        store=as_store(root),
         registry_entities=registry,
         config=cfg,
     )

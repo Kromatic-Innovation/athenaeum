@@ -15,7 +15,7 @@ import pytest
 
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.schemas import KNOWN_TYPES
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import as_store, load_entity_index
 
 TYPE = "dishware"  # declared by the deployment, not built in
 assert TYPE not in KNOWN_TYPES
@@ -164,7 +164,7 @@ def test_corrections_create_passes_declared_types(tmp_path: Path, content_reader
         _corrections_record(type=TYPE, handle={"domains": "plates.example"}),
         _corrections_envelope(),
         index=load_entity_index(wiki, reader=content_reader),
-        knowledge_root=tmp_path,
+        store=as_store(tmp_path),
         registry_entities={},
         config=_corrections_cfg(),
     )
@@ -181,7 +181,7 @@ def test_corrections_update_passes_declared_types(tmp_path: Path, content_reader
         _corrections_record(uid=f"{TYPE}-x"),
         _corrections_envelope(),
         index=load_entity_index(wiki, reader=content_reader),
-        knowledge_root=tmp_path,
+        store=as_store(tmp_path),
         registry_entities={},
         config=_corrections_cfg(),
     )

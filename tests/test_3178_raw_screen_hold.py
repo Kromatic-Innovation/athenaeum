@@ -886,7 +886,7 @@ def test_a_held_correction_batch_is_removed_with_an_undo_copy_and_never_committe
     assert open_store(cfg, kb).snapshot("snap") is None  # held: not committable
     head = _git(kb, "rev-parse", "HEAD")
 
-    assert retire_batch(kb, batch) is True
+    assert retire_batch(facade_for(kb), batch) is True
 
     assert not batch.exists()
     assert not _committed(kb, RAW_REL) and "no declared type here" not in _all_history(kb)

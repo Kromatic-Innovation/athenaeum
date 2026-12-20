@@ -56,11 +56,11 @@ from tests.reader_support import reader_over
 # athenaeum#3170: nothing is private unless declared; these tests declare the contact fields.
 _CF = ["emails", "phones", "former_emails", "alt_emails"]
 
-def _store(root: Path) -> Any:
+def _store(root: Path, config: dict[str, Any] | None = None) -> Any:
     """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
     from athenaeum.storage import facade_for
 
-    return facade_for(root)
+    return facade_for(root, config)
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -423,7 +423,7 @@ class TestAllowlistEmptyByDefault:
             raw_record,
             _envelope(),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=None,
         )
@@ -463,7 +463,7 @@ class TestScalarSetApplier:
             self._record(),
             _envelope(submitter="enrichment-service"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -484,7 +484,7 @@ class TestScalarSetApplier:
             self._record(),
             envelope,
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=cfg,
         )
@@ -495,7 +495,7 @@ class TestScalarSetApplier:
             self._record(),
             envelope,
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=cfg,
         )
@@ -521,7 +521,7 @@ class TestScalarSetApplier:
             self._record(),
             _envelope(submitter="enrichment-service"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -558,7 +558,7 @@ class TestScalarSetApplier:
             self._record(),
             _envelope(submitter="enrichment-service"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -594,7 +594,7 @@ class TestScalarSetApplier:
             self._record(),
             _envelope(submitter="enrichment-service"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -611,7 +611,7 @@ class TestScalarSetApplier:
             self._record(source="not-a-valid-source-shape!!"),
             _envelope(submitter="enrichment-service"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -626,7 +626,7 @@ class TestScalarSetApplier:
             self._record(),
             _envelope(submitter="some-other-writer"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -641,7 +641,7 @@ class TestScalarSetApplier:
             self._record(target={"uid": "does-not-exist"}),
             _envelope(submitter="enrichment-service"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -655,7 +655,7 @@ class TestScalarSetApplier:
             self._record(op="add"),
             _envelope(submitter="enrichment-service"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -671,7 +671,7 @@ class TestScalarSetApplier:
             record,
             _envelope(submitter="enrichment-service"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -713,7 +713,7 @@ class TestCreateByHandle:
             record,
             self._envelope(),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -759,7 +759,7 @@ class TestCreateByHandle:
             record,
             self._envelope(),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=cfg,
         )
@@ -794,7 +794,7 @@ class TestCreateByHandle:
             record,
             env,
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -812,7 +812,7 @@ class TestCreateByHandle:
             record,
             env,
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -847,7 +847,7 @@ class TestCreateByHandle:
             create_record,
             env,
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -867,7 +867,7 @@ class TestCreateByHandle:
             update_record,
             env,
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -909,7 +909,7 @@ class TestCreateByHandle:
             create_record,
             env,
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -935,7 +935,7 @@ class TestCreateByHandle:
             update_record,
             env,
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -967,7 +967,7 @@ class TestCreateByHandle:
             record,
             self._envelope(),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=cfg,
         )
@@ -994,7 +994,7 @@ class TestCreateByHandle:
             record,
             self._envelope(),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=cfg,
         )
@@ -1026,7 +1026,7 @@ class TestCreateByHandle:
             record,
             self._envelope(),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -1053,7 +1053,7 @@ class TestCreateByHandle:
             record,
             self._envelope(),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=cfg,
         )
@@ -1098,7 +1098,7 @@ class TestCreateByHandle:
             record,
             self._envelope(),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=cfg,
         )
@@ -1155,7 +1155,7 @@ class TestCreateByHandle:
             env,
             "employer-feed",
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             config=cfg,
             registry_entities={},
         )
@@ -1230,7 +1230,7 @@ class TestCreateByHandle:
                 env,
                 "employer-feed",
                 index=load_entity_index(wiki, reader=reader_over(root)),
-                knowledge_root=_store(root),
+                store=_store(root),
                 config=cfg,
                 dry_run=dry_run,
                 registry_entities={},
@@ -1290,7 +1290,7 @@ class TestCreateTypeGate971:
             record,
             self._envelope(),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=cfg,
         )
@@ -1322,7 +1322,7 @@ class TestCreateTypeGate971:
             record,
             self._envelope(),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=cfg,
         )
@@ -1350,7 +1350,7 @@ class TestCreateTypeGate971:
             record,
             self._envelope(),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=cfg,
         )
@@ -1387,7 +1387,7 @@ class TestCreateTypeGate971:
             record,
             self._envelope(),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=cfg,
         )
@@ -1442,7 +1442,7 @@ class TestMixedDispositionBatch:
             env,
             "enrichment-service",
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             config=_fields_config(
                 current_title={"shape": "scalar", "writers": ["enrichment-service"]}
             ),
@@ -1524,7 +1524,7 @@ class TestSameWriterSameDaySupersession:
             env,
             "enrichment-service",
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             config=self._config(),
         )
         dispositions = [r.disposition for r in outcome.results]
@@ -1555,7 +1555,7 @@ class TestSameWriterSameDaySupersession:
             env,
             "enrichment-service",
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             config=self._config(),
         )
         dispositions = [r.disposition for r in outcome.results]
@@ -1619,7 +1619,7 @@ class TestBatchAppliedLaterThanObservedAt:
             env,
             writer,
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             config=self._config(),
         )
 
@@ -1744,7 +1744,7 @@ class TestListOps:
             record,
             _envelope(submitter="graph-writer"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -1773,7 +1773,7 @@ class TestListOps:
             record,
             _envelope(submitter="graph-writer"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -1802,7 +1802,7 @@ class TestListOps:
             record,
             _envelope(submitter="graph-writer"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -1830,7 +1830,7 @@ class TestListOps:
             record,
             _envelope(submitter="graph-writer"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -1871,7 +1871,7 @@ class TestMonotone:
             record,
             _envelope(submitter="delivery-monitor"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -1897,7 +1897,7 @@ class TestMonotone:
             record,
             _envelope(submitter="delivery-monitor"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -1909,7 +1909,7 @@ class TestMonotone:
             record,
             _envelope(submitter="delivery-monitor"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -1941,7 +1941,7 @@ class TestMonotone:
                 record,
                 _envelope(submitter="delivery-monitor"),
                 index=load_entity_index(wiki, reader=content_reader),
-                knowledge_root=_store(tmp_path),
+                store=_store(tmp_path),
                 registry_entities={},
                 config=self._config(),
             )
@@ -2158,7 +2158,7 @@ class TestSensitivityRouting:
             self._record(),
             _envelope(submitter="delivery-monitor"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=self._config(),
         )
@@ -2195,7 +2195,7 @@ class TestSensitivityRouting:
             self._record(),
             _envelope(submitter="delivery-monitor"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -2204,7 +2204,7 @@ class TestSensitivityRouting:
             self._record(),
             _envelope(submitter="delivery-monitor"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -2235,7 +2235,7 @@ class TestSensitivityRouting:
             self._record(),  # bounced=2026-08-06, monotone set -- applies over any prior value
             _envelope(submitter="delivery-monitor"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=self._config(),
         )
@@ -2306,7 +2306,7 @@ class TestSensitivityRoutingUsageClass:
             self._record(usage_class="observed"),
             _envelope(submitter="delivery-monitor"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=self._config(),
         )
@@ -2358,7 +2358,7 @@ class TestSensitivityRoutingUsageClass:
             self._record(),
             _envelope(submitter="delivery-monitor"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=self._config(),
         )
@@ -2393,7 +2393,7 @@ class TestSensitivityRoutingUsageClass:
             self._record(usage_class="observed"),
             _envelope(submitter="delivery-monitor"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -2409,7 +2409,7 @@ class TestSensitivityRoutingUsageClass:
             ),
             _envelope(submitter="delivery-monitor"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -2436,7 +2436,7 @@ class TestSensitivityRoutingUsageClass:
             self._record(usage_class="premium"),
             _envelope(submitter="delivery-monitor"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=self._config(),
         )
@@ -2472,7 +2472,7 @@ class TestSensitivityRoutingUsageClass:
             },
             _envelope(submitter="delivery-monitor"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities=registry,
             config=cfg,
         )
@@ -2517,7 +2517,7 @@ class TestSchemaEvolution:
             self._record(),
             _envelope(submitter="enrichment-service"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._base_config({"alias_of": "current_title"}),
         )
@@ -2535,7 +2535,7 @@ class TestSchemaEvolution:
             self._record(),
             _envelope(submitter="enrichment-service"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._base_config({"propose_amendment": True}),
         )
@@ -2550,7 +2550,7 @@ class TestSchemaEvolution:
             self._record(),
             _envelope(submitter="enrichment-service"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._base_config({"prose": True}),
         )
@@ -2625,7 +2625,7 @@ class TestStorageConflicts:
             record,
             _envelope(submitter="enrichment-service"),
             index=load_entity_index(tmp_path / "wiki", reader=reader_over(tmp_path)),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -2836,7 +2836,7 @@ class TestLedgerDenominator:
             ),
             "graph-writer",
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             config=_fields_config(backlinks={"shape": "list", "writers": ["graph-writer"]}),
         )
         assert outcome.records_total == 1
@@ -2881,7 +2881,7 @@ class TestFallthroughHandoff:
             env,
             "graph-writer",
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             config=_fields_config(current_title={"shape": "scalar", "writers": ["graph-writer"]}),
         )
         raised = [r for r in outcome.results if r.disposition == "raised-tier"]
@@ -2908,7 +2908,7 @@ class TestRetirement:
         rather than silently discarding it unrecoverably."""
         batch = tmp_path / "batch.jsonl"
         batch.write_text("x\n")
-        assert retire_batch(tmp_path, batch) is False
+        assert retire_batch(_store(tmp_path), batch) is False
         assert batch.exists()
 
     def test_retire_refuses_against_fake_declaring_no_recovery_capability(
@@ -2927,7 +2927,7 @@ class TestRetirement:
         _git(tmp_path, "add", "-A")
         _git(tmp_path, "commit", "-m", "seed")
 
-        assert retire_batch(tmp_path, batch, store=NoRecoveryStore()) is False
+        assert retire_batch(_store(tmp_path), batch, store=NoRecoveryStore()) is False
         assert batch.exists()
 
     def test_retire_with_git_removes_and_commits(self, tmp_path: Path) -> None:
@@ -2952,7 +2952,7 @@ class TestRetirement:
             check=True,
             env={"ALLOW_PROTECTED_BRANCH_COMMIT": "1", "PATH": "/usr/bin:/bin"},
         )
-        assert retire_batch(tmp_path, batch) is True
+        assert retire_batch(_store(tmp_path), batch) is True
         assert not batch.exists()
         log = subprocess.run(
             ["git", "-C", str(tmp_path), "log", "--oneline"],
@@ -3013,7 +3013,9 @@ class TestRetireHeldBatch:
     ) -> None:
         batch = self._batch(tmp_path, self._FIELD_ROUTE)
         root = batch.parents[2]
-        assert _retire_batch(root, batch, config=self._FIELD_ROUTE) is True
+        assert (
+            _retire_batch(_store(root, self._FIELD_ROUTE), batch, config=self._FIELD_ROUTE)
+        ) is True
         assert not batch.exists()
         log = self._history(root)
         assert "provenance snapshot" in log and "retired" in log
@@ -3039,7 +3041,7 @@ class TestRetireHeldBatch:
         batch = self._batch(tmp_path, self._WHOLE_TYPE)
         root = batch.parents[2]
         before = batch.read_bytes()
-        assert _retire_batch(root, batch, config=self._WHOLE_TYPE) is True
+        assert _retire_batch(_store(root, self._WHOLE_TYPE), batch, config=self._WHOLE_TYPE) is True
         assert not batch.exists()
         self._assert_undone_never_committed(root, before)
 
@@ -3055,7 +3057,9 @@ class TestRetireHeldBatch:
         monkeypatch.setattr(
             RawSpace, "adopt", lambda self, name=None: AdoptionReport(failed=[name])
         )
-        assert _retire_batch(root, batch, config=self._FIELD_ROUTE) is True
+        assert (
+            _retire_batch(_store(root, self._FIELD_ROUTE), batch, config=self._FIELD_ROUTE)
+        ) is True
         assert not batch.exists()
         self._assert_undone_never_committed(root, before)
 
@@ -3069,7 +3073,11 @@ class TestRetireHeldBatch:
         before = batch.read_bytes()
         (root / "athenaeum.yaml").write_text("librarian: {}\n")
         injected = open_store({}, root)
-        assert _retire_batch(root, batch, store=injected, config=self._WHOLE_TYPE) is True
+        assert (
+            _retire_batch(
+                _store(root, self._WHOLE_TYPE), batch, store=injected, config=self._WHOLE_TYPE
+            )
+        ) is True
         assert not batch.exists()
         self._assert_undone_never_committed(root, before)
 
@@ -3083,13 +3091,15 @@ class TestRetireHeldBatch:
         (tmp_path / "held").mkdir()
         (tmp_path / "open").mkdir()
         held = self._batch(tmp_path / "held", self._WHOLE_TYPE)
-        assert _retire_batch(held.parents[2], held, config=self._WHOLE_TYPE) is True
+        assert (
+            _retire_batch(_store(held.parents[2], self._WHOLE_TYPE), held, config=self._WHOLE_TYPE)
+        ) is True
         assert "retired" not in self._history(held.parents[2])
 
         batch = self._batch(tmp_path / "open", self._WHOLE_TYPE)
         root = batch.parents[2]
         (root / "athenaeum.yaml").write_text("librarian: {}\n")
-        assert retire_batch(root, batch) is True
+        assert retire_batch(_store(root), batch) is True
         assert not batch.exists()
         assert "retired" in self._history(root)
 
@@ -3179,14 +3189,14 @@ class TestFindCorrectionBatches:
 
 
 def test_load_registry_missing_returns_empty(tmp_path: Path) -> None:
-    assert load_registry(tmp_path) == {}
+    assert load_registry(_store(tmp_path)) == {}
 
 
 def test_load_registry_reads_entities(tmp_path: Path) -> None:
     (tmp_path / "registry.json").write_text(
         json.dumps({"entities": {"person-a": {"type": "person"}}})
     )
-    reg = load_registry(tmp_path)
+    reg = load_registry(_store(tmp_path))
     assert "person-a" in reg
 
 
@@ -3545,7 +3555,7 @@ class TestEmailHandleRaisedReasonInHandoff:
             record,
             _envelope(submitter="voltaire"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
         )
@@ -3576,7 +3586,7 @@ class TestEmailHandleRaisedReasonInHandoff:
             },
             _envelope(submitter="voltaire"),
             index=index,
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
         )
@@ -3975,7 +3985,7 @@ class TestListValueIdentityAcrossYamlAndJson:
             },
             _envelope(submitter="enrichment-service"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -4090,7 +4100,7 @@ class TestRemoveDropsOrphanedContactFacts:
             record,
             _envelope(submitter="delivery-monitor"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -4208,7 +4218,7 @@ class TestAttributionSeamWiring:
             record,
             _envelope(submitter="delivery-monitor"),
             index=load_entity_index(wiki, reader=reader_over(tmp_path)),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
             attribution_context=attribution_context,
@@ -4325,7 +4335,7 @@ class TestEnforceModeEscalatesASuspectValue:
             record,
             _envelope(submitter="delivery-monitor"),
             index=load_entity_index(wiki, reader=reader_over(tmp_path)),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
             attribution_context=attribution_context,
@@ -4436,7 +4446,7 @@ class TestTrustGraphListRemovalFlip:
             self._record(),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
         )
@@ -4459,7 +4469,7 @@ class TestTrustGraphListRemovalFlip:
             self._record(),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
         )
@@ -4521,7 +4531,7 @@ class TestTrustGraphFlagOffByteIdentical:
             self._record(),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
         )
@@ -4546,7 +4556,7 @@ class TestTrustGraphFlagOffByteIdentical:
             self._record(),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
         )
@@ -4570,7 +4580,7 @@ class TestTrustGraphFlagOffByteIdentical:
             self._record(),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
         )
@@ -4609,7 +4619,7 @@ class TestTrustGraphFlagOffByteIdentical:
             record,
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
         )
@@ -4657,7 +4667,7 @@ class TestTrustGraphMonotoneGuardF9:
             record,
             _envelope(submitter="delivery-monitor"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
         )
@@ -4706,7 +4716,7 @@ class TestTrustGraphMonotoneGuardF9:
             record,
             _envelope(submitter="delivery-monitor"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
         )
@@ -4829,7 +4839,7 @@ class TestTrustGraphRuleOriginGuardF5:
             record,
             _envelope(submitter="govdb-rule"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(edges),
         )
@@ -4868,7 +4878,7 @@ class TestTrustGraphRuleOriginGuardF5:
             record,
             _envelope(submitter="govdb-rule"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(edges),
         )
@@ -4923,7 +4933,7 @@ class TestTrustGraphRuleOriginGuardF5:
             record,
             _envelope(submitter="govdb-rule"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(edges),
         )
@@ -4976,7 +4986,7 @@ class TestTrustGraphEvidenceKindUnknownAtSeams:
             record,
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=config,
         )
@@ -5394,7 +5404,7 @@ class TestAttestationEndToEnd:
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -5437,7 +5447,7 @@ class TestAttestationEndToEnd:
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -5484,7 +5494,7 @@ class TestAttestationEndToEnd:
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -5516,7 +5526,7 @@ class TestAttestationEndToEnd:
             self._record(source="api:govdb", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -5558,7 +5568,7 @@ class TestAttestationEndToEnd:
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -5606,7 +5616,7 @@ class TestAttestationEndToEnd:
             self._record(source="witnessed:s1#turn1", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(),
         )
@@ -5660,7 +5670,7 @@ class TestAttestationEndToEnd:
             self._record(source="user:self-report", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(witness_attestation=True),
             dry_run=False,
@@ -5682,7 +5692,7 @@ class TestAttestationEndToEnd:
             self._record(source="user:self-report", observed_at="2026-09-01T00:00:00Z"),
             _envelope(submitter="govdb-feed"),
             index=load_entity_index(wiki, reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             registry_entities={},
             config=self._config(witness_attestation=True),
         )
@@ -5755,7 +5765,7 @@ class TestSurfaceScanPerBatchNotPerRecord:
             envelope,
             source,
             index=load_entity_index(tmp_path / "wiki", reader=content_reader),
-            knowledge_root=_store(tmp_path),
+            store=_store(tmp_path),
             config=config,
             registry_entities={},
         )
