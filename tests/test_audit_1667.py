@@ -113,7 +113,7 @@ class TestExcludedConnectDate:
             )
 
         report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert "valid_from" not in meta
@@ -133,7 +133,7 @@ class TestExcludedConnectDate:
             )
 
         report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["valid_from"] == "2016-01-01"
@@ -161,7 +161,7 @@ class TestExcludedUpdatedDate:
             )
 
         report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert "valid_until" not in meta
@@ -192,7 +192,7 @@ class TestExcludedCrmContactDates:
             )
 
         report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert "valid_from" not in meta
@@ -231,7 +231,7 @@ class TestDateFillFallbackSwitch:
             model="m",
             config={"audit": {"date_fill": "off"}},
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert "valid_from" not in meta
@@ -268,7 +268,7 @@ class TestDateFillFallbackSwitch:
         report = build_audit_report(
             _wiki_store(wiki), client=_client(responder), model="m", config={}
         )
-        apply_audit_report(report, wiki)
+        apply_audit_report(report, _wiki_store(wiki))
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
         assert meta["valid_from"] == "2026-01-01"
@@ -525,7 +525,7 @@ class TestApplyIdentityRecheckForAutoMemory:
             return json.dumps({"retirement_candidate": False, "retirement_reason": ""})
 
         report = build_audit_report(_wiki_store(wiki), client=_client(responder), model="m")
-        changed = apply_audit_report(report, wiki)
+        changed = apply_audit_report(report, _wiki_store(wiki))
         assert changed == 1
 
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -547,7 +547,7 @@ class TestApplyIdentityRecheckForAutoMemory:
 
         path.write_text(render_frontmatter(meta) + "\n" + body, encoding="utf-8")
 
-        changed = apply_audit_report(report, wiki)
+        changed = apply_audit_report(report, _wiki_store(wiki))
         assert changed == 0
 
         meta_after, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -561,12 +561,12 @@ class TestIdentityKey:
     def test_uid_page_uses_its_uid(self, wiki: Path) -> None:
         path = _page(wiki, "u.md", "uid: u1\ntype: concept\nname: U\n", "B.\n")
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
-        assert identity_key(path, meta, wiki) == "u1"
+        assert identity_key(path, meta, _wiki_store(wiki)) == "u1"
 
     def test_uid_less_page_uses_wiki_relative_path(self, wiki: Path) -> None:
         path = _auto_memory_page(wiki, "auto-relpath-20260101-1.md")
         meta, _body = parse_frontmatter(path.read_text(encoding="utf-8"))
-        assert identity_key(path, meta, wiki) == "auto-relpath-20260101-1.md"
+        assert identity_key(path, meta, _wiki_store(wiki)) == "auto-relpath-20260101-1.md"
 
 
 # --- parse_audit_response: meta-gated exclusion, direct unit coverage -----

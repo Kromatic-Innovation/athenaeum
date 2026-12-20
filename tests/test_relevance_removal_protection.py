@@ -250,7 +250,9 @@ def _audit(repo: Path):
     client = FakeLLMClient(
         responder=lambda **p: make_llm_response(_flag_everything(p), usage=make_llm_usage(1, 1))
     )
-    return build_audit_report(repo / "wiki", client=client, model="m")
+    from athenaeum.storage import facade_for
+
+    return build_audit_report(facade_for(repo), client=client, model="m")
 
 
 class TestAuditCandidates:

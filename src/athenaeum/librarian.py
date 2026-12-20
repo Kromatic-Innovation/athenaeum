@@ -9041,8 +9041,10 @@ def _run_audit_nightly_drain_phase(ctx: RunContext) -> None:
 
         # The re-audit write-back is gated by the open store (athenaeum#3859).
         with open_store_scope(ctx.knowledge_root, ctx.config):
+            _drain_wiki = _wiki_res(ctx)
             summary = run_nightly_drain(
-                _wiki_arg(ctx),
+                _drain_wiki.store,
+                location=_drain_wiki.location,
                 client=ctx.classify_client,
                 model=ctx.knob_models.get("classify", ""),
                 config=ctx.config,
