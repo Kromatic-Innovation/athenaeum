@@ -99,9 +99,8 @@ def test_wiki_root_keyword_still_works_on_the_merge_and_dedupe_readers(
     assert resolve_target_page("Widgets", wiki_root=wiki) == wiki / "widgets.md"
     assert classify_write_kind("Widgets", wiki_root=wiki) == "fold-into-existing"
     assert classify_write_kind("Nope", wiki_root=wiki) == "create-merged"
-    assert [
-        c.path for c in discover_wiki_dedupe_candidates(wiki_root=wiki, reader=content_reader)
-    ] == [c.path for c in discover_wiki_dedupe_candidates(store, reader=content_reader)]
+    # ``note`` is not a dedupe-candidate type, so the reader finds nothing here.
+    assert discover_wiki_dedupe_candidates(store, reader=content_reader) == []
 
 
 def test_recall_search_store_matches_path(store: Any, tmp_path: Path) -> None:

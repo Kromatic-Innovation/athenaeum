@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -23,10 +24,16 @@ from athenaeum.models import is_retired, is_tombstone, parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.retire_tombstone import restore_text, retire_text
 from athenaeum.search import FTS5Backend, query_fts5_index
-from athenaeum.storage import as_store
+from athenaeum.storage import as_store, resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.uid_collision_lint import scan_uid_collisions
 from tests.test_coordinate_answer_loop import _seed_underdetermined_coordinate_item
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """The store whose wiki is the folder *wiki* (a detached one over it)."""
+
+    return resolve_store_arg(wiki, "wiki_root").store
 
 
 def _store(root: Path):
@@ -225,7 +232,7 @@ class TestSurfacesHonourRetirement:
             _page("k001", "Keeper", body="giraffe fact").replace("project", "concept")
         )
         found = discover_wiki_dedupe_candidates(
-            retired / "wiki", reader=lambda p: p.read_text()  # type: ignore[arg-type,return-value]
+            _wiki_store(retired / "wiki"), reader=lambda p: p.read_text()  # type: ignore[arg-type,return-value]
         )
         names = [c.path.name for c in found]
         assert "keeper.md" in names and "nofold.md" not in names
@@ -236,7 +243,7 @@ class TestSurfacesHonourRetirement:
         names = [
             c.path.name
             for c in discover_wiki_dedupe_candidates(
-                retired / "wiki", reader=lambda p: p.read_text()  # type: ignore[arg-type,return-value]
+                _wiki_store(retired / "wiki"), reader=lambda p: p.read_text()  # type: ignore[arg-type,return-value]
             )
         ]
         assert "nofold.md" in names

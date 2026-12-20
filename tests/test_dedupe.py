@@ -1667,7 +1667,7 @@ class TestConfigDrivenStrongIdentifierKeys:
             canonical_path=str(c_default),
             absorbed_path=str(a_default),
         )
-        merge_duplicate_persons([pair], apply=True, wiki_root=root_default)
+        merge_duplicate_persons([pair], apply=True, store=_wiki_store(root_default))
 
         pair_explicit = DuplicatePair(
             canonical_uid="bbbb1111",
@@ -1679,7 +1679,7 @@ class TestConfigDrivenStrongIdentifierKeys:
         merge_duplicate_persons(
             [pair_explicit],
             apply=True,
-            wiki_root=root_explicit,
+            store=_wiki_store(root_explicit),
             strong_identifier_keys=self.TODAY_APOLLO_KEYS,
         )
 

@@ -56,7 +56,7 @@ from athenaeum.models import (
     render_frontmatter,
     stamp_tombstone,
 )
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, resolve_store_arg
 from athenaeum.tiers import (
     DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS,
     CreateNameCollisionError,
@@ -1007,7 +1007,7 @@ class TestBatchTransportWiring:
         result = process_batch_run(
             [raw],
             load_entity_index(wiki, reader=content_reader),
-            wiki,
+            resolve_store_arg(wiki, "wiki_root").store,
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],

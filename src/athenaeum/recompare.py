@@ -539,7 +539,7 @@ def recompare_pending_merges(
                     key = _pair_key(page_a, page_b)
                     if apply and lock is not None:
                         outcome = record_comparison(
-                            wiki_path,
+                            store,
                             page_a,
                             page_b,
                             client=client,

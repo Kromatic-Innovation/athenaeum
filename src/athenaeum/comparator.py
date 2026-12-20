@@ -1158,7 +1158,7 @@ def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
 
 
 def ledger_outcome(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     page_a: ComparatorPage,
     page_b: ComparatorPage,
     outcome: CompareOutcome,
@@ -1169,7 +1169,7 @@ def ledger_outcome(
     registry_epoch: int | None = None,
     tree_epoch: int | None = None,
     coord_origins: dict[str, str] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
     """Append *outcome* (``verdict`` not ``None``) to the verdict ledger.
 
@@ -1180,8 +1180,8 @@ def ledger_outcome(
     entry for a pair wins (:func:`athenaeum.verdicts.lookup_pair`).
     """
     assert outcome.verdict is not None
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    res = storage.Resolved(store, location)
+    wiki_path = store.directory("wiki", location=location)
     basis = Basis(
         content_hashes=[content_hash(page_a.text), content_hash(page_b.text)],
         coords=[_coord_snapshot(registry, page_a.meta), _coord_snapshot(registry, page_b.meta)],
@@ -1206,7 +1206,7 @@ def ledger_outcome(
 
 
 def record_comparison(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     page_a: ComparatorPage,
     page_b: ComparatorPage,
     *,
@@ -1221,7 +1221,7 @@ def record_comparison(
     tree_epoch: int | None = None,
     coord_origins: dict[str, str] | None = None,
     reopen_declared_rejection: bool = False,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Compare *page_a*/*page_b*, memoized via the ledger, and append the
     resulting verdict.
@@ -1268,8 +1268,8 @@ def record_comparison(
     caller can enact its storage-side effect without re-comparing (and
     therefore without a second, redundant Gate 2 call).
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    res = storage.Resolved(store, location)
+    wiki_path = store.directory("wiki", location=location)
     pair_key = make_pair_key(page_a.id, page_b.id)
     wiki_arg = _wiki_arg(res, wiki_path)
     status = get_verdict_status(wiki_arg, pair_key)
@@ -1333,7 +1333,7 @@ def record_comparison(
         }
 
     ledger_outcome(
-        wiki_arg,
+        store,
         page_a,
         page_b,
         outcome,
@@ -1343,6 +1343,7 @@ def record_comparison(
         registry_epoch=registry_epoch,
         tree_epoch=tree_epoch,
         coord_origins=coord_origins,
+        location=location,
     )
     return {
         "ok": True,

@@ -23,7 +23,7 @@ from athenaeum import audit, page_description
 from athenaeum.batch import process_batch_run
 from athenaeum.librarian import _render_run_summary, process_one
 from athenaeum.models import EntityAction, RawFile, TokenUsage
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, resolve_store_arg
 from athenaeum.tiers import (
     TYPE_GUIDANCE_PROMPT,
     resolve_type_guidance,
@@ -431,7 +431,7 @@ class TestFallbackAndParity:
         process_batch_run(
             [raw_b],
             load_entity_index(wiki_b, reader=content_reader),
-            wiki_b,
+            resolve_store_arg(wiki_b, "wiki_root").store,
             _Queued([classify]),
             types,
             tags,

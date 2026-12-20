@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.storage import facade_for
+from athenaeum.storage import as_store, facade_for
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -893,7 +893,7 @@ class TestRetireNonContradictory:
         from athenaeum.models import parse_frontmatter
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         raw = _raw_file(retire_root)
@@ -930,7 +930,7 @@ class TestRetireNonContradictory:
         from athenaeum.models import parse_frontmatter
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         run_retire_pass(entries, facade_for(retire_root))
 
         entry_file = next((retire_root / "wiki").glob(f"{AUTO_WIKI_PREFIX}*.md"))
@@ -957,7 +957,7 @@ class TestRetireNonContradictory:
         from athenaeum.models import parse_frontmatter
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         # Simulate the merge confirmation pass clearing a detector over-fire:
         # detected=False (move-eligible) with the settled-verdict rationale.
         entries[0].contradiction = ContradictionResult(
@@ -980,7 +980,7 @@ class TestRetireNonContradictory:
         from athenaeum.merge import merge_clusters_to_wiki
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         run_retire_pass(entries, facade_for(retire_root))
 
         # The HEAD commit (commit B) must contain BOTH the wiki write and the
@@ -995,12 +995,12 @@ class TestRetireNonContradictory:
         from athenaeum.merge import merge_clusters_to_wiki
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         run_retire_pass(entries, facade_for(retire_root))
         head_after_first = _git(retire_root, "rev-parse", "HEAD").stdout.strip()
 
         # Re-merge: the member is gone, so no entry resolves; retire is a no-op.
-        entries2 = merge_clusters_to_wiki(retire_root)
+        entries2 = merge_clusters_to_wiki(as_store(retire_root))
         report2 = run_retire_pass(entries2, facade_for(retire_root))
         head_after_second = _git(retire_root, "rev-parse", "HEAD").stdout.strip()
 
@@ -1015,7 +1015,7 @@ class TestRetireNonContradictory:
         from athenaeum.retire import run_retire_pass
         from athenaeum.search import FTS5Backend
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         run_retire_pass(entries, facade_for(retire_root))
 
         wiki_root = retire_root / "wiki"
@@ -1060,7 +1060,7 @@ class TestRetireIndexSweep:
             "- [Berlin](user_tristan_berlin_address.md) — lives in Berlin\n"
             "- [Keeper](user_keeper.md) — unrelated, kept\n",
         )
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         text = index.read_text(encoding="utf-8")
@@ -1081,7 +1081,7 @@ class TestRetireIndexSweep:
             retire_root,
             "- [Berlin](user_tristan_berlin_address.md) — hook\n",
         )
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         run_retire_pass(entries, facade_for(retire_root))
 
         # Commit B (HEAD) contains the wiki write, the raw deletion AND the
@@ -1110,7 +1110,7 @@ class TestRetireIndexSweep:
             "- [Berlin](user_tristan_berlin_address.md) — hook\n"
             "- [Old](reference_already_gone.md) — pre-existing dangling\n",
         )
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         text = index.read_text(encoding="utf-8")
@@ -1127,7 +1127,7 @@ class TestRetireIndexSweep:
             "- [Berlin](user_tristan_berlin_address.md) — hook\n",
         )
         before = index.read_text(encoding="utf-8")
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root), dry_run=True)
 
         # Reported as a would-prune, but the file on disk is untouched.
@@ -1141,7 +1141,7 @@ class TestRetireIndexSweep:
         from athenaeum.merge import merge_clusters_to_wiki
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
         assert report.committed is True
         assert len(report.moved) == 1
@@ -1204,7 +1204,7 @@ class TestRetireContradictory:
         (knowledge_root / "wiki").mkdir(parents=True, exist_ok=True)
         _git_init(knowledge_root)
 
-        entries = merge_clusters_to_wiki(knowledge_root)
+        entries = merge_clusters_to_wiki(as_store(knowledge_root))
         assert entries[0].contradictions_detected is False
 
         report = run_retire_pass(entries, facade_for(knowledge_root))
@@ -1228,7 +1228,7 @@ class TestRetireDryRun:
 
         # dry_run merge builds entries without writing wiki; retire dry_run
         # must likewise write nothing.
-        entries = merge_clusters_to_wiki(retire_root, dry_run=True)
+        entries = merge_clusters_to_wiki(as_store(retire_root), dry_run=True)
         head_before = _git(retire_root, "rev-parse", "HEAD").stdout.strip()
 
         report = run_retire_pass(entries, facade_for(retire_root), dry_run=True)
@@ -1299,7 +1299,7 @@ class TestRetireOriginTracing:
             encoding="utf-8",
         )
 
-        entries = merge_clusters_to_wiki(knowledge_root)
+        entries = merge_clusters_to_wiki(as_store(knowledge_root))
         # Issue athenaeum#1728: this test's synthetic transcript is deliberately
         # FRESH (it exists purely to be matched for citation-verification
         # text) — the live-session guard would otherwise hold the member on
@@ -1364,7 +1364,7 @@ class TestRetireNoGitUndo:
         # NOTE: no _git_init — athenaeum#3618: the shared undo copy is the restore point.
         before = raw.read_bytes()
 
-        entries = merge_clusters_to_wiki(knowledge_root)
+        entries = merge_clusters_to_wiki(as_store(knowledge_root))
         report = run_retire_pass(entries, facade_for(knowledge_root))
 
         assert not raw.exists()
@@ -1385,7 +1385,7 @@ class TestRetireNoGitUndo:
 
         raw = _raw_file(retire_root)
         before = raw.read_bytes()
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root), store=NoRecoveryStore())
 
         assert not raw.exists()
@@ -1735,7 +1735,7 @@ class TestRetireDegradedDetection:
         )
         # No comparator verdict is ledgered for this pair — un-adjudicated,
         # same as the retired detector's "llm-unavailable" degraded case.
-        entries = merge_clusters_to_wiki(root)
+        entries = merge_clusters_to_wiki(as_store(root))
         assert entries[0].contradictions_detected is False
 
         report = run_retire_pass(entries, facade_for(root))
@@ -1782,7 +1782,7 @@ class TestRetirePendingQueueCrosscheck:
             encoding="utf-8",
         )
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         # The member is still under open confirmation — do not retire it.
@@ -1815,7 +1815,7 @@ class TestRetirePendingQueueCrosscheck:
         merges = retire_root / "wiki" / "_pending_merges.md"
         merges.write_text("# Pending Merges\n\n" + block + "\n", encoding="utf-8")
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         assert member.exists()
@@ -1872,7 +1872,7 @@ class TestRetirePendingQueueCrosscheck:
             "# Pending Merges\n\n" + resolved_block + "\n", encoding="utf-8"
         )
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         assert not member.exists()
@@ -1892,7 +1892,7 @@ class TestRetirePendingQueueCrosscheck:
         assert not (retire_root / "wiki" / "_pending_questions.md").exists()
         assert not (retire_root / "wiki" / "_pending_merges.md").exists()
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         assert not _raw_file(retire_root).exists()
@@ -1934,7 +1934,7 @@ class TestRetireHeldWriteBackAndMalformedBlock:
             encoding="utf-8",
         )
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         # The write-back this answer authorizes hasn't happened yet -- the
@@ -1974,7 +1974,7 @@ class TestRetireHeldWriteBackAndMalformedBlock:
             encoding="utf-8",
         )
 
-        entries = merge_clusters_to_wiki(retire_root)
+        entries = merge_clusters_to_wiki(as_store(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         assert not member.exists()
@@ -2012,7 +2012,7 @@ class TestRetireHeldWriteBackAndMalformedBlock:
         )
 
         with caplog.at_level("WARNING", logger="athenaeum.retire"):
-            entries = merge_clusters_to_wiki(retire_root)
+            entries = merge_clusters_to_wiki(as_store(retire_root))
             report = run_retire_pass(entries, facade_for(retire_root))
 
         assert _raw_file(retire_root).exists()
@@ -2052,7 +2052,7 @@ class TestRetireDroppedSection:
         # ``_seed_clean_verdict``'s docstring.
         scope = root / "raw" / "auto-memory" / "-Users-tristankromer-Code"
         _seed_clean_verdict(root, scope / "feedback_a.md", scope / "feedback_b.md")
-        entries = merge_clusters_to_wiki(root)
+        entries = merge_clusters_to_wiki(as_store(root))
         assert entries[0].contradictions_detected is False
 
         report = run_retire_pass(entries, facade_for(root))
@@ -2117,7 +2117,7 @@ class TestRetireOutOfRootMember:
         (knowledge_root / "wiki").mkdir(parents=True, exist_ok=True)
         _git_init(knowledge_root)
 
-        entries = merge_clusters_to_wiki(knowledge_root)
+        entries = merge_clusters_to_wiki(as_store(knowledge_root))
         report = run_retire_pass(entries, facade_for(knowledge_root))
 
         # The external root is declared, so the compiled member is deleted there.
@@ -2145,7 +2145,7 @@ class TestRetireMultiMemberMove:
         # ``_seed_clean_verdict``'s docstring.
         scope = root / "raw" / "auto-memory" / "-Users-tristankromer-Code"
         _seed_clean_verdict(root, scope / "feedback_a.md", scope / "feedback_b.md")
-        entries = merge_clusters_to_wiki(root)
+        entries = merge_clusters_to_wiki(as_store(root))
         report = run_retire_pass(entries, facade_for(root))
 
         assert not (scope / "feedback_a.md").exists()

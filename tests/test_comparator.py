@@ -14,6 +14,7 @@ import inspect
 from dataclasses import fields
 from datetime import date
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -42,8 +43,15 @@ from athenaeum.comparator import (
     record_comparison,
 )
 from athenaeum.dimensions import DEFAULT_REGISTRY, VALID_TIME, DimensionRegistry
+from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import get_verdict_status, lookup_pair, make_pair_key
+
+
+def _ws(wiki: Path) -> Any:
+    """The store whose wiki is the folder *wiki* (a detached one over it)."""
+
+    return resolve_store_arg(wiki, "wiki_root").store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -366,10 +374,10 @@ class TestAC5Memoization:
         client = _fake_client(_content_payload(ContentRelation.EQUIVALENT))
         lock = RunLock(tmp_path)
         with lock:
-            first = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            first = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
             assert first["ok"] is True
             assert first["skipped"] is None
-            second = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            second = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
             assert second["skipped"] == "fresh"
             assert second["verdict"] == first["verdict"]
         # Gate 1 settled this pair (disjoint scope) so the client was never
@@ -391,10 +399,10 @@ class TestAC5Memoization:
         client = MagicMock()
         lock = RunLock(tmp_path)
         with lock:
-            first = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            first = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
             assert first["outcome"] is not None
             assert first["outcome"].verdict == first["verdict"]
-            second = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            second = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
             assert second["skipped"] == "fresh"
             assert second["outcome"] is None
 
@@ -404,9 +412,9 @@ class TestAC5Memoization:
         client = _fake_client(_content_payload(ContentRelation.EQUIVALENT))
         lock = RunLock(tmp_path)
         with lock:
-            record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
             assert client.messages.create.call_count == 1
-            record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
             # Memoized — no second LLM call.
             assert client.messages.create.call_count == 1
 
@@ -429,7 +437,7 @@ class TestAC5Memoization:
         client = MagicMock()
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
         entry = lookup_pair(tmp_path, result["pair"])
         assert entry is not None
         assert entry.basis.content_hashes[0] is not None
@@ -754,7 +762,7 @@ class TestAC10Underdetermined:
         )
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
         assert result["verdict"] == VERDICT_UNDERDETERMINED
         # Nothing under wiki_root except the ledger directory — no page
         # written, no separate "conflict"/"pending-merge" artifact.
@@ -774,7 +782,7 @@ class TestAC11DistinctRecordsSeparator:
         client = MagicMock()
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
         entry = lookup_pair(tmp_path, result["pair"])
         assert entry is not None
         assert entry.verdict == VERDICT_DISTINCT
@@ -802,7 +810,7 @@ class TestDeclaredRelationshipGate1:
         client = MagicMock()
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
         entry = lookup_pair(tmp_path, result["pair"])
         assert entry is not None
         assert entry.verdict == VERDICT_DISTINCT
@@ -903,7 +911,7 @@ class TestAC12Specialization:
         wiki_root.mkdir()
         lock = RunLock(wiki_root)
         with lock:
-            result = record_comparison(wiki_root, page_a, page_b, client=client, lock=lock)
+            result = record_comparison(_ws(wiki_root), page_a, page_b, client=client, lock=lock)
         assert result["verdict"] == VERDICT_SPECIALIZATION
         assert path_a.read_text(encoding="utf-8") == original_a
         assert path_b.read_text(encoding="utf-8") == original_b
@@ -944,7 +952,7 @@ class TestAC13DuplicateAssumedAndWidened:
         client = _fake_client(_content_payload(ContentRelation.EQUIVALENT))
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
         assert result["verdict"] == VERDICT_DUPLICATE
         created = {p.name for p in tmp_path.iterdir() if not p.name.startswith(".")}
         assert created == {"_verdicts"}
@@ -989,7 +997,7 @@ class TestAC14PredicateInstrumentLoggedOnly:
         )
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
         entry = lookup_pair(tmp_path, result["pair"])
         assert entry is not None
         assert entry.basis.predicate_instrument == ["predicate-A", "predicate-B"]
@@ -1026,7 +1034,7 @@ class TestOfflineGate2NeverFabricatesAVerdict:
         page_b = _page("beta", body="y")
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(tmp_path, page_a, page_b, client=None, lock=lock)
+            result = record_comparison(_ws(tmp_path), page_a, page_b, client=None, lock=lock)
         assert result["ok"] is False
         assert result["verdict"] is None
         assert not (tmp_path / "_verdicts").exists()
@@ -1293,7 +1301,7 @@ class TestErasureClassRefusal:
         client = MagicMock()
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
         assert result["ok"] is False
         assert result["reason"] == "erasure_class_refused"
 
@@ -1379,12 +1387,12 @@ class TestAthenaeum2080ProseScope:
                 lock=lock,
             )
             client = _fake_client(_content_payload(ContentRelation.EQUIVALENT))
-            rec = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            rec = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
             assert rec["skipped"] is None
             assert rec["reopened"] == "legacy-gate1-scope"
             assert rec["verdict"] == VERDICT_DUPLICATE
             # The re-decided verdict is now the live one and memoizes normally.
-            again = record_comparison(tmp_path, page_a, page_b, client=client, lock=lock)
+            again = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
             assert again["skipped"] == "fresh"
             assert client.messages.create.call_count == 1
 
@@ -1407,6 +1415,6 @@ class TestAthenaeum2080ProseScope:
                 lock=lock,
             )
             rec = record_comparison(
-                tmp_path, _page("alpha"), _page("beta"), client=None, lock=lock
+                _ws(tmp_path), _page("alpha"), _page("beta"), client=None, lock=lock
             )
             assert rec["skipped"] == "fresh"

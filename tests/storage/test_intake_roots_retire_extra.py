@@ -108,7 +108,7 @@ class _Recorder:
 def test_retire_deletes_in_a_declared_root_through_its_own_location_never_the_link(
     root: Path, declared: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    entries = merge_clusters_to_wiki(root)
+    entries = merge_clusters_to_wiki(as_store(root))
     seen = _Recorder(monkeypatch)
     report = run_retire_pass(entries, facade_for(root))
     link = root / "raw" / "auto-memory" / SCOPE
@@ -128,7 +128,7 @@ def test_a_failed_delete_in_a_declared_root_keeps_the_member_and_finishes_the_pa
     """A delete in a declared root that fails (the folder swapped between the plan and the
     delete, a permission error) must not abort the pass after the wiki page is written:
     the member is kept and reported SKIP, and the pass runs to its end."""
-    entries = merge_clusters_to_wiki(root)
+    entries = merge_clusters_to_wiki(as_store(root))
 
     def refuse(*_a: Any, **_k: Any) -> None:
         raise retire.HistoryError("the folder is no longer the declared one")
@@ -146,7 +146,7 @@ def test_retire_never_resolves_a_declared_member_through_the_raw_symlink(
     root: Path, declared: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The delete names the file by the real path: it succeeds with the link's place gone dark."""
-    entries = merge_clusters_to_wiki(root)
+    entries = merge_clusters_to_wiki(as_store(root))
     names: list[tuple[Path, str]] = []
     real_delete = retire._delete_in_intake_root
 
@@ -162,7 +162,7 @@ def test_retire_never_resolves_a_declared_member_through_the_raw_symlink(
 def test_a_link_that_no_longer_leads_to_the_declared_folder_retires_nothing(
     root: Path, declared: Path, tmp_path: Path
 ) -> None:
-    entries = merge_clusters_to_wiki(root)
+    entries = merge_clusters_to_wiki(as_store(root))
     other = tmp_path / "elsewhere"
     other.mkdir()
     link = root / "raw" / "auto-memory" / SCOPE
@@ -178,14 +178,14 @@ def test_retire_leaves_the_index_beside_a_declared_member_alone(
 ) -> None:
     index = declared / "MEMORY.md"
     index.write_text("- [Berlin address](fact.md) - where the owner lives\n", encoding="utf-8")
-    entries = merge_clusters_to_wiki(root)
+    entries = merge_clusters_to_wiki(as_store(root))
     run_retire_pass(entries, facade_for(root))
     assert not (declared / "fact.md").exists()
     assert index.read_text(encoding="utf-8").startswith("- [Berlin address](fact.md)")
 
 
 def test_a_dry_run_deletes_nothing_in_a_declared_root(root: Path, declared: Path) -> None:
-    entries = merge_clusters_to_wiki(root)
+    entries = merge_clusters_to_wiki(as_store(root))
     report = run_retire_pass(entries, facade_for(root), dry_run=True)
     assert len(report.moved) == 1
     assert (declared / "fact.md").exists()
@@ -292,7 +292,7 @@ def test_an_absolute_extra_root_is_retired_in_through_its_own_directory(
     )
     _write_config(root, recall={"extra_intake_roots": [str(extra)]})
     _cluster(root, f"{SCOPE}/fact.md")
-    entries = merge_clusters_to_wiki(root)
+    entries = merge_clusters_to_wiki(as_store(root))
     report = run_retire_pass(entries, facade_for(root))
     assert len(report.moved) == 1
     assert not (extra / SCOPE / "fact.md").exists()
