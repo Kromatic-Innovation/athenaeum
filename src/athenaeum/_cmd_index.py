@@ -492,11 +492,10 @@ def cmd_registry(args: argparse.Namespace) -> int:
     )
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
-    wiki_root = knowledge_root / "wiki"
     # athenaeum#3919: the readers take the root's store. With an invalid storage
-    # configuration the wiki path comes back, as before; the write path below still
+    # configuration a detached store over the root comes back; the write path below still
     # refuses it when ``facade_for`` opens the store for the writes.
-    store = read_store(lambda: facade_for(knowledge_root), wiki_root)
+    store = read_store(lambda: facade_for(knowledge_root), storage.as_store(knowledge_root))
     registry = build_registry(store)
     text = render_registry(registry)
 

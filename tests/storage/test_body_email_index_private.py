@@ -18,7 +18,7 @@ import pytest
 
 from athenaeum._cmd_index import cmd_registry
 from athenaeum.registry import BODY_EMAIL_INDEX_NAME, lookup_body_email
-from athenaeum.storage import local
+from athenaeum.storage import as_store, local
 
 ADDRESS = "ada@example.org"
 
@@ -47,7 +47,7 @@ def test_body_email_index_is_a_private_cache_kind_and_never_written_at_the_knowl
     cached = _isolate_cache_dir / BODY_EMAIL_INDEX_NAME
     assert cached.is_file()
     assert stat.S_IMODE(cached.stat().st_mode) == 0o600
-    assert lookup_body_email(kb, ADDRESS) == ["aaaa0001"]
+    assert lookup_body_email(as_store(kb), ADDRESS) == ["aaaa0001"]
     kind = local.kind("body_email_index")
     assert kind.private and kind.relpath == BODY_EMAIL_INDEX_NAME
 
@@ -86,7 +86,7 @@ def test_registry_build_removes_a_stale_sidecar_beside_a_custom_out_path(tmp_pat
 
 
 def test_a_lookup_without_a_built_index_finds_nothing(tmp_path: Path) -> None:
-    assert lookup_body_email(_kb(tmp_path), ADDRESS) == []
+    assert lookup_body_email(as_store(_kb(tmp_path)), ADDRESS) == []
 
 
 def test_the_stale_root_sidecar_goes_even_when_the_new_write_fails(
