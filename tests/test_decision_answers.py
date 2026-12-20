@@ -1943,9 +1943,9 @@ def _seed_auto_apply_threshold_pending(wiki_root: Path) -> str:
         record_audit_review(wiki_root, audit_id=audit_id, human_verdict=human_verdict)
 
     run_auto_apply_proposal_detection(
-        ["not_a_conflict"], wiki_root=wiki_root, config=_RATCHET_AUTO_APPLY_CONFIG
+        ["not_a_conflict"], store=_wiki_store(wiki_root), config=_RATCHET_AUTO_APPLY_CONFIG
     )
-    return list_pending_auto_apply_threshold_proposals(wiki_root)[0]["id"]
+    return list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root))[0]["id"]
 
 
 class TestRatchetGuardEffortBudgetBreach:
@@ -1972,7 +1972,7 @@ class TestRatchetGuardEffortBudgetBreach:
         )
 
         item_id = _seed_auto_apply_threshold_pending(wiki_root)
-        pending_before = list_pending_auto_apply_threshold_proposals(wiki_root)
+        pending_before = list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root))
 
         real_budget_report = decision_budget_mod.budget_report
 
@@ -2001,7 +2001,7 @@ class TestRatchetGuardEffortBudgetBreach:
         assert "pending" in outcome.message
         # No ledger append: the proposal is still exactly where it was.
         assert (
-            list_pending_auto_apply_threshold_proposals(wiki_root) == pending_before
+            list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == pending_before
         )
 
     def test_approve_not_in_breach_still_applies(
@@ -2025,7 +2025,7 @@ class TestRatchetGuardEffortBudgetBreach:
         outcome = report.outcomes[0]
         assert outcome.applied is True
         assert outcome.error_code is None
-        assert list_pending_auto_apply_threshold_proposals(wiki_root) == []
+        assert list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == []
 
     def test_reject_in_breach_still_applies(
         self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
@@ -2059,7 +2059,7 @@ class TestRatchetGuardEffortBudgetBreach:
         outcome = report.outcomes[0]
         assert outcome.applied is True
         assert outcome.error_code is None
-        assert list_pending_auto_apply_threshold_proposals(wiki_root) == []
+        assert list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == []
 
     def test_approve_with_unreadable_breach_signal_is_refused_and_ledger_unchanged(
         self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
@@ -2070,7 +2070,7 @@ class TestRatchetGuardEffortBudgetBreach:
         )
 
         item_id = _seed_auto_apply_threshold_pending(wiki_root)
-        pending_before = list_pending_auto_apply_threshold_proposals(wiki_root)
+        pending_before = list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root))
 
         def _boom(*args: object, **kwargs: object) -> dict:
             raise RuntimeError("decision-budget ledger unreadable (test)")
@@ -2095,7 +2095,7 @@ class TestRatchetGuardEffortBudgetBreach:
         assert "pending" in outcome.message
         # No ledger append: the proposal is still exactly where it was.
         assert (
-            list_pending_auto_apply_threshold_proposals(wiki_root) == pending_before
+            list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == pending_before
         )
 
     def test_reject_with_unreadable_breach_signal_still_applies(
@@ -2126,7 +2126,7 @@ class TestRatchetGuardEffortBudgetBreach:
         outcome = report.outcomes[0]
         assert outcome.applied is True
         assert outcome.error_code is None
-        assert list_pending_auto_apply_threshold_proposals(wiki_root) == []
+        assert list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == []
 
 
 # ---------------------------------------------------------------------------

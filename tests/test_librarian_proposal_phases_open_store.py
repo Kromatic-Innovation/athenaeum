@@ -94,7 +94,8 @@ def test_auto_apply_phase_appends_its_widen_proposals_bound(tmp_path: Path) -> N
     with record_unbound_writes() as writes:
         _run_auto_apply_proposals_phase(ctx)
     assert ctx.auto_apply_proposals_summary["proposed"] >= 1
-    assert read_auto_apply_proposals_ledger(wiki_root)  # _append_jsonl_line: append
+    wiki_store = resolve_store_arg(wiki_root, "wiki_root").store
+    assert read_auto_apply_proposals_ledger(wiki_store)  # _append_jsonl_line: append
     _assert_bound(writes)
 
 
@@ -120,7 +121,8 @@ def test_auto_apply_phase_appends_its_attribution_proposals_bound(
     with record_unbound_writes() as writes:
         _run_auto_apply_proposals_phase(ctx)
     assert ctx.attribution_threshold_proposals_summary["proposed"] == 1
-    assert read_auto_apply_proposals_ledger(wiki_root)  # _append_jsonl_line: append
+    wiki_store = resolve_store_arg(wiki_root, "wiki_root").store
+    assert read_auto_apply_proposals_ledger(wiki_store)  # _append_jsonl_line: append
     _assert_bound(writes)
 
 
@@ -136,7 +138,8 @@ def test_signal_mining_phase_appends_its_dimension_proposals_bound(tmp_path: Pat
     with record_unbound_writes() as writes:
         _run_signal_mining_phase(ctx)
     assert ctx.signal_mining_summary["proposed"] == 1
-    assert len(read_dimension_proposals_ledger(wiki_root)) == 1  # _append_jsonl_line: append
+    wiki_store = resolve_store_arg(wiki_root, "wiki_root").store
+    assert len(read_dimension_proposals_ledger(wiki_store)) == 1  # _append_jsonl_line: append
     _assert_bound(writes)
 
 

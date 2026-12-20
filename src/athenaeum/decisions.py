@@ -1545,7 +1545,7 @@ def collect_unframed_decisions(
     # decision_framing.ANSWERABLE_AS's comment).
     decisions += [
         dimension_proposal_to_decision(rec)
-        for rec in list_pending_dimension_proposals(wiki_arg)
+        for rec in list_pending_dimension_proposals(res.store, location=res.location)
     ]
     # Issue athenaeum#2018 (athenaeum#719 Plan step 6): drafted
     # auto-apply-threshold proposals awaiting an operator's
@@ -1553,7 +1553,9 @@ def collect_unframed_decisions(
     # answerable today (see decision_framing.ANSWERABLE_AS).
     decisions += [
         auto_apply_threshold_proposal_to_decision(rec)
-        for rec in list_pending_auto_apply_threshold_proposals(wiki_arg)
+        for rec in list_pending_auto_apply_threshold_proposals(
+            res.store, location=res.location
+        )
     ]
     # Issue athenaeum#2019 (athenaeum#719 Plan step 6): drafted
     # tier-movement and policy-pack-edit proposals, same
