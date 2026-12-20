@@ -48,6 +48,7 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _resolve_knowledge_root,
     _resolve_wiki_root,
+    read_store,
 )
 from athenaeum._cmd_merges import (
     _add_propose_fold_subparser,
@@ -72,7 +73,7 @@ from athenaeum.config import (
     resolve_decisions_max_sources_per_merge,
 )
 from athenaeum.decisions import age_days, list_pending_decisions
-from athenaeum.storage import facade_for, load_config, records_root_for_read
+from athenaeum.storage import as_store, facade_for, load_config, records_root_for_read
 
 
 def _format_block(decision: dict) -> str:
@@ -960,10 +961,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         record_kwargs["actor"] = "unattributed"
 
     knowledge_root = _resolve_knowledge_root(args)
-    raw_root = knowledge_root / "raw"
-    wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
-    facade_for(knowledge_root, config)  # athenaeum#3854: the answer writes run under the store
+    store = facade_for(knowledge_root, config)  # athenaeum#3854: the answer writes run under it
 
     # athenaeum#3295: answering is an `approve` act (a `relevance-policy-edit` item is
     # `manage-policy`: its answer applies or discards a capture rule). The command
@@ -994,7 +993,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     refuse_on_conflict = getattr(args, "refuse_on_pending_conflict", False)
     try:
         conflicts = check_pending_conflicts(
-            raw_root, wiki_root, decision_id=args.id, decision_type=applier_type
+            store, decision_id=args.id, decision_type=applier_type
         )
     except Exception as exc:  # noqa: BLE001 - best-effort visibility only (issue
         # athenaeum#2544): a stray unreadable file elsewhere in raw/answers/
@@ -1032,8 +1031,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
 
     try:
         result = write_and_apply_decision_answer(
-            raw_root,
-            wiki_root,
+            store,
             apply=getattr(args, "apply", "immediate"),
             wait=getattr(args, "wait", None),
             client_factory=lambda: _answer_classify_client(config),
@@ -1134,13 +1132,12 @@ def _cmd_pending_answers(args: argparse.Namespace) -> int:
     from athenaeum.decision_answers import scan_unapplied_answers
 
     knowledge_root = _resolve_knowledge_root(args)
-    raw_root = knowledge_root / "raw"
-    wiki_root = knowledge_root / "wiki"
     as_json = getattr(args, "json", False)
 
-    records = scan_unapplied_answers(
-        raw_root, wiki_root, decision_id=args.id, page_id=args.page
-    )
+    # Read-only: it opens no store (no marker, lock or audit row); an invalid storage
+    # configuration does not stop it, as it did not before.
+    store = read_store(lambda: facade_for(knowledge_root), as_store(knowledge_root))
+    records = scan_unapplied_answers(store, decision_id=args.id, page_id=args.page)
 
     if as_json:
         sys.stdout.write(

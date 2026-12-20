@@ -121,14 +121,13 @@ class TestScanUnappliedAnswersByDecisionId:
         )
         write_decision_answer(
             _raw_store(raw_root),
-            wiki_root=wiki_root,
             decision_id=decision_id,
             decision_type="coordinate",
             verdict=verdict,
         )
 
         found = scan_unapplied_answers(
-            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=decision_id
+            _wiki_store(wiki_root), decision_id=decision_id
         )
         assert len(found) == 1
         assert found[0].decision_id == decision_id
@@ -163,7 +162,7 @@ class TestScanUnappliedAnswersByDecisionId:
         )
 
         found = scan_unapplied_answers(
-            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=decision_id
+            _wiki_store(wiki_root), decision_id=decision_id
         )
         assert len(found) == 2
 
@@ -176,7 +175,6 @@ class TestScanUnappliedAnswersByDecisionId:
         )
         write_decision_answer(
             _raw_store(raw_root),
-            wiki_root=wiki_root,
             decision_id=decision_id,
             decision_type="coordinate",
             verdict=verdict,
@@ -186,22 +184,21 @@ class TestScanUnappliedAnswersByDecisionId:
         from athenaeum.storage.runlock import RunLock
 
         with RunLock(wiki_root) as lock:
-            report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root), lock=lock)
+            report = apply_decision_answers(_wiki_store(wiki_root), lock=lock)
         assert report.applied == 1
 
         # The file is still on disk (never deleted) but is now APPLIED, so
         # it must not be reported as unapplied any more.
         found = scan_unapplied_answers(
-            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=decision_id
+            _wiki_store(wiki_root), decision_id=decision_id
         )
         assert found == []
 
     def test_no_matching_id_returns_empty(self, tmp_path: Path) -> None:
         wiki_root = tmp_path / "wiki"
-        raw_root = tmp_path / "raw"
         wiki_root.mkdir(parents=True, exist_ok=True)
         found = scan_unapplied_answers(
-            _raw_store(raw_root), _wiki_store(wiki_root), decision_id="no-such-id"
+            _wiki_store(wiki_root), decision_id="no-such-id"
         )
         assert found == []
 
@@ -216,7 +213,6 @@ class TestScanUnappliedAnswersByPage:
         )
         write_decision_answer(
             _raw_store(raw_root),
-            wiki_root=wiki_root,
             decision_id=decision_id,
             decision_type="coordinate",
             verdict=verdict,
@@ -224,24 +220,22 @@ class TestScanUnappliedAnswersByPage:
 
         for page_id in ("page-a", "page-b"):
             found = scan_unapplied_answers(
-                _raw_store(raw_root), _wiki_store(wiki_root), page_id=page_id
+                _wiki_store(wiki_root), page_id=page_id
             )
             assert len(found) == 1
             assert found[0].decision_id == decision_id
 
         assert scan_unapplied_answers(
-            _raw_store(raw_root), _wiki_store(wiki_root), page_id="page-c"
+            _wiki_store(wiki_root), page_id="page-c"
         ) == []
 
     def test_requires_exactly_one_of_decision_id_or_page_id(self, tmp_path: Path) -> None:
         import pytest
 
         with pytest.raises(ValueError):
-            scan_unapplied_answers(tmp_path / "raw", tmp_path / "wiki")
+            scan_unapplied_answers(_store(tmp_path))
         with pytest.raises(ValueError):
-            scan_unapplied_answers(
-                tmp_path / "raw", tmp_path / "wiki", decision_id="a", page_id="b"
-            )
+            scan_unapplied_answers(_store(tmp_path), decision_id="a", page_id="b")
 
 
 class TestMergeSourceOverlap:
@@ -267,7 +261,6 @@ class TestMergeSourceOverlap:
         # Write an answer file for proposal A.
         write_decision_answer(
             _raw_store(raw_root),
-            wiki_root=wiki_root,
             decision_id=pm_a.id,
             decision_type="merge",
             verdict="approve",
@@ -276,7 +269,7 @@ class TestMergeSourceOverlap:
         # Proposal B's own sources overlap A's (the shared page) — must
         # be reported when someone is about to answer B.
         overlapping = scan_overlapping_merge_proposals(
-            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=pm_b.id, sources=pm_b.sources
+            _wiki_store(wiki_root), decision_id=pm_b.id, sources=pm_b.sources
         )
         assert len(overlapping) == 1
         assert overlapping[0].decision_id == pm_a.id
@@ -284,7 +277,7 @@ class TestMergeSourceOverlap:
         # check_pending_conflicts (the write path's own call) surfaces the
         # same thing when answering B.
         conflicts = check_pending_conflicts(
-            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=pm_b.id, decision_type="merge"
+            _wiki_store(wiki_root), decision_id=pm_b.id, decision_type="merge"
         )
         assert any(c.decision_id == pm_a.id for c in conflicts)
 
@@ -307,14 +300,13 @@ class TestMergeSourceOverlap:
 
         write_decision_answer(
             _raw_store(raw_root),
-            wiki_root=wiki_root,
             decision_id=pm_a.id,
             decision_type="merge",
             verdict="approve",
         )
 
         overlapping = scan_overlapping_merge_proposals(
-            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=pm_b.id, sources=pm_b.sources
+            _wiki_store(wiki_root), decision_id=pm_b.id, sources=pm_b.sources
         )
         assert overlapping == []
 
@@ -357,13 +349,12 @@ class TestDecisionIsOpenArchivalPolarity:
 
         write_decision_answer(
             _raw_store(raw_root),
-            wiki_root=wiki_root,
             decision_id=decision_id,
             decision_type="question",
             verdict="Resolved: Acme is Series A.",
         )
         with RunLock(wiki_root) as lock:
-            report = apply_decision_answers(_wiki_store(wiki_root), _raw_store(raw_root), lock=lock)
+            report = apply_decision_answers(_wiki_store(wiki_root), lock=lock)
         assert report.applied == 1
 
         count = ingest_answers(pending_path, _raw_store(raw_root), client=None, config=None)
@@ -385,7 +376,7 @@ class TestDecisionIsOpenArchivalPolarity:
         raw_root = tmp_path / "raw"
         decision_id = self._seed_and_fully_archive_question(wiki_root, raw_root)
 
-        assert _decision_is_open(wiki_root, "question", decision_id) is False
+        assert _decision_is_open(_wiki_store(wiki_root), "question", decision_id) is False
 
     def test_archived_question_answer_file_does_not_surface_as_pending_conflict(
         self, tmp_path: Path
@@ -399,12 +390,11 @@ class TestDecisionIsOpenArchivalPolarity:
         decision_id = self._seed_and_fully_archive_question(wiki_root, raw_root)
 
         found = scan_unapplied_answers(
-            _raw_store(raw_root), _wiki_store(wiki_root), decision_id=decision_id
+            _wiki_store(wiki_root), decision_id=decision_id
         )
         assert found == []
 
         conflicts = check_pending_conflicts(
-            _raw_store(raw_root),
             _wiki_store(wiki_root),
             decision_id=decision_id,
             decision_type="question",
@@ -429,7 +419,7 @@ class TestDecisionIsOpenArchivalPolarity:
         pending_path.write_text("# Pending Questions\n\n" + block, encoding="utf-8")
         decision_id = parse_pending_questions(pending_path)[0].id
 
-        assert _decision_is_open(wiki_root, "question", decision_id) is True
+        assert _decision_is_open(_wiki_store(wiki_root), "question", decision_id) is True
 
     def test_never_seen_anywhere_stays_on_the_safe_side(self, tmp_path: Path) -> None:
         """Genuinely unknown (no live entry, no archive entry, not even a
@@ -437,4 +427,4 @@ class TestDecisionIsOpenArchivalPolarity:
         must stay reported OPEN per this function's own safe-side rule."""
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir(parents=True, exist_ok=True)
-        assert _decision_is_open(wiki_root, "question", "totally-unknown-id") is True
+        assert _decision_is_open(_wiki_store(wiki_root), "question", "totally-unknown-id") is True

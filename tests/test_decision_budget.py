@@ -224,7 +224,7 @@ def test_raised_at_answered_at_pairing_through_question_apply(tmp_path: Path, st
     raised = raise_pending_question(pending_path, "Is X true?", "ctx", entity="X")
     qid = raised["decision_id"]
     write_decision_answer(store, decision_id=qid, decision_type="question", verdict="yes")
-    report = apply_decision_answers(store, store)
+    report = apply_decision_answers(store)
     assert report.applied == 1
 
     events = read_decision_budget_events(store)
@@ -256,7 +256,7 @@ def test_raised_at_answered_at_pairing_through_merge_apply(tmp_path: Path, store
     )
     pm = parse_pending_merges(merges_path)[0]
     write_decision_answer(store, decision_id=pm.id, decision_type="merge", verdict="reject")
-    report = apply_decision_answers(store, store)
+    report = apply_decision_answers(store)
     assert report.applied == 1
 
     events = read_decision_budget_events(store)

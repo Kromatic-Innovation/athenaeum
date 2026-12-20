@@ -249,7 +249,6 @@ class TestRemoteProposal:
             decision_type="relevance-policy-edit",
             shown_fingerprint=_shown(_store(kb), "relevance-policy-edit", proposal_id),
             verdict=verdict,
-            wiki_store=_store(kb),
         )
 
     def test_approval_applies_the_edit_with_audit(self, kb: Path) -> None:
@@ -260,7 +259,7 @@ class TestRemoteProposal:
             tag="personal/travel",
         )
         self._answer(kb, out["proposal_id"], "approve")
-        report = apply_decision_answers(_store(kb), _store(kb))
+        report = apply_decision_answers(_store(kb))
         assert [o.applied for o in report.outcomes] == [True], report.outcomes
         assert load_relevance_policy(_store(kb)).resolve(tags=["personal/travel"]) == "always"
         (rec,) = read_audit(_store(kb))
@@ -275,7 +274,7 @@ class TestRemoteProposal:
             _server(kb, transport="http"), "set_capture_rule", verdict="never", tag="personal"
         )
         self._answer(kb, out["proposal_id"], "reject")
-        report = apply_decision_answers(_store(kb), _store(kb))
+        report = apply_decision_answers(_store(kb))
         assert [o.applied for o in report.outcomes] == [True]
         assert not _policy_file(kb).exists()
         assert read_audit(_store(kb)) == []
@@ -287,7 +286,7 @@ class TestRemoteProposal:
         )
         (kb / "wiki" / "_schema" / "tags.md").write_text("| Tag | U |\n|---|---|\n| active | x |\n")
         self._answer(kb, out["proposal_id"], "approve")
-        report = apply_decision_answers(_store(kb), _store(kb))
+        report = apply_decision_answers(_store(kb))
         assert [o.applied for o in report.outcomes] == [False]
         assert report.outcomes[0].error_code == "invalid_rule"
         assert not _policy_file(kb).exists()
@@ -362,9 +361,8 @@ class TestRouteRule:
             decision_type="relevance-policy-edit",
             shown_fingerprint=_shown(_store(kb), "relevance-policy-edit", out["proposal_id"]),
             verdict="approve",
-            wiki_store=_store(kb),
         )
-        report = apply_decision_answers(_store(kb), _store(kb))
+        report = apply_decision_answers(_store(kb))
         assert [o.applied for o in report.outcomes] == [True], report.outcomes
         assert load_relevance_policy(_store(kb)).match_route(tags=["hr"]).store == STORE
         (rec,) = read_audit(_store(kb))

@@ -119,20 +119,27 @@ class TestRequeueSkipReason:
         assert "has retry history; use `quarantine release`" in out
 
 
+def _store(root: Path):
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
 def _shown(tmp_path: Path, rec: dict) -> str:
     # quarantine is authority-routed: an answer must echo the shown fingerprint.
-    return min(current_fingerprints(tmp_path / "wiki", "quarantine", rec["id"]), default="")
+    return min(current_fingerprints(_store(tmp_path), "quarantine", rec["id"]), default="")
 
 
 def _answer(tmp_path: Path, rec: dict, verdict: str) -> object:
     write_decision_answer(
-        tmp_path / "raw",
+        _store(tmp_path),
         decision_id=rec["id"],
         decision_type="quarantine",
         verdict=verdict,
         shown_fingerprint=_shown(tmp_path, rec),
     )
-    return apply_decision_answers(tmp_path / "wiki", tmp_path / "raw")
+    return apply_decision_answers(_store(tmp_path))
 
 
 class TestAnswerApplier:
@@ -197,7 +204,7 @@ class TestRejectAndStorageErrors:
     ) -> None:
         rec = _scheduled(tmp_path, content_reader)
         first = _answer(tmp_path, rec, "reject")
-        second = apply_decision_answers(tmp_path / "wiki", tmp_path / "raw")
+        second = apply_decision_answers(_store(tmp_path))
         assert first.applied == 0 and second.applied == 0  # type: ignore[attr-defined]
         events = tmp_path / "wiki" / "_decision_budget_events.jsonl"
         text = events.read_text() if events.exists() else ""
@@ -205,7 +212,7 @@ class TestRejectAndStorageErrors:
         # Positive control: a real release records exactly one answered event,
         # however many times the walk runs afterwards.
         _answer(tmp_path, rec, "release")
-        apply_decision_answers(tmp_path / "wiki", tmp_path / "raw")
+        apply_decision_answers(_store(tmp_path))
         assert events.read_text().count(rec["id"]) == 1
         assert list_pending_quarantine(tmp_path / "wiki") == []
 

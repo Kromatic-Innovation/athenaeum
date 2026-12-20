@@ -253,7 +253,7 @@ def test_already_merged_verdict_through_the_answer_applier(wiki: Path) -> None:
         resolved_at="2026-12-02",
         path=wiki / "answer.md",
     )
-    out = _apply_merge_answer(merges, wiki, answer, config=None)
+    out = _apply_merge_answer(merges, _wiki_store(wiki), answer, config=None)
     assert out.applied, out.message
     archive = (wiki / "_pending_merges_archive.md").read_text()
     assert "already merged" in archive

@@ -1011,21 +1011,18 @@ def _answer(
 ) -> Any:
     """Write a decision-answer file and apply it, the way a real answer
     surface does."""
-    knowledge_root = wiki.parent
-    raw_root = knowledge_root / "raw"
-    (raw_root / "answers").mkdir(parents=True, exist_ok=True)
+    store = _wiki_store(wiki)
+    (wiki.parent / "raw" / "answers").mkdir(parents=True, exist_ok=True)
     # Issue athenaeum#2530: a page-recompile item is authority-routed, so a
     # real answer surface echoes the fingerprint it showed.
     path = write_decision_answer(
-        raw_root,
+        store,
         decision_id=decision_id,
         decision_type=DECISION_TYPE,
         verdict=verdict,
-        shown_fingerprint=min(
-            current_fingerprints(wiki, DECISION_TYPE, decision_id), default=""
-        ),
+        shown_fingerprint=min(current_fingerprints(store, DECISION_TYPE, decision_id), default=""),
     )
-    report = apply_decision_answers(wiki, raw_root, config=_config(), lock=lock)
+    report = apply_decision_answers(store, config=_config(), lock=lock)
     # An applied answer file stays on disk, so a second call re-reads the
     # first one too; pick out the outcome for the file THIS call wrote.
     return next(o for o in report.outcomes if o.path == path)

@@ -29,6 +29,13 @@ from athenaeum.uid_collision_lint import scan_uid_collisions
 from tests.test_coordinate_answer_loop import _seed_underdetermined_coordinate_item
 
 
+def _store(root: Path):
+    """The store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import facade_for
+
+    return facade_for(root)
+
+
 def _git(root: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True
@@ -286,13 +293,11 @@ class TestCoordinateDismiss:
     def test_dismiss_closes_the_item_without_writing_a_coordinate(self, tmp_path: Path) -> None:
         with RunLock(tmp_path) as lock:
             path_a, path_b, _ia, _ib, _pair, pq = _seed_underdetermined_coordinate_item(
-                tmp_path, lock
+                _store(tmp_path), lock
             )
             before_a, before_b = path_a.read_bytes(), path_b.read_bytes()
-            raw_root = tmp_path / "raw"
             written = write_decision_answer(
-                raw_root,
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict="dismiss",
@@ -301,19 +306,19 @@ class TestCoordinateDismiss:
                 evidence={"strength": "unverified", "ref": "operator ruling"},
             )
             assert "op" in written.read_text()
-            report = apply_decision_answers(tmp_path, raw_root, lock=lock)
+            report = apply_decision_answers(_store(tmp_path), lock=lock)
         assert [o.applied for o in report.outcomes] == [True]
         assert path_a.read_bytes() == before_a and path_b.read_bytes() == before_b
-        item = next(q for q in parse_pending_questions(tmp_path / "_pending_questions.md"))
+        item = next(q for q in parse_pending_questions(tmp_path / "wiki" / "_pending_questions.md"))
         assert item.answered
         assert "dismissed (out of scope)" in "\n".join(item.answer_lines)
 
     def test_dismiss_of_an_unknown_item_is_refused(self, tmp_path: Path) -> None:
-        (tmp_path / "_pending_questions.md").write_text("")
+        (tmp_path / "wiki").mkdir()
+        (tmp_path / "wiki" / "_pending_questions.md").write_text("")
         with pytest.raises(CoordinateAnswerRefused):
             write_decision_answer(
-                tmp_path / "raw",
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id="nope",
                 decision_type="coordinate",
                 verdict="dismiss",
@@ -321,11 +326,10 @@ class TestCoordinateDismiss:
 
     def test_json_payload_still_validated(self, tmp_path: Path) -> None:
         with RunLock(tmp_path) as lock:
-            *_rest, pq = _seed_underdetermined_coordinate_item(tmp_path, lock)
+            *_rest, pq = _seed_underdetermined_coordinate_item(_store(tmp_path), lock)
         with pytest.raises(CoordinateAnswerRefused):
             write_decision_answer(
-                tmp_path / "raw",
-                wiki_root=tmp_path,
+                _store(tmp_path),
                 decision_id=pq.id,
                 decision_type="coordinate",
                 verdict=json.dumps({"answers": []}),

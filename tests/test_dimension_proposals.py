@@ -537,13 +537,13 @@ class TestRatificationApprove:
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
-            raw_root,
+            store,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        report = apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        report = apply_decision_answers(store, config=load_config(knowledge_root))
         assert report.applied == 1
 
         cfg = load_config(knowledge_root)
@@ -572,13 +572,13 @@ class TestRatificationApprove:
             tmp_path, store, shape=shape
         )
         write_decision_answer(
-            raw_root,
+            store,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, config=load_config(knowledge_root))
         dims = load_config(knowledge_root).get("dimensions") or []
         assert "max_pairs" not in dims[0]["applies_to"]
 
@@ -590,21 +590,21 @@ class TestRatificationApprove:
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
-            raw_root,
+            store,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, config=load_config(knowledge_root))
         write_decision_answer(
-            raw_root,
+            store,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        report = apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        report = apply_decision_answers(store, config=load_config(knowledge_root))
         codes = {o.error_code for o in report.outcomes if not o.applied}
         assert "already_resolved" in codes
         # And the yaml entry was not duplicated.
@@ -622,13 +622,13 @@ class TestRatificationApprove:
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
-            raw_root,
+            store,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, config=load_config(knowledge_root))
 
         claims = read_resolution_claims(wiki_root)
         matching = [
@@ -650,13 +650,13 @@ class TestRatificationApprove:
             tmp_path, store, shape=shape
         )
         write_decision_answer(
-            raw_root,
+            store,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        report = apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        report = apply_decision_answers(store, config=load_config(knowledge_root))
         assert report.applied == 0
         assert report.outcomes[0].error_code == "invalid_dimension_entry"
         assert load_config(knowledge_root).get("dimensions") in (None, [])
@@ -669,14 +669,14 @@ class TestRatificationRename:
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
-            raw_root,
+            store,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="rename",
             name="geo-region",
         )
-        report = apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        report = apply_decision_answers(store, config=load_config(knowledge_root))
         assert report.applied == 1
         dims = load_config(knowledge_root).get("dimensions") or []
         assert dims[0]["name"] == "geo-region"
@@ -690,13 +690,13 @@ class TestRatificationReject:
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
-            raw_root,
+            store,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="reject",
         )
-        report = apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        report = apply_decision_answers(store, config=load_config(knowledge_root))
         assert report.applied == 1
         assert load_config(knowledge_root).get("dimensions") in (None, [])
 
@@ -712,13 +712,13 @@ class TestRatificationReject:
             tmp_path, store, shape=shape
         )
         write_decision_answer(
-            raw_root,
+            store,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="reject",
         )
-        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, config=load_config(knowledge_root))
 
         summary = run_dimension_proposal_drafting([shape], store=store)
         assert summary.proposed == 0
@@ -739,13 +739,13 @@ class TestRatificationReject:
             tmp_path, store, shape=shape
         )
         write_decision_answer(
-            raw_root,
+            store,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, config=load_config(knowledge_root))
 
         summary = run_dimension_proposal_drafting([shape], store=store)
         assert summary.proposed == 0
@@ -848,13 +848,13 @@ class TestRatifiedDimensionReusesExistingFlip:
 
         knowledge_root, wiki_root, raw_root, decision_id = _drafted_knowledge_root(tmp_path, store)
         write_decision_answer(
-            raw_root,
+            store,
             decision_id=decision_id,
             decision_type="dimension-proposal",
             shown_fingerprint=_shown(store, "dimension-proposal", decision_id),
             verdict="approve",
         )
-        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, config=load_config(knowledge_root))
 
         registry = build_registry(load_config(knowledge_root).get("dimensions"))
         dim = registry.get("jurisdiction")
@@ -891,7 +891,7 @@ class TestCLIRenameAndNameMisuse:
         assert rc == 0
         from athenaeum.decision_answers import apply_decision_answers
 
-        apply_decision_answers(store, raw_root, config=load_config(knowledge_root))
+        apply_decision_answers(store, config=load_config(knowledge_root))
         dims = load_config(knowledge_root).get("dimensions") or []
         assert dims[0]["name"] == "geo-region"
 
