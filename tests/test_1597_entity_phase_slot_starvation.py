@@ -73,6 +73,7 @@ import pytest
 
 from athenaeum.librarian import run
 from athenaeum.status import format_status, status
+from athenaeum.storage import as_store
 from athenaeum.stuck_ledger import STUCK_MANIFEST_NAME
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
@@ -357,7 +358,7 @@ class TestStuckBacklogWarningOnStatus:
             content_reader=content_reader,
         )
 
-        info = status(root)
+        info = status(as_store(root))
 
         assert info["stuck_backlog_warning"] is not None
         warning = info["stuck_backlog_warning"]
@@ -385,7 +386,7 @@ class TestStuckBacklogWarningOnStatus:
             content_reader=content_reader,
         )
 
-        info = status(root)
+        info = status(as_store(root))
 
         assert info["stuck_backlog_warning"] is None
         rendered = format_status(info)
@@ -427,7 +428,7 @@ class TestStuckBacklogWarningOnStatus:
             content_reader=content_reader,
         )
 
-        info = status(root)
+        info = status(as_store(root))
 
         warning = info["stuck_backlog_warning"]
         assert warning is not None
@@ -482,7 +483,7 @@ class TestStuckBacklogWarningOnStatus:
             encoding="utf-8",
         )
 
-        info = status(root)
+        info = status(as_store(root))
 
         warning = info["stuck_backlog_warning"]
         assert warning is not None

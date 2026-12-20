@@ -11,7 +11,7 @@ from typing import Any
 from athenaeum.auto_memory_prune import discover_auto_pages
 from athenaeum.claude_code_lifecycle import _config_lines, drift_report, sidecar_context
 from athenaeum.memory_class_backfill import build_backfill_report, discover_wiki_pages
-from athenaeum.storage import resolve_store_arg
+from athenaeum.storage import as_store, resolve_store_arg
 
 
 def _wiki(root: Path) -> Path:
@@ -46,18 +46,17 @@ def test_build_backfill_report_store_matches_path(store: Any, tmp_path: Path) ->
 
 def test_drift_report_and_config_lines_store_match_path(store: Any, tmp_path: Path) -> None:
     missing = tmp_path / "absent"
-    assert drift_report(store) == drift_report(tmp_path)
-    assert drift_report(missing) == ""
-    assert _config_lines(store) == _config_lines(tmp_path)
+    assert drift_report(store) == drift_report(as_store(tmp_path))
+    assert drift_report(as_store(missing)) == ""
+    assert _config_lines(store) == _config_lines(as_store(tmp_path))
 
 
 def test_sidecar_context_store_matches_path(store: Any, tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
     (wiki / "a.md").write_text('---\nname: "Widget Works"\ntags: [widgetworks]\n---\nbody\n')
-    from_path = sidecar_context("/projects/widgetworks", wiki)
+    from_path = sidecar_context("/projects/widgetworks", resolve_store_arg(wiki, "wiki_root").store)
     assert "Widget Works" in from_path
     assert sidecar_context("/projects/widgetworks", store) == from_path
-    assert sidecar_context("/projects/widgetworks", wiki_root=wiki) == from_path
 
 
 def test_remember_write_store_matches_path(store: Any, tmp_path: Path) -> None:
