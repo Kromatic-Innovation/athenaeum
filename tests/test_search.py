@@ -25,6 +25,7 @@ from athenaeum.search import (
     get_backend,
     query_fts5_index,
 )
+from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.filestore import FilesystemStore
 from tests.env_contract import require
 
@@ -730,7 +731,12 @@ class TestRecallSurfacesDegradedIndex:
         search_mod.get_backend = lambda name: _DegradedBackend()  # type: ignore[assignment]
         try:
             out = _recall_via_backend(
-                tmp_path, "spartacus persona", 5, "vector", tmp_path, []
+                resolve_store_arg(tmp_path, "wiki_root").store,
+                "spartacus persona",
+                5,
+                "vector",
+                tmp_path,
+                [],
             )
         finally:
             search_mod.get_backend = original

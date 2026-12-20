@@ -46,6 +46,7 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main as cli_main
+from athenaeum.storage import resolve_store_arg
 from tests.test_budget_deferred import _fake_process_one_factory
 from tests.test_session_end import _seed_knowledge_root, _write_tier0_raw
 
@@ -537,7 +538,9 @@ class TestMissingCredentialCounterExample:
             )
         assert result.startswith("Saved to")
 
-        _refresh_extra_root_index("fts5", wiki_root=wiki, cache_dir=cache, config=None)
+        _refresh_extra_root_index(
+            "fts5", store=resolve_store_arg(wiki, "wiki_root").store, cache_dir=cache, config=None
+        )
         indexed_roots = resolve_extra_intake_roots(knowledge)
         out = recall_search(
             wiki,

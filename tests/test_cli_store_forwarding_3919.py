@@ -338,7 +338,12 @@ def test_recall_on_an_invalid_storage_configuration_reads_on_the_paths(
         )
         == 0
     )
-    assert seen and all(isinstance(a[1], Path) for a in seen)
+    # The reader takes a store, so the command hands one detached over the root
+    # (its wiki is the root's own), not the opened store (athenaeum#3919).
+    assert seen and all(
+        isinstance(a[1], StorageFacade) and a[1].directory("wiki") == root.resolve() / "wiki"
+        for a in seen
+    )
 
 
 def test_resolve_handles_hands_the_roots_store(
@@ -428,4 +433,9 @@ def test_recall_with_a_cache_dir_inside_the_root_keeps_the_paths(
     argv = ["recall", "compilers", "--path", str(root), "--cache-dir", str(cache)]
     assert main([*argv, "--backend", "fts5"]) == 0
     assert "ada" in capsys.readouterr().out.lower()
-    assert seen and all(isinstance(a[1], Path) for a in seen)
+    # The reader takes a store, so the command hands one detached over the root
+    # (its wiki is the root's own), not the opened store (athenaeum#3919).
+    assert seen and all(
+        isinstance(a[1], StorageFacade) and a[1].directory("wiki") == root.resolve() / "wiki"
+        for a in seen
+    )

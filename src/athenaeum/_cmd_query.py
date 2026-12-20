@@ -714,7 +714,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
 
     # Issue athenaeum#3090: never print a hit for a file that is gone (same
     # shared filter as the MCP `recall` tool).
-    hits = _drop_vanished_hits(hits, wiki_arg, indexed_roots)
+    hits = _drop_vanished_hits(hits, view_store, indexed_roots)
 
     # Issues athenaeum#885/#886: ONE index per surface class for the whole
     # command, shared across every hit — never one scan per hit. Each loads
@@ -731,7 +731,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
     for filename, _name, score in hits:
-        page_path, display_prefix = _resolve_hit_path(filename, wiki_arg, indexed_roots)
+        page_path, display_prefix = _resolve_hit_path(filename, view_store, indexed_roots)
         preview = ""
         fm: dict[str, object] = {}
         readable = False

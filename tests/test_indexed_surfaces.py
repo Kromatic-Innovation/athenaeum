@@ -25,6 +25,7 @@ from athenaeum.storage import (
     IndexedSurfaceError,
     StorageConfigError,
     resolve_indexed_surfaces,
+    resolve_store_arg,
 )
 
 
@@ -223,12 +224,13 @@ class TestIndexContents:
         root = kb / "projects-notes"
         root.mkdir()
         surfaces = [IndexedSurface(prefix="projects", root=root)]
-        path, label = _resolve_hit_path("projects/a.md", kb / "wiki", surfaces)
+        wiki_store = resolve_store_arg(kb / "wiki", "wiki_root").store
+        path, label = _resolve_hit_path("projects/a.md", wiki_store, surfaces)
         assert path == root / "a.md"
         assert label == "projects/a.md"
-        assert _resolve_hit_path("projects-notes/a.md", kb / "wiki", surfaces)[0] is None
+        assert _resolve_hit_path("projects-notes/a.md", wiki_store, surfaces)[0] is None
         # A bare Path keeps the historical folder-basename prefix.
-        assert _resolve_hit_path("projects-notes/a.md", kb / "wiki", [root])[0] == root / "a.md"
+        assert _resolve_hit_path("projects-notes/a.md", wiki_store, [root])[0] == root / "a.md"
 
 
 class TestByteIdenticalManifestWithoutSurfaces:
