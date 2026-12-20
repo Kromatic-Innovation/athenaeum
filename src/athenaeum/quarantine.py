@@ -49,14 +49,14 @@ consecutive-violation threshold and decides WHEN to call
 (move + ledger write) and the reversal, and never imports ``librarian`` back.
 
 Store injection (issue athenaeum#982): every public function below takes the wiki
-(and, where it moves files, the raw) as a store or directory, plus a keyword-only
+(and, where it moves files, the raw) as a store, plus a keyword-only
 ``store=`` parameter. When ``store=`` is omitted, directory views over exactly those two
 roots are used (see :func:`_resolve`); a caller that already holds a resolved
 :class:`~athenaeum.storage.Store` (for example from
 :func:`athenaeum.storage.resolve_store_for_class`) may pass it explicitly instead. That
 injected ``store=`` is an object store and is never the store-reference argument: the
-wiki and raw arguments are ``wiki_store`` and ``raw_store`` (athenaeum#3906), with the
-old ``wiki_root=`` and ``raw_root=`` keywords kept for callers that have not converted.
+wiki and raw arguments are ``wiki_store`` and ``raw_store`` (athenaeum#3906); a wiki or
+raw that is not its store's default location is named by ``location`` / ``raw_location``.
 ``ledger_path`` is a plain path and is typed ``Any`` (matching this module's existing
 ``raw: Any`` convention).
 """
@@ -288,29 +288,28 @@ class _Resolved(NamedTuple):
 
 def _resolve(
     store: Store | None,
-    wiki_store: storage.StoreArg | None,
-    wiki_root: storage.LegacyWikiRoot,
-    raw_store: storage.StoreArg | None = None,
-    raw_root: storage.LegacyRawRoot = None,
+    wiki_store: storage.StorageFacade,
+    raw_store: storage.StorageFacade | None = None,
     *,
     need_raw: bool = False,
+    location: str | None = None,
+    raw_location: str | None = None,
 ) -> _Resolved:
     """The directories the arguments name, and the injected store's operations, else views.
 
-    *wiki_store* and *wiki_root* (and, when *need_raw*, *raw_store* and *raw_root*) are
-    the store-reference argument and its old keyword; each pair resolves on its own
-    through :func:`athenaeum.storage.merge_legacy`. *store* is the injected object store,
-    which never goes through that seam. :func:`athenaeum.storage.resolve_store_for_class`
+    *wiki_store* (and, when *need_raw*, *raw_store*) are the store-reference arguments;
+    the wiki directory is the store's wiki at *location* and the raw directory the
+    raw store's raw at *raw_location*. *store* is the injected object store.
+    :func:`athenaeum.storage.resolve_store_for_class`
     is the canonical resolver, but it needs an *entity_class* + *config* +
     *knowledge_root* this module's public functions were never given; a caller that
     already holds a real resolved store should pass it via *store=* instead.
     """
-    wiki_res = storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = dir_view(storage.legacy_path(wiki_res, "wiki_root"))
+    wiki = dir_view(wiki_store.directory("wiki", location=location))
     raw: DirView | None = None
     if need_raw:
-        raw_res = storage.merge_legacy(raw_store, kind="raw_root", raw_root=raw_root)
-        raw = dir_view(storage.legacy_path(raw_res, "raw_root"))
+        assert raw_store is not None
+        raw = dir_view(raw_store.directory("raw", location=raw_location))
     return _Resolved(wiki, raw, _StoreOps(store) if store is not None else _ViewOps(wiki, raw))
 
 
@@ -348,18 +347,18 @@ def _read_records(
 
 
 def read_quarantine_ledger(
-    wiki_store: storage.StoreArg | None = None,
+    wiki_store: storage.StorageFacade,
     *,
     ledger_path: Any = None,
     store: Store | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed ledger record, tolerating a torn trailing line.
 
     Returns ``[]`` when the ledger does not exist. Malformed lines (a crash
     mid-write, or a hand-edit) are skipped, not fatal.
     """
-    res = _resolve(store, wiki_store, wiki_root)
+    res = _resolve(store, wiki_store, location=location)
     return _read_records(res.ops, res.wiki, ledger_path)
 
 
@@ -377,11 +376,11 @@ def _pending(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def list_pending_quarantine(
-    wiki_store: storage.StoreArg | None = None,
+    wiki_store: storage.StorageFacade,
     *,
     ledger_path: Any = None,
     store: Store | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Quarantined files awaiting an operator decision (issue athenaeum#898, AC 4/5).
 
@@ -389,23 +388,23 @@ def list_pending_quarantine(
     record — the same "unreviewed" filter shape as
     :func:`athenaeum.calibration.list_pending_audit`.
     """
-    res = _resolve(store, wiki_store, wiki_root)
+    res = _resolve(store, wiki_store, location=location)
     return _pending(_read_records(res.ops, res.wiki, ledger_path))
 
 
 def quarantine_file(
     raw: Any,
     *,
-    wiki_store: storage.StoreArg | None = None,
-    raw_store: storage.StoreArg | None = None,
+    wiki_store: storage.StorageFacade,
+    raw_store: storage.StorageFacade,
     bound: str,
     detail: str,
     violations: int,
     ledger_path: Any = None,
     store: Store | None = None,
     attempts: list[dict[str, Any]] | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
+    raw_location: str | None = None,
 ) -> dict[str, Any]:
     """Move *raw* out of the discovery set and record the quarantine (issue athenaeum#898, AC 4).
 
@@ -456,7 +455,9 @@ def quarantine_file(
     destination is only ever occupied by a file this same ``ref``'s prior,
     still-unreleased quarantine already owns).
     """
-    res = _resolve(store, wiki_store, wiki_root, raw_store, raw_root, need_raw=True)
+    res = _resolve(
+        store, wiki_store, raw_store, need_raw=True, location=location, raw_location=raw_location
+    )
     assert res.raw is not None
     ops = res.ops
 
@@ -512,11 +513,11 @@ def quarantine_file(
 def record_attempt(
     raw: Any,
     *,
-    wiki_store: storage.StoreArg | None = None,
+    wiki_store: storage.StorageFacade,
     attempt: dict[str, Any],
     ledger_path: Any = None,
     store: Store | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> dict[str, Any]:
     """Append one tripped-attempt record to the quarantine ledger (athenaeum#2075 AC2).
 
@@ -525,7 +526,7 @@ def record_attempt(
     moved: during the retry schedule it stays in ``raw/``. Informational only —
     the record has ``kind == "attempt"`` and never surfaces as a decision.
     """
-    res = _resolve(store, wiki_store, wiki_root)
+    res = _resolve(store, wiki_store, location=location)
     ops = res.ops
     created_at = now_iso()
     record = {
@@ -545,16 +546,16 @@ def record_attempt(
 
 
 def requeue_legacy_quarantine(
-    wiki_store: storage.StoreArg | None = None,
-    raw_store: storage.StoreArg | None = None,
+    wiki_store: storage.StorageFacade,
+    raw_store: storage.StorageFacade,
     *,
     apply: bool,
     bounds: tuple[str, ...] = ("llm_calls", "wall_clock"),
     note: str = "requeued under the athenaeum#2075 retry schedule",
     ledger_path: Any = None,
     store: Store | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
+    raw_location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Re-queue pre-schedule quarantine entries once (athenaeum#2075 AC5).
 
@@ -569,7 +570,9 @@ def requeue_legacy_quarantine(
     ``requeued``, ``skipped`` or ``error:<ExcType>``.
     """
     out: list[dict[str, Any]] = []
-    res = _resolve(store, wiki_store, wiki_root, raw_store, raw_root, need_raw=True)
+    res = _resolve(
+        store, wiki_store, raw_store, need_raw=True, location=location, raw_location=raw_location
+    )
     for rec in _pending(_read_records(res.ops, res.wiki, ledger_path)):
         row = {"id": rec.get("id"), "ref": rec.get("ref"), "bound": rec.get("bound")}
         if rec.get("attempts"):
@@ -596,12 +599,14 @@ def requeue_legacy_quarantine(
             continue
         try:
             release_quarantine(
-                res.wiki.root,
-                res.raw.root if res.raw is not None else None,
+                wiki_store,
+                raw_store,
                 quarantine_id=str(rec.get("id")),
                 note=note,
                 ledger_path=ledger_path,
                 store=store,
+                location=location,
+                raw_location=raw_location,
             )
         except Exception as exc:  # noqa: BLE001 - one bad entry must not stop the rest
             log.warning("athenaeum#2075: requeue of %s failed: %s", rec.get("ref"), exc)
@@ -612,16 +617,16 @@ def requeue_legacy_quarantine(
 
 
 def release_quarantine(
-    wiki_store: storage.StoreArg | None = None,
-    raw_store: storage.StoreArg | None = None,
+    wiki_store: storage.StorageFacade,
+    raw_store: storage.StorageFacade,
     *,
     quarantine_id: str,
     note: str = "",
     ledger_path: Any = None,
     store: Store | None = None,
     record_budget: bool = True,
-    wiki_root: storage.LegacyWikiRoot = None,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
+    raw_location: str | None = None,
 ) -> dict[str, Any]:
     """Reverse a quarantine: move the file back into the discovery set (issue athenaeum#898, AC 6).
 
@@ -655,22 +660,22 @@ def release_quarantine(
         store=store,
         discard=False,
         record_budget=record_budget,
-        wiki_root=wiki_root,
-        raw_root=raw_root,
+        location=location,
+        raw_location=raw_location,
     )
 
 
 def discard_quarantine(
-    wiki_store: storage.StoreArg | None = None,
-    raw_store: storage.StoreArg | None = None,
+    wiki_store: storage.StorageFacade,
+    raw_store: storage.StorageFacade,
     *,
     quarantine_id: str,
     note: str = "",
     ledger_path: Any = None,
     store: Store | None = None,
     record_budget: bool = True,
-    wiki_root: storage.LegacyWikiRoot = None,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
+    raw_location: str | None = None,
 ) -> dict[str, Any]:
     """Permanently drop a quarantined file and close its record (athenaeum#3540).
 
@@ -690,14 +695,14 @@ def discard_quarantine(
         store=store,
         discard=True,
         record_budget=record_budget,
-        wiki_root=wiki_root,
-        raw_root=raw_root,
+        location=location,
+        raw_location=raw_location,
     )
 
 
 def _close_quarantine(
-    wiki_store: storage.StoreArg | None,
-    raw_store: storage.StoreArg | None,
+    wiki_store: storage.StorageFacade,
+    raw_store: storage.StorageFacade,
     *,
     quarantine_id: str,
     note: str,
@@ -705,11 +710,13 @@ def _close_quarantine(
     store: Store | None,
     discard: bool,
     record_budget: bool,
-    wiki_root: storage.LegacyWikiRoot,
-    raw_root: storage.LegacyRawRoot,
+    location: str | None,
+    raw_location: str | None,
 ) -> dict[str, Any]:
     """Shared body of :func:`release_quarantine` / :func:`discard_quarantine`."""
-    res = _resolve(store, wiki_store, wiki_root, raw_store, raw_root, need_raw=True)
+    res = _resolve(
+        store, wiki_store, raw_store, need_raw=True, location=location, raw_location=raw_location
+    )
     ops = res.ops
     records = _read_records(ops, res.wiki, ledger_path)
     quarantined = next(

@@ -3722,7 +3722,6 @@ def _raised_at_for(
     zero.
     """
     try:
-        wiki_arg = _side_arg(store, location, store.directory("wiki", location=location))
         if decision_type == "question":
             from athenaeum.answers import parse_pending_questions
 
@@ -3774,7 +3773,7 @@ def _raised_at_for(
         if decision_type == "quarantine":
             from athenaeum.quarantine import QUARANTINE_KIND, read_quarantine_ledger
 
-            for rec in read_quarantine_ledger(wiki_arg):
+            for rec in read_quarantine_ledger(store, location=location):
                 if rec.get("kind") == QUARANTINE_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""

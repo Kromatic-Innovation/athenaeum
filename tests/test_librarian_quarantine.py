@@ -28,6 +28,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import anthropic as anthropic_mod
@@ -55,6 +56,15 @@ from tests.test_batch_mode import (
 # Reuse the deadline suite's run harness — the quarantine loop lives in the
 # same per-file entity phase and must be exercised against the same scaffold.
 from tests.test_librarian_deadline import _seed_knowledge_root
+
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
+
 
 
 def _make_raw(
@@ -274,7 +284,7 @@ def test_oversized_file_is_quarantined_after_n_runs(
     assert _load_quarantine_candidates(root / "wiki") == {}
 
     # Pending-decision listing surface (AC 5).
-    pending = list_pending_quarantine(root / "wiki")
+    pending = list_pending_quarantine(_kstore(root / "wiki"))
     assert len(pending) == 1
     decisions = list_pending_decisions(root / "wiki")
     assert any(d["type"] == "quarantine" for d in decisions)
@@ -312,7 +322,7 @@ def test_dry_run_byte_bound_hit_records_nothing_and_moves_nothing(
     assert stats["quarantined_files"] == []
     assert raw_file.exists()
     assert _load_quarantine_candidates(root / "wiki") == {}
-    assert list_pending_quarantine(root / "wiki") == []
+    assert list_pending_quarantine(_kstore(root / "wiki")) == []
 
 
 # ---------------------------------------------------------------------------
@@ -380,7 +390,7 @@ def test_quarantine_action_failure_does_not_crash_run_and_stays_retry_eligible(
     entry = candidates[next(iter(candidates))]
     assert entry["violations"] == 2
     assert entry["escalated"] is False
-    assert list_pending_quarantine(root / "wiki") == []
+    assert list_pending_quarantine(_kstore(root / "wiki")) == []
 
     # Run 3: the transient failure is gone — restore the real quarantine
     # action. The SAME violation streak (still >= threshold, now
@@ -721,15 +731,18 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
     assert "tier3-create-name-disambiguated" in caplog.text
 
     # AC 6: released -> back in the discovery set.
-    pending = list_pending_quarantine(root / "wiki")
+    pending = list_pending_quarantine(_kstore(root / "wiki"))
     assert len(pending) == 1
     release_quarantine(
-        root / "wiki", root / "raw", quarantine_id=pending[0]["id"], note="reviewed"
+        _kstore(root / "wiki"),
+        _kstore(root / "raw"),
+        quarantine_id=pending[0]["id"],
+        note="reviewed",
     )
     assert raw_file.exists()
     refs = {f.ref for f in discover_raw_files(root / "raw", reader=content_reader)}
     assert "sessions/" + raw_file.name in refs
-    assert list_pending_quarantine(root / "wiki") == []
+    assert list_pending_quarantine(_kstore(root / "wiki")) == []
 
 
 # ---------------------------------------------------------------------------
@@ -760,13 +773,13 @@ def test_release_quarantine_returns_file_to_discovery_set(
     assert not raw_file.exists()
     assert discover_raw_files(root / "raw", reader=content_reader) == []
 
-    pending = list_pending_quarantine(root / "wiki")
+    pending = list_pending_quarantine(_kstore(root / "wiki"))
     assert len(pending) == 1
     quarantine_id = pending[0]["id"]
 
     release_quarantine(
-        root / "wiki",
-        root / "raw",
+        _kstore(root / "wiki"),
+        _kstore(root / "raw"),
         quarantine_id=quarantine_id,
         note="operator reviewed: legitimate large import, raising the bound",
     )
@@ -776,4 +789,4 @@ def test_release_quarantine_returns_file_to_discovery_set(
     assert raw_file.exists()
     refs = {f.ref for f in discover_raw_files(root / "raw", reader=content_reader)}
     assert "sessions/" + raw_file.name in refs
-    assert list_pending_quarantine(root / "wiki") == []
+    assert list_pending_quarantine(_kstore(root / "wiki")) == []

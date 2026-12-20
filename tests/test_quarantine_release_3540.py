@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -16,6 +17,16 @@ from athenaeum.decision_answers import (
 )
 from athenaeum.quarantine import list_pending_quarantine, read_quarantine_ledger
 from tests.test_quarantine_retry_2075 import _legacy_park
+
+
+def _kstore(directory: Path) -> Any:
+    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(directory.parent)
+
+
 
 _NAME = "20240407T120000Z-aaaaaaaa.md"
 _ATTEMPTS = [
@@ -44,10 +55,10 @@ class TestReleaseCli:
         out = capsys.readouterr().out
         assert "DRY RUN" in out and "retry schedule" in out
         assert _held(tmp_path, rec).exists()
-        assert [r["id"] for r in list_pending_quarantine(tmp_path / "wiki")] == [rec["id"]]
+        assert [r["id"] for r in list_pending_quarantine(_kstore(tmp_path / "wiki"))] == [rec["id"]]
 
         assert main([*argv, "--apply"]) == 0
-        assert list_pending_quarantine(tmp_path / "wiki") == []
+        assert list_pending_quarantine(_kstore(tmp_path / "wiki")) == []
         assert (tmp_path / "raw" / "retros" / _NAME).exists()
         assert not _held(tmp_path, rec).exists()
 
@@ -71,7 +82,7 @@ class TestReleaseCli:
         with caplog.at_level("WARNING"):
             assert main(argv) == 0
         assert any("missing on disk" in r.message for r in caplog.records)
-        assert list_pending_quarantine(tmp_path / "wiki") == []
+        assert list_pending_quarantine(_kstore(tmp_path / "wiki")) == []
         assert not (tmp_path / "raw" / "retros" / _NAME).exists()
 
 
@@ -106,7 +117,7 @@ class TestFreshAttemptCount:
         assert entry["violations"] == 1
         assert [h["attempt"] for h in entry["history"]] == [1]
         # Nothing pending carries the old attempts list.
-        assert list_pending_quarantine(tmp_path / "wiki") == []
+        assert list_pending_quarantine(_kstore(tmp_path / "wiki")) == []
 
 
 class TestRequeueSkipReason:
@@ -150,7 +161,7 @@ class TestAnswerApplier:
         report = _answer(tmp_path, rec, "release")
         assert report.applied == 1  # type: ignore[attr-defined]
         assert (tmp_path / "raw" / "retros" / _NAME).exists()
-        assert list_pending_quarantine(tmp_path / "wiki") == []
+        assert list_pending_quarantine(_kstore(tmp_path / "wiki")) == []
 
     def test_discard_verdict_deletes_file_and_closes_record(
         self, tmp_path: Path, content_reader
@@ -160,8 +171,9 @@ class TestAnswerApplier:
         assert report.applied == 1  # type: ignore[attr-defined]
         assert not _held(tmp_path, rec).exists()
         assert not (tmp_path / "raw" / "retros" / _NAME).exists()
-        assert list_pending_quarantine(tmp_path / "wiki") == []
-        closing = [r for r in read_quarantine_ledger(tmp_path / "wiki") if r["kind"] == "release"]
+        assert list_pending_quarantine(_kstore(tmp_path / "wiki")) == []
+        ledger = read_quarantine_ledger(_kstore(tmp_path / "wiki"))
+        closing = [r for r in ledger if r["kind"] == "release"]
         assert closing and closing[-1]["disposition"] == "discarded"
 
     def test_discard_of_already_deleted_file_still_closes(
@@ -170,17 +182,17 @@ class TestAnswerApplier:
         rec = _scheduled(tmp_path, content_reader)
         _held(tmp_path, rec).unlink()
         assert _answer(tmp_path, rec, "discard").applied == 1  # type: ignore[attr-defined]
-        assert list_pending_quarantine(tmp_path / "wiki") == []
+        assert list_pending_quarantine(_kstore(tmp_path / "wiki")) == []
 
     def test_legacy_approve_alias_releases_and_reject_leaves_pending(
         self, tmp_path: Path, content_reader
     ) -> None:
         rec = _scheduled(tmp_path, content_reader)
         _answer(tmp_path, rec, "reject")
-        assert [r["id"] for r in list_pending_quarantine(tmp_path / "wiki")] == [rec["id"]]
+        assert [r["id"] for r in list_pending_quarantine(_kstore(tmp_path / "wiki"))] == [rec["id"]]
         assert _held(tmp_path, rec).exists()
         _answer(tmp_path, rec, "approve")
-        assert list_pending_quarantine(tmp_path / "wiki") == []
+        assert list_pending_quarantine(_kstore(tmp_path / "wiki")) == []
 
     def test_decisions_answer_cli_accepts_quarantine(
         self, tmp_path: Path, content_reader, capsys: pytest.CaptureFixture[str]
@@ -214,7 +226,7 @@ class TestRejectAndStorageErrors:
         _answer(tmp_path, rec, "release")
         apply_decision_answers(_store(tmp_path))
         assert events.read_text().count(rec["id"]) == 1
-        assert list_pending_quarantine(tmp_path / "wiki") == []
+        assert list_pending_quarantine(_kstore(tmp_path / "wiki")) == []
 
     def test_destination_conflict_fails_one_answer_not_the_walk(
         self, tmp_path: Path, content_reader
@@ -225,4 +237,4 @@ class TestRejectAndStorageErrors:
         report = _answer(tmp_path, rec, "release")
         assert report.applied == 0  # type: ignore[attr-defined]
         assert report.outcomes[0].error_code == "storage_error"  # type: ignore[attr-defined]
-        assert [r["id"] for r in list_pending_quarantine(tmp_path / "wiki")] == [rec["id"]]
+        assert [r["id"] for r in list_pending_quarantine(_kstore(tmp_path / "wiki"))] == [rec["id"]]

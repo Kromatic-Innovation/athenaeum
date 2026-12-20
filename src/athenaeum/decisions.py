@@ -1532,7 +1532,8 @@ def collect_unframed_decisions(
     # Issue athenaeum#898: quarantined raw-intake files awaiting an operator's
     # release/leave-quarantined decision (AC 4/5).
     decisions += [
-        quarantine_to_decision(rec) for rec in list_pending_quarantine(wiki_arg)
+        quarantine_to_decision(rec)
+        for rec in list_pending_quarantine(res.store, location=res.location)
     ]
     # Issue athenaeum#905: librarian-drafted rule proposals awaiting an
     # operator's approve/reject decision.
