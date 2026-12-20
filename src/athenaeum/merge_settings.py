@@ -682,7 +682,8 @@ def resolve_supersession_asserter_weekly_max(config: dict[str, Any] | None) -> i
 # athenaeum#2158 made the same point for its own block), and moved here with
 # the other merge settings (athenaeum#3340).
 #
-# `athenaeum.trust_graph` is imported lazily, inside each resolver body,
+# `athenaeum.trust_graph` is imported lazily, inside
+# `resolve_source_trust_edges` (the only one of the two that needs it),
 # rather than at module scope. In `athenaeum.config` a new top-level import
 # would have meant editing the shared import block at the head of that file
 # instead of only appending; the move to this module kept the import lazy.
