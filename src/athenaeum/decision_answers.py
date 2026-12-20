@@ -2198,13 +2198,15 @@ def _apply_auto_apply_threshold_proposal_answer(
     try:
         if decision == "approve":
             approve_auto_apply_threshold_proposal(
-                wiki_arg,
+                store,
+                location=location,
                 proposal_id=answer.decision_id,
                 note=answer.note,
             )
         else:
             reject_auto_apply_threshold_proposal(
-                wiki_arg,
+                store,
+                location=location,
                 proposal_id=answer.decision_id,
                 note=answer.note,
             )
@@ -2753,7 +2755,7 @@ def _apply_dimension_proposal_answer(
             "invalid_decision", "verdict 'rename' requires a non-empty 'name'"
         )
 
-    records = read_dimension_proposals_ledger(wiki_arg)
+    records = read_dimension_proposals_ledger(store, location=location)
     proposal = next(
         (
             r
@@ -2775,7 +2777,9 @@ def _apply_dimension_proposal_answer(
             f"dimension-proposal {answer.decision_id} already resolved",
         )
 
-    ledger_target = default_dimension_proposals_ledger_path(wiki_arg)
+    ledger_target = default_dimension_proposals_ledger_path(
+        store, location=location
+    )
 
     if decision == "reject":
         record = {
@@ -3756,7 +3760,7 @@ def _raised_at_for(
                 read_auto_apply_proposals_ledger,
             )
 
-            for rec in read_auto_apply_proposals_ledger(wiki_arg):
+            for rec in read_auto_apply_proposals_ledger(store, location=location):
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""
@@ -3766,7 +3770,7 @@ def _raised_at_for(
                 read_dimension_proposals_ledger,
             )
 
-            for rec in read_dimension_proposals_ledger(wiki_arg):
+            for rec in read_dimension_proposals_ledger(store, location=location):
                 if rec.get("kind") == PROPOSAL_KIND and str(rec.get("id")) == decision_id:
                     return str(rec.get("created_at") or "")
             return ""

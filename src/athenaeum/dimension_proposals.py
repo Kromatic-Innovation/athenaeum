@@ -79,7 +79,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
@@ -90,12 +90,16 @@ from athenaeum.ledger_records import resolved_ids as _resolved_ids
 from athenaeum.signal_mining import MinedShape, ShapeKey
 from athenaeum.storage import local as _local_storage
 
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
+
+
 log = logging.getLogger(__name__)
 
 #: Schema version stamped on every ledger record.
 DIMENSION_PROPOSALS_LEDGER_VERSION = 1
 
-#: Sidecar filename under ``wiki_root``, alongside ``_rule_proposals.jsonl`` /
+#: Sidecar filename under the wiki, alongside ``_rule_proposals.jsonl`` /
 #: ``_decision_budget_events.jsonl``.
 DIMENSION_PROPOSALS_LEDGER_FILENAME = "_dimension_proposals.jsonl"
 
@@ -120,15 +124,12 @@ BackfillAction = Literal["auto", "ask"]
 
 
 def default_dimension_proposals_ledger_path(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> Path:
-    """Default ledger path: ``<wiki_root>/_dimension_proposals.jsonl``."""
-    wiki_dir = storage.legacy_path(
-        storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-    )
-    return Path(wiki_dir) / DIMENSION_PROPOSALS_LEDGER_FILENAME
+    """Default ledger path: ``<wiki>/_dimension_proposals.jsonl``."""
+    return store.directory("wiki", location=location) / DIMENSION_PROPOSALS_LEDGER_FILENAME
 
 
 def proposal_item_id(dimension_name: str, key: ShapeKey) -> str:
@@ -159,10 +160,10 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_dimension_proposals_ledger(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed ledger record, tolerating a torn trailing line.
 
@@ -172,7 +173,7 @@ def read_dimension_proposals_ledger(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_dimension_proposals_ledger_path(store, wiki_root=wiki_root)
+        else default_dimension_proposals_ledger_path(store, location=location)
     )
     try:
         raw_bytes = storage.read_file(target)
@@ -196,10 +197,10 @@ def read_dimension_proposals_ledger(
 
 
 def list_pending_dimension_proposals(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Drafted dimension proposals awaiting ratification.
 
@@ -224,7 +225,7 @@ def list_pending_dimension_proposals(
     :func:`athenaeum.decisions.dimension_proposal_to_decision`'s caller)
     inherits the exclusion with no change on its side.
     """
-    records = read_dimension_proposals_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
+    records = read_dimension_proposals_ledger(store, ledger_path=ledger_path, location=location)
     resolved = _resolved_ids(records)
     stale = stale_proposal_ids(records)
     return [
@@ -242,12 +243,12 @@ def stale_proposal_ids(records: list[dict[str, Any]]) -> set[str]:
 
 
 def mark_proposals_stale_for_decision(
-    store: storage.StoreArg,
+    store: StorageFacade,
     decision_id: str,
     *,
     reason: str,
     ledger_path: Path | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> list[str]:
     """Stale-mark every PENDING proposal whose backfill plan cited *decision_id*
     (issue athenaeum#2017 AC5).
@@ -265,7 +266,7 @@ def mark_proposals_stale_for_decision(
     pending cites *decision_id*, or everything that does was already
     marked).
     """
-    records = read_dimension_proposals_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
+    records = read_dimension_proposals_ledger(store, ledger_path=ledger_path, location=location)
     resolved = _resolved_ids(records)
     already_stale = {
         str(r.get("id"))
@@ -275,7 +276,7 @@ def mark_proposals_stale_for_decision(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_dimension_proposals_ledger_path(store, wiki_root=wiki_root)
+        else default_dimension_proposals_ledger_path(store, location=location)
     )
     newly_marked: list[str] = []
     for r in records:
@@ -554,13 +555,13 @@ class DimensionProposalRunSummary:
 def run_dimension_proposal_drafting(
     shapes: list[MinedShape],
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     config: dict[str, Any] | None = None,
     coord_origins_by_pair: dict[str, dict[str, str]] | None = None,
     ledger_path: Path | None = None,
     dry_run: bool = False,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> DimensionProposalRunSummary:
     """Detect + draft (AC1/AC2): triggered shapes -> drafted, ledgered proposals.
 
@@ -591,7 +592,7 @@ def run_dimension_proposal_drafting(
     if not triggered:
         return summary
 
-    records = read_dimension_proposals_ledger(store, ledger_path=ledger_path, wiki_root=wiki_root)
+    records = read_dimension_proposals_ledger(store, ledger_path=ledger_path, location=location)
     resolved_ids = _resolved_ids(records)
     pending_ids = {
         str(r.get("id"))
@@ -602,7 +603,7 @@ def run_dimension_proposal_drafting(
     target = (
         ledger_path
         if ledger_path is not None
-        else default_dimension_proposals_ledger_path(store, wiki_root=wiki_root)
+        else default_dimension_proposals_ledger_path(store, location=location)
     )
 
     for shape in triggered:
