@@ -8,13 +8,14 @@ token endpoint. Everything in this module is about reading someone else's
 token, not about minting one.
 
 This module owns the resolved shape of the four ``serve.auth.*`` pins —
-:class:`ServeAuth` — plus their defaults and the error type the
-``config.resolve_serve_auth_*`` resolvers validate against. It is the direct
-peer of :mod:`athenaeum.remote_policy` (the athenaeum#2383 serve-time tool /
-excluded-field pins) and of :mod:`athenaeum.screening`:
-:mod:`athenaeum.config` imports it function-locally from the resolver bodies,
-so ``import athenaeum.config`` does not pull it in and the retrieval-path
-import budget (``tests/test_import_budget.py``) is unchanged. The FastMCP
+:class:`ServeAuth` — plus the default scope names. The error type, the
+default clock leeway and key-set refetch interval, and the validators the
+``config.resolve_serve_auth_*`` resolvers share with it live in
+:mod:`athenaeum.serve_settings` with those resolvers, and this module imports
+them from there and offers them under its own name (athenaeum#3341); no
+settings module imports this one. It is the direct peer of
+:mod:`athenaeum.remote_policy` (the athenaeum#2383 serve-time tool /
+excluded-field pins) and of :mod:`athenaeum.screening`. The FastMCP
 plumbing that turns a :class:`ServeAuth` into a live verifier and the RFC 9728
 metadata route lives in :mod:`athenaeum.mcp_auth`, which is where the
 ``fastmcp`` dependency is allowed to appear; nothing here imports it.
@@ -51,10 +52,10 @@ removes a scope, and nothing here can add one a token lacks.
 raw token. The identity-rejection path logs the ``sub`` it rejected, never the
 credential that carried it.
 
-Layering: L0 — stdlib-only (``dataclasses``/``collections.abc``/
-``urllib``/``json``), no ``athenaeum`` imports at all, so both the L2 config
-resolvers and the L5 MCP server can depend on it without either reaching
-through the other.
+Layering: stdlib (``dataclasses``/``collections.abc``/``urllib``/``json``)
+plus :mod:`athenaeum.serve_settings`, a tier 1 settings module, and nothing
+else from ``athenaeum``, so the MCP server can depend on it without reaching
+through the config layer.
 """
 
 from __future__ import annotations
@@ -65,6 +66,18 @@ import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from urllib.parse import urlsplit
+
+# Defined in the settings module, which the ``serve.auth.*`` resolvers live in
+# and which may not import this one (athenaeum#3341); offered here as before.
+from athenaeum.serve_settings import (  # noqa: F401
+    DEFAULT_CLOCK_LEEWAY,
+    DEFAULT_JWKS_REFETCH_INTERVAL,
+    SCOPE_ROLES,
+    ServeAuthError,
+    normalize_identities,
+    parse_scope_pair,
+    parse_seconds,
+)
 
 #: Default name of the scope a caller needs to invoke a READ tool. Namespaced
 #: rather than a bare ``read`` because an authorization server's scope space
@@ -80,12 +93,6 @@ DEFAULT_READ_SCOPE = "athenaeum:read"
 #: from it.
 DEFAULT_WRITE_SCOPE = "athenaeum:write"
 
-#: The two keys ``serve.auth.scopes`` accepts, and the only two. Spelled as a
-#: mapping rather than an ordered pair so a swapped pair is impossible to
-#: express: a two-element list would make ``[write, read]`` a silent privilege
-#: inversion, which is the one direction this knob must never fail in.
-SCOPE_ROLES: tuple[str, ...] = ("read", "write")
-
 #: Path, relative to the issuer, where athenaeum looks for the authorization
 #: server's JSON Web Key Set.
 #:
@@ -99,10 +106,6 @@ SCOPE_ROLES: tuple[str, ...] = ("read", "write")
 #: ``docs/modules/mcp.md`` says so in those words rather than leaving an
 #: operator to discover it from a 404.
 JWKS_PATH = "/.well-known/jwks.json"
-
-#: Default minimum interval, in seconds, between key-set fetches triggered by
-#: a token whose ``kid`` is not in the cache (``serve.auth.jwks_refetch_interval``).
-DEFAULT_JWKS_REFETCH_INTERVAL = 60
 
 #: Seconds a startup discovery fetch may take before it counts as unavailable.
 DISCOVERY_TIMEOUT = 5.0
@@ -124,26 +127,6 @@ DiscoveryFetcher = Callable[[str], "dict[str, object] | None"]
 #: symmetric ``HS*`` family are unreachable by construction: a shared secret
 #: is not something a resource server can hold.
 SIGNING_ALGORITHM = "RS256"
-
-#: Default clock-skew allowance, in seconds, applied to ``nbf`` / ``iat`` (a
-#: token minted by an issuer whose clock runs slightly ahead of this host's
-#: must not be refused for it). Configurable via ``serve.auth.clock_leeway``;
-#: 60 s is the conventional JWT-library default.
-DEFAULT_CLOCK_LEEWAY = 60
-
-
-class ServeAuthError(ValueError):
-    """Raised when the ``serve.auth.*`` configuration is invalid or incomplete.
-
-    Fail-loud, mirroring :class:`athenaeum.remote_policy.RemotePolicyError`
-    and :class:`athenaeum.screening.ScreeningConfigError` — the posture every
-    serve-time safety pin in this codebase takes. A half-configured resource
-    server is the dangerous case, not the annoying one: an issuer with no
-    audience to pin, or an audience with no issuer to trust, would otherwise
-    resolve to "no auth" and lift the non-loopback bind refusal on a server
-    that verifies nothing. ``athenaeum serve`` catches this and exits non-zero
-    BEFORE anything binds.
-    """
 
 
 @dataclass(frozen=True)
@@ -496,26 +479,6 @@ def check_time_claims(
     return None
 
 
-def parse_seconds(raw: object, source: str, *, minimum: int) -> int:
-    """Validate a whole-number seconds setting, raising :class:`ServeAuthError`.
-
-    Accepts an int or a base-10 integer string (env var spelling); refuses a
-    bool (``true`` would otherwise read as ``1``), a float and anything below
-    *minimum*.
-    """
-    value: object = raw
-    if isinstance(raw, str):
-        try:
-            value = int(raw.strip())
-        except ValueError:
-            value = raw
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise ServeAuthError(
-            f"{source}={raw!r} must be a whole number of seconds >= {minimum}."
-        )
-    return value
-
-
 def _require_absolute_url(value: str, setting: str) -> str:
     """Return *value* trimmed, or raise if it is not an absolute http(s) URL.
 
@@ -603,39 +566,6 @@ def verified_asserter(claims: Mapping[str, object]) -> dict[str, object]:
     if isinstance(tid, str) and isinstance(oid, str):
         block["provider_ids"] = {"entra_tid": tid, "entra_oid": oid}
     return block
-
-
-def normalize_identities(values: Iterable[object]) -> frozenset[str]:
-    """Trim, case-fold and de-duplicate an identity allowlist.
-
-    :meth:`ServeAuth.identity_of` folds the CLAIM side to match, for both
-    accepted shapes. Keeping the two sides in step is the whole point: an
-    earlier revision folded only the entries and the ``email`` claim, which
-    meant an issuer minting a mixed-case subject identifier (Okta's user ids
-    are the live example) could never be allowlisted at all — every valid
-    token from it got a 401 for a reason visible nowhere in the operator's
-    configuration. Caught in review of PR athenaeum#2420.
-
-    Folding ``sub`` does make the allowlist case-INSENSITIVE for subject
-    identifiers, which OIDC defines as case-sensitive, so the trade is stated
-    rather than assumed: it would matter only for an issuer that mints two
-    DISTINCT subjects differing solely in case, which no identity provider
-    does — a subject identifier is an opaque unique string, not a name. The
-    failure it prevents is real and the failure it admits is hypothetical, and
-    an allowlist that silently misses on capitalisation fails by locking the
-    operator out of their own server.
-    """
-    out: set[str] = set()
-    for value in values:
-        if not isinstance(value, str):
-            raise ServeAuthError(
-                f"serve.auth.allowed_identities entry {value!r} is not a string; "
-                "expected a `sub` value or an email address."
-            )
-        folded = value.strip().casefold()
-        if folded:
-            out.add(folded)
-    return frozenset(out)
 
 
 def normalize_clients(values: Iterable[object]) -> tuple[frozenset[str], frozenset[str]]:
@@ -849,62 +779,3 @@ def build_serve_auth(
         allowed_clients=clients,
         read_only_clients=read_only_clients,
     )
-
-
-def parse_scope_pair(raw: object, source: str) -> dict[str, str]:
-    """Validate a ``serve.auth.scopes`` value into ``{"read": ..., "write": ...}``.
-
-    Two spellings, because the setting has to survive three transports with
-    very different shapes:
-
-    - a MAPPING (``{read: ..., write: ...}``), which is what the setting looks
-      like in ``athenaeum.yaml``;
-    - a ``read=<name>,write=<name>`` STRING, which is what fits in a CLI flag
-      and an environment variable.
-
-    Both keys are required in both spellings. A single name is refused rather
-    than applied to both roles, and an unknown key is refused rather than
-    ignored — the failure a silently-dropped ``wrte=`` typo produces is a
-    server where every write tool accepts the read scope.
-
-    Args:
-        raw: The value as it arrived from one tier.
-        source: Which tier it arrived from, for the error message.
-    """
-    if isinstance(raw, Mapping):
-        pairs = {str(name): value for name, value in raw.items()}
-    elif isinstance(raw, str):
-        pairs = {}
-        for chunk in raw.split(","):
-            if not chunk.strip():
-                continue
-            name, separator, value = chunk.partition("=")
-            if not separator:
-                raise ServeAuthError(
-                    f"{source}={raw!r} is not a scope pair; expected "
-                    f"`read=<name>,write=<name>`."
-                )
-            pairs[name.strip().casefold()] = value
-    else:
-        raise ServeAuthError(
-            f"{source}={raw!r} must be a mapping with `read` and `write` keys, "
-            "or a `read=<name>,write=<name>` string."
-        )
-
-    unknown = sorted(name for name in pairs if name not in SCOPE_ROLES)
-    if unknown:
-        raise ServeAuthError(
-            f"{source} names unknown scope role(s) {unknown}; expected exactly "
-            f"{list(SCOPE_ROLES)}."
-        )
-    out: dict[str, str] = {}
-    for role in SCOPE_ROLES:
-        scope_name = pairs.get(role)
-        if not isinstance(scope_name, str) or not scope_name.strip():
-            raise ServeAuthError(
-                f"{source} must name a non-empty scope for {role!r}; both "
-                f"{list(SCOPE_ROLES)} are required so neither role silently "
-                "falls back to the other's name."
-            )
-        out[role] = scope_name.strip()
-    return out

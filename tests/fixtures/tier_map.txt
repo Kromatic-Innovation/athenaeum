@@ -363,12 +363,14 @@ sensitivity 2 policy
 sensitivity_lint 7 orchestration
 sensitivity_routing 3 storage
 serve_auth 3 access
+serve_settings 1 settings
 session_recovery 0 foundation
 shadow_linkage 7 orchestration
 shadow_parity 7 orchestration
 sidecar_blocks 0 foundation
 signal_mining 6 routines
 spend 3 provider
+spend_settings 1 settings
 status 7 orchestration
 storage 3 storage
 storage.authz 3 storage
