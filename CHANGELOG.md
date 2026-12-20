@@ -60,8 +60,10 @@ entries marked `**BREAKING:**` (athenaeum#3753), and names
 `librarian.undo_window_days` in its upgrade bullet as a setting to review
 (athenaeum#3756); the 0.35.0 section was revised after its cut so that its
 summary says the session-start hook adds a line to the session's context,
-read by the model, rather than showing a notice (athenaeum#3769). Earlier
-release sections are kept as cut.
+read by the model, rather than showing a notice (athenaeum#3769); the 0.36.0
+section was revised after its cut so that its summary names
+`athenaeum keys` and `athenaeum access log` among the added commands
+(athenaeum#4061). Earlier release sections are kept as cut.
 
 Release cadence and support: releases ship when their changes are ready, on
 no fixed schedule, so sometimes several land close together (two minors can
@@ -92,7 +94,8 @@ module decides every read, write and act, and the mechanisms it replaces (the
 audience read filter, writer-identity enforcement and asserter-grant ranking)
 are removed (athenaeum#3282, athenaeum#3305). It is a MINOR release because it
 adds commands (`athenaeum access migrate`, `athenaeum access break-glass`,
-`athenaeum writers`, `athenaeum resolve-handles`), a package
+`athenaeum access log`, `athenaeum keys`, `athenaeum writers`,
+`athenaeum resolve-handles`), a package
 (`athenaeum.access`) and an `ldap` extra, and removes settings and flags.
 `athenaeum.__all__` does not change. `cryptography` is now a core dependency,
 because every installation makes its own Ed25519 key; the `signing` extra is
