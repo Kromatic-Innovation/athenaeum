@@ -184,7 +184,7 @@ def _compile(root: Path, *, changed: set[Path] | None, monkeypatch, content_read
     """
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache_of(root)))
     config = load_config(root)
-    files = discover_auto_memory_files(root, config=config, reader=content_reader)
+    files = discover_auto_memory_files(as_store(root), config=config, reader=content_reader)
     _compile_auto_memory(
         files,
         root,
@@ -560,7 +560,7 @@ def test_chain_transitive_repartition(
     _reindex(probe)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache_of(probe)))
     config = load_config(probe)
-    files = discover_auto_memory_files(probe, config=config, reader=content_reader)
+    files = discover_auto_memory_files(as_store(probe), config=config, reader=content_reader)
     prior_rows = read_cluster_rows(resolve_cluster_output_path(as_store(probe), config=config))
     scope = compute_affected_clusters(
         changed,
