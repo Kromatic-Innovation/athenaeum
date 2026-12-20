@@ -3296,8 +3296,8 @@ def _apply_tier3_results(
             _retain_raw_on_read_only(result, ReadOnlySurfaceError(_ro_refusal))
             continue
         if not admit_page_write(
-            _fwd(store, wiki_root), _update_path, _update_content, index=index, config=config,
-            source="tier3-merge",
+            _wres.store, _update_path, _update_content, index=index, config=config,
+            source="tier3-merge", location=_wres.location,
         ):
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
@@ -3335,7 +3335,7 @@ def _apply_tier3_results(
     # Purely deterministic and offline -- no LLM call, no network, no metered
     # spend (athenaeum#1576 AC6). Existing ``related:`` rows (the oversize-split
     # ``split-from``/``split-into`` pairs) are preserved, never replaced.
-    stamp_related_edges(new_entities, relatedness_run_index(wiki_root))
+    stamp_related_edges(new_entities, relatedness_run_index(_wres.store, location=_wres.location))
 
     # Resolve each entity's target surface up front (athenaeum#2618): a class
     # mapped to a non-indexed surface raises BEFORE any create is written.
@@ -3442,12 +3442,13 @@ def _apply_tier3_results(
         # Store-boundary link guard (athenaeum#2619): refuse a page that links
         # to a page on a more private surface than the one it lands on.
         if not admit_page_write(
-            _fwd(store, wiki_root),
+            _wres.store,
             page_path,
             rendered,
             index=index,
             config=config,
             source="tier3-create",
+            location=_wres.location,
         ):
             result.store_link_rejected += 1
             result.retain_raw = True  # a refused page must not consume its raw
@@ -3799,7 +3800,8 @@ def process_one(
     # applied is REFUSED: recorded as skipped, left on disk, and never passed
     # on to the uid-bind path or the LLM tiers.
     su_outcome = tier0_structured_upsert(
-        raw, index, _fwd(store, wiki_root), valid_types, config=config, dry_run=dry_run
+        raw, index, _wres.store, valid_types, config=config, dry_run=dry_run,
+        location=_wres.location,
     )
     if su_outcome is not None:
         if su_outcome.status == STRUCTURED_UPSERT_REFUSED:

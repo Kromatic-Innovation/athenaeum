@@ -448,12 +448,12 @@ def _merge_frontmatter(
 def tier0_structured_upsert(
     raw: RawFile,
     index: EntityIndex,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     valid_types: list[str],
     config: dict[str, object] | None = None,
     dry_run: bool = False,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> StructuredUpsertOutcome | None:
     """Merge a configured-type raw onto the existing page its ``uid`` names.
 
@@ -464,8 +464,9 @@ def tier0_structured_upsert(
     ``updated`` untouched), or ``refused`` (logged at WARNING; the caller must
     record it as skipped, leave the raw on disk, and stop).
 
-    *store* is accepted for signature parity with the sibling tier-0 steps;
-    the target path comes from *index*.
+    *store* (and the *location* of the wiki in it, ``None`` for the default one) is
+    what the merged page's store-boundary check runs against; the target path comes
+    from *index*.
     """
     specs = resolve_structured_upsert(config)
     if not specs:
@@ -505,8 +506,7 @@ def tier0_structured_upsert(
     page_path = index.get_by_uid(uid)
     if page_path is None or not local.probe(page_path).exists:
         return refuse(REASON_UNRESOLVED_UID, "uid does not resolve to an existing page")
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(res, "wiki_root")
+    wiki_path = store.directory("wiki", location=location)
     # Issue athenaeum#2621: a page on a read-only mount is never rewritten.
     try:
         require_writable_path(page_path, wiki_path.parent, config, op="structured upsert")
@@ -600,13 +600,9 @@ def tier0_structured_upsert(
     )
     if not dry_run:
         # athenaeum#2619: a refusal leaves the raw on disk like every other refusal here.
-        # athenaeum#3919: the store when it names the default wiki, a surface root otherwise.
-        wiki_arg: storage.StoreArg = (
-            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_path
-        )
         if not admit_page_write(
-            wiki_arg, page_path, merged_text, index=index, config=config,
-            source="structured-upsert",
+            store, page_path, merged_text, index=index, config=config,
+            source="structured-upsert", location=location,
         ):
             return refuse(
                 REASON_STORE_BOUNDARY,

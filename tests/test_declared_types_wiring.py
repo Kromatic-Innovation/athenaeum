@@ -71,7 +71,11 @@ def test_structured_upsert_passes_declared_types(tmp_path: Path, content_reader)
         }
     }
     out = tier0_structured_upsert(
-        raw, load_entity_index(wiki, reader=content_reader), wiki, [TYPE], config=config
+        raw,
+        load_entity_index(wiki, reader=content_reader),
+        resolve_store_arg(wiki, "wiki_root").store,
+        [TYPE],
+        config=config,
     )
     assert out is not None and out.status == "applied"
     assert "- b" in page.read_text(encoding="utf-8")

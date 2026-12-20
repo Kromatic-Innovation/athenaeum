@@ -2701,6 +2701,7 @@ def write_apply(
                 index=index,
                 config=config,
                 source="page-recompile",
+                location=location,
             ):
                 return ApplyOutcome(
                     ok=False,

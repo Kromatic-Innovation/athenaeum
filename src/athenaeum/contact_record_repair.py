@@ -99,8 +99,8 @@ class _WikiFacts:
     slug_to_uid: dict[str, str] = field(default_factory=dict)
     provenance_folds: list[tuple[str, str]] = field(default_factory=list)  # (stem, slug)
     wiki_root: Path | None = None
-    #: What :func:`resolve_target_page` is handed: the store when the wiki is its
-    #: default one, else *wiki_root* (athenaeum#3919).
+    #: What :func:`resolve_target_page` is handed: the store whose default wiki this is
+    #: (athenaeum#3919).
     wiki: Any = None
     reader: ContentReader | None = None
     _slug_cache: dict[str, str | None] = field(default_factory=dict)
@@ -130,7 +130,7 @@ class _WikiFacts:
         return uid
 
 
-def _read_wiki_facts(store: storage.StoreArg) -> _WikiFacts:
+def _read_wiki_facts(store: storage.StorageFacade) -> _WikiFacts:
     """One pass over the wiki: which uids are live, and every recorded absorption.
 
     Uids are read from page frontmatter through
@@ -138,14 +138,9 @@ def _read_wiki_facts(store: storage.StoreArg) -> _WikiFacts:
     rule ``EntityIndex`` uses — never inferred from a filename. A tombstone
     (``status: folded``) is NOT live, though ``EntityIndex`` indexes it.
     """
-    res = storage.merge_legacy(store, kind="wiki_root")
-    wiki_root = storage.legacy_path(res, "wiki_root")
+    wiki_root = store.directory("wiki")
     reader = content_reader_for(wiki_root.parent)
-    facts = _WikiFacts(
-        wiki_root=wiki_root,
-        wiki=res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else None,
-        reader=reader,
-    )
+    facts = _WikiFacts(wiki_root=wiki_root, wiki=store, reader=reader)
     if not local.probe(wiki_root).is_dir:
         return facts
     names = sorted(
@@ -318,15 +313,12 @@ class ContactRepairPlan:
 
 
 def plan_contact_record_repair(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     contacts_root: Path,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> ContactRepairPlan:
     """Read-only: classify every uid on the contacts surface. Writes nothing."""
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
     plan = ContactRepairPlan()
-    facts = _read_wiki_facts(res.store)
+    facts = _read_wiki_facts(store)
     index = pii.ExcludedRecordIndex(Path(contacts_root))
     records = pii.iter_contact_records(Path(contacts_root))
     plan.records_scanned = len(records)

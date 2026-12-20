@@ -22,7 +22,7 @@ from athenaeum.models import (
     RawFileOverBudgetError,
     TokenUsage,
 )
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import load_entity_index, resolve_store_arg
 from athenaeum.tiers import (
     _MERGE_MAX_TOKENS,
     _MERGE_PATCH_MAX_TOKENS,
@@ -6631,7 +6631,8 @@ def test_3899_store_open_with_nested_wiki_and_no_store(store: Any, tmp_path: Pat
     (nested / "_schema").mkdir(parents=True)
     (nested / "_schema" / "observation-filter.md").write_text("nested", encoding="utf-8")
     assert _ti.schema_fragment_state(wiki_root=nested)["observation-filter.md"][1] is False
-    assert _stx._load_schema_text(None, "observation-filter.md", wiki_root=nested) == "nested"
+    nested_store = resolve_store_arg(nested, "wiki_root").store
+    assert _stx._load_schema_text(nested_store, "observation-filter.md") == "nested"
 
 
 def test_tier4_escalate_reads_the_resolved_record_cache_of_the_store_it_is_given(

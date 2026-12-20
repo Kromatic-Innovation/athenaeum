@@ -37,7 +37,7 @@ from athenaeum.calibration import (
 )
 from athenaeum.models import TokenUsage
 from athenaeum.reasoning_screens import t1_screen_rejects_merge_proposal
-from athenaeum.storage import as_store
+from athenaeum.storage import as_store, resolve_store_arg
 from athenaeum.t1_census import (
     T1_SKIP_CEILING,
     T1_SKIP_DISABLED,
@@ -99,7 +99,7 @@ def _screen(tmp_path: Path, *, member_paths: list[str] | None = None, **override
         cluster_id="c1",
         client=MagicMock(),
         usage=TokenUsage(),
-        wiki_root=_wiki(tmp_path),
+        store=resolve_store_arg(_wiki(tmp_path), "wiki_root").store,
         config=_SAMPLE_CFG,
         provider="claude-cli",
         authority_manifest=None,
@@ -166,7 +166,7 @@ class TestT1ScreenDecision:
         usage = TokenUsage()
         client = MagicMock()
         dropped, _ = _screen(
-            tmp_path, client=client, usage=usage, wiki_root=wiki
+            tmp_path, client=client, usage=usage
         )
         assert dropped is True
         # A cross-class reject is deterministic — no model call — but the
@@ -198,7 +198,7 @@ class TestT1ScreenDecision:
             '"reason_code": "different_entities"}'
         )
         dropped, _ = _screen(
-            tmp_path, member_paths=paths, client=client, usage=None, wiki_root=wiki
+            tmp_path, member_paths=paths, client=client, usage=None
         )
         assert dropped is True
         client.messages.create.assert_called_once()

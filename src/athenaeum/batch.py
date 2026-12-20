@@ -1520,7 +1520,9 @@ def process_batch_run(
             # same deterministic step the synchronous path runs after
             # passthrough. Without it a uid-bound update would silently
             # degrade to name matching here. A refusal leaves the raw on disk.
-            su_outcome = tier0_structured_upsert(raw, index, wiki_arg, valid_types, config=config)
+            su_outcome = tier0_structured_upsert(
+                raw, index, store, valid_types, config=config, location=location
+            )
             if su_outcome is not None:
                 if su_outcome.status == STATUS_REFUSED:
                     st.skipped.append(su_outcome.skipped_label)
@@ -2688,12 +2690,13 @@ def process_batch_run(
                     _ro_refused += 1
                     continue
                 if not admit_page_write(
-                    wiki_arg,
+                    store,
                     path,
                     content,
                     index=index,
                     config=resolved_config,
                     source="batch-merge",
+                    location=location,
                 ):
                     _link_refused = True
                     continue
@@ -2708,7 +2711,7 @@ def process_batch_run(
             # ``TestBatchSyncEquivalence::test_wiki_output_identical`` is that
             # contract -- so a write-boundary behaviour added to one belongs on
             # both or on neither.
-            stamp_related_edges(new_entities, relatedness_run_index(wiki_arg))
+            stamp_related_edges(new_entities, relatedness_run_index(store, location=location))
             written_entities: list[WikiEntity] = []
             # Per-type target surface (athenaeum#2618), resolved up front so a
             # class mapped to a non-indexed surface raises before any write.
@@ -2775,12 +2778,13 @@ def process_batch_run(
                     _ro_refused += 1
                     continue
                 if not admit_page_write(
-                    wiki_arg,
+                    store,
                     _create_root / entity.filename,
                     rendered,
                     index=index,
                     config=resolved_config,
                     source="batch-create",
+                    location=location,
                 ):
                     _link_refused = True
                     continue

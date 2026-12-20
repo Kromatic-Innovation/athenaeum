@@ -427,14 +427,14 @@ class TestHashRecomputeOnSubjectStamp:
         with RunLock(tmp_path) as lock:
             first = run_cluster_comparator(
                 [am_a, am_b], client, config={"librarian": {}},
-                wiki_root=tmp_path, lock=lock,
+                store=resolve_store_arg(tmp_path, "wiki_root").store, lock=lock,
             )
             assert len(first.outcomes) == 1
 
             # Memoized -- same files, same content, same call.
             second = run_cluster_comparator(
                 [am_a, am_b], client, config={"librarian": {}},
-                wiki_root=tmp_path, lock=lock,
+                store=resolve_store_arg(tmp_path, "wiki_root").store, lock=lock,
             )
             assert len(second.memoised) == 1
 
@@ -477,7 +477,7 @@ class TestHashRecomputeOnSubjectStamp:
             third = run_cluster_comparator(
                 [fresh_a, fresh_b], client,
                 config={"librarian": {}},
-                wiki_root=tmp_path, lock=lock,
+                store=resolve_store_arg(tmp_path, "wiki_root").store, lock=lock,
             )
 
         # Not memoized this time -- the hash changed and was marked stale,
@@ -523,7 +523,9 @@ class TestReleaseAndHoldPaths:
 
         with RunLock(tmp_path) as lock:
             before = run_cluster_comparator(
-                [am_a, am_b], client, config=config, wiki_root=tmp_path, lock=lock
+                [am_a, am_b], client, config=config,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
             assert len(before.outcomes) == 1
             assert before.outcomes[0][2].verdict == "underdetermined"
@@ -551,7 +553,9 @@ class TestReleaseAndHoldPaths:
                 path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
             )
             after = run_cluster_comparator(
-                [fresh_a, fresh_b], client, config=config, wiki_root=tmp_path, lock=lock
+                [fresh_a, fresh_b], client, config=config,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
 
         assert len(after.outcomes) == 1
@@ -585,7 +589,9 @@ class TestReleaseAndHoldPaths:
 
         with RunLock(tmp_path) as lock:
             before = run_cluster_comparator(
-                [am_a, am_b], client, config=config, wiki_root=tmp_path, lock=lock
+                [am_a, am_b], client, config=config,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
             assert before.outcomes[0][2].verdict == "underdetermined"
 
@@ -605,7 +611,9 @@ class TestReleaseAndHoldPaths:
                 path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
             )
             after = run_cluster_comparator(
-                [fresh_a, fresh_b], client, config=config, wiki_root=tmp_path, lock=lock
+                [fresh_a, fresh_b], client, config=config,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
 
         assert after.outcomes[0][2].verdict == "contradiction"

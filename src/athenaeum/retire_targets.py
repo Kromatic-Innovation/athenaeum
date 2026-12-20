@@ -632,7 +632,7 @@ def plan_pageless_retirement(
         return plan
     if stores.contacts_hidden:
         return plan
-    repair = plan_contact_record_repair(kdir, stores.contacts_root)
+    repair = plan_contact_record_repair(store, stores.contacts_root)
     index = stores.contact_index
     for uid, paths in repair.pageless_records:
         live_paths = [p for p in paths if local.probe(p).exists]

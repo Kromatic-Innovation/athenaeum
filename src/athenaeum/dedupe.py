@@ -952,10 +952,11 @@ def _perform_merge(
             store is not None
             and wiki_path is not None
             and not admit_page_write(
-                _wiki_arg(storage.Resolved(store, location), wiki_path),
+                store,
                 canonical_path,
                 new_text,
                 source="dedupe-merge",
+                location=location,
             )
         ):
             _add_counts(dropped, plan_dropped)

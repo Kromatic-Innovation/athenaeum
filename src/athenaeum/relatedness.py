@@ -426,12 +426,12 @@ def propose_related_edges(
 
 
 def build_index_from_wiki(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
     max_pages: int = DEFAULT_MAX_INDEX_PAGES,
     max_terms: int = DEFAULT_MAX_TERMS,
     max_body_chars: int = DEFAULT_MAX_BODY_CHARS,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> RelatednessIndex | None:
     """Index every entity page under the store's wiki, or ``None`` if too large.
 
@@ -443,8 +443,7 @@ def build_index_from_wiki(
     from athenaeum.models import parse_frontmatter
     from athenaeum.storage import BackendKeyError, dir_view, local, read_file
 
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
+    wiki = store.directory("wiki", location=location)
     # Direct children only (``glob("*.md")``): nested pages are not indexed.
     paths = [
         wiki / meta.key.name
@@ -566,7 +565,7 @@ _RUN_INDEX: dict[Path, RelatednessIndex | None] = {}
 
 
 def run_index(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: storage.StorageFacade, *, location: str | None = None
 ) -> RelatednessIndex | None:
     """The index for this run, built on first use for the store's wiki.
 
@@ -576,13 +575,10 @@ def run_index(
     """
     from athenaeum.storage import local
 
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki = storage.legacy_path(res, "wiki_root")
+    wiki = store.directory("wiki", location=location)
     key = local.probe(wiki).resolved
     if key not in _RUN_INDEX:
-        # athenaeum#3919: the store, when *res* names its default wiki (a surface keeps its path).
-        default = res.location in (None, storage.DEFAULT_ADAPTER_NAME)
-        _RUN_INDEX[key] = build_index_from_wiki(res.store if default else wiki)
+        _RUN_INDEX[key] = build_index_from_wiki(store, location=location)
     return _RUN_INDEX[key]
 
 

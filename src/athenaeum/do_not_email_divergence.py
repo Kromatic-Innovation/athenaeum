@@ -79,9 +79,9 @@ def _read_probe(path: Path) -> str:
 
 
 def _scan_wiki_for_do_not_email(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> tuple[SurfaceScan, set[str]]:
     """Scan the wiki surface for pages carrying a ``do_not_email`` mark.
 
@@ -93,16 +93,7 @@ def _scan_wiki_for_do_not_email(
     on what "marked" means. A marked page with no ``uid`` cannot be joined
     and is reported separately rather than silently dropped.
     """
-    try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    except TypeError as exc:  # the store argument cannot stand for a wiki directory
-        return (
-            SurfaceScan(
-                status=SurfaceStatus.UNREADABLE, detail=f"wiki surface is not a wiki root: {exc}"
-            ),
-            set(),
-        )
-    root = storage.legacy_path(res, "wiki_root")
+    root = store.directory("wiki", location=location)
     if not local.probe(root).is_dir:
         return (
             SurfaceScan(
@@ -113,7 +104,7 @@ def _scan_wiki_for_do_not_email(
         )
 
     try:
-        pages = list(iter_entity_pages(res.store, location=res.location))
+        pages = list(iter_entity_pages(store, location=location))
     except OSError as exc:
         return (
             SurfaceScan(status=SurfaceStatus.UNREADABLE, detail=f"could not list pages: {exc}"),
@@ -277,10 +268,10 @@ class DoNotEmailDivergenceReport:
 
 
 def compute_do_not_email_divergence(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
     contacts_root: Path | None = None,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> DoNotEmailDivergenceReport:
     """Compare both ``do_not_email`` surfaces for one store. Read-only; never raises.
 
@@ -292,7 +283,7 @@ def compute_do_not_email_divergence(
         raise TypeError(
             "compute_do_not_email_divergence() missing the required argument: 'contacts_root'"
         )
-    wiki_scan, wiki_uids = _scan_wiki_for_do_not_email(store, wiki_root=wiki_root)
+    wiki_scan, wiki_uids = _scan_wiki_for_do_not_email(store, location=location)
     excluded_scan, excluded_uids = _scan_excluded_for_do_not_email(contacts_root)
 
     return DoNotEmailDivergenceReport(

@@ -12,8 +12,7 @@ Both names remain importable from ``athenaeum.tiers``.
 from __future__ import annotations
 
 import logging
-from pathlib import Path
-from typing import Any, Literal, overload
+from typing import Any
 
 from athenaeum import storage
 from athenaeum.prompt_safety import defang_tag
@@ -32,10 +31,10 @@ _MISSING: Any = object()
 
 
 def _load_schema_text(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     filename: str,
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> str:
     """Load an operator-tunable schema fragment from the live wiki.
 
@@ -57,8 +56,8 @@ def _load_schema_text(
     defaults) renders byte-identically to before.
     """
     try:
-        data = storage.wiki_view(_wiki_path(store, wiki_root)).schema.read(filename)
-    except (OSError, TypeError):
+        data = storage.wiki_view(store.directory("wiki", location=location)).schema.read(filename)
+    except OSError:
         return ""
     if data is None:
         return ""
@@ -73,31 +72,3 @@ def _load_schema_text(
         )
         text = text[:_SCHEMA_FRAGMENT_MAX_CHARS]
     return defang_tag(text, "user_document")
-
-
-@overload
-def _wiki_path(
-    store: storage.StoreArg | None, legacy: storage.LegacyWikiRoot, *, optional: Literal[True]
-) -> Path | None: ...
-
-
-@overload
-def _wiki_path(
-    store: storage.StoreArg | None, legacy: storage.LegacyWikiRoot, *, optional: bool = False
-) -> Path: ...
-
-
-def _wiki_path(
-    store: storage.StoreArg | None, legacy: storage.LegacyWikiRoot, *, optional: bool = False
-) -> Path | None:
-    """The compiled-wiki directory that a converted function's store argument stands for.
-
-    *store* is the converted parameter, *legacy* its old keyword. With neither given the
-    result is ``None`` for an *optional* parameter, else the seam's ``TypeError``.
-    """
-    if store is _MISSING:
-        store = None
-    if store is None and legacy is None and optional:
-        return None
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=legacy)
-    return storage.legacy_path(res, "wiki_root")
