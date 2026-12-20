@@ -131,12 +131,17 @@ def _bind_store(store, tmp_path: Path):
 
 
 def _store(tmp_path: Path):
-    """The registered store for *tmp_path*, else its wiki path (develop's form).
+    """The registered store for *tmp_path*, else a store over its wiki directory.
 
     Other modules import the seed helpers without this module's autouse fixture; their
-    callers hand over a path and the callee resolves it to a store.
+    callers hand over a path and this resolves it to a store.
     """
-    return _STORES.get(tmp_path, tmp_path / "wiki")
+    registered = _STORES.get(tmp_path)
+    if registered is not None:
+        return registered
+    from athenaeum.storage import resolve_store_arg
+
+    return resolve_store_arg(tmp_path / "wiki", "wiki_root").store
 
 
 class TestDetector:
@@ -990,8 +995,9 @@ class TestSurfaceRootAsTheWikiSide:
         assert default_rule_proposals_ledger_path(res.store, location=res.location) == (
             surface / RULE_PROPOSALS_LEDGER_FILENAME
         )
-        assert default_shape_rule_dispositions_path(surface).parent == surface
-        assert default_shape_rules_ledger_path(surface).parent == surface
+        dispositions_path = default_shape_rule_dispositions_path(res.store, location=res.location)
+        assert dispositions_path.parent == surface
+        assert default_shape_rules_ledger_path(res.store, location=res.location).parent == surface
         (surface / "_shape_rule_dispositions.jsonl").write_text(
             '{"at": "2020-01-01T00:00:00Z", "tier": null}\n'
         )
@@ -999,7 +1005,9 @@ class TestSurfaceRootAsTheWikiSide:
             '{"at": "2020-01-01T00:00:00Z", "tier": null}\n'
         )
         for expected in (1, 0):  # the second call finds nothing left to prune
-            assert prune_shape_rule_dispositions(surface, window_days=1, now=_NOW) == expected
+            assert prune_shape_rule_dispositions(
+                res.store, window_days=1, now=_NOW, location=res.location
+            ) == expected
         assert (surface / "_shape_rule_dispositions.jsonl").read_text() == ""
         assert (tmp_path / "wiki" / "_shape_rule_dispositions.jsonl").read_text() != ""
         assert list_pending_rule_proposals(res.store, location=res.location) == []

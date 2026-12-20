@@ -405,7 +405,7 @@ class TestStoredProof:
             ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
         )
 
-        (record,) = iter_stored_anchors(wiki, MONTH)
+        (record,) = iter_stored_anchors(_store_of(wiki), MONTH)
         by_source = {att["source"]: att for att in record.attestations}
         assert set(by_source) == {"opentimestamps", "local-clock"}
         assert base64.b64decode(by_source["opentimestamps"]["proof"]) == fake_ots.proof_bytes
@@ -422,7 +422,7 @@ class TestStoredProof:
         )
         partition = partition_path(wiki, MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        (stored,) = iter_stored_anchors(wiki, MONTH)
+        (stored,) = iter_stored_anchors(_store_of(wiki), MONTH)
 
         seen: list[Any] = []
 
@@ -537,7 +537,7 @@ class TestAnchorsOnceThenNotAgain:
         assert first.anchored == [MONTH]
         assert _receipts_stamps(fake_ots) == [receipts_subject(MONTH, 2)]
 
-        records = iter_stored_anchors(wiki, MONTH)
+        records = iter_stored_anchors(_store_of(wiki), MONTH)
         assert len(records) == 1
         assert records[0].op == "anchor"
         assert records[0].end_line == 2
@@ -547,7 +547,7 @@ class TestAnchorsOnceThenNotAgain:
         )
         assert second.anchored == []
         assert second.unchanged == [MONTH]
-        assert len(iter_stored_anchors(wiki, MONTH)) == 1
+        assert len(iter_stored_anchors(_store_of(wiki), MONTH)) == 1
         # The criterion, stated as a count: the calendar was asked ONCE for
         # this partition's digest, across two passes.
         assert len(_receipts_stamps(fake_ots)) == 1
@@ -561,7 +561,7 @@ class TestAnchorsOnceThenNotAgain:
             ledger, _store_of(wiki), config=None, lock=_HeldLock()
         )
         assert report.anchored == [MONTH]
-        records = iter_stored_anchors(wiki, MONTH)
+        records = iter_stored_anchors(_store_of(wiki), MONTH)
         assert [r.end_line for r in records] == [2, 3]
 
     def test_a_witness_ledger_attestation_of_the_digest_is_not_imported(
@@ -588,7 +588,7 @@ class TestAnchorsOnceThenNotAgain:
 
         assert report.anchored == [MONTH]
         assert report.imported == []
-        (record,) = iter_stored_anchors(wiki, MONTH)
+        (record,) = iter_stored_anchors(_store_of(wiki), MONTH)
         assert record.op == "anchor"
         assert _receipts_stamps(fake_ots) == [receipts_subject(MONTH, len(lines))]
 
@@ -744,15 +744,16 @@ class TestLockIsRequired:
         sealer = _sealer(wiki, [_FakeMethod()], lock=_UnacquiredLock())
         with pytest.raises(LockNotHeld):
             sealer.seal(partition, 1, len(lines), lines)
-        assert iter_stored_anchors(wiki, MONTH) == []
+        assert iter_stored_anchors(_store_of(wiki), MONTH) == []
 
     def test_append_stored_anchor_refuses_an_unacquired_lock(self, tmp_path: Path) -> None:
         record = receipt_sealers.StoredAnchor(
             month=MONTH, start_line=1, end_line=1, subject="s", digest="d", op="anchor"
         )
+        store = _store_of(tmp_path / "wiki")
         with pytest.raises(LockNotHeld):
-            receipt_sealers.append_stored_anchor(tmp_path, record, lock=_UnacquiredLock())
-        assert not anchors_partition_path(tmp_path, MONTH).exists()
+            receipt_sealers.append_stored_anchor(store, record, lock=_UnacquiredLock())
+        assert not anchors_partition_path(store, MONTH).exists()
 
     def test_mirror_refuses_an_unacquired_lock(self, tmp_path: Path) -> None:
         knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
@@ -775,7 +776,7 @@ class TestLockIsRequired:
             witness_anchor.run_nightly_anchor(
                 ledger, _store_of(wiki), config=None, lock=_UnacquiredLock()
             )
-        assert iter_stored_anchors(wiki, MONTH) == []
+        assert iter_stored_anchors(_store_of(wiki), MONTH) == []
         assert not witness_anchor.witness_anchors_dir(_store_of(wiki)).exists()
 
     def test_a_real_runlock_released_mid_flight_is_refused(self, tmp_path: Path) -> None:
@@ -1166,7 +1167,7 @@ class TestLibrarianCallSite:
         _append_witness_turn(ledger, prompt_digest="sha256:" + "a" * 64)
         librarian._maybe_run_nightly_anchor(ctx)
 
-        assert iter_stored_anchors(knowledge_root / "wiki", MONTH)
+        assert iter_stored_anchors(_store_of(knowledge_root / "wiki"), MONTH)
         assert _mirror_records(knowledge_root / "wiki")
         assert len(snapshots) == 1
 
@@ -1234,7 +1235,7 @@ class TestWholePartitionOnly:
         sealer = _sealer(wiki, [_FakeMethod()])
         with pytest.raises(ValueError, match="whole partitions only"):
             sealer.seal(partition, 2, 3, lines[1:])
-        assert iter_stored_anchors(wiki, MONTH) == []
+        assert iter_stored_anchors(_store_of(wiki), MONTH) == []
 
     def test_select_sealer_can_never_name_this_sealer(self) -> None:
         """Why raising above is safe: intake cannot reach this sealer.

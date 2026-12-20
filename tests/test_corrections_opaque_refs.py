@@ -92,7 +92,7 @@ def _computed_ids(tmp_path: Path, wiki: Path, raw: Path, content_reader) -> list
         envelope,
         source,
         index=load_entity_index(wiki, reader=content_reader),
-        knowledge_root=_open_store(tmp_path, _config()),
+        store=_open_store(tmp_path, _config()),
         config=_config(),
         dry_run=True,
     )
@@ -189,7 +189,7 @@ def test_parked_row_keeps_the_original_ordinal(tmp_path: Path, content_reader) -
         envelope,
         source,
         index=load_entity_index(wiki, reader=content_reader),
-        knowledge_root=_open_store(tmp_path, _config()),
+        store=_open_store(tmp_path, _config()),
         config=_config(),
         dry_run=True,
     )

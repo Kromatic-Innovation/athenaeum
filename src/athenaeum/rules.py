@@ -102,7 +102,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -144,10 +144,8 @@ from athenaeum.storage import (
     dir_view,
     facade_for,
     has_repository,
-    legacy_path,
     load_config,
     local,
-    merge_legacy,
     open_store,
     put_undo,
     read_file,
@@ -156,6 +154,9 @@ from athenaeum.storage import (
     resolve_store_for_class,
     undo_operation,
 )
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Storage refusals: never swallowed by a handler that catches ``OSError``.
 _REFUSALS = (AccessDenied, local.LocalRefusal, BackendKeyError)
@@ -850,7 +851,7 @@ class RuleLoadError:
 
 
 def load_rules(
-    store: storage.StoreArg | None = None, *, knowledge_root: storage.LegacyKnowledgeRoot = None
+    store: StorageFacade,
 ) -> tuple[list[ShapeRule], list[RuleLoadError]]:
     """Load + schema-validate every `rules/*.yaml` file of the store's knowledge root.
 
@@ -862,8 +863,7 @@ def load_rules(
     Returns `(rules, errors)`, both sorted by filename (deterministic
     first-match-wins order for :func:`run_shape_rule_phase`).
     """
-    res = merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = legacy_path(res, "knowledge_root")
+    knowledge_path = store.directory()
     files = dir_view(knowledge_path).files
     rules: list[ShapeRule] = []
     errors: list[RuleLoadError] = []
@@ -989,11 +989,11 @@ def build_correction_record(
 
 def write_correction_batch(
     *,
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     source: str,
     submitter: str,
     records: list[dict[str, Any]],
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
 ) -> Path:
     """Write ONE correction batch (`docs/design/field-corrections.md` §3.2) for the
     given effective correction records into
@@ -1002,8 +1002,7 @@ def write_correction_batch(
     (`corrections.find_correction_batches`, `intake.discover_raw_files`'s
     skip). No new discovery path, no change to that machinery.
     """
-    res = merge_legacy(store, kind="raw_root", raw_root=raw_root)
-    raw_path = legacy_path(res, "raw_root")
+    raw_path = store.directory("raw", location=location)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     uuid8 = uuid.uuid4().hex[:8]
     out_name = f"{source}/{timestamp}-{uuid8}.jsonl"
@@ -1023,11 +1022,11 @@ def write_correction_batch(
 
 
 def _written_batch(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     source: str,
     corr_record: dict[str, Any],
     *,
-    raw_root: storage.LegacyRawRoot = None,
+    location: str | None = None,
 ) -> Path | None:
     """The batch under ``raw/<source>/`` that already carries *corr_record*'s
     ``correction_id``, or ``None``: a retry after a refused retirement must not write the
@@ -1035,8 +1034,7 @@ def _written_batch(
     wanted = corr_record.get("correction_id")
     if not wanted:
         return None
-    res = merge_legacy(store, kind="raw_root", raw_root=raw_root)
-    raw_path = legacy_path(res, "raw_root")
+    raw_path = store.directory("raw", location=location)
     files = dir_view(raw_path).files
     for meta in files.list(f"{source}/", recursive=False, pattern="*.jsonl"):
         try:
@@ -1051,13 +1049,12 @@ def _written_batch(
 
 
 def retire_compiled_raw_file(
-    knowledge_store: storage.StoreArg | None,
+    knowledge_store: StorageFacade,
     raw_path: Path,
     *,
     rule_tag: str,
     store: Store | None = None,
     cache_dir: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> bool:
     """Retire a raw intake file the shape-rule engine has fully compiled
     into a correction batch (`emit`, live mode): copied into the shared undo
@@ -1070,12 +1067,11 @@ def retire_compiled_raw_file(
     Does not refuse because the store has no history (athenaeum#3618); returns
     `False` only when the undo copy or the removal itself fails, leaving the
     file in place. *store* is injectable for tests; defaults to the store
-    opened over *knowledge_root*. Returns `True` on success.
+    opened over *knowledge_store*'s knowledge root. Returns `True` on success.
     """
     return _retire_raw_file(
         knowledge_store,
         raw_path,
-        knowledge_root=knowledge_root,
         snapshot_reason="before compile",
         retire_reason=f"compiled into a correction batch by {rule_tag}",
         store=store,
@@ -1084,13 +1080,12 @@ def retire_compiled_raw_file(
 
 
 def drop_raw_file(
-    knowledge_store: storage.StoreArg | None,
+    knowledge_store: StorageFacade,
     raw_path: Path,
     *,
     rule_tag: str,
     store: Store | None = None,
     cache_dir: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> bool:
     """Retire a raw intake file a `drop` rule judged information-free
     (issue athenaeum#903) — the SAME copy-to-the-undo-area-then-remove
@@ -1104,12 +1099,11 @@ def drop_raw_file(
     counter in the ledger says how many were discarded and by which rule.
 
     Does not refuse because the store has no history (athenaeum#3618). *store* is
-    injectable for tests; defaults to the store opened over *knowledge_root*.
+    injectable for tests; defaults to the store opened over *knowledge_store*'s root.
     """
     return _retire_raw_file(
         knowledge_store,
         raw_path,
-        knowledge_root=knowledge_root,
         snapshot_reason="before drop",
         retire_reason=f"dropped as information-free by {rule_tag}",
         store=store,
@@ -1125,11 +1119,10 @@ PRESERVED_LOG_SOURCE_SCHEME = "preserved-log"
 
 
 def preserved_log_source_pointer(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     preserved_path: Path,
     *,
     fmt: str,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> str:
     """The provenance pointer a fact compiled from a preserved log carries.
 
@@ -1151,7 +1144,7 @@ def preserved_log_source_pointer(
     ``preserved-log`` no matter what storage the artifact was routed through
     (varying it per backend would be exactly the "second concept" this
     pointer format is designed to avoid). When *preserved_path* resolves
-    under *knowledge_root* (the local ``librarian.preserved_log_dir`` case,
+    under the knowledge root (the local ``librarian.preserved_log_dir`` case,
     or a ``librarian.preserved_log_adapter`` whose adapter happens to resolve
     inside the repo) the segment is the existing knowledge-root-relative
     form, byte-identical to pre-athenaeum#1132 output. When it does not — an
@@ -1159,13 +1152,12 @@ def preserved_log_source_pointer(
     ``relative_to`` call below raises ``ValueError`` and the ``except``
     branch falls back to *preserved_path*'s own absolute POSIX form. That
     fallback existed before this issue only as an accidental leak (nothing
-    could previously make ``preserved_path`` land outside ``knowledge_root``
+    could previously make ``preserved_path`` land outside the knowledge root
     at all); it is now the INTENDED, tested outside-repo pointer shape — the
     leading ``/`` is what disambiguates a relative, in-repo segment from an
     absolute, routed one, with no new field needed.
     """
-    res = merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = legacy_path(res, "knowledge_root")
+    knowledge_path = store.directory()
     try:
         rel = (
             local.probe(preserved_path)
@@ -1183,13 +1175,12 @@ def preserved_log_source_pointer(
 
 
 def preserve_raw_file(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     raw_path: Path,
     *,
     preserved_dir: str,
     source: str,
     rule_tag: str,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> Path | None:
     """MOVE a log-shaped raw file out of raw intake into the preserved area.
 
@@ -1209,8 +1200,7 @@ def preserve_raw_file(
     """
     if not _exists(raw_path):
         return None
-    res = merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = legacy_path(res, "knowledge_root")
+    knowledge_path = store.directory()
     files = dir_view(knowledge_path).files
     dest_dir = knowledge_path / preserved_dir / source
     try:
@@ -1315,7 +1305,7 @@ def _unlink_quietly(path: Path) -> bool:
 
 
 def preserve_raw_file_via_store(
-    knowledge_store: storage.StoreArg | None,
+    knowledge_store: StorageFacade,
     raw_path: Path,
     *,
     adapter_name: str,
@@ -1323,7 +1313,6 @@ def preserve_raw_file_via_store(
     rule_tag: str,
     store: Store,
     cache_dir: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> PreserveViaStoreOutcome:
     """MOVE a log-shaped raw file into a configured storage adapter's surface
     (issue athenaeum#1132) — the ``librarian.preserved_log_adapter``-routed
@@ -1426,7 +1415,6 @@ def preserve_raw_file_via_store(
     removed = _retire_raw_file(
         knowledge_store,
         raw_path,
-        knowledge_root=knowledge_root,
         snapshot_reason=f"before preservation via storage adapter {adapter_name!r}",
         retire_reason=(
             f"preserved via storage adapter {adapter_name!r} by {rule_tag}"
@@ -1455,14 +1443,13 @@ def preserve_raw_file_via_store(
 # the operation's copy, so the storage layer does not file a second (athenaeum#3790).
 @undo_operation()
 def _retire_raw_file(
-    knowledge_store: storage.StoreArg | None,
+    knowledge_store: StorageFacade,
     raw_path: Path,
     *,
     snapshot_reason: str,
     retire_reason: str,
     store: Store | None = None,
     cache_dir: Path | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
 ) -> bool:
     """Shared retirement: copy the file into the shared undo area, then remove it.
 
@@ -1476,12 +1463,11 @@ def _retire_raw_file(
     content, then `git rm`): the medium's own backup, no longer the gate. A file the raw
     hold keeps out of history (athenaeum#3178), or a ``git`` step that fails, falls back
     to a plain removal, the undo copy being in place. *store* is injectable for tests;
-    defaults to the store opened over *knowledge_root*.
+    defaults to the store opened over *knowledge_store*'s root.
     """
     if not _exists(raw_path):
         return True
-    res = merge_legacy(knowledge_store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_path = legacy_path(res, "knowledge_root")
+    knowledge_path = knowledge_store.directory()
     store = (
         store if store is not None else open_store(load_config(knowledge_path), knowledge_path)
     )
@@ -1530,20 +1516,8 @@ def _retire_raw_file(
 SHAPE_RULES_LEDGER_FILENAME = "_shape_rules_applied.jsonl"
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Any) -> Any:
-    """What a function that resolved its wiki to *res* hands the next store-taking function
-    (athenaeum#3919): the store when *res* names the default wiki, so the call crosses no
-    path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would drop it."""
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
-def default_shape_rules_ledger_path(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
-) -> Path:
-    res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    return legacy_path(res, "wiki_root") / SHAPE_RULES_LEDGER_FILENAME
+def default_shape_rules_ledger_path(store: StorageFacade, *, location: str | None = None) -> Path:
+    return store.directory("wiki", location=location) / SHAPE_RULES_LEDGER_FILENAME
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
@@ -1553,13 +1527,12 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def append_shape_rules_ledger(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     record: dict[str, Any],
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
-    res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    path = default_shape_rules_ledger_path(_wiki_arg(res, legacy_path(res, "wiki_root")))
+    path = default_shape_rules_ledger_path(store, location=location)
     _append_jsonl_line(path, json.dumps(record, sort_keys=True) + "\n")
 
 
@@ -1582,20 +1555,18 @@ SHAPE_RULE_DISPOSITIONS_FILENAME = "_shape_rule_dispositions.jsonl"
 
 
 def default_shape_rule_dispositions_path(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: StorageFacade, *, location: str | None = None
 ) -> Path:
-    res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    return legacy_path(res, "wiki_root") / SHAPE_RULE_DISPOSITIONS_FILENAME
+    return store.directory("wiki", location=location) / SHAPE_RULE_DISPOSITIONS_FILENAME
 
 
 def append_shape_rule_disposition_row(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     row: dict[str, Any],
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
-    res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    path = default_shape_rule_dispositions_path(_wiki_arg(res, legacy_path(res, "wiki_root")))
+    path = default_shape_rule_dispositions_path(store, location=location)
     _append_jsonl_line(path, json.dumps(row, sort_keys=True) + "\n")
 
 
@@ -1732,7 +1703,7 @@ def _disposition_row_key(row: dict[str, Any]) -> tuple[str, str, str, str | None
 
 
 def _load_existing_disposition_keys(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.LegacyWikiRoot = None
+    store: StorageFacade, *, location: str | None = None
 ) -> set[tuple[str, str, str, str | None, str]]:
     """Read `_shape_rule_dispositions.jsonl` ONCE, up front, into the
     dedupe-at-write key set :func:`_append_disposition_row_deduped` consults
@@ -1749,7 +1720,7 @@ def _load_existing_disposition_keys(
     for a hand-edited or partially-written ledger.
     """
     keys: set[tuple[str, str, str, str | None, str]] = set()
-    path = default_shape_rule_dispositions_path(store, wiki_root=wiki_root)
+    path = default_shape_rule_dispositions_path(store, location=location)
     try:
         text = _read_text(path)
     except _REFUSALS:
@@ -1786,11 +1757,11 @@ def _load_existing_disposition_keys(
 
 
 def _append_disposition_row_deduped(
-    store: storage.StoreArg | None,
+    store: StorageFacade,
     row: dict[str, Any],
     existing_keys: set[tuple[str, str, str, str | None, str]],
     *,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> None:
     """Append *row* to the disposition ledger unless its
     :func:`_disposition_row_key` is already present in *existing_keys* --
@@ -1804,15 +1775,15 @@ def _append_disposition_row_deduped(
     if key in existing_keys:
         return
     existing_keys.add(key)
-    append_shape_rule_disposition_row(store, row, wiki_root=wiki_root)
+    append_shape_rule_disposition_row(store, row, location=location)
 
 
 def prune_shape_rule_dispositions(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade,
     *,
     window_days: int,
     now: datetime | None = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    location: str | None = None,
 ) -> int:
     """Drop `_shape_rule_dispositions.jsonl` rows older than *window_days*
     (issue athenaeum#1229 part 3).
@@ -1837,7 +1808,7 @@ def prune_shape_rule_dispositions(
     ledger is left as it is and ``0`` is returned (this function never raises
     on contention: retention is retried on the next run).
     """
-    path = default_shape_rule_dispositions_path(store, wiki_root=wiki_root)
+    path = default_shape_rule_dispositions_path(store, location=location)
     files = dir_view(path.parent).files
     resolved_now = now or datetime.now(timezone.utc)
     if resolved_now.tzinfo is None:
@@ -1953,53 +1924,19 @@ def _compute_rollup_aggregate(
 # ---------------------------------------------------------------------------
 
 
-def _phase_roots(
-    knowledge_store: storage.StoreArg | None,
-    knowledge_root: storage.LegacyKnowledgeRoot,
-    wiki_root: storage.LegacyWikiRoot,
-    raw_root: storage.LegacyRawRoot,
-) -> tuple[Path, Path, Path, Any, Any, Any]:
-    """The knowledge, wiki and raw directories of the one store, or of the legacy roots,
-    then what to hand a store-taking function for each of them.
-
-    With a store all three come from it, and the store is what is handed on
-    (athenaeum#3919). With the legacy keywords each is resolved on its own, so a wiki and
-    a raw directory that are not under the knowledge root work as before, and the
-    directories are what is handed on.
-    """
-    if knowledge_store is not None:
-        if knowledge_root is not None or wiki_root is not None or raw_root is not None:
-            raise TypeError("pass the store or the legacy roots, not both (athenaeum#3940)")
-        res = merge_legacy(knowledge_store, kind="knowledge_root")
-        return (
-            legacy_path(res, "knowledge_root"),
-            legacy_path(res, "wiki_root"),
-            legacy_path(res, "raw_root"),
-            res.store,
-            res.store,
-            res.store,
-        )
-    kres = merge_legacy(None, kind="knowledge_root", knowledge_root=knowledge_root)
-    wres = merge_legacy(None, kind="wiki_root", wiki_root=wiki_root)
-    rres = merge_legacy(None, kind="raw_root", raw_root=raw_root)
-    knowledge_path = legacy_path(kres, "knowledge_root")
-    wiki_path = legacy_path(wres, "wiki_root")
-    raw_path = legacy_path(rres, "raw_root")
-    return knowledge_path, wiki_path, raw_path, knowledge_path, wiki_path, raw_path
-
-
 def run_shape_rule_phase(
     *,
-    knowledge_store: storage.StoreArg | None = None,
+    knowledge_store: StorageFacade,
     config: dict[str, Any] | None,
     deadline_check: Callable[[], bool] | None = None,
     dry_run: bool = False,
     store: Store | None = None,
     unclaimed_candidates: list[RawFile] | None = None,
     cache_dir: Path | None = None,
-    raw_root: storage.LegacyRawRoot = None,
-    wiki_root: storage.LegacyWikiRoot = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    wiki_store: StorageFacade | None = None,
+    wiki_location: str | None = None,
+    raw_store: StorageFacade | None = None,
+    raw_location: str | None = None,
 ) -> dict[str, Any]:
     """Load rules, evaluate every candidate raw file from
     `intake.discover_raw_files` PLUS `intake.discover_shape_rule_extra_intake_files`
@@ -2029,7 +1966,7 @@ def run_shape_rule_phase(
 
     Issue athenaeum#975: alongside that per-`(rule, mode)` aggregate, this also
     appends one PER-RECORD disposition row (:func:`append_shape_rule_disposition_row`,
-    `wiki_root/_shape_rule_dispositions.jsonl`) for every candidate this phase
+    `<wiki>/_shape_rule_dispositions.jsonl`) for every candidate this phase
     evaluates -- unless `dry_run` is set, mirroring the aggregate's own
     dry-run behaviour.
 
@@ -2042,6 +1979,11 @@ def run_shape_rule_phase(
     Returns a summary dict: `rules_loaded`, `rules_skipped_malformed`,
     `files_evaluated`, `files_matched`, `dispositions` (disposition ->
     count across the whole run).
+
+    The rules, the preserved-log area and the retirements are *knowledge_store*'s.
+    The wiki (the ledgers) is *wiki_store*'s, at *wiki_location* (a surface of it),
+    and the raw intake is *raw_store*'s, at *raw_location*; each defaults to
+    *knowledge_store* when a run's wiki or raw directory is its own.
 
     *store* (issue athenaeum#1132) is the injectable-for-tests
     :class:`~athenaeum.storage.filestore.Store` a `preserve` rule routes through when
@@ -2076,10 +2018,17 @@ def run_shape_rule_phase(
         "dispositions": {},
         "disposition_rows_pruned": 0,
     }
-    knowledge_path, wiki_path, raw_path, knowledge_arg, wiki_arg, raw_arg = _phase_roots(
-        knowledge_store, knowledge_root, wiki_root, raw_root
+    knowledge_path = knowledge_store.directory()
+    wiki_store = wiki_store if wiki_store is not None else knowledge_store
+    raw_store = raw_store if raw_store is not None else knowledge_store
+    # What the raw discovery is handed: the knowledge store when the raw directory is its
+    # own default one (no path seam crossed), else the directory itself.
+    raw_arg: Any = (
+        knowledge_store
+        if raw_store is knowledge_store and raw_location in (None, storage.DEFAULT_ADAPTER_NAME)
+        else raw_store.directory("raw", location=raw_location)
     )
-    rules, load_errors = load_rules(knowledge_arg)
+    rules, load_errors = load_rules(knowledge_store)
     summary["rules_loaded"] = len(rules)
     summary["rules_skipped_malformed"] = len(load_errors)
     if not rules:
@@ -2125,7 +2074,7 @@ def run_shape_rule_phase(
     # row is ever appended on that path either, so there is nothing to
     # dedupe against and no reason to pay the read.
     existing_disposition_keys: set[tuple[str, str, str, str | None, str]] | None = (
-        None if dry_run else _load_existing_disposition_keys(wiki_arg)
+        None if dry_run else _load_existing_disposition_keys(wiki_store, location=wiki_location)
     )
 
     # Per-(rule, mode) tallies -- keyed so an observe-mode pass and a
@@ -2165,11 +2114,12 @@ def run_shape_rule_phase(
         if not dry_run:
             assert existing_disposition_keys is not None
             _append_disposition_row_deduped(
-                wiki_arg,
+                wiki_store,
                 _shape_rule_disposition_row(
                     raw=raw, record=record, rule_id=rule_tag, disposition=disposition
                 ),
                 existing_disposition_keys,
+                location=wiki_location,
             )
 
     evaluated = 0
@@ -2204,11 +2154,12 @@ def run_shape_rule_phase(
             if not dry_run and log_no_match:
                 assert existing_disposition_keys is not None
                 _append_disposition_row_deduped(
-                    wiki_arg,
+                    wiki_store,
                     _shape_rule_disposition_row(
                         raw=raw, record=record, rule_id=None, disposition="no-match"
                     ),
                     existing_disposition_keys,
+                    location=wiki_location,
                 )
             elif not dry_run:
                 # Counted only on a real run. A dry run writes NO disposition
@@ -2241,7 +2192,7 @@ def run_shape_rule_phase(
                 _tally(rule_tag, matched_rule.mode, "observed-drop", raw=raw, record=record)
                 continue
             if not drop_raw_file(
-                knowledge_arg, raw.path, rule_tag=rule_tag, cache_dir=cache_dir
+                knowledge_store, raw.path, rule_tag=rule_tag, cache_dir=cache_dir
             ):
                 _tally(
                     rule_tag, matched_rule.mode, "drop-retire-refused", raw=raw, record=record
@@ -2264,7 +2215,7 @@ def run_shape_rule_phase(
                 _tally(rule_tag, matched_rule.mode, "observed-retain", raw=raw, record=record)
                 continue
             try:
-                mark_exempt(knowledge_arg, [raw.ref])
+                mark_exempt(knowledge_store, [raw.ref])
             except ConflictError as exc:
                 log.warning(
                     "shape-rules: %s could not mark %s compiled-exempt (%s) -- "
@@ -2373,7 +2324,7 @@ def run_shape_rule_phase(
                     )
                 try:
                     outcome = preserve_raw_file_via_store(
-                        knowledge_arg,
+                        knowledge_store,
                         raw.path,
                         adapter_name=preserved_adapter_name,
                         source=raw.source,
@@ -2406,7 +2357,7 @@ def run_shape_rule_phase(
             else:
                 assert preserved_dir is not None  # guaranteed by the check above
                 dest = preserve_raw_file(
-                    knowledge_arg,
+                    knowledge_store,
                     raw.path,
                     preserved_dir=preserved_dir,
                     source=raw.source,
@@ -2437,7 +2388,7 @@ def run_shape_rule_phase(
                 # pointer in `ref` -- which is what `ref` is for -- preserves
                 # the rank and still resolves to the log.
                 pointer = preserved_log_source_pointer(
-                    knowledge_arg, dest, fmt=fmt
+                    knowledge_store, dest, fmt=fmt
                 )
                 declared = parse_source(corr_spec.source)
                 corr_record["source"] = {
@@ -2451,7 +2402,8 @@ def run_shape_rule_phase(
                     ),
                 }
                 write_correction_batch(
-                    store=raw_arg,
+                    store=raw_store,
+                    location=raw_location,
                     source=raw.source,
                     submitter=f"shape-rule:{rule_tag}",
                     records=[corr_record],
@@ -2554,14 +2506,17 @@ def run_shape_rule_phase(
 
         # A batch an earlier run wrote for this correction (its raw file could not be
         # retired) is not written again.
-        batch_path = _written_batch(raw_arg, raw.source, corr_record) or write_correction_batch(
-            store=raw_arg,
+        batch_path = _written_batch(
+            raw_store, raw.source, corr_record, location=raw_location
+        ) or write_correction_batch(
+            store=raw_store,
+            location=raw_location,
             source=raw.source,
             submitter=f"shape-rule:{rule_tag}",
             records=[corr_record],
         )
         if not retire_compiled_raw_file(
-            knowledge_arg, raw.path, rule_tag=rule_tag, cache_dir=cache_dir
+            knowledge_store, raw.path, rule_tag=rule_tag, cache_dir=cache_dir
         ):
             _tally(rule_tag, matched_rule.mode, "emit-retire-refused", raw=raw, record=record)
             continue
@@ -2607,9 +2562,12 @@ def run_shape_rule_phase(
         corr_record["note"] = (
             f"rollup of {len(members)} record(s) by shape rule {rule_tag}"
         )
-        batch_path = _written_batch(raw_arg, first_raw.source, corr_record) or (
+        batch_path = _written_batch(
+            raw_store, first_raw.source, corr_record, location=raw_location
+        ) or (
             write_correction_batch(
-                store=raw_arg,
+                store=raw_store,
+                location=raw_location,
                 source=first_raw.source,
                 submitter=f"shape-rule:{rule_tag}",
                 records=[corr_record],
@@ -2618,7 +2576,7 @@ def run_shape_rule_phase(
         refused = 0
         for _rule, _rec, member_raw in members:
             if not retire_compiled_raw_file(
-                knowledge_arg, member_raw.path, rule_tag=rule_tag, cache_dir=cache_dir
+                knowledge_store, member_raw.path, rule_tag=rule_tag, cache_dir=cache_dir
             ):
                 refused += 1
         if refused:
@@ -2657,7 +2615,7 @@ def run_shape_rule_phase(
                     counts_seen.get((rule_tag, mode), records_total),
                 )
             append_shape_rules_ledger(
-                wiki_arg,
+                wiki_store,
                 {
                     "schema_version": 1,
                     "run_at": now_iso(),
@@ -2667,6 +2625,7 @@ def run_shape_rule_phase(
                     "records_total": records_total,
                     "dispositions": counts,
                 },
+                location=wiki_location,
             )
 
         # Issue athenaeum#1229 part 3: bound the ledger independently of
@@ -2676,7 +2635,9 @@ def run_shape_rule_phase(
         # from `librarian.rule_proposals.window_days` (a READ window doing
         # double duty) onto retention's own key, same default.
         _retention_days = resolve_shape_rules_dispositions_retention_days(config)
-        _pruned = prune_shape_rule_dispositions(wiki_arg, window_days=_retention_days)
+        _pruned = prune_shape_rule_dispositions(
+            wiki_store, window_days=_retention_days, location=wiki_location
+        )
         if _pruned:
             summary["disposition_rows_pruned"] = _pruned
             log.info(

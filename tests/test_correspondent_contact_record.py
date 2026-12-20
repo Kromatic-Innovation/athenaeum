@@ -55,7 +55,7 @@ from athenaeum.compile_routing import CORRESPONDENT_EMAIL_KEY
 from athenaeum.corrections import resolve_target
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import as_store, load_entity_index
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 VALID_TYPES = ["person", "company", "concept", "reference"]
@@ -618,7 +618,7 @@ class TestLaterCorrectionResolves:
             {"type": "person", "handle": {"email": _ADDRESS}},
             index=load_entity_index(knowledge / "wiki", reader=content_reader),
             registry_entities={},
-            knowledge_root=knowledge,
+            store=as_store(knowledge),
             config=dict(EXCLUDED_CONFIG),
         )
         assert resolved == page_path
@@ -638,7 +638,7 @@ class TestLaterCorrectionResolves:
             {"type": "person", "handle": {"email": _ADDRESS.upper()}},
             index=load_entity_index(knowledge / "wiki", reader=content_reader),
             registry_entities={},
-            knowledge_root=knowledge,
+            store=as_store(knowledge),
             config=dict(EXCLUDED_CONFIG),
         )
         assert resolved == page_path

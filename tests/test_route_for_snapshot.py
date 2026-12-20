@@ -20,7 +20,13 @@ from athenaeum import pii
 from athenaeum.corrections import process_correction_record
 from athenaeum.models import parse_frontmatter
 from athenaeum.sensitivity_routing import SensitivityRoutingError
-from athenaeum.storage import EXCLUDED, StorageConfigError, content_reader_for, load_entity_index
+from athenaeum.storage import (
+    EXCLUDED,
+    StorageConfigError,
+    as_store,
+    content_reader_for,
+    load_entity_index,
+)
 from athenaeum.storage.value_routing import _vault_root_for_class
 
 UID = "person-alex"
@@ -195,7 +201,7 @@ def _apply(root: Path, cfg: dict[str, Any], content_reader) -> Any:
         record,
         envelope,
         index=load_entity_index(root / "wiki", reader=content_reader),
-        knowledge_root=root,
+        store=as_store(root),
         registry_entities=registry,
         config=cfg,
     )

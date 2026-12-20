@@ -170,7 +170,8 @@ def test_the_nightly_anchor_writes_its_records_under_an_open_store(
     anchoring._append_witness_turn(ledger, prompt_digest="sha256:" + "a" * 64)
     with record_unbound_writes() as writes:
         librarian._maybe_run_nightly_anchor(ctx)
-    assert anchoring.iter_stored_anchors(knowledge_root / "wiki", anchoring.MONTH)
+    store = anchoring._store_of(knowledge_root / "wiki")
+    assert anchoring.iter_stored_anchors(store, anchoring.MONTH)
     assert anchoring._mirror_records(knowledge_root / "wiki")  # the mirror appended
     assert not writes.from_modules(*RECEIPT_MODULES), writes.describe()
 
@@ -235,7 +236,8 @@ def test_receipts_seal_appends_its_seals_under_an_open_store(
     )
     with record_unbound_writes() as writes:
         assert main(["receipts", "seal", "--path", str(knowledge_root)]) == 0
-    assert len(sealers.iter_stored_seals(wiki, sealers.MONTH)) == 1  # the seal was appended
+    seals = sealers.iter_stored_seals(anchoring._store_of(wiki), sealers.MONTH)
+    assert len(seals) == 1  # the seal was appended
     assert not writes.from_modules(*RECEIPT_MODULES), writes.describe()
 
 

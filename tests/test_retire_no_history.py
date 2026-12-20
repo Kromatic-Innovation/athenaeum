@@ -134,8 +134,8 @@ class TestHistoryNone:
     def test_batch_retired_without_git(self, tmp_path: Path, git_calls: Path) -> None:
         root = _kb(tmp_path, "none")
         first, second = _file(root, "a.jsonl"), _file(root, "b.jsonl")
-        assert retire_batch(root, first) is True
-        assert retire_batch(root, second) is True
+        assert retire_batch(_store(root), first) is True
+        assert retire_batch(_store(root), second) is True
         assert not first.exists() and not second.exists()
         assert not git_calls.exists()
         assert len(_undo_entries()) == 2
@@ -145,7 +145,7 @@ class TestHistoryNone:
         root = _kb(tmp_path, "none")
         subprocess.run(["git", "init", "-q", str(root)], check=True)
         batch = _file(root, "a.jsonl")
-        assert retire_batch(root, batch) is True
+        assert retire_batch(_store(root), batch) is True
         assert not batch.exists()
         head = subprocess.run(
             ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"], capture_output=True
@@ -156,8 +156,8 @@ class TestHistoryNone:
     def test_rules_retire_without_git(self, tmp_path: Path, git_calls: Path) -> None:
         root = _kb(tmp_path, "none")
         first, second = _file(root, "a.jsonl"), _file(root, "b.jsonl")
-        assert retire_compiled_raw_file(root, first, rule_tag="t@1") is True
-        assert retire_compiled_raw_file(root, second, rule_tag="t@1") is True
+        assert retire_compiled_raw_file(_store(root), first, rule_tag="t@1") is True
+        assert retire_compiled_raw_file(_store(root), second, rule_tag="t@1") is True
         assert not first.exists() and not second.exists()
         assert not git_calls.exists()
         assert len(_undo_entries()) == 2
@@ -181,13 +181,13 @@ class TestPlainDirectoryNoLongerRefuses:
     def test_batch_retires(self, tmp_path: Path) -> None:
         root = _kb(tmp_path, "git")
         batch = _file(root, "a.jsonl")
-        assert retire_batch(root, batch) is True
+        assert retire_batch(_store(root), batch) is True
         assert not batch.exists()
 
     def test_rules_retires(self, tmp_path: Path) -> None:
         root = _kb(tmp_path, "git")
         raw = _file(root, "a.jsonl")
-        assert retire_compiled_raw_file(root, raw, rule_tag="t@1") is True
+        assert retire_compiled_raw_file(_store(root), raw, rule_tag="t@1") is True
         assert not raw.exists()
 
     def test_raw_retirement_retires(self, tmp_path: Path) -> None:
@@ -250,19 +250,19 @@ class TestUndoCopyAtEverySite:
     def test_correction_batch_undo_copy_restores(self, tmp_path: Path, kind: str) -> None:
         root = _kind_kb(tmp_path, kind)
         batch = _file(root, "a.jsonl")
-        assert retire_batch(root, batch) is True
+        assert retire_batch(_store(root), batch) is True
         _assert_undo_restores(root, batch, b"x\n")
 
     def test_shape_rules_retire_undo_copy_restores(self, tmp_path: Path, kind: str) -> None:
         root = _kind_kb(tmp_path, kind)
         raw = _file(root, "a.jsonl")
-        assert retire_compiled_raw_file(root, raw, rule_tag="t@1") is True
+        assert retire_compiled_raw_file(_store(root), raw, rule_tag="t@1") is True
         _assert_undo_restores(root, raw, b"x\n")
 
     def test_shape_rules_drop_undo_copy_restores(self, tmp_path: Path, kind: str) -> None:
         root = _kind_kb(tmp_path, kind)
         raw = _file(root, "a.jsonl")
-        assert drop_raw_file(root, raw, rule_tag="t@1") is True
+        assert drop_raw_file(_store(root), raw, rule_tag="t@1") is True
         _assert_undo_restores(root, raw, b"x\n")
 
     def test_librarian_raw_removal_undo_copy_restores(self, tmp_path: Path, kind: str) -> None:
@@ -289,14 +289,14 @@ class TestUndoCopyFailureKeepsTheContent:
         monkeypatch.setattr("athenaeum.corrections.put_undo", _no_undo)
         root = _kind_kb(tmp_path, kind)
         batch = _file(root, "a.jsonl")
-        assert retire_batch(root, batch) is False
+        assert retire_batch(_store(root), batch) is False
         assert batch.exists()
 
     def test_shape_rules(self, tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("athenaeum.rules.put_undo", _no_undo)
         root = _kind_kb(tmp_path, kind)
         raw = _file(root, "a.jsonl")
-        assert retire_compiled_raw_file(root, raw, rule_tag="t@1") is False
+        assert retire_compiled_raw_file(_store(root), raw, rule_tag="t@1") is False
         assert raw.exists()
 
     def test_retire_pass_keeps_the_member(
@@ -400,11 +400,11 @@ def test_a_non_default_cache_dir_holds_the_undo_copy(tmp_path: Path, site: str) 
     path = _file(root, "a.jsonl")
     cache = tmp_path / "elsewhere"
     if site == "compiled":
-        assert retire_compiled_raw_file(root, path, rule_tag="t@1", cache_dir=cache) is True
+        assert retire_compiled_raw_file(_store(root), path, rule_tag="t@1", cache_dir=cache) is True
     elif site == "drop":
-        assert drop_raw_file(root, path, rule_tag="t@1", cache_dir=cache) is True
+        assert drop_raw_file(_store(root), path, rule_tag="t@1", cache_dir=cache) is True
     else:
-        assert retire_batch(root, path, cache_dir=cache) is True
+        assert retire_batch(_store(root), path, cache_dir=cache) is True
     assert not path.exists()
     assert len(list((cache / "undo").glob("*.undo"))) == 1
     assert _undo_entries() == []

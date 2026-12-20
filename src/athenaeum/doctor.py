@@ -1951,14 +1951,13 @@ def check_raw_values_in_history(
     holds. Reads each tracked raw file as committed at ``HEAD``; a value that an
     earlier commit held and a later one removed is not listed. Read-only.
     """
-    knowledge_dir = store.directory()
     from athenaeum.raw_screening import committed_raw_with_values, rules_configured
 
     if not rules_configured(config):
         return CheckResult(
             "raw_values_in_history", "ok", "no routing or discard rule is configured"
         )
-    found = committed_raw_with_values(config, knowledge_dir)
+    found = committed_raw_with_values(config, store)
     if not found:
         return CheckResult(
             "raw_values_in_history",

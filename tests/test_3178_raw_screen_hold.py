@@ -203,7 +203,7 @@ def test_screening_replaces_the_value_and_writes_the_vault_first(tmp_path: Path)
     cfg = _cfg(vault)
     kb = _kb(tmp_path, cfg)
     raw = _put_raw(kb, f"Mail {ROUTED} and keep {DISCARDED} secret.\n")
-    report = raw_screening.screen_raw_intake(kb, cfg)
+    report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert report.active and report.screened == 1 and len(report.rewritten) == 1
     text = raw.read_text(encoding="utf-8")
     assert ROUTED not in text and DISCARDED not in text
@@ -222,7 +222,7 @@ def test_declared_fields_are_screened(tmp_path: Path) -> None:
     raw = _put_raw(
         kb, f"---\ntype: reference\nname: Ref\nrouted_field: {FIELD_ROUTED}\n---\n\nBody.\n"
     )
-    raw_screening.screen_raw_intake(kb, cfg)
+    raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert FIELD_ROUTED not in raw.read_text(encoding="utf-8")
     assert [FIELD_ROUTED in p.read_text(encoding="utf-8") for p in _vault_records(vault)] == [True]
 
@@ -244,14 +244,14 @@ def test_screening_is_idempotent_two_runs_identical_bytes(tmp_path: Path) -> Non
         f"---\ntype: reference\nname: R\nrouted_field: {FIELD_ROUTED}\n---\n\nMail {ROUTED}.\n",
         "20260101T000001-bbbbbbbb.md",
     )
-    raw_screening.screen_raw_intake(kb, cfg)
+    raw_screening.screen_raw_intake(as_store(kb), cfg)
     first = _snapshot_bytes(a, b, vault)
-    second_report = raw_screening.screen_raw_intake(kb, cfg)
+    second_report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert second_report.rewritten == [] and second_report.already == 2
     assert _snapshot_bytes(a, b, vault) == first
     # With the ledger gone the screen itself is still a no-op on screened text.
     shutil.rmtree(tmp_path / "cache")
-    third_report = raw_screening.screen_raw_intake(kb, cfg)
+    third_report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert third_report.rewritten == [] and third_report.screened == 2
     assert _snapshot_bytes(a, b, vault) == first
 
@@ -260,7 +260,7 @@ def test_no_rule_the_phase_does_nothing(tmp_path: Path) -> None:
     kb = _kb(tmp_path, None)
     raw = _put_raw(kb, f"Mail {ROUTED}.\n")
     before = raw.read_bytes()
-    report = raw_screening.screen_raw_intake(kb, {})
+    report = raw_screening.screen_raw_intake(as_store(kb), {})
     assert report.active is False and report.scanned == 0
     assert raw.read_bytes() == before
     assert not (tmp_path / "cache" / raw_screening.LEDGER_DIRNAME).exists()
@@ -296,7 +296,7 @@ def test_after_screening_the_snapshot_commits_the_screened_text(tmp_path: Path) 
     cfg = _cfg(tmp_path / "vault")
     kb = _kb(tmp_path, cfg)
     raw = _put_raw(kb, f"Mail {ROUTED}.\n")
-    raw_screening.screen_raw_intake(kb, cfg)
+    raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert open_store(cfg, kb).snapshot("snap") is not None
     assert _git(kb, "show", f"HEAD:{RAW_REL}") == raw.read_text(encoding="utf-8")
     assert ROUTED not in _all_history(kb)
@@ -308,7 +308,7 @@ def test_a_file_rewritten_by_another_program_after_screening_is_held_again(
     cfg = _cfg(tmp_path / "vault")
     kb = _kb(tmp_path, cfg)
     raw = _put_raw(kb, "nothing sensitive\n")
-    raw_screening.screen_raw_intake(kb, cfg)
+    raw_screening.screen_raw_intake(as_store(kb), cfg)
     open_store(cfg, kb).snapshot("snap")
     raw.write_text(f"now with {ROUTED}\n", encoding="utf-8")
     assert open_store(cfg, kb).snapshot("snap again") is None
@@ -330,7 +330,7 @@ def test_a_path_with_glob_characters_is_matched_literally(tmp_path: Path) -> Non
     kb = _kb(tmp_path, cfg)
     _put_raw(kb, f"Mail {ROUTED}.\n", "a[1]*.md")
     _put_raw(kb, "plain\n", "b.md")
-    raw_screening.screen_raw_intake(kb, cfg)
+    raw_screening.screen_raw_intake(as_store(kb), cfg)
     _put_raw(kb, f"Mail {ROUTED}.\n", "a[2]*.md")
     open_store(cfg, kb).snapshot("snap")
     assert _committed(kb, "raw/src/a[1]*.md") and _committed(kb, "raw/src/b.md")
@@ -345,7 +345,7 @@ def test_the_retirement_snapshot_commits_screened_text_and_skips_unscreened(
     cfg = _cfg(tmp_path / "vault")
     kb = _kb(tmp_path, cfg)
     screened = _put_raw(kb, f"Mail {ROUTED}.\n", "20260101T000000-aaaaaaaa.md")
-    raw_screening.screen_raw_intake(kb, cfg)
+    raw_screening.screen_raw_intake(as_store(kb), cfg)
     unscreened = _put_raw(kb, f"Mail {ROUTED}.\n", "20260101T000001-bbbbbbbb.md")
     open_store(cfg, kb)  # registers the hold
     rels = [str(p.relative_to(kb)) for p in (screened, unscreened)]
@@ -376,7 +376,7 @@ def test_unscreenable_files_are_named_with_the_hold_off_and_counted_with_it_on(
         )
         kb = _kb(sub, cfg)
         _put_raw(kb, "no declared type here\n")
-        report = raw_screening.screen_raw_intake(kb, cfg)
+        report = raw_screening.screen_raw_intake(as_store(kb), cfg)
         assert report.needs_processing == [RAW_REL]
         fields = report.profile_fields()
         if hold:
@@ -393,9 +393,9 @@ def test_processing_releases_a_file_that_could_not_be_screened(tmp_path: Path) -
     cfg = _cfg(tmp_path / "vault", extra_routes=[{"page_type": "secret_page", "to": ["vault"]}])
     kb = _kb(tmp_path, cfg)
     raw = _put_raw(kb, "no declared type here\n")
-    raw_screening.screen_raw_intake(kb, cfg)
+    raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert open_store(cfg, kb).snapshot("snap") is None
-    assert raw_screening.mark_processed(kb, cfg, raw) is True
+    assert raw_screening.mark_processed(as_store(kb), cfg, raw) is True
     assert open_store(cfg, kb).snapshot("snap") is not None
     assert _committed(kb, RAW_REL)
 
@@ -406,9 +406,9 @@ def test_a_failed_screen_is_not_released_by_processing(tmp_path: Path) -> None:
     cfg = _cfg(vault, extra_routes=[{"page_type": "secret_page", "to": ["vault"]}])
     kb = _kb(tmp_path, cfg)
     raw = _put_raw(kb, f"---\ntype: note\n---\nMail {ROUTED}.\n")
-    report = raw_screening.screen_raw_intake(kb, cfg)
+    report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert report.failed == [RAW_REL]
-    assert raw_screening.mark_processed(kb, cfg, raw) is False
+    assert raw_screening.mark_processed(as_store(kb), cfg, raw) is False
     assert open_store(cfg, kb).snapshot("snap") is None
 
 
@@ -422,7 +422,7 @@ def test_shared_store_intake_answers_and_operational_sources_are_not_held(
         p = kb / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(f"Mail {ROUTED}.\n", encoding="utf-8")
-    report = raw_screening.screen_raw_intake(kb, cfg)
+    report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert report.scanned == 0
     assert open_store(cfg, kb).snapshot("snap") is not None
     for rel in ("raw/_stores/team/m.md", "raw/answers/a.md", "raw/toollogs/l.md"):
@@ -436,7 +436,7 @@ def test_a_symlinked_raw_path_is_neither_screened_nor_held(tmp_path: Path) -> No
     target.mkdir()
     (target / "x.md").write_text(f"Mail {ROUTED}.\n", encoding="utf-8")
     (kb / "raw" / "linked").symlink_to(target, target_is_directory=True)
-    assert raw_screening.screen_raw_intake(kb, cfg).scanned == 0
+    assert raw_screening.screen_raw_intake(as_store(kb), cfg).scanned == 0
     assert open_store(cfg, kb).snapshot("snap") is not None
     assert _committed(kb, "raw/linked")
 
@@ -448,16 +448,16 @@ def test_a_raw_root_elsewhere_in_the_repository_is_screened_and_held(tmp_path: P
     custom.mkdir(parents=True)
     path = custom / "n.md"
     path.write_text(f"Mail {ROUTED}.\n", encoding="utf-8")
-    raw_screening.register_raw_root(kb, kb / "intake")
+    raw_screening.register_raw_root(as_store(kb), kb / "intake")
     open_store(cfg, kb)
     assert open_store(cfg, kb).snapshot("snap") is None  # held before it is screened
-    report = raw_screening.screen_raw_intake(kb, cfg, raw_root=kb / "intake")
+    report = raw_screening.screen_raw_intake(as_store(kb), cfg, raw_root=kb / "intake")
     assert len(report.rewritten) == 1 and ROUTED not in path.read_text(encoding="utf-8")
     assert open_store(cfg, kb).snapshot("snap") is not None
     assert _committed(kb, "intake/src/n.md") and ROUTED not in _all_history(kb)
-    assert raw_screening._prefixes(kb) == ["raw", "intake"]
-    raw_screening.register_raw_root(kb, tmp_path)  # outside the repository: ignored
-    assert raw_screening._prefixes(kb) == ["raw", "intake"]
+    assert raw_screening._prefixes(as_store(kb)) == ["raw", "intake"]
+    raw_screening.register_raw_root(as_store(kb), tmp_path)  # outside the repository: ignored
+    assert raw_screening._prefixes(as_store(kb)) == ["raw", "intake"]
 
 
 def test_history_none_still_rewrites_raw_files(tmp_path: Path) -> None:
@@ -465,7 +465,7 @@ def test_history_none_still_rewrites_raw_files(tmp_path: Path) -> None:
     cfg["storage"]["history"] = "none"
     kb = _kb(tmp_path, cfg)
     raw = _put_raw(kb, f"Mail {ROUTED}.\n")
-    raw_screening.screen_raw_intake(kb, cfg)
+    raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert ROUTED not in raw.read_text(encoding="utf-8")
 
 
@@ -521,10 +521,10 @@ def test_crash_after_the_vault_write_before_the_raw_rewrite_converges(
     with monkeypatch.context() as m:
         m.setattr(raw_screening, "atomic_write_text", _boom)
         with pytest.raises(_Crash):
-            raw_screening.screen_raw_intake(kb, cfg)
+            raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert raw.read_bytes() == original and len(_vault_records(vault)) == 1
     assert open_store(cfg, kb).snapshot("snap") is None  # still held
-    report = raw_screening.screen_raw_intake(kb, cfg)
+    report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert report.screened == 1
     assert len(_vault_records(vault)) == 1  # converged on the same record
     assert ROUTED not in raw.read_text(encoding="utf-8")
@@ -546,13 +546,13 @@ def test_crash_after_the_rewrite_before_any_commit_loses_nothing_commits_nothing
     with monkeypatch.context() as m:
         m.setattr(raw_screening, "_save_ledger", _boom)
         with pytest.raises(_Crash):
-            raw_screening.screen_raw_intake(kb, cfg)
+            raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert ROUTED not in raw.read_text(encoding="utf-8")  # the rewrite landed
     assert [ROUTED in p.read_text(encoding="utf-8") for p in _vault_records(vault)] == [True]
     # Not marked, so not trusted: nothing is committed from it.
     assert open_store(cfg, kb).snapshot("snap") is None
     assert not _committed(kb, RAW_REL) and ROUTED not in _all_history(kb)
-    report = raw_screening.screen_raw_intake(kb, cfg)
+    report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert report.rewritten == [] and report.screened == 1
     assert len(_vault_records(vault)) == 1
     open_store(cfg, kb).snapshot("snap")
@@ -568,7 +568,7 @@ def test_a_failed_vault_write_leaves_the_file_untouched_unscreened_uncommitted_a
     kb = _kb(tmp_path, cfg)
     raw = _put_raw(kb, f"Mail {ROUTED}.\n")
     original = raw.read_bytes()
-    report = raw_screening.screen_raw_intake(kb, cfg)
+    report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert report.failed == [RAW_REL] and report.rewritten == []
     assert report.profile_fields()["failed"] == 1
     assert raw.read_bytes() == original
@@ -603,7 +603,7 @@ def test_the_stuck_ledger_counts_a_rewritten_file_as_the_same_file(
     }}
     librarian._write_quarantine_candidates(kb / "wiki", quarantine)
 
-    report = raw_screening.screen_raw_intake(kb, cfg)
+    report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert len(report.rewritten) == 1
     librarian._rekey_content_records(as_store(kb), report.rewritten)
 
@@ -740,7 +740,7 @@ def _git_tree(tmp_path: Path, cfg: dict) -> Path:
 def test_notice_with_the_hold_on(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path / "vault")
     kb = _git_tree(tmp_path, cfg)
-    messages = raw_screening.hold_messages(cfg, kb)
+    messages = raw_screening.hold_messages(cfg, as_store(kb))
     assert [m.kind for m in messages] == ["notice", "warning"]
     assert messages[0].text == raw_screening.NOTICE_TEXT
     assert "not snapshotted before they are processed" in messages[0].text
@@ -751,7 +751,7 @@ def test_notice_with_the_hold_on(tmp_path: Path) -> None:
 def test_warning_with_the_hold_off_and_raw_in_a_git_tree(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path / "vault", hold=False)
     kb = _git_tree(tmp_path, cfg)
-    texts = [m.text for m in raw_screening.hold_messages(cfg, kb)]
+    texts = [m.text for m in raw_screening.hold_messages(cfg, as_store(kb))]
     assert texts == [raw_screening.HOLD_OFF_WARNING_TEXT, raw_screening.REACH_TEXT]
     assert "can leak into that history" in texts[0]
 
@@ -762,13 +762,13 @@ def test_no_hold_off_warning_when_raw_has_no_history_and_the_reach_line_still_ap
     cfg = _cfg(tmp_path / "vault", hold=False)
     kb = tmp_path / "plain"
     (kb / "raw").mkdir(parents=True)
-    texts = [m.text for m in raw_screening.hold_messages(cfg, kb)]
+    texts = [m.text for m in raw_screening.hold_messages(cfg, as_store(kb))]
     assert texts == [raw_screening.REACH_TEXT]  # not a git repository
 
 
 def test_no_messages_without_a_rule(tmp_path: Path) -> None:
     kb = _kb(tmp_path, None)
-    assert raw_screening.hold_messages({}, kb) == []
+    assert raw_screening.hold_messages({}, as_store(kb)) == []
 
 
 def test_the_rule_load_path_prints_once_per_process(
@@ -777,8 +777,8 @@ def test_the_rule_load_path_prints_once_per_process(
     cfg = _cfg(tmp_path / "vault")
     kb = _kb(tmp_path, cfg)
     caplog.set_level(logging.WARNING)
-    raw_screening.emit_hold_messages(cfg, kb)
-    raw_screening.emit_hold_messages(cfg, kb)
+    raw_screening.emit_hold_messages(cfg, as_store(kb))
+    raw_screening.emit_hold_messages(cfg, as_store(kb))
     texts = [r.getMessage() for r in caplog.records]
     assert texts.count(raw_screening.NOTICE_TEXT) == 1
 
@@ -809,7 +809,7 @@ def test_storage_status_prints_the_same_text(
     kb = _kb(tmp_path, cfg)
     assert cmd_storage(argparse.Namespace(storage_target="status", path=kb, json=False)) == 0
     captured = capsys.readouterr()
-    messages = raw_screening.hold_messages(load_config(kb), kb)
+    messages = raw_screening.hold_messages(load_config(kb), as_store(kb))
     for message in messages:
         stream = captured.out if message.kind == "notice" else captured.err
         assert message.text in stream
@@ -846,7 +846,7 @@ def test_doctor_is_ok_when_no_committed_raw_file_holds_a_value(tmp_path: Path) -
     cfg = _cfg(tmp_path / "vault")
     kb = _kb(tmp_path, cfg)
     _put_raw(kb, f"Mail {ROUTED}.\n")
-    raw_screening.screen_raw_intake(kb, cfg)
+    raw_screening.screen_raw_intake(as_store(kb), cfg)
     open_store(cfg, kb).snapshot("snap")
     assert doctor.check_raw_values_in_history(cfg, as_store(kb)).status == "ok"
     assert doctor.check_raw_values_in_history({}, as_store(kb)).status == "ok"
@@ -881,12 +881,12 @@ def test_a_held_correction_batch_is_removed_with_an_undo_copy_and_never_committe
     cfg = _cfg(tmp_path / "vault", extra_routes=[{"page_type": "secret_page", "to": ["vault"]}])
     kb = _kb(tmp_path, cfg)
     batch = _put_raw(kb, "no declared type here\n")
-    report = raw_screening.screen_raw_intake(kb, cfg)
+    report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert report.needs_processing == [RAW_REL]
     assert open_store(cfg, kb).snapshot("snap") is None  # held: not committable
     head = _git(kb, "rev-parse", "HEAD")
 
-    assert retire_batch(kb, batch) is True
+    assert retire_batch(facade_for(kb), batch) is True
 
     assert not batch.exists()
     assert not _committed(kb, RAW_REL) and "no declared type here" not in _all_history(kb)
@@ -923,7 +923,7 @@ def test_a_multi_destination_config_leaves_the_raw_file_held_and_unchanged(
     kb = _kb(tmp_path, cfg)
     raw = _put_raw(kb, _PERSON_NOTE)
     original = raw.read_bytes()
-    report = raw_screening.screen_raw_intake(kb, cfg)
+    report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert report.rewritten == [] and report.screened == 0
     assert report.unscreened == [RAW_REL]
     assert raw.read_bytes() == original

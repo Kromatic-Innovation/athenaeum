@@ -1534,6 +1534,10 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     wiki_root = knowledge_root / "wiki"
     raw_root = knowledge_root / "raw"
     config = load_config(knowledge_root)
+    # A read-only gate: detached stores, so no store is opened over the root and an
+    # invalid storage config still does not stop it (athenaeum#3919).
+    store = storage.resolve_store_arg(wiki_root, "wiki_root").store
+    root_store = storage.as_store(knowledge_root)
     allowlist_path = getattr(args, "allowlist", None) or (
         wiki_root / PII_ALLOWLIST_FILENAME
     )
@@ -1546,7 +1550,7 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     # fills in values the allowlist does not already cover, so a value once
     # judged "not PII" through this issue's classifier never resurfaces as
     # an unexplained finding on a later sweep.
-    ledger_not_pii = load_not_pii_allowlist(wiki_root)
+    ledger_not_pii = load_not_pii_allowlist(store)
     for value, reason in ledger_not_pii.items():
         if value not in {e.value for e in entries}:
             entries.append(PiiAllowlistEntry(value=value, reason=reason))
@@ -1571,7 +1575,7 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     # (see athenaeum.pii_verdicts.ledger_scan_exclusions), so scanning the
     # ledger would otherwise turn every recorded verdict into a fresh,
     # unexplained finding about itself.
-    ledger_exclude_paths = [allowlist_path, *ledger_scan_exclusions(wiki_root)]
+    ledger_exclude_paths = [allowlist_path, *ledger_scan_exclusions(store)]
     findings = scan_corpus_pii(
         wiki_root, exclude=ledger_exclude_paths, exclude_names=scan_exclude_names
     )
@@ -1588,7 +1592,7 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     hazard_p_yes: dict[tuple[str, str], float] = {}
     prefilter_line: str | None = None
     if hazard_mode in SCORING_MODES:
-        is_pii_values = load_is_pii_values(knowledge_root=knowledge_root, config=config)
+        is_pii_values = load_is_pii_values(root_store, config=config)
         collector = ShadowCollector(surface="lint-pii")
         for finding in result.findings:
             for email in finding.unexplained_emails:

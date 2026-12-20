@@ -33,7 +33,7 @@ from athenaeum.librarian import RunContext, _run_correction_phase, _run_shape_ru
 from athenaeum.models import TokenUsage
 from athenaeum.rules import append_shape_rule_disposition_row
 from athenaeum.storage import facade as facade_mod
-from athenaeum.storage import wiki_dir
+from athenaeum.storage import resolve_store_arg, wiki_dir
 from tests.reader_support import facade_over
 from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
 
@@ -312,8 +312,9 @@ def _shape_emit(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
         },
     )
     (tmp_path / "wiki").mkdir()
+    _wiki = resolve_store_arg(tmp_path / "wiki", "wiki_root")
     append_shape_rule_disposition_row(
-        tmp_path / "wiki",
+        _wiki.store,
         {
             "schema_version": 1,
             "at": (datetime.now(timezone.utc) - timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -324,6 +325,7 @@ def _shape_emit(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
             "rule_id": None,
             "disposition": "no-match",
         },
+        location=_wiki.location,
     )
     _own_reader(mp, reader)
     ctx = _ctx(tmp_path, None, reader)

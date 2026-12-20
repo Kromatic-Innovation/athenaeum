@@ -2007,7 +2007,7 @@ def _apply_field_correction(
         res.store
         if res.location in (None, storage.DEFAULT_ADAPTER_NAME)
         and res.store.directory() == knowledge_dir
-        else knowledge_dir
+        else storage.as_store(knowledge_dir)
     )
     wiki_root = wiki_dir
     answer_token = _parse_correction_answer(pq)

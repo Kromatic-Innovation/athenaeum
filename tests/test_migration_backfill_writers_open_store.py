@@ -73,7 +73,7 @@ def _fold_apply_and_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     """``fold-migrate --apply`` then ``--restore`` after a repair re-pointed the stub."""
     _, root, wiki = _legacy(tmp_path, open_store=False)
     page = wiki / "old-fold.md"
-    fingerprint = fold_migrate.plan_migration(wiki).fingerprint
+    fingerprint = fold_migrate.plan_migration(athenaeum.storage.as_store(root)).fingerprint
     base = ["fold-migrate", "--path", str(root), "--json"]
     assert main([*base, "--apply", "--fingerprint", fingerprint]) == 0
     assert "LEGACY-TOMBSTONE-BODY" not in page.read_text(encoding="utf-8")
@@ -95,7 +95,7 @@ def _fold_apply_and_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 def _fold_restore_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, ...]:
     """A ``--restore`` that fails while rebuilding the archive puts the archive back."""
     _, root, wiki = _legacy(tmp_path, open_store=False)
-    fingerprint = fold_migrate.plan_migration(wiki).fingerprint
+    fingerprint = fold_migrate.plan_migration(athenaeum.storage.as_store(root)).fingerprint
     base = ["fold-migrate", "--path", str(root), "--json"]
     assert main([*base, "--apply", "--fingerprint", fingerprint]) == 0
     stripped = (wiki / "_pending_merges_archive.md").read_text(encoding="utf-8")
@@ -259,7 +259,7 @@ def test_json_output_still_parses_for_fold_migrate(tmp_path: Path, capsys) -> No
     """Opening the store prints nothing: the ``--json`` payload is still the only output."""
     _, root, wiki = _legacy(tmp_path, open_store=False)
     capsys.readouterr()
-    fingerprint = fold_migrate.plan_migration(wiki).fingerprint
+    fingerprint = fold_migrate.plan_migration(athenaeum.storage.as_store(root)).fingerprint
     argv = ["fold-migrate", "--path", str(root), "--json", "--apply", "--fingerprint", fingerprint]
     assert main(argv) == 0
     assert json.loads(capsys.readouterr().out)["tombstones_stripped"] == 1

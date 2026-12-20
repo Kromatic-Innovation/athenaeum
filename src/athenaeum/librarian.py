@@ -8448,11 +8448,11 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
     config = ctx.config
     if ctx.dry_run:
         return
-    raw_screening.register_raw_root(_knowledge_arg(ctx), ctx.raw_root)
+    raw_screening.register_raw_root(_storage.as_store(_knowledge_arg(ctx)), ctx.raw_root)
     raw_screening.install_raw_hold(config, _knowledge_arg(ctx))
     if not raw_screening.rules_configured(config):
         return
-    raw_screening.emit_hold_messages(config, _knowledge_arg(ctx))
+    raw_screening.emit_hold_messages(config, _storage.as_store(_knowledge_arg(ctx)))
     try:
         from athenaeum.store_decisions import open_store_scope
 
@@ -8460,7 +8460,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         # store (athenaeum#3861).
         with open_store_scope(ctx.knowledge_root, config):
             report = raw_screening.screen_raw_intake(
-                _knowledge_arg(ctx), config, raw_root=ctx.raw_root
+                _storage.as_store(_knowledge_arg(ctx)), config, raw_root=ctx.raw_root
             )
         ctx.raw_screen = report
         _rekey_wiki = _wiki_res(ctx)
@@ -8729,12 +8729,14 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             store=_knowledge_arg(ctx),
         )
         _shape_rules_calls_before = ctx.usage.api_calls
-        _one = _one_store(ctx)
+        _shape_wiki = _wiki_res(ctx)
+        _shape_raw = _raw_res(ctx)
         summary = run_shape_rule_phase(
-            knowledge_store=_one,
-            raw_root=ctx.raw_root if _one is None else None,
-            wiki_root=ctx.wiki_root if _one is None else None,
-            knowledge_root=ctx.knowledge_root if _one is None else None,
+            knowledge_store=_storage.as_store(_knowledge_arg(ctx)),
+            wiki_store=_shape_wiki.store,
+            wiki_location=_shape_wiki.location,
+            raw_store=_shape_raw.store,
+            raw_location=_shape_raw.location,
             config=ctx.config,
             deadline_check=_deadline_check,
             dry_run=ctx.dry_run,
@@ -9886,10 +9888,11 @@ def _run_correction_phase(ctx: RunContext) -> None:
         # reference, the entity uid in place of the target as submitted (which
         # may be an email handle) and the reference in place of the id computed
         # from the value. No vault rule: the block is exactly what it was.
+        _pending_store = _storage.as_store(_knowledge_arg(ctx))
         if result.entity_uid and result.field and result.op:
             try:
                 vault_targets = pending_vault_targets(
-                    _knowledge_arg(ctx),
+                    _pending_store,
                     ctx.config,
                     result.entity_uid,
                     str(result.field),
@@ -9897,7 +9900,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
                 )
                 if vault_targets is not None:
                     ref = find_open_pending_ref(
-                        _knowledge_arg(ctx),
+                        _pending_store,
                         ctx.config,
                         result.entity_uid,
                         field_name=str(result.field),
@@ -9909,7 +9912,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
                         return True  # already open under its reference (§8/§10.2)
                     ref = new_pending_ref()
                     store_pending_value(
-                        _knowledge_arg(ctx),
+                        _pending_store,
                         ctx.config,
                         result.entity_uid,
                         ref,
@@ -9969,7 +9972,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
                 # The block was not written: take its value back off the record.
                 try:
                     discard_pending_value(
-                        _knowledge_arg(ctx),
+                        _pending_store,
                         ctx.config,
                         result.entity_uid,
                         stored_ref[0],
@@ -11293,7 +11296,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(
-                                _knowledge_arg(ctx), ctx.config, _raw.path
+                                _storage.as_store(_knowledge_arg(ctx)), ctx.config, _raw.path
                             )
                 else:
                     # Issue athenaeum#663: the persistent stuck-file ledger for this
@@ -12152,7 +12155,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # without being processed is released by it.
                             if not ctx.dry_run:
                                 raw_screening.mark_processed(
-                                    _knowledge_arg(ctx), ctx.config, raw.path
+                                    _storage.as_store(_knowledge_arg(ctx)), ctx.config, raw.path
                                 )
                             # Issue athenaeum#1295: per-source twin of
                             # `processed_count` above, read back once the loop

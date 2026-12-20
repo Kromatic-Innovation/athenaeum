@@ -56,6 +56,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.rules import CorrectionSpec, build_correction_record
+from athenaeum.storage import as_store
 
 # ---------------------------------------------------------------------------
 # AC1 (boundary primitives): coerce_bucket / parse_bucket
@@ -288,7 +289,7 @@ class TestCorrectionsBucketApply:
             self._record(bucket="daily"),
             _correction_envelope(),
             index=index,
-            knowledge_root=tmp_path,
+            store=as_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )
@@ -306,7 +307,7 @@ class TestCorrectionsBucketApply:
             self._record(bucket="monthly"),
             _correction_envelope(),
             index=index,
-            knowledge_root=tmp_path,
+            store=as_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )
@@ -328,7 +329,7 @@ class TestCorrectionsBucketApply:
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),
             index=index,
-            knowledge_root=tmp_path,
+            store=as_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )
@@ -357,7 +358,7 @@ class TestCorrectionsBucketApply:
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),
             index=index,
-            knowledge_root=tmp_path,
+            store=as_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )
@@ -1105,6 +1106,7 @@ class TestDownstreamSwitchOn:
         self, tmp_path: Path, content_reader
     ) -> None:
         from athenaeum.decay_sweep import build_sweep_report
+        from athenaeum.storage import as_store
 
         wiki_root, page = self._compile_into_wiki(
             tmp_path,
@@ -1112,7 +1114,7 @@ class TestDownstreamSwitchOn:
             filename="20260510T120000Z-deadbeef.md",
             content_reader=content_reader,
         )
-        report = build_sweep_report(wiki_root, as_of=date(2026, 6, 1))
+        report = build_sweep_report(as_store(wiki_root.parent), as_of=date(2026, 6, 1))
         assert report.scanned == 1
         assert [c.path for c in report.kill] == [page]
         assert report.kill[0].valid_until == "2026-05-11"
@@ -1120,6 +1122,7 @@ class TestDownstreamSwitchOn:
 
     def test_unexpired_compiled_page_is_retained(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.decay_sweep import build_sweep_report
+        from athenaeum.storage import as_store
 
         wiki_root, page = self._compile_into_wiki(
             tmp_path,
@@ -1127,7 +1130,7 @@ class TestDownstreamSwitchOn:
             filename="20260510T120000Z-deadbeef.md",
             content_reader=content_reader,
         )
-        report = build_sweep_report(wiki_root, as_of=date(2026, 5, 11))
+        report = build_sweep_report(as_store(wiki_root.parent), as_of=date(2026, 5, 11))
         assert report.kill == []
         assert [p for p, _reason in report.retained] == [page]
 
@@ -1137,6 +1140,7 @@ class TestDownstreamSwitchOn:
         """Out of scope, asserted: this issue does not widen the sweep's
         daily-only retirement scope."""
         from athenaeum.decay_sweep import build_sweep_report
+        from athenaeum.storage import as_store
 
         wiki_root, _page = self._compile_into_wiki(
             tmp_path,
@@ -1144,12 +1148,13 @@ class TestDownstreamSwitchOn:
             filename="20260510T120000Z-deadbeef.md",
             content_reader=content_reader,
         )
-        report = build_sweep_report(wiki_root, as_of=date(2027, 1, 1))
+        report = build_sweep_report(as_store(wiki_root.parent), as_of=date(2027, 1, 1))
         assert report.scanned == 0
         assert report.kill == []
 
     def test_weekly_compiled_page_is_not_swept(self, tmp_path: Path, content_reader) -> None:
         from athenaeum.decay_sweep import build_sweep_report
+        from athenaeum.storage import as_store
 
         wiki_root, _page = self._compile_into_wiki(
             tmp_path,
@@ -1157,7 +1162,7 @@ class TestDownstreamSwitchOn:
             filename="20260510T120000Z-deadbeef.md",
             content_reader=content_reader,
         )
-        report = build_sweep_report(wiki_root, as_of=date(2027, 1, 1))
+        report = build_sweep_report(as_store(wiki_root.parent), as_of=date(2027, 1, 1))
         assert report.scanned == 0
 
     def test_expired_compiled_page_is_deprioritized_for_currency(

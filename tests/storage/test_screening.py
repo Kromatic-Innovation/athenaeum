@@ -440,7 +440,7 @@ def test_the_screened_ledger_keeps_its_path_and_format(tmp_path: Path, owner: An
     store = facade(tmp_path, config(), classifier=SentinelClassifier())
     store.raw.put("sessions/note.md", b"- fine\n")
     cache = tmp_path / "cache"
-    legacy = raw_screening.raw_screen_ledger_path(tmp_path / "knowledge", cache)
+    legacy = raw_screening.raw_screen_ledger_path(store, cache)
     assert legacy.is_file()
     assert local._locate(local.kind("raw_screened"), cache) == legacy.parent
     import json
@@ -456,7 +456,7 @@ def test_the_screened_ledger_keeps_its_path_and_format(tmp_path: Path, owner: An
     }
     # the legacy reader agrees the file is screened
     assert (
-        raw_screening.unscreened_raw_files(tmp_path / "knowledge", config(), cache_dir=cache) == []
+        raw_screening.unscreened_raw_files(store, config(), cache_dir=cache) == []
     )
 
 

@@ -36,6 +36,7 @@ from athenaeum.answers import ingest_answers
 from athenaeum.decay_sweep import apply_sweep, build_sweep_report
 from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.off_corpus import off_corpus_store
+from athenaeum.storage import as_store
 from athenaeum.storage.filestore import StoreKey
 
 # ---------------------------------------------------------------------------
@@ -401,13 +402,13 @@ class TestAC3RetentionPackAuthority:
         off_corpus_dir = tmp_path / "off-corpus-store"
         cfg = _off_corpus_config_dict(off_corpus_dir)
 
-        report = build_sweep_report(wiki, knowledge_root=knowledge_root, config=cfg)
+        report = build_sweep_report(as_store(knowledge_root), config=cfg)
         assert report.kill == []
         assert report.retained == []
         assert len(report.routed_off_corpus) == 1
         assert report.routed_off_corpus[0].path.name == "subject-status.md"
 
-        report = apply_sweep(knowledge_root, report, config=cfg)
+        report = apply_sweep(as_store(knowledge_root), report, config=cfg)
         assert report.errors == []
         assert report.committed is True
         assert not (wiki / "subject-status.md").exists()
@@ -452,7 +453,7 @@ class TestAC3RetentionPackAuthority:
         off_corpus_dir = tmp_path / "off-corpus-store"
         cfg = _off_corpus_config_dict(off_corpus_dir)
 
-        report = build_sweep_report(wiki, knowledge_root=knowledge_root, config=cfg)
+        report = build_sweep_report(as_store(knowledge_root), config=cfg)
         assert report.routed_off_corpus == []
         assert len(report.kill) == 1
         assert report.kill[0].path.name == "status-monday.md"
@@ -481,7 +482,7 @@ class TestAC3RetentionPackAuthority:
         _git_init(knowledge_root)
 
         with caplog.at_level(logging.ERROR, logger="athenaeum.decay_sweep"):
-            report = build_sweep_report(wiki, knowledge_root=knowledge_root, config=None)
+            report = build_sweep_report(as_store(knowledge_root), config=None)
 
         assert report.routed_off_corpus == []
         assert report.kill == [], "an erasure-class page is not archived as an ordinary expiry"
@@ -509,7 +510,7 @@ class TestAC3RetentionPackAuthority:
         )
         _git_init(knowledge_root)
 
-        report = build_sweep_report(wiki, knowledge_root=knowledge_root, config=None)
+        report = build_sweep_report(as_store(knowledge_root), config=None)
 
         assert report.errors == []
         assert [c.path.name for c in report.kill] == ["plain.md"]

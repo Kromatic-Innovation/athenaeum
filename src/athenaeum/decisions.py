@@ -1460,7 +1460,7 @@ def _resolve_value_refs(
             config = load_config(knowledge_root)
         views = description_value_views(
             description,
-            knowledge_root,
+            storage.as_store(knowledge_root),
             config,
             include_sensitive=include_sensitive,
             vault_read_allowed=vault_read_allowed,
