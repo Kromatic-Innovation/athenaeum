@@ -230,9 +230,9 @@ def cmd_drain(args: argparse.Namespace) -> int:
         return lock
     try:
         return drain.run_drain(
-            knowledge_root=knowledge_root,
-            raw_root=raw_root,
-            wiki_root=wiki_root,
+            store=knowledge_root,
+            raw_store=raw_root,
+            wiki_store=wiki_root,
             max_usd=args.max_usd,
             max_files=args.max_files,
             config=config,

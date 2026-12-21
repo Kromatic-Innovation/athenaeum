@@ -450,9 +450,9 @@ class TestRunDrainLoop:
             return 0
 
         kwargs = dict(
-            knowledge_root=tmp_path,
-            raw_root=raw_root,
-            wiki_root=tmp_path / "wiki",
+            store=tmp_path,
+            raw_store=raw_root,
+            wiki_store=tmp_path / "wiki",
             max_files=50,
             ledger_path=ledger,
             run_fn=fake_run,
@@ -483,9 +483,9 @@ class TestRunDrainLoop:
             pass
 
         rc = drain.run_drain(
-            knowledge_root=tmp_path,
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
+            store=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=tmp_path / "wiki",
             max_usd=10.0,
             max_files=50,
             ledger_path=ledger,
