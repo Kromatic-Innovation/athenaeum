@@ -237,7 +237,7 @@ def test_listing_by_wiki_path_with_no_store_open_still_includes_the_mounted_stor
         )
     for items in (
         list_pending_decisions(root / "wiki"),
-        list_pending_decisions(wiki_root=root / "wiki"),
+        list_pending_decisions(store=root / "wiki"),
     ):
         assert [i["summary"] for i in items if i["type"] == "store-decision"] == ["alpha q"]
 
