@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import storage
-from athenaeum.storage import Ref, StorageFacade
+from athenaeum.storage import StorageFacade
 
 
 def test_as_store_returns_a_facade_unchanged(store: StorageFacade) -> None:
