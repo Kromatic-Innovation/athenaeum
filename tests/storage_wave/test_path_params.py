@@ -385,6 +385,73 @@ def test_relaxed_stale_baseline_line_passes(tmp_path: Path) -> None:
     assert _failures(path_params.census(src), baseline, strict=False) == []
 
 
+# -- the transition census (athenaeum#3919) ---------------------------------------------
+
+_TRANSITION_SOURCE = (
+    "from athenaeum import storage\n"
+    "from athenaeum.storage import as_store\n"
+    "from athenaeum.storage.transition import StoreArg\n"
+    "def conv(store: StoreArg, other: 'storage.StoreArg | None' = None, *, n: int = 0):\n"
+    "    s = as_store(store)\n"
+    "    r = storage.resolve_store_arg(other, 'wiki_root')\n"
+    "    def inner(x: storage.StoreArg):\n"
+    "        return storage.as_store(x)\n"
+    "    return s, r, inner\n"
+    "class C:\n"
+    "    def m(self, store: StoreArg) -> None:\n"
+    "        as_store(store)\n"
+    "        as_store(store)\n"
+    "top = as_store('/x')\n"
+)
+
+
+def test_transition_census_counts_storearg_parameters_and_transitional_calls() -> None:
+    assert path_params.scan_transition_source(_TRANSITION_SOURCE, "m") == {
+        ("m", "conv", "param:store"): 1,
+        ("m", "conv", "param:other"): 1,
+        ("m", "conv", "as_store"): 1,
+        ("m", "conv", "resolve_store_arg"): 1,
+        ("m", "conv.inner", "param:x"): 1,
+        ("m", "conv.inner", "as_store"): 1,
+        ("m", "C.m", "param:store"): 1,
+        ("m", "C.m", "as_store"): 2,
+        ("m", "<module>", "as_store"): 1,
+    }
+
+
+def test_transition_census_matches_its_baseline_and_only_shrinks() -> None:
+    """No function outside ``storage/`` gains a ``StoreArg`` parameter or a transitional
+    call: the census is the measured target for narrowing ``StoreArg`` to a store."""
+    failures = path_params.ratchet_failures(
+        "transition seam item",
+        path_params.transition_census(),
+        path_params.read_transition_baseline(),
+        None,
+        strict=path_params.STRICT,
+        counted=True,
+    )
+    assert not failures, (
+        "\n".join(failures[:20]) + "\nthe transition census changed; a new StoreArg "
+        "parameter or as_store / resolve_store_arg call takes a store instead. After a "
+        "conversion, regenerate with `python -m tests.storage_wave.path_params "
+        "--write-transition`"
+    )
+    rows = path_params.read_transition_baseline()
+    assert rows == sorted(set(rows)), "transition baseline must be sorted with no duplicate line"
+
+
+def test_negative_control_a_new_transitional_call_is_found(tmp_path: Path) -> None:
+    src = _tree(tmp_path)
+    baseline = path_params.transition_census(src)
+    (src / "fam.py").write_text(_TRANSITION_SOURCE, encoding="utf-8")
+    (src / "storage" / "inside.py").write_text(_TRANSITION_SOURCE, encoding="utf-8")
+    failures = path_params.ratchet_failures(
+        "t", path_params.transition_census(src), baseline, None, strict=False, counted=True
+    )
+    assert "new t: fam,conv,param:store,1" in failures
+    assert not any("inside" in f for f in failures)
+
+
 # -- the ref_for_path lint (athenaeum#3919) --------------------------------------------
 
 #: Calls of ``ref_for_path`` outside ``storage/`` still allowed, as ``(module, function)``.
