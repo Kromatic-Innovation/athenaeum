@@ -1775,7 +1775,7 @@ def compile_as_of(
     # the directory lies inside its locations; one outside them is a plain export
     # (athenaeum#3861).
     with open_store_scope(knowledge_root, resolved_config):
-        out_view.ensure_dir()
+        dir_view(out_dir).ensure_dir()
         return merge_clusters_to_wiki(
             store,
             config=resolved_config,
