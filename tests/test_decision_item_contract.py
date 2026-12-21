@@ -365,3 +365,19 @@ def test_load_presentations_accepts_a_store_or_a_path(
     assert load_presentations(inside) == {}
     with pytest.raises(TypeError):
         load_presentations()
+
+
+def test_save_presentations_never_raises_on_an_unusable_store_argument() -> None:
+    """athenaeum#3919: resolving the store is inside the never-raises contract."""
+    from athenaeum.decision_presentations import save_presentations
+
+    assert (
+        save_presentations(
+            123,  # type: ignore[arg-type]
+            {},
+            {"x": {"state_digest": "d", "presentation": {}}},
+            prune=False,
+            live_ids={"x"},
+        )
+        is False
+    )

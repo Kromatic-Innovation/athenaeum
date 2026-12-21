@@ -107,7 +107,11 @@ def save_presentations(
     caller saw the whole queue). Returns ``True`` when the file is current,
     ``False`` when the write failed (logged, never raised).
     """
-    res = storage.resolve_store_arg(store, "wiki_root")
+    try:
+        res = storage.resolve_store_arg(store, "wiki_root")
+    except TypeError as exc:  # never raised: an unusable store argument is a failed write
+        log.warning("decisions: presentation store not persisted: %s", exc)
+        return False
     wiki_dir = res.store.directory("wiki", location=res.location)
     files = storage.dir_view(wiki_dir).files
     for _attempt in range(_SAVE_ATTEMPTS):
