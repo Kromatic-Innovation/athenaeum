@@ -29,7 +29,7 @@ import json
 import sys
 
 from athenaeum._cli_shared import _resolve_knowledge_root, add_path_json_args
-from athenaeum.storage import facade_for, load_config
+from athenaeum.storage import as_store
 
 
 def _format_entry(entry: dict) -> str:
@@ -58,8 +58,9 @@ def cmd_verdicts(args: argparse.Namespace) -> int:
         )
         return 2
 
-    knowledge_root = _resolve_knowledge_root(args)
-    store = facade_for(knowledge_root, load_config(knowledge_root))
+    # A read: the root's live store, else a detached one over it. Nothing is opened, so
+    # an unusable storage configuration does not stop it (athenaeum#3919).
+    store = as_store(_resolve_knowledge_root(args))
 
     if sub == "count":
         count = ledger_count(store)

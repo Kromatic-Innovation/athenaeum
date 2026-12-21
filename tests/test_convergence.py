@@ -277,13 +277,22 @@ def _cfg_argv(command: str, root: Path, tmp_path: Path) -> list[str]:
         "coordinate-coverage": ["measure", "coordinate-coverage", "--json", "--path", str(root)],
         "viewer": ["viewer", "--json", "--path", str(root)],
         "axiom-list": ["axiom", "list", "--json", "--path", str(root)],
+        "verdicts-count": ["verdicts", "count", "--json", "--path", str(root)],
     }[command]
 
 
 @pytest.mark.parametrize("variant", _INVALID_CONFIGS)
 @pytest.mark.parametrize(
     "command",
-    ["description", "recover-parked", "convergence", "coordinate-coverage", "viewer", "axiom-list"],
+    [
+        "description",
+        "recover-parked",
+        "convergence",
+        "coordinate-coverage",
+        "viewer",
+        "axiom-list",
+        "verdicts-count",
+    ],
 )
 def test_read_only_command_exits_zero_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, command: str, variant: str
