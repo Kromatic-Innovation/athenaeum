@@ -8,6 +8,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from athenaeum.auto_memory_prune import discover_auto_pages
 from athenaeum.claude_code_lifecycle import _config_lines, drift_report, sidecar_context
 from athenaeum.memory_class_backfill import build_backfill_report, discover_wiki_pages
@@ -66,19 +68,26 @@ def test_remember_write_store_matches_path(store: Any, tmp_path: Path) -> None:
     raw.mkdir()
     from_store = remember_write(store, "A fact about widgets.", "s", sources="user:x")
     from_path = remember_write(raw, "A fact about widgets.", "t", sources="user:x")
-    from_keyword = remember_write(
-        None, "A fact about widgets.", "u", sources="user:x", raw_root=raw
-    )
     assert from_store.startswith(f"Saved to {raw / 's'}")
     assert from_path.startswith(f"Saved to {raw / 't'}")
-    assert from_keyword.startswith(f"Saved to {raw / 'u'}")
-    (a,), (b,), (c,) = ((raw / d).glob("*.md") for d in "stu")
-    assert (
-        a.read_text().split("---")[-1]
-        == b.read_text().split("---")[-1]
-        == c.read_text().split("---")[-1]
-    )
+    (a,), (b,) = ((raw / d).glob("*.md") for d in "st")
+    assert a.read_text().split("---")[-1] == b.read_text().split("---")[-1]
     assert "A fact about widgets." in a.read_text()
+
+
+def test_remember_write_has_no_legacy_raw_keyword(tmp_path: Path) -> None:
+    """athenaeum#3919: the raw folder goes in the store slot; ``raw_root=`` is gone."""
+    from athenaeum.mcp_server import remember_write
+
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    with pytest.raises(TypeError, match="a store is required"):
+        remember_write(None, "A fact about widgets.", "u", sources="user:x")
+    with pytest.raises(TypeError, match="raw_root"):
+        remember_write(  # type: ignore[call-arg]
+            None, "A fact about widgets.", "u", sources="user:x", raw_root=raw
+        )
+    assert not any(raw.iterdir())
 
 
 def test_the_merge_and_dedupe_readers_take_a_store(

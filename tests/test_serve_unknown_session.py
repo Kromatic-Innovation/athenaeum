@@ -42,8 +42,8 @@ def _exercise(tmp_path: Path) -> dict[str, Any]:
     (knowledge / "wiki").mkdir(parents=True)
     (knowledge / "raw").mkdir()
     server = create_server(
-        raw_root=knowledge / "raw",
-        wiki_root=knowledge / "wiki",
+        store=knowledge / "raw",
+        wiki_store=knowledge / "wiki",
         cache_dir=tmp_path / "cache",
     )
     app = server.http_app(path=MCP_PATH, **http_host_origin_kwargs(authenticated=False))

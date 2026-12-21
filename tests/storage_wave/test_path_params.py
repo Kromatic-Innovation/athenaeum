@@ -181,6 +181,13 @@ def test_legacy_census_is_totalled_per_module_and_matches_its_baseline() -> None
     ) == {"a": 3, "b": 1}
 
 
+def test_legacy_census_and_its_baseline_are_empty() -> None:
+    """athenaeum#3919: no module outside ``storage/`` keeps a ``Legacy*Root`` keyword or
+    calls ``legacy_path``, and the baseline holds only its header, so neither can return."""
+    assert path_params.legacy_census() == []
+    assert path_params.read_legacy_baseline() == []
+
+
 def test_legacy_census_reads_a_tree_outside_storage(tmp_path: Path) -> None:
     src = _tree(tmp_path)
     (src / "fam.py").write_text(_LEGACY_SOURCE, encoding="utf-8")

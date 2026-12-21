@@ -121,7 +121,7 @@ def _mcp_fn(kroot: Path, name: str):
 
     from athenaeum.mcp_server import create_server
 
-    server = create_server(raw_root=kroot / "raw", wiki_root=kroot / "wiki")
+    server = create_server(store=kroot / "raw", wiki_store=kroot / "wiki")
 
     async def _get():
         return (await server.get_tool(name)).fn

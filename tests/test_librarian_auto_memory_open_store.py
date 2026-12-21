@@ -365,10 +365,10 @@ def _remember_write_scenario(
             kb / "raw",
             f"Mail {ROUTED} today.",
             "sessions",
-            wiki_root=kb / "wiki",
+            wiki_store=kb / "wiki",
             sources="user-stated:test",
             config=cfg,
-            knowledge_root=kb,
+            knowledge_store=kb,
         )
         assert result.startswith("Saved to ")
         assert len(_vault_records(vault)) == 1

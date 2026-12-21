@@ -222,8 +222,8 @@ class TestServe:
         rc = main(["serve", "--path", str(knowledge_with_wiki)])
         assert rc == 0
         assert captured["search_backend"] == "vector"
-        assert captured["wiki_root"] == knowledge_with_wiki / "wiki"
-        assert captured["raw_root"] == knowledge_with_wiki / "raw"
+        assert captured["wiki_store"] == knowledge_with_wiki / "wiki"
+        assert captured["store"] == knowledge_with_wiki / "raw"
         assert captured["cache_dir"] is not None
 
     def test_serve_defaults_to_vector_from_config_defaults(
@@ -307,8 +307,8 @@ class TestServe:
 
         rc = main(["serve", "--path", str(knowledge_with_wiki)])
         assert rc == 0
-        assert captured["raw_root"] == alt_raw.resolve()
-        assert captured["wiki_root"] == alt_wiki.resolve()
+        assert captured["store"] == alt_raw.resolve()
+        assert captured["wiki_store"] == alt_wiki.resolve()
 
     def test_serve_env_vars_absent_uses_path_derived_roots(
         self, knowledge_with_wiki: Path, monkeypatch: pytest.MonkeyPatch
@@ -334,8 +334,8 @@ class TestServe:
 
         rc = main(["serve", "--path", str(knowledge_with_wiki)])
         assert rc == 0
-        assert captured["raw_root"] == knowledge_with_wiki / "raw"
-        assert captured["wiki_root"] == knowledge_with_wiki / "wiki"
+        assert captured["store"] == knowledge_with_wiki / "raw"
+        assert captured["wiki_store"] == knowledge_with_wiki / "wiki"
 
     def test_serve_missing_path_renders_path_in_message(
         self, tmp_path: Path, capsys: pytest.CaptureFixture[str]

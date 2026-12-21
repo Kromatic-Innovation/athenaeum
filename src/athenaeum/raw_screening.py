@@ -872,17 +872,18 @@ def emit_hold_messages(
 
 def install_raw_hold(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
-    *,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    store: storage.StoreArg,
 ) -> None:
     """Register the hold with the store when it is active, clear it when it is not.
+
+    *store* is the store, or the knowledge root's path: ``storage/routing.py`` calls this
+    while it builds the store, before any store is registered for the root.
 
     A ``config`` of ``None`` leaves whatever is registered alone: a caller with no
     configuration to hand must not undo a hold the run installed.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    knowledge_dir = storage.legacy_path(res, "knowledge_root")
+    res = storage.resolve_store_arg(store, "knowledge_root")
+    knowledge_dir = res.store.directory()
     if config is None:
         return
     hold = make_raw_hold(res.store, config) if hold_active(config) else None

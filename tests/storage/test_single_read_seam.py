@@ -274,8 +274,8 @@ def test_the_served_store_applies_the_class_policy_without_widening(
     (tmp_path / "raw").mkdir()
     (tmp_path / "wiki").mkdir()
     server = create_server(
-        raw_root=tmp_path / "raw",
-        wiki_root=tmp_path / "wiki",
+        store=tmp_path / "raw",
+        wiki_store=tmp_path / "wiki",
         cache_dir=tmp_path / "cache",
         config=cfg,
     )

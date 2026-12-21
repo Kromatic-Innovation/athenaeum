@@ -109,8 +109,8 @@ class _World:
         self.store._locations["vault"].backend.put(Key("pages", "s.md"), b"the secret")
         self.listed: list[dict[str, Any]] = []
         self.server = create_server(
-            raw_root=knowledge / "raw",
-            wiki_root=knowledge / "wiki",
+            store=knowledge / "raw",
+            wiki_store=knowledge / "wiki",
             cache_dir=tmp_path / "cache",
             config=CONFIG,
             serve_auth=_serve_auth(

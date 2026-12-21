@@ -107,7 +107,7 @@ def _build_server(tmp_path: Path):
     wiki = tmp_path / "wiki"
     raw.mkdir()
     wiki.mkdir()
-    return create_server(raw_root=raw, wiki_root=wiki)
+    return create_server(store=raw, wiki_store=wiki)
 
 
 class TestSecurityPostureToolParity:
