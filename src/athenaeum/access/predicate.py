@@ -32,6 +32,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.config import resolve_owner_asserter
 from athenaeum.models import asserter_identity_key
 from athenaeum.storage import available_adapters
@@ -62,7 +63,7 @@ def can(
     right: str,
     *,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg,
 ) -> bool:
     """Whether the identity key *principal* holds *right* on the named *location*.
 
@@ -78,7 +79,8 @@ def can(
     if not principal or isinstance(principal, str):
         return False
     identity = tuple(principal)
-    root = adapters[location].resolve_root(knowledge_root)
+    res = storage.resolve_store_arg(store, "knowledge_root")
+    root = adapters[location].resolve_root(res.store.directory())
     owner = tuple(asserter_identity_key(resolve_owner_asserter(config)))
     is_owner = bool(owner) and identity == owner
 

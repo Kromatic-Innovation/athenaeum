@@ -52,7 +52,7 @@ def _setup(tmp_path: Path, declaration: Any | None) -> tuple[Path, dict[str, Any
 def _can(
     p: Any, right: str, root: Path, config: dict[str, Any], loc: str = "wiki-markdown-embedded"
 ) -> bool:
-    return can(p, loc, right, config=config, knowledge_root=root)
+    return can(p, loc, right, config=config, store=root)
 
 
 def _rights(p: Any, root: Path, config: dict[str, Any]) -> set[str]:

@@ -69,7 +69,7 @@ def _fresh_locations() -> Any:
 
 
 def _verdict(name: str, caller: RequestContext, config: dict[str, Any], root: Path) -> Any:
-    return acts.authorize(name, caller, config=config, knowledge_root=root)
+    return acts.authorize(name, caller, config=config, store=root)
 
 
 # -- the registry ------------------------------------------------------------------
@@ -124,7 +124,7 @@ def test_the_scheduled_channel_is_accepted_for_a_recorded_actor(tmp_path: Path) 
         "ingest-answers",
         {"id": "person:ada", "kind": "person", "proof": "local-account", "channel": "cli"},
         config=_policy(),
-        knowledge_root=tmp_path,
+        store=tmp_path,
     )
     assert v.allowed and v.channel == Channel.SCHEDULED.value
 
@@ -598,7 +598,7 @@ def test_a_decision_is_logged_for_the_recorded_actor(tmp_path: Path) -> None:
         "ingest-answers",
         {"id": "person:mallory", "kind": "person", "channel": "cli"},
         config=_policy(),
-        knowledge_root=tmp_path,
+        store=tmp_path,
         cache_dir=cache,
     )
     assert not ok.allowed
@@ -698,7 +698,7 @@ def test_a_signed_synced_edit_is_attributed_to_the_signing_installation(tmp_path
         public_key=pub,
         signature=sig,
         config=config,
-        knowledge_root=tmp_path,
+        store=tmp_path,
     )
     assert not edit.quarantined
     assert edit.actor == {
@@ -711,7 +711,7 @@ def test_a_signed_synced_edit_is_attributed_to_the_signing_installation(tmp_path
     config["access"]["grants"] = [{"to": "owner", "rights": ["read", "approve"], "on": "main"}]
     config["access"]["operator"] = "person:root"
     assert not acts.edit_permitted(
-        "ingest-answers", edit, config=config, knowledge_root=tmp_path
+        "ingest-answers", edit, config=config, store=tmp_path
     ), "ada's right is checked, and ada holds no grant under this policy"
 
 
@@ -726,12 +726,12 @@ def test_a_signed_synced_edit_by_a_person_with_approve_is_applied(tmp_path: Path
         public_key=pub,
         signature=sig,
         config=config,
-        knowledge_root=tmp_path,
+        store=tmp_path,
     )
     assert edit.actor is not None and edit.actor["id"] == "ada"
     # `operator` is someone else here; ada's own grant is what authorises her signed edit
     config["access"]["operator"] = "person:root"
-    assert acts.edit_permitted("ingest-answers", edit, config=config, knowledge_root=tmp_path)
+    assert acts.edit_permitted("ingest-answers", edit, config=config, store=tmp_path)
 
 
 @pytest.mark.parametrize("case", ["unsigned", "tampered", "unknown-installation"])
@@ -750,9 +750,9 @@ def test_an_unsigned_or_unverifiable_synced_edit_is_quarantined(tmp_path: Path, 
         payload = b"- [x] approve (changed)"
     else:
         config = _registry_config(tmp_path, "SHA256:someoneelse")
-    edit = acts.attribute_synced_edit(payload, config=config, knowledge_root=tmp_path, **kwargs)
+    edit = acts.attribute_synced_edit(payload, config=config, store=tmp_path, **kwargs)
     assert edit.quarantined and edit.actor is None
-    assert not acts.edit_permitted("ingest-answers", edit, config=config, knowledge_root=tmp_path)
+    assert not acts.edit_permitted("ingest-answers", edit, config=config, store=tmp_path)
 
 
 def test_a_quarantined_edit_is_never_ingested(kb: Path) -> None:
@@ -769,9 +769,9 @@ def test_a_quarantined_edit_is_refused_on_a_single_user_install_too(tmp_path: Pa
     # A synced edit only exists in a separately held store: quarantine holds on every install.
     quarantined = acts.SyncedEdit(True, "unsigned")
     assert not acts.edit_permitted(
-        "ingest-answers", quarantined, config=SINGLE_USER, knowledge_root=tmp_path
+        "ingest-answers", quarantined, config=SINGLE_USER, store=tmp_path
     )
-    assert acts.edit_permitted("ingest-answers", None, config=SINGLE_USER, knowledge_root=tmp_path)
+    assert acts.edit_permitted("ingest-answers", None, config=SINGLE_USER, store=tmp_path)
 
 
 # -- the approval policy value ---------------------------------------------------------------
@@ -814,9 +814,9 @@ GOOD = {"id": "person:ada", "kind": "person", "proof": "local-account", "channel
 def test_a_malformed_recorded_actor_is_refused(tmp_path: Path, bad: dict[str, str]) -> None:
     config = _policy()
     assert acts.authorize_recorded(
-        "ingest-answers", GOOD, config=config, knowledge_root=tmp_path
+        "ingest-answers", GOOD, config=config, store=tmp_path
     ).allowed, "the well-formed block is accepted"
-    v = acts.authorize_recorded("ingest-answers", bad, config=config, knowledge_root=tmp_path)
+    v = acts.authorize_recorded("ingest-answers", bad, config=config, store=tmp_path)
     assert not v.allowed
 
 
@@ -824,7 +824,7 @@ def test_only_an_absent_block_is_the_operators_hand_edit(tmp_path: Path) -> None
     config = _policy()
     for absent in (None, {}):
         v = acts.authorize_recorded(
-            "ingest-answers", absent, config=config, knowledge_root=tmp_path
+            "ingest-answers", absent, config=config, store=tmp_path
         )
         assert v.allowed and v.actor == "person:ada" and v.proof == "local-account"
 
@@ -1129,7 +1129,7 @@ def test_the_decision_log_records_manage_policy_for_a_policy_edit_answer(tmp_pat
         "ingest-answers",
         None,
         config=_policy(_APPROVE_ONLY),
-        knowledge_root=tmp_path,
+        store=tmp_path,
         cache_dir=cache,
         decision_type="relevance-policy-edit",
     )
@@ -1173,6 +1173,6 @@ def test_a_recorded_person_resolves_only_through_the_person_prefix(
         "ingest-answers",
         {"id": ident, "kind": "person", "proof": "local-account", "channel": "cli"},
         config=_registry_people(tmp_path),
-        knowledge_root=tmp_path,
+        store=tmp_path,
     )
     assert verdict.allowed is allowed, verdict

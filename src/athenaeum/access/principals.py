@@ -61,6 +61,7 @@ from typing import Any
 
 import yaml
 
+from athenaeum import storage
 from athenaeum.access.vocab import PrincipalKind
 from athenaeum.config import resolve_principals_path
 from athenaeum.models import ASSERTER_TYPES, asserter_identity_key
@@ -616,7 +617,8 @@ def load_principals(path: Path) -> PrincipalRegistry:
 
 
 def load_configured_principals(
-    knowledge_root: Path, config: dict[str, Any] | None = None
+    store: storage.StoreArg, config: dict[str, Any] | None = None
 ) -> PrincipalRegistry:
     """Load the registry at the path :func:`resolve_principals_path` names."""
-    return load_principals(resolve_principals_path(knowledge_root, config))
+    res = storage.resolve_store_arg(store, "knowledge_root")
+    return load_principals(resolve_principals_path(res.store.directory(), config))

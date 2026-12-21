@@ -451,7 +451,7 @@ class AccessStamper:
         return out
 
 
-def stamper(config: dict[str, Any] | None, knowledge_root: Any = None) -> AccessStamper:
+def stamper(config: dict[str, Any] | None, store: Any = None) -> AccessStamper:
     """The stamper to pass to ``open_store(stamper=...)`` for *config*."""
-    del knowledge_root  # the label is decided by the caller and the policy, not the root
+    del store  # the label is decided by the caller and the policy, not the root
     return AccessStamper(config)
