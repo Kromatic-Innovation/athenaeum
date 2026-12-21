@@ -4523,7 +4523,7 @@ def ingest_resolved_merges(
             )
             return 0
     if not _access.acts.edit_permitted(
-        "ingest-merges", edit, config=config, knowledge_root=knowledge_root
+        "ingest-merges", edit, config=config, store=knowledge_root
     ):
         log.warning(
             "pending_merges: the recorded actor of the edits to %s may not approve; "

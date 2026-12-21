@@ -580,7 +580,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
 
     startup_refusal = access.startup_refusal(
         cfg,
-        knowledge_root=target,
+        store=target,
         transport=transport,
         authenticated=serve_auth is not None,
     )
