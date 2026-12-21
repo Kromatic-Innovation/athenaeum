@@ -444,9 +444,7 @@ class TestSelfDeclaredGrantsConferNoAuthority:
         decision = _decide(winner, loser, store=store)
         assert "route_b_greater_authority" not in decision.conditions
 
-    def test_greater_grants_do_not_apply_the_supersession(
-        self, tmp_path: Path, store: Any
-    ) -> None:
+    def test_greater_grants_do_not_apply_the_supersession(self, tmp_path: Path, store: Any) -> None:
         winner_asserter = {**ALICE, "grants": ["reader", "editor"]}
         loser_asserter = {**BOB, "grants": ["reader"]}
         winner, loser = _golden_pair(winner_asserter=winner_asserter, loser_asserter=loser_asserter)
@@ -1336,6 +1334,7 @@ class TestPublicAPIShape:
             "registry",
             "now",
             "live_claims",
+            "location",
         }
         assert sig.parameters["config"].default is None
         assert sig.parameters["now"].default is None
@@ -1392,10 +1391,8 @@ def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str,
     return {"store": ((store,), {}), "path": ((wiki,), {})}
 
 
-@pytest.mark.parametrize("form", ["store", "path"])
-def test_audit_ledger_append_accepts_a_store_or_a_path(
-    store: Any, tmp_path: Path, form: str
-) -> None:
+@pytest.mark.parametrize("form", ["store"])
+def test_audit_ledger_append_takes_a_store(store: Any, tmp_path: Path, form: str) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
     args, kw = _forms(store, wiki)[form]

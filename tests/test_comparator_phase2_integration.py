@@ -25,6 +25,7 @@ from athenaeum.comparator import (
     page_from_text,
 )
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import resolve_store_arg
 from athenaeum.supersession import (
     SUPERSESSION_APPLIED,
     SUPERSESSION_QUEUE,
@@ -101,6 +102,11 @@ def _contradiction(passages: list[str] | None = None) -> CompareOutcome:
 NOW = datetime(2026, 7, 1, tzinfo=timezone.utc)
 
 
+def _ws(wiki: Path) -> Any:
+    """The store whose wiki is the folder *wiki* (a detached one over it)."""
+    return resolve_store_arg(wiki, "wiki_root").store
+
+
 def _write_pair(
     wiki: Path, winner: ComparatorPage, loser: ComparatorPage
 ) -> tuple[Path, Path]:
@@ -122,7 +128,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
             winner,
             loser,
             _contradiction(),
-            store=tmp_path,
+            store=_ws(tmp_path),
             path_a=winner_path,
             path_b=loser_path,
             config=_AUTO_ON,
@@ -134,7 +140,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
         loser_meta, _ = parse_frontmatter(loser_path.read_text(encoding="utf-8"))
         assert loser_meta["superseded_by"] == "winner-page"
         assert winner_path.read_text(encoding="utf-8") == winner.text
-        assert [r["action"] for r in read_supersession_records(tmp_path)] == ["applied"]
+        assert [r["action"] for r in read_supersession_records(_ws(tmp_path))] == ["applied"]
         assert result.details["supersession_available"] is True
         assert result.details["winner_id"] == "winner-page"
         assert result.details["loser_id"] == "loser-page"
@@ -148,7 +154,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
             winner,
             loser,
             _contradiction(),
-            store=tmp_path,
+            store=_ws(tmp_path),
             config={"librarian": {}},
             now=NOW,
         )
@@ -165,7 +171,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
         # is never truth."
         winner, loser = _pair(winner_asserter=ALICE, loser_asserter=BOB)
         result = apply_verdict_effect(
-            winner, loser, _contradiction(), store=tmp_path, config=_AUTO_ON, now=NOW
+            winner, loser, _contradiction(), store=_ws(tmp_path), config=_AUTO_ON, now=NOW
         )
         assert result.action == "queued"
         assert result.details["blocked_by"]
@@ -177,7 +183,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
         # is no claim to retire, so nothing may be enacted.
         winner, loser = _pair()
         result = apply_verdict_effect(
-            winner, loser, _contradiction([]), store=tmp_path, config=_AUTO_ON, now=NOW
+            winner, loser, _contradiction([]), store=_ws(tmp_path), config=_AUTO_ON, now=NOW
         )
         assert result.action == "queued"
         assert "located" in result.details["blocked_by"]
@@ -189,9 +195,9 @@ class TestVerdictEffectsReachesTheRealSupersession:
         # a retirement happened, never a projection of one.
         winner, loser = _pair()
         apply_verdict_effect(
-            winner, loser, _contradiction(), store=tmp_path, config=_AUTO_ON, now=NOW
+            winner, loser, _contradiction(), store=_ws(tmp_path), config=_AUTO_ON, now=NOW
         )
-        assert read_supersession_records(tmp_path) == []
+        assert read_supersession_records(_ws(tmp_path)) == []
 
 
 class TestDecisionAgreesWithTheEffectLayer:
@@ -213,14 +219,14 @@ class TestDecisionAgreesWithTheEffectLayer:
         winner_path, loser_path = _write_pair(tmp_path, winner, loser)
         outcome = _contradiction()
         decision = decide_supersession(
-            winner, loser, outcome, store=tmp_path, config=_AUTO_ON, now=NOW
+            winner, loser, outcome, store=_ws(tmp_path), config=_AUTO_ON, now=NOW
         )
         assert decision.action == expected_action
         result = apply_verdict_effect(
             winner,
             loser,
             outcome,
-            store=tmp_path,
+            store=_ws(tmp_path),
             path_a=winner_path,
             path_b=loser_path,
             config=_AUTO_ON,

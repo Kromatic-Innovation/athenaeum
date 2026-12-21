@@ -237,10 +237,7 @@ def enact_verdict_effect(
     :func:`athenaeum.verdict_effects.apply_verdict_effect`.
     """
     wiki_path = store.directory("wiki", location=location)
-    # The store when *location* names the default wiki; a surface's root stays a path so the
-    # callee's seam keeps the location (athenaeum#3919).
     is_default_wiki = location in (None, storage.DEFAULT_ADAPTER_NAME)
-    wiki_arg: Any = store if is_default_wiki else wiki_path
 
     if outcome.verdict != VERDICT_DUPLICATE:
         # Auto-apply only ever arms fold-on-duplicate (module docstring) —
@@ -249,7 +246,8 @@ def enact_verdict_effect(
             page_a,
             page_b,
             outcome,
-            store=wiki_arg,
+            store=store,
+            location=location,
             path_a=path_a,
             path_b=path_b,
             config=config,
@@ -260,7 +258,8 @@ def enact_verdict_effect(
 
     pair_key = make_pair_key(page_a.id, page_b.id)
     authorized, reason = _duplicate_auto_apply_authorization(
-        store=wiki_arg,
+        store=store,
+        location=location,
         pair_key=pair_key,
         config=config,
         effort_budget_breach=effort_budget_breach,
@@ -271,7 +270,8 @@ def enact_verdict_effect(
             page_a,
             page_b,
             outcome,
-            store=wiki_arg,
+            store=store,
+            location=location,
             path_a=path_a,
             path_b=path_b,
             config=config,

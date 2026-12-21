@@ -102,7 +102,7 @@ def _seed_same_subject_scope_pending(
         ),
         "conflict_type": "ambiguous",
     }
-    result = queue_coordinate_batch([member], store=wiki_root, config=None)
+    result = queue_coordinate_batch([member], store=_store(wiki_root), config=None)
     assert result.action == "queued"
 
     pending_path = wiki_root / "_pending_questions.md"
@@ -235,7 +235,7 @@ class TestUnclearJudgementRaisesOnceOnly:
             report = apply_decision_answers(_store(tmp_path), lock=lock, client=client)
 
             full_pair_key = make_pair_key(id_a, id_b)
-            status_right_after = get_verdict_status(tmp_path, full_pair_key)
+            status_right_after = get_verdict_status(_store(tmp_path), full_pair_key)
 
         assert report.applied == 1
         client.messages.create.assert_called_once()

@@ -283,9 +283,6 @@ def revoke_resolution_claim(
         raise TypeError("a store is required (athenaeum#3940)")
     res = storage.resolve_store_arg(store, "wiki_root")
     wiki_dir = res.store.directory("wiki", location=res.location)
-    # The store when *res* names the default wiki; a surface's root stays a path so the
-    # callee's seam keeps the location (athenaeum#3919).
-    wiki_arg: Any = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
     target = claims_path if claims_path is not None else wiki_dir / RESOLUTION_CLAIMS_FILENAME
     record = {
         "v": RESOLUTION_CLAIMS_VERSION,
@@ -296,9 +293,11 @@ def revoke_resolution_claim(
     }
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
 
-    entries = [e for _, e in iter_live_entries(wiki_arg)]
+    entries = [e for _, e in iter_live_entries(res.store, location=res.location)]
     reasons = select_stale_for_coordinate_challenged(entries, decision_id)
-    marked_verdicts = mark_pairs_stale(wiki_arg, reasons, lock=lock) if reasons else 0
+    marked_verdicts = (
+        mark_pairs_stale(res.store, reasons, lock=lock, location=res.location) if reasons else 0
+    )
 
     return {
         "ok": True,

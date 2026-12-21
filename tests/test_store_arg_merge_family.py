@@ -154,9 +154,10 @@ def test_pending_merges_lookups(store: Any, wiki: Path) -> None:
     assert pm.source_content_digest(["src.md"], store=store) == pm.source_content_digest(
         [str(src)], store=store
     )
-    assert pm.find_fold_target_collisions(
-        "Canonical", store, canonical_path=target, other_paths=[src]
-    ) == []
+    assert (
+        pm.find_fold_target_collisions("Canonical", store, canonical_path=target, other_paths=[src])
+        == []
+    )
     trailer = pm._archive_trailer(
         ["src.md"], store=store, disposition="Retired", ts="2026-01-01", detail="d"
     )
@@ -201,7 +202,9 @@ def test_wiki_dedupe_through_a_store(store: Any, wiki: Path) -> None:
         return [[1.0, 0.0] for _ in texts]
 
     clusters_store = wiki_dedupe.find_wiki_page_clusters(
-        store, threshold=0.9, embedding_provider=embed  # type: ignore[arg-type]
+        store,
+        threshold=0.9,
+        embedding_provider=embed,  # type: ignore[arg-type]
     )
     assert [sorted(Path(p).name for p in c.member_paths) for c in clusters_store] == [
         ["venture-a.md", "venture-b.md"]
@@ -320,7 +323,7 @@ def test_record_comparison_and_ledger_outcome_through_a_store(
         )
     assert first["ok"] is True and first["skipped"] is None
     assert again["skipped"] == "fresh"
-    entry = lookup_pair(wiki, key)
+    entry = lookup_pair(store, key)
     assert entry is not None and entry.verdict == VERDICT_DISTINCT
 
 
@@ -341,7 +344,7 @@ def test_record_comparison_with_a_store_open_above_the_wiki(store: Any, tmp_path
             lock=lock,
         )
     assert result["ok"] is True
-    assert lookup_pair(wiki, make_pair_key(page_a.id, page_b.id)) is not None
+    assert lookup_pair(_wiki_store(wiki), make_pair_key(page_a.id, page_b.id)) is not None
 
 
 def test_record_comparison_with_no_store_open(tmp_path: Path) -> None:
@@ -350,11 +353,9 @@ def test_record_comparison_with_no_store_open(tmp_path: Path) -> None:
 
     page_a, page_b = _scoped_pair()
     with RunLock(tmp_path) as lock:
-        result = record_comparison(
-            _wiki_store(tmp_path), page_a, page_b, client=None, lock=lock
-        )
+        result = record_comparison(_wiki_store(tmp_path), page_a, page_b, client=None, lock=lock)
     assert result["ok"] is True
-    assert lookup_pair(tmp_path, make_pair_key(page_a.id, page_b.id)) is not None
+    assert lookup_pair(_wiki_store(tmp_path), make_pair_key(page_a.id, page_b.id)) is not None
 
 
 def test_record_comparison_memoizes_in_a_surface_ledger(store: Any, tmp_path: Path) -> None:
@@ -375,5 +376,5 @@ def test_record_comparison_memoizes_in_a_surface_ledger(store: Any, tmp_path: Pa
         )
     assert first["skipped"] is None
     assert second["skipped"] == "fresh"
-    assert lookup_pair(surface, key) is not None
-    assert lookup_pair(tmp_path / "wiki", key) is None
+    assert lookup_pair(store, key, location="excluded") is not None
+    assert lookup_pair(store, key) is None

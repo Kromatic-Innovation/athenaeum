@@ -1143,20 +1143,6 @@ def _is_declared_rejection_verdict(entry: Any) -> bool:
     return bool(entry is not None and (entry.separator or []) == ["declared-merge-rejection"])
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
-    """What a caller that resolved its wiki to *res* hands a verdict-ledger function
-    (athenaeum#3919).
-
-    The store, when *res* names its default wiki: the ledger reads the same directory
-    from it and the call crosses no path seam. A surface's root is not the store's wiki
-    directory, and the store alone would drop that location, so the directory stays
-    what is passed.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
 def ledger_outcome(
     store: storage.StorageFacade,
     page_a: ComparatorPage,
@@ -1180,8 +1166,6 @@ def ledger_outcome(
     entry for a pair wins (:func:`athenaeum.verdicts.lookup_pair`).
     """
     assert outcome.verdict is not None
-    res = storage.Resolved(store, location)
-    wiki_path = store.directory("wiki", location=location)
     basis = Basis(
         content_hashes=[content_hash(page_a.text), content_hash(page_b.text)],
         coords=[_coord_snapshot(registry, page_a.meta), _coord_snapshot(registry, page_b.meta)],
@@ -1202,7 +1186,7 @@ def ledger_outcome(
         assumed=outcome.assumed,
         decided_by=DECIDED_BY,
     )
-    append_verdict(_wiki_arg(res, wiki_path), entry, lock=lock)
+    append_verdict(store, entry, lock=lock, location=location)
 
 
 def record_comparison(
@@ -1268,23 +1252,20 @@ def record_comparison(
     caller can enact its storage-side effect without re-comparing (and
     therefore without a second, redundant Gate 2 call).
     """
-    res = storage.Resolved(store, location)
-    wiki_path = store.directory("wiki", location=location)
     pair_key = make_pair_key(page_a.id, page_b.id)
-    wiki_arg = _wiki_arg(res, wiki_path)
-    status = get_verdict_status(wiki_arg, pair_key)
+    status = get_verdict_status(store, pair_key, location=location)
     reopened: str | None = None
     if status["decided"] and status["fresh"]:
         # Issue athenaeum#2080: a legacy scope-separated ``distinct`` is not a
         # memoizable decision -- re-decide it under the fixed Gate 1.
         if status["verdict"] == VERDICT_DISTINCT and _is_legacy_prose_scope_verdict(
-            lookup_pair(wiki_arg, pair_key)
+            lookup_pair(store, pair_key, location=location)
         ):
             reopened = "legacy-gate1-scope"
         elif (
             reopen_declared_rejection
             and status["verdict"] == VERDICT_DISTINCT
-            and _is_declared_rejection_verdict(lookup_pair(wiki_arg, pair_key))
+            and _is_declared_rejection_verdict(lookup_pair(store, pair_key, location=location))
         ):
             reopened = "lapsed-merge-rejection"
         else:

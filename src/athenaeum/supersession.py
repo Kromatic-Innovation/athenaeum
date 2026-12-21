@@ -427,11 +427,12 @@ def decide_supersession(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     config: dict[str, Any] | None = None,
     registry: DimensionRegistry = DEFAULT_REGISTRY,
     now: datetime | None = None,
     live_claims: Sequence[ComparatorPage] = (),
+    location: str | None = None,
 ) -> SupersessionDecision:
     """Decide whether *outcome* (already computed by
     :func:`athenaeum.comparator.compare_pages`) may be auto-enacted.
@@ -527,10 +528,7 @@ def decide_supersession(
         winner_key = _asserter_key(put_winner.meta)
         # Resolved here, where the ledger is read: a decision that never reaches route (a)
         # touches no store (athenaeum#3919).
-        res = storage.resolve_store_arg(store, "wiki_root")
-        records = read_supersession_records(
-            _wiki_arg(res, res.store.directory("wiki", location=res.location))
-        )
+        records = read_supersession_records(store, location=location)
         window_days = resolve_supersession_self_revision_window_days(config)
         claim_max = resolve_supersession_claim_window_max(config)
         weekly_max = resolve_supersession_asserter_weekly_max(config)
@@ -620,9 +618,10 @@ def enact_supersession(
     *,
     loser_path: Path,
     winner_id: str,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     now: datetime | None = None,
     winner_meta: dict[str, Any] | None = None,
+    location: str | None = None,
 ) -> Path:
     """Enact *decision* by retiring the loser's page. Never returns ``None``.
 
@@ -659,11 +658,10 @@ def enact_supersession(
     if decision.winner_id is None or decision.loser_id is None:
         raise SupersessionNotEnactable("decision has no resolved winner_id/loser_id")
 
-    # Resolved before the page write, so a wiki the ledger cannot be opened in fails
-    # before the page changes, not after (athenaeum#3919).
+    # Checked before the page write, so a missing store fails before the page changes,
+    # not after (athenaeum#3919).
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    res = storage.resolve_store_arg(store, "wiki_root")
     loser_path = Path(loser_path)
     pages = storage.dir_view(loser_path.parent).pages
     now_dt = _as_aware(now) if now is not None else datetime.now(timezone.utc)
@@ -708,9 +706,7 @@ def enact_supersession(
         "reason": decision.reason,
         "at": stamped_at,
     }
-    append_supersession_record(
-        _wiki_arg(res, res.store.directory("wiki", location=res.location)), record
-    )
+    append_supersession_record(store, record, location=location)
     return loser_path
 
 
@@ -719,24 +715,10 @@ def enact_supersession(
 # ---------------------------------------------------------------------------
 
 
-def _ledger_path(store: storage.StoreArg | None) -> Path:
+def _ledger_path(store: storage.StorageFacade | None, *, location: str | None = None) -> Path:
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    res = storage.resolve_store_arg(store, "wiki_root")
-    return res.store.directory("wiki", location=res.location) / SUPERSESSION_LEDGER_NAME
-
-
-def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
-    """What a caller that resolved its wiki to *res* hands a ledger function (athenaeum#3919).
-
-    The store, when *res* names its default wiki: the callee reads the same directory
-    from it and the call crosses no path seam. A surface's root is not the store's wiki
-    directory, and the store alone would drop that location, so the directory stays
-    what is passed.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
+    return store.directory("wiki", location=location) / SUPERSESSION_LEDGER_NAME
 
 
 #: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
@@ -744,8 +726,10 @@ _MISSING: Any = object()
 
 
 def append_supersession_record(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     record: dict[str, Any] = _MISSING,
+    *,
+    location: str | None = None,
 ) -> Path:
     """Append *record* (any JSON-serializable dict) to the audit ledger.
 
@@ -758,20 +742,22 @@ def append_supersession_record(
     """
     if record is _MISSING:
         raise TypeError("append_supersession_record() missing required argument: 'record'")
-    path = _ledger_path(store)
+    path = _ledger_path(store, location=location)
     line = json.dumps(record, separators=(",", ":")) + "\n"
     storage.append_file(path, line.encode("utf-8"))
     return path
 
 
-def read_supersession_records(store: storage.StoreArg | None = None) -> list[dict[str, Any]]:
+def read_supersession_records(
+    store: storage.StorageFacade | None = None, *, location: str | None = None
+) -> list[dict[str, Any]]:
     """Read the audit ledger as JSONL, tolerantly. ``[]`` if absent.
 
     Skips blank lines and any line that fails to parse as a JSON object
     (a torn trailing write, or a hand-edit) rather than raising -- mirrors
     :mod:`athenaeum.verdicts`'s ``_read_jsonl_tolerant`` posture.
     """
-    path = _ledger_path(store)
+    path = _ledger_path(store, location=location)
     try:
         raw = storage.read_file(path)
     except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):

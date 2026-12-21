@@ -114,6 +114,7 @@ from athenaeum.pii import (
 )
 from athenaeum.pii_verdicts import load_not_pii_allowlist
 from athenaeum.recompare import identify_pii_hazards
+from athenaeum.storage import resolve_store_arg
 from athenaeum.verdicts import VERDICT_VALUES, VerdictEntry, iter_live_entries, page_id_for_path
 
 #: Jev input-token price (output is free). Operator disposition, 2026-10-10.
@@ -228,6 +229,12 @@ class SelectionStats:
     selected: int = 0
 
 
+def _wiki_store(wiki_root: Path) -> Any:
+    """The store whose wiki is the folder *wiki_root* (a detached one over it), as the
+    ledger readers take it (athenaeum#3919)."""
+    return resolve_store_arg(wiki_root, "wiki_root").store
+
+
 def build_allowlist(wiki_root: Path) -> list[PiiAllowlistEntry]:
     """Mirror :func:`athenaeum.recompare.recompare_pending_merges`'s own
     allowlist construction (recompare.py, "allowlist_entries" block) --
@@ -237,7 +244,7 @@ def build_allowlist(wiki_root: Path) -> list[PiiAllowlistEntry]:
     allowlist_entries, _errors = load_pii_allowlist(wiki_root / PII_ALLOWLIST_FILENAME)
     allowlist: list[PiiAllowlistEntry] = list(allowlist_entries)
     existing_values = {e.value for e in allowlist_entries if e.value is not None}
-    for value, reason in load_not_pii_allowlist(wiki_root).items():
+    for value, reason in load_not_pii_allowlist(_wiki_store(wiki_root)).items():
         if value not in existing_values:
             allowlist.append(PiiAllowlistEntry(value=value, reason=reason))
     return allowlist
@@ -381,7 +388,7 @@ def select_gate2_pairs(
 
     raw_entries = [
         e
-        for _month, e in iter_live_entries(wiki_root)
+        for _month, e in iter_live_entries(_wiki_store(wiki_root))
         if e.decided_by == "comparator" and e.basis.comparator_version == GATE2_COMPARATOR_VERSION
     ]
     # Collapse to one entry per pair -- the LAST one in iter_live_entries's

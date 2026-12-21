@@ -320,7 +320,7 @@ class TestIsPiiDirection:
         )
 
         # Nothing in the in-git ledger at all...
-        assert iter_live_entries(wiki_root) == []
+        assert iter_live_entries(_wiki_store(wiki_root)) == []
         # ...and the value is not sitting anywhere under the git working tree.
         for path in knowledge_root.rglob("*"):
             if path.is_file():

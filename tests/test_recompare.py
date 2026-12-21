@@ -263,7 +263,7 @@ class TestPiiHazardGuard:
 
         with RunLock(wiki_root.parent) as lock:
             record_not_pii(
-                wiki_root,
+                _wiki_store(wiki_root),
                 page_id="auto-example-a",
                 value="svc@example.com",
                 verdict_class=CLASS_NOT_PII_TEST_ACCOUNT,
@@ -673,7 +673,7 @@ class TestAthenaeum2080Reopen:
         lock = RunLock(wiki_root)
         with lock:
             append_verdict(
-                wiki_root,
+                _wiki_store(wiki_root),
                 build_verdict_entry(
                     "a",
                     "b",
@@ -704,7 +704,7 @@ class TestAthenaeum2080Reopen:
         with lock:
             for verdict in (VERDICT_DISTINCT, VERDICT_DUPLICATE):
                 append_verdict(
-                    wiki_root,
+                    _wiki_store(wiki_root),
                     build_verdict_entry(
                         "a",
                         "b",
@@ -715,7 +715,7 @@ class TestAthenaeum2080Reopen:
                     ),
                     lock=lock,
                 )
-            entry = lookup_pair(wiki_root, "a+b")
+            entry = lookup_pair(_wiki_store(wiki_root), "a+b")
         assert entry is not None and entry.verdict == VERDICT_DUPLICATE
 
 

@@ -28,7 +28,8 @@ import argparse
 import json
 import sys
 
-from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args
+from athenaeum._cli_shared import _resolve_knowledge_root, add_path_json_args
+from athenaeum.storage import facade_for, load_config
 
 
 def _format_entry(entry: dict) -> str:
@@ -57,10 +58,11 @@ def cmd_verdicts(args: argparse.Namespace) -> int:
         )
         return 2
 
-    wiki_root = _resolve_wiki_root(args)
+    knowledge_root = _resolve_knowledge_root(args)
+    store = facade_for(knowledge_root, load_config(knowledge_root))
 
     if sub == "count":
-        count = ledger_count(wiki_root)
+        count = ledger_count(store)
         if args.json:
             sys.stdout.write(json.dumps({"count": count}) + "\n")
         else:
@@ -69,7 +71,7 @@ def cmd_verdicts(args: argparse.Namespace) -> int:
 
     if sub == "list-by-verdict":
         verdict = getattr(args, "verdict", None)
-        entries = list_by_verdict(wiki_root, verdict=verdict)
+        entries = list_by_verdict(store, verdict=verdict)
         if args.json:
             sys.stdout.write(json.dumps(entries) + "\n")
             return 0
@@ -84,7 +86,7 @@ def cmd_verdicts(args: argparse.Namespace) -> int:
 
     if sub == "show-one-pair":
         pair = args.pair
-        pair_entry = show_one_pair(wiki_root, pair)
+        pair_entry = show_one_pair(store, pair)
         if args.json:
             sys.stdout.write((json.dumps(pair_entry) if pair_entry else "null") + "\n")
             return 0
@@ -95,7 +97,7 @@ def cmd_verdicts(args: argparse.Namespace) -> int:
         return 0
 
     # sub == "show-stale"
-    entries = show_stale(wiki_root)
+    entries = show_stale(store)
     if args.json:
         sys.stdout.write(json.dumps(entries) + "\n")
         return 0

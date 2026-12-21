@@ -426,15 +426,21 @@ class TestHashRecomputeOnSubjectStamp:
 
         with RunLock(tmp_path) as lock:
             first = run_cluster_comparator(
-                [am_a, am_b], client, config={"librarian": {}},
-                store=resolve_store_arg(tmp_path, "wiki_root").store, lock=lock,
+                [am_a, am_b],
+                client,
+                config={"librarian": {}},
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
             assert len(first.outcomes) == 1
 
             # Memoized -- same files, same content, same call.
             second = run_cluster_comparator(
-                [am_a, am_b], client, config={"librarian": {}},
-                store=resolve_store_arg(tmp_path, "wiki_root").store, lock=lock,
+                [am_a, am_b],
+                client,
+                config={"librarian": {}},
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
             assert len(second.memoised) == 1
 
@@ -459,13 +465,13 @@ class TestHashRecomputeOnSubjectStamp:
             id_a = page_id_for_path(a, root=tmp_path)
             id_b = page_id_for_path(b, root=tmp_path)
             pair_key = make_pair_key(id_a, id_b)
-            entry = lookup_pair(tmp_path, pair_key)
+            entry = lookup_pair(_wiki_store(tmp_path), pair_key)
             assert entry is not None
             reasons = select_stale_for_changed_page(
                 [entry], id_a, new_content_hash=content_hash_for_path(a)
             )
             assert reasons  # the stamp changed content_hash for id_a's side
-            mark_pairs_stale(tmp_path, reasons, lock=lock)
+            mark_pairs_stale(_wiki_store(tmp_path), reasons, lock=lock)
 
             # Fresh AutoMemoryFile objects -- .content is cached per-instance.
             fresh_a = AutoMemoryFile(
@@ -475,9 +481,11 @@ class TestHashRecomputeOnSubjectStamp:
                 path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
             )
             third = run_cluster_comparator(
-                [fresh_a, fresh_b], client,
+                [fresh_a, fresh_b],
+                client,
                 config={"librarian": {}},
-                store=resolve_store_arg(tmp_path, "wiki_root").store, lock=lock,
+                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                lock=lock,
             )
 
         # Not memoized this time -- the hash changed and was marked stale,
@@ -523,16 +531,16 @@ class TestReleaseAndHoldPaths:
 
         with RunLock(tmp_path) as lock:
             before = run_cluster_comparator(
-                [am_a, am_b], client, config=config,
+                [am_a, am_b],
+                client,
+                config=config,
                 store=resolve_store_arg(tmp_path, "wiki_root").store,
                 lock=lock,
             )
             assert len(before.outcomes) == 1
             assert before.outcomes[0][2].verdict == "underdetermined"
 
-            eligible, reason = _move_eligibility(
-                _entry_stub(), _wiki_store(tmp_path), [a, b]
-            )
+            eligible, reason = _move_eligibility(_entry_stub(), _wiki_store(tmp_path), [a, b])
             assert eligible is False
 
             # Stamp subject EQUAL on both -- clears the UNKNOWN subject
@@ -553,7 +561,9 @@ class TestReleaseAndHoldPaths:
                 path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
             )
             after = run_cluster_comparator(
-                [fresh_a, fresh_b], client, config=config,
+                [fresh_a, fresh_b],
+                client,
+                config=config,
                 store=resolve_store_arg(tmp_path, "wiki_root").store,
                 lock=lock,
             )
@@ -589,7 +599,9 @@ class TestReleaseAndHoldPaths:
 
         with RunLock(tmp_path) as lock:
             before = run_cluster_comparator(
-                [am_a, am_b], client, config=config,
+                [am_a, am_b],
+                client,
+                config=config,
                 store=resolve_store_arg(tmp_path, "wiki_root").store,
                 lock=lock,
             )
@@ -611,7 +623,9 @@ class TestReleaseAndHoldPaths:
                 path=b, origin_scope="scope-a", memory_type="feedback", reader=content_reader
             )
             after = run_cluster_comparator(
-                [fresh_a, fresh_b], client, config=config,
+                [fresh_a, fresh_b],
+                client,
+                config=config,
                 store=resolve_store_arg(tmp_path, "wiki_root").store,
                 lock=lock,
             )
@@ -631,12 +645,12 @@ def _mark_pair_stale_for_changed_hash(wiki_root: Path, a: Path, b: Path, *, lock
     id_a = page_id_for_path(a, root=wiki_root)
     id_b = page_id_for_path(b, root=wiki_root)
     pair_key = make_pair_key(id_a, id_b)
-    entry = lookup_pair(wiki_root, pair_key)
+    entry = lookup_pair(_wiki_store(wiki_root), pair_key)
     assert entry is not None
     reasons = select_stale_for_changed_page(
         [entry], id_a, new_content_hash=content_hash_for_path(a)
     )
-    mark_pairs_stale(wiki_root, reasons, lock=lock)
+    mark_pairs_stale(_wiki_store(wiki_root), reasons, lock=lock)
 
 
 def _wiki_store(wiki: Path):

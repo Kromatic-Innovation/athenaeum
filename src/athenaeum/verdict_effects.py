@@ -258,25 +258,13 @@ def _check_auto_apply_operation(operation: str) -> None:
         )
 
 
-def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
-    """What a caller that resolved its wiki to *res* hands a store-taking function (athenaeum#3919).
-
-    The store, when *res* names its default wiki: the callee reads the same directory
-    from it and the call crosses no path seam. A surface's root is not the store's wiki
-    directory, and the store alone would drop that location, so the directory stays
-    what is passed.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
-
-
 def _duplicate_auto_apply_authorization(
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     pair_key: str,
     config: dict[str, Any] | None,
     effort_budget_breach: bool = False,
+    location: str | None = None,
 ) -> tuple[bool, str]:
     """Whether a ``duplicate`` verdict's fold may auto-apply right now.
 
@@ -313,7 +301,7 @@ def _duplicate_auto_apply_authorization(
         return False, "auto_apply_disabled"
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    entry = lookup_pair(store, pair_key)
+    entry = lookup_pair(store, pair_key, location=location)
     if entry is None:
         return False, "no_verdict_ledger_entry"
     if not can_authorize_auto_operation(entry):
@@ -378,7 +366,7 @@ def _title(page: ComparatorPage) -> str:
 
 
 def _queue(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     *,
     config: dict[str, Any] | None,
     entity_name: str,
@@ -386,6 +374,7 @@ def _queue(
     raw_ref: str,
     description: str,
     decision_kind: str = "question",
+    location: str | None = None,
 ) -> None:
     """Append one framed item to ``<wiki_root>/_pending_questions.md``.
 
@@ -409,8 +398,9 @@ def _queue(
         description=description,
         decision_kind=decision_kind,
     )
-    res = storage.resolve_store_arg(store, "wiki_root")
-    wiki_dir = res.store.directory("wiki", location=res.location)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    wiki_dir = store.directory("wiki", location=location)
     tier4_escalate([item], wiki_dir / "_pending_questions.md", config=config)
 
 
@@ -606,15 +596,15 @@ def write_fold_evidence(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     now: datetime | None = None,
+    location: str | None = None,
 ) -> Path:
     """Write :func:`build_fold_evidence`'s markdown to
     ``<wiki_root>/_fold_evidence/<pair-key>.md`` and return the path."""
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    res = storage.resolve_store_arg(store, "wiki_root")
-    wiki_dir = res.store.directory("wiki", location=res.location)
+    wiki_dir = store.directory("wiki", location=location)
     pair_key = make_pair_key(page_a.id, page_b.id)
     text = build_fold_evidence(page_a, page_b, outcome, now=now)
     path = wiki_dir / FOLD_EVIDENCE_DIRNAME / f"{pair_key}.md"
@@ -629,15 +619,17 @@ def _apply_duplicate(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     config: dict[str, Any] | None,
     now: datetime | None,
     effort_budget_breach: bool = False,
     earlier_ruling: str = "",
+    location: str | None = None,
 ) -> EffectResult:
     pair_key = make_pair_key(page_a.id, page_b.id)
     auto_apply_authorized, auto_apply_reason = _duplicate_auto_apply_authorization(
         store=store,
+        location=location,
         pair_key=pair_key,
         config=config,
         effort_budget_breach=effort_budget_breach,
@@ -668,7 +660,9 @@ def _apply_duplicate(
         # ``athenaeum status``, which reports this count honestly (today
         # always zero via THIS code path) rather than inflating it.
         details["auto_apply_blocked_reason"] = "fold_write_primitive_unavailable_to_this_module"
-    evidence_path = write_fold_evidence(page_a, page_b, outcome, store=store, now=now)
+    evidence_path = write_fold_evidence(
+        page_a, page_b, outcome, store=store, location=location, now=now
+    )
     side, reason, _rows = _canonical_side(page_a, page_b, outcome)
     canonical_id = page_a.id if side == "a" else page_b.id
     title_a, title_b = _title(page_a), _title(page_b)
@@ -684,6 +678,7 @@ def _apply_duplicate(
         description += f" {earlier_ruling}"
     _queue(
         store,
+        location=location,
         config=config,
         entity_name=f'"{title_a}" / "{title_b}"',
         conflict_type="duplicate",
@@ -782,10 +777,11 @@ def _apply_specialization(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     path_a: Path | None,
     path_b: Path | None,
     config: dict[str, Any] | None,
+    location: str | None = None,
 ) -> EffectResult:
     pair_key = make_pair_key(page_a.id, page_b.id)
     title_a, title_b = _title(page_a), _title(page_b)
@@ -795,6 +791,7 @@ def _apply_specialization(
         # us which side is specific -- queue rather than guess.
         _queue(
             store,
+            location=location,
             config=config,
             entity_name=f'"{title_a}" / "{title_b}"',
             conflict_type=outcome.conflict_type or "ambiguous",
@@ -822,6 +819,7 @@ def _apply_specialization(
     if specific_path is None:
         _queue(
             store,
+            location=location,
             config=config,
             entity_name=f'"{title_a}" / "{title_b}"',
             conflict_type=outcome.conflict_type or "ambiguous",
@@ -917,9 +915,10 @@ def _apply_underdetermined(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     config: dict[str, Any] | None,
     coordinate_sink: list[dict[str, Any]] | None = None,
+    location: str | None = None,
 ) -> EffectResult:
     """Build an ``underdetermined`` pair's coordinate request.
 
@@ -963,7 +962,7 @@ def _apply_underdetermined(
                 "batched": True,
             },
         )
-    return queue_coordinate_batch([member], store=store, config=config)
+    return queue_coordinate_batch([member], store=store, location=location, config=config)
 
 
 def _batch_ref(pair_keys: list[str]) -> str:
@@ -981,8 +980,9 @@ def _batch_ref(pair_keys: list[str]) -> str:
 def queue_coordinate_batch(
     members: list[dict[str, Any]],
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     config: dict[str, Any] | None,
+    location: str | None = None,
 ) -> EffectResult:
     """Queue ONE pending-decision item covering every member in *members*.
 
@@ -1072,6 +1072,7 @@ def queue_coordinate_batch(
 
     _queue(
         store,
+        location=location,
         config=config,
         entity_name=f"coordinate batch: {len(members)} pair(s)",
         conflict_type=conflict_type,
@@ -1202,11 +1203,12 @@ def _queue_contradiction(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     path_a: Path | None = None,
     path_b: Path | None = None,
     config: dict[str, Any] | None,
     details: dict[str, Any],
+    location: str | None = None,
 ) -> EffectResult:
     pair_key = make_pair_key(page_a.id, page_b.id)
     passages = list(outcome.conflicting_passages)
@@ -1225,6 +1227,7 @@ def _queue_contradiction(
         lines.append(f"Blocked by: {', '.join(str(b) for b in blocked_by)}")
     _queue(
         store,
+        location=location,
         config=config,
         entity_name=f'"{_title(page_a)}" / "{_title(page_b)}"',
         conflict_type=outcome.conflict_type or "principled",
@@ -1255,8 +1258,9 @@ def _enact_applied_supersession(
     path_a: Path | None,
     path_b: Path | None,
     *,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     now: datetime | None,
+    location: str | None = None,
 ) -> tuple[Path | None, str | None, bool]:
     """Enact an applied *decision*. Returns ``(loser_path, failure, unrecorded)``.
 
@@ -1298,6 +1302,7 @@ def _enact_applied_supersession(
             loser_path=loser_path,
             winner_id=str(decision.winner_id),
             store=store,
+            location=location,
             now=now,
             winner_meta=winner_meta,
         )
@@ -1333,11 +1338,12 @@ def _apply_contradiction(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     path_a: Path | None = None,
     path_b: Path | None = None,
     config: dict[str, Any] | None,
     now: datetime | None,
+    location: str | None = None,
 ) -> EffectResult:
     """Route a ``contradiction`` to :mod:`athenaeum.supersession` when it is
     present and can decide; otherwise queue the LOCATED conflicting passages
@@ -1356,13 +1362,16 @@ def _apply_contradiction(
             page_b,
             outcome,
             store=store,
+            location=location,
             path_a=path_a,
             path_b=path_b,
             config=config,
             details={"supersession_available": False},
         )
 
-    decision = decide_supersession(page_a, page_b, outcome, store=store, config=config, now=now)
+    decision = decide_supersession(
+        page_a, page_b, outcome, store=store, location=location, config=config, now=now
+    )
     if decision.action == SUPERSESSION_APPLIED:
         # The contested-page flag is deliberately NOT written on this branch:
         # a resolved (superseded) pair is no longer an open conflict, so
@@ -1390,6 +1399,7 @@ def _apply_contradiction(
                 path_a,
                 path_b,
                 store=store,
+                location=location,
                 now=now,
             )
             if unrecorded:
@@ -1412,6 +1422,7 @@ def _apply_contradiction(
                     page_b,
                     outcome,
                     store=store,
+                    location=location,
                     path_a=path_a,
                     path_b=path_b,
                     config=config,
@@ -1436,6 +1447,7 @@ def _apply_contradiction(
         page_b,
         outcome,
         store=store,
+        location=location,
         path_a=path_a,
         path_b=path_b,
         config=config,
@@ -1458,7 +1470,7 @@ def apply_verdict_effect(
     page_b: ComparatorPage,
     outcome: CompareOutcome,
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     path_a: Path | None = None,
     path_b: Path | None = None,
     config: dict[str, Any] | None = None,
@@ -1466,6 +1478,7 @@ def apply_verdict_effect(
     coordinate_sink: list[dict[str, Any]] | None = None,
     effort_budget_breach: bool = False,
     earlier_ruling: str = "",
+    location: str | None = None,
 ) -> EffectResult:
     """Enact the storage-side effect of one decided :class:`CompareOutcome`.
 
@@ -1510,14 +1523,13 @@ def apply_verdict_effect(
             "for it -- this module must not silently apply an effect either."
         )
 
-    res = storage.resolve_store_arg(store, "wiki_root")
-    wiki_arg = _wiki_arg(res, res.store.directory("wiki", location=res.location))
     if outcome.verdict == VERDICT_DUPLICATE:
         return _apply_duplicate(
             page_a,
             page_b,
             outcome,
-            store=wiki_arg,
+            store=store,
+            location=location,
             config=config,
             now=now,
             effort_budget_breach=effort_budget_breach,
@@ -1528,7 +1540,8 @@ def apply_verdict_effect(
             page_a,
             page_b,
             outcome,
-            store=wiki_arg,
+            store=store,
+            location=location,
             path_a=path_a,
             path_b=path_b,
             config=config,
@@ -1540,7 +1553,8 @@ def apply_verdict_effect(
             page_a,
             page_b,
             outcome,
-            store=wiki_arg,
+            store=store,
+            location=location,
             config=config,
             coordinate_sink=coordinate_sink,
         )
@@ -1548,7 +1562,8 @@ def apply_verdict_effect(
         page_a,
         page_b,
         outcome,
-        store=wiki_arg,
+        store=store,
+        location=location,
         path_a=path_a,
         path_b=path_b,
         config=config,
@@ -1629,8 +1644,9 @@ def apply_suppress_or_attribute_both_effect(
     page_a: ComparatorPage,
     page_b: ComparatorPage,
     *,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     config: dict[str, Any] | None = None,
+    location: str | None = None,
 ) -> EffectResult:
     """Enact the ported ``not_a_conflict`` (suppress) or ``attribute_both``
     resolver action for a comparator-driven pair.
@@ -1684,6 +1700,7 @@ def apply_suppress_or_attribute_both_effect(
     )
     _queue(
         store,
+        location=location,
         config=config,
         entity_name=f'"{title_a}" / "{title_b}"',
         conflict_type=action,
@@ -1707,8 +1724,9 @@ def apply_propose_merge_effect(
     page_a: ComparatorPage,
     page_b: ComparatorPage,
     *,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     config: dict[str, Any] | None = None,
+    location: str | None = None,
 ) -> EffectResult:
     """Enact the ported ``propose_merge`` resolver action -- ALWAYS queues
     for a human, at any confidence, unconditionally.
@@ -1737,6 +1755,7 @@ def apply_propose_merge_effect(
     )
     _queue(
         store,
+        location=location,
         config=config,
         entity_name=f'"{title_a}" / "{title_b}"',
         conflict_type=RESOLVER_PROPOSE_MERGE_ACTION,

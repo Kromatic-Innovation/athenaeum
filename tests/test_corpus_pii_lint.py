@@ -843,7 +843,7 @@ class TestLintPiiAllowlistCLI:
         # directory, and the CLI then refuses that path.
         with RunLock(root) as lock:
             record_not_pii(
-                wiki_root,
+                storage.resolve_store_arg(wiki_root, "wiki_root").store,
                 page_id="auto-example-queue",
                 value=synthetic_alias,
                 verdict_class=CLASS_NOT_PII_ALIAS,

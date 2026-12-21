@@ -178,14 +178,7 @@ def record_not_pii(
         decided_by=decided_by,
         at=at or date.today().isoformat(),
     )
-    # The store when *location* names its default wiki; a surface's root keeps its
-    # path, because the store alone would drop that location (athenaeum#3919).
-    target: Any = (
-        store
-        if location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else store.directory("wiki", location=location)
-    )
-    append_verdict(target, entry, lock=lock)
+    append_verdict(store, entry, lock=lock, location=location)
     return entry
 
 
@@ -264,15 +257,9 @@ def lookup_not_pii_verdict(
     reachable.
     """
     pair_key = _pii_pair_key(page_id, value)
-    # athenaeum#3919: the store when *location* is its default wiki; a surface keeps its path.
-    wiki_arg: Any = (
-        store
-        if location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else store.directory("wiki", location=location)
-    )
     candidates = [
         e
-        for _, e in iter_live_entries(wiki_arg)
+        for _, e in iter_live_entries(store, location=location)
         if e.pair == pair_key and e.verdict in NOT_PII_CLASSES
     ]
     if not candidates:
@@ -293,7 +280,7 @@ def ledger_scan_exclusions(store: StorageFacade) -> list[Path]:
     itself from its own scan (see :func:`athenaeum._cmd_storage._cmd_storage_lint_pii`).
     This is that same exclusion, extended to this ledger's directory.
     """
-    d = ledger_dir(store.directory("wiki"))
+    d = ledger_dir(store)
     return [d / listed.key.name for listed in dir_view(d).files.list(recursive=False)]
 
 
@@ -318,14 +305,9 @@ def load_not_pii_allowlist(
     across pages, so entries are sorted by ``at`` before folding, mirroring
     :func:`lookup_not_pii_verdict`'s own "latest wins" rule.
     """
-    wiki_arg: Any = (
-        store
-        if location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else store.directory("wiki", location=location)
-    )
     entries = [
         e
-        for _, e in iter_live_entries(wiki_arg)
+        for _, e in iter_live_entries(store, location=location)
         if e.verdict in NOT_PII_CLASSES and e.separator
     ]
     entries.sort(key=lambda e: e.at)

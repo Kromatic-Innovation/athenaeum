@@ -152,9 +152,7 @@ class TestStatus:
         assert info["librarian_refusal_consecutive"] == 0
         assert info["librarian_refusal_reason"] is None
 
-    def test_status_surfaces_persisted_librarian_refusal_streak(
-        self, tmp_path: Path
-    ) -> None:
+    def test_status_surfaces_persisted_librarian_refusal_streak(self, tmp_path: Path) -> None:
         # Issue athenaeum#1283: the persisted consecutive-refusal count is
         # surfaced in ``athenaeum status`` -- exercised here via the SAME
         # durable athenaeum#1102 ledger the finalize phase writes
@@ -215,12 +213,13 @@ class TestStatus:
         wiki_root.mkdir(parents=True)
         (root / "raw").mkdir(parents=True)
 
+        store = _store(root)
         lock = RunLock(root)
         with lock:
-            open_epoch(wiki_root, "gate2", "v1.gate2", lock=lock)
-            note_run_night(wiki_root, lock=lock)
+            open_epoch(store, "gate2", "v1.gate2", lock=lock)
+            note_run_night(store, lock=lock)
 
-        info = status(_store(root))
+        info = status(store)
         assert info["verdict_ledger_duty_cycle"] == {"gate2": pytest.approx(1.0)}
 
     def test_status_embedder_provenance_defaults_to_none(self, tmp_path: Path) -> None:
@@ -234,9 +233,7 @@ class TestStatus:
         info = status(_store(root))
         assert info["embedder_provenance"] is None
 
-    def test_status_surfaces_latest_run_embedder_provenance(
-        self, tmp_path: Path
-    ) -> None:
+    def test_status_surfaces_latest_run_embedder_provenance(self, tmp_path: Path) -> None:
         # Issue athenaeum#1279: the most recent run's raw-intake (C2) cluster-
         # pass embedder counts are surfaced in ``athenaeum status`` --
         # exercised here via the SAME durable athenaeum#1102 ledger the
@@ -275,9 +272,7 @@ class TestStatus:
         assert provenance["fallback_ratio"] == 1.0
         assert provenance["as_of"] is not None
 
-    def test_status_cluster_embedder_snapshot_defaults_to_none(
-        self, tmp_path: Path
-    ) -> None:
+    def test_status_cluster_embedder_snapshot_defaults_to_none(self, tmp_path: Path) -> None:
         # Issue athenaeum#1279: no cluster pass has ever run against this
         # knowledge base -- no ``raw/_librarian-clusters.jsonl`` report
         # exists yet.
@@ -287,9 +282,7 @@ class TestStatus:
         info = status(_store(root))
         assert info["cluster_embedder_snapshot"] is None
 
-    def test_status_surfaces_current_cluster_report_embedder_snapshot(
-        self, tmp_path: Path
-    ) -> None:
+    def test_status_surfaces_current_cluster_report_embedder_snapshot(self, tmp_path: Path) -> None:
         # Issue athenaeum#1279: a standing tally of the CURRENT cluster
         # report's ``embedder`` column -- exercised here via the same
         # writer the C2 cluster pass calls, without driving a full
@@ -630,9 +623,7 @@ class TestRepairDebtInstrumentation:
         assert info["repair_debt"]["unfold_queued"] == 2
         assert info["repair_debt"]["unfold_queued_fraction"] == pytest.approx(2 / 3)
 
-    def test_counts_auto_applied_folds_from_merge_provenance_ledger(
-        self, tmp_path: Path
-    ) -> None:
+    def test_counts_auto_applied_folds_from_merge_provenance_ledger(self, tmp_path: Path) -> None:
         from athenaeum.provenance import record_merge_provenance
 
         root = tmp_path / "knowledge"
@@ -812,6 +803,5 @@ class TestPageSizeGuardrails:
         assert [n for n, _ in flag] == ["big.md"]
         assert not warn
         assert any(
-            "page_flag_bytes" in rec.message and "clamped" in rec.message
-            for rec in caplog.records
+            "page_flag_bytes" in rec.message and "clamped" in rec.message for rec in caplog.records
         )
