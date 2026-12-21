@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -156,13 +156,14 @@ def _page_uid(path: Path) -> str:
     return str(meta.get("uid") or "") if isinstance(meta, dict) else ""
 
 
-def _page_present(root: Path, name: str) -> bool:
-    """Whether *root* holds the page *name* (a name that is no page is not there).
+def _page_present(open_view: Callable[[], storage.DirView], name: str) -> bool:
+    """Whether the directory *open_view* opens holds the page *name* (a name that is no page
+    is not there).
 
     A refusal is never read as absence: this decides whether a link into a vault is
     refused, so ``AccessDenied`` propagates and ``LocalRefusal`` counts as present."""
     try:
-        return storage.dir_view(root).pages.meta(name) is not None
+        return open_view().pages.meta(name) is not None
     except storage.AccessDenied:
         raise
     except local.LocalRefusal:
@@ -336,7 +337,7 @@ def _vault_link_violations(
                     (
                         root / name
                         for name in (ref, f"{PurePosixPath(ref).stem}.md")
-                        if _page_present(root, name)
+                        if _page_present(lambda: storage.dir_view(root), name)
                     ),
                     None,
                 )

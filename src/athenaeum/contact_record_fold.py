@@ -102,23 +102,23 @@ log = logging.getLogger(__name__)
 _MAX_RETRIES = 5
 
 
-def _record_view(root: Path, path: Path) -> tuple[DirView, str]:
+def _record_view(view: DirView, path: Path) -> tuple[DirView, str]:
     """The directory view and the page name that address the record at *path*.
 
-    A record inside *root* is addressed relative to it; one outside (a caller that
+    A record inside *view*'s root is addressed relative to it; one outside (a caller that
     passed a path from another root) by its own directory.
     """
     try:
-        return dir_view(root), Path(path).relative_to(root).as_posix()
+        return view, Path(path).relative_to(view.root).as_posix()
     except ValueError:
         return dir_view(Path(path).parent), Path(path).name
 
 
-def _read_record(root: Path, path: Path) -> tuple[str, str]:
+def _read_record(root_view: DirView, path: Path) -> tuple[str, str]:
     """``(text, version)`` of the record at *path*, the version taken before the read, so
     a write racing the read makes a later ``put(expect=version)`` conflict. Raises
     ``FileNotFoundError`` for a missing record, ``UnicodeDecodeError`` for non-UTF-8."""
-    view, name = _record_view(root, path)
+    view, name = _record_view(root_view, path)
     found = view.files.meta(name)
     raw = view.files.read(name)
     if found is None or raw is None:
@@ -597,8 +597,8 @@ def fold_duplicate_record(
     root = contacts_directory(contacts_root)
     require_writable_paths([keep_path, copy_path], root.parent, op="contact-record fold")
     for attempt in range(_MAX_RETRIES):
-        keep_text, keep_version = _read_record(root, keep_path)
-        copy_text, _copy_version = _read_record(root, copy_path)
+        keep_text, keep_version = _read_record(dir_view(root), keep_path)
+        copy_text, _copy_version = _read_record(dir_view(root), copy_path)
         keep_meta, keep_body = parse_frontmatter(keep_text)
         copy_meta, _ = parse_frontmatter(copy_text)
         keep_meta = keep_meta if isinstance(keep_meta, dict) else {}
@@ -614,7 +614,7 @@ def fold_duplicate_record(
         summary.classifications_reconciled = reconciled
         if dry_run or not (added or facts or reconciled):
             break
-        view, name = _record_view(root, keep_path)
+        view, name = _record_view(dir_view(root), keep_path)
         try:
             view.pages.put(
                 name,
@@ -698,7 +698,7 @@ class _CanonicalPlan:
 
 
 def _plan_canonical_fold(
-    root: Path,
+    root_view: DirView,
     absorbed_meta: dict[str, Any],
     *,
     canonical_uid: str,
@@ -707,13 +707,14 @@ def _plan_canonical_fold(
     attribution_context: "pii_attribution.AttributionContext | None",
 ) -> _CanonicalPlan:
     """Read the canonical record (at its version) and merge the absorbed values onto it."""
+    root = root_view.root
     canonical_path = preferred_record(index.all_by_uid(canonical_uid), canonical_uid)
     version: str | None = None
     if canonical_path is None:
         canonical_path = pii.default_uid_record_path(root, canonical_uid)
         # A record minted by a writer that raced us is the canonical now.
         if local.probe(canonical_path).exists:
-            text, version = _read_record(root, canonical_path)
+            text, version = _read_record(root_view, canonical_path)
             meta, canonical_body = parse_frontmatter(text)
             canonical_meta: dict[str, Any] = meta if isinstance(meta, dict) else {}
             minted = False
@@ -726,7 +727,7 @@ def _plan_canonical_fold(
             )
             minted = True
     else:
-        text, version = _read_record(root, canonical_path)
+        text, version = _read_record(root_view, canonical_path)
         meta, canonical_body = parse_frontmatter(text)
         canonical_meta = meta if isinstance(meta, dict) else {}
         minted = False
@@ -792,13 +793,13 @@ def fold_contact_record(
     # Issue athenaeum#2621: a read-only contacts surface is never folded into.
     require_writable_paths([root], root.parent, op="contact-record fold")
     summary = ContactFoldSummary()
-    absorbed_text, _absorbed_version = _read_record(root, absorbed_path)
+    absorbed_text, _absorbed_version = _read_record(dir_view(root), absorbed_path)
     absorbed_meta, _ = parse_frontmatter(absorbed_text)
     absorbed_meta = absorbed_meta if isinstance(absorbed_meta, dict) else {}
 
     for attempt in range(_MAX_RETRIES):
         plan = _plan_canonical_fold(
-            root,
+            dir_view(root),
             absorbed_meta,
             canonical_uid=canonical_uid,
             index=index,
@@ -811,7 +812,7 @@ def fold_contact_record(
         summary.canonical_records_minted = int(plan.minted and plan.changed)
         if dry_run or not plan.changed:
             break
-        view, name = _record_view(root, plan.path)
+        view, name = _record_view(dir_view(root), plan.path)
         try:
             # A minted record is created (``expect=None``); an existing one is swapped
             # only at the version it was read at.

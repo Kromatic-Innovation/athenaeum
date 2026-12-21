@@ -494,6 +494,30 @@ class TestHandleResolutionFastPath:
     ) -> None:
         assert eic.page_by_uid_filename(knowledge / "wiki", uid, reader=content_reader) is None
 
+    def test_a_store_or_a_path_selects_the_same_wiki(
+        self, knowledge: Path, cache_dir: Path, content_reader
+    ) -> None:
+        """The entry points take a store; the wiki folder of one still works (athenaeum#3919)."""
+        store = _store_of(knowledge)
+        wiki = knowledge / "wiki"
+        by_store = eic.entity_index_for_uid(
+            store, "aaaa1111", cache_dir=cache_dir, reader=content_reader
+        )
+        by_path = eic.entity_index_for_uid(
+            wiki, "aaaa1111", cache_dir=cache_dir, reader=content_reader
+        )
+        expected = wiki / "aaaa1111-ada-quill.md"
+        assert by_store.get_by_uid("aaaa1111") == expected
+        assert by_path.get_by_uid("aaaa1111") == expected
+        full_store = eic.load_entity_index(store, cache_dir, reader=content_reader)
+        full_path = eic.load_entity_index(wiki, cache_dir, reader=content_reader)
+        assert _shape(full_store) == _shape(full_path)
+        assert eic.cache_path(wiki, cache_dir).exists()
+        assert eic.page_by_uid_filename(store, "aaaa1111", reader=content_reader) == expected
+        assert eic.locate_entity_page(store, "bbbb2222", reader=content_reader) == (
+            wiki / "bram-quill.md"
+        )
+
     def test_contact_surface_scanned_once_per_call(
         self, knowledge: Path, cache_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

@@ -403,9 +403,10 @@ def _prepend_archived(archive_path: Path, section: str) -> None:
     _cas_rewrite(archive_path, rewrite)
 
 
-def _list_files(root: Path, *, recursive: bool = True) -> list[Path]:
-    """Regular files under *root* as paths, sorted as :meth:`Path.rglob` results sort."""
-    metas = storage.dir_view(root).files.list("", recursive=recursive)
+def _list_files(view: storage.DirView, *, recursive: bool = True) -> list[Path]:
+    """Regular files under *view*'s root as paths, sorted as :meth:`Path.rglob` results sort."""
+    root = view.root
+    metas = view.files.list("", recursive=recursive)
     return sorted(Path(root) / meta.key.name for meta in metas)
 
 
@@ -680,14 +681,19 @@ def _is_tombstone_file(path: Path) -> bool:
     return is_tombstone(meta)
 
 
-def _identity_pages_in_root(target_slug: str, root: Path, *, recursive: bool) -> list[Path]:
-    """The per-root half of :func:`find_identity_pages` (one surface root)."""
+def _identity_pages_in_root(
+    target_slug: str, root: Path, open_view: Callable[[], storage.DirView], *, recursive: bool
+) -> list[Path]:
+    """The per-root half of :func:`find_identity_pages` (one surface root).
+
+    *open_view* opens the view over *root*; it is called where the listing is, so a
+    refused root is read as a read error exactly as before."""
     found: list[Path] = []
     bare_name = f"{target_slug}.md"
     candidate_pattern = f"*-{target_slug}.md"
     if recursive:
         try:
-            listed = _list_files(root)
+            listed = _list_files(open_view())
         except _READ_ERRORS:
             return found
         bare_pages = [p for p in listed if p.name == bare_name]
@@ -707,7 +713,7 @@ def _identity_pages_in_root(target_slug: str, root: Path, *, recursive: bool) ->
         try:
             candidates = [
                 p
-                for p in _list_files(root, recursive=False)
+                for p in _list_files(open_view(), recursive=False)
                 if fnmatch.fnmatchcase(p.name, candidate_pattern)
             ]
         except _READ_ERRORS:
@@ -780,11 +786,17 @@ def find_identity_pages(
     target_slug = slugify(merge_target_name)
     if not target_slug:
         return []
-    found = _identity_pages_in_root(target_slug, wiki_root, recursive=False)
+    found = _identity_pages_in_root(
+        target_slug, wiki_root, lambda: storage.dir_view(wiki_root), recursive=False
+    )
     # athenaeum#2619: the extra surfaces are part of the same lookup space, so a
     # target that lives on one resolves to its real page (wiki pages first).
     for extra in extra_surface_roots(store, location=location):
-        found.extend(_identity_pages_in_root(target_slug, extra, recursive=True))
+        found.extend(
+            _identity_pages_in_root(
+                target_slug, extra, lambda: storage.dir_view(extra), recursive=True
+            )
+        )
     return found
 
 
@@ -1228,7 +1240,7 @@ def resolve_source_path(
         if not Path(source).is_absolute() and _is_file(rel):
             return rel
         try:
-            found = [p for p in _list_files(extra) if p.name == Path(source).name]
+            found = [p for p in _list_files(storage.dir_view(extra)) if p.name == Path(source).name]
         except _READ_ERRORS:
             found = []
         if found:
@@ -2077,7 +2089,9 @@ def _rewrite_inbound_wikilinks(
     except OSError:
         skip_resolved = skip
     for path in [
-        p for p in _list_files(wiki_root, recursive=False) if fnmatch.fnmatchcase(p.name, "*.md")
+        p
+        for p in _list_files(storage.dir_view(wiki_root), recursive=False)
+        if fnmatch.fnmatchcase(p.name, "*.md")
     ]:
         if path.name.startswith("_"):
             continue

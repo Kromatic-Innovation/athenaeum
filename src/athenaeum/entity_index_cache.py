@@ -39,7 +39,7 @@ already hold full page text there. A page deleted from the wiki leaves the
 cache at the next load of this cache.
 
 Opt-in: nothing builds an ``EntityIndex`` through here unless the caller
-passes a cache dir. ``athenaeum.storage.load_entity_index(wiki_root)`` is unchanged.
+passes a cache dir. ``athenaeum.storage.load_entity_index`` is unchanged.
 
 **The single-uid fast path** (issue athenaeum#2179, broadened to a shared helper
 by athenaeum#2181): :func:`page_by_uid_filename`, :func:`locate_entity_page` and
@@ -58,6 +58,13 @@ would otherwise require.
 Layering: L2. Imports :mod:`athenaeum.models` (L1) and the storage package (names
 resolve lazily to :mod:`athenaeum.storage.loading` and ``storage.local``); the
 caller resolves the cache dir.
+
+**Store arguments** (athenaeum#3919): the entry points take a store, or during the
+transition the wiki folder of one. A store gives its wiki folder through
+``directory("wiki")``; a path is taken as it is, which is the folder
+:func:`athenaeum.storage.resolve_store_arg` would hand back for it. That function is not
+called here, because the module that defines it sits in the ``pii`` import cycle and
+this module is kept out of it.
 """
 
 from __future__ import annotations
@@ -65,15 +72,30 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, Protocol
 
 from athenaeum.models import ContentReader, EntityIndex, PageIndexRecord
 from athenaeum.storage import PageLocator, dir_view, local
 from athenaeum.storage import load_entity_index as _scan_entity_index
+
+
+class WikiStore(Protocol):
+    """The part of a ``StorageFacade`` this module asks for: the folder of its wiki.
+
+    Declared here, not imported, because naming the facade would add an import edge into
+    the ``pii`` cycle (see the module docstring).
+    """
+
+    def directory(self, namespace: Literal["wiki", "raw"] | None = None) -> Path: ...
+
+
+#: What the entry points take: a store, or (during the transition) the wiki folder of one.
+StoreArg = WikiStore | str | os.PathLike[str]
 
 log = logging.getLogger(__name__)
 
@@ -98,9 +120,9 @@ class LoadStats:
     wrote: bool
 
 
-def cache_path(wiki_root: Path, cache_dir: Path) -> Path:
-    """The cache file for *wiki_root*: one file per resolved wiki directory."""
-    return _area(cache_dir).locate(_cache_name(wiki_root))
+def cache_path(wiki_dir: Path, cache_dir: Path) -> Path:
+    """The cache file for *wiki_dir*: one file per resolved wiki directory."""
+    return _area(cache_dir).locate(_cache_name(wiki_dir))
 
 
 def _resolved(path: Path | str) -> Path:
@@ -112,8 +134,8 @@ def _area(cache_dir: Path) -> local.Area:
     return local.area("entity_index", cache_dir=cache_dir)
 
 
-def _cache_name(wiki_root: Path) -> str:
-    digest = hashlib.sha256(str(_resolved(wiki_root)).encode("utf-8")).hexdigest()[:16]
+def _cache_name(wiki_dir: Path) -> str:
+    digest = hashlib.sha256(str(_resolved(wiki_dir)).encode("utf-8")).hexdigest()[:16]
     return f"{digest}.json"
 
 
@@ -128,19 +150,19 @@ def _stamp(path: Path) -> _Stamp | None:
 
 
 def _read_cache(
-    cache_dir: Path, wiki_root: Path
+    cache_dir: Path, wiki_dir: Path
 ) -> dict[str, tuple[_Stamp, PageIndexRecord | None]] | None:
     """Parse the cache file, or ``None`` when it is missing or malformed in any way."""
-    path = cache_path(wiki_root, cache_dir)
+    path = cache_path(wiki_dir, cache_dir)
     try:
-        raw = json.loads(_area(cache_dir).read(_cache_name(wiki_root)).decode("utf-8"))
+        raw = json.loads(_area(cache_dir).read(_cache_name(wiki_dir)).decode("utf-8"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError) as exc:
         log.warning("entity index cache %s unreadable (%s); rebuilding", path, exc)
         return None
     try:
-        if raw["format"] != CACHE_FORMAT or raw["wiki_root"] != str(_resolved(wiki_root)):
+        if raw["format"] != CACHE_FORMAT or raw["wiki_root"] != str(_resolved(wiki_dir)):
             return None
         pages: dict[str, tuple[_Stamp, PageIndexRecord | None]] = {}
         for name, entry in raw["pages"].items():
@@ -166,11 +188,11 @@ def _read_cache(
 
 
 def _write_cache(
-    cache_dir: Path, wiki_root: Path, pages: dict[str, tuple[_Stamp, PageIndexRecord | None]]
+    cache_dir: Path, wiki_dir: Path, pages: dict[str, tuple[_Stamp, PageIndexRecord | None]]
 ) -> bool:
     payload: dict[str, Any] = {
         "format": CACHE_FORMAT,
-        "wiki_root": str(_resolved(wiki_root)),
+        "wiki_root": str(_resolved(wiki_dir)),
         "pages": {
             name: [
                 list(stamp),
@@ -179,11 +201,11 @@ def _write_cache(
             for name, (stamp, rec) in pages.items()
         },
     }
-    path = cache_path(wiki_root, cache_dir)
+    path = cache_path(wiki_dir, cache_dir)
     try:
         # A private area narrows its directory (0o700) and writes the file 0o600 on every call.
         _area(cache_dir).put(
-            _cache_name(wiki_root), json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            _cache_name(wiki_dir), json.dumps(payload, separators=(",", ":")).encode("utf-8")
         )
         return True
     except OSError as exc:
@@ -192,20 +214,22 @@ def _write_cache(
 
 
 def load_with_stats(
-    wiki_root: Path,
+    store: StoreArg,
     cache_dir: Path,
     surfaces: "Sequence[Any]" = (),
     *,
     reader: ContentReader,
 ) -> tuple[EntityIndex, LoadStats]:
-    """Build an :class:`EntityIndex` for *wiki_root*, re-parsing only changed pages.
+    """Build an :class:`EntityIndex` for *store*'s wiki, re-parsing only changed pages.
+
+    *store* is a store, or (during the transition) the wiki folder of one.
 
     *surfaces* (athenaeum#2617) are extra indexed surfaces, walked through the
     same :class:`~athenaeum.storage.PageLocator` as the full scan; their pages
     are cached under ``<prefix>/<relpath>`` so a wiki-only cache stays valid.
     Re-parsed pages are read through *reader* (athenaeum#3486).
     """
-    wiki_root = Path(wiki_root)
+    wiki_root = Path(store) if isinstance(store, (str, os.PathLike)) else store.directory("wiki")
     locator = PageLocator(wiki_root, surfaces, reader=reader)
     cached = _read_cache(cache_dir, wiki_root)
     cache_was_valid = cached is not None
@@ -254,14 +278,14 @@ def load_with_stats(
 
 
 def load_entity_index(
-    wiki_root: Path,
+    store: StoreArg,
     cache_dir: Path,
     surfaces: "Sequence[Any]" = (),
     *,
     reader: ContentReader,
 ) -> EntityIndex:
     """:func:`load_with_stats` without the stats."""
-    return load_with_stats(wiki_root, cache_dir, surfaces, reader=reader)[0]
+    return load_with_stats(store, cache_dir, surfaces, reader=reader)[0]
 
 
 #: A uid safe to splice into a filename glob: no path separator, no glob
@@ -269,7 +293,7 @@ def load_entity_index(
 _FILENAME_SAFE_UID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
-def page_by_uid_filename(wiki_root: Path, uid: str, *, reader: ContentReader) -> Path | None:
+def page_by_uid_filename(store: StoreArg, uid: str, *, reader: ContentReader) -> Path | None:
     """The one page named ``<uid>-*.md`` / ``<uid>.md`` whose frontmatter carries *uid*.
 
     Returns a path only when EXACTLY one such page exists and it indexes as an
@@ -279,7 +303,7 @@ def page_by_uid_filename(wiki_root: Path, uid: str, *, reader: ContentReader) ->
     ``None`` so the caller falls back to a full index. Reads only the
     candidate pages.
     """
-    wiki_root = Path(wiki_root)
+    wiki_root = Path(store) if isinstance(store, (str, os.PathLike)) else store.directory("wiki")
     if not _FILENAME_SAFE_UID.fullmatch(uid):
         return None
     view = dir_view(wiki_root).files
@@ -298,7 +322,7 @@ def page_by_uid_filename(wiki_root: Path, uid: str, *, reader: ContentReader) ->
 
 
 def locate_entity_page(
-    wiki_root: Path,
+    store: StoreArg,
     uid: str,
     *,
     entity_index: EntityIndex | None = None,
@@ -319,7 +343,7 @@ def locate_entity_page(
       fast path is not conclusive.
     - neither: a fresh full :class:`EntityIndex`, the pre-cache behaviour.
     """
-    wiki_root = Path(wiki_root)
+    wiki_root = Path(store) if isinstance(store, (str, os.PathLike)) else store.directory("wiki")
     if entity_index is None and cache_dir is not None:
         fast = page_by_uid_filename(wiki_root, uid, reader=reader) if not surfaces else None
         if fast is not None:
@@ -341,7 +365,7 @@ def locate_entity_page(
 
 
 def entity_index_for_uid(
-    wiki_root: Path,
+    store: StoreArg,
     uid: str,
     *,
     cache_dir: Path | None = None,
@@ -367,7 +391,7 @@ def entity_index_for_uid(
     - *cache_dir* ``None``: a fresh full :class:`EntityIndex`, the pre-cache
       behaviour, byte-identical to callers that have not opted in.
     """
-    wiki_root = Path(wiki_root)
+    wiki_root = Path(store) if isinstance(store, (str, os.PathLike)) else store.directory("wiki")
     if cache_dir is not None:
         # With extra surfaces the fast path is skipped: it cannot see a second
         # page carrying the same uid, and that must be a loud error (athenaeum#2617).
