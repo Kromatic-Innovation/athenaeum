@@ -366,7 +366,7 @@ class _Stores:
 
         self.off_corpus_root: Path | None = None
         try:
-            self.off_corpus_root = off_corpus_root(config, kdir)
+            self.off_corpus_root = off_corpus_root(config, store)
         except OffCorpusConfigError as exc:
             self.errors.append(f"off-corpus store misconfigured: {exc}")
         self.off_corpus = self._visible(
@@ -737,7 +737,7 @@ def apply_plan(
 
     off = plan.of_store(STORE_OFF_CORPUS)
     if off:
-        _apply_off_corpus(kdir, off, reason, cache_dir, config, report)
+        _apply_off_corpus(kdir, off, reason, cache_dir, config, report, store)
     return report
 
 
@@ -750,14 +750,14 @@ def _apply_contacts(
     force: bool,
     report: RetireRunReport,
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade,
 ) -> None:
     try:
         # athenaeum#3477: the configured erasure key source, resolved before anything is
         # retired so a refused configuration retires nothing. *store* is the store of
-        # *kdir* when the caller holds it (athenaeum#3919).
+        # *kdir*.
         key_source = key_source_from_config(
-            config, store if store is not None else storage.as_store(kdir), cache_dir=cache_dir
+            config, store, cache_dir=cache_dir
         )
     except StorageConfigError as exc:
         report.errors.append(
@@ -783,7 +783,7 @@ def _apply_contacts(
         else ""
     )
     result = archive_via_two_commit_git_rm(
-        store if store is not None else storage.as_store(kdir),
+        store,
         rel_paths,
         snapshot_message=(
             f"chore(retire): provenance snapshot before retiring "
@@ -820,15 +820,16 @@ def _apply_off_corpus(
     cache_dir: Path,
     config: dict[str, Any] | None,
     report: RetireRunReport,
+    store: storage.StorageFacade,
 ) -> None:
-    root = off_corpus_root(config, kdir)
+    root = off_corpus_root(config, store)
     if root is None:
         report.errors.append("off-corpus store is not enabled - nothing erased")
         return
     for target in targets:
         rel = str(local.probe(target.paths[0]).resolved.relative_to(local.probe(root).resolved))
         try:
-            erase_off_corpus_record(config, kdir, cache_dir, rel)
+            erase_off_corpus_record(config, store, cache_dir, rel)
         except (OSError, OffCorpusConfigError) as exc:
             report.errors.append(f"{target.uid} (off-corpus): erase failed ({type(exc).__name__})")
             return

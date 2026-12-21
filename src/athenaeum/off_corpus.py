@@ -127,7 +127,7 @@ def off_corpus_adapter(config: dict[str, Any] | None) -> StorageAdapter | None:
 
 def off_corpus_root(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
 ) -> Path | None:
     """Resolve and validate the off-corpus surface's on-disk root.
 
@@ -139,13 +139,12 @@ def off_corpus_root(
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    knowledge_dir = storage.resolve_store_arg(store, "knowledge_root").store.directory()
-    return off_corpus_root_for(config, knowledge_dir)
+    return off_corpus_root_for(config, store.directory())
 
 
 def off_corpus_store(
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
 ) -> Store | None:
     """Build the off-corpus :class:`~athenaeum.storage.filestore.Store`. ``None`` when disabled.
 
@@ -157,8 +156,7 @@ def off_corpus_store(
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    knowledge_dir = storage.resolve_store_arg(store, "knowledge_root").store.directory()
-    return off_corpus_store_for(config, knowledge_dir)
+    return off_corpus_store_for(config, store.directory())
 
 
 def off_corpus_cache_dir(cache_dir: Path) -> Path:
@@ -193,8 +191,7 @@ def build_off_corpus_index(
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    knowledge_dir = storage.resolve_store_arg(store, "knowledge_root").store.directory()
-    root = off_corpus_root(config, knowledge_dir)
+    root = off_corpus_root(config, storage.resolve_store_arg(store, "knowledge_root").store)
     if root is None:
         return None
 
@@ -238,8 +235,7 @@ def query_off_corpus(
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    knowledge_dir = storage.resolve_store_arg(store, "knowledge_root").store.directory()
-    root = off_corpus_root(config, knowledge_dir)
+    root = off_corpus_root(config, storage.resolve_store_arg(store, "knowledge_root").store)
     if root is None:
         return None
 
@@ -292,7 +288,7 @@ def merge_ranked_hits(
 
 def erase_off_corpus_record(
     config: dict[str, Any] | None,
-    knowledge_store: storage.StoreArg,
+    knowledge_store: storage.StorageFacade,
     cache_dir: Path,
     relpath: str,
     *,
@@ -323,34 +319,33 @@ def erase_off_corpus_record(
     """
     if knowledge_store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    knowledge_dir = storage.resolve_store_arg(knowledge_store, "knowledge_root").store.directory()
     adapter = off_corpus_adapter(config)
     if adapter is None:
         raise OffCorpusConfigError("off_corpus is not enabled/configured")
     if store is not None:
-        off_corpus_root(config, knowledge_dir)  # still refuses a root inside the knowledge root
+        off_corpus_root(config, knowledge_store)  # still refuses a root inside the knowledge root
         deleted = store.pages.delete(relpath, location=adapter.name)
         # An erasure: the delete's undo copy must not outlive it (athenaeum#3790).
         store.forget_undo(store.pages.ref(relpath, location=adapter.name))
     else:
-        legacy = off_corpus_store(config, knowledge_dir)
+        legacy = off_corpus_store(config, knowledge_store)
         assert legacy is not None
         deleted = legacy.delete(StoreKey(surface=adapter.name, key=relpath))
         # An erasure: no undo copy an earlier replace filed may outlive it (athenaeum#3790).
         # Matched by reference and by path: a copy filed by path alone has no reference.
-        surface = off_corpus_root(config, knowledge_dir)
+        surface = off_corpus_root(config, knowledge_store)
         forget_undo(
             Ref("pages", relpath, None, adapter.name),
             cache_dir=cache_dir,
             path=None if surface is None else surface / relpath,
         )
-    build_off_corpus_index(config, knowledge_dir, cache_dir, incremental=True)
+    build_off_corpus_index(config, knowledge_store, cache_dir, incremental=True)
     return deleted
 
 
 def append_verdict_off_corpus(
     config: dict[str, Any] | None,
-    knowledge_store: storage.StoreArg,
+    knowledge_store: storage.StorageFacade,
     entry_dict: dict[str, Any],
     *,
     at: str,
@@ -381,5 +376,6 @@ def append_verdict_off_corpus(
     """
     if knowledge_store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    knowledge_dir = storage.resolve_store_arg(knowledge_store, "knowledge_root").store.directory()
-    return append_erasure_class_verdict(config, knowledge_dir, entry_dict, at=at, facade=store)
+    return append_erasure_class_verdict(
+        config, knowledge_store.directory(), entry_dict, at=at, facade=store
+    )
