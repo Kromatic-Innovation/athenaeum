@@ -394,7 +394,7 @@ def test_save_state_re_plans_when_another_writer_lands_first(
         return real_put(self, value, **kwargs)
 
     monkeypatch.setattr(local.State, "put", racing_put)
-    decision_notify._save_state(wiki, {"last_sent": "mine"})
+    decision_notify._save_state(str(wiki), {"last_sent": "mine"})
     stored = decision_notify._state().get()
     assert stored is not None
     assert calls["n"] == 2  # the conflicted put, then the re-planned put
@@ -407,8 +407,8 @@ def test_save_state_overwrites_a_malformed_state_file(wiki: Path, env: Path) -> 
     state_file = _cache(env) / decision_notify.STATE_FILENAME
     state_file.parent.mkdir(parents=True)
     state_file.write_text("{not json", encoding="utf-8")
-    decision_notify._save_state(wiki, {"last_sent": "mine"})
-    assert decision_notify._load_state(wiki) == {"last_sent": "mine"}
+    decision_notify._save_state(str(wiki), {"last_sent": "mine"})
+    assert decision_notify._load_state(str(wiki)) == {"last_sent": "mine"}
 
 
 def test_maybe_notify_returns_under_a_store_opened_above_the_wiki(

@@ -137,7 +137,6 @@ def _cmd_drops_restore(args: argparse.Namespace) -> int:
     from athenaeum.storage import facade_for, load_config
 
     knowledge_root = _resolve_knowledge_root(args)
-    raw_root = knowledge_root / "raw"
     config = load_config(knowledge_root)
 
     store = facade_for(knowledge_root, config)
@@ -147,7 +146,6 @@ def _cmd_drops_restore(args: argparse.Namespace) -> int:
     try:
         dest = restore_drop(
             store,
-            raw_root,
             args.ref,
             cache_dir=getattr(args, "cache_dir", None),
         )

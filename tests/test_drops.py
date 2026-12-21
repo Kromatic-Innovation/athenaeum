@@ -285,7 +285,7 @@ class TestQuarantineAndRestore:
         quarantine_raw_file(kind_store, raw, cache_dir=cache)
         assert not raw.path.exists()
 
-        dest = restore_drop(kind_store, root / "raw", raw.ref, cache_dir=cache)
+        dest = restore_drop(kind_store, raw.ref, cache_dir=cache)
         assert dest.read_text(encoding="utf-8") == full  # not the 500-char excerpt
 
     def test_restore_normalises_line_endings_and_follows_the_umask(
@@ -293,7 +293,6 @@ class TestQuarantineAndRestore:
     ) -> None:
         import os
 
-        raw_root = tmp_path / "knowledge" / "raw"
         raw = self._raw_file(tmp_path, "x", content_reader=content_reader)
         raw.path.write_bytes(b"one\r\ntwo\rthree\n")
         record_drop(
@@ -307,7 +306,7 @@ class TestQuarantineAndRestore:
         quarantine_raw_file(store, raw, cache_dir=tmp_path / "cache")
         old = os.umask(0o027)
         try:
-            dest = restore_drop(store, raw_root, raw.ref, cache_dir=tmp_path / "cache")
+            dest = restore_drop(store, raw.ref, cache_dir=tmp_path / "cache")
         finally:
             os.umask(old)
         assert dest.read_bytes() == b"one\ntwo\nthree\n"
@@ -315,7 +314,7 @@ class TestQuarantineAndRestore:
 
     def test_restore_raises_when_never_dropped(self, tmp_path: Path, store: StorageFacade) -> None:
         with pytest.raises(LookupError):
-            restore_drop(store, tmp_path / "raw", "sessions/none.md")
+            restore_drop(store, "sessions/none.md")
 
     def test_restore_from_undo_copy_recovers_full_content(
         self, tmp_path: Path, store: StorageFacade, content_reader
@@ -336,7 +335,7 @@ class TestQuarantineAndRestore:
         )
         quarantine_raw_file(store, raw, cache_dir=tmp_path / "cache")
 
-        dest = restore_drop(store, raw_root, raw.ref, cache_dir=tmp_path / "cache")
+        dest = restore_drop(store, raw.ref, cache_dir=tmp_path / "cache")
         assert dest.parent == raw_root / "sessions"
         assert dest.name != raw.path.name  # a fresh re-queue, not an undelete
         assert dest.read_text(encoding="utf-8") == full_content
@@ -344,7 +343,6 @@ class TestQuarantineAndRestore:
     def test_restore_after_the_window_falls_back_to_the_ledger_excerpt(
         self, tmp_path: Path, store: StorageFacade, content_reader
     ) -> None:
-        raw_root = tmp_path / "knowledge" / "raw"
         full_content = "C" * 900
         raw = self._raw_file(tmp_path, full_content, content_reader=content_reader)
         record_drop(
@@ -358,7 +356,7 @@ class TestQuarantineAndRestore:
         quarantine_raw_file(store, raw, cache_dir=tmp_path / "cache")
         purge_undo(None, window_days=1, cache_dir=tmp_path / "cache", now=time.time() + 8 * 86400)
 
-        dest = restore_drop(store, raw_root, raw.ref, cache_dir=tmp_path / "cache")
+        dest = restore_drop(store, raw.ref, cache_dir=tmp_path / "cache")
         assert dest.read_text(encoding="utf-8") == "C" * DROP_EXCERPT_MAX_CHARS
 
     def test_restore_reads_a_file_an_earlier_release_quarantined_in_the_store(
@@ -366,7 +364,6 @@ class TestQuarantineAndRestore:
     ) -> None:
         """athenaeum#3661 wrote the quarantine into the store; it stays recoverable (a
         read-only fallback) and is consumed on restore, as it always was."""
-        raw_root = tmp_path / "knowledge" / "raw"
         ref = "sessions/20260101T000000Z-cccccccc.md"
         record_drop(
             store, raw_ref=ref, content="short", stage=DROP_STAGE_CLASSIFY, reason=None,
@@ -374,7 +371,7 @@ class TestQuarantineAndRestore:
         )
         store.quarantine.put(quarantine_name(ref), b"the older quarantined bytes")
 
-        dest = restore_drop(store, raw_root, ref, cache_dir=tmp_path / "cache")
+        dest = restore_drop(store, ref, cache_dir=tmp_path / "cache")
         assert dest.read_text(encoding="utf-8") == "the older quarantined bytes"
         assert store.quarantine.meta(quarantine_name(ref)) is None
 
@@ -383,7 +380,6 @@ class TestQuarantineAndRestore:
     ) -> None:
         """Default (delete) disposition: only the ledger's own excerpt
         survives, and restore re-queues exactly that."""
-        raw_root = tmp_path / "knowledge" / "raw"
         record_drop(
             store,
             raw_ref="sessions/20260101T000000Z-bbbbbbbb.md",
@@ -392,7 +388,7 @@ class TestQuarantineAndRestore:
             reason=None,
             run_id="run-1",
         )
-        dest = restore_drop(store, raw_root, "sessions/20260101T000000Z-bbbbbbbb.md")
+        dest = restore_drop(store, "sessions/20260101T000000Z-bbbbbbbb.md")
         assert dest.read_text(encoding="utf-8") == "short dropped note"
 
 
@@ -890,5 +886,5 @@ class TestRestoreIgnoresLaterUnrelatedUndoEntries:
         path.write_bytes(b"a different, later file")
         put_undo(store, ref, cache_dir=cache, now=dropped_at.timestamp() + 3600)
 
-        dest = restore_drop(store, raw_root, "sessions/" + path.name, cache_dir=cache)
+        dest = restore_drop(store, "sessions/" + path.name, cache_dir=cache)
         assert dest.read_bytes() == b"the dropped bytes"

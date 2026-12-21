@@ -145,7 +145,6 @@ def _resolve_fold_question(
     store: storage.StoreArg | None = None,
     *,
     config: dict | None,
-    wiki_root: storage.StoreArg | None = None,
 ) -> tuple[str, str]:
     """Approve or reject one answered fold question (issue athenaeum#2518).
 
@@ -189,7 +188,7 @@ def _resolve_fold_question(
       identical pair on its next run. No page content changes.
     - ``"held"`` — this function cannot even attempt the fold: an
       unrecognized answer, a malformed pair key, a page that no longer
-      exists under *wiki_root*, the canonical page's `name:` frontmatter is
+      exists in the store's wiki, the canonical page's `name:` frontmatter is
       missing/unusable, its filename does not identity-resolve to its own
       `name:`/`uid:` (issue athenaeum#748/#2082 drift guard), or
       ANOTHER live page also identity-resolves to the same target slug
@@ -265,7 +264,7 @@ def _resolve_fold_question(
 
     # This function never raises (athenaeum#3919): an unusable store argument is a "held".
     try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        res = storage.merge_legacy(store, kind="wiki_root")
         wiki_dir = res.store.directory("wiki", location=res.location)
     except Exception as exc:  # converted to the "held" outcome
         log.exception("fold question %s: unusable store argument", pq.id)

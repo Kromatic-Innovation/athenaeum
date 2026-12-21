@@ -27,7 +27,7 @@ records.
 
 Persistence mirrors the other librarian ledgers (JSONL, ``O_APPEND`` +
 fsync, tolerant reader that skips a torn trailing line). Review items live in
-``<wiki_root>/_pending_retractions.jsonl``, beside ``_merge_provenance.jsonl``
+``<wiki>/_pending_retractions.jsonl``, beside ``_merge_provenance.jsonl``
 and the other durable ``wiki/`` sidecars, and are surfaced through
 :func:`athenaeum.decisions.list_pending_decisions` as ``type: "retraction"``
 items.
@@ -64,9 +64,10 @@ RETRACTION_REVIEW_VERSION = 1
 RETRACTION_REVIEW_FILENAME = "_pending_retractions.jsonl"
 
 
-def default_retraction_review_path(wiki_root: Path) -> Path:
-    """Default review ledger path: ``<wiki_root>/_pending_retractions.jsonl``."""
-    return Path(wiki_root) / RETRACTION_REVIEW_FILENAME
+def default_retraction_review_path(store: storage.StoreArg) -> Path:
+    """Default review ledger path: ``<wiki>/_pending_retractions.jsonl``."""
+    res = storage.resolve_store_arg(store, "wiki_root")
+    return res.store.directory("wiki", location=res.location) / RETRACTION_REVIEW_FILENAME
 
 
 def review_id(merge_id: str, retracted_ref: str) -> str:
@@ -117,7 +118,7 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_retraction_reviews(
-    wiki_root: Path, *, review_path: Path | None = None
+    store: storage.StoreArg, *, review_path: Path | None = None
 ) -> list[dict[str, Any]]:
     """Read every well-formed review record, tolerating a torn trailing line.
 
@@ -125,7 +126,7 @@ def read_retraction_reviews(
     mid-write, or a hand-edit) are skipped, not fatal.
     """
     target = (
-        review_path if review_path is not None else default_retraction_review_path(wiki_root)
+        review_path if review_path is not None else default_retraction_review_path(store)
     )
     try:
         raw = storage.read_file(target)
@@ -149,7 +150,7 @@ def read_retraction_reviews(
 
 
 def scan_retraction_cascade(
-    wiki_root: Path,
+    store: storage.StoreArg,
     contacts_root: Path,
     *,
     provenance_path: Path | None = None,
@@ -159,9 +160,9 @@ def scan_retraction_cascade(
     """Flag dependent merges for review when a supporting source is retracted.
 
     Walks every supersession (from the contacts/excluded surface) against the
-    merge-provenance ledger (under ``wiki_root``). For each merge whose
+    merge-provenance ledger (under the store's wiki). For each merge whose
     ``source_paths`` contains a retracted observation's reference, appends one
-    review record to ``<wiki_root>/_pending_retractions.jsonl`` — unless an
+    review record to ``<wiki>/_pending_retractions.jsonl`` — unless an
     identical review (same merge + same retracted source) was already emitted
     on a prior scan, in which case it is skipped (idempotent).
 
@@ -170,12 +171,15 @@ def scan_retraction_cascade(
     review records (empty when a re-scan finds nothing new to flag).
     """
     target = (
-        review_path if review_path is not None else default_retraction_review_path(wiki_root)
+        review_path if review_path is not None else default_retraction_review_path(store)
     )
     supersessions = read_supersessions(contacts_root, log_path=supersession_path)
     if not supersessions:
         return []
-    provenance = read_merge_provenance(wiki_root, provenance_path=provenance_path)
+    res = storage.resolve_store_arg(store, "wiki_root")
+    provenance = read_merge_provenance(
+        res.store.directory("wiki", location=res.location), provenance_path=provenance_path
+    )
     if not provenance:
         return []
 
@@ -184,7 +188,7 @@ def scan_retraction_cascade(
     # the same obs_id that a single merge relied on) is emitted only once.
     seen_ids = {
         str(rec.get("id"))
-        for rec in read_retraction_reviews(wiki_root, review_path=review_path)
+        for rec in read_retraction_reviews(store, review_path=review_path)
         if isinstance(rec.get("id"), str)
     }
 

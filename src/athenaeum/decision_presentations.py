@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import json
 import logging
-from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
@@ -40,23 +39,21 @@ _SAVE_ATTEMPTS = 5
 
 def load_presentations(
     store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, dict[str, Any]]:
     """``{id: {"state_digest", "presentation"}}``; ``{}`` when absent.
 
     Malformed lines are skipped: a damaged sidecar re-frames, it never breaks
     the read.
     """
-    if store is None and wiki_root is None:
+    if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        res = storage.resolve_store_arg(store, "wiki_root")
     except TypeError:  # an unusable store argument reads as a missing sidecar
         return {}
-    wiki_root = res.store.directory("wiki", location=res.location)
+    wiki_dir = res.store.directory("wiki", location=res.location)
     try:
-        raw = storage.dir_view(wiki_root).files.read(PRESENTATIONS_FILENAME)
+        raw = storage.dir_view(wiki_dir).files.read(PRESENTATIONS_FILENAME)
     except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
         return {}
     if raw is None:
@@ -97,7 +94,7 @@ def stored_presentation(
 
 
 def save_presentations(
-    wiki_root: Path,
+    store: storage.StoreArg,
     stored: dict[str, dict[str, Any]],
     updates: dict[str, dict[str, Any]],
     *,
@@ -110,7 +107,9 @@ def save_presentations(
     caller saw the whole queue). Returns ``True`` when the file is current,
     ``False`` when the write failed (logged, never raised).
     """
-    files = storage.dir_view(wiki_root).files
+    res = storage.resolve_store_arg(store, "wiki_root")
+    wiki_dir = res.store.directory("wiki", location=res.location)
+    files = storage.dir_view(wiki_dir).files
     for _attempt in range(_SAVE_ATTEMPTS):
         # Re-plan on every attempt against a fresh read: a writer that landed
         # between our read and our put is merged with, never overwritten.
@@ -156,13 +155,13 @@ def save_presentations(
                 raise
             log.warning(
                 "decisions: failed to persist presentation store %s: %s",
-                wiki_root / PRESENTATIONS_FILENAME,
+                wiki_dir / PRESENTATIONS_FILENAME,
                 exc,
             )
             return False
         return True
     log.warning(
         "decisions: presentation store %s kept changing; not persisted this run",
-        wiki_root / PRESENTATIONS_FILENAME,
+        wiki_dir / PRESENTATIONS_FILENAME,
     )
     return False

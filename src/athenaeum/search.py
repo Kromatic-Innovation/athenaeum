@@ -484,14 +484,17 @@ def _wiki_relpath_excluded(rel: Path) -> bool:
     return underscore_segment_excluded(rel.parts)
 
 
-def _md_relpaths(root: Path) -> list[Path]:
-    """Every ``.md`` file under *root* as a path relative to it, sorted.
+def _md_relpaths(view: storage.DirView | None) -> list[Path]:
+    """Every ``.md`` file under *view* as a path relative to it, sorted.
 
     What ``root.rglob("*.md")`` found, ``_``- and ``.``-prefixed directories included
-    (callers apply their own exclusions); ``[]`` for a missing directory.
+    (callers apply their own exclusions); ``[]`` for a missing directory, and for no
+    view (a root the view of which was refused).
     """
+    if view is None:
+        return []
     try:
-        found = dir_view(root).pages.list(hidden=True)
+        found = view.pages.list(hidden=True)
     except (OSError, local.LocalRefusal):
         return []
     return [Path(meta.key.name) for meta in found]
@@ -3498,9 +3501,13 @@ class KeywordBackend:
         # Issue athenaeum#898: directory-segment-aware exclusion (not just
         # p.name) — see _wiki_relpath_excluded's docstring for why a
         # filename-only check missed wiki/_quarantine/... entirely.
+        try:
+            wiki_view = dir_view(wiki_dir)
+        except (OSError, local.LocalRefusal):
+            wiki_view = None
         count = sum(
             1
-            for rel_path in _md_relpaths(wiki_dir)
+            for rel_path in _md_relpaths(wiki_view)
             if not _wiki_relpath_excluded(rel_path) and rel_path.name not in _INTAKE_SKIP_NAMES
         )
         if indexed_roots:
@@ -3510,9 +3517,13 @@ class KeywordBackend:
                 if not local.probe(root).is_dir:
                     continue
                 intake = bool(getattr(spec, "intake", False))
+                try:
+                    root_view = dir_view(root)
+                except (OSError, local.LocalRefusal):
+                    root_view = None
                 count += sum(
                     1
-                    for rel_path in _md_relpaths(root)
+                    for rel_path in _md_relpaths(root_view)
                     if rel_path.name not in _INTAKE_SKIP_NAMES
                     and (intake or not underscore_segment_excluded(rel_path.parent.parts))
                 )
@@ -3583,8 +3594,9 @@ class KeywordBackend:
 
         excluded = exclude or set()
         scored: list[tuple[float, str, str]] = []
-        wiki_pages = dir_view(wiki_dir).pages
-        for rel_path in _md_relpaths(wiki_dir):
+        wiki_dir_view = dir_view(wiki_dir)
+        wiki_pages = wiki_dir_view.pages
+        for rel_path in _md_relpaths(wiki_dir_view):
             # Issue athenaeum#898: directory-segment-aware exclusion (not just
             # md_file.name) — see _wiki_relpath_excluded's docstring for why
             # a filename-only check missed wiki/_quarantine/... entirely.

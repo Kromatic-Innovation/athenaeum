@@ -190,7 +190,7 @@ def expand_paths(paths: Iterable[Path]) -> list[Path]:
     for given in paths:
         probe = local.probe(given)
         if probe.is_dir:
-            out.extend(_files_in(given, descend=True))
+            out.extend(_files_in(storage.dir_view(given), descend=True))
         elif probe.exists:
             out.append(given)
         else:
@@ -198,13 +198,13 @@ def expand_paths(paths: Iterable[Path]) -> list[Path]:
     return out
 
 
-def _files_in(directory: Path, *, descend: bool) -> list[Path]:
-    view = storage.dir_view(directory)
+def _files_in(view: storage.DirView, *, descend: bool) -> list[Path]:
+    directory = view.root
     names = sorted({m.key.name for m in view.files.list(recursive=False)})
     found = [directory / n for n in names if n not in _IGNORED_NAMES]
     if descend:
         for sub in sorted(view.files.dirs()):
-            found.extend(_files_in(directory / sub, descend=False))
+            found.extend(_files_in(storage.dir_view(directory / sub), descend=False))
     return found
 
 
