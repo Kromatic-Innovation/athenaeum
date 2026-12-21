@@ -388,9 +388,8 @@ def test_relaxed_stale_baseline_line_passes(tmp_path: Path) -> None:
 # -- the ref_for_path lint (athenaeum#3919) --------------------------------------------
 
 #: Calls of ``ref_for_path`` outside ``storage/`` still allowed, as ``(module, function)``.
-#: Only shrinks. ``fold_bodies.stash_page`` maps a page path outside the wiki to its undo
-#: ref; it goes with the undo callers that still hand ``as_ref`` a path.
-REF_FOR_PATH_ALLOWED = frozenset({("fold_bodies", "stash_page")})
+#: Empty: code outside ``storage/`` names store content by a store and a name.
+REF_FOR_PATH_ALLOWED: frozenset[path_params.FunctionKey] = frozenset()
 
 
 def _ref_for_path_calls(src: Path = path_params.SRC) -> set[path_params.FunctionKey]:

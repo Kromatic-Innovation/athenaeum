@@ -84,7 +84,6 @@ from itertools import combinations
 from pathlib import Path
 from typing import Callable
 
-from athenaeum import storage
 from athenaeum.answers import parse_pending_questions
 from athenaeum.config import (
     resolve_cache_dir,
@@ -118,7 +117,7 @@ from athenaeum.storage import (
     intake_roots_in_use,
     load_config,
     local,
-    put_undo,
+    put_undo_for_path,
     repository,
     require_writable_paths,
     undo_operation,
@@ -833,7 +832,7 @@ def _put_undo_copy(
     into the store, so it is never staged or committed. Raises when the copy cannot be
     written; the caller then keeps the member.
     """
-    put_undo(facade, storage.as_ref(facade, member), cache_dir=cache_dir)
+    put_undo_for_path(facade, member, cache_dir=cache_dir, refuse_outside=True)
 
 
 def _keep_after_failed_delete(

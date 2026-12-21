@@ -253,7 +253,7 @@ class TestQuarantineAndRestore:
         def _refuse(*_a: object, **_k: object) -> str:
             raise OSError("undo area is read-only")
 
-        monkeypatch.setattr(storage_mod, "put_undo", _refuse)
+        monkeypatch.setattr(storage_mod, "put_undo_for_path", _refuse)
         raw = self._raw_file(tmp_path, "keep me", content_reader=content_reader)
         with pytest.raises(OSError, match="read-only"):
             quarantine_raw_file(store, raw, cache_dir=tmp_path / "cache")

@@ -137,7 +137,6 @@ from athenaeum.storage import (
     StoreConflictError,
     StoreKey,
     append_file,
-    as_ref,
     available_adapters,
     content_reader_for,
     dir_view,
@@ -146,7 +145,7 @@ from athenaeum.storage import (
     load_config,
     local,
     open_store,
-    put_undo,
+    put_undo_for_path,
     read_file,
     remove_file,
     repository,
@@ -1472,7 +1471,7 @@ def _retire_raw_file(
     )
     try:
         facade = facade_for(knowledge_path)
-        put_undo(facade, as_ref(facade, raw_path), cache_dir=cache_dir)
+        put_undo_for_path(facade, raw_path, cache_dir=cache_dir, refuse_outside=True)
     except Exception as exc:  # noqa: BLE001 - fail closed: no undo copy, no removal
         log.warning(
             "shape-rules: could not write the undo copy of %s (%s: %s) — "

@@ -696,7 +696,7 @@ def _remove_raw_with_undo(
     failed removal, so no ledger row claims a removal that did not happen.
     """
     try:
-        _storage.put_undo(store, _storage.as_ref(store, path), cache_dir=cache_dir)
+        _storage.put_undo_for_path(store, path, cache_dir=cache_dir, refuse_outside=True)
     except Exception as exc:  # fail closed: no undo copy, no removal
         raise OSError(
             f"no undo copy of {path} ({type(exc).__name__}: {exc}); not removed"

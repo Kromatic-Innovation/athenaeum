@@ -286,14 +286,14 @@ class TestUndoCopyFailureKeepsTheContent:
     def test_correction_batch(
         self, tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr("athenaeum.corrections.put_undo", _no_undo)
+        monkeypatch.setattr("athenaeum.corrections.put_undo_for_path", _no_undo)
         root = _kind_kb(tmp_path, kind)
         batch = _file(root, "a.jsonl")
         assert retire_batch(_store(root), batch) is False
         assert batch.exists()
 
     def test_shape_rules(self, tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr("athenaeum.rules.put_undo", _no_undo)
+        monkeypatch.setattr("athenaeum.rules.put_undo_for_path", _no_undo)
         root = _kind_kb(tmp_path, kind)
         raw = _file(root, "a.jsonl")
         assert retire_compiled_raw_file(_store(root), raw, rule_tag="t@1") is False
@@ -304,7 +304,7 @@ class TestUndoCopyFailureKeepsTheContent:
     ) -> None:
         from athenaeum.retire import SKIP, run_retire_pass
 
-        monkeypatch.setattr("athenaeum.retire.put_undo", _no_undo)
+        monkeypatch.setattr("athenaeum.retire.put_undo_for_path", _no_undo)
         root = _kind_kb(tmp_path, kind)
         raw, entries = _auto_memory_root(root)
         report = run_retire_pass(entries, facade_for(root))
@@ -317,7 +317,7 @@ class TestUndoCopyFailureKeepsTheContent:
     ) -> None:
         from athenaeum.librarian import _remove_raw_with_undo
 
-        monkeypatch.setattr("athenaeum.storage.put_undo", _no_undo)
+        monkeypatch.setattr("athenaeum.storage.put_undo_for_path", _no_undo)
         root = _kind_kb(tmp_path, kind)
         raw = _file(root, "a.jsonl")
         with pytest.raises(OSError, match="no undo copy"):
