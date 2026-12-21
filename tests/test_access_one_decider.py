@@ -629,8 +629,8 @@ def test_the_defining_module_builds_a_system_caller_only_in_internal_listing() -
     calls = _system_calls_by_function(text)
     assert calls, "request_context.internal_listing no longer builds a system caller"
     stray = [(fn, line) for fn, line in calls if fn != "internal_listing"]
-    assert not stray, (
-        "request_context.py builds a system caller outside internal_listing: " + repr(stray)
+    assert not stray, "request_context.py builds a system caller outside internal_listing: " + repr(
+        stray
     )
 
 
@@ -986,7 +986,7 @@ def test_single_user_owner_reads_writes_and_performs_every_act(
     from athenaeum import access
     from athenaeum.access.acts import ACTS
     from athenaeum.access.authorization import OP_RIGHTS
-    from athenaeum.storage import load_config
+    from athenaeum.storage import as_store, load_config
     from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
 
     config = load_config(single_user_kb)
@@ -1002,7 +1002,7 @@ def test_single_user_owner_reads_writes_and_performs_every_act(
             name,
             cli,
             config=config,
-            store=single_user_kb,
+            store=as_store(single_user_kb),
             cache_dir=tmp_path / "cache",
         )
         assert verdict.allowed, (name, verdict)

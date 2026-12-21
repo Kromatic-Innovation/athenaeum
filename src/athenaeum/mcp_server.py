@@ -4705,7 +4705,7 @@ def create_server(
             tool,
             _act_caller(),
             config=_store_config,
-            store=_knowledge_root,
+            store=_server_store,
             cache_dir=cache_dir,
         )
         if not verdict.allowed:

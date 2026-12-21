@@ -2354,7 +2354,7 @@ def ingest_answers(
         from athenaeum import access as _access
 
         try:
-            cfg = _access.acts.load_gate_config(knowledge_root)
+            cfg = _access.acts.load_gate_config(store)
         except Exception as exc:  # noqa: BLE001 -- fail closed: apply nothing
             log.warning(
                 "ingest_answers: config under %s could not be loaded (%s: %s); "
@@ -2378,7 +2378,7 @@ def ingest_answers(
     from athenaeum import access as _access
 
     if not _access.acts.edit_permitted(
-        "ingest-answers", edit, config=cfg, store=knowledge_root
+        "ingest-answers", edit, config=cfg, store=store
     ):
         log.warning(
             "ingest_answers: the recorded actor of the edits to %s may not approve; "

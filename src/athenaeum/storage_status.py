@@ -102,7 +102,6 @@ def _readers(
 ) -> dict[str, Any]:
     """Who holds read on the vault *name*, from its declaration and the predicate."""
     declaration = load_store_declaration(root)
-    knowledge_path = store.directory()
     if declaration is None or isinstance(declaration, StoreDeclarationInvalid):
         return {
             "declaration": "none" if declaration is None else "invalid",
@@ -131,7 +130,7 @@ def _readers(
                     name,
                     "read",
                     config=config,
-                    store=knowledge_path,
+                    store=store,
                 ):
                     principals.append(key)
     return {
