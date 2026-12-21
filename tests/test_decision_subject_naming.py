@@ -59,7 +59,7 @@ def test_audit_record_carries_sources_and_item_names_them(tmp_path: Path) -> Non
         sources=[str(a), str(b)],
     )
     assert rec is not None and rec["sources"] == [str(a), str(b)]
-    items = list_pending_decisions(wiki)
+    items = list_pending_decisions(_wiki_store(wiki))
     (audit,) = [i for i in items if i["type"] == "audit"]
     titles = [s["title"] for s in audit["subjects"]]
     assert titles == ["Product Roadmap", "Roadmap Plan"]
@@ -93,7 +93,7 @@ def test_legacy_audit_record_recovers_pages_from_the_pending_merge(tmp_path: Pat
         "proposal_id": merge_id,
         "reason": "same thing",
     }
-    item = audit_to_decision(rec, resolver=SubjectResolver(wiki))
+    item = audit_to_decision(rec, resolver=SubjectResolver(_wiki_store(wiki)))
     assert {s["title"] for s in item["payload"]["subjects"]} == {
         "Product Roadmap",
         "Roadmap Plan",
@@ -102,12 +102,12 @@ def test_legacy_audit_record_recovers_pages_from_the_pending_merge(tmp_path: Pat
 
 def test_audit_unresolvable_falls_back_to_raw_id(tmp_path: Path) -> None:
     rec = {"id": "x", "tier": "T1", "verdict": "reject", "proposal_id": "abc", "reason": ""}
-    item = audit_to_decision(rec, resolver=SubjectResolver(_wiki(tmp_path)))
+    item = audit_to_decision(rec, resolver=SubjectResolver(_wiki_store(_wiki(tmp_path))))
     assert "subjects" not in item["payload"]
     assert "proposal abc" in item["summary"]
     # Missing page file: keeps the raw path as a (filename-derived) title.
     rec["sources"] = [str(tmp_path / "gone-page.md")]
-    item = audit_to_decision(rec, resolver=SubjectResolver(_wiki(tmp_path)))
+    item = audit_to_decision(rec, resolver=SubjectResolver(_wiki_store(_wiki(tmp_path))))
     (subject,) = item["payload"]["subjects"]
     assert subject["resolved"] is False
     assert subject["title"] == "gone-page"
@@ -126,7 +126,7 @@ def test_attribution_audit_resolves_uids_to_page_title_and_path(tmp_path: Path) 
         uids=["12345678", "ffffffff"],
     )
     assert rec is not None and rec["uids"] == ["12345678", "ffffffff"]
-    item = audit_to_decision(rec, resolver=SubjectResolver(wiki))
+    item = audit_to_decision(rec, resolver=SubjectResolver(_wiki_store(wiki)))
     first, second = item["payload"]["subjects"]
     assert (first["title"], first["path"]) == ("Alice Example", str(alice))
     # unknown uid keeps the raw id
@@ -153,7 +153,7 @@ def test_fold_widen_question_names_canonical_and_folded_pages(tmp_path: Path) ->
         question="Fold of 'roadmap' cannot auto-widen its 'x' coordinate — value?",
         description=f"Human-approved fold (proposal {merge_id}) into 'roadmap'.",
     )
-    item = question_to_decision(pq, resolver=SubjectResolver(wiki))
+    item = question_to_decision(pq, resolver=SubjectResolver(_wiki_store(wiki)))
     assert [s["title"] for s in item["payload"]["subjects"]] == [
         "Product Roadmap",
         "Old Roadmap Notes",
@@ -191,7 +191,7 @@ def test_retraction_names_the_canonical_page(tmp_path: Path) -> None:
     page = _page(wiki, "eeee5555-auth.md", "Auth Design")
     item = retraction_to_decision(
         {"id": "r", "canonical_slug": "auth", "retracted_ref": "src", "reason": ""},
-        resolver=SubjectResolver(wiki),
+        resolver=SubjectResolver(_wiki_store(wiki)),
     )
     assert item["payload"]["subjects"][0]["path"] == str(page)
     assert '"Auth Design"' in item["summary"]
@@ -202,7 +202,7 @@ def test_page_recompile_resolves_uid_when_outline_has_no_name(tmp_path: Path) ->
     page = _page(wiki, "ffff6666-big.md", "Big Page")
     item = page_recompile_plan_to_decision(
         {"id": "p", "uid": "ffff6666", "outline": {"group_count": 2, "page_chars": 9}},
-        resolver=SubjectResolver(wiki),
+        resolver=SubjectResolver(_wiki_store(wiki)),
     )
     assert "Big Page" in item["summary"] and str(page) in item["summary"]
     assert item["payload"]["subjects"][0]["title"] == "Big Page"

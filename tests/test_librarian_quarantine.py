@@ -287,7 +287,7 @@ def test_oversized_file_is_quarantined_after_n_runs(
     # Pending-decision listing surface (AC 5).
     pending = list_pending_quarantine(_kstore(root / "wiki"))
     assert len(pending) == 1
-    decisions = list_pending_decisions(root / "wiki")
+    decisions = list_pending_decisions(_kstore(root / "wiki"))
     assert any(d["type"] == "quarantine" for d in decisions)
 
 

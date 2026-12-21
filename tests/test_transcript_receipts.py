@@ -1466,7 +1466,7 @@ class TestGateFlagOffByteIdentical:
         lock_a = RunLock(tmp_path / "a")
         with lock_a:
             without_ledger = write_receipt_for_origin(
-                tmp_path / "wiki-a",
+                storage.resolve_store_arg(tmp_path / "wiki-a", "wiki_root").store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -1480,7 +1480,7 @@ class TestGateFlagOffByteIdentical:
         lock_b = RunLock(tmp_path / "b")
         with lock_b:
             with_ledger_flag_off = write_receipt_for_origin(
-                tmp_path / "wiki-b",
+                storage.resolve_store_arg(tmp_path / "wiki-b", "wiki_root").store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -1734,10 +1734,14 @@ class TestReceiptsRunStats:
         lock = RunLock(tmp_path)
         with lock:
             off = write_receipts_for_files(
-                tmp_path / "wiki_off", [member], config={}, projects_root=pr, lock=lock
+                storage.resolve_store_arg(tmp_path / "wiki_off", "wiki_root").store,
+                [member],
+                config={},
+                projects_root=pr,
+                lock=lock,
             )
             on = write_receipts_for_files(
-                tmp_path / "wiki_on",
+                storage.resolve_store_arg(tmp_path / "wiki_on", "wiki_root").store,
                 [member],
                 config={"librarian": {"transcript_receipts_enabled": True}},
                 projects_root=pr,
@@ -2287,24 +2291,25 @@ def test_receipt_ledger_readers_accept_a_store_or_a_path(
         origin_scope="s", memory_digest="d", channel="user-stated", recorded_at="2026-10-09"
     )
     with RunLock(tmp_path) as lock:
-        append_receipt(wiki, entry, lock=lock)
+        append_receipt(store, entry, lock=lock)
+    # The sealers hand these two a wiki path as well as a store.
     assert ledger_dir(*args, **kw) == wiki / "_transcript_receipts"
-    assert partition_path(*args, month="2026-10", **kw).name == "2026-10.jsonl"
-    assert list_ledger_names(*args, dirname="_transcript_receipts", **kw) == [
+    assert read_ledger_bytes(*args, name="_transcript_receipts/2026-10.jsonl", **kw)
+    # The rest take a store only.
+    assert partition_path(store, month="2026-10").name == "2026-10.jsonl"
+    assert list_ledger_names(store, dirname="_transcript_receipts") == [
         "_transcript_receipts/2026-10.jsonl"
     ]
-    assert read_ledger_bytes(*args, name="_transcript_receipts/2026-10.jsonl", **kw)
-    assert len(iter_receipts(*args, **kw)) == 1
+    assert len(iter_receipts(store)) == 1
 
 
 def test_receipt_ledger_reads_degrade_on_a_path_the_seam_refuses(
     store: Any, tmp_path: Path
 ) -> None:
-    from athenaeum.transcript_receipts import list_ledger_names, read_ledger_bytes
+    from athenaeum.transcript_receipts import read_ledger_bytes
 
     inside = tmp_path / "wiki" / "sub"
     inside.mkdir(parents=True)
     assert read_ledger_bytes(inside, "x.jsonl") is None
-    assert list_ledger_names(inside, "d") == []
     with pytest.raises(TypeError):
         read_ledger_bytes(name="x.jsonl")

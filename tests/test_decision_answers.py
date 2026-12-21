@@ -1673,7 +1673,7 @@ class TestApplyAudit:
         report = apply_decision_answers(_wiki_store(wiki_root))
         assert report.applied == 1
 
-        claims = read_resolution_claims(wiki_root)
+        claims = read_resolution_claims(_wiki_store(wiki_root))
         assert any(
             c.get("decision_id") == audit_id and c.get("decision_type") == "audit"
             for c in claims

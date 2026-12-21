@@ -972,12 +972,12 @@ def status(store: storage.StorageFacade) -> StatusInfo:
         from athenaeum.decisions import list_pending_decisions
 
         pending_items = list_pending_decisions(
-            wiki_root,
+            store,
             max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
             max_item_context_tokens=resolve_decisions_max_item_context_tokens(config),
         )
         decision_budget = budget_report(
-            wiki_root,
+            store,
             pending_items,
             items_per_day_max=resolve_decisions_budget_items_per_day_max(config),
             decision_minutes_p50_max=resolve_decisions_budget_decision_minutes_p50_max(

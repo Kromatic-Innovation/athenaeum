@@ -223,7 +223,7 @@ class TestStaleProposalsExcludedFromPendingListing:
 
         with RunLock(wiki_root.parent) as lock:
             revoke_resolution_claim(
-                wiki_root, "dec-coord-3", reason="answer reversed", lock=lock
+                store, "dec-coord-3", reason="answer reversed", lock=lock
             )
         marked = mark_proposals_stale_for_decision(
             store, "dec-coord-3", reason="resolution claim revoked"
@@ -630,7 +630,7 @@ class TestRatificationApprove:
         )
         apply_decision_answers(store, config=load_config(knowledge_root))
 
-        claims = read_resolution_claims(wiki_root)
+        claims = read_resolution_claims(store)
         matching = [
             c
             for c in claims

@@ -251,7 +251,7 @@ class TestProvenanceDistinguishable:
 
         raise_pending_question(pending, "Agent flag?", "standalone context")
 
-        decisions = list_pending_decisions(wiki)
+        decisions = list_pending_decisions(_store(wiki.parent))
         questions = [d for d in decisions if d["type"] == "question"]
         assert len(questions) == 2
         by_provenance = {d["payload"]["raised_by"]: d for d in questions}
@@ -448,7 +448,7 @@ class TestConfirmationRaiseAndSurface:
         pending = wiki / "_pending_questions.md"
         raise_pending_question(pending, "", "", kind="confirmation", **_CONFIRMATION_KWARGS)
 
-        decisions = list_pending_decisions(wiki)
+        decisions = list_pending_decisions(_store(wiki.parent))
         assert len(decisions) == 1
         item = decisions[0]
         assert item["type"] == "confirmation"
@@ -477,7 +477,7 @@ class TestConfirmationRaiseAndSurface:
             pending, "", "", kind="confirmation", **_CONFIRMATION_KWARGS
         )
 
-        decisions = list_pending_decisions(wiki)
+        decisions = list_pending_decisions(_store(wiki.parent))
         by_type = {}
         for d in decisions:
             by_type.setdefault(d["type"], []).append(d)

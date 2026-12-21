@@ -531,6 +531,7 @@ class TestFramingReachesTheRealReadPath:
     ) -> None:
         from athenaeum.answers import raise_pending_question
         from athenaeum.decisions import list_pending_decisions
+        from athenaeum.storage import facade_for
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
@@ -546,7 +547,9 @@ class TestFramingReachesTheRealReadPath:
             source=str(source),
         )
 
-        items = list_pending_decisions(wiki_root, max_item_context_tokens=1500)
+        items = list_pending_decisions(
+            facade_for(wiki_root.parent), max_item_context_tokens=1500
+        )
 
         assert items, "expected the raised question to reach the unified queue"
         for item in items:

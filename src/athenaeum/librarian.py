@@ -13118,9 +13118,11 @@ def _write_transcript_receipts(
                 )
             )
             return
+        _receipts_res = _wiki_res(ctx)
         stats = write_receipts_for_files(
-            _wiki_arg(ctx),
+            _receipts_res.store,
             auto_memory_files,
+            location=_receipts_res.location,
             config=ctx.config,
             projects_root=ctx.projects_root,
             lock=ctx.lock,
@@ -14031,7 +14033,12 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     if not ctx.dry_run:
         from athenaeum.decision_notify import maybe_notify
 
-        maybe_notify(_wiki_arg(ctx), ctx.config)
+        try:
+            _notify_res = _wiki_res(ctx)
+        except TypeError as exc:  # the notifier never breaks the tick (athenaeum#3919)
+            log.warning("decision notify: skipped after unexpected error: %s", exc)
+        else:
+            maybe_notify(_notify_res.store, ctx.config, location=_notify_res.location)
 
     # Issue athenaeum#2040: witness anchoring + off-machine mirror, BEFORE the
     # push so this run's own records are what gets pushed.

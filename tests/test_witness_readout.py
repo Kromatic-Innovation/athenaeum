@@ -48,6 +48,7 @@ import athenaeum_witness
 import pytest
 
 from athenaeum import witness_readout
+from athenaeum.storage import as_store
 from athenaeum.transcript_receipts import ReceiptEntry, append_receipt
 from athenaeum.witness_attestation import MISS_REASONS
 from athenaeum.witness_readout import (
@@ -149,7 +150,7 @@ def _receipt(
         transcript_origin=transcript_origin,
         transcript_entrypoint=transcript_entrypoint,
     )
-    append_receipt(wiki, entry, lock=_HeldLock())
+    append_receipt(as_store(wiki.parent), entry, lock=_HeldLock())
     return entry
 
 
@@ -1124,7 +1125,7 @@ class TestSupersededReceipts:
             witness_ref="pw-0123456789abcdef:8",
             day=12,
         )
-        current = lookup_receipt(world["wiki"], "raw/auto-memory", _digest(3))
+        current = lookup_receipt(world["store"], "raw/auto-memory", _digest(3))
         assert current is not None and current.channel == "witnessed"
 
         summary = build_readout(

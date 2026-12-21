@@ -145,12 +145,12 @@ def test_queue_depth_trend_counts_open_items() -> None:
     assert by_date["2026-10-06"] == 2
 
 
-def test_record_overflow_shapes_writes_on_breach(tmp_path: Path) -> None:
+def test_record_overflow_shapes_writes_on_breach(tmp_path: Path, store: Any) -> None:
     wiki_root = tmp_path / "wiki"
-    wiki_root.mkdir()
+    wiki_root.mkdir(exist_ok=True)
     pending = [{"type": "question"}, {"type": "question"}, {"type": "merge"}]
     rec = record_overflow_shapes(
-        wiki_root, breach_dims=["items_per_day"], pending_items=pending, now=_NOW
+        store, breach_dims=["items_per_day"], pending_items=pending, now=_NOW
     )
     assert rec is not None
     assert rec["breach_dims"] == ["items_per_day"]
@@ -479,25 +479,16 @@ def test_record_decision_answered_writes_under_a_store_opened_above_the_wiki(
 # -- the store seam of athenaeum#3919 (wave 0): a store or a path ---------
 
 
-def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
-    """The two ways a caller names one wiki: the open store, its path."""
-    return {"store": ((store,), {}), "path": ((wiki,), {})}
-
-
-@pytest.mark.parametrize("form", ["store", "path"])
-def test_budget_ledger_accepts_a_store_or_a_path(
-    store: Any, tmp_path: Path, form: str
-) -> None:
+def test_budget_ledger_takes_a_store(store: Any, tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    args, kw = _forms(store, wiki)[form]
     record_decision_answered(
-        *args, decision_id="d1", decision_type="merge", raised_at="2026-01-01T00:00:00Z", **kw
+        store, decision_id="d1", decision_type="merge", raised_at="2026-01-01T00:00:00Z"
     )
-    assert len(read_decision_budget_events(*args, **kw)) == 1
+    assert len(read_decision_budget_events(store)) == 1
     assert (wiki / "_decision_budget_events.jsonl").exists()
     report = budget_report(
-        *args,
+        store,
         pending_items=[],
         items_per_day_max=99,
         decision_minutes_p50_max=99,
@@ -505,18 +496,8 @@ def test_budget_ledger_accepts_a_store_or_a_path(
         item_age_p95_days_max=99,
         window_days=7,
         record_shapes=False,
-        **kw,
     )
     assert report["items_per_day_max"] == 99
-
-
-def test_budget_ledger_without_an_open_store_reads_the_path_it_was_given(tmp_path: Path) -> None:
-    wiki = tmp_path / "elsewhere"
-    wiki.mkdir()
-    record_decision_answered(
-        wiki, decision_id="d1", decision_type="merge", raised_at="2026-01-01T00:00:00Z"
-    )
-    assert len(read_decision_budget_events(wiki)) == 1
 
 
 def test_budget_ledger_refuses_no_store(store: Any) -> None:
@@ -526,18 +507,6 @@ def test_budget_ledger_refuses_no_store(store: Any) -> None:
         record_decision_answered(decision_id="d1", decision_type="merge", raised_at="")
     with pytest.raises(TypeError):
         budget_report(store)
-
-
-def test_record_decision_answered_never_raises_for_a_path_the_seam_refuses(
-    store: Any, tmp_path: Path
-) -> None:
-    inside = tmp_path / "wiki" / "sub"
-    inside.mkdir(parents=True)
-    record = record_decision_answered(
-        inside, decision_id="d1", decision_type="merge", raised_at="2026-01-01T00:00:00Z"
-    )
-    assert record["decision_id"] == "d1"
-    assert not (inside / "_decision_budget_events.jsonl").exists()
 
 
 def test_budget_report_with_an_events_path_override_needs_no_store(tmp_path: Path) -> None:

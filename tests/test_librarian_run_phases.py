@@ -57,6 +57,7 @@ from athenaeum.librarian import (
     unbatchable_knobs_enabled,
 )
 from athenaeum.provider import ProviderConfigError
+from athenaeum.storage import resolve_store_arg
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 from tests.test_rule_proposals import (
     _NOW,
@@ -1510,7 +1511,9 @@ class TestRunRuleProposalPhase:
         fake = _fake_client()
         with patch("athenaeum.librarian.build_llm_client", return_value=fake):
             _run_rule_proposal_phase(ctx)
-        decisions = list_pending_decisions(ctx.wiki_root)
+        decisions = list_pending_decisions(
+            resolve_store_arg(ctx.wiki_root, "wiki_root").store
+        )
         assert any(d["type"] == "proposed-rule" for d in decisions)
 
     def test_skipped_when_threshold_not_met_even_with_gate_on(
@@ -1526,7 +1529,9 @@ class TestRunRuleProposalPhase:
         assert ctx.rule_proposals_summary["threshold_crossed"] == 0
         assert ctx.rule_proposals_summary["proposed"] == 0
         assert fake.calls == []  # the model was never invoked
-        decisions = list_pending_decisions(ctx.wiki_root)
+        decisions = list_pending_decisions(
+            resolve_store_arg(ctx.wiki_root, "wiki_root").store
+        )
         assert all(d["type"] != "proposed-rule" for d in decisions)
 
     def test_deadline_already_expired_skips_phase(self, tmp_path: Path) -> None:
