@@ -105,29 +105,13 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-def _wiki_for(
+def _wiki_of(
     store: storage.StorageFacade,
-    wiki_store: storage.StoreArg | None,
-) -> tuple[Path, Any]:
-    """The wiki of a call: its directory, and what the readers that take it as a store get.
-
-    The wiki is the one given, else the resolved store's own ``wiki/``. The second item
-    is the store when the wiki is a store's default wiki (athenaeum#3919); a surface's
-    root stays its directory, because the store alone would drop that location.
-    """
-    if wiki_store is None:
-        return store.directory("wiki"), store
-    given = storage.resolve_store_arg(wiki_store, "wiki_root")
-    wiki = given.store.directory("wiki", location=given.location)
-    if given.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return wiki, given.store
-    return wiki, wiki
-
-
-def _wiki_of(wiki_store: storage.StoreArg) -> Path:
-    """The wiki directory *wiki_store* stands for (a store, or the wiki directory itself)."""
-    res = storage.resolve_store_arg(wiki_store, "wiki_root")
-    return res.store.directory("wiki", location=res.location)
+    wiki_store: storage.StorageFacade | None,
+    location: str | None,
+) -> Path:
+    """The wiki directory of a call: *wiki_store*'s wiki at *location*, else *store*'s own."""
+    return (store if wiki_store is None else wiki_store).directory("wiki", location=location)
 
 
 def _email_tokens(text: str) -> list[str]:
@@ -278,7 +262,7 @@ class _Walk:
 
 
 def _walk_email_handle(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     value: str,
     *,
     config: dict[str, Any] | None,
@@ -334,7 +318,7 @@ def _walk_email_handle(
 
 
 def _walk_email_fallback(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     value: str,
     *,
     registry_entities: dict[str, Any] | None = None,
@@ -358,7 +342,7 @@ def _walk_email_fallback(
     from athenaeum.registry import lookup_body_email
 
     if registry_entities is None:
-        registry_entities = corrections.load_registry(storage.as_store(store))
+        registry_entities = corrections.load_registry(store)
     uids = _registry_handle_matches(registry_entities, value)
     if not uids:
         uids = lookup_body_email(store, value, sidecar_cache=body_email_cache)
@@ -463,7 +447,7 @@ class ContactValueFact:
 
 
 def _assemble_contact_values(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     page_path: Path,
     page_fm: dict[str, Any],
     uid: str,
@@ -625,7 +609,7 @@ def _orphan_uid(handle: str, *, with_pii: bool) -> HandleResolution:
 
 
 def _locate_page(
-    wiki_store: storage.StoreArg,
+    wiki: Path,
     uid: str,
     *,
     entity_index: EntityIndex | None,
@@ -641,7 +625,6 @@ def _locate_page(
     from athenaeum.entity_index_cache import locate_entity_page
     from athenaeum.storage import content_reader_for
 
-    wiki = _wiki_of(wiki_store)
     return locate_entity_page(
         wiki,
         uid,
@@ -652,8 +635,8 @@ def _locate_page(
 
 
 def _finish(
-    store: storage.StoreArg,
-    wiki_store: storage.StoreArg,
+    store: storage.StorageFacade,
+    wiki: Path,
     handle: str,
     walk: _Walk,
     *,
@@ -695,7 +678,7 @@ def _finish(
     uid = walk.uid
     assert uid is not None  # a "resolved" walk always carries a uid
 
-    page_path = _locate_page(wiki_store, uid, entity_index=entity_index, cache_dir=cache_dir)
+    page_path = _locate_page(wiki, uid, entity_index=entity_index, cache_dir=cache_dir)
     if page_path is None:
         return _orphan_uid(handle, with_pii=with_pii)
 
@@ -801,9 +784,10 @@ def prepare_excluded_index(
 
 def resolve_handle_query(
     store: storage.StorageFacade,
-    wiki_store: storage.StoreArg | None,
+    wiki_store: storage.StorageFacade | None,
     query: str,
     *,
+    location: str | None = None,
     config: dict[str, Any] | None = None,
     with_pii: bool = False,
     usage_classes: Collection[str] | None = None,
@@ -827,7 +811,8 @@ def resolve_handle_query(
 
     Args:
         store: The knowledge base's store.
-        wiki_store: The compiled wiki directory; ``None`` is the store's own ``wiki/``.
+        wiki_store: The store whose wiki is read; ``None`` is *store*'s own ``wiki/``.
+        location: The wiki surface of *wiki_store*; ``None`` is its default wiki.
         query: The raw recall query string, exactly as the caller received it.
         config: Resolved ``athenaeum.yaml``, threaded to every ``pii``/
             ``storage`` call that needs it.
@@ -894,7 +879,7 @@ def resolve_handle_query(
     """
     from athenaeum import corrections
 
-    wiki, wiki_arg = _wiki_for(store, wiki_store)
+    wiki = _wiki_of(store, wiki_store, location)
     email_handle = _detect_email_handle(query)
     if email_handle is not None:
         from athenaeum import pii
@@ -926,7 +911,7 @@ def resolve_handle_query(
         )
         return _finish(
             store,
-            wiki_arg,
+            wiki,
             normalized,
             walk,
             config=config,
@@ -953,7 +938,7 @@ def resolve_handle_query(
     walk = _walk_registry_handle(uids)
     return _finish(
         store,
-        wiki_arg,
+        wiki,
         stripped,
         walk,
         config=config,
@@ -967,7 +952,7 @@ def resolve_handle_query(
 
 
 def _batch_entity_index(
-    wiki_store: storage.StoreArg, cache_dir: Path | None, *, reader: ContentReader
+    wiki: Path, cache_dir: Path | None, *, reader: ContentReader
 ) -> EntityIndex:
     """The wiki entity index for one batch (issue athenaeum#3786).
 
@@ -975,7 +960,6 @@ def _batch_entity_index(
     the single-handle path falls back to when a uid's filename does not settle
     it), a full scan otherwise.
     """
-    wiki = _wiki_of(wiki_store)
     if cache_dir is not None:
         from athenaeum.entity_index_cache import load_entity_index
 
@@ -987,9 +971,10 @@ def _batch_entity_index(
 
 def resolve_handles(
     store: storage.StorageFacade,
-    wiki_store: storage.StoreArg | None,
+    wiki_store: storage.StorageFacade | None,
     handles: Iterable[str],
     *,
+    location: str | None = None,
     config: dict[str, Any] | None = None,
     with_pii: bool = False,
     usage_classes: Collection[str] | None = None,
@@ -1025,7 +1010,7 @@ def resolve_handles(
     from athenaeum import corrections
     from athenaeum.storage import content_reader_for
 
-    wiki, wiki_arg = _wiki_for(store, wiki_store)
+    wiki = _wiki_of(store, wiki_store, location)
     reader = content_reader_for(wiki.parent)
     excluded_index: ExcludedRecordIndex | None = None
     registry_entities: dict[str, Any] | None = None
@@ -1038,13 +1023,14 @@ def resolve_handles(
         if registry_entities is None:
             registry_entities = corrections.load_registry(store)
         if entity_index is None:
-            entity_index = _batch_entity_index(wiki_arg, cache_dir, reader=reader)
+            entity_index = _batch_entity_index(wiki, cache_dir, reader=reader)
         yield (
             handle,
             resolve_handle_query(
                 store,
-                wiki_arg,
+                wiki_store,
                 handle,
+                location=location,
                 config=config,
                 with_pii=with_pii,
                 usage_classes=usage_classes,

@@ -435,7 +435,7 @@ class TestCoordinateResearcherDefers:
         _queue_coordinate_item(kstore, wiki_root, id_a="ghost-a", id_b="ghost-b")
 
         resolution = coordinate_request_researcher(
-            list_pending_decisions(kstore)[0], wiki_root
+            list_pending_decisions(kstore)[0], kstore
         )
         assert resolution is None
 

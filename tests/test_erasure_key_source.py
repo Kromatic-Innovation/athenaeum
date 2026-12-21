@@ -437,7 +437,7 @@ def test_handle_resolution_reads_the_key_from_the_configured_path(tmp_path: Path
     (knowledge / "wiki").mkdir(parents=True)
     _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
     result = identity_resolution.resolve_handle_query(
-        as_store(knowledge), knowledge / "wiki", "ada@example.org", config=config, cache_dir=cache
+        as_store(knowledge), as_store(knowledge), "ada@example.org", config=config, cache_dir=cache
     )
     assert result is not None
     assert named.is_file()
@@ -453,10 +453,10 @@ def test_handle_resolution_with_a_refused_key_source_reads_no_key_and_makes_none
     (knowledge / "wiki").mkdir(parents=True)
     _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
     refused = identity_resolution.resolve_handle_query(
-        as_store(knowledge), knowledge / "wiki", "ada@example.org", config=config, cache_dir=cache
+        as_store(knowledge), as_store(knowledge), "ada@example.org", config=config, cache_dir=cache
     )
     uncached = identity_resolution.resolve_handle_query(
-        as_store(knowledge), knowledge / "wiki", "ada@example.org", config=config
+        as_store(knowledge), as_store(knowledge), "ada@example.org", config=config
     )
     assert refused is not None and uncached is not None
     assert refused.to_dict() == uncached.to_dict()  # answered, from the uncached scan

@@ -470,9 +470,10 @@ def cmd_resolve_handles(args: argparse.Namespace) -> int:
     # before when the storage configuration is invalid.
     store = read_store(lambda: facade_for(knowledge_root, cfg), None)
 
+    read_store_arg = storage.as_store(knowledge_root) if store is None else store
     for handle, resolution in identity_resolution.resolve_handles(
-        storage.as_store(knowledge_root) if store is None else store,
-        wiki_root if store is None else store,
+        read_store_arg,
+        read_store_arg,
         handles,
         config=cfg,
         with_pii=bool(getattr(args, "include_sensitive", False)),
@@ -594,7 +595,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     include_sensitive = bool(getattr(args, "include_sensitive", False))
     handle_resolution = identity_resolution.resolve_handle_query(
         view_store,
-        wiki_arg,
+        view_store,
         args.query,
         config=cfg,
         with_pii=include_sensitive,
