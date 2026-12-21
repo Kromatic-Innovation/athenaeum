@@ -156,7 +156,7 @@ class TestStartupChoice:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            raw_root=corpus / "raw", wiki_root=corpus / "wiki", cache_dir=corpus.parent / "cache"
+            store=corpus / "raw", wiki_store=corpus / "wiki", cache_dir=corpus.parent / "cache"
         )
         assert server.identity_provider_name == "local"  # type: ignore[attr-defined]
         import asyncio
@@ -170,8 +170,8 @@ class TestStartupChoice:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            raw_root=corpus / "raw",
-            wiki_root=corpus / "wiki",
+            store=corpus / "raw",
+            wiki_store=corpus / "wiki",
             cache_dir=corpus.parent / "cache",
             serve_auth=_serve_auth(),
             jwks_http_client=issuer.http_client(),
@@ -184,8 +184,8 @@ class TestVerifiedTokensOnly:
         from athenaeum.mcp_server import create_server
 
         server = create_server(
-            raw_root=corpus / "raw",
-            wiki_root=corpus / "wiki",
+            store=corpus / "raw",
+            wiki_store=corpus / "wiki",
             cache_dir=corpus.parent / "cache",
             serve_auth=_serve_auth(),
             jwks_http_client=issuer.http_client(),

@@ -56,9 +56,9 @@ def intake(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
                 root / RAW,
                 "Riley prefers terse status updates.",
                 "e2e-session",
-                wiki_root=root / WIKI,
+                wiki_store=root / WIKI,
                 config=config,
-                knowledge_root=root,
+                knowledge_store=root,
             )
             store.raw.put(
                 "dropped/20261101T120000Z-aabbccdd.md", b"---\nsource: drop\n---\nDropped fact.\n"

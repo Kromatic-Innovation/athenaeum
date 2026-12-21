@@ -270,17 +270,17 @@ def _read_text(path: Path | str) -> str:
     return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _pages_at_uid(
-    store: storage.StoreArg | None,
-    uid: str,
-    *,
-    wiki_root: storage.LegacyWikiRoot = None,
-) -> list[Path]:
-    """Every page of the store whose file stem is the uid or ``<uid>-<slug>``."""
+def _pages_at_uid(store: storage.StoreArg, uid: str) -> list[Path]:
+    """Every page of the store whose file stem is the uid or ``<uid>-<slug>``.
+
+    *store* is the store, or the wiki folder a caller holds (a mounted surface folder
+    from ``resolve_mounts``, for which no store is held); a folder resolves as a
+    ``wiki_root`` would.
+    """
     found: list[Path] = []
     try:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        root = storage.legacy_path(res, "wiki_root")
+        res = storage.resolve_store_arg(store, "wiki_root")
+        root = res.store.directory("wiki", location=res.location)
         for meta in storage.dir_view(root).pages.list(hidden=True):
             name = meta.key.name
             parts = name.split("/")

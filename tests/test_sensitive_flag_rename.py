@@ -79,7 +79,7 @@ def _server(knowledge: Path):
 
     raw = knowledge / "raw"
     raw.mkdir(parents=True, exist_ok=True)
-    return create_server(raw_root=raw, wiki_root=knowledge / "wiki", config=EXCLUDED_CONFIG)
+    return create_server(store=raw, wiki_store=knowledge / "wiki", config=EXCLUDED_CONFIG)
 
 
 def _tool(server, name: str):

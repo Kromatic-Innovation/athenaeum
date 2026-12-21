@@ -112,7 +112,7 @@ def _mcp_strings(tmp_path: Path, profile: str) -> Iterator[tuple[str, str]]:
         kwargs["remote_policy"] = build_remote_policy(profile="remote")
     with acting_as(RequestContext.system("cli")):
         server = create_server(
-            raw_root=root / "raw", wiki_root=root / "wiki", cache_dir=root / "cache", **kwargs
+            store=root / "raw", wiki_store=root / "wiki", cache_dir=root / "cache", **kwargs
         )
         tools = asyncio.run(server.list_tools())
     assert tools, "no tools served"

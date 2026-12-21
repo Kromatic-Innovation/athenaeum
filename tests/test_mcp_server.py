@@ -891,7 +891,7 @@ class TestRemember:
         wiki.mkdir()
         # "../wiki" is sanitized to "wiki", writing to raw/wiki/ (not the
         # actual wiki root) — safely contained inside raw/
-        result = remember_write(raw, "content", source="../wiki", wiki_root=wiki)
+        result = remember_write(raw, "content", source="../wiki", wiki_store=wiki)
         assert "Saved" in result
         assert (raw / "wiki").is_dir()
 
@@ -1193,7 +1193,7 @@ class TestCreateServer:
         wiki = tmp_path / "wiki"
         raw.mkdir()
         wiki.mkdir()
-        server = create_server(raw_root=raw, wiki_root=wiki)
+        server = create_server(store=raw, wiki_store=wiki)
         assert server is not None
 
     def test_import_error_without_fastmcp(
@@ -1213,7 +1213,7 @@ class TestCreateServer:
 
             with pytest.raises(ImportError, match="FastMCP is required"):
                 mod.create_server(
-                    raw_root=tmp_path / "raw", wiki_root=tmp_path / "wiki"
+                    store=tmp_path / "raw", wiki_store=tmp_path / "wiki"
                 )
         finally:
             if saved is not None:
@@ -1236,7 +1236,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         wiki = tmp_path / "wiki"
         raw.mkdir()
         wiki.mkdir()
-        return create_server(raw_root=raw, wiki_root=wiki), wiki
+        return create_server(store=raw, wiki_store=wiki), wiki
 
     def _get_fn(self, server, name: str):
         import asyncio
@@ -1274,7 +1274,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server
 
-        server = create_server(raw_root=raw, wiki_root=wiki)
+        server = create_server(store=raw, wiki_store=wiki)
         recall_fn = self._get_fn(server, "recall")
         assert "zzz-deployment-only-type" in recall_fn.__doc__
 
@@ -1297,7 +1297,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server
 
-        server = create_server(raw_root=raw, wiki_root=wiki)
+        server = create_server(store=raw, wiki_store=wiki)
         recall_fn = self._get_fn(server, "recall")
         assert recall_fn is not None
 
@@ -1316,7 +1316,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server
 
-        server = create_server(raw_root=raw, wiki_root=wiki)
+        server = create_server(store=raw, wiki_store=wiki)
         schema_fn = self._get_fn(server, "entity_schema")
         result = schema_fn()
 
@@ -1349,7 +1349,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server, recall_search
 
-        server = create_server(raw_root=raw, wiki_root=wiki)
+        server = create_server(store=raw, wiki_store=wiki)
         schema_fn = self._get_fn(server, "entity_schema")
         schema_result = schema_fn()
         by_name = {c["name"]: c for c in schema_result["classes"]}
@@ -1449,7 +1449,7 @@ class TestPendingQuestionMCPTools:
         wiki = tmp_path / "wiki"
         raw.mkdir()
         wiki.mkdir()
-        server = create_server(raw_root=raw, wiki_root=wiki)
+        server = create_server(store=raw, wiki_store=wiki)
 
         # FastMCP exposes tools via `get_tool(name)` (async). We only care
         # that both names resolve without raising.
@@ -1490,7 +1490,7 @@ class TestPendingQuestionMCPTools:
             "**Description**: d\n",
             encoding="utf-8",
         )
-        server = create_server(raw_root=raw, wiki_root=wiki)
+        server = create_server(store=raw, wiki_store=wiki)
 
         async def _run() -> dict:
             tool = await server.get_tool("list_pending_decisions")
@@ -1635,8 +1635,8 @@ class TestRecallUncompiledClaudeSessionNotes:
         monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
         knowledge, wiki, raw, cache = self._init_knowledge(tmp_path)
         server = create_server(
-            raw_root=raw,
-            wiki_root=wiki,
+            store=raw,
+            wiki_store=wiki,
             search_backend="fts5",
             cache_dir=cache,
             transport=transport,
@@ -1670,7 +1670,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         from athenaeum.mcp_server import create_server
 
         _k, wiki, raw, _c = self._init_knowledge(tmp_path)
-        server = create_server(raw_root=raw, wiki_root=wiki)
+        server = create_server(store=raw, wiki_store=wiki)
         tool = asyncio.run(server.get_tool("remember"))
         desc = (tool.description or "") + json.dumps(tool.parameters)
         assert "manual" not in desc
@@ -1919,8 +1919,8 @@ class TestRecallUncompiledClaudeSessionNotes:
         )
 
         server = create_server(
-            raw_root=raw,
-            wiki_root=wiki,
+            store=raw,
+            wiki_store=wiki,
             search_backend="fts5",
             cache_dir=cache,
             indexed_roots=startup_indexed_roots,
@@ -2279,7 +2279,7 @@ class TestAllMcpToolWrappers:
         wiki = tmp_path / "wiki"
         raw.mkdir(exist_ok=True)
         wiki.mkdir(exist_ok=True)
-        return create_server(raw_root=raw, wiki_root=wiki, cache_dir=cache_dir)
+        return create_server(store=raw, wiki_store=wiki, cache_dir=cache_dir)
 
     def _registered_names(self, server) -> list[str]:
         import asyncio
@@ -2482,7 +2482,7 @@ class TestToolAnnotations:
         wiki = tmp_path / "wiki"
         raw.mkdir()
         wiki.mkdir()
-        return create_server(raw_root=raw, wiki_root=wiki)
+        return create_server(store=raw, wiki_store=wiki)
 
     def _tools_by_name(self, server) -> dict:
         import asyncio
@@ -2632,7 +2632,7 @@ def _registered_tool_names(tmp_path: Path) -> set[str]:
     wiki = tmp_path / "wiki"
     raw.mkdir()
     wiki.mkdir()
-    server = create_server(raw_root=raw, wiki_root=wiki)
+    server = create_server(store=raw, wiki_store=wiki)
 
     async def _run() -> set[str]:
         return {t.name for t in await server.list_tools()}
@@ -3500,9 +3500,9 @@ class TestRememberWriteOpensTheConfiguredStore:
             result = mcp_server.remember_write(
                 root / "raw",
                 "Riley prefers terse status updates.",
-                wiki_root=root / "wiki",
+                wiki_store=root / "wiki",
                 config=config,
-                knowledge_root=root,
+                knowledge_store=root,
             )
         assert result.startswith("Saved to ")
         assert [p for p in (root / "raw").rglob("*") if p.is_file()] == []

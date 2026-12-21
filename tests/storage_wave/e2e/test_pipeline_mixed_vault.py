@@ -49,9 +49,9 @@ def test_routed_field_round_trips_through_remember_with_nothing_on_disk(tmp_path
                 root / "raw",
                 "---\ntype: contact\nemail: riley@example.invalid\n---\nRiley.\n",
                 "e2e-session",
-                wiki_root=root / "wiki",
+                wiki_store=root / "wiki",
                 config=CONFIG,
-                knowledge_root=root,
+                knowledge_store=root,
             )
 
     with guard.active():

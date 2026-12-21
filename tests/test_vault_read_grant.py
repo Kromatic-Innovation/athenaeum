@@ -151,8 +151,8 @@ class _Served:
             ip, "request_principal", lambda provider, access_token, *, config=None: self.principal
         )
         server = create_server(
-            raw_root=knowledge / "raw",
-            wiki_root=knowledge / "wiki",
+            store=knowledge / "raw",
+            wiki_store=knowledge / "wiki",
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
             serve_auth=_serve_auth(),
@@ -362,8 +362,8 @@ class TestUnchangedWithoutAServedProcess:
         from athenaeum.mcp_server import create_server
 
         return create_server(
-            raw_root=knowledge / "raw",
-            wiki_root=knowledge / "wiki",
+            store=knowledge / "raw",
+            wiki_store=knowledge / "wiki",
             cache_dir=knowledge.parent / "cache",
             config=CONFIG,
         )

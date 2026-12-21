@@ -647,8 +647,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # (issue athenaeum#2383).
     try:
         server = create_server(
-            raw_root=raw_root,
-            wiki_root=wiki_root,
+            store=raw_root,
+            wiki_store=wiki_root,
             search_backend=backend,
             cache_dir=cache_dir,
             indexed_roots=indexed_roots,

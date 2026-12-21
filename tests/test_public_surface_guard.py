@@ -283,7 +283,7 @@ class TestExtractorFidelity:
 
         (tmp_path / "wiki").mkdir()
         (tmp_path / "raw").mkdir()
-        server = create_server(raw_root=tmp_path / "raw", wiki_root=tmp_path / "wiki")
+        server = create_server(store=tmp_path / "raw", wiki_store=tmp_path / "wiki")
 
         listed = server.list_tools()
         if inspect.isawaitable(listed):

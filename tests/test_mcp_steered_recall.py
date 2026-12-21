@@ -189,8 +189,8 @@ def _capture_served_text(knowledge: Path, cache_dir: Path) -> dict[str, str]:
     from athenaeum.mcp_server import create_server
 
     server = create_server(
-        raw_root=knowledge / "raw",
-        wiki_root=knowledge / "wiki",
+        store=knowledge / "raw",
+        wiki_store=knowledge / "wiki",
         cache_dir=cache_dir,
     )
     return {
@@ -221,8 +221,8 @@ def _server(corpus_root: Path, **kwargs: object):
     from athenaeum.mcp_server import create_server
 
     return create_server(
-        raw_root=corpus_root / "raw",
-        wiki_root=corpus_root / "wiki",
+        store=corpus_root / "raw",
+        wiki_store=corpus_root / "wiki",
         cache_dir=corpus_root.parent / "cache",
         **kwargs,
     )

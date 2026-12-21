@@ -211,7 +211,7 @@ def test_serve_accepts_a_knowledge_raw_path_inside_raw(
     captured = _fake_server(monkeypatch)
 
     assert main(["serve", "--path", str(root)]) == 0
-    assert captured["raw_root"] == (raw / "sub").resolve()
+    assert captured["store"] == (raw / "sub").resolve()
 
 
 @pytest.mark.parametrize("where", ["outside", "wiki", "root"])

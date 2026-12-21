@@ -257,8 +257,8 @@ def _server(corpus_root: Path, **kwargs: object):
     from athenaeum.mcp_server import create_server
 
     return create_server(
-        raw_root=corpus_root / "raw",
-        wiki_root=corpus_root / "wiki",
+        store=corpus_root / "raw",
+        wiki_store=corpus_root / "wiki",
         cache_dir=corpus_root.parent / "cache",
         config=EXCLUDED_CONFIG,
         **kwargs,
