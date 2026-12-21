@@ -601,6 +601,8 @@ def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
         store = None
         if mode == "facade":
             store = open_store(c, kb, create=True, cache_dir=base / "cache")
+            # athenaeum#3919: the off-corpus guard reads this store's directory.
+            assert store.directory() == kb
         if store is not None:
             store.pages.put("notes/a.md", b"x\n", location="archive")
         else:
