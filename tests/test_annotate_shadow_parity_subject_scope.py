@@ -21,6 +21,7 @@ from athenaeum.cluster_comparator import candidate_pairs, page_from_auto_memory_
 from athenaeum.comparator import DEFAULT_REGISTRY, gate1_separator_relations
 from athenaeum.dimensions import Relation
 from athenaeum.shadow_parity import load_parity_cases, materialise_members
+from athenaeum.storage import dir_view
 from tests.reader_support import reader_over
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -233,7 +234,7 @@ class TestGate1ReachabilityOnTheAnnotatedFixture:
             with tempfile.TemporaryDirectory() as tmp:
                 for case in cases:
                     members = materialise_members(
-                        case, Path(tmp) / case.case_id, reader=reader_over(Path(tmp))
+                        case, dir_view(Path(tmp) / case.case_id), reader=reader_over(Path(tmp))
                     )
                     for member_a, member_b in candidate_pairs(members):
                         page_a = page_from_auto_memory_file(member_a)

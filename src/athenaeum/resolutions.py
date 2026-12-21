@@ -66,8 +66,10 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
@@ -1010,15 +1012,17 @@ def _read_member_meta(am: AutoMemoryFile) -> tuple[dict[str, Any] | None, str]:
 
 
 def _build_sibling_index(
-    scope_dir: Path, exclude: Path | None = None
+    open_scope: Callable[[], storage.DirView], exclude: Path | None = None
 ) -> dict[str, str]:
-    """Parse every ``*.md`` in ``scope_dir`` once → ``slug → description`` map.
+    """Parse every ``*.md`` in the scope directory once → ``slug → description`` map.
 
     Issue athenaeum#175: extracted from :func:`_resolve_wikilinks` so the same
     index can serve every conflict in a single resolver invocation.
     Previously the scope dir was re-globbed and every sibling's
     frontmatter re-parsed per-member-per-conflict — O(N·M·K). Now
-    built once per (scope_dir, exclude) and threaded through.
+    built once per (scope_dir, exclude) and threaded through. ``open_scope``
+    opens the view over the scope directory; a refusal to open it reads as an
+    unreadable directory, like any other member read error.
 
     ``exclude``, when supplied, identifies a sibling to skip (used by
     the resolver to avoid echoing a member's own description back when
@@ -1028,9 +1032,11 @@ def _build_sibling_index(
     """
     sibling_index: dict[str, str] = {}
     try:
+        scope_view = open_scope()
+        scope_dir = scope_view.root
         siblings = [
             scope_dir / m.key.name
-            for m in storage.dir_view(scope_dir).files.list("", recursive=False, pattern="*.md")
+            for m in scope_view.files.list("", recursive=False, pattern="*.md")
         ]
     except _MEMBER_IO_ERRORS:
         return sibling_index
@@ -1072,7 +1078,7 @@ def _build_sibling_index(
 
 def _resolve_wikilinks(
     body: str,
-    scope_dir: Path,
+    open_scope: Callable[[], storage.DirView],
     self_path: Path,
     sibling_index: dict[str, str] | None = None,
 ) -> list[tuple[str, str]]:
@@ -1080,8 +1086,8 @@ def _resolve_wikilinks(
 
     One hop only — no recursion. Targets are looked up against
     ``sibling_index`` when supplied, otherwise a fresh index is built
-    by scanning ``scope_dir`` for sibling ``*.md`` (legacy path; kept
-    so direct callers without the per-call cache still work). Missing
+    by scanning the scope directory (opened by ``open_scope``) for sibling ``*.md``
+    (legacy path; kept so direct callers without the per-call cache still work). Missing
     targets are omitted silently. ``self_path`` is excluded so a memory
     linking to itself doesn't echo its own description back. Wikilinks
     that point at a memory in a different scope dir (i.e. not present
@@ -1102,7 +1108,7 @@ def _resolve_wikilinks(
     if not slugs:
         return []
     if sibling_index is None:
-        sibling_index = _build_sibling_index(scope_dir, exclude=self_path)
+        sibling_index = _build_sibling_index(open_scope, exclude=self_path)
     out: list[tuple[str, str]] = []
     for slug in slugs:
         if slug in sibling_index:
@@ -1345,11 +1351,13 @@ def _build_user_message(
             cache_key = (am.path.parent, am.path)
             cached_index = sibling_index_cache.get(cache_key)
             if cached_index is None:
-                cached_index = _build_sibling_index(am.path.parent, exclude=am.path)
+                cached_index = _build_sibling_index(
+                    partial(storage.dir_view, am.path.parent), exclude=am.path
+                )
                 sibling_index_cache[cache_key] = cached_index
             link_targets = _resolve_wikilinks(
                 link_search_space,
-                am.path.parent,
+                partial(storage.dir_view, am.path.parent),
                 am.path,
                 sibling_index=cached_index,
             )

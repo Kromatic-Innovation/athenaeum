@@ -1354,7 +1354,7 @@ def _route_merged_entry_write(
     text: str,
     *,
     store: storage.StorageFacade,
-    wiki_root: Path,
+    wiki_view: storage.DirView,
     config: dict[str, Any] | None,
     erasure_class_slugs: set[str],
 ) -> Path | None:
@@ -1367,7 +1367,7 @@ def _route_merged_entry_write(
     git is the same leak as a quote" (that function's docstring).
 
     **Refusal (operator ruling, athenaeum#3526).** When off-corpus IS configured,
-    a tainted page is written there instead of under ``wiki_root`` and this
+    a tainted page is written there instead of under *wiki_view*'s folder and this
     function returns ``None`` -- nothing lands in the ordinary corpus. When it is
     NOT configured the page is refused: the storage seam raises
     :class:`athenaeum.storage.ErasureRouteRefused`, nothing is written, and the
@@ -1375,16 +1375,16 @@ def _route_merged_entry_write(
     ``erasure-taint-not-routed`` warning) is removed. The choice of location is the
     seam's (:func:`athenaeum.storage.route_erasure_class_write`), not this writer's.
 
-    Returns the path written under ``wiki_root``, or ``None`` when the page
+    Returns the path written under *wiki_view*'s folder, or ``None`` when the page
     was routed off-corpus instead (so callers can log accordingly). Raises
     :class:`athenaeum.storage.ErasureRouteRefused` for a tainted page with
     off-corpus unconfigured.
     """
     from athenaeum.erasure import classify_inference_taint
 
-    # The store is the knowledge root's. *wiki_root* stays a path: a compile-as-of write goes
-    # to a scratch directory that may lie inside the store, which a wiki_root conversion would
-    # refuse (transition seam rule 5).
+    # The store is the knowledge root's. *wiki_view* is a view over a folder: a compile-as-of
+    # write goes to a scratch directory that may lie inside the store, which a wiki_root
+    # conversion would refuse (transition seam rule 5).
     knowledge_path = store.directory()
     tainted = classify_inference_taint(text, erasure_class_slugs=erasure_class_slugs)
     if tainted:
@@ -1408,10 +1408,10 @@ def _route_merged_entry_write(
         )
         return None
 
-    page_path = wiki_root / entry.filename
+    page_path = wiki_view.root / entry.filename
     # Issue athenaeum#2621: a compiled entry never lands on a read-only surface.
     require_writable_paths([page_path], knowledge_path, config, op="merge")
-    dir_view(wiki_root).pages.put(entry.filename, text.encode("utf-8"))
+    wiki_view.pages.put(entry.filename, text.encode("utf-8"))
     return page_path
 
 
@@ -1638,7 +1638,8 @@ def merge_clusters_to_wiki(
             "merge-write", total=len(entries), interval_s=heartbeat_interval
         )
         write_heartbeat.start()
-        dir_view(wiki_root).ensure_dir()
+        wiki_view = dir_view(wiki_root)
+        wiki_view.ensure_dir()
         # Issue athenaeum#1116 AC1: the set of slugs a tainted ``## Inference``
         # basis is checked against, seeded from current off-corpus store
         # membership and grown in-run as entries get routed off-corpus below.
@@ -1655,7 +1656,7 @@ def merge_clusters_to_wiki(
                     entry,
                     text,
                     store=store,
-                    wiki_root=wiki_root,
+                    wiki_view=wiki_view,
                     config=resolved_config,
                     erasure_class_slugs=erasure_class_slugs,
                 )
@@ -1705,7 +1706,7 @@ def merge_clusters_to_wiki(
 def compile_as_of(
     store: storage.StorageFacade,
     as_of: date,
-    out_dir: Path,
+    out_view: storage.DirView,
     *,
     config: dict[str, Any] | None = None,
 ) -> list[MergedWikiEntry]:
@@ -1750,7 +1751,8 @@ def compile_as_of(
     Args:
         knowledge_root: Root of the knowledge directory.
         as_of: The historical date to recompile as of (inclusive upper bound).
-        out_dir: Scratch directory to write the recompiled wiki into. MUST NOT
+        out_view: View over the scratch directory to write the recompiled wiki into
+            (``storage.dir_view(path)``). The directory MUST NOT
             be the live ``wiki/`` directory — a :class:`ValueError` is raised
             if it is.
         config: Optional resolved config dict.
@@ -1760,7 +1762,7 @@ def compile_as_of(
     """
     knowledge_root = store.directory()
     resolved_config = config if config is not None else load_config(knowledge_root)
-    out_dir = local.probe(out_dir.expanduser()).resolved
+    out_dir = local.probe(out_view.root.expanduser()).resolved
     live_wiki = local.probe((knowledge_root / "wiki").expanduser()).resolved
     if out_dir == live_wiki:
         raise ValueError(
@@ -1773,7 +1775,7 @@ def compile_as_of(
     # the directory lies inside its locations; one outside them is a plain export
     # (athenaeum#3861).
     with open_store_scope(knowledge_root, resolved_config):
-        dir_view(out_dir).ensure_dir()
+        out_view.ensure_dir()
         return merge_clusters_to_wiki(
             store,
             config=resolved_config,

@@ -71,7 +71,7 @@ from pathlib import Path
 
 from athenaeum._cli_shared import read_store
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import facade_for
+from athenaeum.storage import content_reader_for, facade_for
 from athenaeum.storage import local as _local_storage
 
 
@@ -345,7 +345,9 @@ def cmd_shadow_parity(args: argparse.Namespace) -> int:
         workdir = scratch.path
 
         if args.dry_run:
-            projection = shadow_parity.project_shadow_parity(cases, workdir=workdir)
+            projection = shadow_parity.project_shadow_parity(
+                cases, workdir=workdir, reader=content_reader_for(workdir)
+            )
             if args.json:
                 sys.stdout.write(json.dumps(projection.to_dict()) + "\n")
             else:

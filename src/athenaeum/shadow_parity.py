@@ -98,6 +98,7 @@ from athenaeum.provider import resolve_max_tokens
 from athenaeum.shadow_linkage import _get_git_sha, _get_version
 from athenaeum.storage import (
     ConflictError,
+    DirView,
     RunLock,
     content_reader_for,
     dir_view,
@@ -218,11 +219,11 @@ def load_parity_cases(path: Path, *, source: str = "") -> list[ParityCase]:
 
 
 def materialise_members(
-    case: ParityCase, dest_dir: Path, *, reader: ContentReader
+    case: ParityCase, scratch: DirView, *, reader: ContentReader
 ) -> list[AutoMemoryFile]:
-    """Write *case*'s members to disk under *dest_dir* and return the
-    resolved :class:`~athenaeum.models.AutoMemoryFile` list, each reading its
-    body back through *reader* (athenaeum#3486; *dest_dir* must be a path the
+    """Write *case*'s members to disk under the folder *scratch* is a view over and
+    return the resolved :class:`~athenaeum.models.AutoMemoryFile` list, each reading its
+    body back through *reader* (athenaeum#3486; the folder must be a path the
     reader's store classifies).
 
     This is the ONE copy of the eval suites' ``_materialise_members`` shape
@@ -236,7 +237,7 @@ def materialise_members(
     through the real intake frontmatter shape (``---\\n<k: v>\\n---\\n<body>\\n``)
     rather than the dataclass alone.
     """
-    scratch = dir_view(dest_dir)
+    dest_dir = scratch.root
     scratch.ensure_dir()
     members: list[AutoMemoryFile] = []
     for spec in case.members:
@@ -674,6 +675,7 @@ def project_shadow_parity(
     *,
     config: dict[str, Any] | None = None,
     workdir: Path,
+    reader: ContentReader,
 ) -> ParityProjection:
     """Size a :func:`run_shadow_parity` run over *cases* with ZERO client calls.
 
@@ -731,7 +733,6 @@ def project_shadow_parity(
         config,
     )
 
-    reader = content_reader_for(workdir)
     pairable_cluster_count = 0
     projected_detector_calls = 0
     projected_comparator_calls = 0
@@ -740,7 +741,7 @@ def project_shadow_parity(
 
     for case in cases:
         dest_dir = _case_scope_dir(workdir, case)
-        members = materialise_members(case, dest_dir, reader=reader)
+        members = materialise_members(case, dir_view(dest_dir), reader=reader)
 
         pair_count = planned_pair_count(members)
         projected_comparator_calls += pair_count
@@ -1068,7 +1069,9 @@ def run_shadow_parity(
     against: a case whose every pair came back memoised must still roll up
     to its real verdict, not silently read as "no-decision".
     """
-    projection = project_shadow_parity(cases, config=config, workdir=workdir)
+    projection = project_shadow_parity(
+        cases, config=config, workdir=workdir, reader=content_reader_for(workdir)
+    )
     corpus_digest = _corpus_digest_for_cases(cases)
 
     if detector_client is None or comparator_client is None:
@@ -1132,7 +1135,7 @@ def run_shadow_parity(
     with RunLock(workdir) as lock:
         for case in cases:
             dest_dir = _case_scope_dir(workdir, case)
-            members = materialise_members(case, dest_dir, reader=reader)
+            members = materialise_members(case, dir_view(dest_dir), reader=reader)
 
             try:
                 if case.declared_detector is not None:

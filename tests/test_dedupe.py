@@ -26,6 +26,7 @@ from athenaeum.dedupe import (
     rewrite_references,
 )
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import dir_view
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -1045,7 +1046,7 @@ class TestRewriteReferences:
             absorbed_uid="bbbb2222",
             canonical_uid="aaaa1111",
             canonical_path=canonical,
-            wiki_dir=wiki_root,
+            wiki_view=dir_view(wiki_root),
         )
         assert n == 0
 
@@ -1064,7 +1065,7 @@ class TestRewriteReferences:
             absorbed_uid="bbbb2222",
             canonical_uid="aaaa1111",
             canonical_path=canonical,
-            wiki_dir=wiki_root,
+            wiki_view=dir_view(wiki_root),
         )
         assert n == 0
         assert canonical.read_text() == before
@@ -1080,7 +1081,7 @@ class TestRewriteReferences:
             absorbed_uid="bbbb2222",
             canonical_uid="aaaa1111",
             canonical_path=canonical,
-            wiki_dir=wiki_root,
+            wiki_view=dir_view(wiki_root),
         )
         assert n == 0
         assert archive.read_text() == before

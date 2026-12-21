@@ -302,7 +302,8 @@ def _compile_as_of_scenario(
     out = root / "scratch" / "asof-2024"  # inside the store's locations
 
     def run_() -> None:
-        entries = compile_as_of(as_store(root), date(2024, 6, 1), out)  # compile_as_of: mkdir
+        # compile_as_of: mkdir
+        entries = compile_as_of(as_store(root), date(2024, 6, 1), storage.dir_view(out))
         assert len(entries) == 1
         assert list(out.glob("auto-*.md"))
 

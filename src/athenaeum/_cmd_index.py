@@ -461,7 +461,9 @@ def cmd_compile_as_of(args: argparse.Namespace) -> int:
 
     cfg = load_config(knowledge_root)
     try:
-        entries = compile_as_of(as_store(knowledge_root), as_of, out_dir, config=cfg)
+        entries = compile_as_of(
+            as_store(knowledge_root), as_of, storage.dir_view(out_dir), config=cfg
+        )
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1

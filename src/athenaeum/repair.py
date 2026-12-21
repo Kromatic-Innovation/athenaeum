@@ -627,7 +627,7 @@ def _extract_claim(meta: dict, body: str) -> str:
 
 
 def backfill_sources(
-    auto_memory_root: Path,
+    mem_view: DirView,
     *,
     projects_root: Path | None = None,
     apply: bool = False,
@@ -636,6 +636,9 @@ def backfill_sources(
     config: dict[str, object] | None = None,
 ) -> BackfillReport:
     """Re-classify DEFAULTED ``claude:inferred`` memories against transcripts.
+
+    *mem_view* is the view over the auto-memory directory; a caller opens it with
+    ``dir_view(root, external_roots=[projects_root])`` when it passes *projects_root*.
 
     For each auto-memory whose ``source:`` scalar is EXACTLY the defaulted
     ``claude:inferred`` (and which has not already been confirmed via
@@ -692,12 +695,10 @@ def backfill_sources(
     )
 
     report = BackfillReport()
+    auto_memory_root = mem_view.root
     if not local.probe(auto_memory_root).is_dir:
         report.errors.append((auto_memory_root, "auto-memory root not found"))
         return report
-    mem_view = dir_view(
-        auto_memory_root, external_roots=[projects_root] if projects_root is not None else []
-    )
     retries_left = [True]  # whether the current attempt may still be re-planned
 
     # Owner asserter → on_behalf_of principal name, but ONLY when it carries a

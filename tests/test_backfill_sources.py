@@ -19,11 +19,17 @@ import io
 import json
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 from athenaeum import cli
 from athenaeum.repair import backfill_sources
+from athenaeum.storage import dir_view
+
+
+def _backfill(am: Path, pr: Path, **kw: Any) -> Any:
+    return backfill_sources(dir_view(am, external_roots=[pr]), projects_root=pr, **kw)
 
 # ---------------------------------------------------------------------------
 # Fixture builders
@@ -222,7 +228,7 @@ class TestUserStatedUpgrade:
             session_id="u100",
             turn=3,
         )
-        report = backfill_sources(am, projects_root=pr, apply=True)
+        report = _backfill(am, pr, apply=True)
         assert report.user_stated == 1
         meta = _meta(path)
         # The scalar rewrite is the precedence bridge (resolver keys on the
@@ -258,7 +264,7 @@ class TestAgentObservedUpgrade:
             session_id="a200",
             turn=9,
         )
-        report = backfill_sources(am, projects_root=pr, apply=True)
+        report = _backfill(am, pr, apply=True)
         assert report.agent_observed == 1
         meta = _meta(path)
         assert meta["source"] == "agent-observed:claude-opus-4-8:a200#turn9"
@@ -282,7 +288,7 @@ class TestAgentObservedUpgrade:
             session_id="a300",
             turn=2,
         )
-        report = backfill_sources(am, projects_root=pr, apply=True)
+        report = _backfill(am, pr, apply=True)
         assert report.agent_observed == 1
         meta = _meta(path)
         assert meta["source"] == "agent-observed:a300#turn2"
@@ -302,7 +308,7 @@ class TestConfirmInferred:
             session_id="i400",
             turn=1,
         )
-        report = backfill_sources(am, projects_root=pr, apply=True)
+        report = _backfill(am, pr, apply=True)
         assert report.confirmed_inferred == 1
         meta = _meta(path)
         assert meta["inferred_verified"] is True
@@ -324,10 +330,10 @@ class TestIdempotency:
             session_id="u500",
             turn=2,
         )
-        r1 = backfill_sources(am, projects_root=pr, apply=True)
+        r1 = _backfill(am, pr, apply=True)
         assert r1.user_stated == 1
         after_first = path.read_text(encoding="utf-8")
-        r2 = backfill_sources(am, projects_root=pr, apply=True)
+        r2 = _backfill(am, pr, apply=True)
         assert r2.user_stated == 0
         assert r2.agent_observed == 0
         assert r2.confirmed_inferred == 0
@@ -346,9 +352,9 @@ class TestIdempotency:
             session_id="i600",
             turn=1,
         )
-        backfill_sources(am, projects_root=pr, apply=True)
+        _backfill(am, pr, apply=True)
         snapshot = path.read_text(encoding="utf-8")
-        r2 = backfill_sources(am, projects_root=pr, apply=True)
+        r2 = _backfill(am, pr, apply=True)
         assert r2.confirmed_inferred == 0
         assert path.read_text(encoding="utf-8") == snapshot
 
@@ -367,7 +373,7 @@ class TestDryRunWritesNothing:
             turn=1,
         )
         before = path.read_text(encoding="utf-8")
-        report = backfill_sources(am, projects_root=pr, apply=False)
+        report = _backfill(am, pr, apply=False)
         assert report.user_stated == 1
         assert len(report.changes) == 1
         # Nothing written in dry-run.
@@ -387,7 +393,7 @@ class TestTranscriptMissingSkip:
             session_id="rolled-off",
             turn=1,
         )
-        report = backfill_sources(am, projects_root=pr, apply=True)
+        report = _backfill(am, pr, apply=True)
         assert report.user_stated == 0
         assert report.confirmed_inferred == 0
         assert any("transcript-unavailable" in reason for _p, reason in report.skips)
@@ -407,7 +413,7 @@ class TestTranscriptMissingSkip:
             session_id=None,
             turn=None,
         )
-        report = backfill_sources(am, projects_root=pr, apply=True)
+        report = _backfill(am, pr, apply=True)
         assert any("no-origin-session" in reason for _p, reason in report.skips)
 
 
@@ -425,7 +431,7 @@ class TestClaimMatchTitleVsFirstLine:
             session_id="n800",
             turn=1,
         )
-        report = backfill_sources(am, projects_root=pr, apply=True)
+        report = _backfill(am, pr, apply=True)
         assert report.user_stated == 1
         assert _meta(path)["source_type"] == "user-stated"
 
@@ -443,7 +449,7 @@ class TestClaimMatchTitleVsFirstLine:
             session_id="n900",
             turn=1,
         )
-        report = backfill_sources(am, projects_root=pr, apply=True)
+        report = _backfill(am, pr, apply=True)
         assert report.user_stated == 1
         assert _meta(path)["source_type"] == "user-stated"
 
@@ -469,7 +475,7 @@ class TestAsserterPopulation:
             session_id="b100",
             turn=1,
         )
-        backfill_sources(am, projects_root=pr, apply=True, asserter=self._ASSERTER)
+        _backfill(am, pr, apply=True, asserter=self._ASSERTER)
         assert _meta(path)["on_behalf_of"] == "Alice Example"
 
     def test_on_behalf_of_absent_without_identity(self, tmp_path: Path) -> None:
@@ -485,7 +491,7 @@ class TestAsserterPopulation:
             turn=1,
         )
         # No asserter supplied — on_behalf_of must stay absent (the athenaeum#327 fallback).
-        backfill_sources(am, projects_root=pr, apply=True, asserter=None)
+        _backfill(am, pr, apply=True, asserter=None)
         assert "on_behalf_of" not in _meta(path)
 
     def test_on_behalf_of_absent_when_asserter_has_no_durable_key(self, tmp_path: Path) -> None:
@@ -502,7 +508,7 @@ class TestAsserterPopulation:
         )
         # An asserter with only a display name (no iss/sub) yields no durable
         # identity key → on_behalf_of stays absent.
-        backfill_sources(am, projects_root=pr, apply=True, asserter={"name": "Nobody"})
+        _backfill(am, pr, apply=True, asserter={"name": "Nobody"})
         assert "on_behalf_of" not in _meta(path)
 
 
@@ -522,7 +528,7 @@ class TestBodyAndYamlUntouched:
             turn=1,
             extra_fm="tags:\n  - alpha\n  - beta",
         )
-        backfill_sources(am, projects_root=pr, apply=True)
+        _backfill(am, pr, apply=True)
         text = path.read_text(encoding="utf-8")
         # Body preserved byte-for-byte.
         assert text.endswith(body)
@@ -548,11 +554,11 @@ class TestBoundedResumableBatch:
                 session_id=sid,
                 turn=1,
             )
-        report = backfill_sources(am, projects_root=pr, apply=True, limit=2)
+        report = _backfill(am, pr, apply=True, limit=2)
         assert report.user_stated == 2
         assert report.resume_after is not None
         # A follow-up run finishes the rest (idempotency makes resume implicit).
-        report2 = backfill_sources(am, projects_root=pr, apply=True, limit=2)
+        report2 = _backfill(am, pr, apply=True, limit=2)
         assert report2.user_stated == 1
 
 

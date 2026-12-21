@@ -47,6 +47,7 @@ from athenaeum.shadow_parity import (
     materialise_members,
     run_shadow_parity,
 )
+from athenaeum.storage import dir_view
 from tests.evals.harness import EVAL_DATA_ROOT, LAYER_DETECTOR, replay_client
 
 # Deterministic, SCRIPTED Gate-2 content-relation verdict per outcome_class
@@ -162,7 +163,7 @@ def _case_scoped_comparator_client(
     lookup: dict[str, str] = {}
     for case in cases:
         dest_dir = _case_scope_dir(workdir / "precompute", case)
-        members = materialise_members(case, dest_dir, reader=content_reader)
+        members = materialise_members(case, dir_view(dest_dir), reader=content_reader)
         for member_a, member_b in candidate_pairs(members):
             page_a = page_from_auto_memory_file(member_a)
             page_b = page_from_auto_memory_file(member_b)

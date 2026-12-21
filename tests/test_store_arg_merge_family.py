@@ -21,7 +21,7 @@ from athenaeum import pending_merges as pm
 from athenaeum._cmd_merges import _resolve_page_by_uid, _resolve_wiki_page
 from athenaeum.cluster_comparator import run_cluster_comparator
 from athenaeum.models import AutoMemoryFile
-from athenaeum.storage import as_store, resolve_store_arg
+from athenaeum.storage import as_store, dir_view, resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from tests.test_cluster_comparator_no_batching import _fake_client
 
@@ -280,13 +280,13 @@ def test_compile_as_of_writes_to_a_scratch_directory_inside_the_store(
         + "\n",
     )
     out_store = tmp_path / "out-store"
-    by_store = merge.compile_as_of(store, date(2024, 6, 1), out_store)
+    by_store = merge.compile_as_of(store, date(2024, 6, 1), dir_view(out_store))
     assert len(by_store) == 1
     assert sorted(p.name for p in out_store.iterdir())
     text = "\n".join(p.read_text(encoding="utf-8") for p in out_store.glob("auto-*.md"))
     assert "Alpha guidance" in text and "Bravo guidance" in text
     with pytest.raises(ValueError, match="live wiki"):
-        merge.compile_as_of(store, date(2024, 6, 1), tmp_path / "wiki")
+        merge.compile_as_of(store, date(2024, 6, 1), dir_view(tmp_path / "wiki"))
 
 
 def _scoped_pair() -> tuple[Any, Any]:
