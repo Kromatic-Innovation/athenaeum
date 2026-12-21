@@ -1332,7 +1332,6 @@ class TestPublicAPIShape:
             "page_b",
             "outcome",
             "store",
-            "wiki_root",
             "config",
             "registry",
             "now",
@@ -1385,16 +1384,16 @@ class TestPublicAPIShape:
         assert issubclass(SupersessionNotEnactable, Exception)
 
 
-# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+# -- the store seam of athenaeum#3919 (wave 0): a store or a path ---------
 
 
 def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
-    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
-    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+    """The two ways a caller names one wiki: the open store, its path."""
+    return {"store": ((store,), {}), "path": ((wiki,), {})}
 
 
-@pytest.mark.parametrize("form", ["store", "path", "keyword"])
-def test_audit_ledger_append_accepts_a_store_a_path_or_the_old_keyword(
+@pytest.mark.parametrize("form", ["store", "path"])
+def test_audit_ledger_append_accepts_a_store_or_a_path(
     store: Any, tmp_path: Path, form: str
 ) -> None:
     wiki = tmp_path / "wiki"
@@ -1405,11 +1404,9 @@ def test_audit_ledger_append_accepts_a_store_a_path_or_the_old_keyword(
     assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1]) == {"k": form}
 
 
-def test_audit_ledger_append_refuses_both_or_neither_and_a_missing_record(
+def test_audit_ledger_append_refuses_no_store_and_a_missing_record(
     store: Any, tmp_path: Path
 ) -> None:
-    with pytest.raises(TypeError):
-        supersession_mod.append_supersession_record(store, {"k": 1}, store=store / "wiki")
     with pytest.raises(TypeError):
         supersession_mod.append_supersession_record(record={"k": 1})
     with pytest.raises(TypeError):

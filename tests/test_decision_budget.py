@@ -476,16 +476,16 @@ def test_record_decision_answered_writes_under_a_store_opened_above_the_wiki(
     assert [e["decision_id"] for e in read_decision_budget_events(store)] == ["x1"]
 
 
-# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+# -- the store seam of athenaeum#3919 (wave 0): a store or a path ---------
 
 
 def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
-    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
-    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+    """The two ways a caller names one wiki: the open store, its path."""
+    return {"store": ((store,), {}), "path": ((wiki,), {})}
 
 
-@pytest.mark.parametrize("form", ["store", "path", "keyword"])
-def test_budget_ledger_accepts_a_store_a_path_or_the_old_keyword(
+@pytest.mark.parametrize("form", ["store", "path"])
+def test_budget_ledger_accepts_a_store_or_a_path(
     store: Any, tmp_path: Path, form: str
 ) -> None:
     wiki = tmp_path / "wiki"
@@ -516,14 +516,10 @@ def test_budget_ledger_without_an_open_store_reads_the_path_it_was_given(tmp_pat
     record_decision_answered(
         wiki, decision_id="d1", decision_type="merge", raised_at="2026-01-01T00:00:00Z"
     )
-    assert len(read_decision_budget_events(wiki_root=wiki)) == 1
+    assert len(read_decision_budget_events(wiki)) == 1
 
 
-def test_budget_ledger_refuses_both_or_neither_of_store_and_old_keyword(
-    store: Any, tmp_path: Path
-) -> None:
-    with pytest.raises(TypeError):
-        read_decision_budget_events(store, wiki_root=tmp_path / "wiki")
+def test_budget_ledger_refuses_no_store(store: Any) -> None:
     with pytest.raises(TypeError):
         read_decision_budget_events()
     with pytest.raises(TypeError):

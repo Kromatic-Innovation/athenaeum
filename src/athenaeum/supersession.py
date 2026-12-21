@@ -200,7 +200,7 @@ __all__ = [
 SUPERSESSION_APPLIED = "applied"
 SUPERSESSION_QUEUE = "queue"
 
-#: The audit ledger filename, under ``wiki_root`` -- append-only JSONL, one
+#: The audit ledger filename, under the store's wiki -- append-only JSONL, one
 #: record per successfully ENACTED supersession (see the module docstring's
 #: "Ledger write ownership" section for why queued decisions are not logged
 #: here).
@@ -428,7 +428,6 @@ def decide_supersession(
     outcome: CompareOutcome,
     *,
     store: storage.StoreArg | None = None,
-    wiki_root: storage.StoreArg | None = None,
     config: dict[str, Any] | None = None,
     registry: DimensionRegistry = DEFAULT_REGISTRY,
     now: datetime | None = None,
@@ -438,7 +437,7 @@ def decide_supersession(
     :func:`athenaeum.comparator.compare_pages`) may be auto-enacted.
 
     Pure / read-only: the only I/O is reading
-    :func:`read_supersession_records` under *wiki_root* to count prior
+    :func:`read_supersession_records` under *store* to count prior
     ``applied`` events for the two rate limits (AC10), and only when route
     (a) is structurally in play. Never writes -- see module docstring,
     "Ledger write ownership."
@@ -449,7 +448,7 @@ def decide_supersession(
     ``SUPERSESSION_QUEUE``. See the module docstring for the winner/loser
     determination and the AC9/route-(c) asserter-relationship split.
     """
-    if store is None and wiki_root is None:
+    if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     now_dt = _as_aware(now) if now is not None else datetime.now(timezone.utc)
     live_claims_tuple: tuple[ComparatorPage, ...] = tuple(live_claims)
@@ -528,7 +527,7 @@ def decide_supersession(
         winner_key = _asserter_key(put_winner.meta)
         # Resolved here, where the ledger is read: a decision that never reaches route (a)
         # touches no store (athenaeum#3919).
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        res = storage.resolve_store_arg(store, "wiki_root")
         records = read_supersession_records(
             _wiki_arg(res, res.store.directory("wiki", location=res.location))
         )
@@ -622,7 +621,6 @@ def enact_supersession(
     loser_path: Path,
     winner_id: str,
     store: storage.StoreArg | None = None,
-    wiki_root: storage.StoreArg | None = None,
     now: datetime | None = None,
     winner_meta: dict[str, Any] | None = None,
 ) -> Path:
@@ -663,7 +661,9 @@ def enact_supersession(
 
     # Resolved before the page write, so a wiki the ledger cannot be opened in fails
     # before the page changes, not after (athenaeum#3919).
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
     loser_path = Path(loser_path)
     pages = storage.dir_view(loser_path.parent).pages
     now_dt = _as_aware(now) if now is not None else datetime.now(timezone.utc)
@@ -719,8 +719,11 @@ def enact_supersession(
 # ---------------------------------------------------------------------------
 
 
-def _ledger_path(wiki_root: Path) -> Path:
-    return Path(wiki_root) / SUPERSESSION_LEDGER_NAME
+def _ledger_path(store: storage.StoreArg | None) -> Path:
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
+    return res.store.directory("wiki", location=res.location) / SUPERSESSION_LEDGER_NAME
 
 
 def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
@@ -743,8 +746,6 @@ _MISSING: Any = object()
 def append_supersession_record(
     store: storage.StoreArg | None = None,
     record: dict[str, Any] = _MISSING,
-    *,
-    wiki_root: storage.StoreArg | None = None,
 ) -> Path:
     """Append *record* (any JSON-serializable dict) to the audit ledger.
 
@@ -757,24 +758,20 @@ def append_supersession_record(
     """
     if record is _MISSING:
         raise TypeError("append_supersession_record() missing required argument: 'record'")
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    path = _ledger_path(res.store.directory("wiki", location=res.location))
+    path = _ledger_path(store)
     line = json.dumps(record, separators=(",", ":")) + "\n"
     storage.append_file(path, line.encode("utf-8"))
     return path
 
 
-def read_supersession_records(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.StoreArg | None = None
-) -> list[dict[str, Any]]:
+def read_supersession_records(store: storage.StoreArg | None = None) -> list[dict[str, Any]]:
     """Read the audit ledger as JSONL, tolerantly. ``[]`` if absent.
 
     Skips blank lines and any line that fails to parse as a JSON object
     (a torn trailing write, or a hand-edit) rather than raising -- mirrors
     :mod:`athenaeum.verdicts`'s ``_read_jsonl_tolerant`` posture.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    path = _ledger_path(res.store.directory("wiki", location=res.location))
+    path = _ledger_path(store)
     try:
         raw = storage.read_file(path)
     except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):

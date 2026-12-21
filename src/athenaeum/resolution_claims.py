@@ -92,9 +92,15 @@ RESOLUTION_CLAIM_DECISION_TYPES: frozenset[str] = frozenset(
 )
 
 
-def default_resolution_claims_path(wiki_root: Path) -> Path:
-    """Default ledger path: ``<wiki_root>/_resolution_claims.jsonl``."""
-    return Path(wiki_root) / RESOLUTION_CLAIMS_FILENAME
+def default_resolution_claims_path(store: storage.StoreArg | None) -> Path:
+    """Default ledger path: ``_resolution_claims.jsonl`` in *store*'s wiki.
+
+    Raises :class:`TypeError` when no store is given.
+    """
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
+    return res.store.directory("wiki", location=res.location) / RESOLUTION_CLAIMS_FILENAME
 
 
 def claim_id(decision_id: str, decision_type: str) -> str:
@@ -113,11 +119,11 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_resolution_claims(
-    wiki_root: Path, *, claims_path: Path | None = None
+    store: storage.StoreArg | None, *, claims_path: Path | None = None
 ) -> list[dict[str, Any]]:
     """Read every well-formed record (claim or revocation), tolerating a torn
     trailing line. ``[]`` when the ledger does not exist."""
-    target = claims_path if claims_path is not None else default_resolution_claims_path(wiki_root)
+    target = claims_path if claims_path is not None else default_resolution_claims_path(store)
     try:
         raw = storage.read_file(target)
     except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
@@ -150,7 +156,6 @@ def ingest_resolution_claim(
     resolved_at: str | None = None,
     note: str = "",
     claims_path: Path | None = None,
-    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any] | None:
     """Ingest one human resolution as a claim (AC1).
 
@@ -168,22 +173,18 @@ def ingest_resolution_claim(
     if decision_type not in RESOLUTION_CLAIM_DECISION_TYPES:
         return None
     if claims_path is None:
-        if store is None and wiki_root is None:
+        if store is None:
             raise TypeError("a store is required (athenaeum#3940)")
         try:
-            res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+            target = default_resolution_claims_path(store)
         except TypeError as exc:  # never raises: an unusable store argument is logged
             log.warning("resolution_claims: failed to ingest claim for %s: %s", decision_id, exc)
             return None
-        wiki_root = res.store.directory("wiki", location=res.location)
     else:  # the override names the ledger; no store is needed
-        wiki_root = Path()
+        target = claims_path
     try:
-        target = (
-            claims_path if claims_path is not None else default_resolution_claims_path(wiki_root)
-        )
         cid = claim_id(decision_id, decision_type)
-        existing = read_resolution_claims(wiki_root, claims_path=claims_path)
+        existing = read_resolution_claims(None, claims_path=target)
         if any(r.get("kind") == CLAIM_KIND and r.get("id") == cid for r in existing):
             return None
         record = {
@@ -216,19 +217,14 @@ def list_active_resolution_claims(
     store: storage.StoreArg | None = None,
     *,
     claims_path: Path | None = None,
-    wiki_root: storage.StoreArg | None = None,
 ) -> list[dict[str, Any]]:
     """Every claim record whose ``decision_id`` has NOT been revoked.
 
     Claims are never deleted (see module docstring); this is the "live
     view" filter a reader uses instead of hand-filtering revocations.
     """
-    if claims_path is None:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_root = res.store.directory("wiki", location=res.location)
-    else:  # the override names the ledger; no store is needed to read it
-        wiki_root = Path()
-    records = read_resolution_claims(wiki_root, claims_path=claims_path)
+    target = claims_path if claims_path is not None else default_resolution_claims_path(store)
+    records = read_resolution_claims(None, claims_path=target)
     revoked_ids = {r.get("decision_id") for r in records if r.get("kind") == REVOCATION_KIND}
     return [
         r
@@ -248,7 +244,6 @@ def revoke_resolution_claim(
     reason: str,
     lock: "RunLock",
     claims_path: Path | None = None,
-    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """Revoke a previously-ingested resolution claim (AC5).
 
@@ -284,12 +279,14 @@ def revoke_resolution_claim(
 
     if decision_id is _MISSING:
         raise TypeError("revoke_resolution_claim() missing required argument: 'decision_id'")
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
     wiki_dir = res.store.directory("wiki", location=res.location)
     # The store when *res* names the default wiki; a surface's root stays a path so the
     # callee's seam keeps the location (athenaeum#3919).
     wiki_arg: Any = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
-    target = claims_path if claims_path is not None else default_resolution_claims_path(wiki_dir)
+    target = claims_path if claims_path is not None else wiki_dir / RESOLUTION_CLAIMS_FILENAME
     record = {
         "v": RESOLUTION_CLAIMS_VERSION,
         "kind": REVOCATION_KIND,
