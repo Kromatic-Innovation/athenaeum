@@ -91,12 +91,20 @@ DECISION_BUDGET_EVENTS_VERSION = 2
 DECISION_BUDGET_SHAPES_VERSION = 1
 
 
-def default_events_path(wiki_root: Path) -> Path:
-    return Path(wiki_root) / DECISION_BUDGET_EVENTS_FILENAME
+def default_events_path(store: storage.StoreArg | None) -> Path:
+    """The answer-event ledger of *store*'s wiki (``TypeError`` when no store is given)."""
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
+    return res.store.directory("wiki", location=res.location) / DECISION_BUDGET_EVENTS_FILENAME
 
 
-def default_shapes_path(wiki_root: Path) -> Path:
-    return Path(wiki_root) / DECISION_BUDGET_SHAPES_FILENAME
+def default_shapes_path(store: storage.StoreArg | None) -> Path:
+    """The overflow-shape ledger of *store*'s wiki (``TypeError`` when no store is given)."""
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
+    return res.store.directory("wiki", location=res.location) / DECISION_BUDGET_SHAPES_FILENAME
 
 
 def record_decision_answered(
@@ -109,7 +117,6 @@ def record_decision_answered(
     events_path: Path | None = None,
     channel_host: str = "",
     evidence_strength: str = "",
-    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """Append one answer event to the budget ledger. Never raises.
 
@@ -141,14 +148,13 @@ def record_decision_answered(
     }
     target = events_path
     if target is None:
-        if store is None and wiki_root is None:
+        if store is None:
             raise TypeError("a store is required (athenaeum#3940)")
         try:
-            res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+            target = default_events_path(store)
         except TypeError as exc:  # never raises: an unusable store argument is logged
             log.warning("decision_budget: failed to record answer event: %s", exc)
             return record
-        target = default_events_path(res.store.directory("wiki", location=res.location))
     try:
         storage.append_file(
             target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
@@ -164,7 +170,6 @@ def read_decision_budget_events(
     store: storage.StoreArg | None = None,
     *,
     events_path: Path | None = None,
-    wiki_root: storage.StoreArg | None = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed event, tolerating a torn trailing line.
 
@@ -175,8 +180,7 @@ def read_decision_budget_events(
     """
     target = events_path
     if target is None:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        target = default_events_path(res.store.directory("wiki", location=res.location))
+        target = default_events_path(store)
     raw = storage.read_file(target)
     if raw is None:
         return []
@@ -351,7 +355,7 @@ def queue_depth_trend(
 
 
 def record_overflow_shapes(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     *,
     breach_dims: list[str],
     pending_items: list[dict[str, Any]],
@@ -377,7 +381,7 @@ def record_overflow_shapes(
         "breach_dims": sorted(breach_dims),
         "type_counts": dict(sorted(type_counts.items())),
     }
-    target = shapes_path if shapes_path is not None else default_shapes_path(wiki_root)
+    target = shapes_path if shapes_path is not None else default_shapes_path(store)
     try:
         storage.append_file(
             target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
@@ -406,7 +410,6 @@ def budget_report(
     events_path: Path | None = None,
     now: datetime | None = None,
     record_shapes: bool = True,
-    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """The five athenaeum#717 budget figures, plus a prominent breach report.
 
@@ -421,17 +424,20 @@ def budget_report(
     """
     if pending_items is _MISSING:
         raise TypeError("budget_report() missing required argument: 'pending_items'")
-    if events_path is None or store is not None or wiki_root is not None:
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_root = res.store.directory("wiki", location=res.location)
+    shapes_path: Path | None = None
+    if events_path is None or store is not None:
+        if store is None:
+            raise TypeError("a store is required (athenaeum#3940)")
+        res = storage.resolve_store_arg(store, "wiki_root")
+        wiki_dir = res.store.directory("wiki", location=res.location)
         # The store when *res* names the default wiki; a surface's root stays a path so
         # the callee's seam keeps the location (athenaeum#3919).
         read_arg: Any = (
-            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_root
+            res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
         )
     else:  # only the override names a ledger: no store is needed to read it
-        wiki_root = Path()
-        read_arg = wiki_root
+        read_arg = None
+        shapes_path = Path(DECISION_BUDGET_SHAPES_FILENAME)
     events = read_decision_budget_events(read_arg, events_path=events_path)
     items_day = items_per_day(events, window_days=window_days, now=now)
     decision_time = decision_time_percentiles(events)
@@ -454,7 +460,11 @@ def budget_report(
     recorded_shape = None
     if record_shapes and breach_dims:
         recorded_shape = record_overflow_shapes(
-            wiki_root, breach_dims=breach_dims, pending_items=pending_items, now=now
+            read_arg,
+            breach_dims=breach_dims,
+            pending_items=pending_items,
+            shapes_path=shapes_path,
+            now=now,
         )
 
     return {

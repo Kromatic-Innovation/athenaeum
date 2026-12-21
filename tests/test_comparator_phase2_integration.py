@@ -213,7 +213,7 @@ class TestDecisionAgreesWithTheEffectLayer:
         winner_path, loser_path = _write_pair(tmp_path, winner, loser)
         outcome = _contradiction()
         decision = decide_supersession(
-            winner, loser, outcome, wiki_root=tmp_path, config=_AUTO_ON, now=NOW
+            winner, loser, outcome, store=tmp_path, config=_AUTO_ON, now=NOW
         )
         assert decision.action == expected_action
         result = apply_verdict_effect(

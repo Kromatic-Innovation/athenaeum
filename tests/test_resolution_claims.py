@@ -229,16 +229,16 @@ class TestRevocationAC5:
         assert again == []
 
 
-# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+# -- the store seam of athenaeum#3919 (wave 0): a store or a path ---------
 
 
 def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
-    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
-    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+    """The two ways a caller names one wiki: the open store, its path."""
+    return {"store": ((store,), {}), "path": ((wiki,), {})}
 
 
-@pytest.mark.parametrize("form", ["store", "path", "keyword"])
-def test_claims_accept_a_store_a_path_or_the_old_keyword(
+@pytest.mark.parametrize("form", ["store", "path"])
+def test_claims_accept_a_store_or_a_path(
     store: Any, tmp_path: Path, form: str
 ) -> None:
     wiki = tmp_path / "wiki"
@@ -268,7 +268,7 @@ def test_ingest_resolution_claim_never_raises_for_a_path_the_seam_refuses(
             decision_id="d1", decision_type="dimension-proposal", verdict="approve"
         )
     with pytest.raises(TypeError):
-        list_active_resolution_claims(store, wiki_root=tmp_path / "wiki")
+        list_active_resolution_claims()
 
 
 def test_a_claims_path_override_needs_no_store(tmp_path: Path) -> None:
