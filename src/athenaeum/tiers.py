@@ -8198,7 +8198,7 @@ def tier4_escalate(
         if config is None:
             return None
         return resolve_auto_apply_threshold_for(
-            config, action, wiki_root=pending_path.parent
+            config, action, store=pending_path.parent
         )
 
     def _should_auto_apply(
@@ -9272,7 +9272,7 @@ def _reresolve_open_questions_impl(
                 )
             return authorized
         thr = resolve_auto_apply_threshold_for(
-            resolved_config, action, wiki_root=pending_path.parent, as_of=as_of
+            resolved_config, action, store=pending_path.parent, as_of=as_of
         )
         if thr is None:
             return False
@@ -9340,7 +9340,7 @@ def _reresolve_open_questions_impl(
             members,
             client,
             usage=usage,
-            wiki_root=pending_path.parent,
+            store=pending_path.parent,
             decision_backend=decision_backend,
             decision_redact_outbound=decision_redact_outbound,
         )

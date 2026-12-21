@@ -413,7 +413,7 @@ class TestWriteReceiptForOrigin:
             3,
             "the winning claim",
             projects_root=pr,
-            wiki_root=store,
+            store=store,
             receipts_enabled=True,
         )
         assert authorized is False
@@ -1045,7 +1045,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=_wiki_store(tmp_path / "knowledge" / "wiki"),
+            store=_wiki_store(tmp_path / "knowledge" / "wiki"),
             receipts_enabled=False,
         )
         assert authorized is True
@@ -1077,7 +1077,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=store,
+            store=store,
             receipts_enabled=True,
         )
         assert authorized is True
@@ -1117,7 +1117,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=store,
+            store=store,
             receipts_enabled=True,
         )
         assert authorized is True
@@ -1132,7 +1132,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=_wiki_store(tmp_path / "knowledge" / "wiki"),
+            store=_wiki_store(tmp_path / "knowledge" / "wiki"),
             receipts_enabled=True,
         )
         assert authorized is False
@@ -1164,7 +1164,7 @@ class TestClassifyForCorrectGate:
             1,
             "an EDITED claim",
             projects_root=pr,
-            wiki_root=store,
+            store=store,
             receipts_enabled=True,
         )
         assert authorized is False
@@ -1198,7 +1198,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=store,
+            store=store,
             receipts_enabled=True,
         )
         assert authorized is True
@@ -1234,7 +1234,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=store,
+            store=store,
             receipts_enabled=True,
         )
         assert authorized is True
@@ -1274,7 +1274,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=store,
+            store=store,
             receipts_enabled=True,
         )
         assert authorized is False
@@ -1310,7 +1310,7 @@ class TestClassifyForCorrectGate:
             None,
             "the winning claim",
             projects_root=pr,
-            wiki_root=store,
+            store=store,
             receipts_enabled=True,
         )
         assert authorized is True
@@ -1323,7 +1323,7 @@ class TestClassifyForCorrectGate:
             None,
             "claim",
             projects_root=tmp_path / "projects",
-            wiki_root=_wiki_store(tmp_path / "knowledge" / "wiki"),
+            store=_wiki_store(tmp_path / "knowledge" / "wiki"),
             receipts_enabled=True,
         )
         assert authorized is False
@@ -1369,7 +1369,7 @@ class TestClassifyForCorrectGate:
             1,
             "the winning claim",
             projects_root=pr,
-            wiki_root=store,
+            store=store,
             receipts_enabled=True,
         )
         assert authorized is False
@@ -1397,7 +1397,7 @@ class TestGateFlagOffByteIdentical:
             _proposal("correct_a", "a"),
             [a, b],
             projects_root=pr,
-            wiki_root=_wiki_store(tmp_path / "knowledge" / "wiki"),
+            store=_wiki_store(tmp_path / "knowledge" / "wiki"),
         )
         assert without == with_wiki_root
 
@@ -1425,7 +1425,7 @@ class TestGateFlagOffByteIdentical:
             )
         # config=None -> flag resolves off regardless of the planted receipt.
         authorized, channel_ref = _transcript_authorizes_correct(
-            _proposal("correct_a", "a"), [a, b], config=None, projects_root=pr, wiki_root=store
+            _proposal("correct_a", "a"), [a, b], config=None, projects_root=pr, store=store
         )
         assert authorized is False
         assert channel_ref.startswith("unavailable")
@@ -1509,7 +1509,7 @@ class TestGateFrontmatterForgeryPinExtended:
             [a, b],
             config={"librarian": {"transcript_receipts_enabled": True}},
             projects_root=pr,
-            wiki_root=_wiki_store(tmp_path / "knowledge" / "wiki"),
+            store=_wiki_store(tmp_path / "knowledge" / "wiki"),
         )
         assert authorized is False
         assert channel_ref.startswith("unavailable")
@@ -1545,7 +1545,7 @@ class TestGateFrontmatterForgeryPinExtended:
             [a, b],
             config={"librarian": {"transcript_receipts_enabled": True}},
             projects_root=pr_rolled_off,
-            wiki_root=store,
+            store=store,
         )
         assert authorized is True
         assert channel_ref.startswith("receipt")
@@ -2196,7 +2196,7 @@ class TestRecoveredSessionIntegration:
             [member, member],
             config=config,
             projects_root=projects_root,
-            wiki_root=store,
+            store=store,
         )
         assert authorized_live is True
         assert ref_live.startswith("user-stated")
@@ -2210,7 +2210,7 @@ class TestRecoveredSessionIntegration:
             [member, member],
             config=config,
             projects_root=pr_rolled_off,
-            wiki_root=store,
+            store=store,
         )
         assert authorized is True
         assert channel_ref.startswith("receipt")
@@ -2266,16 +2266,16 @@ class TestWitnessPasteReceipt:
         assert ReceiptEntry.from_dict(d).witness_paste is None
 
 
-# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+# -- the store seam of athenaeum#3919 (wave 0): a store or a path ---------
 
 
 def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
-    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
-    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+    """The two ways a caller names one wiki: the open store, its path."""
+    return {"store": ((store,), {}), "path": ((wiki,), {})}
 
 
-@pytest.mark.parametrize("form", ["store", "path", "keyword"])
-def test_receipt_ledger_readers_accept_a_store_a_path_or_the_old_keyword(
+@pytest.mark.parametrize("form", ["store", "path"])
+def test_receipt_ledger_readers_accept_a_store_or_a_path(
     store: Any, tmp_path: Path, form: str
 ) -> None:
     from athenaeum.transcript_receipts import ledger_dir, list_ledger_names, read_ledger_bytes
@@ -2308,5 +2308,3 @@ def test_receipt_ledger_reads_degrade_on_a_path_the_seam_refuses(
     assert list_ledger_names(inside, "d") == []
     with pytest.raises(TypeError):
         read_ledger_bytes(name="x.jsonl")
-    with pytest.raises(TypeError):
-        iter_receipts(store, wiki_root=tmp_path / "wiki")

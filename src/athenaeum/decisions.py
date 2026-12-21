@@ -306,8 +306,11 @@ class SubjectResolver:
     queue build so the pending-merge lookup is parsed at most once.
     """
 
-    def __init__(self, wiki_root: Path | None) -> None:
-        self.wiki_root = wiki_root
+    def __init__(self, store: storage.StoreArg | None) -> None:
+        self.wiki_root: Path | None = None
+        if store is not None:
+            res = storage.resolve_store_arg(store, "wiki_root")
+            self.wiki_root = res.store.directory("wiki", location=res.location)
         self._merges: dict[str, list[str]] | None = None
 
     def page(self, source: str) -> dict:
@@ -1275,7 +1278,6 @@ def list_pending_decisions(
     limit: int | None = None,
     include_sensitive: bool = False,
     vault_read_allowed: Callable[[str], bool] | None = None,
-    wiki_root: storage.StoreArg | None = None,
 ) -> list[dict]:
     """Unified list of pending questions + merges, oldest first.
 
@@ -1335,7 +1337,9 @@ def list_pending_decisions(
     page. For a bounded call that also reports a total count, next-offset,
     and the effective limit, see :func:`list_pending_decisions_page`.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
     wiki_root = res.store.directory("wiki", location=res.location)
     page = _list_pending_decisions_unresolved(
         _wiki_arg(res, wiki_root),
@@ -1347,7 +1351,7 @@ def list_pending_decisions(
     )
     _resolve_value_refs(
         page,
-        wiki_root,
+        _wiki_arg(res, wiki_root),
         include_sensitive=include_sensitive,
         vault_read_allowed=vault_read_allowed,
     )
@@ -1375,10 +1379,11 @@ def _list_pending_decisions_unresolved(
     max_item_context_tokens: int,
     offset: int,
     limit: int | None,
-    wiki_root: storage.StoreArg | None = None,
 ) -> list[dict]:
     """:func:`list_pending_decisions` before its field-correction references are resolved."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
     wiki_root = res.store.directory("wiki", location=res.location)
     wiki_arg = _wiki_arg(res, wiki_root)
     decisions = collect_unframed_decisions(
@@ -1435,7 +1440,7 @@ def _replace_in_strings(node: object, views: dict[str, str]) -> object:
 
 def _resolve_value_refs(
     items: list[dict],
-    wiki_root: Path,
+    store: storage.StoreArg,
     *,
     include_sensitive: bool,
     vault_read_allowed: Callable[[str], bool] | None = None,
@@ -1449,7 +1454,8 @@ def _resolve_value_refs(
     from athenaeum.corrections import description_value_views
     from athenaeum.storage import load_config
 
-    knowledge_root = wiki_root.parent
+    res = storage.resolve_store_arg(store, "wiki_root")
+    knowledge_root = res.store.directory("wiki", location=res.location).parent
     config = None
     for position, item in enumerate(items):
         payload = item.get("payload")
@@ -1476,7 +1482,6 @@ def collect_unframed_decisions(
     *,
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
-    wiki_root: storage.StoreArg | None = None,
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, unsorted.
 
@@ -1486,11 +1491,13 @@ def collect_unframed_decisions(
     :func:`list_pending_decisions` for the per-type sources and the
     per-type rules; this performs the same legacy-queue store sync.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
     wiki_root = res.store.directory("wiki", location=res.location)
     wiki_arg = _wiki_arg(res, wiki_root)
     knowledge_root = wiki_root.parent
-    resolver = SubjectResolver(wiki_root)
+    resolver = SubjectResolver(wiki_arg)
 
     # Issue athenaeum#1992: sync the unified store to the CURRENT legacy-file
     # / calibration-ledger state (this call's own with_proposal /
@@ -1661,7 +1668,6 @@ def list_pending_decisions_page(
     limit: int | None = None,
     include_sensitive: bool = False,
     vault_read_allowed: Callable[[str], bool] | None = None,
-    wiki_root: storage.StoreArg | None = None,
 ) -> dict:
     """Bounded, self-describing page of :func:`list_pending_decisions`.
 
@@ -1694,7 +1700,9 @@ def list_pending_decisions_page(
     check of athenaeum#3220 asked and audited -- only for an item the caller
     actually receives.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
     wiki_root = res.store.directory("wiki", location=res.location)
     all_decisions = _list_pending_decisions_unresolved(
         _wiki_arg(res, wiki_root),
@@ -1707,7 +1715,7 @@ def list_pending_decisions_page(
     envelope = paginate(all_decisions, offset=offset, limit=limit)
     _resolve_value_refs(
         envelope["items"],
-        wiki_root,
+        _wiki_arg(res, wiki_root),
         include_sensitive=include_sensitive,
         vault_read_allowed=vault_read_allowed,
     )
@@ -1823,7 +1831,6 @@ def migrate_legacy_queues(
     *,
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
-    wiki_root: storage.StoreArg | None = None,
 ) -> MigrationReport:
     """Migrate every legacy merge + question + audit record into the unified schema.
 
@@ -1899,11 +1906,13 @@ def migrate_legacy_queues(
     can still serve a correct, complete list even when nothing durable
     got written this time.
     """
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
     wiki_root = res.store.directory("wiki", location=res.location)
     merges_path = wiki_root / "_pending_merges.md"
     questions_path = wiki_root / "_pending_questions.md"
-    resolver = SubjectResolver(wiki_root)
+    resolver = SubjectResolver(_wiki_arg(res, wiki_root))
 
     by_id: dict[str, str] = {}
     records: list[dict] = []
@@ -2037,10 +2046,12 @@ def migrate_legacy_queues(
 
 
 def load_migrated_queue(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.StoreArg | None = None
+    store: storage.StoreArg | None = None,
 ) -> list[dict]:
     """Read back :data:`MIGRATED_QUEUE_FILENAME`, or ``[]`` if never migrated."""
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
     wiki_root = res.store.directory("wiki", location=res.location)
     raw = storage.dir_view(wiki_root).files.read(MIGRATED_QUEUE_FILENAME)
     if raw is None:

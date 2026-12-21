@@ -216,14 +216,14 @@ class TestApproveWidensConfigOnlyNeverBypassesInFlight:
                 }
             }
         }
-        before = resolve_auto_apply_threshold_for(config, "not_a_conflict", wiki_root=store)
+        before = resolve_auto_apply_threshold_for(config, "not_a_conflict", store=store)
         assert before == DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION["not_a_conflict"]
 
         run_auto_apply_proposal_detection(["not_a_conflict"], store=store, config=config)
         pending = list_pending_auto_apply_threshold_proposals(store)
         approve_auto_apply_threshold_proposal(store, proposal_id=pending[0]["id"])
 
-        after = resolve_auto_apply_threshold_for(config, "not_a_conflict", wiki_root=store)
+        after = resolve_auto_apply_threshold_for(config, "not_a_conflict", store=store)
         assert after == pytest.approx(before - 0.05)
         assert after < before
 
@@ -264,7 +264,7 @@ class TestApproveWidensConfigOnlyNeverBypassesInFlight:
         explicit_config = dict(config)
         explicit_config["resolve"] = {"auto_apply_threshold_per_action": {"not_a_conflict": 0.99}}
         resolved = resolve_auto_apply_threshold_for(
-            explicit_config, "not_a_conflict", wiki_root=store
+            explicit_config, "not_a_conflict", store=store
         )
         assert resolved == 0.99  # operator's own explicit setting always wins
 
@@ -302,7 +302,7 @@ class TestApproveWidensConfigOnlyNeverBypassesInFlight:
         proposed_threshold = pending[0]["proposed_threshold"]
         approve_auto_apply_threshold_proposal(store, proposal_id=pending[0]["id"])
 
-        resolved = resolve_auto_apply_threshold_for(config, "keep_a", wiki_root=store)
+        resolved = resolve_auto_apply_threshold_for(config, "keep_a", store=store)
         assert resolved == pytest.approx(proposed_threshold)
         assert resolved != pytest.approx(0.99)  # NOT the legacy scalar
 
