@@ -119,6 +119,7 @@ decision_answers,_apply_quarantine_answer,2
 decision_answers,_decision_is_open,1
 decision_answers,_find_page_path_by_id,1
 decision_answers,_page_recompile_live_hash,1
+decision_answers,_recorded_actor_refusal,1
 decision_answers,_resolve_auto_apply_effort_budget_breach,1
 decision_answers,check_pending_conflicts,1
 decision_answers,scan_overlapping_merge_proposals,1

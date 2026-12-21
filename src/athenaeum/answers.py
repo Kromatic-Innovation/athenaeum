@@ -2347,6 +2347,10 @@ def ingest_answers(
     # auto-memory root and any configured extra intake roots so those refs
     # resolve to the real source files instead of nothing.
     source_roots = [raw_root, raw_root / "auto-memory", pending_path.parent]
+    # The knowledge root above (the raw folder's parent) as a store, resolved as the path
+    # form did: a store over a bare raw folder would name the folder itself, so the
+    # access gate would read another config (athenaeum#3919).
+    root_store = storage.as_store(knowledge_root)
     cfg: dict | None = config
     if cfg is None:
         # athenaeum#3295: the approve gate below reads the config, so a config that
@@ -2354,7 +2358,7 @@ def ingest_answers(
         from athenaeum import access as _access
 
         try:
-            cfg = _access.acts.load_gate_config(store)
+            cfg = _access.acts.load_gate_config(root_store)
         except Exception as exc:  # noqa: BLE001 -- fail closed: apply nothing
             log.warning(
                 "ingest_answers: config under %s could not be loaded (%s: %s); "
@@ -2378,7 +2382,7 @@ def ingest_answers(
     from athenaeum import access as _access
 
     if not _access.acts.edit_permitted(
-        "ingest-answers", edit, config=cfg, store=store
+        "ingest-answers", edit, config=cfg, store=root_store
     ):
         log.warning(
             "ingest_answers: the recorded actor of the edits to %s may not approve; "
@@ -2528,7 +2532,7 @@ def ingest_answers(
                     )
                 else:
                     field_correction_outcome = _apply_field_correction(
-                        pq, storage.as_store(knowledge_root), config=config
+                        pq, root_store, config=config
                     )
             if field_correction_outcome[0] == "held":
                 will_hold = True
@@ -2832,7 +2836,7 @@ def ingest_answers(
                 else None
             )
             record_resolution(
-                storage.as_store(raw_root.parent),
+                root_store,
                 fingerprint=pq.fingerprint,
                 verdict=verdict or "human-answered",
                 resolved_by="human",

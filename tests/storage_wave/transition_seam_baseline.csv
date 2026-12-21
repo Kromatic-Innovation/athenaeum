@@ -102,7 +102,7 @@ access.writers,registry_members,param:store,1
 access.writers,registry_members,resolve_store_arg,1
 access.writers,store_root_for,param:store,1
 access.writers,store_root_for,resolve_store_arg,1
-answers,ingest_answers,as_store,2
+answers,ingest_answers,as_store,1
 answers,ingest_answers,resolve_store_arg,1
 batch,collect_pending_batches,as_store,1
 batch,process_batch_run,as_store,3
@@ -129,6 +129,7 @@ corrections,run_trust_dryrun,param:raw_store,1
 corrections,run_trust_dryrun,param:wiki_store,1
 decision_answers,_apply_proposed_rule_answer,as_store,1
 decision_answers,_apply_short_name_escalated_answer,resolve_store_arg,1
+decision_answers,_recorded_actor_refusal,as_store,1
 decisions,_resolve_value_refs,as_store,1
 decisions,collect_unframed_decisions,as_store,1
 dedupe,merge_duplicate_persons,as_store,1
