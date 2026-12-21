@@ -229,7 +229,7 @@ def _receipt(wiki: Path, knowledge_root: Path, digest: str) -> None:
     lock = RunLock(knowledge_root)
     with lock:
         append_receipt(
-            wiki,
+            _store_of(wiki),
             ReceiptEntry(
                 origin_scope="scopeA",
                 memory_digest=digest,
@@ -330,7 +330,7 @@ class TestAnchoringSealerIsASealer:
     def test_seal_record_names_the_anchor_sealer(self, tmp_path: Path) -> None:
         knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
-        partition = partition_path(wiki, MONTH)
+        partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         record = _sealer(wiki, [_FakeMethod()]).seal(partition, 1, len(lines), lines)
         assert record is not None
@@ -342,7 +342,7 @@ class TestAnchoringSealerIsASealer:
     def test_verify_accepts_the_live_range_and_records_verify_source(self, tmp_path: Path) -> None:
         knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
-        partition = partition_path(wiki, MONTH)
+        partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         anchorer = _FakeMethod()
         sealer = _sealer(wiki, [anchorer])
@@ -356,7 +356,7 @@ class TestAnchoringSealerIsASealer:
 
     def test_verify_rejects_a_mutated_range(self, tmp_path: Path) -> None:
         knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path)
-        partition = partition_path(wiki, MONTH)
+        partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         sealer = _sealer(wiki, [_FakeMethod()])
         record = sealer.seal(partition, 1, len(lines), lines)
@@ -375,7 +375,7 @@ class TestAnchoringSealerIsASealer:
         turn its old records into passes."""
         knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
-        partition = partition_path(wiki, MONTH)
+        partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         record = _sealer(wiki, [_FakeMethod()]).seal(partition, 1, len(lines), lines)
         assert record is not None
@@ -420,7 +420,7 @@ class TestStoredProof:
         witness_anchor.run_nightly_anchor(
             ledger, _store_of(wiki), config=OTS_CONFIG, lock=_HeldLock()
         )
-        partition = partition_path(wiki, MONTH)
+        partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         (stored,) = iter_stored_anchors(_store_of(wiki), MONTH)
 
@@ -454,7 +454,7 @@ class TestStoredProof:
         OpenTimestamps attestation naming a ``proof_path`` and carrying no
         inline proof."""
         _knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path)
-        partition = partition_path(wiki, MONTH)
+        partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         subject = receipts_subject(MONTH, len(lines))
         legacy = {
@@ -572,7 +572,7 @@ class TestAnchorsOnceThenNotAgain:
         witness ledger for the SAME digest changes nothing, and the partition
         is stamped by this pass (``op`` ``anchor``, never ``import``)."""
         _knowledge_root, wiki, ledger = _ledger_with_receipts(tmp_path)
-        partition = partition_path(wiki, MONTH)
+        partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         _append_witness_anchor(
             ledger,
@@ -739,7 +739,7 @@ class TestLockIsRequired:
     def test_seal_refuses_an_unacquired_lock(self, tmp_path: Path) -> None:
         knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path)
         del knowledge_root
-        partition = partition_path(wiki, MONTH)
+        partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         sealer = _sealer(wiki, [_FakeMethod()], lock=_UnacquiredLock())
         with pytest.raises(LockNotHeld):
@@ -1082,7 +1082,7 @@ class TestReceiptsAnchorCli:
         assert "receipts anchor:" in out
         # No receipt content, ever: the ledger's own line bytes must not
         # appear in a terminal transcript.
-        for line in partition_path(wiki, MONTH).read_text(encoding="utf-8").splitlines():
+        for line in partition_path(_store_of(wiki), MONTH).read_text(encoding="utf-8").splitlines():
             assert line not in out
 
 
@@ -1230,7 +1230,7 @@ class TestWholePartitionOnly:
         not describe the digest beside it."""
         knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path, count=3)
         del knowledge_root
-        partition = partition_path(wiki, MONTH)
+        partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         sealer = _sealer(wiki, [_FakeMethod()])
         with pytest.raises(ValueError, match="whole partitions only"):

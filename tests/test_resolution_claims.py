@@ -45,7 +45,7 @@ class TestIngestionAC1:
     def test_ingests_coordinate_answer_as_claim_with_provenance(
         self, tmp_path: Path, store: Any
     ) -> None:
-        wiki_root = _wiki_root(tmp_path)
+        _wiki_root(tmp_path)
         record = ingest_resolution_claim(
             store,
             decision_id="dec-1",
@@ -60,7 +60,7 @@ class TestIngestionAC1:
         assert record["created_at"] == "2026-10-01T00:00:00+00:00"
         assert record["kind"] == CLAIM_KIND
 
-        claims = read_resolution_claims(wiki_root)
+        claims = read_resolution_claims(store)
         assert len(claims) == 1
         assert claims[0]["id"] == claim_id("dec-1", "coordinate")
 
@@ -91,7 +91,7 @@ class TestIngestionAC1:
     def test_ignores_decision_types_outside_the_named_enumeration(
         self, tmp_path: Path, store: Any
     ) -> None:
-        wiki_root = _wiki_root(tmp_path)
+        _wiki_root(tmp_path)
         for decision_type in ("question", "merge", "proposed-rule"):
             record = ingest_resolution_claim(
                 store,
@@ -100,17 +100,17 @@ class TestIngestionAC1:
                 verdict="whatever",
             )
             assert record is None
-        assert read_resolution_claims(wiki_root) == []
+        assert read_resolution_claims(store) == []
 
     def test_reingesting_the_same_decision_is_idempotent(self, tmp_path: Path, store: Any) -> None:
-        wiki_root = _wiki_root(tmp_path)
+        _wiki_root(tmp_path)
         ingest_resolution_claim(
             store, decision_id="dec-1", decision_type="audit", verdict="agree"
         )
         ingest_resolution_claim(
             store, decision_id="dec-1", decision_type="audit", verdict="agree"
         )
-        claims = [c for c in read_resolution_claims(wiki_root) if c.get("kind") == CLAIM_KIND]
+        claims = [c for c in read_resolution_claims(store) if c.get("kind") == CLAIM_KIND]
         assert len(claims) == 1
 
 
@@ -123,7 +123,7 @@ class TestRevocationAC5:
         with RunLock(wiki_root.parent) as lock:
             revoke_resolution_claim(store, "dec-1", reason="human reversed the call", lock=lock)
 
-        records = read_resolution_claims(wiki_root)
+        records = read_resolution_claims(store)
         kinds = [r["kind"] for r in records]
         assert CLAIM_KIND in kinds
         assert REVOCATION_KIND in kinds
@@ -232,37 +232,18 @@ class TestRevocationAC5:
 # -- the store seam of athenaeum#3919 (wave 0): a store or a path ---------
 
 
-def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
-    """The two ways a caller names one wiki: the open store, its path."""
-    return {"store": ((store,), {}), "path": ((wiki,), {})}
-
-
-@pytest.mark.parametrize("form", ["store", "path"])
-def test_claims_accept_a_store_or_a_path(
-    store: Any, tmp_path: Path, form: str
-) -> None:
+def test_claims_take_a_store(store: Any, tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    args, kw = _forms(store, wiki)[form]
     record = ingest_resolution_claim(
-        *args, decision_id="d1", decision_type="dimension-proposal", verdict="approve", **kw
+        store, decision_id="d1", decision_type="dimension-proposal", verdict="approve"
     )
     assert record is not None
-    assert [r["id"] for r in list_active_resolution_claims(*args, **kw)] == [record["id"]]
+    assert [r["id"] for r in list_active_resolution_claims(store)] == [record["id"]]
     assert (wiki / "_resolution_claims.jsonl").exists()
 
 
-def test_ingest_resolution_claim_never_raises_for_a_path_the_seam_refuses(
-    store: Any, tmp_path: Path
-) -> None:
-    inside = tmp_path / "wiki" / "sub"
-    inside.mkdir(parents=True)
-    assert (
-        ingest_resolution_claim(
-            inside, decision_id="d1", decision_type="dimension-proposal", verdict="approve"
-        )
-        is None
-    )
+def test_ingest_resolution_claim_refuses_no_store() -> None:
     with pytest.raises(TypeError):
         ingest_resolution_claim(
             decision_id="d1", decision_type="dimension-proposal", verdict="approve"

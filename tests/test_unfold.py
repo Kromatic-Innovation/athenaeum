@@ -211,7 +211,7 @@ class TestQueuedCanonicalModified:
         meta, _ = parse_frontmatter(source_path.read_text(encoding="utf-8"))
         assert is_tombstone(meta)
 
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(_wiki_store(wiki_root))
         questions = [d for d in decisions if d["type"] == "question"]
         assert len(questions) == 1
         description = questions[0]["payload"]["description"]

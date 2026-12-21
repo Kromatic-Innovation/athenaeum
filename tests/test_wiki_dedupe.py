@@ -1275,7 +1275,7 @@ class TestCoordinateBatchingReplacesPerPairQueueing:
         assert all(r["action"] == "queued" for r in results)
 
         wiki_root = duplicate_topic_wiki / "wiki"
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(_wiki_store(wiki_root))
         # Issue athenaeum#1993: a coordinate batch now renders through
         # `decisions.coordinate_to_decision` (type "coordinate"), whose
         # batch-ref field is named `batch_ref`, not the generic question
@@ -1319,7 +1319,7 @@ class TestCoordinateBatchingReplacesPerPairQueueing:
         direct_outcome = CompareOutcome(verdict=VERDICT_UNDERDETERMINED, missing=["scope"])
         apply_verdict_effect(page_a, page_b, direct_outcome, store=wiki_root)
 
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(_wiki_store(wiki_root))
         # Issue athenaeum#1993: see the comment in the sibling test above --
         # the batch-ref field is `batch_ref`, not `source`, now that this
         # renders as a real `type: "coordinate"` item.
@@ -1360,7 +1360,7 @@ class TestCoordinateBatchingReplacesPerPairQueueing:
             _run_pass(duplicate_topic_wiki, embedding_provider=_fake_embed)
 
         wiki_root = duplicate_topic_wiki / "wiki"
-        decisions = list_pending_decisions(wiki_root)
+        decisions = list_pending_decisions(_wiki_store(wiki_root))
         # Issue athenaeum#1993: see the comment in
         # test_multi_pair_cluster_produces_exactly_one_queued_item above.
         batched = [

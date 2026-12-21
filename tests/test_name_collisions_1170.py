@@ -1005,7 +1005,7 @@ class TestResolveNameCollisionsAmbiguousQueue:
         assert "Content A" in page_a.read_text(encoding="utf-8")
         assert "Content B." in page_b.read_text(encoding="utf-8")
 
-        decisions = list_pending_decisions(wiki)
+        decisions = list_pending_decisions(_wiki_store(wiki))
         merge_decisions = [d for d in decisions if d["type"] == "merge"]
         assert len(merge_decisions) == 1
         # The proposal's merge_target_name is the canonical page's FILENAME

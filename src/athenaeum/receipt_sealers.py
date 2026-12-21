@@ -638,10 +638,11 @@ def iter_stored_seals(
     location: str | None = None,
 ) -> list[StoredSeal]:
     """Persisted seals, for one *month* or across every month."""
-    wiki = ledger_wiki_arg(
-        storage.Resolved(store, location), store.directory("wiki", location=location)
+    names = (
+        [_seals_name(month)]
+        if month
+        else list_ledger_names(store, _seals_dirname(), location=location)
     )
-    names = [_seals_name(month)] if month else list_ledger_names(wiki, _seals_dirname())
     out: list[StoredSeal] = []
     for name in names:
         records = _read_jsonl_tolerant(store, name, location=location)
@@ -915,17 +916,13 @@ class VerifyReport:
 
 
 def _months(store: StorageFacade, *, location: str | None = None) -> list[str]:
-    wiki = ledger_wiki_arg(
-        storage.Resolved(store, location), store.directory("wiki", location=location)
+    return sorted(
+        Path(name).stem for name in list_ledger_names(store, RECEIPTS_DIRNAME, location=location)
     )
-    return sorted(Path(name).stem for name in list_ledger_names(wiki, RECEIPTS_DIRNAME))
 
 
 def _physical_line_count(store: StorageFacade, month: str, *, location: str | None = None) -> int:
-    wiki = ledger_wiki_arg(
-        storage.Resolved(store, location), store.directory("wiki", location=location)
-    )
-    data = read_ledger_bytes(wiki, f"{RECEIPTS_DIRNAME}/{month}.jsonl")
+    data = read_ledger_bytes(store, f"{RECEIPTS_DIRNAME}/{month}.jsonl", location=location)
     if data is None:
         return 0
     return len(data.decode("utf-8").splitlines())
@@ -973,14 +970,11 @@ def seal_all_unsealed(
     already on disk, so a concurrent intake appending NEW lines simply
     leaves them for the next run.
     """
-    wiki = ledger_wiki_arg(
-        storage.Resolved(store, location), store.directory("wiki", location=location)
-    )
     sealed: list[RangeRef] = []
     already = 0
     for month in _months(store, location=location):
         already += len(iter_stored_seals(store, month, location=location))
-        partition = partition_path(wiki, month)
+        partition = partition_path(store, month, location=location)
         for ref in unsealed_ranges(store, month, location=location):
             lines = read_range(partition, ref.start_line, ref.end_line)
             if lines is None:
@@ -1013,11 +1007,8 @@ def verify_all(
     verified: list[RangeRef] = []
     failed: list[RangeRef] = []
     unsealed: list[RangeRef] = []
-    wiki = ledger_wiki_arg(
-        storage.Resolved(store, location), store.directory("wiki", location=location)
-    )
     for month in _months(store, location=location):
-        partition = partition_path(wiki, month)
+        partition = partition_path(store, month, location=location)
         for seal in iter_stored_seals(store, month, location=location):
             ref = RangeRef(month, seal.start_line, seal.end_line)
             if sealer.verify(partition, seal.start_line, seal.end_line, seal.as_seal_record()):
@@ -1146,10 +1137,11 @@ def iter_stored_anchors(
     location: str | None = None,
 ) -> list[StoredAnchor]:
     """Persisted anchor records, for one *month* or across every month."""
-    wiki = ledger_wiki_arg(
-        storage.Resolved(store, location), store.directory("wiki", location=location)
+    names = (
+        [_anchors_name(month)]
+        if month
+        else list_ledger_names(store, _anchors_dirname(), location=location)
     )
-    names = [_anchors_name(month)] if month else list_ledger_names(wiki, _anchors_dirname())
     out: list[StoredAnchor] = []
     for name in names:
         records = _read_jsonl_tolerant(store, name, location=location)

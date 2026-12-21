@@ -556,6 +556,7 @@ class TestNoExemplarChannelResolutionClaims:
         self, tmp_path: Path
     ) -> None:
         from athenaeum.resolution_claims import ingest_resolution_claim
+        from athenaeum.storage import facade_for
 
         sentinel = "SENTINEL-athenaeum2017-do-not-leak-into-any-prompt"
         wiki_root = tmp_path / "wiki"
@@ -564,8 +565,9 @@ class TestNoExemplarChannelResolutionClaims:
         # Seed a resolution claim whose note/verdict carries the sentinel --
         # exactly the kind of resolved, human-provenanced text the no-
         # exemplar invariant forbids from ever reaching a comparator prompt.
+        claims_store = facade_for(tmp_path)
         ingest_resolution_claim(
-            wiki_root,
+            claims_store,
             decision_id="dp-1",
             decision_type="dimension-proposal",
             verdict=f"approve: {sentinel}",
@@ -574,7 +576,7 @@ class TestNoExemplarChannelResolutionClaims:
         )
         from athenaeum.resolution_claims import read_resolution_claims
 
-        claims = read_resolution_claims(wiki_root)
+        claims = read_resolution_claims(claims_store)
         assert any(sentinel in str(c) for c in claims), "sentinel claim was not ingested"
 
         # Two ordinary pages, neither mentioning the sentinel at all.

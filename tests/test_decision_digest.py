@@ -212,7 +212,7 @@ def test_framed_flag_reads_the_stored_presentation(
 
     items = _patch_queue(monkeypatch, [_item("merge", 1), _item("merge", 2)])
     save_presentations(
-        wiki,
+        store,
         {},
         {"merge-1": {"state_digest": state_digest_for(items[0]), "presentation": {"job": "j"}}},
         prune=False,

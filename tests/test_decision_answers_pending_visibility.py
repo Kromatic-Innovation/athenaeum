@@ -84,7 +84,7 @@ def _seed_coordinate_item(wiki_root: Path) -> str:
 
     from athenaeum.decisions import list_pending_decisions
 
-    return list_pending_decisions(wiki_root)[0]["id"]
+    return list_pending_decisions(_wiki_store(wiki_root))[0]["id"]
 
 
 def _write_merge_block(

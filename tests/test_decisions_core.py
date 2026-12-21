@@ -331,23 +331,14 @@ class TestUidPrefixWidths:
 # -- the store seam of athenaeum#3919 (wave 0): a store or a path ---------
 
 
-def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
-    """The two ways a caller names one wiki: the open store, its path."""
-    return {"store": ((store,), {}), "path": ((wiki,), {})}
-
-
-@pytest.mark.parametrize("form", ["store", "path"])
-def test_pending_decision_readers_accept_a_store_or_a_path(
-    store: Any, tmp_path: Path, form: str
-) -> None:
+def test_pending_decision_readers_take_a_store(store: Any, tmp_path: Path) -> None:
     from athenaeum.decisions import collect_unframed_decisions, list_pending_decisions_page
 
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    args, kw = _forms(store, wiki)[form]
-    assert list_pending_decisions(*args, **kw) == []
-    assert collect_unframed_decisions(*args, **kw) == []
-    assert list_pending_decisions_page(*args, **kw)["total"] == 0
+    assert list_pending_decisions(store) == []
+    assert collect_unframed_decisions(store) == []
+    assert list_pending_decisions_page(store)["total"] == 0
 
 
 def test_pending_decision_readers_refuse_no_store(

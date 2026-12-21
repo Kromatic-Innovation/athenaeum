@@ -224,7 +224,7 @@ def test_receipts_seal_appends_its_seals_under_an_open_store(
     knowledge_root = tmp_path / "knowledge"
     wiki = knowledge_root / "wiki"
     for n in range(3):
-        sealers._ledger_line(wiki, knowledge_root, f"digest{n}")
+        sealers._ledger_line(anchoring._store_of(wiki), knowledge_root, f"digest{n}")
     (knowledge_root / "athenaeum.yaml").write_text(
         "librarian:\n"
         "  receipt_sealer: signing\n"

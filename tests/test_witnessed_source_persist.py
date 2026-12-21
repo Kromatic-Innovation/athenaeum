@@ -139,7 +139,7 @@ def _run_intake(
     lock = RunLock(knowledge_root)
     with lock:
         return write_receipts_for_files(
-            knowledge_root / "wiki",
+            facade_for(knowledge_root),
             files,
             config=config,
             projects_root=projects_root,

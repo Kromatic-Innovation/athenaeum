@@ -307,9 +307,10 @@ def run_command(argv: list[str], payload: dict[str, Any]) -> bool:
 
 
 def maybe_notify(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     config: dict[str, Any] | None = None,
     *,
+    location: str | None = None,
     settings: NotifySettings | None = None,
     now: datetime | None = None,
 ) -> NotifyResult:
@@ -320,8 +321,9 @@ def maybe_notify(
     """
     try:
         # Resolved inside the try: this function never raises (athenaeum#3919).
-        res = storage.resolve_store_arg(store, "wiki_root")
-        wiki_key = str(res.store.directory("wiki", location=res.location))
+        if store is None:
+            raise TypeError("a store is required (athenaeum#3940)")
+        wiki_key = str(store.directory("wiki", location=location))
         refuse_corpus_notify_block(config)
         cfg = settings if settings is not None else load_settings()
         if not cfg.push_enabled:
@@ -339,7 +341,7 @@ def maybe_notify(
         if last_attempt is not None and when - last_attempt < timedelta(minutes=wait):
             return NotifyResult("throttled")
 
-        digest = queue_digest(res.store, config=config, now=when, location=res.location)
+        digest = queue_digest(store, config=config, now=when, location=location)
         if not digest.get("actionable_now"):
             return NotifyResult("nothing-to-send")
 

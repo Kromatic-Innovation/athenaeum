@@ -478,7 +478,7 @@ class TestListPendingDecisionsIsAuthoritative:
             "item": fabricated_item,
         }
 
-        def _fake_load(wiki_root_arg):
+        def _fake_load(wiki_root_arg, *, location=None):
             return [fabricated_record]
 
         monkeypatch.setattr(decisions_mod, "load_migrated_queue", _fake_load)

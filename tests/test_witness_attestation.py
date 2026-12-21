@@ -1444,9 +1444,11 @@ print(json.dumps({
             f"""
 import json
 import athenaeum
+from athenaeum.storage import facade_for
 from athenaeum.transcript_receipts import ReceiptRun, attest_user_stated_records
 
-run = ReceiptRun({str(wiki)!r}, config={{"librarian": {{"witness_attestation_enabled": True}}}})
+store = facade_for({str(wiki.parent)!r})
+run = ReceiptRun(store, config={{"librarian": {{"witness_attestation_enabled": True}}}})
 record = {{
     "type": "user",
     "promptId": "p1",
