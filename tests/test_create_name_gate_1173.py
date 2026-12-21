@@ -1157,9 +1157,9 @@ class TestFullRunDisambiguatesAcrossRuns:
             "A note about widgets.\n", encoding="utf-8"
         )
         run(
-            raw_root=root / "raw",
-            wiki_root=wiki,
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=wiki,
+            store=root,
             max_api_calls=100,
             max_runtime=0,
         )
@@ -1180,9 +1180,9 @@ class TestFullRunDisambiguatesAcrossRuns:
             "Another note about widgets.\n", encoding="utf-8"
         )
         run(
-            raw_root=root / "raw",
-            wiki_root=wiki,
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=wiki,
+            store=root,
             max_api_calls=100,
             max_runtime=0,
         )

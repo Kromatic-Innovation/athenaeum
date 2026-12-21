@@ -192,7 +192,7 @@ class TestPhaseOrdering:
         subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True)
 
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
-        run(raw_root=root / "raw", wiki_root=wiki, knowledge_root=root, max_runtime=30)
+        run(raw_store=root / "raw", wiki_store=wiki, store=root, max_runtime=30)
 
         assert order.index("correction") < order.index("entity")
 
@@ -263,7 +263,7 @@ class TestWorkedExampleEndToEnd:
         )
 
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
-        rc = run(raw_root=root / "raw", wiki_root=wiki, knowledge_root=root, max_runtime=30)
+        rc = run(raw_store=root / "raw", wiki_store=wiki, store=root, max_runtime=30)
         assert rc == 0
 
         alex_text = (wiki / "alex.md").read_text()
@@ -374,7 +374,7 @@ class TestWorkedExampleEndToEnd:
         )
 
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
-        rc = run(raw_root=root / "raw", wiki_root=wiki, knowledge_root=root, max_runtime=30)
+        rc = run(raw_store=root / "raw", wiki_store=wiki, store=root, max_runtime=30)
         assert rc == 0
 
         # The entity page named by the correction is untouched.
@@ -445,7 +445,7 @@ class TestWorkedExampleEndToEnd:
         )
 
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
-        rc = run(raw_root=root / "raw", wiki_root=wiki, knowledge_root=root, max_runtime=30)
+        rc = run(raw_store=root / "raw", wiki_store=wiki, store=root, max_runtime=30)
         assert rc == 0
 
         assert "current_title: VP Engineering" in page.read_text()
@@ -509,7 +509,7 @@ class TestWorkedExampleEndToEnd:
         )
 
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
-        rc = run(raw_root=root / "raw", wiki_root=wiki, knowledge_root=root, max_runtime=30)
+        rc = run(raw_store=root / "raw", wiki_store=wiki, store=root, max_runtime=30)
         assert rc == 0
 
         text = page.read_text()
@@ -1174,7 +1174,7 @@ class TestAllowlistRejectionRedaction:
         monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kwargs: mock_client)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
 
-        rc = run(raw_root=root / "raw", wiki_root=wiki, knowledge_root=root, max_runtime=30)
+        rc = run(raw_store=root / "raw", wiki_store=wiki, store=root, max_runtime=30)
         assert rc == 0
 
         # The batch was rejected at tier 0 (attribute not on the allowlist)

@@ -108,7 +108,7 @@ def _compile(
         pending_updates=[],
         updated_uids=[],
         escalations=[],
-        wiki_root=wiki,
+        store=wiki,
         index=index,
         config=config,
         raw=_raw(tmp_path, content_reader=content_reader),
@@ -347,9 +347,9 @@ class TestBatchApply:
         monkeypatch.setattr(tbm.anthropic_mod, "Anthropic", lambda **kw: client)
         tbm._patch_uids(monkeypatch)
         rc = tbm.run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             batch_mode=True,
             now=datetime(2026, 1, 1, tzinfo=timezone.utc),
         )

@@ -2320,9 +2320,7 @@ def test_module_docstring_references_model_constants_not_literals() -> None:
 
 
 class TestStoreArgument:
-    def test_rebuild_index_same_for_store_path_and_old_keyword(
-        self, store: object, tmp_path: Path
-    ) -> None:
+    def test_rebuild_index_same_for_store_and_path(self, store: object, tmp_path: Path) -> None:
         from athenaeum.librarian import rebuild_index
 
         wiki = tmp_path / "wiki"
@@ -2332,19 +2330,12 @@ class TestStoreArgument:
         for call in (
             lambda: rebuild_index(store),
             lambda: rebuild_index(wiki),
-            lambda: rebuild_index(wiki_root=wiki),
         ):
             (wiki / "_index.md").unlink(missing_ok=True)
             call()
             outputs.append((wiki / "_index.md").read_text())
         assert all("[Alpha](a.md)" in text for text in outputs)
         assert len(set(outputs)) == 1
-
-    def test_store_and_old_keyword_together_are_refused(self, store: object) -> None:
-        from athenaeum.librarian import rebuild_index
-
-        with pytest.raises(TypeError, match="not both"):
-            rebuild_index(store, wiki_root=Path("elsewhere"))
 
     def test_wiki_under_an_unmounted_directory_of_an_open_store(
         self, store: object, tmp_path: Path
@@ -2371,7 +2362,7 @@ class TestStoreArgument:
         (raw / "s" / "x.md").write_text("x")
         expected = ([(raw / "s" / "x.md").resolve()], [])
         assert resolve_raw_targets(raw, ["s/*.md"]) == expected
-        assert resolve_raw_targets(raw_root=raw, targets=["s/*.md"]) == expected
+        assert resolve_raw_targets(store=raw, targets=["s/*.md"]) == expected
 
     def test_raw_target_ref_degrades_on_a_refused_path(
         self, store: object, tmp_path: Path
@@ -2388,4 +2379,4 @@ class TestStoreArgument:
         from athenaeum.librarian import resolve_raw_targets
 
         with pytest.raises(TypeError, match="'targets'"):
-            resolve_raw_targets(raw_root=Path("raw"))
+            resolve_raw_targets(store=Path("raw"))

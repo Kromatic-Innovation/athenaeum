@@ -119,7 +119,7 @@ def test_tier3_create_passes_declared_types(tmp_path: Path, content_reader) -> N
         pending_updates=[],
         updated_uids=[],
         escalations=[],
-        wiki_root=wiki,
+        store=wiki,
         index=load_entity_index(wiki, reader=content_reader),
         config=None,
     )

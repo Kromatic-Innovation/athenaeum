@@ -63,7 +63,7 @@ def _queue_correction_batch(root: Path) -> Path:
 
 
 def _run(root: Path) -> int:
-    return run(raw_root=root / "raw", wiki_root=root / "wiki", knowledge_root=root)
+    return run(raw_store=root / "raw", wiki_store=root / "wiki", store=root)
 
 
 _REMOVED_KEY_YAML = (

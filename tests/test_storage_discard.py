@@ -535,7 +535,7 @@ def test_run_refuses_at_load(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         librarian, "load_config", lambda _root: {"sensitivity": {"routing": {"enabled": True}}}
     )
     code = librarian.run(
-        raw_root=knowledge / "raw", wiki_root=knowledge / "wiki", knowledge_root=knowledge
+        raw_store=knowledge / "raw", wiki_store=knowledge / "wiki", store=knowledge
     )
     assert code == 1
 

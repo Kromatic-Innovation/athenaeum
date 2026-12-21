@@ -749,9 +749,9 @@ def _default_compile_batch(
 
     root = store.directory()
     return librarian_run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        store=root,
         max_files=max_files,
         max_api_calls=max_api_calls,
         # athenaeum#2736: the staged copies have no originating transcript.

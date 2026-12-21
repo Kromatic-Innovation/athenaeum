@@ -348,9 +348,9 @@ def test_compile_of_the_output_produces_pages(
     wiki = kb / "wiki"
     before = {p.name for p in wiki.glob("*.md")}
     code = run(
-        raw_root=kb / "raw",
-        wiki_root=wiki,
-        knowledge_root=kb,
+        raw_store=kb / "raw",
+        wiki_store=wiki,
+        store=kb,
         max_api_calls=50,
         provider_override="api",
     )

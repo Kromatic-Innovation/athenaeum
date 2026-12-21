@@ -160,7 +160,7 @@ def _stamp_claim_kind_scenario(
 
     def run_() -> None:
         _stamp_unclassified_claim_kinds(  # claim_kind.stamp_claim_kind: put
-            [am], _client('{"claim_kind": "opinion"}'), None, TokenUsage(), wiki_root=root / "wiki"
+            [am], _client('{"claim_kind": "opinion"}'), None, TokenUsage(), store=root / "wiki"
         )
         assert am.claim_kind == "opinion"
         assert "claim_kind: opinion" in path.read_text(encoding="utf-8")
@@ -177,7 +177,7 @@ def _stamp_bucket_scenario(
 
     def run_() -> None:
         _stamp_unbucketed_auto_memory(  # decay_bucket.stamp_decay_bucket: put
-            [am], _client('{"bucket": "weekly"}'), None, TokenUsage(), wiki_root=root / "wiki"
+            [am], _client('{"bucket": "weekly"}'), None, TokenUsage(), store=root / "wiki"
         )
         assert am.bucket == "weekly"
         assert "bucket: weekly" in path.read_text(encoding="utf-8")
@@ -203,9 +203,9 @@ def _phase_origin_stamp_scenario(
     def run_() -> None:
         with RunLock(knowledge_root) as lock:
             code = run(  # intake._stamp_in_place: put (the recovered originSessionId)
-                raw_root=knowledge_root / "raw",
-                wiki_root=knowledge_root / "wiki",
-                knowledge_root=knowledge_root,
+                raw_store=knowledge_root / "raw",
+                wiki_store=knowledge_root / "wiki",
+                store=knowledge_root,
                 projects_root=projects_root,
                 lock=lock,
             )
@@ -284,9 +284,9 @@ def _merge_only_scenario(
 
     def run_() -> None:
         code = run(  # merge._route_merged_entry_write + mkdir
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             merge_only=True,
         )
         assert code == 0
@@ -524,8 +524,8 @@ def test_a_stamping_pass_that_cannot_open_its_store_stamps_nothing_and_does_not_
     before = path.read_text(encoding="utf-8")
     am = SimpleNamespace(claim_kind="", path=path, bucket="")
     client = _client('{"claim_kind": "fact", "bucket": "daily"}')
-    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), wiki_root=root / "wiki")
-    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), wiki_root=root / "wiki")
+    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=root / "wiki")
+    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=root / "wiki")
     assert path.read_text(encoding="utf-8") == before
     assert am.claim_kind == "" and am.bucket == ""
     client.messages.create.assert_not_called()
@@ -539,7 +539,7 @@ def test_stamping_under_a_store_above_the_knowledge_root(tmp_path: Path) -> None
     held = facade_for(outer)
     am = SimpleNamespace(claim_kind="", path=path)
     _stamp_unclassified_claim_kinds(
-        [am], _client('{"claim_kind": "fact"}'), None, TokenUsage(), wiki_root=root / "wiki"
+        [am], _client('{"claim_kind": "fact"}'), None, TokenUsage(), store=root / "wiki"
     )
     del held
     assert am.claim_kind == "fact"
@@ -576,8 +576,8 @@ def test_the_stamps_reach_a_symlinked_memory_directory(tmp_path: Path) -> None:
     (scope / "linked").symlink_to(elsewhere, target_is_directory=True)
     am = SimpleNamespace(claim_kind="", bucket="", path=scope / "linked" / path.name)
     client = _client('{"claim_kind": "opinion", "bucket": "weekly"}')
-    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), wiki_root=root / "wiki")
-    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), wiki_root=root / "wiki")
+    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=root / "wiki")
+    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=root / "wiki")
     text = path.read_text(encoding="utf-8")
     assert "claim_kind: opinion" in text and "bucket: weekly" in text
 
@@ -597,6 +597,6 @@ def test_a_store_refusal_on_a_stamp_leaves_the_file_unstamped_and_does_not_raise
     path = _memory_file(root)
     am = SimpleNamespace(claim_kind="", bucket="", path=path)
     client = _client("{}")
-    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), wiki_root=root / "wiki")
-    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), wiki_root=root / "wiki")
+    _stamp_unclassified_claim_kinds([am], client, None, TokenUsage(), store=root / "wiki")
+    _stamp_unbucketed_auto_memory([am], client, None, TokenUsage(), store=root / "wiki")
     assert am.claim_kind == "" and am.bucket == ""

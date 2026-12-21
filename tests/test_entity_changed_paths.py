@@ -161,9 +161,9 @@ class TestSessionScopedCompile:
         )
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             max_files=2,
             max_api_calls=100,
             entity_changed_paths={mine},
@@ -196,9 +196,9 @@ class TestSessionScopedCompile:
         )
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             max_files=2,
             max_api_calls=100,
         )
@@ -229,9 +229,9 @@ class TestEntryPointsThreadTheDelta:
         monkeypatch.setattr("athenaeum.librarian.run", fake_run)
 
         ingest(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=tmp_path / "cache",
         )
 
@@ -256,9 +256,9 @@ class TestEntryPointsThreadTheDelta:
         monkeypatch.setattr("athenaeum.librarian.reindex", lambda *a, **k: ("kw", 0))
 
         session_end(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             cache_dir=tmp_path / "cache",
         )
 

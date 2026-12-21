@@ -934,9 +934,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             return lock
     try:
         result = ingest(
-            raw_root=raw_root,
-            wiki_root=wiki_root,
-            knowledge_root=knowledge_root,
+            raw_store=raw_root,
+            wiki_store=wiki_root,
+            store=knowledge_root,
             incremental=incremental,
             session=args.session,
             cache_dir=args.cache_dir,

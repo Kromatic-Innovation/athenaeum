@@ -1376,7 +1376,7 @@ class TestRunPathAlias:
         captured = _capture_librarian_run(monkeypatch)
         rc = main(["run", "--path", str(tmp_path), "--dry-run"])
         assert rc == 0
-        assert captured["knowledge_root"] == tmp_path
+        assert captured["store"] == tmp_path
 
     def test_knowledge_root_still_accepted(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1384,7 +1384,7 @@ class TestRunPathAlias:
         captured = _capture_librarian_run(monkeypatch)
         rc = main(["run", "--knowledge-root", str(tmp_path), "--dry-run"])
         assert rc == 0
-        assert captured["knowledge_root"] == tmp_path
+        assert captured["store"] == tmp_path
 
     def test_help_mentions_both_spellings(
         self, capsys: pytest.CaptureFixture[str]

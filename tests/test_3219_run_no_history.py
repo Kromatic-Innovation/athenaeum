@@ -57,9 +57,9 @@ def _init_no_history(tmp_path: Path) -> Path:
 
 def _run(root: Path) -> int:
     return run(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        store=root,
     )
 
 

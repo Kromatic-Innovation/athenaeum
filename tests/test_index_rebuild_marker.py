@@ -44,9 +44,9 @@ def _session_end(root: Path, cache: Path, backend: str):  # type: ignore[no-unty
     from athenaeum.librarian import session_end
 
     return session_end(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        store=root,
         cache_dir=cache,
         backend=backend,
     )
@@ -189,9 +189,9 @@ def test_dry_run_records_nothing(tmp_path: Path) -> None:
     _roll_fts5_db_back(cache)
 
     result = session_end(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        store=root,
         cache_dir=cache,
         backend="fts5",
         dry_run=True,
@@ -324,7 +324,7 @@ def test_failing_rebuilds_are_counted_and_surface_in_doctor(
         assert check.status == "warn"
         assert "failed" not in check.detail.split(";")[0]
         with pytest.raises(OSError, match="disk full"):
-            reindex(knowledge_root=root, cache_dir=cache, backend="fts5")
+            reindex(store=root, cache_dir=cache, backend="fts5")
         marker = index_rebuild_marker.read_marker(cache)
         assert marker is not None
         assert marker.attempts == attempt
@@ -344,7 +344,7 @@ def test_failing_rebuilds_are_counted_and_surface_in_doctor(
 
     # A rebuild that finally completes clears the marker and the warning.
     monkeypatch.undo()
-    reindex(knowledge_root=root, cache_dir=cache, backend="fts5")
+    reindex(store=root, cache_dir=cache, backend="fts5")
     assert index_rebuild_marker.read_marker(cache) is None
     assert doctor.check_index_rebuild(cache).status == "ok"
 
@@ -390,7 +390,7 @@ def test_nightly_rebuild_without_a_prior_session_end_is_still_tracked(
 
     monkeypatch.setattr(search, "build_fts5_index", _fail)
     with pytest.raises(RuntimeError):
-        reindex(knowledge_root=root, cache_dir=cache, backend="fts5")
+        reindex(store=root, cache_dir=cache, backend="fts5")
 
     marker = index_rebuild_marker.read_marker(cache)
     assert marker is not None
@@ -403,7 +403,7 @@ def test_incremental_reindex_of_a_healthy_index_records_nothing(tmp_path: Path) 
     from athenaeum.librarian import reindex
 
     root, cache = _built_store(tmp_path, "fts5")
-    reindex(knowledge_root=root, cache_dir=cache, backend="fts5")
+    reindex(store=root, cache_dir=cache, backend="fts5")
     assert index_rebuild_marker.read_marker(cache) is None
 
 
@@ -574,7 +574,7 @@ def test_killed_rebuild_that_left_a_reusable_looking_index_is_rebuilt_full(
 
     monkeypatch.setattr(search, "build_fts5_index", _killed)
     with pytest.raises(KeyboardInterrupt):
-        reindex(knowledge_root=root, cache_dir=cache, backend="fts5")
+        reindex(store=root, cache_dir=cache, backend="fts5")
     monkeypatch.undo()
     marker = index_rebuild_marker.read_marker(cache)
     assert marker is not None and marker.attempt_started_at is not None
@@ -603,7 +603,7 @@ def test_killed_rebuild_that_left_a_reusable_looking_index_is_rebuilt_full(
         return real_build(*args, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(search, "build_fts5_index", _recording)
-    reindex(knowledge_root=root, cache_dir=cache, backend="fts5")
+    reindex(store=root, cache_dir=cache, backend="fts5")
     assert builds == [False], "the build after a killed attempt must run full"
     assert index_rebuild_marker.read_marker(cache) is None
 

@@ -460,9 +460,9 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 def _ingest(root: Path, cache: Path) -> lib.IngestResult:
     return lib.ingest(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        store=root,
         cache_dir=cache,
     )
 
@@ -843,9 +843,9 @@ def _pair_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 def _pair_ingest(root: Path, cache: Path | None, **kw: Any) -> lib.IngestResult:
     return lib.ingest(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        store=root,
         cache_dir=cache,
         **kw,
     )

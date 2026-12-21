@@ -47,7 +47,7 @@ def main(backend: str, n_pages: int, n_changed: int, root: Path) -> None:
     os.environ["ATHENAEUM_CACHE_DIR"] = str(cache)
 
     start = time.perf_counter()
-    lib.reindex(knowledge_root=knowledge, cache_dir=cache, backend=backend)
+    lib.reindex(store=knowledge, cache_dir=cache, backend=backend)
     full = time.perf_counter() - start
 
     def timed() -> float:

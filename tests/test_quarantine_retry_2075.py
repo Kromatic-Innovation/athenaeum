@@ -268,9 +268,9 @@ def test_retries_over_days_relax_bound_then_park_with_history(
     def _run() -> dict:
         stats: dict = {}
         run(
-            raw_root=root / "raw",
-            wiki_root=wiki,
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=wiki,
+            store=root,
             max_api_calls=1000,
             max_runtime=0,
             out_run_stats=stats,

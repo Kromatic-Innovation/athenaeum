@@ -689,8 +689,9 @@ class TestDefaultCompileBatch:
     def test_passes_raw_and_wiki_roots_derived_from_knowledge_root(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """AC2: a real call records ``raw_root``/``wiki_root`` under the
-        NAMED root, never missing and never pointing outside it."""
+        """AC2: a real call records the raw and wiki directories (``raw_store`` /
+        ``wiki_store``) under the NAMED root, never missing and never pointing
+        outside it."""
         recorded: dict[str, object] = {}
 
         def _fake_run(**kwargs: object) -> int:
@@ -705,13 +706,13 @@ class TestDefaultCompileBatch:
         assert rc == 0
         # Fails loudly (KeyError) if either kwarg is missing, as the
         # pre-fix call left them. athenaeum#2582.
-        raw_root = recorded["raw_root"]
-        wiki_root = recorded["wiki_root"]
+        raw_root = recorded["raw_store"]
+        wiki_root = recorded["wiki_store"]
         assert raw_root == knowledge_root / "raw"
         assert wiki_root == knowledge_root / "wiki"
         assert knowledge_root in Path(raw_root).parents
         assert knowledge_root in Path(wiki_root).parents
-        assert recorded["knowledge_root"] == knowledge_root
+        assert recorded["store"] == knowledge_root
         assert recorded["max_files"] == 7
         assert recorded["max_api_calls"] == 42
 
@@ -723,7 +724,7 @@ class TestDefaultCompileBatch:
         ``DEFAULT_RAW_ROOT``/``DEFAULT_WIKI_ROOT`` contract — a param used
         only when a caller omits the keyword), an import into a temp root
         leaves the sentinel directory untouched. Regressing to the pre-fix
-        call (``knowledge_root=`` only) would make this stand-in fall back
+        call (the knowledge root only) would make this stand-in fall back
         to its own sentinel defaults and write there — failing this test.
         """
         sentinel_raw = tmp_path / "sentinel-home" / "raw"
@@ -731,15 +732,15 @@ class TestDefaultCompileBatch:
 
         def _fake_run(
             *,
-            raw_root: Path = sentinel_raw,
-            wiki_root: Path = sentinel_wiki,
+            raw_store: Path = sentinel_raw,
+            wiki_store: Path = sentinel_wiki,
             **_: object,
         ) -> int:
             # Simulate a real compile touching both roots it was given —
             # exactly what the home-corpus pass athenaeum#2582 reported did.
-            raw_root.mkdir(parents=True, exist_ok=True)
-            wiki_root.mkdir(parents=True, exist_ok=True)
-            (raw_root / "touched.marker").write_text("x", encoding="utf-8")
+            raw_store.mkdir(parents=True, exist_ok=True)
+            wiki_store.mkdir(parents=True, exist_ok=True)
+            (raw_store / "touched.marker").write_text("x", encoding="utf-8")
             return 0
 
         monkeypatch.setattr("athenaeum.librarian.run", _fake_run)

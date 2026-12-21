@@ -305,9 +305,9 @@ class TestRunSummarySurfacesUidBound:
         monkeypatch.setattr("athenaeum.librarian.process_one", _fake_process_one)
 
         rc = run(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            store=root,
             max_api_calls=100,
             max_runtime=1000,
         )
@@ -366,9 +366,9 @@ class TestRunSummarySurfacesUidBound:
         try:
             with pytest.raises(SystemExit) as excinfo:
                 run(
-                    raw_root=root / "raw",
-                    wiki_root=root / "wiki",
-                    knowledge_root=root,
+                    raw_store=root / "raw",
+                    wiki_store=root / "wiki",
+                    store=root,
                     max_api_calls=100,
                     install_signal_handlers=True,
                 )

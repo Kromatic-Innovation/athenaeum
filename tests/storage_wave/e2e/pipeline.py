@@ -78,9 +78,9 @@ def compile_(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     def go() -> None:
         with acting_as(_caller()):
             librarian.run(
-                raw_root=root / RAW,
-                wiki_root=root / WIKI,
-                knowledge_root=root,
+                raw_store=root / RAW,
+                wiki_store=root / WIKI,
+                store=root,
                 dry_run=False,
                 retire=False,
                 push_after_run=False,
