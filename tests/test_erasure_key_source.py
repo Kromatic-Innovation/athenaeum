@@ -469,8 +469,16 @@ def test_retiring_contact_records_with_a_refused_key_source_retires_nothing(
 ) -> None:
     report = rt.RetireRunReport()
     config = {"erasure": {"key_source": {"type": "bogus"}}}
+    (tmp_path / "knowledge").mkdir()
     rt._apply_contacts(
-        tmp_path / "knowledge", [], "stale", tmp_path / "cache", config, False, report
+        tmp_path / "knowledge",
+        [],
+        "stale",
+        tmp_path / "cache",
+        config,
+        False,
+        report,
+        store=as_store(tmp_path / "knowledge"),
     )
     assert report.committed is False
     assert any("no implementation" in e and "nothing retired" in e for e in report.errors)
@@ -498,7 +506,9 @@ def test_retiring_contact_records_passes_the_configured_key_source_to_the_invali
     monkeypatch.setattr(rt, "invalidate_with_key_source", lambda cr, cd, p, ks: seen.append(ks))
     report = rt.RetireRunReport()
     target = rt.RetireTarget(uid="cccc3333", store="contact", paths=[record])
-    rt._apply_contacts(kr, [target], "stale", tmp_path / "cache", config, False, report)
+    rt._apply_contacts(
+        kr, [target], "stale", tmp_path / "cache", config, False, report, store=as_store(kr)
+    )
     assert report.errors == []
     assert len(seen) == 1
     assert isinstance(seen[0], erasure.LocalFileKeySource) and seen[0].path == named

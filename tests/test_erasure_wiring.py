@@ -179,7 +179,7 @@ class TestAC1OffCorpusPlacement:
         # membership, since this repo has no page-level data_class to
         # consult otherwise — see `_off_corpus_erasure_class_slugs`).
         cfg = _off_corpus_config_dict(off_corpus_dir)
-        store = off_corpus_store(cfg, root)
+        store = off_corpus_store(cfg, as_store(root))
         assert store is not None
         store.put(
             StoreKey(surface="off-corpus-test", key="fact-a.md"),
@@ -280,7 +280,7 @@ class TestAC2AnswersLaneClassification:
             (raw_root / "answers").glob("*.md")
         ), "a re-ingested off-corpus recall must not land in the ordinary raw intake tree"
 
-        store = off_corpus_store(cfg, knowledge_root)
+        store = off_corpus_store(cfg, as_store(knowledge_root))
         assert store is not None
         answer_objs = list(store.iter_meta("off-corpus-test"))
         assert len(answer_objs) == 1
@@ -423,7 +423,7 @@ class TestAC3RetentionPackAuthority:
         assert report.committed is True
         assert not (wiki / "subject-status.md").exists()
 
-        store = off_corpus_store(cfg, knowledge_root)
+        store = off_corpus_store(cfg, as_store(knowledge_root))
         assert store is not None
         routed_keys = [m.key.key for m in store.iter_meta("off-corpus-test")]
         assert routed_keys == ["wiki/subject-status.md"], (

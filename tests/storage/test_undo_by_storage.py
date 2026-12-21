@@ -614,7 +614,7 @@ def test_off_corpus_erasure_leaves_no_copy(tmp_path: Path, through_store: bool) 
     store.put(ref, secret + b"v2\n")  # an earlier replace filed a copy of the record
     assert _entries(cache)
     assert off_corpus.erase_off_corpus_record(
-        config, root, cache, "claim.md", store=store if through_store else None
+        config, store, cache, "claim.md", store=store if through_store else None
     )
     assert not (off_dir / "claim.md").exists()
     assert _entries(cache) == []

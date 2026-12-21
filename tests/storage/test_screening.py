@@ -589,6 +589,8 @@ def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
             },
         }
 
+    from athenaeum.storage import as_store
+
     entry = {"verdict": "same", "at": "2026-02-03"}
     seen: dict[str, dict[str, bytes]] = {}
     for mode in ("legacy", "facade"):
@@ -605,9 +607,11 @@ def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
             (archive / "notes").mkdir(parents=True)
             (archive / "notes" / "a.md").write_bytes(b"x\n")
             kb.mkdir()
-        off_corpus.append_verdict_off_corpus(c, kb, entry, at="2026-02-03", store=store)
+        off_corpus.append_verdict_off_corpus(
+            c, store or as_store(kb), entry, at="2026-02-03", store=store
+        )
         assert off_corpus.erase_off_corpus_record(
-            c, kb, base / "cache", "notes/a.md", store=store
+            c, store or as_store(kb), base / "cache", "notes/a.md", store=store
         )
         seen[mode] = {
             str(p.relative_to(archive)): p.read_bytes() for p in archive.rglob("*") if p.is_file()
