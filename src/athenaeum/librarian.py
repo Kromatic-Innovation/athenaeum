@@ -1425,17 +1425,17 @@ def _report_sync(
         surface_sync.record((plan.label,), "uid-reminted", "ok", str(reminted))
 
 
-def _own_repository(knowledge_root: Path, remote: str = "origin") -> Any:
-    """The repository whose top level IS *knowledge_root*, else ``None``.
+def _own_repository(repo_dir: Path, remote: str = "origin") -> Any:
+    """The repository whose top level IS *repo_dir* (a git working tree), else ``None``.
 
     ``storage.repository`` walks up to a containing repository; a knowledge root with no
     repository of its own inside someone else's checkout must be skipped, never synced
     (the old code required a ``.git`` in the root itself).
     """
-    top = _storage.repository_root(knowledge_root)
-    if top is None or _resolved(top) != _resolved(knowledge_root):
+    top = _storage.repository_root(repo_dir)
+    if top is None or _resolved(top) != _resolved(repo_dir):
         return None
-    return _storage.repository(knowledge_root, remote=remote)
+    return _storage.repository(repo_dir, remote=remote)
 
 
 def _resolved(path: Path) -> Path:
@@ -1625,14 +1625,14 @@ def _integrate_push(
     return handled
 
 
-def _capture_head(knowledge_root: Path) -> str | None:
+def _capture_head(repo_dir: Path) -> str | None:
     """Return the HEAD sha of the knowledge repo, or ``None`` if unreachable.
 
     Used by the post-run push hook (issue athenaeum#284) to detect whether the run
     produced any commit across librarian / retire / future commit sites
     without threading a flag through each one.
     """
-    repo = _storage.repository(knowledge_root)
+    repo = _storage.repository(repo_dir)
     if repo is None:
         return None
     try:
@@ -1640,7 +1640,7 @@ def _capture_head(knowledge_root: Path) -> str | None:
     except _storage.HistoryError:
         return None
     except _storage.AccessDenied as exc:
-        log.warning("cannot read HEAD of %s (%s); treating it as unreadable", knowledge_root, exc)
+        log.warning("cannot read HEAD of %s (%s); treating it as unreadable", repo_dir, exc)
         return None
 
 
@@ -1696,13 +1696,17 @@ def _report_push_failure(
 
 
 def git_push(
-    knowledge_root: Path,
+    repo_dir: Path,
     remote: str = "origin",
     branch: str | None = None,
     *,
     track_failure_streak: bool = True,
 ) -> bool:
     """Push the knowledge repo's current branch to *remote* (issue athenaeum#284).
+
+    *repo_dir* is the git working tree to sync: a knowledge root's folder or a surface
+    repository's. It names a repository, not store content, so it is a folder
+    (athenaeum#3919).
 
     Returns ``True`` when the push succeeded, ``False`` otherwise. A failure
     is logged as a clearly-marked WARNING and does NOT roll back the
@@ -1731,9 +1735,9 @@ def git_push(
     forever for the SAME reason was previously invisible, not that a single
     failure needs to become an error.
     """
-    repo = _own_repository(knowledge_root, remote=remote)
+    repo = _own_repository(repo_dir, remote=remote)
     if repo is None:
-        log.warning("No git repository at %s — skipping git push", knowledge_root)
+        log.warning("No git repository at %s — skipping git push", repo_dir)
         return False
 
     _push_cache_dir = _resolve_cache_dir(None)
@@ -1744,7 +1748,7 @@ def git_push(
         result = None
         failure = f"{type(exc).__name__}: {exc}"
     record_push(
-        knowledge_root,
+        repo_dir,
         remote,
         result.ok if result else False,
         result.detail if result else (failure or ""),
@@ -1771,11 +1775,15 @@ def git_push(
 
 
 def git_pull(
-    knowledge_root: Path,
+    repo_dir: Path,
     remote: str = "origin",
     branch: str | None = None,
 ) -> bool:
     """Pull the knowledge repo's current branch from *remote* (issue athenaeum#399).
+
+    *repo_dir* is the git working tree to sync: a knowledge root's folder or a surface
+    repository's. It names a repository, not store content, so it is a folder
+    (athenaeum#3919).
 
     Runs ``git pull --ff-only --autostash``. ``--ff-only`` refuses to create
     a merge commit on divergent history — this is a compilation pipeline,
@@ -1806,9 +1814,9 @@ def git_pull(
     new ``HEAD`` as a check. The pull merges the tip that was fetched and recorded, so a
     push that lands in between is not pulled this time (the next run fetches it).
     """
-    repo = _own_repository(knowledge_root, remote=remote)
+    repo = _own_repository(repo_dir, remote=remote)
     if repo is None:
-        log.warning("No git repository at %s — skipping git pull", knowledge_root)
+        log.warning("No git repository at %s — skipping git pull", repo_dir)
         return False
 
     try:
@@ -1819,7 +1827,7 @@ def git_pull(
         try:
             tip = repo.fetch(branch)
         except _storage.HistoryError as exc:
-            record_fetch(knowledge_root, remote, False)
+            record_fetch(repo_dir, remote, False)
             log.warning(
                 "athenaeum-pull-failed: git fetch %s%s raised %s, so nothing was pulled "
                 "(run proceeds against local tree): %s",
@@ -1847,10 +1855,10 @@ def git_pull(
                 "athenaeum-pull-failed: the pull landed a store declaration that could not "
                 "be recorded as arrived; treat the pull as failed"
             )
-            record_fetch(knowledge_root, remote, False)
+            record_fetch(repo_dir, remote, False)
             return False
     except _storage.HistoryError as exc:  # a timeout or a git that would not run
-        record_fetch(knowledge_root, remote, False)
+        record_fetch(repo_dir, remote, False)
         log.warning(
             "athenaeum-pull-failed: git pull %s%s raised %s (run proceeds against "
             "local tree): %s",
@@ -1860,7 +1868,7 @@ def git_pull(
             exc,
         )
         return False
-    record_fetch(knowledge_root, remote, result.ok)
+    record_fetch(repo_dir, remote, result.ok)
     if not result.ok:
         # Non-fatal: surface the failure with a distinct log line so an
         # operator (or the routine watching the run) can see exactly which
@@ -8448,7 +8456,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
     config = ctx.config
     if ctx.dry_run:
         return
-    raw_screening.register_raw_root(_storage.as_store(_knowledge_arg(ctx)), ctx.raw_root)
+    raw_screening.register_raw_root(_storage.as_store(_knowledge_arg(ctx)), _raw_res(ctx))
     raw_screening.install_raw_hold(config, _knowledge_arg(ctx))
     if not raw_screening.rules_configured(config):
         return
@@ -8460,7 +8468,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         # store (athenaeum#3861).
         with open_store_scope(ctx.knowledge_root, config):
             report = raw_screening.screen_raw_intake(
-                _storage.as_store(_knowledge_arg(ctx)), config, raw_root=ctx.raw_root
+                _storage.as_store(_knowledge_arg(ctx)), config, raw=_raw_res(ctx)
             )
         ctx.raw_screen = report
         _rekey_wiki = _wiki_res(ctx)

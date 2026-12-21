@@ -19,7 +19,7 @@ import yaml
 from athenaeum import raw_screening, sensitivity
 from athenaeum.config import StorageConfigError, resolve_hold_unscreened_raw
 from athenaeum.init import init_knowledge_dir
-from athenaeum.storage import as_store, load_config, open_store
+from athenaeum.storage import as_store, load_config, open_store, resolve_store_arg
 from tests.conftest import copy_git_tree, disable_git_background_work
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
@@ -441,6 +441,11 @@ def test_a_symlinked_raw_path_is_neither_screened_nor_held(tmp_path: Path) -> No
     assert _committed(kb, "raw/linked")
 
 
+def _raw(path: Path) -> Any:
+    """A run's raw root as the store and location a run hands the screen (athenaeum#3919)."""
+    return resolve_store_arg(path, "raw_root")
+
+
 def test_a_raw_root_elsewhere_in_the_repository_is_screened_and_held(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path / "vault")
     kb = _kb(tmp_path, cfg)
@@ -448,15 +453,15 @@ def test_a_raw_root_elsewhere_in_the_repository_is_screened_and_held(tmp_path: P
     custom.mkdir(parents=True)
     path = custom / "n.md"
     path.write_text(f"Mail {ROUTED}.\n", encoding="utf-8")
-    raw_screening.register_raw_root(as_store(kb), kb / "intake")
+    raw_screening.register_raw_root(as_store(kb), _raw(kb / "intake"))
     open_store(cfg, kb)
     assert open_store(cfg, kb).snapshot("snap") is None  # held before it is screened
-    report = raw_screening.screen_raw_intake(as_store(kb), cfg, raw_root=kb / "intake")
+    report = raw_screening.screen_raw_intake(as_store(kb), cfg, raw=_raw(kb / "intake"))
     assert len(report.rewritten) == 1 and ROUTED not in path.read_text(encoding="utf-8")
     assert open_store(cfg, kb).snapshot("snap") is not None
     assert _committed(kb, "intake/src/n.md") and ROUTED not in _all_history(kb)
     assert raw_screening._prefixes(as_store(kb)) == ["raw", "intake"]
-    raw_screening.register_raw_root(as_store(kb), tmp_path)  # outside the repository: ignored
+    raw_screening.register_raw_root(as_store(kb), _raw(tmp_path))  # outside the repository: ignored
     assert raw_screening._prefixes(as_store(kb)) == ["raw", "intake"]
 
 

@@ -41,8 +41,10 @@ is false), so no wave edits a baseline by hand:
   baselines, so a ``legacy_path`` call may become a ``directory`` call. A function new to
   every baseline fails.
 
-The final pull request of athenaeum#3919 sets ``STRICT`` and empties the path and legacy
-baselines; from then on each census must match its baseline exactly.
+Both the path and the legacy censuses are now empty, and so are their baselines:
+``STRICT`` is set, so each census must match its baseline exactly. A new store-path
+parameter or legacy keyword fails; a new ``directory`` call is a visible edit to the
+folder baseline.
 """
 
 from __future__ import annotations
@@ -66,8 +68,9 @@ LEGACY_HEADER = ("module", "function", "item", "count")
 DIRECTORY_HEADER = ("module", "function", "count")
 
 #: Whether each census must equal its baseline exactly. False while athenaeum#3919's
-#: waves run (see the module docstring); its final pull request sets it.
-STRICT = False
+#: waves ran (see the module docstring); set once the path and legacy censuses reached
+#: zero, so each baseline is now an exact record and a new row is a visible edit to it.
+STRICT = True
 
 #: Parameter names that are store paths by name alone.
 PATH_PARAM_NAMES = frozenset({"knowledge_root", "wiki_root", "raw_root"})

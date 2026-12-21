@@ -49,6 +49,14 @@ def test_census_matches_baseline() -> None:
     )
 
 
+def test_path_census_and_its_baseline_are_empty() -> None:
+    """athenaeum#3919: no function outside ``storage/`` takes a store-path parameter, and
+    the baseline holds only its header, so none can return."""
+    assert path_params.STRICT
+    assert path_params.census() == set()
+    assert path_params.read_baseline() == []
+
+
 def test_baseline_is_sorted_unique_and_counts_the_census() -> None:
     rows = path_params.read_baseline()
     assert rows == sorted(set(rows)), "baseline must be sorted with no duplicate line"

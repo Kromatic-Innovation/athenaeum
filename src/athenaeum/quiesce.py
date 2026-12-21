@@ -148,18 +148,23 @@ class QuiesceState:
     expires_at: datetime
 
 
-def quiesce_path(knowledge_root: Path) -> Path:
-    """Resolve the sentinel path for ``knowledge_root`` (issue athenaeum#1898)."""
-    return knowledge_root / QUIESCE_FILENAME
+def quiesce_path(lock_dir: Path) -> Path:
+    """Resolve the sentinel path for ``lock_dir`` (issue athenaeum#1898).
+
+    *lock_dir* is the folder that holds the run lock (a knowledge root's own directory).
+    The sentinel is a machine-local control file there, never store content, and this
+    module is tier 1, so it takes the folder rather than a store (athenaeum#3919).
+    """
+    return lock_dir / QUIESCE_FILENAME
 
 
-def _marker(knowledge_root: Path) -> local.Text:
+def _marker(lock_dir: Path) -> local.Text:
     """The sentinel file, through the ``quiesce_marker`` kind (athenaeum#3257)."""
-    return local.text("quiesce_marker", root=knowledge_root)
+    return local.text("quiesce_marker", root=lock_dir)
 
 
 def read_quiesce_state(
-    knowledge_root: Path, *, now: datetime | None = None
+    lock_dir: Path, *, now: datetime | None = None
 ) -> QuiesceState | None:
     """Read the quiesce sentinel, or ``None`` when nothing is quiesced (issue athenaeum#1898).
 
@@ -172,7 +177,7 @@ def read_quiesce_state(
     sentinel is left on disk rather than unlinked here.
     """
     try:
-        text = _marker(knowledge_root).read()
+        text = _marker(lock_dir).read()
         data = None if text is None else json.loads(text)
     except (OSError, ValueError):
         return None
@@ -208,7 +213,7 @@ def read_quiesce_state(
 
 
 def write_quiesce(
-    knowledge_root: Path,
+    lock_dir: Path,
     *,
     holder: str,
     reason: str,
@@ -249,7 +254,7 @@ def write_quiesce(
 
     effective_now = now if now is not None else datetime.now(timezone.utc)
 
-    existing = read_quiesce_state(knowledge_root, now=effective_now)
+    existing = read_quiesce_state(lock_dir, now=effective_now)
     if existing is not None and existing.holder != holder and not force:
         raise QuiesceHeldByAnother(
             f"quiesce sentinel is held by {existing.holder!r} (reason: "
@@ -280,11 +285,11 @@ def write_quiesce(
         "created_at": now_iso(state.created_at),
         "expires_at": now_iso(state.expires_at),
     }
-    _marker(knowledge_root).write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    _marker(lock_dir).write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return state
 
 
-def release_quiesce(knowledge_root: Path, *, holder: str, force: bool = False) -> bool:
+def release_quiesce(lock_dir: Path, *, holder: str, force: bool = False) -> bool:
     """Remove the quiesce sentinel, if present (issue athenaeum#1898; holder
     check added issue athenaeum#1965).
 
@@ -323,8 +328,8 @@ def release_quiesce(knowledge_root: Path, *, holder: str, force: bool = False) -
     explicit ``--release`` is an operator asking to clean up the file
     itself, not merely to stop it from being honored.
     """
-    path = quiesce_path(knowledge_root)
-    marker = _marker(knowledge_root)
+    path = quiesce_path(lock_dir)
+    marker = _marker(lock_dir)
     on_disk_holder: str | None = None
     try:
         text = marker.read()
@@ -348,7 +353,7 @@ def release_quiesce(knowledge_root: Path, *, holder: str, force: bool = False) -
     is_contested = (
         on_disk_holder is not None
         and on_disk_holder != holder
-        and read_quiesce_state(knowledge_root) is not None
+        and read_quiesce_state(lock_dir) is not None
     )
     if is_contested and not force:
         logger.warning(

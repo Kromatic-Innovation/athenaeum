@@ -544,7 +544,7 @@ class TestAgreementMatrixOverFixtures:
             [case_a, case_b, case_c, case_d],
             detector_client=detector_client,
             comparator_client=comparator_client,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
 
         by_id = {item.case_id: item for item in report.items}
@@ -622,7 +622,7 @@ class TestAgreementMatrixOverFixtures:
             [case],
             detector_client=_exploding_detector_client(),
             comparator_client=comparator_client,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
 
         assert len(report.items) == 1
@@ -697,7 +697,7 @@ class TestMemoizedPairsFoldIntoTheRollup:
             [case],
             detector_client=_exploding_detector_client(),
             comparator_client=first_comparator_client,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
         assert len(first_report.items) == 1
         first_item = first_report.items[0]
@@ -731,7 +731,7 @@ class TestMemoizedPairsFoldIntoTheRollup:
             [case],
             detector_client=_exploding_detector_client(),
             comparator_client=_exploding_comparator_client(),
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
         assert len(second_report.items) == 1
         second_item = second_report.items[0]
@@ -774,7 +774,7 @@ class TestMultiplierKnownCallCount:
             cases,
             detector_client=detector_client,
             comparator_client=comparator_client,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
 
         assert report.detector_calls == 3
@@ -801,7 +801,7 @@ class TestMultiplierKnownCallCount:
             cases,
             detector_client=detector_client,
             comparator_client=comparator_client,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
 
         assert report.detector_calls == report.projection.projected_detector_calls
@@ -872,7 +872,7 @@ class TestMissingClientPreflight:
     ) -> None:
         cases = [_sized_case("s2", 2)]
         report = run_shadow_parity(
-            cases, detector_client=None, comparator_client=None, workdir=tmp_path
+            cases, detector_client=None, comparator_client=None, workdir=dir_view(tmp_path)
         )
         assert report.aborted is True
         assert report.items == []
@@ -886,7 +886,7 @@ class TestMissingClientPreflight:
             cases,
             detector_client=None,
             comparator_client=comparator_client,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
         assert report.aborted is True
         assert report.items == []
@@ -900,7 +900,7 @@ class TestMissingClientPreflight:
             cases,
             detector_client=detector_client,
             comparator_client=None,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
         assert report.aborted is True
         assert report.items == []
@@ -951,7 +951,7 @@ class TestMaxUsdAbort:
             detector_client=_exploding_client(),
             comparator_client=_exploding_client(),
             max_usd=1e-12,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
         assert report.aborted is True
         assert report.items == []
@@ -981,7 +981,7 @@ class TestMaxUsdAbort:
             detector_client=detector_client,
             comparator_client=comparator_client,
             max_usd=0.3,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
 
         assert report.aborted is True
@@ -1021,7 +1021,7 @@ class TestMaxUsdAbort:
             detector_client=detector_client,
             comparator_client=comparator_client,
             max_usd=0.35,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
 
         assert report.aborted is True
@@ -1059,7 +1059,7 @@ class TestMaxUsdAbort:
             detector_client=detector_client,
             comparator_client=comparator_client,
             max_usd=0.2,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
 
         assert report.aborted is True
