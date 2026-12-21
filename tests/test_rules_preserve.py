@@ -42,6 +42,13 @@ from athenaeum.rules import (
 from athenaeum.storage import StorageConfigError
 from athenaeum.storage.filestore import FilesystemStore
 
+
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
+
 PRESERVED = "logs"
 
 
@@ -320,7 +327,9 @@ class TestUnclaimedPreserve:
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text("plain log text\n", encoding="utf-8")
         candidates = discover_unclaimed_shape_rule_candidates(
-            tmp_path / "raw", tmp_path, reader=content_reader
+            _rs(tmp_path / "raw", "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            reader=content_reader,
         )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)
@@ -357,7 +366,9 @@ class TestUnclaimedPreserve:
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text("plain log text\n", encoding="utf-8")
         candidates = discover_unclaimed_shape_rule_candidates(
-            tmp_path / "raw", tmp_path, reader=content_reader
+            _rs(tmp_path / "raw", "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            reader=content_reader,
         )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)
@@ -405,7 +416,9 @@ class TestUnclaimedPreserve:
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text("plain log text\n", encoding="utf-8")
         candidates = discover_unclaimed_shape_rule_candidates(
-            tmp_path / "raw", tmp_path, reader=content_reader
+            _rs(tmp_path / "raw", "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            reader=content_reader,
         )
 
         summary = _run(tmp_path, config=config, unclaimed_candidates=candidates)
@@ -722,9 +735,9 @@ class TestFactCarriesSourcePointer:
         assert _run(tmp_path, config=config)["dispositions"] == {"preserve": 1}
 
         summary = run_correction_phase(
-            raw_store=tmp_path / "raw",
-            wiki_store=wiki,
-            knowledge_store=tmp_path,
+            raw_store=_rs(tmp_path / "raw", "raw_root"),
+            wiki_store=_rs(wiki, "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda _r, _o: False,

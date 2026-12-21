@@ -22,6 +22,13 @@ from athenaeum.corrections import (
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import as_store, load_entity_index
 
+
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
+
 # athenaeum#3170: nothing is private unless declared; these tests declare the contact fields.
 _CF = ["emails", "phones", "former_emails", "alt_emails"]
 
@@ -231,9 +238,9 @@ def test_run_skips_the_phase_instead_of_refusing(tmp_path: Path, content_reader)
     batch = root / "raw" / "delivery-monitor" / "20260806T140211Z-9f3ac1d2.jsonl"
     batch_before = batch.read_bytes()
     summary = run_correction_phase(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        knowledge_store=root,
+        raw_store=_rs(root / "raw", "raw_root"),
+        wiki_store=_rs(root / "wiki", "wiki_root"),
+        knowledge_store=_rs(root, "knowledge_root"),
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=_old_config(),
         escalate_one=lambda _r, _o: False,
@@ -251,9 +258,9 @@ def test_run_skip_logs_one_warning_with_the_replacement(
     root = _batch_root(tmp_path)
     with caplog.at_level("WARNING", logger="athenaeum.corrections"):
         run_correction_phase(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            knowledge_store=root,
+            raw_store=_rs(root / "raw", "raw_root"),
+            wiki_store=_rs(root / "wiki", "wiki_root"),
+            knowledge_store=_rs(root, "knowledge_root"),
             index=load_entity_index(root / "wiki", reader=content_reader),
             config=_old_config(),
             escalate_one=lambda _r, _o: False,
@@ -275,9 +282,9 @@ def test_trust_dryrun_refuses_too(tmp_path: Path) -> None:
 def test_run_with_replacement_config_applies(tmp_path: Path, content_reader) -> None:
     root = _batch_root(tmp_path)
     summary = run_correction_phase(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        knowledge_store=root,
+        raw_store=_rs(root / "raw", "raw_root"),
+        wiki_store=_rs(root / "wiki", "wiki_root"),
+        knowledge_store=_rs(root, "knowledge_root"),
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=_pasted_config(),
         escalate_one=lambda _r, _o: False,

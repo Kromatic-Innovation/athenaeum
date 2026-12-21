@@ -1440,7 +1440,7 @@ def _read_surface_record(
 
 
 def _routed_surface_root(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     config: dict[str, Any] | None,
     *,
     uid: str,
@@ -2725,7 +2725,9 @@ class BatchOutcome:
         return all(r.disposition in _FIRST_PASS_TERMINAL for r in self.results)
 
 
-def find_correction_batches(store: storage.StoreArg) -> list[tuple[Path, str, dict[str, Any]]]:
+def find_correction_batches(
+    store: storage.StoreArg, *, location: str | None = None
+) -> list[tuple[Path, str, dict[str, Any]]]:
     """Walk ``raw/<source>/`` for `.jsonl` files whose first line is a valid
     batch envelope (§3.1) — the mirror image of `intake.discover_raw_files`'s
     skip: what that function excludes, this collects.
@@ -2737,12 +2739,13 @@ def find_correction_batches(store: storage.StoreArg) -> list[tuple[Path, str, di
     :func:`order_batches_by_source` order: oldest first within each source,
     round-robin across sources (§10.2, athenaeum#3995).
 
-    *store* is the store whose raw intake is walked (a ``raw/`` folder still
-    stands for it).
+    *store* is the store whose raw intake is walked, at *location* (a surface of
+    it; the location *store* names when omitted). Still accepts a path: the
+    trust dry-run command holds only paths (athenaeum#3919).
     """
     candidates: list[tuple[Path, str, dict[str, Any]]] = []
     res = storage.resolve_store_arg(store, "raw_root")
-    raw_dir = res.store.directory("raw", location=res.location)
+    raw_dir = res.store.directory("raw", location=res.location if location is None else location)
     files = dir_view(raw_dir).files
     for source in sorted(files.dirs()):
         if source in _SKIPPED_SOURCES:
@@ -3160,8 +3163,9 @@ def write_correction_handoff(
     outcome: BatchOutcome,
     raised: list[CorrectionRecordResult],
     *,
-    raw_store: storage.StoreArg,
-    knowledge_store: storage.StoreArg,
+    raw_store: storage.StorageFacade,
+    knowledge_store: storage.StorageFacade,
+    raw_location: str | None = None,
 ) -> Path:
     """§8.1: for a batch with at least one raised record, write ONE `.md`
     file in the same `raw/<source>/` directory stating each raised record as
@@ -3205,8 +3209,7 @@ def write_correction_handoff(
     """
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     uuid8 = uuid.uuid4().hex[:8]
-    raw_res = storage.resolve_store_arg(raw_store, "raw_root")
-    raw_dir = raw_res.store.directory("raw", location=raw_res.location)
+    raw_dir = raw_store.directory("raw", location=raw_location)
     out_path = raw_dir / outcome.source / f"{timestamp}-{uuid8}.md"
 
     lines = [
@@ -3250,7 +3253,7 @@ def write_correction_handoff(
     # (every handoff note, not just allowlist-redacted ones) — mirrors the
     # `retain` disposition's own idiom (docs/design/shape-rules.md §5): not
     # deleted, not compiled, permanently exempt.
-    mark_exempt(storage.as_store(knowledge_store), [f"{outcome.source}/{out_path.name}"])
+    mark_exempt(knowledge_store, [f"{outcome.source}/{out_path.name}"])
     return out_path
 
 
@@ -3261,10 +3264,11 @@ def write_correction_handoff(
 CORRECTIONS_LEDGER_FILENAME = "_corrections_applied.jsonl"
 
 
-def default_corrections_ledger_path(store: storage.StoreArg) -> Path:
-    """The batch ledger's path in the wiki that *store* names."""
-    res = storage.resolve_store_arg(store, "wiki_root")
-    return res.store.directory("wiki", location=res.location) / CORRECTIONS_LEDGER_FILENAME
+def default_corrections_ledger_path(
+    store: storage.StorageFacade, *, location: str | None = None
+) -> Path:
+    """The batch ledger's path in *store*'s wiki (its surface *location* when given)."""
+    return store.directory("wiki", location=location) / CORRECTIONS_LEDGER_FILENAME
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
@@ -3474,13 +3478,14 @@ def store_withheld_corrections(
 
 
 def append_corrections_ledger(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     outcome: BatchOutcome,
     *,
-    knowledge_store: storage.StoreArg | None = None,
+    knowledge_store: storage.StorageFacade | None = None,
     config: dict[str, Any] | None = None,
     index: EntityIndex | None = None,
     registry_entities: dict[str, Any] | None = None,
+    location: str | None = None,
 ) -> None:
     """Append the batch's ledger line, placing any withheld value first.
 
@@ -3489,20 +3494,22 @@ def append_corrections_ledger(
     if knowledge_store is not None and index is not None and registry_entities is not None:
         store_withheld_corrections(
             outcome,
-            store=storage.as_store(knowledge_store),
+            store=knowledge_store,
             config=config,
             index=index,
             registry_entities=registry_entities,
         )
     record = build_ledger_record(outcome)
-    path = default_corrections_ledger_path(store)
+    path = default_corrections_ledger_path(store, location=location)
     _append_jsonl_line(path, json.dumps(record, sort_keys=True) + "\n")
 
 
 def previously_handed_off_refs(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     batch_id: str,
     results: Iterable[CorrectionRecordResult] = (),
+    *,
+    location: str | None = None,
 ) -> set[int]:
     """§8.1 idempotency: ordinals from *batch_id* that already got a handoff
     file written on an earlier pass, recovered from prior
@@ -3521,9 +3528,8 @@ def previously_handed_off_refs(
     off, writing a duplicate `.md` file every carried-over run.
     """
     refs: set[int] = set()
-    res = storage.resolve_store_arg(store, "wiki_root")
     try:
-        data = dir_view(res.store.directory("wiki", location=res.location)).files.read(
+        data = dir_view(store.directory("wiki", location=location)).files.read(
             CORRECTIONS_LEDGER_FILENAME
         )
     except _READ_ERRORS:
@@ -3565,14 +3571,15 @@ PARKED_CORRECTIONS_FILENAME = "_corrections_parked.json"
 
 
 
-def load_parked_corrections(store: storage.StoreArg) -> dict[str, dict[str, Any]]:
+def load_parked_corrections(
+    store: storage.StorageFacade, *, location: str | None = None
+) -> dict[str, dict[str, Any]]:
     """Load the parked-corrections store. Missing/corrupt -> empty, the same
     fail-open discipline as :func:`athenaeum.stuck_ledger.load_stuck_ledger`
     -- a parse error must never wedge a run; at worst a parked correction is
     re-parked (not lost) the next time its batch is (re)submitted."""
-    res = storage.resolve_store_arg(store, "wiki_root")
     try:
-        data = dir_view(res.store.directory("wiki", location=res.location)).files.read(
+        data = dir_view(store.directory("wiki", location=location)).files.read(
             PARKED_CORRECTIONS_FILENAME
         )
         if data is None:
@@ -3585,18 +3592,18 @@ def load_parked_corrections(store: storage.StoreArg) -> dict[str, dict[str, Any]
 
 
 def _update_parked_corrections(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     edit: Callable[[dict[str, dict[str, Any]]], None],
     *,
     skip_if_unchanged: bool = False,
+    location: str | None = None,
 ) -> None:
     """Apply *edit* to the parked-corrections store and write it back only while the
     file is still the version that was read. A store that changed meanwhile is read
     again and *edit* applied to what is there now (5 attempts); the edit must be a
     change to rows, not a copy of the store. An empty result removes the file.
     :class:`~athenaeum.storage.ConflictError` when the store never settles."""
-    res = storage.resolve_store_arg(store, "wiki_root")
-    files = dir_view(res.store.directory("wiki", location=res.location)).files
+    files = dir_view(store.directory("wiki", location=location)).files
     for _ in range(_REPLAN_ATTEMPTS):
         head = files.meta(PARKED_CORRECTIONS_FILENAME)
         version = head.version if head is not None else None
@@ -3627,12 +3634,13 @@ def _update_parked_corrections(
 
 
 def _park_new_results(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     parked_results: list[CorrectionRecordResult],
     *,
     envelope: dict[str, Any],
     outcome: BatchOutcome,
     today: date,
+    location: str | None = None,
 ) -> None:
     """§8.2 AC1/AC4: add each newly-parked record to the store, keyed on
     ``correction_id`` so a batch re-submitting the SAME correction while it
@@ -3643,7 +3651,7 @@ def _park_new_results(
     def _add(store: dict[str, dict[str, Any]]) -> None:
         _add_parked_rows(store, parked_results, envelope=envelope, outcome=outcome, today=today)
 
-    _update_parked_corrections(store, _add, skip_if_unchanged=True)
+    _update_parked_corrections(store, _add, skip_if_unchanged=True, location=location)
 
 
 def _add_parked_rows(
@@ -3729,9 +3737,11 @@ def _note_with_attempts(note: str, *, first_seen: str, attempts: int) -> str:
 
 def retry_parked_corrections(
     *,
-    raw_store: storage.StoreArg,
-    wiki_store: storage.StoreArg,
-    knowledge_store: storage.StoreArg,
+    raw_store: storage.StorageFacade,
+    wiki_store: storage.StorageFacade,
+    knowledge_store: storage.StorageFacade,
+    raw_location: str | None = None,
+    wiki_location: str | None = None,
     index: EntityIndex,
     config: dict[str, Any] | None,
     registry_entities: dict[str, Any],
@@ -3775,7 +3785,7 @@ def retry_parked_corrections(
     retry re-resolves its handle without a scan of the surface per row.
     """
     counts: dict[str, int] = {}
-    parked_rows = load_parked_corrections(wiki_store)
+    parked_rows = load_parked_corrections(wiki_store, location=wiki_location)
     if not parked_rows:
         return counts, 0
 
@@ -3783,7 +3793,7 @@ def retry_parked_corrections(
     # built only once there is actually something parked to retry.
     from athenaeum import pii_attribution
 
-    knowledge = storage.as_store(knowledge_store)
+    knowledge = knowledge_store
     attribution_context = pii_attribution.build_attribution_context(
         knowledge, config, entity_index=index
     )
@@ -3856,9 +3866,13 @@ def retry_parked_corrections(
                     registry_entities=registry_entities,
                 )
                 write_correction_handoff(
-                    outcome, [result], raw_store=raw_store, knowledge_store=knowledge_store
+                    outcome,
+                    [result],
+                    raw_store=raw_store,
+                    knowledge_store=knowledge_store,
+                    raw_location=raw_location,
                 )
-                append_corrections_ledger(wiki_store, outcome)
+                append_corrections_ledger(wiki_store, outcome, location=wiki_location)
                 counts["raised-tier"] = counts.get("raised-tier", 0) + 1
                 removed.add(correction_id)
             else:
@@ -3869,7 +3883,7 @@ def retry_parked_corrections(
         if result.disposition in ("escalated", "held-schema-proposal"):
             outcome = _row_outcome(row, envelope, result)
             if escalate_one(result, outcome):
-                append_corrections_ledger(wiki_store, outcome)
+                append_corrections_ledger(wiki_store, outcome, location=wiki_location)
                 counts[result.disposition] = counts.get(result.disposition, 0) + 1
                 removed.add(correction_id)
             # Rate-cap miss: leave the row parked untouched for next run.
@@ -3885,9 +3899,13 @@ def retry_parked_corrections(
                 registry_entities=registry_entities,
             )
             write_correction_handoff(
-                outcome, [result], raw_store=raw_store, knowledge_store=knowledge_store
+                outcome,
+                [result],
+                raw_store=raw_store,
+                knowledge_store=knowledge_store,
+                raw_location=raw_location,
             )
-        append_corrections_ledger(wiki_store, outcome)
+        append_corrections_ledger(wiki_store, outcome, location=wiki_location)
         counts[result.disposition] = counts.get(result.disposition, 0) + 1
         if result.disposition in ("applied", "routed-elsewhere"):
             applied_delta += 1
@@ -3902,7 +3920,7 @@ def retry_parked_corrections(
                 if kept in current:
                     current[kept]["attempts"] = attempts
 
-        _update_parked_corrections(wiki_store, _apply_delta)
+        _update_parked_corrections(wiki_store, _apply_delta, location=wiki_location)
     return counts, applied_delta
 
 
@@ -4538,9 +4556,11 @@ def description_value_views(
 
 def run_correction_phase(
     *,
-    raw_store: storage.StoreArg,
-    wiki_store: storage.StoreArg,
-    knowledge_store: storage.StoreArg,
+    raw_store: storage.StorageFacade,
+    wiki_store: storage.StorageFacade,
+    knowledge_store: storage.StorageFacade,
+    raw_location: str | None = None,
+    wiki_location: str | None = None,
     index: EntityIndex,
     config: dict[str, Any] | None,
     escalate_one: Callable[[CorrectionRecordResult, BatchOutcome], bool],
@@ -4632,7 +4652,7 @@ def run_correction_phase(
         "dispositions": {},
         "records_total": 0,
     }
-    knowledge = storage.as_store(knowledge_store)
+    knowledge = knowledge_store
     registry_entities = load_registry(knowledge)
     # issue athenaeum#873: shared across every batch file this run processes,
     # same lifetime as `registry_entities` above — a dry-run create in one
@@ -4649,9 +4669,13 @@ def run_correction_phase(
     today = now if now is not None else date.today()
     # Rows parked BEFORE this run: the retry below runs after the batch loop, and a
     # record this run's batches just parked has not waited a pass to be retried.
-    parked_before_run = set(load_parked_corrections(wiki_store)) if not dry_run else set()
+    parked_before_run = (
+        set() if dry_run else set(load_parked_corrections(wiki_store, location=wiki_location))
+    )
 
-    for path, source, envelope in find_correction_batches(raw_store):
+    for path, source, envelope in find_correction_batches(
+        raw_store, location=raw_location
+    ):
         if deadline_check is not None and deadline_check():
             # §10.1: deadline checked at BATCH boundaries only -- never
             # mid-batch. Every remaining candidate (including this one) is
@@ -4703,7 +4727,12 @@ def run_correction_phase(
         parked_now = [r for r in outcome.results if r.disposition == "parked"]
         if parked_now and not dry_run:
             _park_new_results(
-                wiki_store, parked_now, envelope=envelope, outcome=outcome, today=today
+                wiki_store,
+                parked_now,
+                envelope=envelope,
+                outcome=outcome,
+                today=today,
+                location=wiki_location,
             )
 
         # §7.2/§5.4: ``held-schema-proposal`` is terminal only once the
@@ -4734,7 +4763,7 @@ def run_correction_phase(
             # carried over for an unrelated reason -- e.g. the escalation
             # cap above -- must not re-emit a duplicate handoff file).
             already_handed_off = previously_handed_off_refs(
-                wiki_store, outcome.batch_id, outcome.results
+                wiki_store, outcome.batch_id, outcome.results, location=wiki_location
             )
             new_raised = [r for r in raised if r.ordinal not in already_handed_off]
             if new_raised:
@@ -4748,7 +4777,11 @@ def run_correction_phase(
                     registry_entities=registry_entities,
                 )
                 write_correction_handoff(
-                    outcome, new_raised, raw_store=raw_store, knowledge_store=knowledge_store
+                    outcome,
+                    new_raised,
+                    raw_store=raw_store,
+                    knowledge_store=knowledge_store,
+                    raw_location=raw_location,
                 )
 
         append_corrections_ledger(
@@ -4758,6 +4791,7 @@ def run_correction_phase(
             config=config,
             index=index,
             registry_entities=registry_entities,
+            location=wiki_location,
         )
 
         if outcome.all_terminal(escalations_recorded=escalations_recorded):
@@ -4782,6 +4816,8 @@ def run_correction_phase(
             raw_store=raw_store,
             wiki_store=wiki_store,
             knowledge_store=knowledge_store,
+            raw_location=raw_location,
+            wiki_location=wiki_location,
             index=index,
             config=config,
             registry_entities=registry_entities,

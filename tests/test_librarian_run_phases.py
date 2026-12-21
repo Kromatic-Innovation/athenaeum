@@ -66,6 +66,13 @@ from tests.test_rule_proposals import (
     _seed_deferred_rows,
 )
 
+
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -1181,7 +1188,9 @@ class TestUnclaimedAuditHandsTheStore:
         lib._run_shape_rule_phase(self._ctx(tmp_path, store))
         assert seen == [store]
 
-    def test_a_context_without_a_store_keeps_the_path(self, tmp_path: Path, monkeypatch) -> None:
+    def test_a_context_without_a_store_gets_the_store_its_root_names(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
         seen: list = []
         import athenaeum.librarian as lib
 
@@ -1194,7 +1203,8 @@ class TestUnclaimedAuditHandsTheStore:
         monkeypatch.setattr("athenaeum.librarian.run_intake_audit", _record)
         ctx = _make_ctx(tmp_path, dry_run=True)
         _run_intake_audit_phase(ctx)
-        assert seen == [ctx.knowledge_root]
+        (given,) = seen
+        assert given.directory() == ctx.knowledge_root
 
 
 class TestRunIntakeAuditPhase:
@@ -1268,7 +1278,9 @@ class TestRunIntakeAuditPhaseEquivalence:
         ``raise_unclaimed_files`` take its own early-return branch and
         produce the identical all-zero dict, writing nothing."""
         pending_path = tmp_path / "wiki" / "_pending_questions.md"
-        summary = raise_unclaimed_files(pending_path, [], raw_store=tmp_path / "raw")
+        summary = raise_unclaimed_files(
+            pending_path, [], raw_store=_rs(tmp_path / "raw", "raw_root")
+        )
         assert summary == {
             "unclaimed_files": 0,
             "groups": 0,

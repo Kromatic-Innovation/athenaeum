@@ -19,6 +19,13 @@ from typing import Any
 
 from tests.storage_wave.support import Guard, run_entry
 
+
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
+
 RAW = "raw"
 WIKI = "wiki"
 
@@ -125,9 +132,9 @@ def corrections(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     def go() -> None:
         with acting_as(_caller()):
             run_correction_phase(
-                raw_store=root / RAW,
-                wiki_store=root / WIKI,
-                knowledge_store=root,
+                raw_store=_rs(root / RAW, "raw_root"),
+                wiki_store=_rs(root / WIKI, "wiki_root"),
+                knowledge_store=_rs(root, "knowledge_root"),
                 index=load_entity_index(root / WIKI, reader=content_reader_for(root, config)),
                 config=config,
                 escalate_one=lambda *_: False,

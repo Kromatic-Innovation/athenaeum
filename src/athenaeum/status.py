@@ -765,7 +765,7 @@ def status(store: storage.StorageFacade) -> StatusInfo:
     try:
         from athenaeum.corrections import load_parked_corrections
 
-        parked_store = load_parked_corrections(wiki_root)
+        parked_store = load_parked_corrections(store)
         corrections_parked = len(parked_store)
         if parked_store:
             oldest = min(
