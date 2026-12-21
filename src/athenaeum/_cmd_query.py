@@ -1238,7 +1238,7 @@ def cmd_test_mcp(args: argparse.Namespace) -> int:
         try:
             from athenaeum.mcp_server import create_server
 
-            server = create_server(raw_root=raw_root, wiki_root=wiki_root)
+            server = create_server(store=raw_root, wiki_store=wiki_root)
             ok = server is not None and hasattr(server, "run")
             _record("create_server (FastMCP)", ok, "factory returned unusable object")
         except ImportError as exc:

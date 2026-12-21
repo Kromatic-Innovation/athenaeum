@@ -2629,7 +2629,7 @@ class TestMutatorsDefer:
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server
 
-        return create_server(raw_root=raw, wiki_root=wiki)
+        return create_server(store=raw, wiki_store=wiki)
 
     def _call(self, server, name: str, caller):
         import asyncio
@@ -2823,7 +2823,7 @@ class TestMutatorsDefer:
         pytest.importorskip("fastmcp")
         from athenaeum.mcp_server import create_server
 
-        server = create_server(raw_root=raw, wiki_root=wiki, cache_dir=cache_dir)
+        server = create_server(store=raw, wiki_store=wiki, cache_dir=cache_dir)
         result = self._call(server, name, call)
 
         assert result["ok"] is False

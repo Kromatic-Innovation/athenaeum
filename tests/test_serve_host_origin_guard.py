@@ -74,8 +74,8 @@ def _post(corpus: Path, *, authenticated: bool, headers: dict[str, str]) -> int:
         else None
     )
     server = create_server(
-        raw_root=corpus / "raw",
-        wiki_root=corpus / "wiki",
+        store=corpus / "raw",
+        wiki_store=corpus / "wiki",
         cache_dir=corpus.parent / "cache",
         serve_auth=serve_auth,
     )

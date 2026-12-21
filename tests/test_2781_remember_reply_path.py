@@ -22,8 +22,8 @@ def _remember(corpus: Path, transport: str | None, **kwargs: object) -> str:
     from athenaeum.mcp_server import create_server
 
     server = create_server(
-        raw_root=corpus / "raw",
-        wiki_root=corpus / "wiki",
+        store=corpus / "raw",
+        wiki_store=corpus / "wiki",
         cache_dir=corpus.parent / "cache",
         config={},
         transport=transport,

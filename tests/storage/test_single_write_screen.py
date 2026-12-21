@@ -321,10 +321,10 @@ def test_remember_then_recall_round_trip_is_unchanged(
         kb / "raw",
         fixture["content"],
         "sessions",
-        wiki_root=kb / "wiki",
+        wiki_store=kb / "wiki",
         sources="user-stated:test",
         config=ROUND_TRIP_CFG,
-        knowledge_root=kb,
+        knowledge_store=kb,
     )
     assert result.startswith("Saved to "), result
     raw_files = sorted(p for p in (kb / "raw" / "sessions").rglob("*") if p.is_file())

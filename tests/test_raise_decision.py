@@ -63,7 +63,7 @@ def _server(tmp_path: Path, **kwargs: object):
     wiki = tmp_path / "wiki"
     raw.mkdir(exist_ok=True)
     wiki.mkdir(exist_ok=True)
-    return create_server(raw_root=raw, wiki_root=wiki, **kwargs)  # type: ignore[arg-type]
+    return create_server(store=raw, wiki_store=wiki, **kwargs)  # type: ignore[arg-type]
 
 
 def _call(server, name: str, caller):

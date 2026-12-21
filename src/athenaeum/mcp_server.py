@@ -3050,8 +3050,7 @@ def remember_write(
     content: str,
     source: str = "claude-session",
     *,
-    raw_root: storage.LegacyRawRoot = None,
-    wiki_root: storage.LegacyWikiRoot = None,
+    wiki_store: storage.StoreArg | None = None,
     sources: str | dict | None = None,
     screening: dict | None = None,
     bucket: str | None = None,
@@ -3061,7 +3060,7 @@ def remember_write(
     explicit_request: bool = False,
     audit_transport: str = "stdio",
     config: dict | None = None,
-    knowledge_root: storage.LegacyKnowledgeRoot = None,
+    knowledge_store: storage.StoreArg | None = None,
 ) -> str:
     """Save a piece of knowledge to the raw intake directory.
 
@@ -3073,7 +3072,10 @@ def remember_write(
         source: SESSION identifier (legacy parameter name). Used to pick
             the ``raw/<session>/`` subdirectory the file lands in.
             **Not** the per-claim provenance source — see ``sources``.
-        wiki_root: Optional wiki root for path-traversal guards.
+        wiki_store: Optional wiki, for path-traversal guards and the override
+            audit: a store (its default wiki), or the wiki folder's path, which
+            resolves as a ``wiki_root`` would. A store passed as *store* with no
+            *wiki_store* stands for its own wiki.
         sources: Per-claim provenance (issue athenaeum#90, design-lock §4 in
             ``docs/design/provenance-shape.md``). Three accepted shapes:
 
@@ -3184,13 +3186,14 @@ def remember_write(
     (:func:`athenaeum.storage.value_routing.screen_note_for_intake`). A routed value
     goes to its vault first and the raw carries a pointer; a discarded value is
     replaced by the fixed marker. A vault failure returns an ``Error:`` string and
-    writes nothing. *config* / *knowledge_root* (default: the parent of
-    *wiki_root*, else of *raw_root*) say which rules; with none that apply the raw
-    is byte-identical to what was written before.
+    writes nothing. *config* / *knowledge_store* (default: the store's root, else the
+    parent of the wiki folder, else of the raw folder) say which rules; with none that
+    apply the raw is byte-identical to what was written before. *knowledge_store* is a
+    store or a knowledge root's path; the raw folder may sit apart from it.
 
-    When *wiki_root* is given and the final raw carries the explicit-remember
-    marker (stamped by *explicit_request* or already in *content*'s own
-    frontmatter) AND a ``never`` rule matches it, one ``override`` audit
+    When a wiki is known (*wiki_store*, or *store* itself) and the final raw
+    carries the explicit-remember marker (stamped by *explicit_request* or
+    already in *content*'s own frontmatter) AND a ``never`` rule matches it, one ``override`` audit
     record is appended BEFORE the raw is written; if that append fails the
     write is refused (an override never goes unaudited). A missing or
     invalid policy file is a no-op.
@@ -3198,21 +3201,22 @@ def remember_write(
     Returns:
         Confirmation message with the file path, or an error string.
     """
-    raw_res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
-    raw_path = storage.legacy_path(raw_res, "raw_root")
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    # The raw folder may sit apart from the wiki's store (the MCP server's raw intake
+    # directory), so each folder resolves from its own argument (athenaeum#3919).
+    raw_res = storage.resolve_store_arg(store, "raw_root")
+    raw_path = raw_res.store.directory("raw", location=raw_res.location)
     wiki_path: Path | None = None
-    if wiki_root is not None:
-        wiki_path = storage.legacy_path(
-            storage.merge_legacy(None, kind="wiki_root", wiki_root=wiki_root), "wiki_root"
-        )
+    if wiki_store is not None:
+        wiki_res = storage.resolve_store_arg(wiki_store, "wiki_root")
+        wiki_path = wiki_res.store.directory("wiki", location=wiki_res.location)
     elif isinstance(store, StorageFacade):
-        wiki_path = storage.legacy_path(store, "wiki_root")
+        wiki_path = store.directory("wiki")
     knowledge_path: Path | None = None
-    if knowledge_root is not None:
-        knowledge_path = storage.legacy_path(
-            storage.merge_legacy(None, kind="knowledge_root", knowledge_root=knowledge_root),
-            "knowledge_root",
-        )
+    if knowledge_store is not None:
+        knowledge_res = storage.resolve_store_arg(knowledge_store, "knowledge_root")
+        knowledge_path = knowledge_res.store.directory()
     if len(content.encode("utf-8", errors="replace")) > _MAX_CONTENT_BYTES:
         return f"Error: content exceeds {_MAX_CONTENT_BYTES // (1024 * 1024)} MB limit."
 
@@ -3311,7 +3315,7 @@ def remember_write(
     if knowledge_path is not None:
         store_root = knowledge_path
     elif isinstance(store, StorageFacade):
-        store_root = storage.legacy_path(store, "knowledge_root")
+        store_root = store.directory()
     else:
         store_root = wiki_path.parent if wiki_path is not None else raw_path.parent
     # athenaeum#3247 / athenaeum#3225: hold the store's facade across the vault write
@@ -3365,7 +3369,7 @@ def remember_write(
         # A store given alone names its default wiki, so the audit reads it from the
         # store (athenaeum#3919); a wiki given by its own keyword resolves to the store
         # and location it stands for.
-        if isinstance(store, StorageFacade) and wiki_root is None:
+        if isinstance(store, StorageFacade) and wiki_store is None:
             audit_store, audit_location = store, None
         else:
             audit_res = storage.resolve_store_arg(wiki_path, "wiki_root")
@@ -3909,8 +3913,6 @@ def create_server(
     store: storage.StoreArg | None = None,
     wiki_store: storage.StoreArg | None = None,
     *,
-    raw_root: storage.LegacyRawRoot = None,
-    wiki_root: storage.LegacyWikiRoot = None,
     search_backend: str = "keyword",
     cache_dir: Path | None = None,
     indexed_roots: Sequence[IndexedRoot] | None = None,
@@ -4039,14 +4041,20 @@ def create_server(
 
     Requires ``fastmcp`` to be installed (``pip install athenaeum[mcp]``).
     """
-    raw_res = storage.merge_legacy(store, kind="raw_root", raw_root=raw_root)
-    raw_path = storage.legacy_path(raw_res, "raw_root")
-    if wiki_store is None and wiki_root is None and isinstance(store, StorageFacade):
+    # The raw intake folder may sit apart from the wiki's store, so each resolves from
+    # its own argument (athenaeum#3919).
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    raw_res = storage.resolve_store_arg(store, "raw_root")
+    raw_path = raw_res.store.directory("raw", location=raw_res.location)
+    if wiki_store is None and isinstance(store, StorageFacade):
         # One store stands for both the raw tree and the wiki.
-        wiki_res = storage.merge_legacy(store, kind="wiki_root")
+        wiki_res = storage.resolve_store_arg(store, "wiki_root")
+    elif wiki_store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
     else:
-        wiki_res = storage.merge_legacy(wiki_store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_path = storage.legacy_path(wiki_res, "wiki_root")
+        wiki_res = storage.resolve_store_arg(wiki_store, "wiki_root")
+    wiki_path = wiki_res.store.directory("wiki", location=wiki_res.location)
     try:
         from fastmcp import FastMCP
     except ImportError as exc:
@@ -4095,7 +4103,7 @@ def create_server(
     # store when the wiki is its default wiki folder, else the store the wiki resolved to
     # and that store's location (a detached store over a wiki folder elsewhere, or a
     # surface of a live store). ``wiki_path`` is the folder that pair names, by the
-    # definition of ``legacy_path``, so no folder is left without one.
+    # definition of ``StorageFacade.directory``, so no folder is left without one.
     _wiki_store_arg: StorageFacade
     _wiki_location: str | None
     if _server_store.directory("wiki") == wiki_path:
@@ -5338,7 +5346,7 @@ def create_server(
             # a successful write to the default subdirectory. Stdio stays
             # byte-identical down to the error strings.
             _remember_session_dir(source, _transport_defaults.session_subdir),
-            wiki_root=wiki_path,
+            wiki_store=wiki_path,
             sources=sources,
             screening=screening,
             bucket=bucket,
@@ -5348,7 +5356,7 @@ def create_server(
             explicit_request=explicit_request,
             audit_transport="http" if transport == "http" else "stdio",
             config=config if config is not None else load_config(wiki_path.parent),
-            knowledge_root=wiki_path.parent,
+            knowledge_store=wiki_path.parent,
         )
         if result.startswith("Saved to") and cache_dir is not None:
             _refresh_extra_root_index(

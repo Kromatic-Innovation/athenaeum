@@ -125,8 +125,8 @@ def _server(corpus_root: Path, **kwargs: object):
 
     kwargs.setdefault("config", {})
     return create_server(
-        raw_root=corpus_root / "raw",
-        wiki_root=corpus_root / "wiki",
+        store=corpus_root / "raw",
+        wiki_store=corpus_root / "wiki",
         cache_dir=corpus_root.parent / "cache",
         **kwargs,
     )
