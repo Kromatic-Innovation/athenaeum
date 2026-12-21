@@ -1011,9 +1011,6 @@ def _evaluate_ingest_trigger(
     raw_store: storage.StoreArg | None = None,
     config: dict[str, Any] = _MISSING,
     cache_dir: Path | None = _MISSING,
-    *,
-    knowledge_root: storage.StoreArg | None = None,
-    raw_root: storage.StoreArg | None = None,
 ) -> "tuple[TriggerDecision, QuiesceState | None]":
     """Gather live state and evaluate the reasoning-tier triggers (issue athenaeum#909).
 
@@ -1046,15 +1043,14 @@ def _evaluate_ingest_trigger(
     for name, value in (("config", config), ("cache_dir", cache_dir)):
         if value is _MISSING:
             raise TypeError(f"_evaluate_ingest_trigger() missing required argument: '{name}'")
-    res = storage.merge_legacy(store, kind="knowledge_root", knowledge_root=knowledge_root)
-    # athenaeum#3919: with no raw store (or raw_root=) given, the raw intake is the
-    # store's own; the store, not a path, is what the backlog scan reads.
-    if raw_store is None and raw_root is None:
-        raw_res = storage.merge_legacy(res.store, kind="raw_root")
-    else:
-        raw_res = storage.merge_legacy(raw_store, kind="raw_root", raw_root=raw_root)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "knowledge_root")
+    # athenaeum#3919: with no raw store given, the raw intake is the store's own; the
+    # store, not a path, is what the backlog scan reads.
+    raw_res = storage.resolve_store_arg(res.store if raw_store is None else raw_store, "raw_root")
     knowledge_dir = res.store.directory()
-    quiesce_state = read_quiesce_state(knowledge_dir)
+    quiesce_state = read_quiesce_state(res.store)
     reader = content_reader_for(knowledge_dir, config)
     backlog_files = len(
         discover_raw_files(raw_res.store, config, reader=reader, location=raw_res.location)

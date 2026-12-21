@@ -245,9 +245,9 @@ def drain_spend_usd(ledger_path: Path, *, since: datetime) -> float:
 
 def run_drain(
     *,
-    knowledge_root: Path,
-    raw_root: Path,
-    wiki_root: Path,
+    store: storage.StoreArg,
+    raw_store: storage.StoreArg,
+    wiki_store: storage.StoreArg,
     max_usd: float,
     max_files: int | None,
     config: dict[str, Any] | None = None,
@@ -274,6 +274,10 @@ def run_drain(
     *run_fn* / *backlog_fn* are injectable seams for testing; they default to
     :func:`athenaeum.librarian.run` and a live ``discover_raw_files`` count.
 
+    *store* is the knowledge store, *raw_store* its raw intake and *wiki_store* its wiki;
+    each takes a store, or the folder it stands for, and a caller may set them
+    independently (athenaeum#3919).
+
     *heartbeat* (issue athenaeum#1230) is the caller's already-acquired run
     lock's :meth:`~athenaeum.storage.runlock.RunLock.heartbeat`, forwarded straight
     into each window's ``run_fn`` call exactly like ``cmd_run``'s athenaeum#526
@@ -290,6 +294,9 @@ def run_drain(
 
     run_fn = run_fn or librarian_run
     from athenaeum.storage import content_reader_for
+
+    raw_res = storage.resolve_store_arg(raw_store, "raw_root")
+    raw_dir = raw_res.store.directory("raw", location=raw_res.location)
 
     def _raw_backlog(root: Path) -> int:
         raw_store, raw_location = storage.resolve_store_arg(root, "raw_root")
@@ -337,7 +344,7 @@ def run_drain(
                 window,
             )
             return 0
-        backlog = backlog_fn(raw_root)
+        backlog = backlog_fn(raw_dir)
         if backlog <= 0:
             log.info(
                 "athenaeum drain: raw backlog empty — done "
@@ -362,9 +369,9 @@ def run_drain(
         )
 
         rc = run_fn(
-            raw_store=raw_root,
-            wiki_store=wiki_root,
-            store=knowledge_root,
+            raw_store=raw_store,
+            wiki_store=wiki_store,
+            store=store,
             max_files=max_files,
             max_runtime=0,
             batch_mode=True,
@@ -382,7 +389,7 @@ def run_drain(
         )
         window += 1
 
-        new_backlog = backlog_fn(raw_root)
+        new_backlog = backlog_fn(raw_dir)
         if new_backlog >= backlog:
             # athenaeum#3919: the stop note's lookup takes a store. The knowledge root's own
             # store stands for its own wiki; any other wiki has no store to read in-flight
@@ -390,11 +397,16 @@ def run_drain(
             # hint that must never break the drain, so a store that will not open falls
             # back to the root's detached store.
             note_store: StorageFacade | None = None
-            if wiki_root == knowledge_root / "wiki":
+            knowledge_res = storage.resolve_store_arg(store, "knowledge_root")
+            wiki_res = storage.resolve_store_arg(wiki_store, "wiki_root")
+            knowledge_dir = knowledge_res.store.directory()
+            if wiki_res.store.directory("wiki", location=wiki_res.location) == (
+                knowledge_dir / "wiki"
+            ):
                 try:
-                    note_store = storage.facade_for(knowledge_root, config)
+                    note_store = storage.facade_for(knowledge_dir, config)
                 except Exception:  # noqa: BLE001 - a hint must never break the drain
-                    note_store = storage.as_store(knowledge_root)
+                    note_store = storage.as_store(knowledge_dir)
             day_note = per_day_limit_stop_note(config, ledger_path, note_store)
             log.error(
                 "athenaeum drain: window %d made ZERO progress (backlog %d → "

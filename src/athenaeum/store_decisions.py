@@ -279,8 +279,10 @@ def load_queue(store: StorageFacade, store_id: str) -> list[dict]:
 
 
 @contextlib.contextmanager
-def open_store_scope(knowledge_root: Path, config: dict[str, Any] | None = None) -> Iterator[None]:
-    """Hold an open store on *knowledge_root* for the writes made inside the block.
+def open_store_scope(
+    store: storage.StoreArg, config: dict[str, Any] | None = None
+) -> Iterator[None]:
+    """Hold an open store on *store* (a store, or its knowledge root) for the block's writes.
 
     The queue, review and sync writes are gated and screened by the store that owns
     them (athenaeum#3864). The facade is private to the block and closed when it ends,
@@ -288,14 +290,15 @@ def open_store_scope(knowledge_root: Path, config: dict[str, Any] | None = None)
     repository operation that touches its locations, and the sync's own commits must
     stay gated exactly as before, not by a handle left open.
     """
-    store = storage.open_facade(
-        config if config is not None else storage.load_config(Path(knowledge_root)),
-        Path(knowledge_root),
+    knowledge_dir = storage.resolve_store_arg(store, "knowledge_root").store.directory()
+    opened = storage.open_facade(
+        config if config is not None else storage.load_config(Path(knowledge_dir)),
+        Path(knowledge_dir),
     )
     try:
         yield
     finally:
-        storage.close_facade(store)
+        storage.close_facade(opened)
 
 
 def resolve_decision(
