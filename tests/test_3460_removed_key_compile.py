@@ -112,9 +112,9 @@ def test_correction_phase_summary_records_the_skip(tmp_path: Path, content_reade
     from athenaeum.storage import load_config
 
     summary = run_correction_phase(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        knowledge_store=root,
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=load_config(root),
         escalate_one=lambda _r, _o: False,

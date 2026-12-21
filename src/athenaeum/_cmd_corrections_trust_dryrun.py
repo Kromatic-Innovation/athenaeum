@@ -103,7 +103,10 @@ def cmd_corrections_trust_dryrun(args: argparse.Namespace) -> int:
     config = load_config(knowledge_root)
 
     report = run_trust_dryrun(
-        raw_root=raw_root, wiki_root=wiki_root, knowledge_root=knowledge_root, config=config
+        raw_store=raw_root,
+        wiki_store=wiki_root,
+        knowledge_store=knowledge_root,
+        config=config,
     )
 
     if args.json:

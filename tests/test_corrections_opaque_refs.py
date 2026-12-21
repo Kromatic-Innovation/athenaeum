@@ -75,9 +75,9 @@ def _config() -> dict[str, Any]:
 
 def _phase(tmp_path: Path, wiki: Path, raw: Path, content_reader) -> None:
     run_correction_phase(
-        raw_root=raw,
-        wiki_root=wiki,
-        knowledge_root=tmp_path,
+        raw_store=raw,
+        wiki_store=wiki,
+        knowledge_store=tmp_path,
         index=load_entity_index(wiki, reader=content_reader),
         config=_config(),
         escalate_one=lambda r, o: True,
@@ -224,7 +224,7 @@ def test_a_vaulted_value_is_named_in_the_note_by_reference(tmp_path: Path) -> No
         results=[result],
     )
     note = corrections.write_correction_handoff(
-        outcome, [result], raw_root=tmp_path / "raw", knowledge_root=tmp_path
+        outcome, [result], raw_store=tmp_path / "raw", knowledge_store=tmp_path
     )
     text = note.read_text()
     assert f"value withheld; stored in the vault under reference {BATCH_ID}#4" in text

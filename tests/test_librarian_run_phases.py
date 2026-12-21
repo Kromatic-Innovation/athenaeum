@@ -1268,7 +1268,7 @@ class TestRunIntakeAuditPhaseEquivalence:
         ``raise_unclaimed_files`` take its own early-return branch and
         produce the identical all-zero dict, writing nothing."""
         pending_path = tmp_path / "wiki" / "_pending_questions.md"
-        summary = raise_unclaimed_files(pending_path, [], raw_root=tmp_path / "raw")
+        summary = raise_unclaimed_files(pending_path, [], raw_store=tmp_path / "raw")
         assert summary == {
             "unclaimed_files": 0,
             "groups": 0,

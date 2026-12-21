@@ -147,8 +147,8 @@ def _resolved(path: Path) -> Path:
 
 
 def find_unclaimed_raw_files(
-    raw_root: Path,
-    knowledge_root: Path,
+    raw_store: storage.StoreArg,
+    knowledge_store: storage.StoreArg,
     config: dict[str, Any] | None = None,
     *,
     store: storage.StoreArg | None = None,
@@ -168,10 +168,16 @@ def find_unclaimed_raw_files(
     itself applies (extension + naming-convention shape), which is exactly
     the layer this audit exists to backstop.
 
-    *store*, when given, is the open store the knowledge root belongs to: the
-    compiled-exempt manifest is read through it instead of through the
-    ``knowledge_root`` path (which is still what locates the raw tree).
+    *raw_store* is the store whose raw intake is audited and *knowledge_store*
+    the knowledge root's: each resolves from its own argument, because the raw
+    folder may sit apart from the knowledge root's store. *store*, when given,
+    is the open store the knowledge root belongs to: the compiled-exempt
+    manifest is read through it instead of through *knowledge_store*.
     """
+    raw_res = storage.resolve_store_arg(raw_store, "raw_root")
+    raw_root = raw_res.store.directory("raw", location=raw_res.location)
+    knowledge_res = storage.resolve_store_arg(knowledge_store, "knowledge_root")
+    knowledge_root = knowledge_res.store.directory()
     raw_view = storage.dir_view(raw_root)
     if not raw_view.present():
         return []
@@ -179,7 +185,7 @@ def find_unclaimed_raw_files(
         config = load_config(knowledge_root)
 
     non_intake = resolve_non_intake_sources(config)
-    exempt_refs = load_exempt(storage.as_store(store if store is not None else knowledge_root))
+    exempt_refs = load_exempt(storage.as_store(store if store is not None else knowledge_res.store))
     indexed_roots = {
         _resolved(p) for p in resolve_extra_intake_roots(knowledge_root, config=config)
     }
@@ -187,7 +193,7 @@ def find_unclaimed_raw_files(
     # ordinary intake by location but consumed by a DIFFERENT discovery walk
     # than `discover_raw_files`'s own — still claimed, never unrecognised.
     claimed_batches = {
-        _resolved(path) for path, _source, _envelope in find_correction_batches(raw_root)
+        _resolved(path) for path, _source, _envelope in find_correction_batches(raw_store)
     }
     # Issue athenaeum#198: `raw/_resolved_contradictions.jsonl` is a known,
     # intentional loose file directly at raw_root -- the fingerprint-cache
@@ -315,8 +321,8 @@ def find_unclaimed_raw_files(
 
 
 def discover_unclaimed_shape_rule_candidates(
-    raw_root: Path,
-    knowledge_root: Path,
+    raw_store: storage.StoreArg,
+    knowledge_store: storage.StoreArg,
     config: dict[str, Any] | None = None,
     *,
     reader: ContentReader,
@@ -363,9 +369,10 @@ def discover_unclaimed_shape_rule_candidates(
     predicate those two functions apply, so its output is already disjoint
     from theirs by construction (see that function's own docstring).
     """
-    unclaimed = find_unclaimed_raw_files(raw_root, knowledge_root, config, store=store)
+    unclaimed = find_unclaimed_raw_files(raw_store, knowledge_store, config, store=store)
     if config is None:
-        config = load_config(knowledge_root)
+        knowledge_res = storage.resolve_store_arg(knowledge_store, "knowledge_root")
+        config = load_config(knowledge_res.store.directory())
     raw_file_max_bytes = resolve_raw_file_max_bytes(config)
     out: list[RawFile] = []
     for uf in unclaimed:
@@ -417,11 +424,11 @@ def _group_fingerprint(reason: str, group_key: str) -> str:
 
 
 def _render_raise_text(
-    reason: str, group_key: str, paths: list[Path], raw_root: Path, fingerprint: str
+    reason: str, group_key: str, paths: list[Path], raw_dir: Path, fingerprint: str
 ) -> tuple[str, str]:
     """Build the ``(question, context)`` pair for one raised group."""
     count = len(paths)
-    display = sorted(str(Path("raw") / p.relative_to(raw_root)) for p in paths)
+    display = sorted(str(Path("raw") / p.relative_to(raw_dir)) for p in paths)
     sample = display[:_MAX_SAMPLE_PATHS]
     remainder = count - len(sample)
     sample_lines = "\n".join(f"  - {s}" for s in sample)
@@ -492,7 +499,7 @@ def raise_unclaimed_files(
     pending_path: Path,
     unclaimed: list[UnclaimedFile],
     *,
-    raw_root: Path,
+    raw_store: storage.StoreArg,
     archive_path: Path | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -521,6 +528,8 @@ def raise_unclaimed_files(
     if not unclaimed:
         return summary
 
+    raw_res = storage.resolve_store_arg(raw_store, "raw_root")
+    raw_dir = raw_res.store.directory("raw", location=raw_res.location)
     groups: dict[tuple[str, str], list[Path]] = {}
     for uf in unclaimed:
         groups.setdefault((uf.reason, uf.group_key), []).append(uf.path)
@@ -535,7 +544,7 @@ def raise_unclaimed_files(
             summary["already_open_groups"] += 1
             already_open_files += len(paths)
             continue
-        question, context = _render_raise_text(reason, group_key, paths, raw_root, fingerprint)
+        question, context = _render_raise_text(reason, group_key, paths, raw_dir, fingerprint)
         result = raise_pending_question(
             pending_path,
             question,
@@ -581,9 +590,9 @@ def raise_unclaimed_files(
 
 def run_intake_audit(
     *,
-    raw_root: Path,
-    wiki_root: Path,
-    knowledge_root: Path,
+    raw_store: storage.StoreArg,
+    wiki_store: storage.StoreArg,
+    knowledge_store: storage.StoreArg,
     config: dict[str, Any] | None = None,
     dry_run: bool = False,
     now: datetime | None = None,
@@ -595,7 +604,7 @@ def run_intake_audit(
     but never writes to ``_pending_questions.md`` (mirrors every other
     deterministic phase's dry-run contract).
     """
-    unclaimed = find_unclaimed_raw_files(raw_root, knowledge_root, config, store=store)
+    unclaimed = find_unclaimed_raw_files(raw_store, knowledge_store, config, store=store)
     if dry_run:
         groups = {(u.reason, u.group_key) for u in unclaimed}
         return {
@@ -605,8 +614,10 @@ def run_intake_audit(
             "raised_files": 0,
             "already_open_groups": 0,
         }
-    pending_path = wiki_root / "_pending_questions.md"
-    archive_path = wiki_root / "_pending_questions_archive.md"
+    wiki_res = storage.resolve_store_arg(wiki_store, "wiki_root")
+    wiki_dir = wiki_res.store.directory("wiki", location=wiki_res.location)
+    pending_path = wiki_dir / "_pending_questions.md"
+    archive_path = wiki_dir / "_pending_questions_archive.md"
     return raise_unclaimed_files(
-        pending_path, unclaimed, raw_root=raw_root, archive_path=archive_path, now=now
+        pending_path, unclaimed, raw_store=raw_store, archive_path=archive_path, now=now
     )
