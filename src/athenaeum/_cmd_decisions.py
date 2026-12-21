@@ -267,16 +267,17 @@ def _cmd_budget(args: argparse.Namespace) -> int:
     from athenaeum.decision_budget import budget_report, format_budget_report
 
     wiki_root = _resolve_wiki_root(args)
+    store = as_store(wiki_root.parent)
     config = load_config(_resolve_knowledge_root(args))
     max_sources_per_merge = resolve_decisions_max_sources_per_merge(config)
     max_item_context_tokens = resolve_decisions_max_item_context_tokens(config)
     pending_items = list_pending_decisions(
-        wiki_root,
+        store,
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
     )
     report = budget_report(
-        wiki_root,
+        store,
         pending_items,
         items_per_day_max=resolve_decisions_budget_items_per_day_max(config),
         decision_minutes_p50_max=resolve_decisions_budget_decision_minutes_p50_max(config),
@@ -287,9 +288,7 @@ def _cmd_budget(args: argparse.Namespace) -> int:
     # Issue athenaeum#1996: the SAME shared surface slice (a) built for the other
     # five figures, extended with one more -- never a third rendering (see
     # format_budget_report's own docstring).
-    report["default_acceptance_rubber_stamp"] = default_acceptance_rubber_stamp_rate(
-        as_store(wiki_root.parent)
-    )
+    report["default_acceptance_rubber_stamp"] = default_acceptance_rubber_stamp_rate(store)
     if args.json:
         sys.stdout.write(json.dumps(report) + "\n")
         return 0
@@ -363,14 +362,13 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     from athenaeum.verdicts import challenge_coordinate_answer
 
     knowledge_root = _resolve_knowledge_root(args)
-    wiki_root = knowledge_root / "wiki"
     cfg = load_config(knowledge_root)
-    facade_for(knowledge_root, cfg)  # athenaeum#3854: the stale-marking runs under the store
+    store = facade_for(knowledge_root, cfg)  # athenaeum#3854: the stale-marking runs under it
     lock = _acquire_or_exit(as_store(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
     try:
-        result = challenge_coordinate_answer(wiki_root, args.answer_id, lock=lock)
+        result = challenge_coordinate_answer(store, args.answer_id, lock=lock)
     finally:
         lock.release()
 
@@ -414,8 +412,9 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
     """
     from athenaeum.decisions import migrate_legacy_queues
 
-    wiki_root = _resolve_wiki_root(args)
-    report = migrate_legacy_queues(wiki_root)
+    knowledge_root = _resolve_knowledge_root(args)
+    # The ``decisions`` dispatcher already opened the root's store; ``facade_for`` finds it.
+    report = migrate_legacy_queues(facade_for(knowledge_root, load_config(knowledge_root)))
     if args.json:
         sys.stdout.write(
             json.dumps(
@@ -541,11 +540,10 @@ def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
     from athenaeum.decision_digest import queue_digest
 
     knowledge_root = _resolve_knowledge_root(args)
-    wiki_root = _resolve_wiki_root(args)
+    store = as_store(knowledge_root)
     config = load_config(knowledge_root)
     actionable_ids = [
-        str(i["id"])
-        for i in queue_digest(as_store(knowledge_root), config=config)["actionable_now"]
+        str(i["id"]) for i in queue_digest(store, config=config)["actionable_now"]
     ]
     if not actionable_ids:
         print("No decisions need you")
@@ -553,7 +551,7 @@ def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
     by_id = {
         str(d.get("id")): d
         for d in list_pending_decisions(
-            wiki_root,
+            store,
             max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
             max_item_context_tokens=resolve_decisions_max_item_context_tokens(config),
         )
@@ -665,7 +663,7 @@ def cmd_decisions(args: argparse.Namespace) -> int:
     # already opened one for its first read (``content_reader_for``); this makes
     # that explicit. ``facade_for`` never creates the root.
     knowledge_root = _resolve_knowledge_root(args)
-    facade_for(knowledge_root, load_config(knowledge_root))
+    store = facade_for(knowledge_root, load_config(knowledge_root))
 
     if sub == "scan-retractions":
         return _cmd_scan_retractions(args)
@@ -713,13 +711,12 @@ def cmd_decisions(args: argparse.Namespace) -> int:
     if sub == "unfold":
         return _cmd_unfold(args)
 
-    wiki_root = _resolve_wiki_root(args)
     with_proposal = getattr(args, "with_proposal", False)
     config = load_config(_resolve_knowledge_root(args))
     max_sources_per_merge = resolve_decisions_max_sources_per_merge(config)
     max_item_context_tokens = resolve_decisions_max_item_context_tokens(config)
     decisions = list_pending_decisions(
-        wiki_root,
+        store,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,

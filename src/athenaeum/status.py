@@ -765,7 +765,7 @@ def status(store: storage.StorageFacade) -> StatusInfo:
     try:
         from athenaeum.corrections import load_parked_corrections
 
-        parked_store = load_parked_corrections(wiki_root)
+        parked_store = load_parked_corrections(store)
         corrections_parked = len(parked_store)
         if parked_store:
             oldest = min(
@@ -863,8 +863,8 @@ def status(store: storage.StorageFacade) -> StatusInfo:
     try:
         from athenaeum.verdicts import duty_cycle_report, ledger_exists
 
-        if ledger_exists(wiki_root):
-            report = duty_cycle_report(wiki_root)
+        if ledger_exists(store):
+            report = duty_cycle_report(store)
             if report:
                 verdict_ledger_duty_cycle = report
     except Exception as exc:  # noqa: BLE001 — must never break status
@@ -972,12 +972,12 @@ def status(store: storage.StorageFacade) -> StatusInfo:
         from athenaeum.decisions import list_pending_decisions
 
         pending_items = list_pending_decisions(
-            wiki_root,
+            store,
             max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
             max_item_context_tokens=resolve_decisions_max_item_context_tokens(config),
         )
         decision_budget = budget_report(
-            wiki_root,
+            store,
             pending_items,
             items_per_day_max=resolve_decisions_budget_items_per_day_max(config),
             decision_minutes_p50_max=resolve_decisions_budget_decision_minutes_p50_max(

@@ -37,6 +37,13 @@ from athenaeum.storage import resolve_store_arg, wiki_dir
 from tests.reader_support import facade_over
 from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
 
+
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
+
 #: The write sites of the group's rows: ``(module under src/athenaeum, function)``.
 _ROWS = frozenset(
     {
@@ -229,7 +236,7 @@ def _parked(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
 
     def checked() -> None:
         run_()
-        assert len(load_parked_corrections(tmp_path / "wiki")) == 1
+        assert len(load_parked_corrections(_rs(tmp_path / "wiki", "wiki_root"))) == 1
 
     return root, checked
 

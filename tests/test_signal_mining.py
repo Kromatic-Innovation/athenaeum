@@ -341,7 +341,7 @@ class TestDecisionQueueShapeMining:
                 dimension_name="jurisdiction",
             )
         with RunLock(wiki_root.parent) as lock:
-            revoke_resolution_claim(wiki_root, "dp-0", reason="reversed", lock=lock)
+            revoke_resolution_claim(store, "dp-0", reason="reversed", lock=lock)
         shapes = mine_decision_shapes(store, config=_config(), now=_NOW)
         assert len(shapes) == 1
         assert shapes[0].count == 1
@@ -426,7 +426,7 @@ class TestDecisionQueueShapeMining:
         proposal_id = draft.id
         with RunLock(wiki_root.parent) as lock:
             revoke_resolution_claim(
-                wiki_root, decision_id, reason="ratification reversed", lock=lock
+                store, decision_id, reason="ratification reversed", lock=lock
             )
         marked = mark_proposals_stale_for_decision(
             store, decision_id, reason="resolution claim revoked"

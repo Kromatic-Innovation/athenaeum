@@ -163,8 +163,7 @@ class TestContentHash:
         """
         page = "---\nname: alpha\ntype: feedback\n---\nsome claim text\n"
         assert (
-            content_hash(page)
-            == "5a08ad7389f6519453d2e3a2b42179612ead8ab2667e0215a841b0b6a461d5c5"
+            content_hash(page) == "5a08ad7389f6519453d2e3a2b42179612ead8ab2667e0215a841b0b6a461d5c5"
         )
 
     def test_content_hash_unquoted_iso_date_does_not_raise(self) -> None:
@@ -254,9 +253,7 @@ class TestPageIdForPath:
         page.write_text("claim", encoding="utf-8")
         assert page_id_for_path(page) == "project-widget"
 
-    def test_same_stem_different_directories_collide_without_root(
-        self, tmp_path: Path
-    ) -> None:
+    def test_same_stem_different_directories_collide_without_root(self, tmp_path: Path) -> None:
         """Reproduces the bug exactly as filed: two pages sharing a stem in
         different directories, called the old (no-*root*) way, still
         collide onto one id -- pinning that the fix is *root*-gated, not a
@@ -294,9 +291,7 @@ class TestPageIdForPath:
         scoped_pair = make_pair_key(id_a, id_b)
         # The pair key the OLD (no-root) ids would have produced -- a single
         # collapsed pair, exactly the bug athenaeum#1484 reports.
-        unscoped_pair = make_pair_key(
-            page_id_for_path(page_a), page_id_for_path(page_b)
-        )
+        unscoped_pair = make_pair_key(page_id_for_path(page_a), page_id_for_path(page_b))
         assert unscoped_pair == "note+note"
         assert scoped_pair != unscoped_pair
 
@@ -391,9 +386,7 @@ class TestPageIdForPathTruncationCollision:
         assert len(id_a) <= 60
         assert len(id_b) <= 60
 
-    def test_two_stems_in_the_same_long_scope_get_different_ids(
-        self, tmp_path: Path
-    ) -> None:
+    def test_two_stems_in_the_same_long_scope_get_different_ids(self, tmp_path: Path) -> None:
         """The within-scope case the live measurement flagged as the worse
         collision class: two DIFFERENT files in the SAME long scope
         directory must not collapse onto one id either."""
@@ -633,15 +626,15 @@ class TestRecordPairDecisionScopedIds:
 class TestStaleMarkingRules:
     def test_changed_content_hash_stale_marks_pair(self) -> None:
         entries = [_entry("alpha", "beta")]
-        selected = select_stale_for_changed_page(
-            entries, "alpha", new_content_hash="a-new-hash"
-        )
+        selected = select_stale_for_changed_page(entries, "alpha", new_content_hash="a-new-hash")
         assert entries[0].pair in selected
 
     def test_unchanged_content_hash_does_not_stale_mark(self) -> None:
         entries = [_entry("alpha", "beta")]
         selected = select_stale_for_changed_page(
-            entries, "alpha", new_content_hash="hash-a"  # matches basis.content_hashes[0]
+            entries,
+            "alpha",
+            new_content_hash="hash-a",  # matches basis.content_hashes[0]
         )
         assert selected == {}
 
@@ -649,17 +642,13 @@ class TestStaleMarkingRules:
         e1 = _entry("alpha", "beta")
         e1.assumed = ["engagement"]
         e2 = _entry("gamma", "delta")
-        selected = select_stale_for_dimension_change(
-            [e1, e2], "engagement", changed_ids=set()
-        )
+        selected = select_stale_for_dimension_change([e1, e2], "engagement", changed_ids=set())
         assert e1.pair in selected
         assert e2.pair not in selected
 
     def test_dimension_change_stale_marks_by_changed_side(self) -> None:
         e1 = _entry("alpha", "beta")
-        selected = select_stale_for_dimension_change(
-            [e1], "engagement", changed_ids={"alpha"}
-        )
+        selected = select_stale_for_dimension_change([e1], "engagement", changed_ids={"alpha"})
         assert e1.pair in selected
 
     def test_coordinate_challenged_stale_marks_by_answer_id(self) -> None:
@@ -755,31 +744,28 @@ class TestStaleAuthorization:
 
 
 class TestEpochRegistry:
-    def test_open_epoch_then_reopen_without_close_raises(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_open_epoch_then_reopen_without_close_raises(self, tmp_path: Path, store: Any) -> None:
         lock = RunLock(tmp_path)
         with lock:
-            open_epoch(wiki_root, "gate2", "v1.gate2", lock=lock)
+            open_epoch(store, "gate2", "v1.gate2", lock=lock)
             with pytest.raises(EpochWaveInProgress):
-                open_epoch(wiki_root, "gate2", "v1.gate2-fix", lock=lock)
+                open_epoch(store, "gate2", "v1.gate2-fix", lock=lock)
 
-    def test_close_wave_then_reopen_succeeds(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_close_wave_then_reopen_succeeds(self, tmp_path: Path, store: Any) -> None:
         lock = RunLock(tmp_path)
         with lock:
-            open_epoch(wiki_root, "gate2", "v1.gate2", lock=lock)
-            close_wave(wiki_root, "gate2", lock=lock)
-            state = open_epoch(wiki_root, "gate2", "v1.gate2-fix", lock=lock)
+            open_epoch(store, "gate2", "v1.gate2", lock=lock)
+            close_wave(store, "gate2", lock=lock)
+            state = open_epoch(store, "gate2", "v1.gate2-fix", lock=lock)
         assert state.version == "v1.gate2-fix"
         assert state.wave_open is True
 
-    def test_independent_branches_do_not_conflict(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_independent_branches_do_not_conflict(self, tmp_path: Path, store: Any) -> None:
         lock = RunLock(tmp_path)
         with lock:
-            open_epoch(wiki_root, "gate1", "v1.gate1", lock=lock)
+            open_epoch(store, "gate1", "v1.gate1", lock=lock)
             # gate2 has no open wave yet, so this must NOT raise.
-            open_epoch(wiki_root, "gate2", "v1.gate2", lock=lock)
+            open_epoch(store, "gate2", "v1.gate2", lock=lock)
 
     def test_duty_cycle_computation(self) -> None:
         state = BranchEpochState(version="v1", wave_open=True, nights_in_wave=3, nights_total=12)
@@ -789,13 +775,12 @@ class TestEpochRegistry:
         state = BranchEpochState(version="v1")
         assert duty_cycle(state) == 0.0
 
-    def test_note_run_night_increments_counters(self, tmp_path: Path) -> None:
-        wiki_root = tmp_path / "wiki"
+    def test_note_run_night_increments_counters(self, tmp_path: Path, store: Any) -> None:
         lock = RunLock(tmp_path)
         with lock:
-            open_epoch(wiki_root, "gate2", "v1.gate2", lock=lock)
-            note_run_night(wiki_root, lock=lock)
-            report = note_run_night(wiki_root, lock=lock)
+            open_epoch(store, "gate2", "v1.gate2", lock=lock)
+            note_run_night(store, lock=lock)
+            report = note_run_night(store, lock=lock)
         assert report["gate2"] == pytest.approx(1.0)  # both nights inside the open wave
 
 
@@ -916,7 +901,7 @@ class TestOffCorpusLedgerRouting:
                 decided_by="pipeline:merge-approve",
                 lock=lock,
                 config=config,
-                knowledge_store=knowledge_root,
+                knowledge_store=kstore,
             )
 
         assert result["ok"] is True
@@ -978,7 +963,7 @@ class TestOffCorpusLedgerRouting:
                 decided_by="pipeline:merge-approve",
                 lock=lock,
                 config=config,
-                knowledge_store=knowledge_root,
+                knowledge_store=kstore,
             )
         assert result["ok"] is True
         assert result["ledger"] == "off-corpus"
@@ -1060,7 +1045,7 @@ class TestOffCorpusLedgerRouting:
                     decided_by="pipeline:merge-approve",
                     lock=lock,
                     config=config,
-                    knowledge_store=knowledge_root,
+                    knowledge_store=store,
                 )
 
         # Same observable refusal as the disabled/omitted-config path...
@@ -1072,9 +1057,9 @@ class TestOffCorpusLedgerRouting:
         # merely "off_corpus disabled" — pin the branch, not just the
         # outcome, so a future change that silently skips logging (or
         # silently treats misconfiguration as "disabled") is caught.
-        assert any(
-            "misconfigured" in rec.message for rec in caplog.records
-        ), [rec.message for rec in caplog.records]
+        assert any("misconfigured" in rec.message for rec in caplog.records), [
+            rec.message for rec in caplog.records
+        ]
 
 
 # ---------------------------------------------------------------------------
@@ -1084,22 +1069,21 @@ class TestOffCorpusLedgerRouting:
 
 class TestEnsureLedgerInitialized:
     def test_creates_well_formed_empty_ledger(self, tmp_path: Path, store: Any) -> None:
-        wiki_root = tmp_path / "wiki"
         lock = RunLock(tmp_path)
         with lock:
-            d = ensure_ledger_initialized(wiki_root, lock=lock)
+            d = ensure_ledger_initialized(store, lock=lock)
         assert d.is_dir()
         assert (d / "_verdicts_epochs.json").exists()
         assert ledger_count(store) == 0  # well-formed, comparator-empty
 
-    def test_idempotent(self, tmp_path: Path) -> None:
+    def test_idempotent(self, tmp_path: Path, store: Any) -> None:
         wiki_root = tmp_path / "wiki"
         lock = RunLock(tmp_path)
         with lock:
-            ensure_ledger_initialized(wiki_root, lock=lock)
+            ensure_ledger_initialized(store, lock=lock)
             epath = wiki_root / "_verdicts" / "_verdicts_epochs.json"
             before = epath.read_text(encoding="utf-8")
-            ensure_ledger_initialized(wiki_root, lock=lock)
+            ensure_ledger_initialized(store, lock=lock)
             after = epath.read_text(encoding="utf-8")
         assert before == after
 
@@ -1149,77 +1133,62 @@ class TestConflictInjection:
         assert lookup_pair(store, _entry("c1", "c2").pair) is not None  # the racer survives
 
     def test_epoch_registry_edit_re_plans_against_the_newer_registry(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Any
     ) -> None:
-        wiki_root = tmp_path / "wiki"
         lock = RunLock(tmp_path)
         with lock:
-            ensure_ledger_initialized(wiki_root, lock=lock)
+            ensure_ledger_initialized(store, lock=lock)
             from athenaeum import verdicts
             from athenaeum.verdicts import load_epoch_registry
 
             def interfere() -> None:
-                registry = load_epoch_registry(wiki_root)
+                registry = load_epoch_registry(store)
                 registry["other"] = BranchEpochState(version="v9", wave_open=False)
-                verdicts._files(wiki_root).put(
+                verdicts._files(store).put(
                     verdicts._name(verdicts.EPOCH_REGISTRY_FILENAME),
                     verdicts._registry_bytes(registry),
                 )
 
             calls = _race_first_put(monkeypatch, interfere)
-            open_epoch(wiki_root, "main", "v1", lock=lock)
-            registry = load_epoch_registry(wiki_root)
+            open_epoch(store, "main", "v1", lock=lock)
+            registry = load_epoch_registry(store)
         assert calls["n"] >= 2
         assert set(registry) == {"main", "other"}
 
 
-# -- the store seam of athenaeum#3919 (wave 0): a store, a path or the old keyword ---------
+# -- the store seam of athenaeum#3919: a store only -------------------------------------------
 
 
-def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
-    """The two ways a caller names one wiki: the open store, its path."""
-    return {"store": ((store,), {}), "path": ((wiki,), {})}
-
-
-@pytest.mark.parametrize("form", ["store", "path"])
-def test_ledger_functions_accept_a_store_or_a_path(
-    store: Any, tmp_path: Path, form: str
-) -> None:
+def test_ledger_functions_take_a_store(store: Any, tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    args, kw = _forms(store, wiki)[form]
     entry = _entry()
     with RunLock(tmp_path) as lock:
-        path = append_verdict(*args, entry=entry, lock=lock, **kw)
+        path = append_verdict(store, entry=entry, lock=lock)
         assert path.parent == wiki / "_verdicts"
-        assert mark_pairs_stale(*args, pair_reasons={entry.pair: "why"}, lock=lock, **kw) == 1
-    assert lookup_pair(*args, pair_key=entry.pair, **kw) is not None
-    assert get_verdict_status(*args, pair_key=entry.pair, **kw)["stale_reason"] == "why"
-    assert len(iter_live_entries(*args, **kw)) == 1
-    assert [d["pair"] for d in list_by_verdict(*args, verdict="duplicate", **kw)] == [entry.pair]
+        assert mark_pairs_stale(store, pair_reasons={entry.pair: "why"}, lock=lock) == 1
+    assert lookup_pair(store, pair_key=entry.pair) is not None
+    assert get_verdict_status(store, pair_key=entry.pair)["stale_reason"] == "why"
+    assert len(iter_live_entries(store)) == 1
+    assert [d["pair"] for d in list_by_verdict(store, verdict="duplicate")] == [entry.pair]
 
 
-@pytest.mark.parametrize("form", ["store", "path"])
-def test_record_pair_decision_accepts_a_store_or_a_path(
-    store: Any, tmp_path: Path, form: str
-) -> None:
+def test_record_pair_decision_takes_a_store(store: Any, tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
     (wiki / "a.md").write_text("---\nname: a\n---\nfact a\n", encoding="utf-8")
     (wiki / "b.md").write_text("---\nname: b\n---\nfact b\n", encoding="utf-8")
-    args, kw = _forms(store, wiki)[form]
     with RunLock(tmp_path) as lock:
         result = record_pair_decision(
-            *args,
+            store,
             source_a=str(wiki / "a.md"),
             source_b=str(wiki / "b.md"),
             verdict="duplicate",
             decided_by="pipeline:merge-approve",
             lock=lock,
-            **kw,
         )
     assert result["ok"] is True
-    assert len(iter_live_entries(*args, **kw)) == 1
+    assert len(iter_live_entries(store)) == 1
 
 
 def test_ledger_functions_refuse_no_store(store: Any, tmp_path: Path) -> None:

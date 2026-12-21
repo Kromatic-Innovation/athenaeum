@@ -56,6 +56,13 @@ from tests.test_correspondent_contact_record import (
 )
 from tests.test_librarian_run_phases import _make_ctx
 
+
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
+
 SENTINEL = "zz-sentinel-7f3a9c"
 SENTINEL_EMAIL = f"{SENTINEL}@example.invalid"
 UID = "person-alex"
@@ -393,9 +400,9 @@ def test_discarded_correction_never_escalates_and_leaves_no_trace(
     escalated: list[Any] = []
     caplog.set_level(logging.DEBUG)
     summary = run_correction_phase(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        knowledge_store=root,
+        raw_store=_rs(root / "raw", "raw_root"),
+        wiki_store=_rs(root / "wiki", "wiki_root"),
+        knowledge_store=_rs(root, "knowledge_root"),
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=_corr_cfg(DISCARD_SSN),
         escalate_one=lambda r, o: escalated.append(r) or True,
@@ -695,9 +702,9 @@ def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
     batch.write_text(json.dumps(ENVELOPE) + "\n" + json.dumps(_record()) + "\n")
     allowed.add(batch)
     run_correction_phase(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        knowledge_store=root,
+        raw_store=_rs(root / "raw", "raw_root"),
+        wiki_store=_rs(root / "wiki", "wiki_root"),
+        knowledge_store=_rs(root, "knowledge_root"),
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=_corr_cfg(DISCARD_SSN),
         escalate_one=lambda r, o: True,

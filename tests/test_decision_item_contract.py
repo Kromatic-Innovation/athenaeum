@@ -324,7 +324,7 @@ def test_save_presentations_re_plans_when_another_writer_lands_first(
         return real_put(self, name, data, **kwargs)
 
     monkeypatch.setattr(wiki_dir._Files, "put", racing_put)
-    assert save_presentations(wiki, {}, {"mine": mine}, prune=False, live_ids=set()) is True
+    assert save_presentations(store, {}, {"mine": mine}, prune=False, live_ids=set()) is True
     assert calls["n"] == 2
     assert load_presentations(store) == {"mine": mine, "theirs": theirs}
 
@@ -341,14 +341,14 @@ def test_save_presentations_overwrites_an_unreadable_store(store: Any, tmp_path:
     wiki.mkdir(exist_ok=True)
     (wiki / PRESENTATIONS_FILENAME).write_bytes(b"\xff\xfe not utf-8")
     mine = {"state_digest": "d1", "presentation": {"job": "mine"}}
-    assert save_presentations(wiki, {}, {"mine": mine}, prune=False, live_ids=set()) is True
+    assert save_presentations(store, {}, {"mine": mine}, prune=False, live_ids=set()) is True
     assert load_presentations(store) == {"mine": mine}
 
 
 # -- the store seam of athenaeum#3919 (wave 0) ----------------------------------------------
 
 
-def test_load_presentations_accepts_a_store_or_a_path(
+def test_load_presentations_takes_a_store(
     store: Any, tmp_path: Path
 ) -> None:
     wiki = tmp_path / "wiki"
@@ -358,26 +358,5 @@ def test_load_presentations_accepts_a_store_or_a_path(
     )
     expected = {"i1": {"state_digest": "d", "presentation": {"job": "j"}}}
     assert load_presentations(store) == expected
-    assert load_presentations(wiki) == expected
-    # a path the seam refuses reads as a missing sidecar, as an unreadable one does
-    inside = wiki / "sub"
-    inside.mkdir()
-    assert load_presentations(inside) == {}
     with pytest.raises(TypeError):
         load_presentations()
-
-
-def test_save_presentations_never_raises_on_an_unusable_store_argument() -> None:
-    """athenaeum#3919: resolving the store is inside the never-raises contract."""
-    from athenaeum.decision_presentations import save_presentations
-
-    assert (
-        save_presentations(
-            123,  # type: ignore[arg-type]
-            {},
-            {"x": {"state_digest": "d", "presentation": {}}},
-            prune=False,
-            live_ids={"x"},
-        )
-        is False
-    )

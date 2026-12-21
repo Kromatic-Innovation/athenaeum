@@ -314,7 +314,7 @@ def test_retries_over_days_relax_bound_then_park_with_history(
     assert kinds.count("attempt") == 3 and kinds.count("quarantine") == 1
 
     # AC4: the decision item states the history and the bound it finally failed.
-    (item,) = [d for d in list_pending_decisions(wiki) if d["type"] == "quarantine"]
+    (item,) = [d for d in list_pending_decisions(_wiki_store(wiki)) if d["type"] == "quarantine"]
     assert "3 attempt(s)" in item["summary"]
     assert "last 6 call(s) vs 5 call(s) allowed (llm_calls)" in item["summary"]
     assert len(item["payload"]["attempts"]) == 3

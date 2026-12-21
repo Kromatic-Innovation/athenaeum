@@ -85,6 +85,7 @@ from athenaeum.storage import (
     BackendKeyError,
     Resolved,
     RunLock,
+    StorageFacade,
     StoreArg,
     dir_view,
     local,
@@ -408,21 +409,29 @@ def ledger_wiki_arg(res: Resolved, wiki: Path) -> StoreArg:
     return wiki
 
 
-def ledger_dir(store: StoreArg | None = None) -> Path:
+def ledger_dir(store: StoreArg | None = None, *, location: str | None = None) -> Path:
+    """The receipts directory of *store*'s wiki; *location* names a surface of *store*.
+
+    Still takes a wiki path as well as a store: the sealers derive the wiki from a
+    partition path alone (athenaeum#3919).
+    """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     res = resolve_store_arg(store, "wiki_root")
-    return Path(res.store.directory("wiki", location=res.location)) / RECEIPTS_DIRNAME
+    where = res.location if location is None else location
+    return Path(res.store.directory("wiki", location=where)) / RECEIPTS_DIRNAME
 
 
 def partition_path(
-    store: StoreArg | None = None,
+    store: StorageFacade | None = None,
     month: str = _MISSING,
+    *,
+    location: str | None = None,
 ) -> Path:
     """Live partition path for ``month`` (``"YYYY-MM"``)."""
     if month is _MISSING:
         raise TypeError("partition_path() missing required argument: 'month'")
-    return ledger_dir(store) / f"{month}.jsonl"
+    return ledger_dir(store, location=location) / f"{month}.jsonl"
 
 
 #: What a degrading ledger read swallows: the old ``OSError`` plus the storage
@@ -433,6 +442,8 @@ _LEDGER_READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
 def read_ledger_bytes(
     store: StoreArg | None = None,
     name: str = _MISSING,
+    *,
+    location: str | None = None,
 ) -> bytes | None:
     """The ledger file *name* (relative to the wiki) as bytes.
 
@@ -448,7 +459,7 @@ def read_ledger_bytes(
         res = resolve_store_arg(store, "wiki_root")
     except TypeError:  # an unusable store argument reads as an unreadable ledger
         return None
-    wiki_dir = res.store.directory("wiki", location=res.location)
+    wiki_dir = res.store.directory("wiki", location=res.location if location is None else location)
     try:
         return dir_view(wiki_dir).files.read(name)
     except _LEDGER_READ_ERRORS:
@@ -456,19 +467,17 @@ def read_ledger_bytes(
 
 
 def list_ledger_names(
-    store: StoreArg | None = None,
+    store: StorageFacade | None = None,
     dirname: str = _MISSING,
+    *,
+    location: str | None = None,
 ) -> list[str]:
     """Names (relative to the wiki) of the ``*.jsonl`` files directly in *dirname*, sorted."""
     if dirname is _MISSING:
         raise TypeError("list_ledger_names() missing required argument: 'dirname'")
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    try:
-        res = resolve_store_arg(store, "wiki_root")
-    except TypeError:  # an unusable store argument lists as an unreadable ledger
-        return []
-    wiki_dir = res.store.directory("wiki", location=res.location)
+    wiki_dir = store.directory("wiki", location=location)
     try:
         metas = dir_view(wiki_dir).files.list(f"{dirname}/", recursive=False, pattern="*.jsonl")
     except _LEDGER_READ_ERRORS:
@@ -476,14 +485,19 @@ def list_ledger_names(
     return sorted(meta.key.name for meta in metas)
 
 
-def append_ledger_bytes(store: StoreArg, name: str, data: bytes) -> None:
+def append_ledger_bytes(
+    store: StoreArg, name: str, data: bytes, *, location: str | None = None
+) -> None:
     """Append *data* to the ledger file *name* exactly as given, durably (``0644`` when new)."""
     res = resolve_store_arg(store, "wiki_root")
-    dir_view(res.store.directory("wiki", location=res.location)).files.append(name, data)
+    where = res.location if location is None else location
+    dir_view(res.store.directory("wiki", location=where)).files.append(name, data)
 
 
-def _read_jsonl_tolerant(store: StoreArg, name: str) -> list[dict[str, Any]]:
-    raw = read_ledger_bytes(store, name)
+def _read_jsonl_tolerant(
+    store: StorageFacade, name: str, *, location: str | None = None
+) -> list[dict[str, Any]]:
+    raw = read_ledger_bytes(store, name, location=location)
     if raw is None:
         return []
     return _parse_jsonl_text(raw.decode("utf-8"))
@@ -622,10 +636,14 @@ class ReceiptRun:
     from this one.
     """
 
-    def __init__(self, store: StoreArg, *, config: dict[str, Any] | None = None) -> None:
-        res = resolve_store_arg(store, "wiki_root")
-        self.wiki_root = res.store.directory("wiki", location=res.location)
-        wiki = ledger_wiki_arg(res, self.wiki_root)
+    def __init__(
+        self,
+        store: StorageFacade,
+        *,
+        config: dict[str, Any] | None = None,
+        location: str | None = None,
+    ) -> None:
+        self.wiki_root = store.directory("wiki", location=location)
         self._by_digest: dict[tuple[str, str], list[ReceiptEntry]] = {}
         self._keys: set[tuple[Any, ...]] = set()
         self._line_counts: dict[Path, int] = {}
@@ -636,8 +654,8 @@ class ReceiptRun:
             self.attestation_index = witness_attestation.AttestationIndex.load(
                 witness_attestation.resolve_default_witness_dir(), config=config
             )
-        for name in list_ledger_names(wiki, RECEIPTS_DIRNAME):
-            raw = read_ledger_bytes(wiki, name)
+        for name in list_ledger_names(store, RECEIPTS_DIRNAME, location=location):
+            raw = read_ledger_bytes(store, name, location=location)
             if raw is None:
                 continue
             self._line_counts[self.wiki_root / name] = len(_complete_lines(raw))
@@ -698,12 +716,13 @@ class ReceiptRun:
 
 
 def append_receipt(
-    store: StoreArg,
+    store: StorageFacade,
     entry: ReceiptEntry,
     *,
     lock: RunLock,
     sealer: Sealer = DEFAULT_SEALER,
     run: ReceiptRun | None = None,
+    location: str | None = None,
 ) -> Path:
     """Append *entry* to its month's partition. Returns the partition path.
 
@@ -727,17 +746,17 @@ def append_receipt(
     """
     _require_lock(lock)
     month = entry.recorded_at[:7] if entry.recorded_at else now_iso()[:7]
-    res = resolve_store_arg(store, "wiki_root")
-    wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
-    path = partition_path(wiki, month)
+    path = partition_path(store, month, location=location)
 
     if run is None:
-        run = ReceiptRun(wiki)
+        run = ReceiptRun(store, location=location)
     if run.has(entry):
         return path
 
     line = json.dumps(entry.to_dict(), separators=(",", ":")) + "\n"
-    append_ledger_bytes(wiki, f"{RECEIPTS_DIRNAME}/{month}.jsonl", line.encode("utf-8"))
+    append_ledger_bytes(
+        store, f"{RECEIPTS_DIRNAME}/{month}.jsonl", line.encode("utf-8"), location=location
+    )
     # The physical (newline-terminated) line count of our own just-appended
     # range, tracked in the run index so no re-read of the partition is needed
     # (athenaeum#2048). Deliberately a PHYSICAL count, not parsed records: a
@@ -757,25 +776,26 @@ def append_receipt(
 # ---------------------------------------------------------------------------
 
 
-def iter_receipts(store: StoreArg | None = None) -> list[ReceiptEntry]:
+def iter_receipts(
+    store: StorageFacade | None = None, *, location: str | None = None
+) -> list[ReceiptEntry]:
     """Every receipt across every monthly partition."""
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    res = resolve_store_arg(store, "wiki_root")
-    wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
     out: list[ReceiptEntry] = []
-    for name in list_ledger_names(wiki, RECEIPTS_DIRNAME):
-        for record in _read_jsonl_tolerant(wiki, name):
+    for name in list_ledger_names(store, RECEIPTS_DIRNAME, location=location):
+        for record in _read_jsonl_tolerant(store, name, location=location):
             out.append(ReceiptEntry.from_dict(record))
     return out
 
 
 def lookup_receipt(
-    store: StoreArg,
+    store: StorageFacade,
     origin_scope: str,
     digest: str,
     *,
     origin_session_id: str | None = None,
+    location: str | None = None,
 ) -> ReceiptEntry | None:
     """The most recently recorded receipt for ``(origin_scope, digest)``, or ``None``.
 
@@ -794,7 +814,7 @@ def lookup_receipt(
     """
     candidates = [
         r
-        for r in iter_receipts(store)
+        for r in iter_receipts(store, location=location)
         if r.origin_scope == origin_scope and r.memory_digest == digest
     ]
     if origin_session_id is not None:
@@ -912,7 +932,7 @@ def attest_user_stated_records(
 
 
 def write_receipt_for_origin(
-    store: StoreArg,
+    store: StorageFacade,
     *,
     origin_scope: str,
     origin_session_id: str | None,
@@ -923,6 +943,7 @@ def write_receipt_for_origin(
     sealer: Sealer = DEFAULT_SEALER,
     now: str | None = None,
     run: ReceiptRun | None = None,
+    location: str | None = None,
 ) -> ReceiptEntry | None:
     """Classify *claim* against its origin transcript and append a receipt.
 
@@ -969,11 +990,8 @@ def write_receipt_for_origin(
         origin_scope, origin_session_id, projects_root=projects_root
     )
     digest = memory_digest(claim)
-    wiki: StoreArg | None = None
     if run is None:
-        res = resolve_store_arg(store, "wiki_root")
-        wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
-        run = ReceiptRun(wiki)
+        run = ReceiptRun(store, location=location)
 
     existing = run.lookup(origin_scope, digest, origin_session_id=origin_session_id)
     if not local.probe(transcript_path).is_file:
@@ -1052,7 +1070,7 @@ def write_receipt_for_origin(
         ),
         witness_paste=witness_outcome.witness_paste if witness_outcome is not None else None,
     )
-    append_receipt(wiki if wiki is not None else store, entry, lock=lock, sealer=sealer, run=run)
+    append_receipt(store, entry, lock=lock, sealer=sealer, run=run, location=location)
     return entry
 
 
@@ -1195,13 +1213,14 @@ def _persist_witnessed_source(am: AutoMemoryFile, entry: ReceiptEntry, *, lock: 
 
 
 def write_receipts_for_files(
-    store: StoreArg,
+    store: StorageFacade,
     files: Sequence[AutoMemoryFile],
     *,
     config: dict[str, Any] | None,
     projects_root: Path | None,
     lock: RunLock,
     sealer: Sealer = DEFAULT_SEALER,
+    location: str | None = None,
 ) -> ReceiptsRunStats:
     """Write one receipt per *files* entry with a resolvable origin session.
 
@@ -1248,9 +1267,7 @@ def write_receipts_for_files(
     # ONE receipt-ledger read AND (when the flag is on) ONE witness-ledger
     # read for the WHOLE run (athenaeum#2048 / athenaeum#2158) — never
     # rebuilt per file below.
-    res = resolve_store_arg(store, "wiki_root")
-    wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
-    run = ReceiptRun(wiki, config=config)
+    run = ReceiptRun(store, config=config, location=location)
     for am in files:
         if not am.origin_session_id:
             no_origin += 1
@@ -1264,7 +1281,8 @@ def write_receipts_for_files(
             transcript_path_for(am.origin_scope, am.origin_session_id, projects_root=projects_root)
         ).is_file
         entry = write_receipt_for_origin(
-            wiki,
+            store,
+            location=location,
             origin_scope=am.origin_scope,
             origin_session_id=am.origin_session_id,
             origin_turn=am.origin_turn,
@@ -1377,8 +1395,13 @@ def classify_for_correct_gate(
     digest = memory_digest(claim)
     if receipts_enabled and store is not None:
         res = resolve_store_arg(store, "wiki_root")
-        wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
-        receipt = lookup_receipt(wiki, origin_scope, digest, origin_session_id=origin_session_id)
+        receipt = lookup_receipt(
+            res.store,
+            origin_scope,
+            digest,
+            origin_session_id=origin_session_id,
+            location=res.location,
+        )
 
     effective_session = origin_session_id or (receipt.origin_session_id if receipt else None)
     effective_turn = (

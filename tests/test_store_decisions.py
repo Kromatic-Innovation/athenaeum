@@ -221,11 +221,11 @@ def test_listing_spans_personal_and_answerable_stores_and_names_each_store(
     assert [i["store_id"] for i in items if i["type"] != "store-decision"] == ["personal"]
 
 
-def test_listing_by_wiki_path_with_no_store_open_still_includes_the_mounted_stores_items(
+def test_listing_by_the_store_keyword_includes_the_mounted_stores_items(
     tmp_path: Path,
 ) -> None:
-    """The path form (the wiki directory, no store open) reads the config and the mounted
-    stores from the knowledge root above it, not from the wiki directory (athenaeum#3919)."""
+    """A store handed positionally or by keyword reads the config and the mounted stores
+    from its knowledge root (athenaeum#3919)."""
     root = tmp_path / "knowledge"
     _build_root(root)
     with sd.open_store_scope(root):
@@ -236,8 +236,8 @@ def test_listing_by_wiki_path_with_no_store_open_still_includes_the_mounted_stor
             created_at="2026-01-01T00:00:00Z",
         )
     for items in (
-        list_pending_decisions(root / "wiki"),
-        list_pending_decisions(store=root / "wiki"),
+        list_pending_decisions(storage.facade_for(root)),
+        list_pending_decisions(store=storage.facade_for(root)),
     ):
         assert [i["summary"] for i in items if i["type"] == "store-decision"] == ["alpha q"]
 

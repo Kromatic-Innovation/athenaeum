@@ -880,7 +880,7 @@ def unsupersede_page(
                 raise
     stamped_at = (now or datetime.now().astimezone()).isoformat(timespec="seconds")
     supersession.append_supersession_record(
-        store.directory("wiki"),
+        store,
         {
             "action": "reversed",
             "winner_id": winner_id,

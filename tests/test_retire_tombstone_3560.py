@@ -258,7 +258,7 @@ class TestSurfacesHonourRetirement:
             draft_merged_body="merged",
             confidence=0.9,
         )
-        assert list_pending_decisions(wiki)
+        assert list_pending_decisions(_store(wiki.parent))
         _git(kroot, "add", "-A")
         _git(kroot, "commit", "-m", "queue")
         assert (
@@ -268,7 +268,7 @@ class TestSurfacesHonourRetirement:
             )
             == 0
         )
-        assert list_pending_decisions(wiki) == []
+        assert list_pending_decisions(_store(wiki.parent)) == []
 
 
 class TestCoordinateItemsOnRetire:

@@ -241,10 +241,8 @@ def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str,
     return {"store": ((store,), {}), "path": ((wiki,), {})}
 
 
-@pytest.mark.parametrize("form", ["store", "path"])
-def test_apply_verdict_effect_accepts_a_store_or_a_path(
-    store: Any, tmp_path: Path, form: str
-) -> None:
+@pytest.mark.parametrize("form", ["store"])
+def test_apply_verdict_effect_takes_a_store(store: Any, tmp_path: Path, form: str) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
     args, kw = _forms(store, wiki)[form]
@@ -260,10 +258,8 @@ def test_apply_verdict_effect_accepts_a_store_or_a_path(
     assert result.details["auto_apply_reason"] == "no_verdict_ledger_entry"
 
 
-@pytest.mark.parametrize("form", ["store", "path"])
-def test_queue_coordinate_batch_accepts_a_store_or_a_path(
-    store: Any, tmp_path: Path, form: str
-) -> None:
+@pytest.mark.parametrize("form", ["store"])
+def test_queue_coordinate_batch_takes_a_store(store: Any, tmp_path: Path, form: str) -> None:
     from athenaeum.verdict_effects import queue_coordinate_batch
 
     wiki = tmp_path / "wiki"

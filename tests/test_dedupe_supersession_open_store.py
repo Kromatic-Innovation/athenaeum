@@ -338,6 +338,7 @@ def test_librarian_phase_flags_a_queued_contradiction_bound(tmp_path: Path) -> N
 
 
 def test_cli_wiki_pages_enacts_a_supersession_bound(tmp_path: Path) -> None:
+    from athenaeum.storage import resolve_store_arg
     from athenaeum.supersession import read_supersession_records
 
     root = _knowledge(tmp_path)
@@ -348,7 +349,9 @@ def test_cli_wiki_pages_enacts_a_supersession_bound(tmp_path: Path) -> None:
         assert _cli_wiki_pages(root, _client("conflicting", _CONTRADICTION)) == 0
     _assert_opened_by(opened, ("_cmd_curate.py", "_cmd_dedupe_wiki_pages"))
     assert "superseded_by" in loser.read_text("utf-8")  # enact_supersession: put
-    assert [r["action"] for r in read_supersession_records(root / "wiki")] == ["applied"]
+    assert [r["action"] for r in read_supersession_records(
+            resolve_store_arg(root / "wiki", "wiki_root").store
+        )] == ["applied"]
     _assert_bound(writes)
 
 

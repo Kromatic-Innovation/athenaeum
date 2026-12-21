@@ -91,9 +91,11 @@ def _budget_key(decision_type: str) -> str:
     return answerable_as(decision_type) or decision_type
 
 
-def _answered_today(wiki_arg: storage.StoreArg, today: str) -> Counter[str]:
+def _answered_today(
+    store: storage.StorageFacade, today: str, *, location: str | None = None
+) -> Counter[str]:
     counts: Counter[str] = Counter()
-    for event in read_decision_budget_events(wiki_arg):
+    for event in read_decision_budget_events(store, location=location):
         answered_at = event.get("answered_at")
         if isinstance(answered_at, str) and answered_at[:10] == today:
             counts[_budget_key(str(event.get("decision_type") or ""))] += 1
@@ -140,22 +142,17 @@ def queue_digest(
     injectable for tests. See the module docstring for the semantics of each
     field. ``location`` names a surface wiki of ``store`` (``None`` is its own wiki).
     """
-    # The store for the default wiki, a surface's directory otherwise (athenaeum#3919).
-    wiki_arg: Any = (
-        store
-        if location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else store.directory("wiki", location=location)
-    )
     when = now or datetime.now(timezone.utc)
     today = when.astimezone(timezone.utc).date()
     caps = resolve_decisions_surface_caps(config)
     batch_size = resolve_decisions_digest_batch_size(config)
 
     items = collect_unframed_decisions(
-        wiki_arg,
+        store,
+        location=location,
         max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
     )
-    stored = load_presentations(wiki_arg)
+    stored = load_presentations(store, location=location)
 
     pending: list[dict[str, Any]] = []
     held_total = 0
@@ -178,7 +175,7 @@ def queue_digest(
     all_ages = (age_days(str(i.get("created_at") or ""), today=today) for i in pending)
     ages = [a for a in all_ages if a is not None]
 
-    answered = _answered_today(wiki_arg, today.isoformat())
+    answered = _answered_today(store, today.isoformat(), location=location)
     per_type_daily = {
         t: {
             "cap": cap,

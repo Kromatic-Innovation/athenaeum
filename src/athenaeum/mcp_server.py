@@ -5908,7 +5908,8 @@ def create_server(
         )
         return mark_decision_items(
             list_pending_decisions_page(
-                wiki_path,
+                wiki_res.store,
+                location=wiki_res.location,
                 max_sources_per_merge=max_sources_per_merge,
                 max_item_context_tokens=max_item_context_tokens,
                 offset=offset,
@@ -6049,7 +6050,7 @@ def create_server(
         contacts_root = storage.records_root_for_read(
             knowledge_root, config, surface_class=PII_ENTITY_CLASS
         )
-        newly = _scan(wiki_path, contacts_root)
+        newly = _scan(_wiki_store_arg, contacts_root, location=_wiki_location)
         return {"flagged": len(newly), "items": newly}
 
     @_register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)

@@ -1745,7 +1745,7 @@ def _seed_clean_verdict(knowledge_root: Path, member_a: Path, member_b: Path) ->
 
     # The verdict ledger is store content: seeded under the store (athenaeum#3646).
     with RunLock(knowledge_root) as lock, open_store_scope(knowledge_root):
-        append_verdict(wiki_root, entry, lock=lock)
+        append_verdict(storage.resolve_store_arg(wiki_root, "wiki_root").store, entry, lock=lock)
 
 
 class TestRetireDegradedDetection:

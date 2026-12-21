@@ -57,6 +57,7 @@ from athenaeum.librarian import (
     unbatchable_knobs_enabled,
 )
 from athenaeum.provider import ProviderConfigError
+from athenaeum.storage import resolve_store_arg
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 from tests.test_rule_proposals import (
     _NOW,
@@ -65,6 +66,13 @@ from tests.test_rule_proposals import (
     _fake_client,
     _seed_deferred_rows,
 )
+
+
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1181,7 +1189,9 @@ class TestUnclaimedAuditHandsTheStore:
         lib._run_shape_rule_phase(self._ctx(tmp_path, store))
         assert seen == [store]
 
-    def test_a_context_without_a_store_keeps_the_path(self, tmp_path: Path, monkeypatch) -> None:
+    def test_a_context_without_a_store_gets_the_store_its_root_names(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
         seen: list = []
         import athenaeum.librarian as lib
 
@@ -1194,7 +1204,8 @@ class TestUnclaimedAuditHandsTheStore:
         monkeypatch.setattr("athenaeum.librarian.run_intake_audit", _record)
         ctx = _make_ctx(tmp_path, dry_run=True)
         _run_intake_audit_phase(ctx)
-        assert seen == [ctx.knowledge_root]
+        (given,) = seen
+        assert given.directory() == ctx.knowledge_root
 
 
 class TestRunIntakeAuditPhase:
@@ -1268,7 +1279,9 @@ class TestRunIntakeAuditPhaseEquivalence:
         ``raise_unclaimed_files`` take its own early-return branch and
         produce the identical all-zero dict, writing nothing."""
         pending_path = tmp_path / "wiki" / "_pending_questions.md"
-        summary = raise_unclaimed_files(pending_path, [], raw_store=tmp_path / "raw")
+        summary = raise_unclaimed_files(
+            pending_path, [], raw_store=_rs(tmp_path / "raw", "raw_root")
+        )
         assert summary == {
             "unclaimed_files": 0,
             "groups": 0,
@@ -1498,7 +1511,9 @@ class TestRunRuleProposalPhase:
         fake = _fake_client()
         with patch("athenaeum.librarian.build_llm_client", return_value=fake):
             _run_rule_proposal_phase(ctx)
-        decisions = list_pending_decisions(ctx.wiki_root)
+        decisions = list_pending_decisions(
+            resolve_store_arg(ctx.wiki_root, "wiki_root").store
+        )
         assert any(d["type"] == "proposed-rule" for d in decisions)
 
     def test_skipped_when_threshold_not_met_even_with_gate_on(
@@ -1514,7 +1529,9 @@ class TestRunRuleProposalPhase:
         assert ctx.rule_proposals_summary["threshold_crossed"] == 0
         assert ctx.rule_proposals_summary["proposed"] == 0
         assert fake.calls == []  # the model was never invoked
-        decisions = list_pending_decisions(ctx.wiki_root)
+        decisions = list_pending_decisions(
+            resolve_store_arg(ctx.wiki_root, "wiki_root").store
+        )
         assert all(d["type"] != "proposed-rule" for d in decisions)
 
     def test_deadline_already_expired_skips_phase(self, tmp_path: Path) -> None:

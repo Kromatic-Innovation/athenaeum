@@ -897,7 +897,7 @@ class TestAC7DecisionType:
     def test_it_appears_in_list_pending_decisions(self, wiki: Path) -> None:
         _seed(wiki, count=1)
         _run(wiki)
-        items = [d for d in list_pending_decisions(wiki) if d["type"] == DECISION_TYPE]
+        items = [d for d in list_pending_decisions(_wiki_store(wiki)) if d["type"] == DECISION_TYPE]
         assert len(items) == 1
         assert items[0]["id"]
         assert items[0]["created_at"]
@@ -926,7 +926,9 @@ class TestAC7DecisionType:
     def test_the_item_carries_the_plan_outline(self, wiki: Path) -> None:
         _seed(wiki, count=1)
         _run(wiki)
-        item = next(d for d in list_pending_decisions(wiki) if d["type"] == DECISION_TYPE)
+        item = next(
+            d for d in list_pending_decisions(_wiki_store(wiki)) if d["type"] == DECISION_TYPE
+        )
         outline = item["payload"]["outline"]
         # Group NAMES.
         assert [g["name"] for g in outline["groups"]] == ["Pricing"]
@@ -947,7 +949,9 @@ class TestAC7DecisionType:
         pass a key check and fail this one."""
         _seed(wiki, count=1)
         _run(wiki)
-        item = next(d for d in list_pending_decisions(wiki) if d["type"] == DECISION_TYPE)
+        item = next(
+            d for d in list_pending_decisions(_wiki_store(wiki)) if d["type"] == DECISION_TYPE
+        )
         payload = item["payload"]
         blob = json.dumps(payload)
         assert _BODY not in blob

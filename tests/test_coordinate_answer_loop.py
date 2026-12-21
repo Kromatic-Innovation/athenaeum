@@ -96,7 +96,9 @@ def _seed_underdetermined_coordinate_item(store: Any, lock: RunLock) -> tuple:
 
     Returns ``(path_a, path_b, id_a, id_b, pair_key, pq)``.
     """
-    wiki_root = store.directory("wiki") if hasattr(store, "directory") else Path(store)
+    if not hasattr(store, "directory"):
+        store = resolve_store_arg(Path(store), "wiki_root").store
+    wiki_root = store.directory("wiki")
     wiki_root.mkdir(parents=True, exist_ok=True)
     path_a = wiki_root / "page-a.md"
     path_b = wiki_root / "page-b.md"
@@ -112,7 +114,7 @@ def _seed_underdetermined_coordinate_item(store: Any, lock: RunLock) -> tuple:
     assert outcome.missing == ["subject"]
 
     record_comparison(
-        resolve_store_arg(store, "wiki_root").store, page_a, page_b, client=client, lock=lock
+        store, page_a, page_b, client=client, lock=lock
     )
     effect = apply_verdict_effect(
         page_a, page_b, outcome, store=store, path_a=path_a, path_b=path_b, config=None
@@ -147,7 +149,9 @@ def _seed_two_pair_coordinate_batch(store: Any, lock: RunLock) -> tuple:
     id_c, id_d, pair_key2)], pq)`` -- one ``pq`` covering both pairs. *store* is as in
     :func:`_seed_underdetermined_coordinate_item`.
     """
-    wiki_root = store.directory("wiki") if hasattr(store, "directory") else Path(store)
+    if not hasattr(store, "directory"):
+        store = resolve_store_arg(Path(store), "wiki_root").store
+    wiki_root = store.directory("wiki")
     wiki_root.mkdir(parents=True, exist_ok=True)
     sink: list[dict] = []
     pairs = []

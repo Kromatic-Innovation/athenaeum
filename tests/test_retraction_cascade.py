@@ -41,7 +41,7 @@ from tests.conftest import init_git_repo
 
 def _write_wiki_page(path: Path, *, name: str, body: str = "body\n") -> None:
     path.write_text(
-        "---\n" f"name: {name}\n" "type: concept\n" "---\n" f"{body}",
+        f"---\nname: {name}\ntype: concept\n---\n{body}",
         encoding="utf-8",
     )
 
@@ -99,7 +99,7 @@ class TestEndToEndCascade:
             contacts, retracts=str(src), reason="source was fabricated", at="2026-07-24T00:00:00Z"
         )
 
-        newly = scan_retraction_cascade(wiki, contacts)
+        newly = scan_retraction_cascade(store, contacts)
         assert len(newly) == 1
 
         decisions = list_pending_decisions(store)
@@ -115,7 +115,7 @@ class TestEndToEndCascade:
         assert item["confidence"] is None
         assert item["created_at"] == "2026-07-24T00:00:00Z"
 
-    def test_review_item_persisted_to_sidecar(self, tmp_path: Path) -> None:
+    def test_review_item_persisted_to_sidecar(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         contacts = tmp_path / "contacts"
@@ -128,8 +128,8 @@ class TestEndToEndCascade:
         )
         append_supersession(contacts, retracts="obs-1", reason="wrong", at="2026-07-24T01:00:00Z")
 
-        scan_retraction_cascade(wiki, contacts)
-        persisted = read_retraction_reviews(wiki)
+        scan_retraction_cascade(store, contacts)
+        persisted = read_retraction_reviews(store)
         assert len(persisted) == 1
         assert persisted[0]["merge_id"] == "m1"
         assert persisted[0]["retracted_ref"] == "obs-1"
@@ -156,13 +156,13 @@ class TestNoSpuriousFlags:
         # Retract an observation that no merge relied on.
         append_supersession(contacts, retracts="obs-999", reason="n/a", at="2026-07-24T00:00:00Z")
 
-        newly = scan_retraction_cascade(wiki, contacts)
+        newly = scan_retraction_cascade(store, contacts)
         assert newly == []
-        assert read_retraction_reviews(wiki) == []
+        assert read_retraction_reviews(store) == []
         decisions = list_pending_decisions(store)
         assert [d for d in decisions if d["type"] == "retraction"] == []
 
-    def test_no_supersessions_flags_nothing(self, tmp_path: Path) -> None:
+    def test_no_supersessions_flags_nothing(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         contacts = tmp_path / "contacts"
@@ -173,14 +173,14 @@ class TestNoSpuriousFlags:
             canonical_slug="topic",
             source_paths=["obs-1"],
         )
-        assert scan_retraction_cascade(wiki, contacts) == []
+        assert scan_retraction_cascade(store, contacts) == []
 
-    def test_no_provenance_flags_nothing(self, tmp_path: Path) -> None:
+    def test_no_provenance_flags_nothing(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         contacts = tmp_path / "contacts"
         append_supersession(contacts, retracts="obs-1", reason="x", at="2026-07-24T00:00:00Z")
-        assert scan_retraction_cascade(wiki, contacts) == []
+        assert scan_retraction_cascade(store, contacts) == []
 
 
 # ---------------------------------------------------------------------------
@@ -202,17 +202,17 @@ class TestIdempotency:
         )
         append_supersession(contacts, retracts="obs-1", reason="wrong", at="2026-07-24T00:00:00Z")
 
-        first = scan_retraction_cascade(wiki, contacts)
+        first = scan_retraction_cascade(store, contacts)
         assert len(first) == 1
-        second = scan_retraction_cascade(wiki, contacts)
+        second = scan_retraction_cascade(store, contacts)
         assert second == []  # nothing NEW to flag on a re-scan
 
         # Exactly one review item, both on disk and in the unified queue.
-        assert len(read_retraction_reviews(wiki)) == 1
+        assert len(read_retraction_reviews(store)) == 1
         decisions = list_pending_decisions(store)
         assert len([d for d in decisions if d["type"] == "retraction"]) == 1
 
-    def test_two_supersessions_same_obs_flag_merge_once(self, tmp_path: Path) -> None:
+    def test_two_supersessions_same_obs_flag_merge_once(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         contacts = tmp_path / "contacts"
@@ -226,11 +226,13 @@ class TestIdempotency:
         append_supersession(contacts, retracts="obs-1", reason="first", at="2026-07-24T00:00:00Z")
         append_supersession(contacts, retracts="obs-1", reason="second", at="2026-07-24T02:00:00Z")
 
-        newly = scan_retraction_cascade(wiki, contacts)
+        newly = scan_retraction_cascade(store, contacts)
         assert len(newly) == 1  # deduped within a single scan
-        assert len(read_retraction_reviews(wiki)) == 1
+        assert len(read_retraction_reviews(store)) == 1
 
-    def test_one_retraction_across_multiple_merges_flags_each(self, tmp_path: Path) -> None:
+    def test_one_retraction_across_multiple_merges_flags_each(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         contacts = tmp_path / "contacts"
@@ -245,7 +247,7 @@ class TestIdempotency:
         append_supersession(
             contacts, retracts="obs-shared", reason="bad", at="2026-07-24T00:00:00Z"
         )
-        newly = scan_retraction_cascade(wiki, contacts)
+        newly = scan_retraction_cascade(store, contacts)
         assert {r["merge_id"] for r in newly} == {"m1", "m2"}
 
 
@@ -267,7 +269,7 @@ class TestNeverUnmerges:
 
         canonical_before = (wiki / "canonical.md").read_text(encoding="utf-8")
         append_supersession(contacts, retracts=str(src), reason="x", at="2026-07-24T00:00:00Z")
-        scan_retraction_cascade(wiki, contacts)
+        scan_retraction_cascade(store, contacts)
 
         # The merge stands: the canonical page is byte-for-byte unchanged,
         # and the folded source stays exactly as the fold left it — a
@@ -314,10 +316,10 @@ class TestRecordAndReader:
         assert rec["created_at"] == "2026-07-24T00:00:00Z"
         assert rec["v"] == 1
 
-    def test_reader_missing_file_returns_empty(self, tmp_path: Path) -> None:
-        assert read_retraction_reviews(tmp_path / "wiki") == []
+    def test_reader_missing_file_returns_empty(self, tmp_path: Path, store: Any) -> None:
+        assert read_retraction_reviews(store) == []
 
-    def test_reader_tolerates_torn_trailing_line(self, tmp_path: Path) -> None:
+    def test_reader_tolerates_torn_trailing_line(self, tmp_path: Path, store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         path = wiki / "_pending_retractions.jsonl"
@@ -325,6 +327,6 @@ class TestRecordAndReader:
             '{"id":"a","merge_id":"m1"}\n{"id":"b","merge_id":',  # torn 2nd line
             encoding="utf-8",
         )
-        recs = read_retraction_reviews(wiki)
+        recs = read_retraction_reviews(store)
         assert len(recs) == 1
         assert recs[0]["id"] == "a"

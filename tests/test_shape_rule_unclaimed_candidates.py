@@ -47,6 +47,13 @@ from athenaeum.request_context import RequestContext
 from athenaeum.rules import run_shape_rule_phase
 
 
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
+
+
 @pytest.fixture
 def store_at() -> Iterator[Callable[[Path], Any]]:
     """Open a files-backed store over a root of the test's own (the ``store`` fixture's
@@ -99,7 +106,11 @@ def _run_shape_rules(tmp_path: Path, content_reader, store, **kwargs):
     """Mirrors `librarian._run_shape_rule_phase`'s wiring: resolve
     unclaimed candidates and pass them into `run_shape_rule_phase`."""
     candidates = discover_unclaimed_shape_rule_candidates(
-        tmp_path / "raw", tmp_path, kwargs.get("config"), reader=content_reader, store=store
+        _rs(tmp_path / "raw", "raw_root"),
+        _rs(tmp_path, "knowledge_root"),
+        kwargs.get("config"),
+        reader=content_reader,
+        store=store,
     )
     return run_shape_rule_phase(
         knowledge_store=store,
@@ -129,9 +140,9 @@ class TestDefaultBehaviourByteForByte:
         store_a = store_at(root_a)
         self._seed_backlog(root_a)
         run_intake_audit(
-            raw_store=root_a / "raw",
-            wiki_store=root_a / "wiki",
-            knowledge_store=root_a,
+            raw_store=_rs(root_a / "raw", "raw_root"),
+            wiki_store=_rs(root_a / "wiki", "wiki_root"),
+            knowledge_store=_rs(root_a, "knowledge_root"),
             store=store_a,
         )
         pending_a = (root_a / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
@@ -146,9 +157,9 @@ class TestDefaultBehaviourByteForByte:
         shape_summary = _run_shape_rules(root_b, content_reader=content_reader, store=store_b)
         assert shape_summary["files_evaluated"] == 0  # no rules -> early return
         run_intake_audit(
-            raw_store=root_b / "raw",
-            wiki_store=root_b / "wiki",
-            knowledge_store=root_b,
+            raw_store=_rs(root_b / "raw", "raw_root"),
+            wiki_store=_rs(root_b / "wiki", "wiki_root"),
+            knowledge_store=_rs(root_b, "knowledge_root"),
             store=store_b,
         )
         pending_b = (root_b / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
@@ -161,14 +172,18 @@ class TestDefaultBehaviourByteForByte:
         root_a = tmp_path_factory.mktemp("no-wiring")
         store_a = store_at(root_a)
         self._seed_backlog(root_a)
-        before = find_unclaimed_raw_files(root_a / "raw", root_a, store=store_a)
+        before = find_unclaimed_raw_files(
+            _rs(root_a / "raw", "raw_root"), _rs(root_a, "knowledge_root"), store=store_a
+        )
 
         root_b = tmp_path_factory.mktemp("wired")
         store_b = store_at(root_b)
         self._seed_backlog(root_b)
         (root_b / "rules").mkdir()
         _run_shape_rules(root_b, content_reader=content_reader, store=store_b)
-        after = find_unclaimed_raw_files(root_b / "raw", root_b, store=store_b)
+        after = find_unclaimed_raw_files(
+            _rs(root_b / "raw", "raw_root"), _rs(root_b, "knowledge_root"), store=store_b
+        )
 
         # Same reasons, same group keys, same relative paths -- not moved,
         # not dropped, not exempted by the shape-rule phase running first.
@@ -199,10 +214,20 @@ class TestDefaultBehaviourByteForByte:
                 "disposition": "drop",
             },
         )
-        before = {u.path for u in find_unclaimed_raw_files(tmp_path / "raw", tmp_path, store=store)}
+        before = {
+            u.path
+            for u in find_unclaimed_raw_files(
+                _rs(tmp_path / "raw", "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+            )
+        }
         summary = _run_shape_rules(tmp_path, content_reader=content_reader, store=store)
         assert summary["files_matched"] == 0
-        after = {u.path for u in find_unclaimed_raw_files(tmp_path / "raw", tmp_path, store=store)}
+        after = {
+            u.path
+            for u in find_unclaimed_raw_files(
+                _rs(tmp_path / "raw", "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+            )
+        }
         assert before == after
 
 
@@ -316,9 +341,9 @@ class TestDispositionedFileNotReRaised:
         # Mirrors `librarian.run`'s phase order: shape rules, THEN intake
         # audit, in the same run.
         audit_summary = run_intake_audit(
-            raw_store=tmp_path / "raw",
-            wiki_store=tmp_path / "wiki",
-            knowledge_store=tmp_path,
+            raw_store=_rs(tmp_path / "raw", "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
             store=store,
         )
         assert audit_summary["unclaimed_files"] == 0
@@ -347,9 +372,9 @@ class TestDispositionedFileNotReRaised:
 
         _run_shape_rules(tmp_path, content_reader=content_reader, store=store)
         audit_summary = run_intake_audit(
-            raw_store=tmp_path / "raw",
-            wiki_store=tmp_path / "wiki",
-            knowledge_store=tmp_path,
+            raw_store=_rs(tmp_path / "raw", "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
             store=store,
         )
         assert audit_summary["unclaimed_files"] == 1
@@ -383,7 +408,10 @@ class TestCandidateSetsAreDisjoint:
         unclaimed = {
             r.path
             for r in discover_unclaimed_shape_rule_candidates(
-                tmp_path / "raw", tmp_path, reader=content_reader, store=store
+                _rs(tmp_path / "raw", "raw_root"),
+                _rs(tmp_path, "knowledge_root"),
+                reader=content_reader,
+                store=store,
             )
         }
         assert ordinary & unclaimed == set()

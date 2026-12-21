@@ -38,7 +38,9 @@ _SAVE_ATTEMPTS = 5
 
 
 def load_presentations(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
+    *,
+    location: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """``{id: {"state_digest", "presentation"}}``; ``{}`` when absent.
 
@@ -47,11 +49,7 @@ def load_presentations(
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    try:
-        res = storage.resolve_store_arg(store, "wiki_root")
-    except TypeError:  # an unusable store argument reads as a missing sidecar
-        return {}
-    wiki_dir = res.store.directory("wiki", location=res.location)
+    wiki_dir = store.directory("wiki", location=location)
     try:
         raw = storage.dir_view(wiki_dir).files.read(PRESENTATIONS_FILENAME)
     except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
@@ -94,12 +92,13 @@ def stored_presentation(
 
 
 def save_presentations(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     stored: dict[str, dict[str, Any]],
     updates: dict[str, dict[str, Any]],
     *,
     prune: bool,
     live_ids: set[str],
+    location: str | None = None,
 ) -> bool:
     """Merge ``updates`` into ``stored`` and rewrite the sidecar if it changed.
 
@@ -107,12 +106,7 @@ def save_presentations(
     caller saw the whole queue). Returns ``True`` when the file is current,
     ``False`` when the write failed (logged, never raised).
     """
-    try:
-        res = storage.resolve_store_arg(store, "wiki_root")
-    except TypeError as exc:  # never raised: an unusable store argument is a failed write
-        log.warning("decisions: presentation store not persisted: %s", exc)
-        return False
-    wiki_dir = res.store.directory("wiki", location=res.location)
+    wiki_dir = store.directory("wiki", location=location)
     files = storage.dir_view(wiki_dir).files
     for _attempt in range(_SAVE_ATTEMPTS):
         # Re-plan on every attempt against a fresh read: a writer that landed

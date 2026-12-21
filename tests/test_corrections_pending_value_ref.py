@@ -210,9 +210,9 @@ def test_listing_redacts_by_caller_and_shows_the_value_to_an_allowed_one(tmp_pat
         json.dumps(_config()), encoding="utf-8"
     )  # YAML is a superset of JSON
     wiki = tmp_path / "wiki"
-    hidden = json.dumps(list_pending_decisions(wiki))
+    hidden = json.dumps(list_pending_decisions(_kstore(wiki)))
     assert VALUE not in hidden and "redacted: current_title" in hidden
-    shown = json.dumps(list_pending_decisions(wiki, include_sensitive=True))
+    shown = json.dumps(list_pending_decisions(_kstore(wiki), include_sensitive=True))
     assert VALUE in shown
     # The stored queue only ever holds the reference.
     assert VALUE not in _tree_text(tmp_path)

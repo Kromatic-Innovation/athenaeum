@@ -789,7 +789,8 @@ def _close_quarantine(
         from athenaeum.decision_budget import record_decision_answered
 
         record_decision_answered(
-            res.wiki.root,
+            wiki_store,
+            location=location,
             decision_id=quarantine_id,
             decision_type="quarantine",
             raised_at=str(quarantined.get("created_at") or ""),

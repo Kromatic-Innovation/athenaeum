@@ -549,6 +549,15 @@ def _reap_for_run(
     return stuck_ledger_mod.reap_orphaned_entries(ledger, *raw)
 
 
+def _knowledge_store(ctx: Any) -> Any:
+    """The run's knowledge root as a store (athenaeum#3919).
+
+    For a callee that is handed the wiki's and the raw side's store and location apart
+    from it, so the wiki need not be ``<knowledge root>/wiki``.
+    """
+    return _storage.as_store(_knowledge_arg(ctx))
+
+
 def _wiki_store(ctx: Any) -> Any:
     """The store whose ``wiki/`` is the run's wiki, for a callee that takes only a store.
 
@@ -558,7 +567,7 @@ def _wiki_store(ctx: Any) -> Any:
     """
     if Path(ctx.wiki_root) != Path(ctx.knowledge_root) / "wiki":
         raise ValueError("the wiki is not <knowledge root>/wiki; no store names it")
-    return _storage.as_store(_knowledge_arg(ctx))
+    return _knowledge_store(ctx)
 
 
 def _raw_arg(ctx: Any) -> Any:
@@ -8456,11 +8465,11 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
     config = ctx.config
     if ctx.dry_run:
         return
-    raw_screening.register_raw_root(_storage.as_store(_knowledge_arg(ctx)), _raw_res(ctx))
+    raw_screening.register_raw_root(_knowledge_store(ctx), _raw_res(ctx))
     raw_screening.install_raw_hold(config, _knowledge_arg(ctx))
     if not raw_screening.rules_configured(config):
         return
-    raw_screening.emit_hold_messages(config, _storage.as_store(_knowledge_arg(ctx)))
+    raw_screening.emit_hold_messages(config, _knowledge_store(ctx))
     try:
         from athenaeum.store_decisions import open_store_scope
 
@@ -8468,7 +8477,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
         # store (athenaeum#3861).
         with open_store_scope(ctx.knowledge_root, config):
             report = raw_screening.screen_raw_intake(
-                _storage.as_store(_knowledge_arg(ctx)), config, raw=_raw_res(ctx)
+                _knowledge_store(ctx), config, raw=_raw_res(ctx)
             )
         ctx.raw_screen = report
         _rekey_wiki = _wiki_res(ctx)
@@ -8729,18 +8738,21 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
                 and time.monotonic() >= shape_rules_deadline
             )
 
+        _shape_knowledge = _knowledge_store(ctx)
+        _unclaimed_raw = _raw_res(ctx)
         unclaimed_candidates = discover_unclaimed_shape_rule_candidates(
-            _raw_arg(ctx),
-            _knowledge_arg(ctx),
+            _unclaimed_raw.store,
+            _shape_knowledge,
             ctx.config,
             reader=ctx.content_reader(),
-            store=_knowledge_arg(ctx),
+            store=_shape_knowledge,
+            raw_location=_unclaimed_raw.location,
         )
         _shape_rules_calls_before = ctx.usage.api_calls
         _shape_wiki = _wiki_res(ctx)
         _shape_raw = _raw_res(ctx)
         summary = run_shape_rule_phase(
-            knowledge_store=_storage.as_store(_knowledge_arg(ctx)),
+            knowledge_store=_shape_knowledge,
             wiki_store=_shape_wiki.store,
             wiki_location=_shape_wiki.location,
             raw_store=_shape_raw.store,
@@ -8811,14 +8823,19 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
         if ctx.dry_run
         else open_store_scope(ctx.knowledge_root, ctx.config)
     ):
+        _audit_knowledge = _knowledge_store(ctx)
+        _audit_raw = _raw_res(ctx)
+        _audit_wiki = _wiki_res(ctx)
         summary = run_intake_audit(
-            raw_store=_raw_arg(ctx),
-            wiki_store=_wiki_arg(ctx),
-            knowledge_store=_knowledge_arg(ctx),
+            raw_store=_audit_raw.store,
+            raw_location=_audit_raw.location,
+            wiki_store=_audit_wiki.store,
+            wiki_location=_audit_wiki.location,
+            knowledge_store=_audit_knowledge,
             config=ctx.config,
             dry_run=ctx.dry_run,
             now=ctx.now,
-            store=_knowledge_arg(ctx),
+            store=_audit_knowledge,
         )
     ctx.intake_audit_summary = summary
     if not ctx.dry_run and summary["unclaimed_files"]:
@@ -9705,7 +9722,7 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
             else open_store_scope(ctx.knowledge_root, ctx.config)
         ):
             context = pii_attribution.build_attribution_context(
-                _storage.as_store(_knowledge_arg(ctx)), ctx.config
+                _knowledge_store(ctx), ctx.config
             )
             cap = resolve_attribution_max_escalations_per_run(ctx.config)
             summary = pii_attribution.escalate_shadow_suspects(
@@ -9820,7 +9837,7 @@ def _run_store_intake_phase(ctx: RunContext) -> None:
         # The decisions and archives it writes are gated by the open store (athenaeum#3864).
         with open_store_scope(ctx.knowledge_root, ctx.config):
             report = dispatch_store_intake(
-                _storage.as_store(_knowledge_arg(ctx)),
+                _knowledge_store(ctx),
                 ctx.config,
                 cache_dir=_resolve_cache_dir(None),
             )
@@ -9915,7 +9932,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
         # reference, the entity uid in place of the target as submitted (which
         # may be an email handle) and the reference in place of the id computed
         # from the value. No vault rule: the block is exactly what it was.
-        _pending_store = _storage.as_store(_knowledge_arg(ctx))
+        _pending_store = _knowledge_store(ctx)
         if result.entity_uid and result.field and result.op:
             try:
                 vault_targets = pending_vault_targets(
@@ -10039,10 +10056,14 @@ def _run_correction_phase(ctx: RunContext) -> None:
 
         index = load_entity_index(ctx.wiki_root, reader=ctx.content_reader())
         _corrections_calls_before = ctx.usage.api_calls
+        _corr_raw = _raw_res(ctx)
+        _corr_wiki = _wiki_res(ctx)
         summary = run_correction_phase(
-            raw_store=_raw_arg(ctx),
-            wiki_store=_wiki_arg(ctx),
-            knowledge_store=_knowledge_arg(ctx),
+            raw_store=_corr_raw.store,
+            raw_location=_corr_raw.location,
+            wiki_store=_corr_wiki.store,
+            wiki_location=_corr_wiki.location,
+            knowledge_store=_knowledge_store(ctx),
             index=index,
             config=ctx.config,
             escalate_one=_escalate_one,
@@ -10342,7 +10363,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
 
             with open_store_scope(ctx.knowledge_root, ctx.config):
                 _decided_pairs = propose_wiki_page_merges(
-                    _storage.as_store(_knowledge_arg(ctx)),
+                    _knowledge_store(ctx),
                     config=ctx.config,
                     dry_run=ctx.dry_run,
                     client=_client,
@@ -10461,7 +10482,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
             else open_store_scope(ctx.knowledge_root, ctx.config)
         ):
             ctx.merged_entries = merge_clusters_to_wiki(
-                _storage.as_store(_knowledge_arg(ctx)),
+                _knowledge_store(ctx),
                 config=ctx.config,
                 dry_run=ctx.dry_run,
                 deadline=ctx.run_deadline,  # issue athenaeum#396
@@ -11329,7 +11350,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(
-                                _storage.as_store(_knowledge_arg(ctx)), ctx.config, _raw.path
+                                _knowledge_store(ctx), ctx.config, _raw.path
                             )
                 else:
                     # Issue athenaeum#663: the persistent stuck-file ledger for this
@@ -12188,7 +12209,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # without being processed is released by it.
                             if not ctx.dry_run:
                                 raw_screening.mark_processed(
-                                    _storage.as_store(_knowledge_arg(ctx)), ctx.config, raw.path
+                                    _knowledge_store(ctx), ctx.config, raw.path
                                 )
                             # Issue athenaeum#1295: per-source twin of
                             # `processed_count` above, read back once the loop
@@ -13002,7 +13023,7 @@ def _bridge_owner_memories(
         # athenaeum#3919: the knowledge root's store, when the run's raw folder is its own.
         if Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
             raise ValueError("the raw folder is not <knowledge root>/raw; no store names it")
-        raw_store = _storage.as_store(_knowledge_arg(ctx))
+        raw_store = _knowledge_store(ctx)
         return bridge_owner_memories(
             auto_memory_files,
             config=ctx.config,
@@ -13097,9 +13118,11 @@ def _write_transcript_receipts(
                 )
             )
             return
+        _receipts_res = _wiki_res(ctx)
         stats = write_receipts_for_files(
-            _wiki_arg(ctx),
+            _receipts_res.store,
             auto_memory_files,
+            location=_receipts_res.location,
             config=ctx.config,
             projects_root=ctx.projects_root,
             lock=ctx.lock,
@@ -13146,7 +13169,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     # on each record so the tier pipeline and the cluster pass both see
     # the same routing key.
     auto_memory_files = discover_auto_memory_files(
-        _storage.as_store(_knowledge_arg(ctx)),
+        _knowledge_store(ctx),
         config=ctx.config,
         projects_root=ctx.projects_root,  # issue athenaeum#1452
         lock=ctx.lock,  # issue athenaeum#2038: persist a recovered origin session
@@ -14010,7 +14033,12 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     if not ctx.dry_run:
         from athenaeum.decision_notify import maybe_notify
 
-        maybe_notify(_wiki_arg(ctx), ctx.config)
+        try:
+            _notify_res = _wiki_res(ctx)
+        except TypeError as exc:  # the notifier never breaks the tick (athenaeum#3919)
+            log.warning("decision notify: skipped after unexpected error: %s", exc)
+        else:
+            maybe_notify(_notify_res.store, ctx.config, location=_notify_res.location)
 
     # Issue athenaeum#2040: witness anchoring + off-machine mirror, BEFORE the
     # push so this run's own records are what gets pushed.
@@ -14148,8 +14176,9 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                 # store (athenaeum#3859), scoped to this block so the sync's own commits
                 # stay gated as before.
                 with open_store_scope(ctx.knowledge_root, ctx.config):
-                    ensure_ledger_initialized(ctx.wiki_root, lock=ctx.lock)
-                    _duty = note_run_night(ctx.wiki_root, lock=ctx.lock)
+                    _wiki = _wiki_res(ctx)
+                    ensure_ledger_initialized(_wiki.store, lock=ctx.lock, location=_wiki.location)
+                    _duty = note_run_night(_wiki.store, lock=ctx.lock, location=_wiki.location)
                 if _duty:
                     log.info("verdict ledger duty cycle: %s", _duty)
         except Exception as exc:  # noqa: BLE001 — advisor must never break a run

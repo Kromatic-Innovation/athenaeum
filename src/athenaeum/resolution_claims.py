@@ -92,15 +92,16 @@ RESOLUTION_CLAIM_DECISION_TYPES: frozenset[str] = frozenset(
 )
 
 
-def default_resolution_claims_path(store: storage.StoreArg | None) -> Path:
+def default_resolution_claims_path(
+    store: storage.StorageFacade | None, *, location: str | None = None
+) -> Path:
     """Default ledger path: ``_resolution_claims.jsonl`` in *store*'s wiki.
 
     Raises :class:`TypeError` when no store is given.
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    res = storage.resolve_store_arg(store, "wiki_root")
-    return res.store.directory("wiki", location=res.location) / RESOLUTION_CLAIMS_FILENAME
+    return store.directory("wiki", location=location) / RESOLUTION_CLAIMS_FILENAME
 
 
 def claim_id(decision_id: str, decision_type: str) -> str:
@@ -119,7 +120,7 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_resolution_claims(
-    store: storage.StoreArg | None, *, claims_path: Path | None = None
+    store: storage.StorageFacade | None, *, claims_path: Path | None = None
 ) -> list[dict[str, Any]]:
     """Read every well-formed record (claim or revocation), tolerating a torn
     trailing line. ``[]`` when the ledger does not exist."""
@@ -146,8 +147,9 @@ def read_resolution_claims(
 
 
 def ingest_resolution_claim(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     *,
+    location: str | None = None,
     decision_id: str,
     decision_type: str,
     verdict: str,
@@ -175,11 +177,7 @@ def ingest_resolution_claim(
     if claims_path is None:
         if store is None:
             raise TypeError("a store is required (athenaeum#3940)")
-        try:
-            target = default_resolution_claims_path(store)
-        except TypeError as exc:  # never raises: an unusable store argument is logged
-            log.warning("resolution_claims: failed to ingest claim for %s: %s", decision_id, exc)
-            return None
+        target = default_resolution_claims_path(store, location=location)
     else:  # the override names the ledger; no store is needed
         target = claims_path
     try:
@@ -214,7 +212,7 @@ def is_revoked(decision_id: str, records: list[dict[str, Any]]) -> bool:
 
 
 def list_active_resolution_claims(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     *,
     claims_path: Path | None = None,
 ) -> list[dict[str, Any]]:
@@ -238,7 +236,7 @@ _MISSING: Any = object()
 
 
 def revoke_resolution_claim(
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     decision_id: str = _MISSING,
     *,
     reason: str,
@@ -281,12 +279,11 @@ def revoke_resolution_claim(
         raise TypeError("revoke_resolution_claim() missing required argument: 'decision_id'")
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    res = storage.resolve_store_arg(store, "wiki_root")
-    wiki_dir = res.store.directory("wiki", location=res.location)
-    # The store when *res* names the default wiki; a surface's root stays a path so the
-    # callee's seam keeps the location (athenaeum#3919).
-    wiki_arg: Any = res.store if res.location in (None, storage.DEFAULT_ADAPTER_NAME) else wiki_dir
-    target = claims_path if claims_path is not None else wiki_dir / RESOLUTION_CLAIMS_FILENAME
+    target = (
+        claims_path
+        if claims_path is not None
+        else store.directory("wiki") / RESOLUTION_CLAIMS_FILENAME
+    )
     record = {
         "v": RESOLUTION_CLAIMS_VERSION,
         "kind": REVOCATION_KIND,
@@ -296,9 +293,9 @@ def revoke_resolution_claim(
     }
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
 
-    entries = [e for _, e in iter_live_entries(wiki_arg)]
+    entries = [e for _, e in iter_live_entries(store)]
     reasons = select_stale_for_coordinate_challenged(entries, decision_id)
-    marked_verdicts = mark_pairs_stale(wiki_arg, reasons, lock=lock) if reasons else 0
+    marked_verdicts = mark_pairs_stale(store, reasons, lock=lock) if reasons else 0
 
     return {
         "ok": True,

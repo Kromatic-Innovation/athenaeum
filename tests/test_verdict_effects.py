@@ -306,12 +306,14 @@ class TestEF3DuplicateEvidence:
         assert "scope" in text
         assert "Coordinate match table" in text
 
-    def test_write_fold_evidence_writes_under_fold_evidence_dir(self, tmp_path: Path) -> None:
+    def test_write_fold_evidence_writes_under_fold_evidence_dir(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         wiki_root = tmp_path / "wiki"
         page_a = _page("alpha", body="x")
         page_b = _page("beta", body="y")
         outcome = _outcome(VERDICT_DUPLICATE, widened_coords={})
-        path = write_fold_evidence(page_a, page_b, outcome, store=wiki_root)
+        path = write_fold_evidence(page_a, page_b, outcome, store=store)
         pair_key = make_pair_key("alpha", "beta")
         assert path == wiki_root / FOLD_EVIDENCE_DIRNAME / f"{pair_key}.md"
         assert path.is_file()
@@ -796,7 +798,9 @@ class TestEF12ContradictionSupersessionApplied:
     ) -> None:
         calls: list[dict[str, Any]] = []
 
-        def _decide(page_a, page_b, outcome, *, store, config=None, now=None, live_claims=()):
+        def _decide(
+            page_a, page_b, outcome, *, store, config=None, now=None, live_claims=(), location=None
+        ):
             calls.append({"store": store, "config": config})
             return _FakeSupersessionDecision("applied", winner_id="a", loser_id="b")
 

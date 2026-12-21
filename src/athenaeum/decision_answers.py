@@ -911,7 +911,8 @@ class LiveQueue:
         *,
         location: str | None = None,
     ) -> None:
-        self._wiki = _side_arg(store, location, store.directory("wiki", location=location))
+        self._store = store
+        self._location = location
         self._config = config
         self._views: dict[bool, dict[tuple[str, str], dict[str, Any]]] = {}
 
@@ -925,7 +926,8 @@ class LiveQueue:
             from athenaeum.decisions import collect_unframed_decisions
 
             items = collect_unframed_decisions(
-                self._wiki,
+                self._store,
+                location=self._location,
                 with_proposal=with_proposal,
                 max_sources_per_merge=resolve_decisions_max_sources_per_merge(self._config),
             )
@@ -966,7 +968,7 @@ class LiveQueue:
         )
         from athenaeum.decision_presentations import load_presentations, stored_presentation
 
-        stored = load_presentations(self._wiki)
+        stored = load_presentations(self._store, location=self._location)
         found: set[str] = set()
         for with_proposal in (False, True):
             item = self._view(with_proposal).get((decision_type, decision_id))
@@ -1736,8 +1738,6 @@ def _apply_merge_answer(
     config: dict | None,
     lock: "RunLock | None" = None,
 ) -> DecisionAnswerOutcome:
-    wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _side_arg(store, location, wiki_dir)
     from athenaeum.config import (
         resolve_cache_dir,
         resolve_search_backend,
@@ -1855,7 +1855,8 @@ def _apply_merge_answer(
         # human label requires that positive signal, never a default.
         decided_by = _decided_by(answer, f"pipeline:merge-{decision}")
         record_pair_decision(
-            wiki_arg,
+            store,
+            location=location,
             source_a=sources[0],
             source_b=sources[1],
             verdict=verdict_value,
@@ -1867,7 +1868,7 @@ def _apply_merge_answer(
             # is unset (the default) — record_pair_decision falls back to
             # its pre-athenaeum#984 refuse-and-drop behavior.
             config=config,
-            knowledge_store=wiki_dir.parent,
+            knowledge_store=store,
         )
 
     return DecisionAnswerOutcome(
@@ -2048,7 +2049,6 @@ def _resolve_auto_apply_effort_budget_breach(
     unreadable signal as "no breach".
     """
     wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _side_arg(store, location, wiki_dir)
     from athenaeum.config import (
         resolve_decisions_budget_decision_minutes_p50_max,
         resolve_decisions_budget_decision_minutes_p95_max,
@@ -2064,15 +2064,17 @@ def _resolve_auto_apply_effort_budget_breach(
 
     resolved_config = config if config is not None else load_config(wiki_dir.parent)
     pending_items = list_pending_decisions(
-        wiki_arg,
+        store,
+        location=location,
         max_sources_per_merge=resolve_decisions_max_sources_per_merge(resolved_config),
         max_item_context_tokens=resolve_decisions_max_item_context_tokens(
             resolved_config
         ),
     )
     budget = budget_report(
-        wiki_arg,
+        store,
         pending_items,
+        location=location,
         items_per_day_max=resolve_decisions_budget_items_per_day_max(resolved_config),
         decision_minutes_p50_max=resolve_decisions_budget_decision_minutes_p50_max(
             resolved_config
@@ -3401,8 +3403,6 @@ def _apply_coordinate_answer(
     pre-athenaeum#2544 answer file never ran it at write time), never a
     second implementation of the same checks.
     """
-    wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _side_arg(store, location, wiki_dir)
     from athenaeum.answers import resolve_by_id
     from athenaeum.comparator import (
         COMPARATOR_VERSION_GATE2,
@@ -3573,9 +3573,10 @@ def _apply_coordinate_answer(
         # built for a bulk corpus sweep (select_stale_for_changed_page).
         #
         mark_pairs_stale(
-            wiki_arg,
+            store,
             {pair_key: f"coordinate answered via decisions answer {answer.decision_id}"},
             lock=lock,
+            location=location,
         )
 
         if pending_scope_item is not None:
@@ -3616,7 +3617,9 @@ def _apply_coordinate_answer(
                 },
                 location=location,
             )
-            queue_coordinate_batch([pending_scope_item], store=wiki_arg, config=config)
+            queue_coordinate_batch(
+                [pending_scope_item], store=store, location=location, config=config
+            )
 
         # Issue athenaeum#1994: the FRESH entry's basis.coord_origins maps
         # each dimension THIS answer supplied for this pair to the same
@@ -3910,7 +3913,6 @@ def _apply_loaded_answer(
     *live* is the queue the answer-record preflight checks against (issue
     athenaeum#2530); a fresh one is built when omitted."""
     wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _side_arg(store, location, wiki_dir)
     pending_questions_path = wiki_dir / "_pending_questions.md"
     pending_merges_path = wiki_dir / "_pending_merges.md"
 
@@ -4062,7 +4064,8 @@ def _apply_loaded_answer(
             from athenaeum.decision_budget import record_decision_answered
 
             record_decision_answered(
-                wiki_arg,
+                store,
+                location=location,
                 decision_id=answer.decision_id,
                 decision_type=answer.decision_type,
                 raised_at=raised_at,
@@ -4124,7 +4127,8 @@ def _apply_loaded_answer(
             from athenaeum.resolution_claims import ingest_resolution_claim
 
             ingest_resolution_claim(
-                wiki_arg,
+                store,
+                location=location,
                 decision_id=answer.decision_id,
                 decision_type=answer.decision_type,
                 verdict=answer.verdict,

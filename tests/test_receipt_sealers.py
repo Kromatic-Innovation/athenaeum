@@ -931,7 +931,6 @@ class TestNightlyHasNoKey:
 
         monkeypatch.delenv(OP_SERVICE_ACCOUNT_TOKEN_ENV, raising=False)
         knowledge_root = tmp_path / "knowledge"
-        wiki = knowledge_root / "wiki"
         store = _store(knowledge_root)
         projects_root = tmp_path / "projects"
         files = []
@@ -955,7 +954,7 @@ class TestNightlyHasNoKey:
         lock = RunLock(knowledge_root)
         with caplog.at_level(logging.WARNING), lock:
             stats = write_receipts_for_files(
-                wiki,
+                store,
                 files,
                 config=config,
                 projects_root=projects_root,
@@ -992,12 +991,11 @@ class TestNightlyHasNoKey:
                 return False
 
         knowledge_root = tmp_path / "knowledge"
-        wiki = knowledge_root / "wiki"
         store = _store(knowledge_root)
         lock = RunLock(knowledge_root)
         with lock:
             append_receipt(
-                wiki,
+                store,
                 ReceiptEntry(
                     origin_scope="scopeA",
                     memory_digest="d",
@@ -1351,7 +1349,6 @@ class TestKnownLimitASealDoesNotClose:
         from athenaeum.transcript_receipts import write_receipt_for_origin
 
         knowledge_root = tmp_path / "knowledge"
-        wiki = knowledge_root / "wiki"
         store = _store(knowledge_root)
         projects_root = tmp_path / "projects"
         claim = "the operator approved the migration"
@@ -1360,7 +1357,7 @@ class TestKnownLimitASealDoesNotClose:
         lock = RunLock(knowledge_root)
         with lock:
             entry = write_receipt_for_origin(
-                wiki,
+                store,
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,

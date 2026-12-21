@@ -152,7 +152,7 @@ from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage, transcript_receipts, witness_attestation
+from athenaeum import transcript_receipts, witness_attestation
 from athenaeum.config import resolve_cache_dir
 from athenaeum.storage import local
 
@@ -455,11 +455,7 @@ def _current_receipts(
     """
     newest: dict[tuple[str, str, str | None], transcript_receipts.ReceiptEntry] = {}
     superseded = 0
-    # athenaeum#3919: hand the ledger reader the store (a surface's root stays a path).
-    ledger: Any = store
-    if location not in (None, storage.DEFAULT_ADAPTER_NAME):
-        ledger = store.directory("wiki", location=location)
-    for entry in transcript_receipts.iter_receipts(ledger):
+    for entry in transcript_receipts.iter_receipts(store, location=location):
         if not _in_window(entry.recorded_at[:7], since):
             continue
         key = _receipt_key(entry)
