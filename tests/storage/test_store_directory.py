@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """``StorageFacade.directory``: the folder of a location (athenaeum#3919).
 
-The method replaces the transitional ``storage.legacy_path`` for code that still needs a
-file path. Until the seam is deleted, ``legacy_path`` is the oracle: for every kind of
+The method replaced the transitional ``storage.legacy_path`` for code that still needs a
+file path. ``legacy_path`` is deleted (athenaeum#3919); its body is kept below, frozen, as
+the oracle: for every kind of
 location a converted caller can hold (the knowledge root, the default wiki and raw, a
 surface on disk, a surface and a main store kept in memory, and both shapes of detached
 store), the two give the same path, so a caller moved from one to the other keeps its
@@ -21,6 +22,7 @@ import pytest
 from athenaeum import storage
 from athenaeum.storage import DEFAULT_ADAPTER_NAME, Resolved
 from athenaeum.storage import facade as facade_mod
+from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT
 from tests.storage.facade_support import VAULT_CONFIG
 from tests.storage.facade_support import facade as open_test_facade
 
@@ -95,6 +97,23 @@ def _detached_over_a_knowledge_root(
     return resolved
 
 
+def _legacy_path(resolved: Resolved, kind: str) -> Path:
+    """The deleted ``storage.legacy_path``, frozen as it was, as the oracle below."""
+    store, location = resolved
+    root = store._knowledge_root
+    subdir = {"wiki_root": "wiki", "raw_root": "raw"}
+    if kind == "knowledge_root":
+        return Path(root)
+    if store._detached is not None:
+        if store._locations[DEFAULT_ADAPTER_NAME].layout is KNOWLEDGE_ROOT_LAYOUT:
+            return Path(root) / subdir[kind]
+        return Path(root)
+    if location is not None and location != DEFAULT_ADAPTER_NAME:
+        loc = store._locations[location]
+        return Path(loc.root if loc.root is not None else str(loc.token))
+    return Path(root) / subdir[kind]
+
+
 SHAPES: dict[str, Callable[[Path], tuple[storage.StorageFacade, str | None]]] = {
     "live-default": _live_default,
     "live-default-named": _live_default_named,
@@ -114,7 +133,7 @@ def test_directory_is_the_path_legacy_path_gives(
 ) -> None:
     """For every location kind, ``store.directory`` equals ``legacy_path`` exactly."""
     store, location = SHAPES[shape](tmp_path)
-    oracle = storage.legacy_path(Resolved(store, location), kind)
+    oracle = _legacy_path(Resolved(store, location), kind)
     # legacy_path ignores the location for the whole store; directory() takes none.
     got = store.directory(namespace, location=None if namespace is None else location)
     assert isinstance(got, Path)

@@ -4872,7 +4872,7 @@ def revalidate_pending_merges(
     if not _file_present(merges_path):
         return result
     wiki_at = _store_if_its_wiki(
-        None if store is None else storage.merge_legacy(store, kind="wiki_root").store,
+        None if store is None else storage.resolve_store_arg(store, "wiki_root").store,
         merges_path.parent,
     )
 

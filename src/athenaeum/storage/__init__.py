@@ -217,6 +217,7 @@ __all__ = [
     "GIT_MISSING_MESSAGE",
     "HistoryUnavailable",
     "InitResult",
+    "owns_path",
     "place_file",
     "WikiView",
     "wiki_view",
@@ -263,13 +264,8 @@ __all__ = [
     "facade_for",
     "as_store",
     "as_ref",
-    "LegacyKnowledgeRoot",
-    "LegacyRawRoot",
-    "LegacyWikiRoot",
     "Resolved",
     "StoreArg",
-    "legacy_path",
-    "merge_legacy",
     "resolve_store_arg",
     "IntakeRoot",
     "intake_root_containing",
@@ -364,6 +360,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "content_reader_for": ("athenaeum.storage.facade", "content_reader_for"),
     "close_facade": ("athenaeum.storage.facade", "close_facade"),
     "open_facade": ("athenaeum.storage.facade", "open_store"),
+    "owns_path": ("athenaeum.storage.facade", "owns_path"),
     "place_file": ("athenaeum.storage.facade", "place_file"),
     "GIT_MISSING_MESSAGE": ("athenaeum.storage.backends.git", "GIT_MISSING_MESSAGE"),
     "HistoryUnavailable": ("athenaeum.storage.backends.git", "HistoryUnavailable"),
@@ -490,8 +487,6 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         (
             "Resolved",
             "as_store",
-            "legacy_path",
-            "merge_legacy",
             "resolve_store_arg",
         ),
         ("athenaeum.storage.transition", ""),
@@ -504,7 +499,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
 #: not classes or functions, so they carry no ``__module__`` of their own and are kept
 #: out of the tables above, which pin each name to the module that defines it.
 _TRANSITION = "athenaeum.storage.transition"
-_TYPE_ALIASES = frozenset({"LegacyKnowledgeRoot", "LegacyRawRoot", "LegacyWikiRoot", "StoreArg"})
+_TYPE_ALIASES = frozenset({"StoreArg"})
 
 _GIT = "athenaeum.storage.backends.git"
 #: Named by a variable, like every facade name above: the package itself has no import

@@ -264,7 +264,7 @@ def _resolve_fold_question(
 
     # This function never raises (athenaeum#3919): an unusable store argument is a "held".
     try:
-        res = storage.merge_legacy(store, kind="wiki_root")
+        res = storage.resolve_store_arg(store, "wiki_root")
         wiki_dir = res.store.directory("wiki", location=res.location)
     except Exception as exc:  # converted to the "held" outcome
         log.exception("fold question %s: unusable store argument", pq.id)

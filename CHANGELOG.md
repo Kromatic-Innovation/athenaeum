@@ -83,6 +83,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING:** the transitional store-argument seam is smaller (athenaeum#3919). `athenaeum.storage` no longer exports `merge_legacy`, `legacy_path` or the `LegacyKnowledgeRoot` / `LegacyWikiRoot` / `LegacyRawRoot` keyword types: no function takes a legacy keyword any more. Pass the store, or resolve a path with `storage.resolve_store_arg(<path>, <kind>)`, and read a folder with `StorageFacade.directory()`.
+- **BREAKING:** public functions that took a path for store content now take a store, a view or a resolved store (athenaeum#3919):
+  - `raw_screening.register_raw_root(store, raw)` and `raw_screening.screen_raw_intake(..., raw=None)`: the run's raw root is a `storage.Resolved` (from `storage.resolve_store_arg(<raw root>, "raw_root")`); the keyword `raw_root=` is now `raw=`.
+  - `sync_integrate.answer_held_decision(repo_view, store, ...)`: the page's working tree is a `DirView` (`storage.dir_view(<folder>)`); a path raises `TypeError`.
+  - `store_decisions.open_store_scope(root, config=None)`, `access.authorizer(config, root, ...)` and `access.AccessAuthorizer(config, root, ...)`: the keyword `knowledge_root=` is now `root=`. Each runs before a store exists, so it still takes the folder.
+
+### Added
+
+- `athenaeum.storage.owns_path(store, path)` answers whether a store has a place for an operator-named path, and `storage.place_file` takes `store=` to write through a store the caller opened (athenaeum#3919).
+
 ## [0.36.0] - 2026-12-19
 
 **Summary.** 0.36.0 has two themes. Storage is finished: every write of
