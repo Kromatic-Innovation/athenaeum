@@ -20,7 +20,7 @@ from athenaeum import access, cli
 from athenaeum.access import install_key, writers
 from athenaeum.access.vocab import Channel
 from athenaeum.status import format_status, status
-from athenaeum.storage import DEFAULT_ADAPTER_NAME, local
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, dir_view, local
 
 STORE = DEFAULT_ADAPTER_NAME
 
@@ -162,7 +162,7 @@ def test_the_acts_need_manage_identities_and_a_grant_when_there_is_a_policy(
             store_root=shared,
             context=access.context.cli(),
             config=config,
-            knowledge_root=tmp_path,
+            store=tmp_path,
             cache_dir=cache_a,
         )
     config["access"]["grants"].append(
@@ -175,7 +175,7 @@ def test_the_acts_need_manage_identities_and_a_grant_when_there_is_a_policy(
         store_root=shared,
         context=access.context.cli(),
         config=config,
-        knowledge_root=tmp_path,
+        store=tmp_path,
         cache_dir=cache_a,
     )
 
@@ -354,7 +354,7 @@ def test_members_yaml_is_a_derived_view_nothing_reads(install: Any, shared: Path
     cache_a, fp_a = install("a")
     _, fp_c = install("c")
     _accept(cache_a, shared, fp_c, "carol")
-    writers.write_members_view(shared, _members(shared, fp_a))
+    writers.write_members_view(dir_view(shared), _members(shared, fp_a))
     text = (shared / "_store" / "members.yaml").read_text()
     assert text.startswith("# Derived view") and "never read as authority" in text
     assert fp_c in text and "carol" in text
@@ -484,13 +484,13 @@ def test_a_peer_answer_is_refused_under_a_disagreeing_local_policy_and_shown(
     _, peer = install("peer")
     config = _peer_setup(tmp_path, peer, bob_grant=False)
     answer = writers.peer_answer_honoured(
-        peer, store_id=STORE, config=config, knowledge_root=tmp_path, cache_dir=tmp_path / "me"
+        peer, store_id=STORE, config=config, store=tmp_path, cache_dir=tmp_path / "me"
     )
     assert not answer.honoured
     assert answer.display == "not honoured here" == writers.NOT_HONOURED_TEXT
     config = _peer_setup(tmp_path, peer, bob_grant=True)
     answer = writers.peer_answer_honoured(
-        peer, store_id=STORE, config=config, knowledge_root=tmp_path, cache_dir=tmp_path / "me"
+        peer, store_id=STORE, config=config, store=tmp_path, cache_dir=tmp_path / "me"
     )
     assert answer.honoured and answer.person == "bob"
 
@@ -507,7 +507,7 @@ def test_an_unknown_peer_or_unknown_store_or_single_user_install_is_not_honoured
         (peer, STORE, {}),
     ):
         answer = writers.peer_answer_honoured(
-            fp, store_id=store, config=cfg, knowledge_root=tmp_path, cache_dir=tmp_path / "me"
+            fp, store_id=store, config=cfg, store=tmp_path, cache_dir=tmp_path / "me"
         )
         assert not answer.honoured and answer.display == "not honoured here"
 
@@ -674,7 +674,7 @@ def _write_accept_by(cache: Path, shared: Path, fingerprint: str, person: str, a
     canonical = writers._canonical(payload)
     pub, sig = writers._sign(writers.INTRODUCTION_DOMAIN, canonical, cache)
     writers._put_new(
-        shared,
+        dir_view(shared),
         f"_store/introductions/{writers._record_id(canonical)}.json",
         {"payload": payload, "public_key": writers._b64(pub), "sig": writers._b64(sig)},
     )
@@ -687,15 +687,13 @@ def _write_remove_by(cache: Path, shared: Path, fingerprint: str, at: str) -> No
     canonical = writers._canonical(payload)
     pub, sig = writers._sign(writers.INTRODUCTION_DOMAIN, canonical, cache)
     writers._put_new(
-        shared,
+        dir_view(shared),
         f"_store/introductions/{writers._record_id(canonical)}.json",
         {"payload": payload, "public_key": writers._b64(pub), "sig": writers._b64(sig)},
     )
 
 
-@pytest.mark.parametrize(
-    "at", ["2999-12-31T23:59:59.999999Z", "9999-12-31T23:59:59.999999Z"]
-)
+@pytest.mark.parametrize("at", ["2999-12-31T23:59:59.999999Z", "9999-12-31T23:59:59.999999Z"])
 def test_a_max_dated_introduction_from_a_stranger_cannot_block_a_removal(
     install: Any, shared: Path, at: str
 ) -> None:
@@ -796,7 +794,7 @@ def test_a_store_the_policy_does_not_describe_is_refused_and_nothing_is_written(
             store_root=shared,
             context=access.context.cli(),
             config=config,
-            knowledge_root=tmp_path,
+            store=tmp_path,
             cache_dir=cache_a,
         )
     with pytest.raises(writers.WritersRefused, match="not described"):

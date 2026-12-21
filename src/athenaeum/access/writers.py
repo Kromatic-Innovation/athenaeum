@@ -64,10 +64,13 @@ from athenaeum.access.vocab import Right
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import (
     ConflictError,
+    DirView,
+    StoreArg,
     dir_view,
     local,
     location_destination,
     repository,
+    resolve_store_arg,
 )
 
 log = logging.getLogger(__name__)
@@ -267,7 +270,7 @@ def _authorize(
     *,
     store_id: str,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str | None,
+    store: StoreArg | None,
     cache_dir: Path | str | None,
 ) -> None:
     """Refuse unless *context* may perform the registered act *name* on *store_id*.
@@ -279,13 +282,16 @@ def _authorize(
     right = acts.required_right(name)
     if right is None:
         raise WritersRefused(f"refused: {name} is not a registered act")
-    unusable = acts.config_unusable(knowledge_root)
+    root = (
+        resolve_store_arg(store, "knowledge_root").store.directory() if store is not None else None
+    )
+    unusable = acts.config_unusable(root)
     if unusable is not None:
         raise WritersRefused("refused: not-permitted (athenaeum.yaml cannot be trusted)")
     location = store_location(store_id, config)
     verdict = authorizer(
         dict(config) if config is not None else None,
-        knowledge_root if knowledge_root is not None else ".",
+        root if root is not None else ".",
         cache_dir=cache_dir,
     ).check_act(context, right, location)
     if not verdict.allowed:
@@ -314,10 +320,10 @@ def _verified(
     return None
 
 
-def _read_json(store_root: Path | str, name: str) -> tuple[dict[str, Any], str] | str:
+def _read_json(view: DirView, name: str) -> tuple[dict[str, Any], str] | str:
     """``(record, version)`` of the JSON object at *name*, or the reason it is unusable."""
     try:
-        got = dir_view(store_root).files.read_versioned(name)
+        got = view.files.read_versioned(name)
     except Exception as exc:  # noqa: BLE001 - an unreadable record is ignored, never honoured
         return f"unreadable ({type(exc).__name__})"
     if got is None:
@@ -334,10 +340,10 @@ def _read_json(store_root: Path | str, name: str) -> tuple[dict[str, Any], str] 
     return doc, version
 
 
-def _list_records(store_root: Path | str, directory: str) -> list[tuple[str, str]]:
+def _list_records(view: DirView, directory: str) -> list[tuple[str, str]]:
     """``(record id, file name)`` of each ``.json`` file directly in *directory*, sorted."""
     try:
-        metas = dir_view(store_root).files.list(directory + "/", recursive=False)
+        metas = view.files.list(directory + "/", recursive=False)
     except Exception as exc:  # noqa: BLE001 - an unlistable directory honours nothing
         log.warning("writers: cannot list %s (%s): nothing there is honoured", directory, exc)
         return []
@@ -350,11 +356,11 @@ def _list_records(store_root: Path | str, directory: str) -> list[tuple[str, str
     return sorted(out)
 
 
-def _put_new(store_root: Path | str, name: str, record: Mapping[str, Any]) -> None:
+def _put_new(view: DirView, name: str, record: Mapping[str, Any]) -> None:
     """Create *name*; a file that is already there is the same statement, so left alone."""
     data = (json.dumps(record, sort_keys=True, indent=2) + "\n").encode("utf-8")
     try:
-        dir_view(store_root).files.put(name, data, expect=None)
+        view.files.put(name, data, expect=None)
     except ConflictError:
         return
 
@@ -416,31 +422,31 @@ def store_location(store_id: str, config: Mapping[str, Any] | None) -> str:
     return location
 
 
-def store_root_for(store_id: str, config: Mapping[str, Any] | None, knowledge_root: Path) -> Path:
+def store_root_for(store_id: str, config: Mapping[str, Any] | None, store: StoreArg) -> Path:
     """The directory that holds *store_id*'s ``_store/`` folder: the root of :func:`store_location`.
 
     Raises what :func:`store_location` raises, so a store the policy does not describe is
     refused before anything is read or written.
     """
     location = store_location(store_id, config)
+    root = resolve_store_arg(store, "knowledge_root").store.directory()
     try:
         return location_destination(
-            knowledge_root, dict(config) if config is not None else None, location=str(location)
+            root, dict(config) if config is not None else None, location=str(location)
         ).root
     except Exception as exc:
         raise WritersError(f"cannot find where store {store_id!r} is held: {exc}") from exc
 
 
-def registry_members(
-    knowledge_root: Path | str, config: Mapping[str, Any] | None
-) -> dict[str, str]:
+def registry_members(store: StoreArg, config: Mapping[str, Any] | None) -> dict[str, str]:
     """``{fingerprint: person id}`` of the installations the principals registry lists now.
 
     This installation's own accepted set, besides itself. An unreadable registry gives
     an empty set.
     """
+    root = resolve_store_arg(store, "knowledge_root").store.directory()
     try:
-        registry = load_configured_principals(Path(knowledge_root), dict(config or {}))
+        registry = load_configured_principals(root, dict(config or {}))
     except (PrincipalsError, OSError):
         return {}
     out: dict[str, str] = {}
@@ -654,7 +660,7 @@ def _write_introduction(
     store_root: Path | str,
     context: RequestContext,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str | None,
+    store: StoreArg | None,
     cache_dir: Path | str | None,
     at: str | None,
 ) -> Introduction:
@@ -665,14 +671,14 @@ def _write_introduction(
         context,
         store_id=store_id,
         config=config,
-        knowledge_root=knowledge_root,
+        store=store,
         cache_dir=cache_dir,
     )
     try:
         own = install_key.installation_id(cache_dir)[1]
     except install_key.InstallKeyError as exc:
         raise WritersRefused(f"refused: the installation key is unusable ({exc})") from exc
-    seeds = registry_members(knowledge_root, config) if knowledge_root else {}
+    seeds = registry_members(store, config) if store is not None else {}
     if action == "remove" and (fingerprint == own or fingerprint in seeds):
         who = "this installation" if fingerprint == own else "listed in the principals registry"
         raise WritersRefused(
@@ -681,6 +687,8 @@ def _write_introduction(
         )
     acceptance = acceptance_from_config(config)
     repo = _history(store_root)
+    folder = Path(store_root)
+    view = dir_view(folder)
     if action == "remove" and repo is None:
         raise WritersRefused(
             "refused: this store has no git history, so a removal cannot be ordered against "
@@ -707,7 +715,7 @@ def _write_introduction(
     pub, sig = _sign(INTRODUCTION_DOMAIN, canonical, cache_dir)
     rid = _record_id(canonical)
     _put_new(
-        store_root,
+        view,
         f"{_INTRODUCTIONS_DIR}/{rid}.json",
         {"payload": payload, "public_key": _b64(pub), "sig": _b64(sig)},
     )
@@ -721,7 +729,7 @@ def _write_introduction(
         local_members=seeds,
     )
     try:
-        write_members_view(store_root, members)
+        write_members_view(view, members)
     except Exception as exc:  # noqa: BLE001 - a derived view never fails the act
         log.warning("writers: members.yaml not refreshed (%s)", exc)
     if action == "accept":
@@ -754,7 +762,7 @@ def accept(
     store_root: Path | str,
     context: RequestContext,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str | None = None,
+    store: StoreArg | None = None,
     cache_dir: Path | str | None = None,
     at: str | None = None,
 ) -> Introduction:
@@ -779,7 +787,7 @@ def accept(
         store_root=store_root,
         context=context,
         config=config,
-        knowledge_root=knowledge_root,
+        store=store,
         cache_dir=cache_dir,
         at=at,
     )
@@ -792,7 +800,7 @@ def remove(
     store_root: Path | str,
     context: RequestContext,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str | None = None,
+    store: StoreArg | None = None,
     cache_dir: Path | str | None = None,
     at: str | None = None,
 ) -> Introduction:
@@ -816,7 +824,7 @@ def remove(
         store_root=store_root,
         context=context,
         config=config,
-        knowledge_root=knowledge_root,
+        store=store,
         cache_dir=cache_dir,
         at=at,
     )
@@ -865,10 +873,12 @@ def _read_introductions(
     bad: list[Ignored] = []
     repo = _history(store_root)
     places: dict[str, int] = {}
+    folder = Path(store_root)
+    view = dir_view(folder)
     if repo is not None:
-        places = repo.addition_order(Path(store_root) / _INTRODUCTIONS_DIR)
-    for rid, name in _list_records(store_root, _INTRODUCTIONS_DIR):
-        got = _read_json(store_root, name)
+        places = repo.addition_order(folder / _INTRODUCTIONS_DIR)
+    for rid, name in _list_records(view, _INTRODUCTIONS_DIR):
+        got = _read_json(view, name)
         if isinstance(got, str):
             bad.append(Ignored(rid, got))
             continue
@@ -1027,8 +1037,10 @@ def accepted_writers(
     )
 
 
-def write_members_view(store_root: Path | str, members: Mapping[str, str]) -> None:
-    """Write ``_store/members.yaml`` from *members*: a derived view for people to read.
+def write_members_view(view: DirView, members: Mapping[str, str]) -> None:
+    """Write ``_store/members.yaml`` through *view* (a view over the store's root) from *members*.
+
+    It is a derived view for people to read.
 
     The engine never reads it back; it is not authority for anything, and editing it
     changes nothing.
@@ -1041,7 +1053,7 @@ def write_members_view(store_root: Path | str, members: Mapping[str, str]) -> No
         {"members": [{"fingerprint": fp, "person": members[fp]} for fp in sorted(members)]},
         sort_keys=False,
     )
-    dir_view(store_root).files.put(_MEMBERS_FILE, (header + body).encode("utf-8"))
+    view.files.put(_MEMBERS_FILE, (header + body).encode("utf-8"))
 
 
 # -- clone detection ----------------------------------------------------------------
@@ -1236,7 +1248,7 @@ def peer_answer_honoured(
     *,
     store_id: str,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str,
+    store: StoreArg,
     cache_dir: Path | str | None = None,
 ) -> PeerAnswer:
     """Whether an answer from the installation *peer_fingerprint* is applied in *store_id*.
@@ -1247,11 +1259,12 @@ def peer_answer_honoured(
     ``athenaeum.yaml`` that cannot be trusted or a missing grant all give ``not honoured
     here``. What the peer's own installation allows is never consulted.
     """
-    if acts.config_unusable(knowledge_root) is not None:
+    root = resolve_store_arg(store, "knowledge_root").store.directory()
+    if acts.config_unusable(root) is not None:
         return _not_honoured("config-unusable")
     try:
         policy = load_policy(dict(config) if config is not None else None)
-        registry = load_configured_principals(Path(knowledge_root), dict(config or {}))
+        registry = load_configured_principals(root, dict(config or {}))
     except (PolicyError, PrincipalsError, OSError):
         return _not_honoured("policy-or-registry-unusable")
     block = policy.stores.get(store_id)
@@ -1268,7 +1281,7 @@ def peer_answer_honoured(
         "channel": "hand-edit",
     }
     verdict = authorizer(
-        dict(config) if config is not None else None, knowledge_root, cache_dir=cache_dir
+        dict(config) if config is not None else None, root, cache_dir=cache_dir
     ).check_recorded(actor, Right.APPROVE, location)
     if not verdict.allowed:
         return _not_honoured("no-approve-grant", person.id)
@@ -1300,7 +1313,7 @@ def start_link(
     store_root: Path | str,
     context: RequestContext,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str | None = None,
+    store: StoreArg | None = None,
     cache_dir: Path | str | None = None,
     at: str | None = None,
 ) -> str:
@@ -1317,7 +1330,7 @@ def start_link(
         context,
         store_id=store_id,
         config=config,
-        knowledge_root=knowledge_root,
+        store=store,
         cache_dir=cache_dir,
     )
     try:
@@ -1330,8 +1343,9 @@ def start_link(
     canonical = _canonical(statement)
     pub, sig = _sign(LINK_DOMAIN, canonical, cache_dir)
     rid = _record_id(canonical)
+    folder = Path(store_root)
     _put_new(
-        store_root,
+        dir_view(folder),
         f"{_LINKS_DIR}/{rid}.json",
         {"statement": statement, "a": {"public_key": _b64(pub), "sig": _b64(sig)}},
     )
@@ -1371,7 +1385,7 @@ def countersign_link(
     store_root: Path | str,
     context: RequestContext,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str | None = None,
+    store: StoreArg | None = None,
     cache_dir: Path | str | None = None,
 ) -> HonouredLink:
     """Add this installation's signature to the link *link_id* that names it as ``b``.
@@ -1387,11 +1401,13 @@ def countersign_link(
         context,
         store_id=store_id,
         config=config,
-        knowledge_root=knowledge_root,
+        store=store,
         cache_dir=cache_dir,
     )
     name = f"{_LINKS_DIR}/{link_id}.json"
-    got = _read_json(store_root, name)
+    folder = Path(store_root)
+    view = dir_view(folder)
+    got = _read_json(view, name)
     if isinstance(got, str):
         raise WritersError(f"link {link_id}: {got}")
     doc, version = got
@@ -1408,7 +1424,7 @@ def countersign_link(
     doc["b"] = {"public_key": _b64(pub), "sig": _b64(sig)}
     data = (json.dumps(doc, sort_keys=True, indent=2) + "\n").encode("utf-8")
     try:
-        dir_view(store_root).files.put(name, data, expect=version)
+        view.files.put(name, data, expect=version)
     except ConflictError as exc:
         raise WritersRefused(
             f"refused: link {link_id} changed while it was being countersigned; run it again"
@@ -1426,8 +1442,10 @@ def honoured_links(
     """
     links: list[HonouredLink] = []
     ignored: list[Ignored] = []
-    for rid, name in _list_records(store_root, _LINKS_DIR):
-        got = _read_json(store_root, name)
+    folder = Path(store_root)
+    view = dir_view(folder)
+    for rid, name in _list_records(view, _LINKS_DIR):
+        got = _read_json(view, name)
         if isinstance(got, str):
             ignored.append(Ignored(rid, got))
             continue
@@ -1454,7 +1472,7 @@ def honoured_links(
 def _members_for(
     store_id: str,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str,
+    store: StoreArg,
     cache_dir: Path | str | None,
 ) -> tuple[dict[str, str], str | None]:
     """``(honoured members, own fingerprint)``; the seed alone when the store cannot be read.
@@ -1464,9 +1482,9 @@ def _members_for(
     """
     own_id = install_key.installation_id_if_present(cache_dir)
     own = own_id[1] if own_id else None
-    seed = registry_members(knowledge_root, config)
+    seed = registry_members(store, config)
     try:
-        root = store_root_for(store_id, config, Path(knowledge_root))
+        root = store_root_for(store_id, config, store)
         members = accepted_writers(
             root,
             store_id=store_id,
@@ -1488,7 +1506,7 @@ def writer_rows(
     store_id: str,
     *,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str,
+    store: StoreArg,
     cache_dir: Path | str | None = None,
 ) -> list[dict[str, Any]]:
     """One row per writer known in *store_id*, for ``writers list``.
@@ -1498,7 +1516,7 @@ def writer_rows(
     Raises :class:`WritersRefused` when this clone cannot evaluate the store (shallow
     history holding a removal).
     """
-    members, _ = _members_for(store_id, config, knowledge_root, cache_dir)
+    members, _ = _members_for(store_id, config, store, cache_dir)
     seen = {s.fingerprint: s for s in sightings(store_id, cache_dir=cache_dir)}
     flagged = {
         f["fingerprint"] for f in clone_flags(cache_dir=cache_dir) if f["store_id"] == store_id
@@ -1521,7 +1539,7 @@ def writer_rows(
 
 
 def notices(
-    knowledge_root: Path | str,
+    store: StoreArg,
     config: Mapping[str, Any] | None,
     *,
     cache_dir: Path | str | None = None,
@@ -1544,7 +1562,7 @@ def notices(
         if members is None:
             try:
                 members = members_by_store[s.store_id] = _members_for(
-                    s.store_id, config, knowledge_root, cache_dir
+                    s.store_id, config, store, cache_dir
                 )[0]
             except WritersRefused as exc:
                 log.warning("writers: store %s not evaluated (%s)", s.store_id, exc)

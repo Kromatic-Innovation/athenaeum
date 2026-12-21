@@ -71,13 +71,11 @@ def cmd_writers(args: argparse.Namespace) -> int:
             "store_root": root,
             "context": ctx,
             "config": config,
-            "knowledge_root": knowledge_root,
+            "store": knowledge_root,
             "cache_dir": cache_dir,
         }
         if action == "list":
-            rows = w.writer_rows(
-                store_id, config=config, knowledge_root=knowledge_root, cache_dir=cache_dir
-            )
+            rows = w.writer_rows(store_id, config=config, store=knowledge_root, cache_dir=cache_dir)
             _print_rows(rows, store_id)
             return 0
         if action == "accept":
