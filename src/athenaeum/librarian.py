@@ -433,6 +433,10 @@ def _root_arg(store: Any, kind: str, *, default: Any = _MISSING) -> Any:
             return default
         raise TypeError("a store is required (athenaeum#3940)")
     if kind == "knowledge_root":
+        # No location here, unlike the wiki/raw branches below. A knowledge root is the
+        # store's root whatever location resolved: ``legacy_path(res, "knowledge_root")``
+        # returned ``store._knowledge_root`` without reading the location, and
+        # ``directory()`` with no namespace refuses one.
         return _storage.resolve_store_arg(store, "knowledge_root").store.directory()
     if kind == "wiki_root":
         res = _storage.resolve_store_arg(store, "wiki_root")

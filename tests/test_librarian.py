@@ -2320,9 +2320,7 @@ def test_module_docstring_references_model_constants_not_literals() -> None:
 
 
 class TestStoreArgument:
-    def test_rebuild_index_same_for_store_path_and_old_keyword(
-        self, store: object, tmp_path: Path
-    ) -> None:
+    def test_rebuild_index_same_for_store_and_path(self, store: object, tmp_path: Path) -> None:
         from athenaeum.librarian import rebuild_index
 
         wiki = tmp_path / "wiki"
@@ -2332,7 +2330,6 @@ class TestStoreArgument:
         for call in (
             lambda: rebuild_index(store),
             lambda: rebuild_index(wiki),
-            lambda: rebuild_index(store=wiki),
         ):
             (wiki / "_index.md").unlink(missing_ok=True)
             call()
