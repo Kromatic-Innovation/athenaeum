@@ -168,7 +168,8 @@ def test_challenge_coordinate_marks_stale_bound(tmp_path: Path) -> None:
 
 def test_unfold_apply_unsupersede_bound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     wiki, old_path, page_old, page_new = _setup(tmp_path, monkeypatch)
-    _apply(wiki, old_path, page_old, page_new, ON)
+    with _seed_store(tmp_path) as seed:
+        _apply(seed, old_path, page_old, page_new, ON)
     with record_unbound_writes() as writes:
         assert main(["decisions", "unfold", "old", "--apply", "--path", str(tmp_path)]) == 0
     meta, _ = parse_frontmatter(old_path.read_text(encoding="utf-8"))

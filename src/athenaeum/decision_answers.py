@@ -1736,8 +1736,6 @@ def _apply_merge_answer(
     config: dict | None,
     lock: "RunLock | None" = None,
 ) -> DecisionAnswerOutcome:
-    wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _side_arg(store, location, wiki_dir)
     from athenaeum.config import (
         resolve_cache_dir,
         resolve_search_backend,
@@ -1855,7 +1853,8 @@ def _apply_merge_answer(
         # human label requires that positive signal, never a default.
         decided_by = _decided_by(answer, f"pipeline:merge-{decision}")
         record_pair_decision(
-            wiki_arg,
+            store,
+            location=location,
             source_a=sources[0],
             source_b=sources[1],
             verdict=verdict_value,
@@ -1867,7 +1866,7 @@ def _apply_merge_answer(
             # is unset (the default) — record_pair_decision falls back to
             # its pre-athenaeum#984 refuse-and-drop behavior.
             config=config,
-            knowledge_store=wiki_dir.parent,
+            knowledge_store=store,
         )
 
     return DecisionAnswerOutcome(
@@ -3401,8 +3400,6 @@ def _apply_coordinate_answer(
     pre-athenaeum#2544 answer file never ran it at write time), never a
     second implementation of the same checks.
     """
-    wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _side_arg(store, location, wiki_dir)
     from athenaeum.answers import resolve_by_id
     from athenaeum.comparator import (
         COMPARATOR_VERSION_GATE2,
@@ -3573,9 +3570,10 @@ def _apply_coordinate_answer(
         # built for a bulk corpus sweep (select_stale_for_changed_page).
         #
         mark_pairs_stale(
-            wiki_arg,
+            store,
             {pair_key: f"coordinate answered via decisions answer {answer.decision_id}"},
             lock=lock,
+            location=location,
         )
 
         if pending_scope_item is not None:
@@ -3616,7 +3614,9 @@ def _apply_coordinate_answer(
                 },
                 location=location,
             )
-            queue_coordinate_batch([pending_scope_item], store=wiki_arg, config=config)
+            queue_coordinate_batch(
+                [pending_scope_item], store=store, location=location, config=config
+            )
 
         # Issue athenaeum#1994: the FRESH entry's basis.coord_origins maps
         # each dimension THIS answer supplied for this pair to the same

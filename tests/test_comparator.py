@@ -383,7 +383,7 @@ class TestAC5Memoization:
         # Gate 1 settled this pair (disjoint scope) so the client was never
         # called either time — but the key assertion is the SECOND call
         # never re-decides; confirm via the ledger status directly too.
-        status = get_verdict_status(tmp_path, first["pair"])
+        status = get_verdict_status(_ws(tmp_path), first["pair"])
         assert status["decided"] is True
         assert status["fresh"] is True
 
@@ -438,7 +438,7 @@ class TestAC5Memoization:
         lock = RunLock(tmp_path)
         with lock:
             result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
-        entry = lookup_pair(tmp_path, result["pair"])
+        entry = lookup_pair(_ws(tmp_path), result["pair"])
         assert entry is not None
         assert entry.basis.content_hashes[0] is not None
         assert entry.basis.content_hashes[1] is not None
@@ -783,7 +783,7 @@ class TestAC11DistinctRecordsSeparator:
         lock = RunLock(tmp_path)
         with lock:
             result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
-        entry = lookup_pair(tmp_path, result["pair"])
+        entry = lookup_pair(_ws(tmp_path), result["pair"])
         assert entry is not None
         assert entry.verdict == VERDICT_DISTINCT
         assert "scope" in entry.separator
@@ -811,7 +811,7 @@ class TestDeclaredRelationshipGate1:
         lock = RunLock(tmp_path)
         with lock:
             result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
-        entry = lookup_pair(tmp_path, result["pair"])
+        entry = lookup_pair(_ws(tmp_path), result["pair"])
         assert entry is not None
         assert entry.verdict == VERDICT_DISTINCT
         assert entry.separator == ["declared-supersession"]
@@ -998,7 +998,7 @@ class TestAC14PredicateInstrumentLoggedOnly:
         lock = RunLock(tmp_path)
         with lock:
             result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
-        entry = lookup_pair(tmp_path, result["pair"])
+        entry = lookup_pair(_ws(tmp_path), result["pair"])
         assert entry is not None
         assert entry.basis.predicate_instrument == ["predicate-A", "predicate-B"]
 
@@ -1374,7 +1374,7 @@ class TestAthenaeum2080ProseScope:
         lock = RunLock(tmp_path)
         with lock:
             append_verdict(
-                tmp_path,
+                _ws(tmp_path),
                 build_verdict_entry(
                     "alpha",
                     "beta",
@@ -1403,7 +1403,7 @@ class TestAthenaeum2080ProseScope:
         lock = RunLock(tmp_path)
         with lock:
             append_verdict(
-                tmp_path,
+                _ws(tmp_path),
                 build_verdict_entry(
                     "alpha",
                     "beta",

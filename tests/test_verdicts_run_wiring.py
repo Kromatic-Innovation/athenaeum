@@ -74,7 +74,7 @@ class TestVerdictLedgerFinalizeAdvisor:
                 lock=lock,
             )
             _run_finalize_phase(ctx)
-        assert ledger_exists(ctx.wiki_root) is False
+        assert ledger_exists(_wiki_store(ctx.wiki_root)) is False
 
     def test_flag_off_default_config_leaves_no_verdicts_dir(self, tmp_path: Path) -> None:
         """No librarian.verdict_ledger_enabled key at all -> same as False."""
@@ -82,7 +82,7 @@ class TestVerdictLedgerFinalizeAdvisor:
         with lock:
             ctx = _finalize_ctx(tmp_path, config={}, lock=lock)
             _run_finalize_phase(ctx)
-        assert ledger_exists(ctx.wiki_root) is False
+        assert ledger_exists(_wiki_store(ctx.wiki_root)) is False
 
     def test_flag_on_with_lock_materializes_well_formed_ledger(
         self, tmp_path: Path
@@ -95,8 +95,8 @@ class TestVerdictLedgerFinalizeAdvisor:
                 lock=lock,
             )
             _run_finalize_phase(ctx)
-        assert ledger_exists(ctx.wiki_root) is True
-        assert epoch_registry_path(ctx.wiki_root).exists()
+        assert ledger_exists(_wiki_store(ctx.wiki_root)) is True
+        assert epoch_registry_path(_wiki_store(ctx.wiki_root)).exists()
 
     def test_flag_on_without_lock_leaves_no_verdicts_dir(self, tmp_path: Path) -> None:
         """Mirrors a --dry-run caller, which never holds a lock — see
@@ -109,7 +109,7 @@ class TestVerdictLedgerFinalizeAdvisor:
             lock=None,
         )
         _run_finalize_phase(ctx)
-        assert ledger_exists(ctx.wiki_root) is False
+        assert ledger_exists(_wiki_store(ctx.wiki_root)) is False
 
     def test_flag_on_dry_run_leaves_no_verdicts_dir(self, tmp_path: Path) -> None:
         lock = RunLock(tmp_path)
@@ -121,7 +121,7 @@ class TestVerdictLedgerFinalizeAdvisor:
                 lock=lock,
             )
             _run_finalize_phase(ctx)
-        assert ledger_exists(ctx.wiki_root) is False
+        assert ledger_exists(_wiki_store(ctx.wiki_root)) is False
 
     def test_flag_off_run_summary_and_exit_code_unaffected(self, tmp_path: Path) -> None:
         """No new run-summary phase, no exit-code change with the flag off."""
@@ -175,6 +175,11 @@ def _seed_empty_knowledge_root(tmp_path: Path) -> tuple[Path, Path]:
     return root, wiki
 
 
+def _wiki_store(wiki: Path) -> Any:
+    """A store whose wiki is the folder *wiki* itself (athenaeum#3919)."""
+    return storage.resolve_store_arg(wiki, "wiki_root").store
+
+
 def _open_store(root: Path) -> Any:
     """The store over *root*, opened as its own configuration says (athenaeum#3919)."""
     return storage.open_facade(storage.load_config(root), root)
@@ -217,8 +222,8 @@ class TestRunEndToEndLockThreading:
                 lock=lock,
             )
         assert rc == 0
-        assert ledger_exists(wiki) is True
-        assert epoch_registry_path(wiki).exists()
+        assert ledger_exists(kstore) is True
+        assert epoch_registry_path(kstore).exists()
 
     def test_flag_off_end_to_end_leaves_no_ledger(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -241,4 +246,4 @@ class TestRunEndToEndLockThreading:
                 lock=lock,
             )
         assert rc == 0
-        assert ledger_exists(wiki) is False
+        assert ledger_exists(kstore) is False

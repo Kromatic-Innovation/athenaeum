@@ -64,10 +64,11 @@ RETRACTION_REVIEW_VERSION = 1
 RETRACTION_REVIEW_FILENAME = "_pending_retractions.jsonl"
 
 
-def default_retraction_review_path(store: storage.StoreArg) -> Path:
+def default_retraction_review_path(
+    store: storage.StorageFacade, *, location: str | None = None
+) -> Path:
     """Default review ledger path: ``<wiki>/_pending_retractions.jsonl``."""
-    res = storage.resolve_store_arg(store, "wiki_root")
-    return res.store.directory("wiki", location=res.location) / RETRACTION_REVIEW_FILENAME
+    return store.directory("wiki", location=location) / RETRACTION_REVIEW_FILENAME
 
 
 def review_id(merge_id: str, retracted_ref: str) -> str:
@@ -118,7 +119,10 @@ def _append_jsonl_line(path: Path, line: str) -> None:
 
 
 def read_retraction_reviews(
-    store: storage.StoreArg, *, review_path: Path | None = None
+    store: storage.StorageFacade,
+    *,
+    review_path: Path | None = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read every well-formed review record, tolerating a torn trailing line.
 
@@ -126,7 +130,9 @@ def read_retraction_reviews(
     mid-write, or a hand-edit) are skipped, not fatal.
     """
     target = (
-        review_path if review_path is not None else default_retraction_review_path(store)
+        review_path
+        if review_path is not None
+        else default_retraction_review_path(store, location=location)
     )
     try:
         raw = storage.read_file(target)
@@ -150,12 +156,13 @@ def read_retraction_reviews(
 
 
 def scan_retraction_cascade(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     contacts_root: Path,
     *,
     provenance_path: Path | None = None,
     supersession_path: Path | None = None,
     review_path: Path | None = None,
+    location: str | None = None,
 ) -> list[dict[str, Any]]:
     """Flag dependent merges for review when a supporting source is retracted.
 
@@ -171,14 +178,15 @@ def scan_retraction_cascade(
     review records (empty when a re-scan finds nothing new to flag).
     """
     target = (
-        review_path if review_path is not None else default_retraction_review_path(store)
+        review_path
+        if review_path is not None
+        else default_retraction_review_path(store, location=location)
     )
     supersessions = read_supersessions(contacts_root, log_path=supersession_path)
     if not supersessions:
         return []
-    res = storage.resolve_store_arg(store, "wiki_root")
     provenance = read_merge_provenance(
-        res.store.directory("wiki", location=res.location), provenance_path=provenance_path
+        store.directory("wiki", location=location), provenance_path=provenance_path
     )
     if not provenance:
         return []
@@ -188,7 +196,7 @@ def scan_retraction_cascade(
     # the same obs_id that a single merge relied on) is emitted only once.
     seen_ids = {
         str(rec.get("id"))
-        for rec in read_retraction_reviews(store, review_path=review_path)
+        for rec in read_retraction_reviews(store, review_path=review_path, location=location)
         if isinstance(rec.get("id"), str)
     }
 

@@ -12,6 +12,7 @@ from typing import Any
 
 from athenaeum.dimension_proposals import read_dimension_proposals_ledger
 from athenaeum.librarian import RunContext, _run_signal_mining_phase
+from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry
 
@@ -78,6 +79,8 @@ def _seed_underdetermined(store: Any, *, id_a: str, id_b: str, missing: list[str
     )
     # A store, or (as callers outside this module pass) the wiki path.
     root = store.parent if isinstance(store, Path) else store.directory()
+    if isinstance(store, Path):
+        store = resolve_store_arg(store, "wiki_root").store
     with RunLock(root) as lock:
         append_verdict(store, entry, lock=lock)
 

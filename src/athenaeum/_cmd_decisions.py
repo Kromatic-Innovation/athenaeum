@@ -363,14 +363,13 @@ def _cmd_challenge_coordinate(args: argparse.Namespace) -> int:
     from athenaeum.verdicts import challenge_coordinate_answer
 
     knowledge_root = _resolve_knowledge_root(args)
-    wiki_root = knowledge_root / "wiki"
     cfg = load_config(knowledge_root)
-    facade_for(knowledge_root, cfg)  # athenaeum#3854: the stale-marking runs under the store
+    store = facade_for(knowledge_root, cfg)  # athenaeum#3854: the stale-marking runs under it
     lock = _acquire_or_exit(as_store(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
     try:
-        result = challenge_coordinate_answer(wiki_root, args.answer_id, lock=lock)
+        result = challenge_coordinate_answer(store, args.answer_id, lock=lock)
     finally:
         lock.release()
 

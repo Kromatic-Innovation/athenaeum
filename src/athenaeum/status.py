@@ -863,8 +863,8 @@ def status(store: storage.StorageFacade) -> StatusInfo:
     try:
         from athenaeum.verdicts import duty_cycle_report, ledger_exists
 
-        if ledger_exists(wiki_root):
-            report = duty_cycle_report(wiki_root)
+        if ledger_exists(store):
+            report = duty_cycle_report(store)
             if report:
                 verdict_ledger_duty_cycle = report
     except Exception as exc:  # noqa: BLE001 — must never break status

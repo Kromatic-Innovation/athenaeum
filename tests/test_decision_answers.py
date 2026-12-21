@@ -1116,7 +1116,7 @@ class TestVerdictLedgerWiring:
                 lock=lock,
             )
         assert report.applied == 1
-        assert ledger_exists(wiki_root) is False
+        assert ledger_exists(_wiki_store(wiki_root)) is False
 
     def test_flag_on_with_lock_records_duplicate_verdict_on_approve(
         self, wiki_root: Path, raw_root: Path
@@ -1143,7 +1143,7 @@ class TestVerdictLedgerWiring:
                 lock=lock,
             )
         assert report.applied == 1
-        entries = list_by_verdict(wiki_root)
+        entries = list_by_verdict(_wiki_store(wiki_root))
         assert len(entries) == 1
         assert entries[0]["verdict"] == "duplicate"
 
@@ -1172,7 +1172,7 @@ class TestVerdictLedgerWiring:
                 lock=lock,
             )
         assert report.applied == 1
-        entries = list_by_verdict(wiki_root)
+        entries = list_by_verdict(_wiki_store(wiki_root))
         assert len(entries) == 1
         assert entries[0]["verdict"] == "distinct"
 
@@ -1199,7 +1199,7 @@ class TestVerdictLedgerWiring:
             config={"librarian": {"verdict_ledger_enabled": True}},
         )
         assert report.applied == 1
-        assert ledger_exists(wiki_root) is False
+        assert ledger_exists(_wiki_store(wiki_root)) is False
 
 
 # ---------------------------------------------------------------------------
@@ -1248,7 +1248,7 @@ class TestDecidedByDiscrimination:
                 lock=lock,
             )
         assert report.applied == 1
-        entries = list_by_verdict(wiki_root)
+        entries = list_by_verdict(_wiki_store(wiki_root))
         assert len(entries) == 1
         assert entries[0]["decided_by"] == "human:alice"
 
@@ -1282,7 +1282,7 @@ class TestDecidedByDiscrimination:
                 lock=lock,
             )
         assert report.applied == 1
-        entries = list_by_verdict(wiki_root)
+        entries = list_by_verdict(_wiki_store(wiki_root))
         assert len(entries) == 1
         assert entries[0]["decided_by"] == "pipeline:merge-approve"
 
@@ -1319,7 +1319,7 @@ class TestDecidedByDiscrimination:
                 lock=lock,
             )
         assert report.applied == 1
-        entries = list_by_verdict(wiki_root)
+        entries = list_by_verdict(_wiki_store(wiki_root))
         assert len(entries) == 1
         assert entries[0]["decided_by"] == "human:unattributed"
 

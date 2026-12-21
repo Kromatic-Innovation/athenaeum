@@ -14169,8 +14169,9 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                 # store (athenaeum#3859), scoped to this block so the sync's own commits
                 # stay gated as before.
                 with open_store_scope(ctx.knowledge_root, ctx.config):
-                    ensure_ledger_initialized(ctx.wiki_root, lock=ctx.lock)
-                    _duty = note_run_night(ctx.wiki_root, lock=ctx.lock)
+                    _wiki = _wiki_res(ctx)
+                    ensure_ledger_initialized(_wiki.store, lock=ctx.lock, location=_wiki.location)
+                    _duty = note_run_night(_wiki.store, lock=ctx.lock, location=_wiki.location)
                 if _duty:
                     log.info("verdict ledger duty cycle: %s", _duty)
         except Exception as exc:  # noqa: BLE001 — advisor must never break a run

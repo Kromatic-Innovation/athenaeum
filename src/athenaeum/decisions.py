@@ -1534,7 +1534,7 @@ def collect_unframed_decisions(
     # items"), so they stay pure read-time projections, unchanged.
     decisions += [
         retraction_to_decision(rec, resolver=resolver)
-        for rec in read_retraction_reviews(wiki_arg)
+        for rec in read_retraction_reviews(res.store, location=res.location)
     ]
     # Issue athenaeum#898: quarantined raw-intake files awaiting an operator's
     # release/leave-quarantined decision (AC 4/5).

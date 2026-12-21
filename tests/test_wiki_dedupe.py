@@ -1317,7 +1317,9 @@ class TestCoordinateBatchingReplacesPerPairQueueing:
         page_a = page_from_path(pages[0])
         page_b = page_from_path(pages[1])
         direct_outcome = CompareOutcome(verdict=VERDICT_UNDERDETERMINED, missing=["scope"])
-        apply_verdict_effect(page_a, page_b, direct_outcome, store=wiki_root)
+        apply_verdict_effect(
+            page_a, page_b, direct_outcome, store=_wiki_store(wiki_root)
+        )
 
         decisions = list_pending_decisions(wiki_root)
         # Issue athenaeum#1993: see the comment in the sibling test above --
@@ -1476,7 +1478,7 @@ class TestAthenaeum2080ConfidenceFloor:
         assert not (wiki_root / FOLD_EVIDENCE_DIRNAME).exists()
         assert not (wiki_root / "_pending_questions.md").exists()
         # The verdict itself is still ledgered.
-        entry = lookup_pair(wiki_root, "low-x+low-y")
+        entry = lookup_pair(_wiki_store(wiki_root), "low-x+low-y")
         assert entry is not None and entry.verdict == "duplicate"
 
     def test_floor_is_configurable_and_zero_disables(self, tmp_path: Path) -> None:
@@ -1545,7 +1547,7 @@ class TestAthenaeum2080ConfidenceFloor:
             self._run(knowledge_root, config=low, client=distinct_client)
 
         assert distinct_client.messages.create.call_count == 1
-        entry = lookup_pair(wiki_root, "low-x+low-y")
+        entry = lookup_pair(_wiki_store(wiki_root), "low-x+low-y")
         assert entry is not None and entry.verdict == "distinct"
         assert not (wiki_root / FOLD_EVIDENCE_DIRNAME).exists()
 
@@ -1579,7 +1581,7 @@ class TestAthenaeum2080ConfidenceFloor:
         runs = [self._run(knowledge_root, config=low, client=client) for _ in range(2)]
         assert runs == [[], []]
         assert client.messages.create.call_count == 1
-        entry = lookup_pair(wiki_root, "low-x+low-y")
+        entry = lookup_pair(_wiki_store(wiki_root), "low-x+low-y")
         assert entry is not None and entry.verdict == "underdetermined"
         assert self._queue_artifacts(knowledge_root) == before
         assert "folded" in page.read_text()
@@ -1594,13 +1596,13 @@ class TestAthenaeum2080ConfidenceFloor:
         high = {"librarian": {"wiki_dedupe_min_confidence": 0.9}}
         low = {"librarian": {"wiki_dedupe_min_confidence": 0.5}}
         self._run(knowledge_root, config=high)
-        ledger_before = lookup_pair(wiki_root, "low-x+low-y")
+        ledger_before = lookup_pair(_wiki_store(wiki_root), "low-x+low-y")
         assert ledger_before is not None and ledger_before.verdict == "duplicate"
         queue_before = self._queue_artifacts(knowledge_root)
 
         for _ in range(2):
             self._run(knowledge_root, config=low, client=None)
-            assert lookup_pair(wiki_root, "low-x+low-y") == ledger_before
+            assert lookup_pair(_wiki_store(wiki_root), "low-x+low-y") == ledger_before
             assert not (wiki_root / FOLD_EVIDENCE_DIRNAME).exists()
             assert self._queue_artifacts(knowledge_root) == queue_before
 
