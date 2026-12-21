@@ -348,7 +348,7 @@ def test_save_presentations_overwrites_an_unreadable_store(store: Any, tmp_path:
 # -- the store seam of athenaeum#3919 (wave 0) ----------------------------------------------
 
 
-def test_load_presentations_accepts_a_store_a_path_or_the_old_keyword(
+def test_load_presentations_accepts_a_store_or_a_path(
     store: Any, tmp_path: Path
 ) -> None:
     wiki = tmp_path / "wiki"
@@ -359,10 +359,25 @@ def test_load_presentations_accepts_a_store_a_path_or_the_old_keyword(
     expected = {"i1": {"state_digest": "d", "presentation": {"job": "j"}}}
     assert load_presentations(store) == expected
     assert load_presentations(wiki) == expected
-    assert load_presentations(wiki_root=wiki) == expected
     # a path the seam refuses reads as a missing sidecar, as an unreadable one does
     inside = wiki / "sub"
     inside.mkdir()
     assert load_presentations(inside) == {}
     with pytest.raises(TypeError):
         load_presentations()
+
+
+def test_save_presentations_never_raises_on_an_unusable_store_argument() -> None:
+    """athenaeum#3919: resolving the store is inside the never-raises contract."""
+    from athenaeum.decision_presentations import save_presentations
+
+    assert (
+        save_presentations(
+            123,  # type: ignore[arg-type]
+            {},
+            {"x": {"state_digest": "d", "presentation": {}}},
+            prune=False,
+            live_ids={"x"},
+        )
+        is False
+    )

@@ -360,7 +360,7 @@ def _entries_not_after_drop(ids: list[str], ts: str) -> list[str]:
 
 
 def restore_drop(
-    store: Any, raw_root: Path, raw_ref: str, *, cache_dir: Path | str | None = None
+    store: Any, raw_ref: str, *, cache_dir: Path | str | None = None
 ) -> Path:
     """Re-queue a dropped file's content as fresh raw intake (issue
     athenaeum#2609, ``athenaeum drops restore``).
@@ -383,7 +383,7 @@ def restore_drop(
 
     Raises :class:`LookupError` when *raw_ref* was never dropped (nothing to
     restore). Writes a NEW raw-intake file under
-    ``raw_root/<raw_ref's source>/`` with a fresh
+    ``<store raw>/<raw_ref's source>/`` with a fresh
     ``<timestamp>-<uuid8>.md`` name (the same shape
     :func:`athenaeum.intake.discover_raw_files` expects) — never reuses the
     original filename, so this is unambiguously a re-QUEUE, not an in-place
@@ -394,6 +394,7 @@ def restore_drop(
         raise LookupError(f"{raw_ref!r} has no recorded drop in the store's drop ledger")
 
     source = raw_ref.split("/", 1)[0]
+    raw_dir = store.directory("raw")
     from athenaeum.storage import (
         AccessDenied,
         BackendKeyError,
@@ -410,7 +411,7 @@ def restore_drop(
     content: str | None = None
     try:
         # The ref is the one the raw file had when it was dropped, by its text alone.
-        ids = find_undo(as_ref(store, str(Path(raw_root) / raw_ref)), cache_dir=cache_dir)
+        ids = find_undo(as_ref(store, str(raw_dir / raw_ref)), cache_dir=cache_dir)
     except ValueError:
         ids = []
     ids = _entries_not_after_drop(ids, record.ts)
@@ -429,10 +430,10 @@ def restore_drop(
     content = content.replace("\r\n", "\n").replace("\r", "\n")
 
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    dest = Path(raw_root) / source / f"{stamp}-{uuid.uuid4().hex[:8]}.md"
+    dest = raw_dir / source / f"{stamp}-{uuid.uuid4().hex[:8]}.md"
     # The old write was ``Path.write_text``: a new file took the umask (mode is applied
     # before it), not the 0600 default.
-    dir_view(raw_root).files.put(
+    dir_view(raw_dir).files.put(
         f"{source}/{dest.name}", content.encode("utf-8"), expect=None, mode=0o666
     )
 

@@ -1189,7 +1189,7 @@ def _is_claimed_correction_batch(fpath: Path) -> bool:
 
 
 def _discover_raw_files_in_dir(
-    scan_dir: Path,
+    scan_view: storage.DirView,
     *,
     source: str,
     exempt_refs: Iterable[str] | None,
@@ -1211,7 +1211,7 @@ def _discover_raw_files_in_dir(
     it lives here once rather than being duplicated per call site.
     """
     files: list[RawFile] = []
-    scan_view = storage.dir_view(scan_dir)
+    scan_dir = scan_view.root
     candidates = sorted(
         {
             scan_dir / m.key.name
@@ -1474,7 +1474,7 @@ def discover_raw_files(
             continue
         files.extend(
             _discover_raw_files_in_dir(
-                source_dir,
+                storage.dir_view(source_dir),
                 source=source,
                 exempt_refs=exempt_refs,
                 raw_file_max_bytes=raw_file_max_bytes,
@@ -1505,7 +1505,7 @@ def discover_raw_files(
         for subdir in (raw_dir / name for name in sorted(raw_view.files.dirs(source))):
             files.extend(
                 _discover_raw_files_in_dir(
-                    subdir,
+                    storage.dir_view(subdir),
                     source=source,
                     exempt_refs=exempt_refs,
                     raw_file_max_bytes=raw_file_max_bytes,
@@ -1703,7 +1703,7 @@ def discover_shape_rule_extra_intake_files(
         for subdir in (raw_dir / name for name in sorted(raw_view.files.dirs(source))):
             files.extend(
                 _discover_raw_files_in_dir(
-                    subdir,
+                    storage.dir_view(subdir),
                     source=source,
                     exempt_refs=exempt_refs,
                     raw_file_max_bytes=raw_file_max_bytes,

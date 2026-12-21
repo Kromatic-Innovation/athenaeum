@@ -231,13 +231,13 @@ def _state() -> local.State:
     return local.state("decision_notify_state", cache_dir=resolve_cache_dir())
 
 
-def _load_state(wiki_root: Path) -> dict[str, Any]:
+def _load_state(wiki_key: str) -> dict[str, Any]:
     try:
         stored = _state().get()
     except (OSError, ValueError, local.LocalRefusal):
         return {}
     data = stored.value if stored is not None else None
-    entry = data.get(str(wiki_root)) if isinstance(data, dict) else None
+    entry = data.get(wiki_key) if isinstance(data, dict) else None
     return entry if isinstance(entry, dict) else {}
 
 
@@ -245,7 +245,7 @@ def _load_state(wiki_root: Path) -> dict[str, Any]:
 _SAVE_ATTEMPTS = 5
 
 
-def _save_state(wiki_root: Path, entry: dict[str, Any]) -> None:
+def _save_state(wiki_key: str, entry: dict[str, Any]) -> None:
     state = _state()
     for _attempt in range(_SAVE_ATTEMPTS):
         # Re-plan on every attempt: another repo's notifier may have written its own
@@ -260,7 +260,7 @@ def _save_state(wiki_root: Path, entry: dict[str, Any]) -> None:
             stored, data, read_failed = None, None, True
         if not isinstance(data, dict):
             data = {}
-        data[str(wiki_root)] = entry
+        data[wiki_key] = entry
         try:
             state.put(
                 data,
@@ -312,7 +312,6 @@ def maybe_notify(
     *,
     settings: NotifySettings | None = None,
     now: datetime | None = None,
-    wiki_root: storage.StoreArg | None = None,
 ) -> NotifyResult:
     """Push the digest if the user's settings and the dedupe/throttle rules allow.
 
@@ -321,8 +320,8 @@ def maybe_notify(
     """
     try:
         # Resolved inside the try: this function never raises (athenaeum#3919).
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-        wiki_root = res.store.directory("wiki", location=res.location)
+        res = storage.merge_legacy(store, kind="wiki_root")
+        wiki_key = str(res.store.directory("wiki", location=res.location))
         refuse_corpus_notify_block(config)
         cfg = settings if settings is not None else load_settings()
         if not cfg.push_enabled:
@@ -332,7 +331,7 @@ def maybe_notify(
         if in_quiet_hours(cfg.quiet_hours, local):
             return NotifyResult("quiet-hours")
 
-        state = _load_state(wiki_root)
+        state = _load_state(wiki_key)
         last_attempt = _parse_ts(state.get("last_attempt_at"))
         wait = cfg.min_interval_minutes
         if state.get("last_status") == "failed":
@@ -364,10 +363,10 @@ def maybe_notify(
             entry["last_sent_at"] = when.isoformat()
             if fire_daily:
                 entry["last_daily_date"] = local.date().isoformat()
-            _save_state(wiki_root, entry)
+            _save_state(wiki_key, entry)
             return NotifyResult("sent")
         entry["last_status"] = "failed"
-        _save_state(wiki_root, entry)
+        _save_state(wiki_key, entry)
         return NotifyResult("failed")
     except Exception as exc:  # noqa: BLE001 - a notifier must never break the tick
         log.warning("decision notify: skipped after unexpected error: %s", exc)

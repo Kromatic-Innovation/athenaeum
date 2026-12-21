@@ -1411,7 +1411,7 @@ def _list_pending_decisions_unresolved(
         framed_items.append(framed)
     decisions = framed_items
     save_presentations(
-        wiki_root,
+        wiki_arg,
         stored,
         fresh,
         prune=True,
@@ -1527,7 +1527,7 @@ def collect_unframed_decisions(
     # items"), so they stay pure read-time projections, unchanged.
     decisions += [
         retraction_to_decision(rec, resolver=resolver)
-        for rec in read_retraction_reviews(wiki_root)
+        for rec in read_retraction_reviews(wiki_arg)
     ]
     # Issue athenaeum#898: quarantined raw-intake files awaiting an operator's
     # release/leave-quarantined decision (AC 4/5).
