@@ -1050,7 +1050,7 @@ def _evaluate_ingest_trigger(
     # store, not a path, is what the backlog scan reads.
     raw_res = storage.resolve_store_arg(res.store if raw_store is None else raw_store, "raw_root")
     knowledge_dir = res.store.directory()
-    quiesce_state = read_quiesce_state(res.store)
+    quiesce_state = read_quiesce_state(knowledge_dir)
     reader = content_reader_for(knowledge_dir, config)
     backlog_files = len(
         discover_raw_files(raw_res.store, config, reader=reader, location=raw_res.location)

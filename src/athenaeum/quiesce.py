@@ -88,7 +88,6 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.config import resolve_quiesce_max_hours
 from athenaeum.storage import local
@@ -149,24 +148,18 @@ class QuiesceState:
     expires_at: datetime
 
 
-def quiesce_path(store: storage.StoreArg) -> Path:
-    """Resolve the sentinel path for the knowledge store *store* (issue athenaeum#1898).
-
-    *store* is a store, or (for callers that have not converted) the knowledge-root
-    path it stands for.
-    """
-    res = storage.resolve_store_arg(store, "knowledge_root")
-    return res.store.directory() / QUIESCE_FILENAME
+def quiesce_path(knowledge_root: Path) -> Path:
+    """Resolve the sentinel path for ``knowledge_root`` (issue athenaeum#1898)."""
+    return knowledge_root / QUIESCE_FILENAME
 
 
-def _marker(store: storage.StoreArg) -> local.Text:
+def _marker(knowledge_root: Path) -> local.Text:
     """The sentinel file, through the ``quiesce_marker`` kind (athenaeum#3257)."""
-    res = storage.resolve_store_arg(store, "knowledge_root")
-    return local.text("quiesce_marker", root=res.store.directory())
+    return local.text("quiesce_marker", root=knowledge_root)
 
 
 def read_quiesce_state(
-    store: storage.StoreArg, *, now: datetime | None = None
+    knowledge_root: Path, *, now: datetime | None = None
 ) -> QuiesceState | None:
     """Read the quiesce sentinel, or ``None`` when nothing is quiesced (issue athenaeum#1898).
 
@@ -179,7 +172,7 @@ def read_quiesce_state(
     sentinel is left on disk rather than unlinked here.
     """
     try:
-        text = _marker(store).read()
+        text = _marker(knowledge_root).read()
         data = None if text is None else json.loads(text)
     except (OSError, ValueError):
         return None
@@ -215,7 +208,7 @@ def read_quiesce_state(
 
 
 def write_quiesce(
-    store: storage.StoreArg,
+    knowledge_root: Path,
     *,
     holder: str,
     reason: str,
@@ -256,7 +249,7 @@ def write_quiesce(
 
     effective_now = now if now is not None else datetime.now(timezone.utc)
 
-    existing = read_quiesce_state(store, now=effective_now)
+    existing = read_quiesce_state(knowledge_root, now=effective_now)
     if existing is not None and existing.holder != holder and not force:
         raise QuiesceHeldByAnother(
             f"quiesce sentinel is held by {existing.holder!r} (reason: "
@@ -287,11 +280,11 @@ def write_quiesce(
         "created_at": now_iso(state.created_at),
         "expires_at": now_iso(state.expires_at),
     }
-    _marker(store).write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    _marker(knowledge_root).write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
     return state
 
 
-def release_quiesce(store: storage.StoreArg, *, holder: str, force: bool = False) -> bool:
+def release_quiesce(knowledge_root: Path, *, holder: str, force: bool = False) -> bool:
     """Remove the quiesce sentinel, if present (issue athenaeum#1898; holder
     check added issue athenaeum#1965).
 
@@ -330,8 +323,8 @@ def release_quiesce(store: storage.StoreArg, *, holder: str, force: bool = False
     explicit ``--release`` is an operator asking to clean up the file
     itself, not merely to stop it from being honored.
     """
-    path = quiesce_path(store)
-    marker = _marker(store)
+    path = quiesce_path(knowledge_root)
+    marker = _marker(knowledge_root)
     on_disk_holder: str | None = None
     try:
         text = marker.read()
@@ -355,7 +348,7 @@ def release_quiesce(store: storage.StoreArg, *, holder: str, force: bool = False
     is_contested = (
         on_disk_holder is not None
         and on_disk_holder != holder
-        and read_quiesce_state(store) is not None
+        and read_quiesce_state(knowledge_root) is not None
     )
     if is_contested and not force:
         logger.warning(
