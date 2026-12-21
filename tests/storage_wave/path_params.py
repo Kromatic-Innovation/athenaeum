@@ -41,6 +41,16 @@ is false), so no wave edits a baseline by hand:
   baselines, so a ``legacy_path`` call may become a ``directory`` call. A function new to
   every baseline fails.
 
+A fourth census, *the transition census* (athenaeum#3919), counts what is left of the
+transitional store-argument seam outside ``storage/``, per function: each parameter
+annotated ``StoreArg`` (a store or a path) as ``param:<name>``, and the calls of
+``as_store`` and ``resolve_store_arg``. Its snapshot is
+``tests/storage_wave/transition_seam_baseline.csv``. A row may never be added and a
+count may never rise; the census reaches zero when ``StoreArg`` is narrowed to
+``StorageFacade`` and ``as_store`` refuses a path::
+
+    python -m tests.storage_wave.path_params --write-transition
+
 Both the path and the legacy censuses are now empty, and so are their baselines:
 ``STRICT`` is set, so each census must match its baseline exactly. A new store-path
 parameter or legacy keyword fails; a new ``directory`` call is a visible edit to the
@@ -63,6 +73,7 @@ SRC = REPO / "src" / "athenaeum"
 BASELINE = Path(__file__).resolve().parent / "path_params_baseline.csv"
 LEGACY_BASELINE = Path(__file__).resolve().parent / "legacy_seam_baseline.csv"
 DIRECTORY_BASELINE = Path(__file__).resolve().parent / "store_directory_baseline.csv"
+TRANSITION_BASELINE = Path(__file__).resolve().parent / "transition_seam_baseline.csv"
 HEADER = ("module", "function", "parameter")
 LEGACY_HEADER = ("module", "function", "item", "count")
 DIRECTORY_HEADER = ("module", "function", "count")
@@ -96,6 +107,9 @@ DIRECTORY_CALL = "directory"
 #: is the reverse-path escape (athenaeum#3940).
 LEGACY_ALIASES = frozenset({"LegacyKnowledgeRoot", "LegacyWikiRoot", "LegacyRawRoot"})
 LEGACY_CALL = "legacy_path"
+#: The transitional annotation and calls the transition census counts (athenaeum#3919).
+TRANSITION_ALIASES = frozenset({"StoreArg"})
+TRANSITION_CALLS = ("as_store", "resolve_store_arg")
 
 Entry = tuple[str, str, str]
 LegacyEntry = tuple[str, str, str, int]
@@ -122,27 +136,31 @@ def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> li
     return names
 
 
-def _is_legacy_annotation(annotation: ast.expr | None) -> bool:
-    """Whether *annotation* names a ``Legacy*Root`` alias (quoted or not)."""
+def _is_legacy_annotation(
+    annotation: ast.expr | None, aliases: frozenset[str] = LEGACY_ALIASES
+) -> bool:
+    """Whether *annotation* names one of *aliases* (quoted or not)."""
     if annotation is None:
         return False
     for node in ast.walk(annotation):
-        if isinstance(node, ast.Name) and node.id in LEGACY_ALIASES:
+        if isinstance(node, ast.Name) and node.id in aliases:
             return True
-        if isinstance(node, ast.Attribute) and node.attr in LEGACY_ALIASES:
+        if isinstance(node, ast.Attribute) and node.attr in aliases:
             return True
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if any(alias in node.value for alias in LEGACY_ALIASES):
+            if any(alias in node.value for alias in aliases):
                 return True
     return False
 
 
-def _legacy_parameters(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
+def _legacy_parameters(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, aliases: frozenset[str] = LEGACY_ALIASES
+) -> list[str]:
     a = node.args
     return [
         x.arg
         for x in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg)
-        if x is not None and _is_legacy_annotation(x.annotation)
+        if x is not None and _is_legacy_annotation(x.annotation, aliases)
     ]
 
 
@@ -420,6 +438,54 @@ def read_legacy_baseline(path: Path = LEGACY_BASELINE) -> list[LegacyEntry]:
     return [(r[0], r[1], r[2], int(r[3])) for r in rows[1:]]
 
 
+def scan_transition_source(source: str, module: str) -> dict[tuple[str, str, str], int]:
+    """The transition-census counts of one module: ``(module, function, item) -> n``.
+
+    ``item`` is ``param:<name>`` for a parameter annotated ``StoreArg``, or the name of a
+    transitional call (``as_store``, ``resolve_store_arg``) made directly in that
+    function (a call outside any function is counted under ``<module>``).
+    """
+    counts: dict[tuple[str, str, str], int] = {}
+
+    def add(function: str, item: str) -> None:
+        key = (module, function, item)
+        counts[key] = counts.get(key, 0) + 1
+
+    def visit(body: ast.AST, prefix: str, function: str) -> None:
+        for child in ast.iter_child_nodes(body):
+            if isinstance(child, ast.ClassDef):
+                visit(child, f"{prefix}{child.name}.", function)
+            elif isinstance(child, _FUNCTIONS):
+                qualified = f"{prefix}{child.name}"
+                for name in _legacy_parameters(child, TRANSITION_ALIASES):
+                    add(qualified, f"param:{name}")
+                visit(child, f"{qualified}.", qualified)
+            else:
+                if isinstance(child, ast.Call) and _call_name(child) in TRANSITION_CALLS:
+                    add(function, str(_call_name(child)))
+                visit(child, prefix, function)
+
+    visit(ast.parse(source), "", "<module>")
+    return counts
+
+
+def transition_census(src: Path = SRC) -> list[LegacyEntry]:
+    """Every ``StoreArg`` parameter and transitional call in *src* outside ``storage/``."""
+    found: dict[tuple[str, str, str], int] = {}
+    for path in sorted(src.rglob("*.py")):
+        if path.relative_to(src).parts[0] == "storage":
+            continue
+        found.update(
+            scan_transition_source(path.read_text(encoding="utf-8"), _module_name(path, src))
+        )
+    return sorted((*key, n) for key, n in found.items())
+
+
+def read_transition_baseline(path: Path = TRANSITION_BASELINE) -> list[LegacyEntry]:
+    """The transition baseline's rows, in file order (same columns as the legacy one)."""
+    return read_legacy_baseline(path)
+
+
 def census(src: Path = SRC) -> set[Entry]:
     """Every store-path parameter in *src* outside its ``storage/`` package."""
     found: set[Entry] = set()
@@ -455,7 +521,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--write-directory", action="store_true", help="regenerate the folder census baseline CSV"
     )
+    parser.add_argument(
+        "--write-transition",
+        action="store_true",
+        help="regenerate the transition census baseline CSV",
+    )
     args = parser.parse_args(argv)
+    if args.write_transition:
+        transition = transition_census()
+        TRANSITION_BASELINE.write_text(render_legacy(transition), encoding="utf-8")
+        print(f"wrote {TRANSITION_BASELINE.relative_to(REPO)}: {len(transition)} entries")
+        return 0
     if args.write_directory:
         folders = directory_census()
         DIRECTORY_BASELINE.write_text(render_directory(folders), encoding="utf-8")
