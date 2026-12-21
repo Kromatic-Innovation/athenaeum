@@ -20,7 +20,7 @@ from athenaeum import access, cli
 from athenaeum.access import install_key, writers
 from athenaeum.access.vocab import Channel
 from athenaeum.status import format_status, status
-from athenaeum.storage import DEFAULT_ADAPTER_NAME, dir_view, local
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, as_store, dir_view, local
 
 STORE = DEFAULT_ADAPTER_NAME
 
@@ -162,7 +162,7 @@ def test_the_acts_need_manage_identities_and_a_grant_when_there_is_a_policy(
             store_root=shared,
             context=access.context.cli(),
             config=config,
-            store=tmp_path,
+            store=as_store(tmp_path),
             cache_dir=cache_a,
         )
     config["access"]["grants"].append(
@@ -175,7 +175,7 @@ def test_the_acts_need_manage_identities_and_a_grant_when_there_is_a_policy(
         store_root=shared,
         context=access.context.cli(),
         config=config,
-        store=tmp_path,
+        store=as_store(tmp_path),
         cache_dir=cache_a,
     )
 
@@ -484,13 +484,13 @@ def test_a_peer_answer_is_refused_under_a_disagreeing_local_policy_and_shown(
     _, peer = install("peer")
     config = _peer_setup(tmp_path, peer, bob_grant=False)
     answer = writers.peer_answer_honoured(
-        peer, store_id=STORE, config=config, store=tmp_path, cache_dir=tmp_path / "me"
+        peer, store_id=STORE, config=config, store=as_store(tmp_path), cache_dir=tmp_path / "me"
     )
     assert not answer.honoured
     assert answer.display == "not honoured here" == writers.NOT_HONOURED_TEXT
     config = _peer_setup(tmp_path, peer, bob_grant=True)
     answer = writers.peer_answer_honoured(
-        peer, store_id=STORE, config=config, store=tmp_path, cache_dir=tmp_path / "me"
+        peer, store_id=STORE, config=config, store=as_store(tmp_path), cache_dir=tmp_path / "me"
     )
     assert answer.honoured and answer.person == "bob"
 
@@ -507,7 +507,7 @@ def test_an_unknown_peer_or_unknown_store_or_single_user_install_is_not_honoured
         (peer, STORE, {}),
     ):
         answer = writers.peer_answer_honoured(
-            fp, store_id=store, config=cfg, store=tmp_path, cache_dir=tmp_path / "me"
+            fp, store_id=store, config=cfg, store=as_store(tmp_path), cache_dir=tmp_path / "me"
         )
         assert not answer.honoured and answer.display == "not honoured here"
 
@@ -794,7 +794,7 @@ def test_a_store_the_policy_does_not_describe_is_refused_and_nothing_is_written(
             store_root=shared,
             context=access.context.cli(),
             config=config,
-            store=tmp_path,
+            store=as_store(tmp_path),
             cache_dir=cache_a,
         )
     with pytest.raises(writers.WritersRefused, match="not described"):

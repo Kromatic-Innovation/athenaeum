@@ -217,7 +217,7 @@ def _protect_refusal(config: Mapping[str, Any] | None, location: str) -> str | N
 def startup_refusal(
     config: Mapping[str, Any] | None,
     *,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     transport: str,
     authenticated: bool,
 ) -> str | None:
@@ -253,7 +253,7 @@ def startup_refusal(
         return None
     why = "; ".join(reasons)
     if policy is None:
-        knowledge_root = storage.resolve_store_arg(store, "knowledge_root").store.directory()
+        knowledge_root = store.directory()
         return (
             "[access] refusing to start: this deployment can admit more than one "
             f"principal ({why}) and athenaeum.yaml has no access: policy. Run "

@@ -4526,7 +4526,8 @@ def ingest_resolved_merges(
         # A caller that passes no config gets the one the knowledge root has; one that
         # exists but cannot be read or parsed fails closed rather than reading as single-user.
         try:
-            config = _access.acts.load_gate_config(knowledge_root)
+            store = _store_if_its_wiki(None, merges_path.parent).store
+            config = _access.acts.load_gate_config(store)
         except Exception as exc:  # noqa: BLE001 -- fail closed: archive nothing
             log.warning(
                 "pending_merges: config under %s could not be loaded (%s: %s); "
@@ -4536,9 +4537,9 @@ def ingest_resolved_merges(
                 exc,
             )
             return 0
-    if not _access.acts.edit_permitted(
-        "ingest-merges", edit, config=config, store=knowledge_root
-    ):
+    else:
+        store = _store_if_its_wiki(None, merges_path.parent).store
+    if not _access.acts.edit_permitted("ingest-merges", edit, config=config, store=store):
         log.warning(
             "pending_merges: the recorded actor of the edits to %s may not approve; "
             "nothing archived",

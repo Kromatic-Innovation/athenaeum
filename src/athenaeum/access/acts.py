@@ -222,7 +222,7 @@ def needs_attribution(config: Mapping[str, Any] | None) -> bool:
     return not policy.is_single_owner
 
 
-def config_unusable(store: storage.StoreArg | None) -> str | None:
+def config_unusable(store: storage.StorageFacade | None) -> str | None:
     """Why the ``athenaeum.yaml`` of the store *store* names cannot be trusted, or ``None``.
 
     :func:`athenaeum.storage.load_config` falls back to defaults on a file it cannot
@@ -237,8 +237,7 @@ def config_unusable(store: storage.StoreArg | None) -> str | None:
 
     from athenaeum.storage import read_file
 
-    res = storage.resolve_store_arg(store, "knowledge_root")
-    config_file = res.store.directory() / "athenaeum.yaml"
+    config_file = store.directory() / "athenaeum.yaml"
     try:
         raw = read_file(config_file)
         if raw is None:
@@ -251,7 +250,7 @@ def config_unusable(store: storage.StoreArg | None) -> str | None:
     return None
 
 
-def load_gate_config(store: storage.StoreArg) -> dict[str, Any]:
+def load_gate_config(store: storage.StorageFacade) -> dict[str, Any]:
     """The config of the store *store* names, for an approve gate; raises when unusable.
 
     Raises :class:`ValueError` with the :func:`config_unusable` reason; the caller
@@ -262,8 +261,7 @@ def load_gate_config(store: storage.StoreArg) -> dict[str, Any]:
     reason = config_unusable(store)
     if reason is not None:
         raise ValueError(reason)
-    res = storage.resolve_store_arg(store, "knowledge_root")
-    return load_config(res.store.directory())
+    return load_config(store.directory())
 
 
 def _refused_unusable_config(reason: str) -> ActVerdict:
@@ -275,11 +273,11 @@ def _refused_unusable_config(reason: str) -> ActVerdict:
 
 def _authorizer(
     config: Mapping[str, Any] | None,
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade | None,
     cache_dir: Path | str | None,
 ) -> AccessAuthorizer:
     root = (
-        storage.resolve_store_arg(store, "knowledge_root").store.directory()
+        store.directory()
         if store is not None
         else "."
     )
@@ -291,7 +289,7 @@ def authorize(
     caller: RequestContext,
     *,
     config: Mapping[str, Any] | None,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     cache_dir: Path | str | None = None,
     decision_type: str | None = None,
 ) -> ActVerdict:
@@ -333,7 +331,7 @@ def authorize_recorded(
     actor: Mapping[str, Any] | None,
     *,
     config: Mapping[str, Any] | None,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     cache_dir: Path | str | None = None,
     decision_type: str | None = None,
 ) -> ActVerdict:
@@ -377,7 +375,7 @@ def attribute_synced_edit(
     public_key: bytes | None,
     signature: bytes | None,
     config: Mapping[str, Any] | None,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
 ) -> SyncedEdit:
     """Attribute a hand edit that arrived by sync in a separately held store.
 
@@ -420,7 +418,7 @@ def edit_permitted(
     edit: SyncedEdit | None = None,
     *,
     config: Mapping[str, Any] | None,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     cache_dir: Path | str | None = None,
 ) -> bool:
     """Whether scheduled ingestion may apply the answers a queue sidecar's edit recorded.

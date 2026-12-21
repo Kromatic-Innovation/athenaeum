@@ -450,14 +450,14 @@ class _Directory:
         return f"{principal.kind}:{principal.id}"
 
 
-def _load_directory(config: dict[str, Any] | None, store: storage.StoreArg) -> _Directory:
+def _load_directory(config: dict[str, Any] | None, store: storage.StorageFacade) -> _Directory:
     try:
         registry = load_configured_principals(store, config)
     except PrincipalsError as exc:
         raise MigrationRefused(f"the principals registry is invalid: {exc}") from exc
     emails: dict[str, list[tuple[str, bool]]] = {}
     principals_path = resolve_principals_path(
-        storage.resolve_store_arg(store, "knowledge_root").store.directory(), config
+        store.directory(), config
     )
     try:
         raw = read_file(principals_path)
@@ -583,8 +583,8 @@ def _hosts(config: dict[str, Any] | None) -> tuple[dict[str, dict[str, str]], li
 # -- pages -----------------------------------------------------------------------
 
 
-def _gather_pages(config: dict[str, Any] | None, store: storage.StoreArg) -> list[PageInfo]:
-    knowledge_root = storage.resolve_store_arg(store, "knowledge_root").store.directory()
+def _gather_pages(config: dict[str, Any] | None, store: storage.StorageFacade) -> list[PageInfo]:
+    knowledge_root = store.directory()
     locator = PageLocator(knowledge_root / "wiki", resolve_locator_surfaces(knowledge_root, config))
     pages: list[PageInfo] = []
     for key, path in locator.iter_pages():
@@ -769,7 +769,7 @@ def _declaration_for(
     return found
 
 
-def plan_migration(config: dict[str, Any] | None, store: storage.StoreArg) -> MigrationPlan:
+def plan_migration(config: dict[str, Any] | None, store: storage.StorageFacade) -> MigrationPlan:
     """Plan the migration of the store *store* names under *config*. Read-only; writes nothing."""
     existing = _section(config, "access")
     carried: dict[str, Any] = {}
@@ -799,7 +799,7 @@ def plan_migration(config: dict[str, Any] | None, store: storage.StoreArg) -> Mi
             + "; a policy written from the environment would depend on where the command "
             "ran. Write the audience the server runs with to serve.audience and re-run"
         )
-    knowledge_root = storage.resolve_store_arg(store, "knowledge_root").store.directory()
+    knowledge_root = store.directory()
     directory = _load_directory(config, store)
     identities, unmapped = _map_identities(config, directory)
     hosts, read_only_clients = _hosts(config)
@@ -1263,7 +1263,7 @@ def _merged_config_text(
 def apply_migration(
     plan: MigrationPlan,
     config: dict[str, Any] | None,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     *,
     cache_dir: Path | None = None,
 ) -> ApplyResult:
@@ -1277,7 +1277,7 @@ def apply_migration(
         raise MigrationRefused("there is nothing to migrate")
     if not plan.check.ok:
         raise MigrationRefused("the read-set check failed; a page would become readable")
-    knowledge_root = storage.resolve_store_arg(store, "knowledge_root").store.directory()
+    knowledge_root = store.directory()
     previous = local.read_config(knowledge_root)
     new_text = _merged_config_text(previous, plan.block, plan.adapters)
     record_id = (
@@ -1347,7 +1347,7 @@ def apply_migration(
 
 
 def _verify_applied(
-    plan: MigrationPlan, new_config: dict[str, Any] | None, store: storage.StoreArg
+    plan: MigrationPlan, new_config: dict[str, Any] | None, store: storage.StorageFacade
 ) -> None:
     """Check what the apply actually produced, not what the plan said it would.
 
@@ -1357,7 +1357,7 @@ def _verify_applied(
     config) as the before set and the written policy over that layout as the after set.
     Raises :class:`MigrationRefused` when the block does not compile or any page widens.
     """
-    knowledge_root = storage.resolve_store_arg(store, "knowledge_root").store.directory()
+    knowledge_root = store.directory()
     text = local.read_config(knowledge_root)
     try:
         written = yaml.safe_load(text or "")
