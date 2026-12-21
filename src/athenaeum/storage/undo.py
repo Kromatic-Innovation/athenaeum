@@ -87,6 +87,7 @@ __all__ = [
     "UndoError",
     "UndoFiled",
     "find_undo",
+    "find_undo_for_path",
     "forget_undo",
     "forget_undo_for",
     "purge_undo",
@@ -425,16 +426,21 @@ def put_undo_for_path(
     *,
     cache_dir: Path | str | None = None,
     now: float | None = None,
+    refuse_outside: bool = False,
 ) -> str:
     """Copy the file at the absolute *path* into the undo area and return the entry id.
 
     Through :func:`put_undo` when a namespace of *store* owns the path (the copy is read
     through the facade and keeps its reference), through :func:`put_undo_file` when none
-    does (a store's own root).
+    does (a store's own root). With *refuse_outside*, a path no namespace of *store*
+    owns raises ``ValueError`` instead and nothing is copied: the caller keeps the file
+    (athenaeum#3919).
     """
     try:
         ref = store.ref_for_path(path)
     except ValueError:
+        if refuse_outside:
+            raise
         return put_undo_file(path, cache_dir=cache_dir, now=now)
     return put_undo(store, ref, cache_dir=cache_dir, now=now)
 
@@ -489,6 +495,16 @@ def find_undo(ref: Ref, *, cache_dir: Path | str | None = None) -> list[str]:
         }:
             found.append(undo_id)
     return found
+
+
+def find_undo_for_path(
+    store: StorageFacade, path: Path | str, *, cache_dir: Path | str | None = None
+) -> list[str]:
+    """:func:`find_undo` for the reference *store* gives the absolute *path*, by its text.
+
+    Raises ``ValueError`` for a path no namespace of *store* owns (athenaeum#3919).
+    """
+    return find_undo(store.ref_for_path(path), cache_dir=cache_dir)
 
 
 def read_undo(undo_id: str, *, cache_dir: Path | str | None = None) -> bytes:

@@ -157,6 +157,41 @@ def test_a_file_in_no_namespace_is_copied_by_path_and_restored_there(
         undo.put_undo_file(root / "absent.md", cache_dir=cache)
 
 
+@pytest.mark.parametrize("history", ["git", "none"])
+def test_a_store_file_named_by_its_path_is_copied_and_found_by_that_path(
+    tmp_path: Path, history: str
+) -> None:
+    """``put_undo_for_path`` / ``find_undo_for_path`` take the place of ``as_ref(path)``
+    for a file named by its path (athenaeum#3919)."""
+    store, root, cache = _open(tmp_path, history)
+    ref = Ref("raw", "auto-memory/proj/a.md")
+    store.put(ref, SECRET)
+    path = root / "raw" / "auto-memory" / "proj" / "a.md"
+
+    undo_id = undo.put_undo_for_path(store, path, cache_dir=cache, now=NOW, refuse_outside=True)
+
+    assert undo.find_undo_for_path(store, path, cache_dir=cache) == [undo_id]
+    assert undo.read_undo(undo_id, cache_dir=cache) == SECRET
+
+
+@pytest.mark.parametrize("history", ["git", "none"])
+def test_refuse_outside_copies_nothing_for_a_path_no_namespace_owns(
+    tmp_path: Path, history: str
+) -> None:
+    store, root, cache = _open(tmp_path, history)
+    loose = root / "loose-page.md"
+    loose.write_bytes(SECRET)
+
+    with pytest.raises(ValueError):
+        undo.put_undo_for_path(store, loose, cache_dir=cache, refuse_outside=True)
+    with pytest.raises(ValueError):
+        undo.find_undo_for_path(store, loose, cache_dir=cache)
+    assert _files_with(_area_dir(cache), SECRET) == []
+    # Without it, the file is copied by its path as before.
+    assert undo.put_undo_for_path(store, loose, cache_dir=cache, now=NOW)
+    assert len(_files_with(_area_dir(cache), SECRET)) == 1
+
+
 # -- location, modes, and never in the store --------------------------------------------
 
 

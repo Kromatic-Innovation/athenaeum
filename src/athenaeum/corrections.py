@@ -166,7 +166,7 @@ from athenaeum.storage import (
     location_for_class,
     note_discard,
     open_store,
-    put_undo,
+    put_undo_for_path,
     read_file,
     remove_file,
     repository,
@@ -3975,7 +3975,7 @@ def _put_batch_undo_copy(
         facade = store
     else:
         facade = knowledge_store
-    put_undo(facade, storage.as_ref(facade, batch_path), cache_dir=cache_dir)
+    put_undo_for_path(facade, batch_path, cache_dir=cache_dir, refuse_outside=True)
 
 
 # One undo copy per object this operation replaces: the explicit copy filed below is

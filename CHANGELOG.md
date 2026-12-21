@@ -85,6 +85,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- **BREAKING:** `storage.as_ref(store, ref)` takes only a `Ref`; a path raises `TypeError` naming the replacement (athenaeum#3919). Name store content with `store.<namespace>.ref(name)`, or copy a file named by its path into the undo area with `storage.put_undo_for_path` and find its entries with `storage.find_undo_for_path`.
 - **BREAKING:** the transitional store-argument seam is smaller (athenaeum#3919). `athenaeum.storage` no longer exports `merge_legacy`, `legacy_path` or the `LegacyKnowledgeRoot` / `LegacyWikiRoot` / `LegacyRawRoot` keyword types: no function takes a legacy keyword any more. Pass the store, or resolve a path with `storage.resolve_store_arg(<path>, <kind>)`, and read a folder with `StorageFacade.directory()`.
 - **BREAKING:** public functions that took a path for store content now take a store, a view or a resolved store (athenaeum#3919):
   - `raw_screening.register_raw_root(store, raw)` and `raw_screening.screen_raw_intake(..., raw=None)`: the run's raw root is a `storage.Resolved` (from `storage.resolve_store_arg(<raw root>, "raw_root")`); the keyword `raw_root=` is now `raw=`.
@@ -101,6 +102,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
+- `storage.find_undo_for_path(store, path)` lists the undo entries of a file named by its path, and `storage.put_undo_for_path(..., refuse_outside=True)` raises `ValueError` for a path no namespace of the store owns instead of copying it by path (athenaeum#3919).
 - `athenaeum.storage.owns_path(store, path)` answers whether a store has a place for an operator-named path, and `storage.place_file` takes `store=` to write through a store the caller opened (athenaeum#3919).
 
 ## [0.36.0] - 2026-12-19

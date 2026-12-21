@@ -322,13 +322,13 @@ def quarantine_raw_file(store: Any, raw: Any, *, cache_dir: Path | str | None = 
     after — see that call site's own comment — so that a failure here never leaves the
     ledger claiming a quarantine that did not happen.
     """
-    from athenaeum.storage import as_ref, dir_view, put_undo, undo_operation
+    from athenaeum.storage import dir_view, put_undo_for_path, undo_operation
 
     source = dir_view(raw.path.parent).files
     # One operation: the explicit copy (in the caller's cache directory) is the delete's
     # undo copy, so the storage layer does not file a second one (athenaeum#3790).
     with undo_operation():
-        undo_id = put_undo(store, as_ref(store, str(raw.path)), cache_dir=cache_dir)
+        undo_id = put_undo_for_path(store, raw.path, cache_dir=cache_dir, refuse_outside=True)
         source.delete(raw.path.name)
     return undo_id
 
@@ -399,9 +399,8 @@ def restore_drop(
         AccessDenied,
         BackendKeyError,
         UndoError,
-        as_ref,
         dir_view,
-        find_undo,
+        find_undo_for_path,
         local,
         read_undo,
     )
@@ -411,7 +410,7 @@ def restore_drop(
     content: str | None = None
     try:
         # The ref is the one the raw file had when it was dropped, by its text alone.
-        ids = find_undo(as_ref(store, str(raw_dir / raw_ref)), cache_dir=cache_dir)
+        ids = find_undo_for_path(store, raw_dir / raw_ref, cache_dir=cache_dir)
     except ValueError:
         ids = []
     ids = _entries_not_after_drop(ids, record.ts)

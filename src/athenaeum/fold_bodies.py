@@ -27,7 +27,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.config import resolve_undo_window_days
-from athenaeum.storage import UndoError, load_config, open_facade, put_undo, restore_undo
+from athenaeum.storage import (
+    UndoError,
+    load_config,
+    open_facade,
+    put_undo,
+    put_undo_for_path,
+    restore_undo,
+)
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -92,14 +99,13 @@ def stash_page(
     try:
         opened = _open(store, cache_dir)
         # A page of the wiki is named by its place under it, which the store accepts
-        # directly; only a path outside the wiki still goes through the path token
-        # (athenaeum#3919).
+        # directly; a path outside the wiki is mapped by the undo area, which refuses
+        # one no namespace owns (athenaeum#3919).
         absolute = Path(page_path).absolute()
         if absolute.parent == store.directory() / "wiki":
             ref = getattr(opened, namespace).ref(absolute.name)
-        else:
-            ref = opened.ref_for_path(absolute)
-        return put_undo(opened, ref, cache_dir=cache_dir)
+            return put_undo(opened, ref, cache_dir=cache_dir)
+        return put_undo_for_path(opened, absolute, cache_dir=cache_dir, refuse_outside=True)
     except Exception as exc:
         raise FoldBodyUndoError(
             f"could not write the undo copy of {Path(page_path).name} "

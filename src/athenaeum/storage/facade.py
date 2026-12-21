@@ -1330,15 +1330,21 @@ def _detached_facade(directory: Path, layout: Mapping[str, NamespaceLayout]) -> 
     )
 
 
-def as_ref(store: StorageFacade, ref_or_path: Ref | str | os.PathLike[str]) -> Ref:
-    """A :class:`Ref` unchanged, or ``store.ref_for_path(path)`` of a path.
+def as_ref(store: StorageFacade, ref: Ref) -> Ref:
+    """*ref* unchanged; a path raises ``TypeError`` (athenaeum#3919).
 
-    Transitional, like :func:`as_store`: the final child issue of the plan
-    (athenaeum#3275) makes this refuse a path.
+    Code outside the storage package names store content by a store and a name: a
+    :class:`Ref` from ``store.<namespace>.ref(name)``. The undo area takes a file named
+    by its path through :func:`athenaeum.storage.put_undo_for_path` and
+    :func:`athenaeum.storage.find_undo_for_path`.
     """
-    if isinstance(ref_or_path, Ref):
-        return ref_or_path
-    return store.ref_for_path(ref_or_path)
+    if isinstance(ref, Ref):
+        return ref
+    raise TypeError(
+        f"as_ref takes a Ref, not {type(ref).__name__} {ref!r}: name store content with "
+        "store.<namespace>.ref(name), or copy a file named by its path into the undo area "
+        "with storage.put_undo_for_path / storage.find_undo_for_path (athenaeum#3919)"
+    )
 
 
 def owns_path(store: StorageFacade, path: str | os.PathLike[str]) -> bool:

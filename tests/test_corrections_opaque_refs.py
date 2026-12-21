@@ -156,7 +156,7 @@ def test_duplicate_handoff_guard_works_on_refs(
 
     # The undo copy cannot be written (athenaeum#3618), so retirement keeps the batch and
     # it is carried over to the next run.
-    monkeypatch.setattr(corrections, "put_undo", no_undo)
+    monkeypatch.setattr(corrections, "put_undo_for_path", no_undo)
     _phase(tmp_path, wiki, raw, content_reader=content_reader)
     assert (raw / SUBMITTER / f"{BATCH_ID}.jsonl").exists()
     _phase(tmp_path, wiki, raw, content_reader=content_reader)
