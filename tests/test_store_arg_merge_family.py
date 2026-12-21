@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import clusters, dedupe, entity_rename, merge, wiki_dedupe
+from athenaeum import clusters, dedupe, entity_rename, merge, storage, wiki_dedupe
 from athenaeum import pending_merges as pm
 from athenaeum._cmd_merges import _resolve_page_by_uid, _resolve_wiki_page
 from athenaeum.cluster_comparator import run_cluster_comparator
@@ -165,7 +165,7 @@ def test_pending_merges_lookups(store: Any, wiki: Path) -> None:
     assert pm._find_git_repo(store) is None
     subprocess.run(["git", "init", "-q", str(wiki.parent)], check=True)
     assert pm._find_git_repo(store) == wiki.parent.resolve()
-    assert pm._list_files(wiki, recursive=False) == sorted([target, src])
+    assert pm._list_files(storage.dir_view(wiki), recursive=False) == sorted([target, src])
 
 
 def test_pending_merges_rewrite_and_resolve(store: Any, wiki: Path) -> None:

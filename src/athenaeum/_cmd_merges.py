@@ -171,7 +171,7 @@ def _resolve_page_by_uid(store: StorageFacade, ref: str) -> list[Path]:
     try:
         matches = [
             m
-            for m in _list_files(wiki_root, recursive=False)
+            for m in _list_files(storage.dir_view(wiki_root), recursive=False)
             if fnmatch.fnmatchcase(m.name, f"{ref}-*.md")
         ]
     except (OSError, local.LocalRefusal, BackendKeyError):

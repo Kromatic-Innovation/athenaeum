@@ -465,23 +465,23 @@ class TestPageProbeFailsClosed:
     def test_a_local_refusal_counts_as_present(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum import store_links
+        from athenaeum import storage, store_links
         from athenaeum.storage import local
 
         self._refusing(monkeypatch, local.LocalRefusal("refused"))
-        assert store_links._page_present(tmp_path, "secret.md") is True
+        assert store_links._page_present(lambda: storage.dir_view(tmp_path), "secret.md") is True
 
     def test_access_denied_propagates(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from athenaeum import store_links
+        from athenaeum import storage, store_links
         from athenaeum.storage import AccessDenied
 
         self._refusing(monkeypatch, AccessDenied("read", "vault", "no"))
         with pytest.raises(AccessDenied):
-            store_links._page_present(tmp_path, "secret.md")
+            store_links._page_present(lambda: storage.dir_view(tmp_path), "secret.md")
 
     def test_a_missing_page_is_absent(self, tmp_path: Path) -> None:
-        from athenaeum import store_links
+        from athenaeum import storage, store_links
 
-        assert store_links._page_present(tmp_path, "nothing.md") is False
+        assert store_links._page_present(lambda: storage.dir_view(tmp_path), "nothing.md") is False

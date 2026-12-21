@@ -498,7 +498,7 @@ def apply_contact_record_repair(
     # guard against), so this worklist — built once, before any action ran
     # — still covers every record that could have one once they are done.
     for record_path in plan.orphan_fact_entry_paths:
-        view, name = _record_view(root, record_path)
+        view, name = _record_view(dir_view(root), record_path)
         for attempt in range(_MAX_RETRIES):
             try:
                 found = view.pages.meta(name)
@@ -537,13 +537,13 @@ def apply_contact_record_repair(
     return result
 
 
-def _record_view(root: Path, record_path: Path) -> tuple[DirView, str]:
+def _record_view(view: DirView, record_path: Path) -> tuple[DirView, str]:
     """The directory view and the page name that address *record_path*.
 
-    A record inside *root* is addressed relative to it; one outside (a plan built over
+    A record inside *view*'s root is addressed relative to it; one outside (a plan built over
     another root) by its own directory.
     """
     try:
-        return dir_view(root), record_path.relative_to(root).as_posix()
+        return view, record_path.relative_to(view.root).as_posix()
     except ValueError:
         return dir_view(record_path.parent), record_path.name
