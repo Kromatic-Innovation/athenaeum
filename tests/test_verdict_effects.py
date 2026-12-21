@@ -155,7 +155,7 @@ class TestEF1PublicAPIShape:
             "page_a",
             "page_b",
             "outcome",
-            "wiki_root",
+            "store",
             "path_a",
             "path_b",
             "config",
@@ -226,7 +226,7 @@ class TestEF1PublicAPIShape:
     def test_none_verdict_raises_value_error_not_silent_noop(self, tmp_path: Path) -> None:
         outcome = _outcome(None, reason="llm-unavailable")
         with pytest.raises(ValueError, match="unavailable"):
-            apply_verdict_effect(_page("a"), _page("b"), outcome, wiki_root=tmp_path)
+            apply_verdict_effect(_page("a"), _page("b"), outcome, store=tmp_path)
 
 
 # ---------------------------------------------------------------------------
@@ -311,7 +311,7 @@ class TestEF3DuplicateEvidence:
         page_a = _page("alpha", body="x")
         page_b = _page("beta", body="y")
         outcome = _outcome(VERDICT_DUPLICATE, widened_coords={})
-        path = write_fold_evidence(page_a, page_b, outcome, wiki_root=wiki_root)
+        path = write_fold_evidence(page_a, page_b, outcome, store=wiki_root)
         pair_key = make_pair_key("alpha", "beta")
         assert path == wiki_root / FOLD_EVIDENCE_DIRNAME / f"{pair_key}.md"
         assert path.is_file()

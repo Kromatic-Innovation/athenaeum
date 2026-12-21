@@ -231,9 +231,9 @@ def test_run_skips_the_phase_instead_of_refusing(tmp_path: Path, content_reader)
     batch = root / "raw" / "delivery-monitor" / "20260806T140211Z-9f3ac1d2.jsonl"
     batch_before = batch.read_bytes()
     summary = run_correction_phase(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        knowledge_store=root,
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=_old_config(),
         escalate_one=lambda _r, _o: False,
@@ -251,9 +251,9 @@ def test_run_skip_logs_one_warning_with_the_replacement(
     root = _batch_root(tmp_path)
     with caplog.at_level("WARNING", logger="athenaeum.corrections"):
         run_correction_phase(
-            raw_root=root / "raw",
-            wiki_root=root / "wiki",
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=root / "wiki",
+            knowledge_store=root,
             index=load_entity_index(root / "wiki", reader=content_reader),
             config=_old_config(),
             escalate_one=lambda _r, _o: False,
@@ -267,7 +267,7 @@ def test_trust_dryrun_refuses_too(tmp_path: Path) -> None:
     root = _batch_root(tmp_path)
     with pytest.raises(RemovedCorrectionsConfigError):
         run_trust_dryrun(
-            raw_root=root / "raw", wiki_root=root / "wiki", knowledge_root=root,
+            raw_store=root / "raw", wiki_store=root / "wiki", knowledge_store=root,
             config=_old_config(),
         )
 
@@ -275,9 +275,9 @@ def test_trust_dryrun_refuses_too(tmp_path: Path) -> None:
 def test_run_with_replacement_config_applies(tmp_path: Path, content_reader) -> None:
     root = _batch_root(tmp_path)
     summary = run_correction_phase(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        knowledge_store=root,
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=_pasted_config(),
         escalate_one=lambda _r, _o: False,

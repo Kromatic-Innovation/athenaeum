@@ -125,9 +125,9 @@ def corrections(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     def go() -> None:
         with acting_as(_caller()):
             run_correction_phase(
-                raw_root=root / RAW,
-                wiki_root=root / WIKI,
-                knowledge_root=root,
+                raw_store=root / RAW,
+                wiki_store=root / WIKI,
+                knowledge_store=root,
                 index=load_entity_index(root / WIKI, reader=content_reader_for(root, config)),
                 config=config,
                 escalate_one=lambda *_: False,

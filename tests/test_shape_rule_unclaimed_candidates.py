@@ -129,9 +129,9 @@ class TestDefaultBehaviourByteForByte:
         store_a = store_at(root_a)
         self._seed_backlog(root_a)
         run_intake_audit(
-            raw_root=root_a / "raw",
-            wiki_root=root_a / "wiki",
-            knowledge_root=root_a,
+            raw_store=root_a / "raw",
+            wiki_store=root_a / "wiki",
+            knowledge_store=root_a,
             store=store_a,
         )
         pending_a = (root_a / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
@@ -146,9 +146,9 @@ class TestDefaultBehaviourByteForByte:
         shape_summary = _run_shape_rules(root_b, content_reader=content_reader, store=store_b)
         assert shape_summary["files_evaluated"] == 0  # no rules -> early return
         run_intake_audit(
-            raw_root=root_b / "raw",
-            wiki_root=root_b / "wiki",
-            knowledge_root=root_b,
+            raw_store=root_b / "raw",
+            wiki_store=root_b / "wiki",
+            knowledge_store=root_b,
             store=store_b,
         )
         pending_b = (root_b / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
@@ -316,9 +316,9 @@ class TestDispositionedFileNotReRaised:
         # Mirrors `librarian.run`'s phase order: shape rules, THEN intake
         # audit, in the same run.
         audit_summary = run_intake_audit(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=tmp_path / "wiki",
+            knowledge_store=tmp_path,
             store=store,
         )
         assert audit_summary["unclaimed_files"] == 0
@@ -347,9 +347,9 @@ class TestDispositionedFileNotReRaised:
 
         _run_shape_rules(tmp_path, content_reader=content_reader, store=store)
         audit_summary = run_intake_audit(
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=tmp_path / "wiki",
+            knowledge_store=tmp_path,
             store=store,
         )
         assert audit_summary["unclaimed_files"] == 1

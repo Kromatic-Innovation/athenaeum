@@ -88,8 +88,8 @@ from athenaeum.storage import (
     StoreArg,
     dir_view,
     local,
-    merge_legacy,
     read_file,
+    resolve_store_arg,
 )
 from athenaeum.transcript_verify import (
     BackfillClassification,
@@ -408,22 +408,21 @@ def ledger_wiki_arg(res: Resolved, wiki: Path) -> StoreArg:
     return wiki
 
 
-def ledger_dir(store: StoreArg | None = None, *, wiki_root: StoreArg | None = None) -> Path:
-    res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = res.store.directory("wiki", location=res.location)
-    return Path(wiki_root) / RECEIPTS_DIRNAME
+def ledger_dir(store: StoreArg | None = None) -> Path:
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = resolve_store_arg(store, "wiki_root")
+    return Path(res.store.directory("wiki", location=res.location)) / RECEIPTS_DIRNAME
 
 
 def partition_path(
     store: StoreArg | None = None,
     month: str = _MISSING,
-    *,
-    wiki_root: StoreArg | None = None,
 ) -> Path:
     """Live partition path for ``month`` (``"YYYY-MM"``)."""
     if month is _MISSING:
         raise TypeError("partition_path() missing required argument: 'month'")
-    return ledger_dir(store, wiki_root=wiki_root) / f"{month}.jsonl"
+    return ledger_dir(store) / f"{month}.jsonl"
 
 
 #: What a degrading ledger read swallows: the old ``OSError`` plus the storage
@@ -434,10 +433,8 @@ _LEDGER_READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
 def read_ledger_bytes(
     store: StoreArg | None = None,
     name: str = _MISSING,
-    *,
-    wiki_root: StoreArg | None = None,
 ) -> bytes | None:
-    """The ledger file *name* (relative to *wiki_root*) as bytes.
+    """The ledger file *name* (relative to the wiki) as bytes.
 
     ``None`` when there is no such file or it cannot be read. The receipts ledger is
     sealed by PHYSICAL line range, so it is read and appended through the
@@ -445,15 +442,15 @@ def read_ledger_bytes(
     """
     if name is _MISSING:
         raise TypeError("read_ledger_bytes() missing required argument: 'name'")
-    if store is None and wiki_root is None:
+    if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     try:
-        res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        res = resolve_store_arg(store, "wiki_root")
     except TypeError:  # an unusable store argument reads as an unreadable ledger
         return None
-    wiki_root = res.store.directory("wiki", location=res.location)
+    wiki_dir = res.store.directory("wiki", location=res.location)
     try:
-        return dir_view(wiki_root).files.read(name)
+        return dir_view(wiki_dir).files.read(name)
     except _LEDGER_READ_ERRORS:
         return None
 
@@ -461,34 +458,32 @@ def read_ledger_bytes(
 def list_ledger_names(
     store: StoreArg | None = None,
     dirname: str = _MISSING,
-    *,
-    wiki_root: StoreArg | None = None,
 ) -> list[str]:
-    """Names (relative to *wiki_root*) of the ``*.jsonl`` files directly in *dirname*, sorted."""
+    """Names (relative to the wiki) of the ``*.jsonl`` files directly in *dirname*, sorted."""
     if dirname is _MISSING:
         raise TypeError("list_ledger_names() missing required argument: 'dirname'")
-    if store is None and wiki_root is None:
+    if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     try:
-        res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        res = resolve_store_arg(store, "wiki_root")
     except TypeError:  # an unusable store argument lists as an unreadable ledger
         return []
-    wiki_root = res.store.directory("wiki", location=res.location)
+    wiki_dir = res.store.directory("wiki", location=res.location)
     try:
-        metas = dir_view(wiki_root).files.list(f"{dirname}/", recursive=False, pattern="*.jsonl")
+        metas = dir_view(wiki_dir).files.list(f"{dirname}/", recursive=False, pattern="*.jsonl")
     except _LEDGER_READ_ERRORS:
         return []
     return sorted(meta.key.name for meta in metas)
 
 
-def append_ledger_bytes(wiki_root: StoreArg, name: str, data: bytes) -> None:
+def append_ledger_bytes(store: StoreArg, name: str, data: bytes) -> None:
     """Append *data* to the ledger file *name* exactly as given, durably (``0644`` when new)."""
-    res = merge_legacy(wiki_root, kind="wiki_root")
+    res = resolve_store_arg(store, "wiki_root")
     dir_view(res.store.directory("wiki", location=res.location)).files.append(name, data)
 
 
-def _read_jsonl_tolerant(wiki_root: StoreArg, name: str) -> list[dict[str, Any]]:
-    raw = read_ledger_bytes(wiki_root, name)
+def _read_jsonl_tolerant(store: StoreArg, name: str) -> list[dict[str, Any]]:
+    raw = read_ledger_bytes(store, name)
     if raw is None:
         return []
     return _parse_jsonl_text(raw.decode("utf-8"))
@@ -627,8 +622,8 @@ class ReceiptRun:
     from this one.
     """
 
-    def __init__(self, wiki_root: StoreArg, *, config: dict[str, Any] | None = None) -> None:
-        res = merge_legacy(wiki_root, kind="wiki_root")
+    def __init__(self, store: StoreArg, *, config: dict[str, Any] | None = None) -> None:
+        res = resolve_store_arg(store, "wiki_root")
         self.wiki_root = res.store.directory("wiki", location=res.location)
         wiki = ledger_wiki_arg(res, self.wiki_root)
         self._by_digest: dict[tuple[str, str], list[ReceiptEntry]] = {}
@@ -703,7 +698,7 @@ class ReceiptRun:
 
 
 def append_receipt(
-    wiki_root: StoreArg,
+    store: StoreArg,
     entry: ReceiptEntry,
     *,
     lock: RunLock,
@@ -732,7 +727,7 @@ def append_receipt(
     """
     _require_lock(lock)
     month = entry.recorded_at[:7] if entry.recorded_at else now_iso()[:7]
-    res = merge_legacy(wiki_root, kind="wiki_root")
+    res = resolve_store_arg(store, "wiki_root")
     wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
     path = partition_path(wiki, month)
 
@@ -757,17 +752,16 @@ def append_receipt(
     return path
 
 
-
 # ---------------------------------------------------------------------------
 # Reader — all partitions, lookup by (origin_scope, memory_digest)
 # ---------------------------------------------------------------------------
 
 
-def iter_receipts(
-    store: StoreArg | None = None, *, wiki_root: StoreArg | None = None
-) -> list[ReceiptEntry]:
+def iter_receipts(store: StoreArg | None = None) -> list[ReceiptEntry]:
     """Every receipt across every monthly partition."""
-    res = merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = resolve_store_arg(store, "wiki_root")
     wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
     out: list[ReceiptEntry] = []
     for name in list_ledger_names(wiki, RECEIPTS_DIRNAME):
@@ -777,7 +771,7 @@ def iter_receipts(
 
 
 def lookup_receipt(
-    wiki_root: StoreArg,
+    store: StoreArg,
     origin_scope: str,
     digest: str,
     *,
@@ -800,7 +794,7 @@ def lookup_receipt(
     """
     candidates = [
         r
-        for r in iter_receipts(wiki_root)
+        for r in iter_receipts(store)
         if r.origin_scope == origin_scope and r.memory_digest == digest
     ]
     if origin_session_id is not None:
@@ -918,7 +912,7 @@ def attest_user_stated_records(
 
 
 def write_receipt_for_origin(
-    wiki_root: StoreArg,
+    store: StoreArg,
     *,
     origin_scope: str,
     origin_session_id: str | None,
@@ -977,7 +971,7 @@ def write_receipt_for_origin(
     digest = memory_digest(claim)
     wiki: StoreArg | None = None
     if run is None:
-        res = merge_legacy(wiki_root, kind="wiki_root")
+        res = resolve_store_arg(store, "wiki_root")
         wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
         run = ReceiptRun(wiki)
 
@@ -1011,13 +1005,11 @@ def write_receipt_for_origin(
     transcript_origin_kind: str | None = None
     witness_outcome: witness_attestation.AttestationOutcome | None = None
     if classification.channel == "user-stated":
-        witness_outcome, utterance_digest, transcript_origin_kind = (
-            attest_user_stated_records(
-                snap.records,
-                origin_session_id=origin_session_id,
-                claim=claim,
-                index=run.attestation_index,
-            )
+        witness_outcome, utterance_digest, transcript_origin_kind = attest_user_stated_records(
+            snap.records,
+            origin_session_id=origin_session_id,
+            claim=claim,
+            index=run.attestation_index,
         )
         if witness_outcome is not None and witness_outcome.hit:
             final_channel = "witnessed"
@@ -1060,9 +1052,7 @@ def write_receipt_for_origin(
         ),
         witness_paste=witness_outcome.witness_paste if witness_outcome is not None else None,
     )
-    append_receipt(
-        wiki if wiki is not None else wiki_root, entry, lock=lock, sealer=sealer, run=run
-    )
+    append_receipt(wiki if wiki is not None else store, entry, lock=lock, sealer=sealer, run=run)
     return entry
 
 
@@ -1170,9 +1160,7 @@ def transcript_path_for(
     return root / origin_scope / f"{origin_session_id}.jsonl"
 
 
-def _persist_witnessed_source(
-    am: AutoMemoryFile, entry: ReceiptEntry, *, lock: RunLock
-) -> bool:
+def _persist_witnessed_source(am: AutoMemoryFile, entry: ReceiptEntry, *, lock: RunLock) -> bool:
     """Write the ``witnessed`` source rewrite back onto *am*'s own file.
 
     Issue athenaeum#2159. :func:`write_receipts_for_files` is the natural
@@ -1207,7 +1195,7 @@ def _persist_witnessed_source(
 
 
 def write_receipts_for_files(
-    wiki_root: StoreArg,
+    store: StoreArg,
     files: Sequence[AutoMemoryFile],
     *,
     config: dict[str, Any] | None,
@@ -1250,9 +1238,7 @@ def write_receipts_for_files(
     if not resolve_transcript_receipts_enabled(config):
         # Nothing is examined on this path (not even a stat() per file), so
         # every file counts as skipped for exactly one reason.
-        return ReceiptsRunStats(
-            files_seen=len(files), skipped_flag_off=len(files), flag_off=True
-        )
+        return ReceiptsRunStats(files_seen=len(files), skipped_flag_off=len(files), flag_off=True)
     processed = 0
     no_origin = 0
     transcript_missing = 0
@@ -1262,7 +1248,7 @@ def write_receipts_for_files(
     # ONE receipt-ledger read AND (when the flag is on) ONE witness-ledger
     # read for the WHOLE run (athenaeum#2048 / athenaeum#2158) — never
     # rebuilt per file below.
-    res = merge_legacy(wiki_root, kind="wiki_root")
+    res = resolve_store_arg(store, "wiki_root")
     wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
     run = ReceiptRun(wiki, config=config)
     for am in files:
@@ -1275,9 +1261,7 @@ def write_receipts_for_files(
         # athenaeum#2048 per-run read budget is unchanged (pinned by
         # tests/test_transcript_receipts.py::TestRunReadBudget).
         transcript_present = local.probe(
-            transcript_path_for(
-                am.origin_scope, am.origin_session_id, projects_root=projects_root
-            )
+            transcript_path_for(am.origin_scope, am.origin_session_id, projects_root=projects_root)
         ).is_file
         entry = write_receipt_for_origin(
             wiki,
@@ -1341,7 +1325,7 @@ def classify_for_correct_gate(
     claim: str,
     *,
     projects_root: Path | None = None,
-    wiki_root: StoreArg | None = None,
+    store: StoreArg | None = None,
     receipts_enabled: bool = False,
 ) -> tuple[bool, str]:
     """The receipt-aware half of ``resolutions._transcript_authorizes_correct``.
@@ -1372,7 +1356,7 @@ def classify_for_correct_gate(
     no receipt and no transcript still refuses, because neither this
     function nor its caller ever looks at that field).
 
-    With ``receipts_enabled=False`` (the default) or ``wiki_root=None``, no
+    With ``receipts_enabled=False`` (the default) or ``store=None``, no
     receipt lookup happens at all and the return is byte-identical to
     athenaeum#752's original ``_transcript_authorizes_correct`` body.
 
@@ -1391,8 +1375,8 @@ def classify_for_correct_gate(
     """
     receipt: ReceiptEntry | None = None
     digest = memory_digest(claim)
-    if receipts_enabled and wiki_root is not None:
-        res = merge_legacy(wiki_root, kind="wiki_root")
+    if receipts_enabled and store is not None:
+        res = resolve_store_arg(store, "wiki_root")
         wiki = ledger_wiki_arg(res, res.store.directory("wiki", location=res.location))
         receipt = lookup_receipt(wiki, origin_scope, digest, origin_session_id=origin_session_id)
 

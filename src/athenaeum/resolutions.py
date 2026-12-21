@@ -803,7 +803,7 @@ def resolve_auto_apply_threshold_for(
     config: dict[str, Any] | None,
     action: str,
     *,
-    wiki_root: storage.StoreArg | None = None,
+    store: storage.StoreArg | None = None,
     as_of: str | None = None,
 ) -> float | None:
     """Resolve the auto-apply threshold for a SPECIFIC resolver action.
@@ -826,7 +826,7 @@ def resolve_auto_apply_threshold_for(
     3. Issue athenaeum#2018 (athenaeum#719 Plan step 6): a ledger-backed override
        from an APPROVED auto-apply-threshold proposal (see
        :func:`athenaeum.calibration.auto_apply_threshold_ledger_override_for`),
-       when *wiki_root* is given. An operator's own explicit per-action
+       when *store* is given. An operator's own explicit per-action
        config (layer 2) always wins over a proposal the operator merely
        approved — this layer only fires when layer 2 named nothing for
        *action*.
@@ -839,7 +839,7 @@ def resolve_auto_apply_threshold_for(
 
     Values are validated against ``[0.0, 1.0]`` with :class:`ValueError`
     raised on out-of-range — same loud-fail discipline as
-    :func:`resolve_auto_apply_threshold`. *wiki_root* defaults to ``None``
+    :func:`resolve_auto_apply_threshold`. *store* defaults to ``None``
     (every pre-athenaeum#2018 call site), which skips layer 3 entirely and
     reproduces this function's exact prior behavior.
 
@@ -879,10 +879,10 @@ def resolve_auto_apply_threshold_for(
 
     # Layer 3: ledger-backed override from an approved auto-apply-threshold
     # proposal (issue athenaeum#2018) -- only consulted when the caller passed
-    # a wiki_root; every pre-athenaeum#2018 call site omits it, so this layer
+    # a store; every pre-athenaeum#2018 call site omits it, so this layer
     # is a pure no-op for them.
-    if wiki_root is not None:
-        resolved = storage.resolve_store_arg(wiki_root, "wiki_root")
+    if store is not None:
+        resolved = storage.resolve_store_arg(store, "wiki_root")
         ledger_override = auto_apply_threshold_ledger_override_for(
             action, store=resolved.store, location=resolved.location, config=config, as_of=as_of
         )
@@ -1793,7 +1793,7 @@ def _fallback(rationale: str, *, incomplete: bool = False) -> ResolutionProposal
 
 
 def _parse_response(
-    text: str, *, wiki_root: storage.StoreArg | None = None
+    text: str, *, store: storage.StoreArg | None = None
 ) -> "ResolutionProposal | MergeProposal":
     """Parse the resolver's JSON output.
 
@@ -1929,7 +1929,7 @@ def _propose_via_jev(
     *,
     redact_outbound: bool,
     config: dict[str, Any] | None,
-    wiki_root: storage.StoreArg | None,
+    store: storage.StoreArg | None,
 ) -> "ResolutionProposal":
     """Resolve one contradiction via the Jev typed-decision backend (athenaeum#1997).
 
@@ -2047,7 +2047,7 @@ def propose_resolution(
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
     *,
-    wiki_root: storage.StoreArg | None = None,
+    store: storage.StoreArg | None = None,
     decision_backend: "_DecisionBackend | None" = None,
     decision_redact_outbound: bool = True,
 ) -> "ResolutionProposal | MergeProposal":
@@ -2148,7 +2148,7 @@ def propose_resolution(
             decision_backend,
             redact_outbound=decision_redact_outbound,
             config=config,
-            wiki_root=wiki_root,
+            store=store,
         )
 
     if client is None:
@@ -2279,7 +2279,7 @@ def propose_resolution(
         # A parseable object on this attempt — route it normally. This is the
         # common path; the retry only triggers on the no-JSON branch below.
         if extract_json_object(text) is not None:
-            return _parse_response(text, wiki_root=wiki_root)
+            return _parse_response(text, store=store)
 
         # No parseable JSON. Retry once with a strict-JSON reminder before
         # letting _parse_response emit the deterministic fallback.
@@ -2297,7 +2297,7 @@ def propose_resolution(
 
     # Attempts exhausted without a parseable object — _parse_response emits the
     # ``resolver-returned-no-json`` fallback (the last resort, as intended).
-    return _parse_response(text, wiki_root=wiki_root)
+    return _parse_response(text, store=store)
 
 
 # ---------------------------------------------------------------------------
@@ -2821,7 +2821,7 @@ def _transcript_authorizes_correct(
     member_paths: list[Path] | list[str] | None,
     config: dict[str, Any] | None = None,
     projects_root: Path | None = None,
-    wiki_root: Path | None = None,
+    store: storage.StoreArg | None = None,
 ) -> tuple[bool, str]:
     """Gate a ``correct_a``/``correct_b`` delete on transcript-verified authorship.
 
@@ -2841,13 +2841,13 @@ def _transcript_authorizes_correct(
     decides.
 
     Issue athenaeum#753: with ``librarian.transcript_receipts_enabled`` ON
-    (``config``) and a ``wiki_root`` supplied, this additionally (a)
+    (``config``) and a ``store`` supplied, this additionally (a)
     authorizes a rolled-off memory (transcript gone) against a matching
     ``"user-stated"`` receipt, logged as ``"receipt <ref>"``, and (b)
     refuses — logged as ``"transcript-modified <ref>"`` — when a receipt
     exists but the live transcript's recorded prefix no longer matches it.
     See :func:`athenaeum.transcript_receipts.classify_for_correct_gate` for
-    the full decision table. With the flag off, or ``wiki_root`` omitted,
+    the full decision table. With the flag off, or ``store`` omitted,
     this is BYTE-IDENTICAL to the original athenaeum#752 gate.
 
     Returns ``(authorized, channel_ref)`` where ``channel_ref`` is a
@@ -2865,7 +2865,7 @@ def _transcript_authorizes_correct(
         winner_path
     )
 
-    receipts_enabled = wiki_root is not None and resolve_transcript_receipts_enabled(config)
+    receipts_enabled = store is not None and resolve_transcript_receipts_enabled(config)
 
     if not origin_session_id and not receipts_enabled:
         return False, f"{winner_path}: no origin session recorded"
@@ -2876,7 +2876,7 @@ def _transcript_authorizes_correct(
         origin_turn,
         claim,
         projects_root=projects_root,
-        wiki_root=wiki_root,
+        store=store,
         receipts_enabled=receipts_enabled,
     )
 

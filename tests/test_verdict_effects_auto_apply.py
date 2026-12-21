@@ -237,12 +237,12 @@ class TestSpecializationRemainsUngated:
 
 
 def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
-    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
-    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+    """The two ways a caller names one wiki: the open store, its path."""
+    return {"store": ((store,), {}), "path": ((wiki,), {})}
 
 
-@pytest.mark.parametrize("form", ["store", "path", "keyword"])
-def test_apply_verdict_effect_accepts_a_store_a_path_or_the_old_keyword(
+@pytest.mark.parametrize("form", ["store", "path"])
+def test_apply_verdict_effect_accepts_a_store_or_a_path(
     store: Any, tmp_path: Path, form: str
 ) -> None:
     wiki = tmp_path / "wiki"
@@ -260,8 +260,8 @@ def test_apply_verdict_effect_accepts_a_store_a_path_or_the_old_keyword(
     assert result.details["auto_apply_reason"] == "no_verdict_ledger_entry"
 
 
-@pytest.mark.parametrize("form", ["store", "path", "keyword"])
-def test_queue_coordinate_batch_accepts_a_store_a_path_or_the_old_keyword(
+@pytest.mark.parametrize("form", ["store", "path"])
+def test_queue_coordinate_batch_accepts_a_store_or_a_path(
     store: Any, tmp_path: Path, form: str
 ) -> None:
     from athenaeum.verdict_effects import queue_coordinate_batch

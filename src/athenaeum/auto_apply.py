@@ -249,7 +249,7 @@ def enact_verdict_effect(
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki_arg,
+            store=wiki_arg,
             path_a=path_a,
             path_b=path_b,
             config=config,
@@ -260,7 +260,7 @@ def enact_verdict_effect(
 
     pair_key = make_pair_key(page_a.id, page_b.id)
     authorized, reason = _duplicate_auto_apply_authorization(
-        wiki_root=wiki_arg,
+        store=wiki_arg,
         pair_key=pair_key,
         config=config,
         effort_budget_breach=effort_budget_breach,
@@ -271,7 +271,7 @@ def enact_verdict_effect(
             page_a,
             page_b,
             outcome,
-            wiki_root=wiki_arg,
+            store=wiki_arg,
             path_a=path_a,
             path_b=path_b,
             config=config,

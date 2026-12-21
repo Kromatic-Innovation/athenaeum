@@ -102,7 +102,7 @@ def _seed_same_subject_scope_pending(
         ),
         "conflict_type": "ambiguous",
     }
-    result = queue_coordinate_batch([member], wiki_root=wiki_root, config=None)
+    result = queue_coordinate_batch([member], store=wiki_root, config=None)
     assert result.action == "queued"
 
     pending_path = wiki_root / "_pending_questions.md"

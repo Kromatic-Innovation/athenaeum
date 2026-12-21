@@ -326,7 +326,7 @@ def draft_auto_apply_threshold_proposal(
     if rate is None or rate < trigger:
         return None
 
-    current = resolve_auto_apply_threshold_for(config, action, wiki_root=wiki)
+    current = resolve_auto_apply_threshold_for(config, action, store=wiki)
     if current is None:
         return None
 
