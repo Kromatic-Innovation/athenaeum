@@ -2378,7 +2378,7 @@ def ingest_answers(
     from athenaeum import access as _access
 
     if not _access.acts.edit_permitted(
-        "ingest-answers", edit, config=cfg, knowledge_root=knowledge_root
+        "ingest-answers", edit, config=cfg, store=knowledge_root
     ):
         log.warning(
             "ingest_answers: the recorded actor of the edits to %s may not approve; "

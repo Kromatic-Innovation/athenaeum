@@ -315,10 +315,10 @@ class TriageResearcher(Protocol):
 
     ``item`` is one framed decision dict from
     :func:`athenaeum.decisions.list_pending_decisions` (already carries
-    ``type``/``routing``/``payload``/``response_schema`` etc.); ``wiki_root``
-    is where the corpus this item's payload may reference lives; ``config``
-    is the resolved athenaeum config dict (or ``None``), forwarded so a
-    researcher can resolve its own config knobs (e.g. the separator
+    ``type``/``routing``/``payload``/``response_schema`` etc.); ``store``
+    (a store, or the wiki folder it stands for) is where the corpus this item's
+    payload may reference lives; ``config`` is the resolved athenaeum config dict
+    (or ``None``), forwarded so a researcher can resolve its own config knobs (e.g. the separator
     dimension registry) the same way the rest of the pipeline does.
     Returning ``None`` means "this item needs a human" — the ONLY refusal
     signal; raising is a bug, not a decline (:func:`run_triage` does not
@@ -326,12 +326,12 @@ class TriageResearcher(Protocol):
     """
 
     def __call__(
-        self, item: dict[str, Any], wiki_root: Path, *, config: dict[str, Any] | None = None
+        self, item: dict[str, Any], store: storage.StoreArg, *, config: dict[str, Any] | None = None
     ) -> TriageResolution | None: ...
 
 
 def coordinate_request_researcher(
-    item: dict[str, Any], wiki_root: Path, *, config: dict[str, Any] | None = None
+    item: dict[str, Any], store: storage.StoreArg, *, config: dict[str, Any] | None = None
 ) -> TriageResolution | None:
     """Default researcher: resupply a ``coordinate`` item's named dimensions
     from both sides' CURRENT frontmatter, if every one is already present.
@@ -357,6 +357,8 @@ def coordinate_request_researcher(
         return None
 
     registry = resolve_dimensions(config)
+    res = storage.resolve_store_arg(store, "wiki_root")
+    wiki_root = res.store.directory("wiki", location=res.location)
     index = load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent, config))
     answers: list[dict[str, Any]] = []
 
@@ -708,7 +710,6 @@ def run_triage(
     one), falling back to :func:`athenaeum.decision_framing.routing_for`
     for a hand-built item dict in a test that omits it.
     """
-    wiki_root = store.directory() / "wiki"
     active_researcher = researcher or coordinate_request_researcher
     items = list_pending_decisions(store)
     report = TriageReport()
@@ -733,7 +734,7 @@ def run_triage(
             )
             continue
 
-        resolution = active_researcher(item, wiki_root, config=config)
+        resolution = active_researcher(item, store, config=config)
         if resolution is None:
             report.outcomes.append(
                 TriageOutcome(decision_id, decision_type, routing, ACTION_ESCALATED)

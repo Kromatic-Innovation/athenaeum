@@ -4081,7 +4081,7 @@ def create_server(
     _server_vault_read = caller_vault_read_check(
         enforce=serve_auth is not None,
         config=_store_config,
-        knowledge_root=_knowledge_root,
+        store=_knowledge_root,
     )
     # athenaeum#3292: the access module is the server store's authorizer.
     _server_store = open_facade(
@@ -4705,7 +4705,7 @@ def create_server(
             tool,
             _act_caller(),
             config=_store_config,
-            knowledge_root=_knowledge_root,
+            store=_knowledge_root,
             cache_dir=cache_dir,
         )
         if not verdict.allowed:

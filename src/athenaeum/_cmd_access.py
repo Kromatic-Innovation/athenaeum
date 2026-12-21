@@ -31,6 +31,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import StorageConfigError, as_store, facade_for, load_config
@@ -164,8 +165,9 @@ def cmd_access_migrate(args: argparse.Namespace) -> int:
     return 0
 
 
-def _reindex_after_migrate(knowledge_root: Path) -> None:
+def _reindex_after_migrate(store: storage.StoreArg) -> None:
     """Refresh the search index: page names in it change with the location."""
+    knowledge_root = storage.resolve_store_arg(store, "knowledge_root").store.directory()
     try:
         from athenaeum.librarian import reindex
 

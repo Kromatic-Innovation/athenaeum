@@ -3873,7 +3873,7 @@ def _recorded_actor_refusal(
         "ingest-answers",
         answer.acted_by or None,
         config=config,
-        knowledge_root=knowledge_dir,
+        store=knowledge_dir,
         decision_type=answer.decision_type,
     )
     if verdict.allowed:

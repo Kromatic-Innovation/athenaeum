@@ -131,7 +131,7 @@ def _readers(
                     name,
                     "read",
                     config=config,
-                    knowledge_root=knowledge_path,
+                    store=knowledge_path,
                 ):
                     principals.append(key)
     return {

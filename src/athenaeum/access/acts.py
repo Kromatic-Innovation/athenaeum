@@ -52,6 +52,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.access.authorization import AccessAuthorizer, ActVerdict, authorizer
 from athenaeum.access.decision import LOCAL_CHANNELS
 from athenaeum.access.policy import PolicyError, load_policy
@@ -221,8 +222,8 @@ def needs_attribution(config: Mapping[str, Any] | None) -> bool:
     return not policy.is_single_owner
 
 
-def config_unusable(knowledge_root: Path | str | None) -> str | None:
-    """Why the ``athenaeum.yaml`` of *knowledge_root* cannot be trusted, or ``None``.
+def config_unusable(store: storage.StoreArg | None) -> str | None:
+    """Why the ``athenaeum.yaml`` of the store *store* names cannot be trusted, or ``None``.
 
     :func:`athenaeum.storage.load_config` falls back to defaults on a file it cannot
     read or parse, which would read as a single-user install. Every gate that decides
@@ -230,14 +231,16 @@ def config_unusable(knowledge_root: Path | str | None) -> str | None:
     valid YAML or not a mapping is a reason to refuse, whatever config the caller
     already holds. A missing file is fine (no config is a single-user install).
     """
-    if knowledge_root is None:
+    if store is None:
         return None
     import yaml
 
     from athenaeum.storage import read_file
 
+    res = storage.resolve_store_arg(store, "knowledge_root")
+    config_file = res.store.directory() / "athenaeum.yaml"
     try:
-        raw = read_file(Path(knowledge_root) / "athenaeum.yaml")
+        raw = read_file(config_file)
         if raw is None:
             return None
         data = yaml.safe_load(raw.decode("utf-8"))
@@ -248,18 +251,19 @@ def config_unusable(knowledge_root: Path | str | None) -> str | None:
     return None
 
 
-def load_gate_config(knowledge_root: Path | str) -> dict[str, Any]:
-    """The config of *knowledge_root* for an approve gate; raises when it exists but is unusable.
+def load_gate_config(store: storage.StoreArg) -> dict[str, Any]:
+    """The config of the store *store* names, for an approve gate; raises when unusable.
 
     Raises :class:`ValueError` with the :func:`config_unusable` reason; the caller
     applies nothing.
     """
     from athenaeum.storage import load_config
 
-    reason = config_unusable(knowledge_root)
+    reason = config_unusable(store)
     if reason is not None:
         raise ValueError(reason)
-    return load_config(Path(knowledge_root))
+    res = storage.resolve_store_arg(store, "knowledge_root")
+    return load_config(res.store.directory())
 
 
 def _refused_unusable_config(reason: str) -> ActVerdict:
@@ -271,14 +275,15 @@ def _refused_unusable_config(reason: str) -> ActVerdict:
 
 def _authorizer(
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str | None,
+    store: storage.StoreArg | None,
     cache_dir: Path | str | None,
 ) -> AccessAuthorizer:
-    return authorizer(
-        dict(config) if config is not None else None,
-        knowledge_root if knowledge_root is not None else ".",
-        cache_dir=cache_dir,
+    root = (
+        storage.resolve_store_arg(store, "knowledge_root").store.directory()
+        if store is not None
+        else "."
     )
+    return authorizer(dict(config) if config is not None else None, root, cache_dir=cache_dir)
 
 
 def authorize(
@@ -286,7 +291,7 @@ def authorize(
     caller: RequestContext,
     *,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str | None = None,
+    store: storage.StoreArg | None = None,
     cache_dir: Path | str | None = None,
     decision_type: str | None = None,
 ) -> ActVerdict:
@@ -304,10 +309,10 @@ def authorize(
         from athenaeum.access.vocab import Reason
 
         return ActVerdict(False, Reason.NO_GRANT, "not-permitted")
-    unusable = config_unusable(knowledge_root)
+    unusable = config_unusable(store)
     if unusable is not None:
         return _refused_unusable_config(unusable)
-    return _authorizer(config, knowledge_root, cache_dir).check_act(caller, right)
+    return _authorizer(config, store, cache_dir).check_act(caller, right)
 
 
 def attribution(verdict: ActVerdict) -> dict[str, str]:
@@ -328,7 +333,7 @@ def authorize_recorded(
     actor: Mapping[str, Any] | None,
     *,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str | None = None,
+    store: storage.StoreArg | None = None,
     cache_dir: Path | str | None = None,
     decision_type: str | None = None,
 ) -> ActVerdict:
@@ -344,10 +349,10 @@ def authorize_recorded(
         from athenaeum.access.vocab import Reason
 
         return ActVerdict(False, Reason.NO_GRANT, "not-permitted")
-    unusable = config_unusable(knowledge_root)
+    unusable = config_unusable(store)
     if unusable is not None:
         return _refused_unusable_config(unusable)
-    return _authorizer(config, knowledge_root, cache_dir).check_recorded(actor, right)
+    return _authorizer(config, store, cache_dir).check_recorded(actor, right)
 
 
 @dataclass(frozen=True)
@@ -372,7 +377,7 @@ def attribute_synced_edit(
     public_key: bytes | None,
     signature: bytes | None,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str,
+    store: storage.StoreArg,
 ) -> SyncedEdit:
     """Attribute a hand edit that arrived by sync in a separately held store.
 
@@ -391,7 +396,7 @@ def attribute_synced_edit(
     if not install_key.verify(fingerprint, public_key, payload, signature):
         return SyncedEdit(True, "bad-signature")
     try:
-        registry = load_configured_principals(Path(knowledge_root), dict(config or {}))
+        registry = load_configured_principals(store, dict(config or {}))
     except (PrincipalsError, OSError):
         return SyncedEdit(True, "registry-unavailable")
     person = registry._resolve_at(("install", fingerprint))  # not `.resolve`: lint R2
@@ -415,7 +420,7 @@ def edit_permitted(
     edit: SyncedEdit | None = None,
     *,
     config: Mapping[str, Any] | None,
-    knowledge_root: Path | str | None = None,
+    store: storage.StoreArg | None = None,
     cache_dir: Path | str | None = None,
 ) -> bool:
     """Whether scheduled ingestion may apply the answers a queue sidecar's edit recorded.
@@ -427,7 +432,7 @@ def edit_permitted(
     way the right checked is that actor's, never the librarian's. A single-user
     install is not asked about a local edit, but a quarantined synced edit is never applied.
     """
-    unusable = config_unusable(knowledge_root)
+    unusable = config_unusable(store)
     if unusable is not None:
         _refused_unusable_config(unusable)
         return False
@@ -438,6 +443,4 @@ def edit_permitted(
     if not needs_attribution(config):
         return True
     actor = edit.actor if edit is not None else None
-    return authorize_recorded(
-        name, actor, config=config, knowledge_root=knowledge_root, cache_dir=cache_dir
-    ).allowed
+    return authorize_recorded(name, actor, config=config, store=store, cache_dir=cache_dir).allowed

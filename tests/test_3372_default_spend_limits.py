@@ -388,9 +388,9 @@ class TestDrain:
         kr = tmp_path / "knowledge"
         with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
             rc = drain.run_drain(
-                knowledge_root=kr,
-                raw_root=kr / "raw",
-                wiki_root=kr / "wiki",
+                store=kr,
+                raw_store=kr / "raw",
+                wiki_store=kr / "wiki",
                 max_usd=1000.0,
                 max_files=None,
                 config={},
@@ -410,9 +410,9 @@ class TestDrain:
 
         with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
             rc = drain.run_drain(
-                knowledge_root=tmp_path,
-                raw_root=tmp_path / "raw",
-                wiki_root=tmp_path / "wiki",
+                store=tmp_path,
+                raw_store=tmp_path / "raw",
+                wiki_store=tmp_path / "wiki",
                 max_usd=1000.0,
                 max_files=None,
                 config={},
@@ -545,9 +545,9 @@ class TestHintFollowsTheSource:
             return 0
 
         drain.run_drain(
-            knowledge_root=tmp_path,
-            raw_root=tmp_path / "raw",
-            wiki_root=tmp_path / "wiki",
+            store=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=tmp_path / "wiki",
             max_usd=7.0,
             max_files=None,
             config={},
@@ -634,9 +634,9 @@ class TestDrainStopNoteGuard:
         )
         with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
             rc = drain.run_drain(
-                knowledge_root=tmp_path,
-                raw_root=tmp_path / "raw",
-                wiki_root=tmp_path / "wiki",
+                store=tmp_path,
+                raw_store=tmp_path / "raw",
+                wiki_store=tmp_path / "wiki",
                 max_usd=1000.0,
                 max_files=None,
                 config={},

@@ -5,7 +5,6 @@
 # a handler fails the test, so the list only shrinks.
 _cmd_audit::_load_cache_config_env:1
 _cmd_decompose_page::cmd_decompose_page:1
-_cmd_quiesce::_read_on_disk_holder:1
 _cmd_viewer::_ViewerRequestHandler._serve_open:1
 _cmd_viewer::_run_liveness_contract:1
 config_core::_load_config_from_disk:1

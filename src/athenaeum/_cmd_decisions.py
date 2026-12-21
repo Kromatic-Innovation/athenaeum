@@ -978,7 +978,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         "decisions answer",
         access.context.cli(),
         config=config,
-        knowledge_root=knowledge_root,
+        store=knowledge_root,
         decision_type=applier_type,
     )
     if not act_verdict.allowed:

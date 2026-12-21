@@ -1002,7 +1002,7 @@ def test_single_user_owner_reads_writes_and_performs_every_act(
             name,
             cli,
             config=config,
-            knowledge_root=single_user_kb,
+            store=single_user_kb,
             cache_dir=tmp_path / "cache",
         )
         assert verdict.allowed, (name, verdict)

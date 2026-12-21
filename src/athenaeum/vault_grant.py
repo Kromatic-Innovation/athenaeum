@@ -17,9 +17,9 @@ gate.
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
+from athenaeum import storage
 from athenaeum.access import can
 from athenaeum.request_context import RequestContext
 
@@ -30,7 +30,7 @@ def caller_vault_read_check(
     *,
     enforce: bool,
     config: dict[str, Any] | None,
-    knowledge_root: Path,
+    store: storage.StoreArg,
 ) -> Callable[[RequestContext, str], bool]:
     """The per-caller vault grant: ``(caller, vault) -> bool``.
 
@@ -46,7 +46,7 @@ def caller_vault_read_check(
             return True
         principal = caller.principal if isinstance(caller.principal, tuple) else None
         try:
-            return can(principal, vault, "read", config=config, knowledge_root=knowledge_root)
+            return can(principal, vault, "read", config=config, store=store)
         except ValueError:
             return False
 
