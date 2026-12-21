@@ -1566,7 +1566,7 @@ def write_pending_merge(
     audit_counters: "AuditOnTouchCounters | None" = None,
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
-    store: storage.StoreArg | None = _MISSING,
+    store: storage.StorageFacade | None = _MISSING,
 ) -> str:
     """Append one merge-proposal block to ``_pending_merges.md``.
 
@@ -4793,7 +4793,7 @@ def _folded_into_matches(
 def revalidate_pending_merges(
     merges_path: Path,
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     config: dict[str, Any] | None = None,
     apply: bool = False,
     now: datetime | None = None,
@@ -4871,10 +4871,7 @@ def revalidate_pending_merges(
     result = RevalidationResult(retired=[], satisfied=[], kept=0, applied=False)
     if not _file_present(merges_path):
         return result
-    wiki_at = _store_if_its_wiki(
-        None if store is None else storage.resolve_store_arg(store, "wiki_root").store,
-        merges_path.parent,
-    )
+    wiki_at = _store_if_its_wiki(store, merges_path.parent)
 
     # The analysis reads the file and the pages it names; the write replaces only the
     # version that was analysed. A queue another writer changed meanwhile is analysed

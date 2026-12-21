@@ -326,12 +326,12 @@ class TriageResearcher(Protocol):
     """
 
     def __call__(
-        self, item: dict[str, Any], store: storage.StoreArg, *, config: dict[str, Any] | None = None
+        self, item: dict[str, Any], store: StorageFacade, *, config: dict[str, Any] | None = None
     ) -> TriageResolution | None: ...
 
 
 def coordinate_request_researcher(
-    item: dict[str, Any], store: storage.StoreArg, *, config: dict[str, Any] | None = None
+    item: dict[str, Any], store: StorageFacade, *, config: dict[str, Any] | None = None
 ) -> TriageResolution | None:
     """Default researcher: resupply a ``coordinate`` item's named dimensions
     from both sides' CURRENT frontmatter, if every one is already present.
@@ -357,8 +357,7 @@ def coordinate_request_researcher(
         return None
 
     registry = resolve_dimensions(config)
-    res = storage.resolve_store_arg(store, "wiki_root")
-    wiki_root = res.store.directory("wiki", location=res.location)
+    wiki_root = store.directory("wiki")
     index = load_entity_index(wiki_root, reader=content_reader_for(wiki_root.parent, config))
     answers: list[dict[str, Any]] = []
 

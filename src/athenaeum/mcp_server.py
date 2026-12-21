@@ -1013,14 +1013,15 @@ def recall_search(
     from athenaeum import identity_resolution, pii
 
     # athenaeum#3919: the store for its default wiki, and for the root that wiki sits
-    # in; a surface's wiki, or a wiki store not rooted at that parent, stays a path.
+    # in; a surface's wiki is the same store read at that location.
     default_wiki = wiki_location in (None, storage.DEFAULT_ADAPTER_NAME)
     handle_resolution = identity_resolution.resolve_handle_query(
         wiki_store
         if default_wiki and wiki_store.directory() == wiki_path.parent
         else storage.as_store(wiki_path.parent),
-        wiki_store if default_wiki else wiki_path,
+        wiki_store,
         query,
+        location=wiki_location,
         config=config,
         with_pii=with_pii,
         usage_classes=usage_classes,
