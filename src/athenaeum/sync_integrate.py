@@ -84,13 +84,13 @@ from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
     ConflictError,
+    DirView,
     HistoryError,
     PushFailureReason,
     PushResult,
     Repository,
     WorkingTreeNotCleanError,
     available_adapters,
-    dir_view,
     open_store,
     repository,
     surface_visibility,
@@ -1487,7 +1487,7 @@ def make_held_filer(
 
 
 def answer_held_decision(
-    repo: Path,
+    repo_view: DirView,
     store: storage.StorageFacade,
     *,
     store_id: str,
@@ -1509,10 +1509,19 @@ def answer_held_decision(
     The write runs under the store that owns the page (athenaeum#3864): a store that
     does not grant this install compile refuses it, as :class:`HeldDecisionRefused`
     with code ``no_compile``.
+
+    *repo_view* is the view of the git working tree the page is in
+    (``storage.dir_view(<repository folder>)``); the decision's page path is relative
+    to it. A path raises :class:`TypeError` (athenaeum#3919).
     """
+    if not isinstance(repo_view, DirView):
+        raise TypeError(
+            "answer_held_decision takes the view of the page's git working tree, "
+            "storage.dir_view(<repository folder>), not a path (athenaeum#3919)"
+        )
     with open_store_scope(store.directory()):
         return _answer_held_decision(
-            repo,
+            repo_view,
             store,
             store_id=store_id,
             decision_id=decision_id,
@@ -1524,7 +1533,7 @@ def answer_held_decision(
 
 
 def _answer_held_decision(
-    repo: Path,
+    repo_view: DirView,
     store: storage.StorageFacade,
     *,
     store_id: str,
@@ -1554,8 +1563,9 @@ def _answer_held_decision(
     if not rel or pure.is_absolute() or ".." in pure.parts:
         raise HeldDecisionRefused("unavailable", "the decision names no usable page path")
     remote, local = str(detail.get("remote", "")), str(detail.get("local", ""))
+    repo = repo_view.root
     handle = _handle(repo, None)
-    pages = dir_view(repo).pages
+    pages = repo_view.pages
     if answer == ANSWER_MERGED:
         if text is None:
             raise HeldDecisionRefused("invalid_text", "the merged answer needs a text")

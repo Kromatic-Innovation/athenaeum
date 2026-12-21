@@ -38,6 +38,7 @@ access S9 and is not built here.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import re
@@ -279,8 +280,12 @@ def load_queue(store: StorageFacade, store_id: str) -> list[dict]:
 
 
 @contextlib.contextmanager
-def open_store_scope(knowledge_root: Path, config: dict[str, Any] | None = None) -> Iterator[None]:
-    """Hold an open store on *knowledge_root* for the writes made inside the block.
+def open_store_scope(root: Path, config: dict[str, Any] | None = None) -> Iterator[None]:
+    """Hold an open store on *root* for the writes made inside the block.
+
+    *root* is the directory to open a store on. This is an opener: there is no store
+    yet to pass, so it takes the folder, as :func:`athenaeum.storage.open_facade` does
+    (athenaeum#3919).
 
     The queue, review and sync writes are gated and screened by the store that owns
     them (athenaeum#3864). The facade is private to the block and closed when it ends,
@@ -289,8 +294,8 @@ def open_store_scope(knowledge_root: Path, config: dict[str, Any] | None = None)
     stay gated exactly as before, not by a handle left open.
     """
     store = storage.open_facade(
-        config if config is not None else storage.load_config(Path(knowledge_root)),
-        Path(knowledge_root),
+        config if config is not None else storage.load_config(Path(root)),
+        Path(root),
     )
     try:
         yield
@@ -397,11 +402,15 @@ def file_decision(
 # -- display ----------------------------------------------------------------
 
 
-def _find_page(root: Path, uid: str) -> str | None:
-    """The name (under *root*) of the page whose filename is ``<uid>.md`` or ``<uid>-<slug>.md``."""
+def _find_page(open_view: Callable[[], storage.DirView], uid: str) -> str | None:
+    """The name of the page whose filename is ``<uid>.md`` or ``<uid>-<slug>.md``.
+
+    *open_view* opens the view of the mount folder to look in; it is called inside the
+    fail-open ``try``, so a mount that cannot be viewed reads as no page (athenaeum#3919).
+    """
     try:
         names = sorted(
-            (m.key.name for m in storage.dir_view(root).pages.list(hidden=True)),
+            (m.key.name for m in open_view().pages.list(hidden=True)),
             key=lambda n: Path(n).parts,
         )
     except (OSError, storage.BackendKeyError, storage.local.LocalRefusal):
@@ -415,12 +424,12 @@ def _find_page(root: Path, uid: str) -> str | None:
     return None
 
 
-def _fill(root: Path, uid: str) -> dict[str, str] | None:
-    page = _find_page(root, uid)
+def _fill(open_view: Callable[[], storage.DirView], uid: str) -> dict[str, str] | None:
+    page = _find_page(open_view, uid)
     if page is None:
         return None
     try:
-        raw = storage.dir_view(root).pages.read(page)
+        raw = open_view().pages.read(page)
         if raw is None:
             return None
         meta, body = parse_frontmatter(raw.decode("utf-8"))
@@ -448,7 +457,7 @@ def render_item(
     for ref in record.get("other_pages", []):
         entry: dict[str, Any] = {"store_id": ref["store_id"], "uid": ref["uid"], "readable": False}
         if "read" in _rights(ref["store_id"], mounts, asserter):
-            filled = _fill(mounts[ref["store_id"]], ref["uid"])
+            filled = _fill(functools.partial(storage.dir_view, mounts[ref["store_id"]]), ref["uid"])
             if filled is not None:
                 entry.update(filled)
                 entry["readable"] = True

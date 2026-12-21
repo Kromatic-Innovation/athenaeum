@@ -79,6 +79,11 @@ class Env:
         }
         (self.kr / "athenaeum.yaml").write_text(yaml.safe_dump(self.config), encoding="utf-8")
 
+    @property
+    def repo_view(self) -> Any:
+        """The view of the working tree the held page is in (athenaeum#3919)."""
+        return storage.dir_view(self.h.second.root)
+
     @functools.cached_property
     def store(self) -> Any:
         """The open store over the knowledge root, opened on first use.
@@ -185,7 +190,7 @@ def test_an_answer_is_applied_as_one_new_commit_and_closes_the_decision(
     (rec,) = env.queue()
     merged = GLOBEX.replace("works at Globex.", "works at Globex and Initech.")
     sha = answer_held_decision(
-        env.h.second.root,
+        env.repo_view,
         env.store,
         store_id=STORE,
         decision_id=rec["id"],
@@ -209,17 +214,17 @@ def test_an_answer_is_refused_when_the_page_moved_or_the_text_is_unusable(env: E
     (rec,) = env.queue()
     kw: dict[str, Any] = {"store_id": STORE, "decision_id": rec["id"]}
     with pytest.raises(HeldDecisionRefused) as bad:
-        answer_held_decision(env.h.second.root, env.store, answer="nonsense", **kw)
+        answer_held_decision(env.repo_view, env.store, answer="nonsense", **kw)
     assert bad.value.code == "bad_answer"
     with pytest.raises(HeldDecisionRefused) as no_text:
         answer_held_decision(
-            env.h.second.root, env.store, answer="merged", text="no frontmatter", **kw
+            env.repo_view, env.store, answer="merged", text="no frontmatter", **kw
         )
     assert no_text.value.code == "invalid_text"
     env.h.second.commit("wiki/jordan.md", GLOBEX + "\nlater edit\n")
     head = env.h.second.head()
     with pytest.raises(HeldDecisionRefused) as stale:
-        answer_held_decision(env.h.second.root, env.store, answer="take-local", **kw)
+        answer_held_decision(env.repo_view, env.store, answer="take-local", **kw)
     assert stale.value.code == "stale"
     assert env.h.second.head() == head and env.queue()[0]["disposition"] == "pending"
 
@@ -253,7 +258,7 @@ def test_an_answer_into_a_store_without_compile_is_refused_with_a_clear_error(en
     page_before = env.pages_text()
     with pytest.raises(HeldDecisionRefused) as refused:
         answer_held_decision(
-            env.h.second.root,
+            env.repo_view,
             env.store,
             store_id=STORE,
             decision_id=rec["id"],
@@ -358,11 +363,11 @@ def test_a_retry_after_the_commit_landed_but_closing_failed_closes_without_a_sec
 
     monkeypatch.setattr(sync_integrate, "resolve_decision", boom)
     with pytest.raises(OSError):
-        answer_held_decision(env.h.second.root, env.store, **kw)
+        answer_held_decision(env.repo_view, env.store, **kw)
     monkeypatch.setattr(sync_integrate, "resolve_decision", real)
     landed = env.h.second.head()
     assert env.queue()[0]["disposition"] == "pending"
-    assert answer_held_decision(env.h.second.root, env.store, **kw) == landed
+    assert answer_held_decision(env.repo_view, env.store, **kw) == landed
     assert env.h.second.head() == landed  # no second commit
     assert env.queue()[0]["disposition"] == f"answered-{answer}"
 
@@ -390,7 +395,7 @@ def test_a_decision_is_superseded_when_the_page_is_held_again_on_a_newer_version
     assert states == {old: "superseded", new: "pending"}
     with pytest.raises(HeldDecisionRefused) as gone:
         answer_held_decision(
-            env.h.second.root, env.store, store_id=STORE, decision_id=old, answer="keep-remote"
+            env.repo_view, env.store, store_id=STORE, decision_id=old, answer="keep-remote"
         )
     assert gone.value.code == "not_pending"
 
@@ -414,3 +419,11 @@ def test_a_filer_with_no_open_store_logs_and_never_stops_the_sync(
         assert filer(item, "Jordan", "gist") is None
     assert "not filed as a decision" in caplog.text
     assert env.queue() == []
+
+
+def test_a_path_for_the_repository_is_refused_naming_the_view(env: Env) -> None:
+    """athenaeum#3919: the page's working tree is passed as a view, never a path."""
+    with pytest.raises(TypeError, match=r"storage\.dir_view"):
+        answer_held_decision(
+            env.h.second.root, env.store, store_id=STORE, decision_id="x", answer="keep-remote"
+        )

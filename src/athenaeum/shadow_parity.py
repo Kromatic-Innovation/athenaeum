@@ -104,6 +104,7 @@ from athenaeum.storage import (
     dir_view,
     local,
     resolve_store_arg,
+    write_file,
 )
 from athenaeum.verdicts import VERDICT_VALUES
 
@@ -986,9 +987,12 @@ def run_shadow_parity(
     comparator_client: "LLMBackend | None",
     config: dict[str, Any] | None = None,
     max_usd: float | None = None,
-    workdir: Path,
+    workdir: DirView,
 ) -> ParityReport:
     """Run both lanes over every case in *cases* and report the agreement matrix.
+
+    *workdir* is the view of the scratch folder the run materialises its cases and its
+    throwaway verdict ledger into (``storage.dir_view(<folder>)``, athenaeum#3919).
 
     **Missing-client preflight (QA follow-up on athenaeum#1333 finding 1).**
     Aborts immediately, before anything else, if *detector_client* or
@@ -1069,8 +1073,9 @@ def run_shadow_parity(
     against: a case whose every pair came back memoised must still roll up
     to its real verdict, not silently read as "no-decision".
     """
+    scratch = workdir.root
     projection = project_shadow_parity(
-        cases, config=config, workdir=workdir, reader=content_reader_for(workdir)
+        cases, config=config, workdir=scratch, reader=content_reader_for(scratch)
     )
     corpus_digest = _corpus_digest_for_cases(cases)
 
@@ -1129,12 +1134,12 @@ def run_shadow_parity(
     # lock, acquired here over `workdir` and held for the whole per-case
     # loop, mirrors merge_clusters_to_wiki's caller-held lock lifecycle --
     # see this function's own docstring.
-    dir_view(workdir).ensure_dir()
-    reader = content_reader_for(workdir)
-    workdir_res = resolve_store_arg(workdir, "wiki_root")
-    with RunLock(workdir) as lock:
+    workdir.ensure_dir()
+    reader = content_reader_for(scratch)
+    workdir_res = resolve_store_arg(scratch, "wiki_root")
+    with RunLock(scratch) as lock:
         for case in cases:
-            dest_dir = _case_scope_dir(workdir, case)
+            dest_dir = _case_scope_dir(scratch, case)
             members = materialise_members(case, dir_view(dest_dir), reader=reader)
 
             try:
@@ -1443,14 +1448,13 @@ def write_report(
     name = filename
     n = 2
     in_store = local.in_store_location(out_dir)
-    if in_store:
-        view = dir_view(out_dir)
-        view.ensure_dir()
     while True:
         try:
             if in_store:
-                # Inside a store: its view, create-only; ``mode`` is what ``write_text`` made.
-                view.files.put(name, data, expect=None, mode=0o666)
+                # Inside a store: the store's own file writer, create-only; ``mode`` is what
+                # ``write_text`` made (athenaeum#3919: an operator-named path, routed by the
+                # storage layer, not a view this function builds over a path parameter).
+                write_file(out_dir / name, data, expect=None, mode=0o666)
             else:
                 # Atomic create-only on the operator-named path (no store owns it); the
                 # directory is created and the file takes the umask, as ``write_text`` did.

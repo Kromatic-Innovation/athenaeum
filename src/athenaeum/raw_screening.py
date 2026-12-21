@@ -340,19 +340,22 @@ _EXTRA_RAW_ROOTS: dict[Path, set[str]] = {}
 
 def register_raw_root(
     store: storage.StorageFacade,
-    raw_root: Path | None,
+    raw: storage.Resolved | None,
 ) -> None:
     """Record a run's own raw root so it is screened and held like ``raw/``.
 
-    Ignored when it is the default ``raw/`` or lies outside the knowledge root
-    (nothing there is in the repository a commit would capture).
+    *raw* is the run's raw directory as a store and the location in it (what
+    ``storage.resolve_store_arg(<raw root>, "raw_root")`` returns). Ignored when it is
+    the default ``raw/`` or lies outside the knowledge root (nothing there is in the
+    repository a commit would capture).
     """
     knowledge_dir = store.directory()
-    if raw_root is None:
+    if raw is None:
         return
+    raw_dir = raw.store.directory("raw", location=raw.location)
     root = local.probe(Path(knowledge_dir)).resolved
     try:
-        rel = local.probe(Path(raw_root)).resolved.relative_to(root).as_posix()
+        rel = local.probe(Path(raw_dir)).resolved.relative_to(root).as_posix()
     except ValueError:
         return
     if rel and rel != RAW_DIRNAME:
@@ -497,7 +500,7 @@ def screen_raw_intake(
     config: dict[str, Any] | None,
     *,
     cache_dir: Path | None = None,
-    raw_root: Path | None = None,
+    raw: storage.Resolved | None = None,
 ) -> RawScreenReport:
     """Screen every raw file not yet screened; return what happened.
 
@@ -508,7 +511,7 @@ def screen_raw_intake(
     """
     knowledge_dir = store.directory()
     report = RawScreenReport()
-    register_raw_root(store, raw_root)
+    register_raw_root(store, raw)
     if not rules_configured(config):
         return report
     report.active = True
@@ -720,7 +723,10 @@ def make_raw_hold(
         # outlives the store it was built for (athenaeum#3919).
         held_store = storage.as_store(knowledge_dir)
         ledger = _load_ledger(held_store)
-        view = dir_view(repo)
+        # *repo* is the place this hold is registered for (the git backend looks a hold
+        # up by directory identity), so it is this store's directory: read it through
+        # the store's folder rather than the path the backend handed in (athenaeum#3919).
+        view = dir_view(knowledge_dir)
         held: list[str] = []
         for rel in rel_paths:
             if not _in_scope(rel, excluded, _prefixes(held_store)):

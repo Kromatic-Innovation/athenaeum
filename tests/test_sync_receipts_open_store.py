@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import librarian
+from athenaeum import librarian, storage
 from athenaeum.cli import main
 from athenaeum.store_decisions import load_queue, resolve_mounts
 from athenaeum.sync_integrate import (
@@ -248,7 +248,7 @@ def test_a_held_page_answer_writes_under_an_open_store(tmp_path: Path) -> None:
     (rec,) = env.queue()
     with record_unbound_writes() as writes:
         answer_held_decision(
-            env.h.second.root,
+            storage.dir_view(env.h.second.root),
             env.store,
             store_id=STORE,
             decision_id=rec["id"],

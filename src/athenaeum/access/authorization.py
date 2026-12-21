@@ -214,7 +214,7 @@ class AccessAuthorizer:
     def __init__(
         self,
         config: dict[str, Any] | None,
-        knowledge_root: Path | str,
+        root: Path | str,
         *,
         vault_read_allowed: VaultReadCheck | None = None,
         cache_dir: Path | str | None = None,
@@ -224,7 +224,7 @@ class AccessAuthorizer:
     ) -> None:
         self._config = config
         self._clock = clock
-        self._root = Path(knowledge_root)
+        self._root = Path(root)
         self._cache_dir = cache_dir
         self._base = DefaultAuthorizer(config, self._root, vault_read_allowed=vault_read_allowed)
         self._adapters: dict[str, StorageAdapter] = available_adapters(config)
@@ -754,14 +754,18 @@ def _base_reason(text: str | None) -> Reason:
 
 def authorizer(
     config: dict[str, Any] | None,
-    knowledge_root: Path | str,
+    root: Path | str,
     *,
     vault_read_allowed: VaultReadCheck | None = None,
     cache_dir: Path | str | None = None,
 ) -> AccessAuthorizer:
-    """The authorizer to pass to ``open_store(authorizer=...)`` for *config* and its root."""
+    """The authorizer to pass to ``open_store(authorizer=...)`` for *config* and its root.
+
+    *root* is the directory the store will be opened on. The authorizer is an input to
+    opening that store, so there is no store yet to pass (athenaeum#3919).
+    """
     return AccessAuthorizer(
-        config, knowledge_root, vault_read_allowed=vault_read_allowed, cache_dir=cache_dir
+        config, root, vault_read_allowed=vault_read_allowed, cache_dir=cache_dir
     )
 
 

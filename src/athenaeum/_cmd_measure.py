@@ -71,7 +71,7 @@ from pathlib import Path
 
 from athenaeum._cli_shared import read_store
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import content_reader_for, facade_for
+from athenaeum.storage import content_reader_for, dir_view, facade_for
 from athenaeum.storage import local as _local_storage
 
 
@@ -380,7 +380,7 @@ def cmd_shadow_parity(args: argparse.Namespace) -> int:
             detector_client=detector_client,
             comparator_client=comparator_client,
             max_usd=args.max_usd,
-            workdir=workdir,
+            workdir=dir_view(workdir),
         )
 
     out_dir = _local_storage.probe(args.out.expanduser()).resolved

@@ -213,7 +213,7 @@ class TestShadowParityRecast:
             cases,
             detector_client=detector_client,
             comparator_client=comparator_client,
-            workdir=tmp_path,
+            workdir=dir_view(tmp_path),
         )
 
         assert len(report.items) == 19
