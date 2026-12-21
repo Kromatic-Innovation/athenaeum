@@ -41,6 +41,13 @@ from athenaeum.storage import ConflictError
 from athenaeum.storage.wiki_dir import _Files
 
 
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
+
+
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args], cwd=str(root), capture_output=True, text=True, check=True
@@ -462,7 +469,9 @@ class TestUnclaimedDrop:
         )
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
         candidates = discover_unclaimed_shape_rule_candidates(
-            tmp_path / "raw", tmp_path, reader=content_reader
+            _rs(tmp_path / "raw", "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            reader=content_reader,
         )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)
@@ -477,7 +486,9 @@ class TestUnclaimedDrop:
         _write_rule(tmp_path / "rules", "r1.yaml", _drop_rule(match={"source": "daily-activity"}))
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
         candidates = discover_unclaimed_shape_rule_candidates(
-            tmp_path / "raw", tmp_path, reader=content_reader
+            _rs(tmp_path / "raw", "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            reader=content_reader,
         )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)
@@ -505,7 +516,9 @@ class TestUnclaimedRetain:
         )
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
         candidates = discover_unclaimed_shape_rule_candidates(
-            tmp_path / "raw", tmp_path, reader=content_reader
+            _rs(tmp_path / "raw", "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            reader=content_reader,
         )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)
@@ -528,7 +541,9 @@ class TestUnclaimedRetain:
         )
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
         candidates = discover_unclaimed_shape_rule_candidates(
-            tmp_path / "raw", tmp_path, reader=content_reader
+            _rs(tmp_path / "raw", "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            reader=content_reader,
         )
 
         summary = _run(tmp_path, unclaimed_candidates=candidates)

@@ -549,14 +549,16 @@ def _reap_for_run(
     return stuck_ledger_mod.reap_orphaned_entries(ledger, *raw)
 
 
-def _wiki_store(ctx: Any) -> Any:
+def _wiki_store(ctx: Any, *, wiki_checked: bool = True) -> Any:
     """The store whose ``wiki/`` is the run's wiki, for a callee that takes only a store.
 
     athenaeum#3919. Raises :class:`ValueError` when the wiki is not ``<knowledge
     root>/wiki``: a store has no other wiki to hand on, and the caller's own guard
-    (every user is best-effort) turns that into a skipped step.
+    (every user is best-effort) turns that into a skipped step. With ``wiki_checked``
+    false the wiki is not compared: the knowledge root's store is returned, for a
+    callee that is given the wiki's own store and location apart from it.
     """
-    if Path(ctx.wiki_root) != Path(ctx.knowledge_root) / "wiki":
+    if wiki_checked and Path(ctx.wiki_root) != Path(ctx.knowledge_root) / "wiki":
         raise ValueError("the wiki is not <knowledge root>/wiki; no store names it")
     return _storage.as_store(_knowledge_arg(ctx))
 
@@ -8729,18 +8731,21 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
                 and time.monotonic() >= shape_rules_deadline
             )
 
+        _shape_knowledge = _storage.as_store(_knowledge_arg(ctx))
+        _unclaimed_raw = _raw_res(ctx)
         unclaimed_candidates = discover_unclaimed_shape_rule_candidates(
-            _raw_arg(ctx),
-            _knowledge_arg(ctx),
+            _unclaimed_raw.store,
+            _shape_knowledge,
             ctx.config,
             reader=ctx.content_reader(),
-            store=_knowledge_arg(ctx),
+            store=_shape_knowledge,
+            raw_location=_unclaimed_raw.location,
         )
         _shape_rules_calls_before = ctx.usage.api_calls
         _shape_wiki = _wiki_res(ctx)
         _shape_raw = _raw_res(ctx)
         summary = run_shape_rule_phase(
-            knowledge_store=_storage.as_store(_knowledge_arg(ctx)),
+            knowledge_store=_shape_knowledge,
             wiki_store=_shape_wiki.store,
             wiki_location=_shape_wiki.location,
             raw_store=_shape_raw.store,
@@ -8811,14 +8816,19 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
         if ctx.dry_run
         else open_store_scope(ctx.knowledge_root, ctx.config)
     ):
+        _audit_knowledge = _wiki_store(ctx, wiki_checked=False)
+        _audit_raw = _raw_res(ctx)
+        _audit_wiki = _wiki_res(ctx)
         summary = run_intake_audit(
-            raw_store=_raw_arg(ctx),
-            wiki_store=_wiki_arg(ctx),
-            knowledge_store=_knowledge_arg(ctx),
+            raw_store=_audit_raw.store,
+            raw_location=_audit_raw.location,
+            wiki_store=_audit_wiki.store,
+            wiki_location=_audit_wiki.location,
+            knowledge_store=_audit_knowledge,
             config=ctx.config,
             dry_run=ctx.dry_run,
             now=ctx.now,
-            store=_knowledge_arg(ctx),
+            store=_audit_knowledge,
         )
     ctx.intake_audit_summary = summary
     if not ctx.dry_run and summary["unclaimed_files"]:
@@ -10039,10 +10049,14 @@ def _run_correction_phase(ctx: RunContext) -> None:
 
         index = load_entity_index(ctx.wiki_root, reader=ctx.content_reader())
         _corrections_calls_before = ctx.usage.api_calls
+        _corr_raw = _raw_res(ctx)
+        _corr_wiki = _wiki_res(ctx)
         summary = run_correction_phase(
-            raw_store=_raw_arg(ctx),
-            wiki_store=_wiki_arg(ctx),
-            knowledge_store=_knowledge_arg(ctx),
+            raw_store=_corr_raw.store,
+            raw_location=_corr_raw.location,
+            wiki_store=_corr_wiki.store,
+            wiki_location=_corr_wiki.location,
+            knowledge_store=_wiki_store(ctx, wiki_checked=False),
             index=index,
             config=ctx.config,
             escalate_one=_escalate_one,

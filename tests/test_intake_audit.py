@@ -43,6 +43,13 @@ from athenaeum.intake_audit import (
 from athenaeum.models import RawFile
 
 
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
+
+
 def _write(root: Path, rel: str, content: str = "hello\n") -> Path:
     path = root / rel
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,7 +74,9 @@ class TestFindUnclaimedRawFiles:
     def test_unmatched_extension_entity_tier_flagged(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/20260410T090000Z.csv", "a,b,c\n")
-        found = find_unclaimed_raw_files(raw, tmp_path, store=store)
+        found = find_unclaimed_raw_files(
+            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+        )
         assert len(found) == 1
         assert found[0].reason == REASON_UNMATCHED_EXTENSION
         assert found[0].group_key == "daily-activity"
@@ -75,28 +84,53 @@ class TestFindUnclaimedRawFiles:
     def test_recognised_md_entity_file_not_flagged(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "sessions/20260810T120000Z-abcdef01.md", "---\n---\nbody\n")
-        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
+        assert (
+            find_unclaimed_raw_files(
+                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+            )
+            == []
+        )
 
     def test_recognised_jsonl_entity_file_not_flagged(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "events/20260810T120000Z-abcdef02.jsonl", '{"a": 1}\n')
-        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
+        assert (
+            find_unclaimed_raw_files(
+                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+            )
+            == []
+        )
 
     def test_gitkeep_never_flagged(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/.gitkeep", "")
-        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
+        assert (
+            find_unclaimed_raw_files(
+                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+            )
+            == []
+        )
 
     def test_answers_dir_never_flagged(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "answers/weird-name.txt", "resolved answer body\n")
-        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
+        assert (
+            find_unclaimed_raw_files(
+                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+            )
+            == []
+        )
 
     def test_non_intake_source_excluded(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "tool-logs/dump.bin", "binary-ish\n")
         config = {"librarian": {"non_intake_sources": ["tool-logs"]}}
-        assert find_unclaimed_raw_files(raw, tmp_path, config, store=store) == []
+        assert (
+            find_unclaimed_raw_files(
+                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), config, store=store
+            )
+            == []
+        )
 
     def test_exempt_retained_file_excluded(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
@@ -107,7 +141,9 @@ class TestFindUnclaimedRawFiles:
         # check.
         _write(raw, "journal/notes.txt", "plain text log\n")
         mark_exempt(store, ["journal/notes.txt"])
-        found = find_unclaimed_raw_files(raw, tmp_path, store=store)
+        found = find_unclaimed_raw_files(
+            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+        )
         assert found == []
 
     def test_correction_batch_jsonl_excluded(self, tmp_path: Path, store) -> None:
@@ -120,12 +156,19 @@ class TestFindUnclaimedRawFiles:
             "created_at": "2026-08-10T00:00:00Z",
         }
         _write(raw, "contact-sync/20260810T120000Z-abcdef03.jsonl", json.dumps(envelope) + "\n")
-        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
+        assert (
+            find_unclaimed_raw_files(
+                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+            )
+            == []
+        )
 
     def test_loose_file_at_raw_root_flagged_unrecognised_shape(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "README.md", "not intake\n")
-        found = find_unclaimed_raw_files(raw, tmp_path, store=store)
+        found = find_unclaimed_raw_files(
+            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+        )
         assert len(found) == 1
         assert found[0].reason == REASON_UNRECOGNISED_SHAPE
         assert found[0].group_key == "(raw root)"
@@ -133,14 +176,18 @@ class TestFindUnclaimedRawFiles:
     def test_deeply_nested_file_flagged_unrecognised_shape(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "sessions/2026/08/stray.md", "nested\n")
-        found = find_unclaimed_raw_files(raw, tmp_path, store=store)
+        found = find_unclaimed_raw_files(
+            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+        )
         assert len(found) == 1
         assert found[0].reason == REASON_UNRECOGNISED_SHAPE
 
     def test_auto_memory_missing_naming_convention_flagged(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/lane_foo.md", "---\n---\nbody\n")
-        found = find_unclaimed_raw_files(raw, tmp_path, store=store)
+        found = find_unclaimed_raw_files(
+            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+        )
         assert len(found) == 1
         assert found[0].reason == REASON_MISSING_NAMING_CONVENTION
         assert found[0].group_key == "auto-memory/scope-a"
@@ -148,7 +195,12 @@ class TestFindUnclaimedRawFiles:
     def test_auto_memory_recognised_file_not_flagged(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/feedback_something.md", "---\n---\nbody\n")
-        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
+        assert (
+            find_unclaimed_raw_files(
+                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+            )
+            == []
+        )
 
     def test_auto_memory_entity_schema_fallthrough_stays_silent(
         self, tmp_path: Path, store
@@ -156,12 +208,19 @@ class TestFindUnclaimedRawFiles:
         """A legitimate fall-through -- must NOT raise noise (design constraint)."""
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/20260810T120000Z-abcdef04.md", "---\n---\nbody\n")
-        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
+        assert (
+            find_unclaimed_raw_files(
+                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+            )
+            == []
+        )
 
     def test_auto_memory_wrong_extension_flagged(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/feedback_dump.txt", "plain text\n")
-        found = find_unclaimed_raw_files(raw, tmp_path, store=store)
+        found = find_unclaimed_raw_files(
+            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+        )
         assert len(found) == 1
         assert found[0].reason == REASON_UNMATCHED_EXTENSION
         assert found[0].group_key == "auto-memory/scope-a"
@@ -169,7 +228,12 @@ class TestFindUnclaimedRawFiles:
     def test_memory_md_index_file_never_flagged(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/MEMORY.md", "index\n")
-        assert find_unclaimed_raw_files(raw, tmp_path, store=store) == []
+        assert (
+            find_unclaimed_raw_files(
+                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+            )
+            == []
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -187,7 +251,10 @@ class TestDiscoverUnclaimedShapeRuleCandidates:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/20260410T090000Z.csv", "a,b,c\n")
         found = discover_unclaimed_shape_rule_candidates(
-            raw, tmp_path, reader=content_reader, store=store
+            _rs(raw, "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            reader=content_reader,
+            store=store,
         )
         assert len(found) == 1
         assert isinstance(found[0], RawFile)
@@ -202,7 +269,10 @@ class TestDiscoverUnclaimedShapeRuleCandidates:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/20260410T090000Z.csv", "a,b,c\n")
         found = discover_unclaimed_shape_rule_candidates(
-            raw, tmp_path, reader=content_reader, store=store
+            _rs(raw, "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            reader=content_reader,
+            store=store,
         )
         assert found[0].source == "daily-activity"
 
@@ -217,7 +287,10 @@ class TestDiscoverUnclaimedShapeRuleCandidates:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/lane_foo.md", "---\n---\nbody\n")
         found = discover_unclaimed_shape_rule_candidates(
-            raw, tmp_path, reader=content_reader, store=store
+            _rs(raw, "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            reader=content_reader,
+            store=store,
         )
         assert len(found) == 1
         assert found[0].source == "auto-memory"
@@ -228,7 +301,10 @@ class TestDiscoverUnclaimedShapeRuleCandidates:
         _write(raw, "sessions/20260810T120000Z-abcdef01.md", "---\n---\nbody\n")
         assert (
             discover_unclaimed_shape_rule_candidates(
-                raw, tmp_path, reader=content_reader, store=store
+                _rs(raw, "raw_root"),
+                _rs(tmp_path, "knowledge_root"),
+                reader=content_reader,
+                store=store,
             )
             == []
         )
@@ -243,7 +319,12 @@ class TestDiscoverUnclaimedShapeRuleCandidates:
         _write(raw, "sessions/20260810T120000Z-abcdef01.md", "---\n---\nbody\n")
         _write(raw, "daily-activity/20260410T090000Z.csv", "a,b,c\n")
         before = discover_raw_files(store, {}, reader=content_reader)
-        discover_unclaimed_shape_rule_candidates(raw, tmp_path, reader=content_reader, store=store)
+        discover_unclaimed_shape_rule_candidates(
+            _rs(raw, "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            reader=content_reader,
+            store=store,
+        )
         after = discover_raw_files(store, {}, reader=content_reader)
         assert before == after
         assert len(before) == 1  # only the recognised sessions/ file
@@ -255,7 +336,11 @@ class TestDiscoverUnclaimedShapeRuleCandidates:
         _write(raw, "daily-activity/20260410T090000Z.csv", "a,b,c\n")
         config = {"librarian": {"raw_file_max_bytes": 5}}
         found = discover_unclaimed_shape_rule_candidates(
-            raw, tmp_path, config, reader=content_reader, store=store
+            _rs(raw, "raw_root"),
+            _rs(tmp_path, "knowledge_root"),
+            config,
+            reader=content_reader,
+            store=store,
         )
         assert found[0].max_content_bytes == 5
 
@@ -270,10 +355,15 @@ class TestRaiseGroupsNotFiles:
         raw = tmp_path / "raw"
         for i in range(12):
             _write(raw, f"daily-activity/f{i:02d}.bak", "{}\n")
-        unclaimed = find_unclaimed_raw_files(raw, tmp_path, store=store)
+        unclaimed = find_unclaimed_raw_files(
+            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+        )
         assert len(unclaimed) == 12
         summary = raise_unclaimed_files(
-            _pending(tmp_path), unclaimed, raw_store=raw, archive_path=_archive(tmp_path)
+            _pending(tmp_path),
+            unclaimed,
+            raw_store=_rs(raw, "raw_root"),
+            archive_path=_archive(tmp_path),
         )
         assert summary["groups"] == 1
         assert summary["raised_groups"] == 1
@@ -290,9 +380,14 @@ class TestRaiseGroupsNotFiles:
         raw = tmp_path / "raw"
         for i in range(20):
             _write(raw, f"daily-activity/f{i:02d}.bak", "{}\n")
-        unclaimed = find_unclaimed_raw_files(raw, tmp_path, store=store)
+        unclaimed = find_unclaimed_raw_files(
+            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+        )
         raise_unclaimed_files(
-            _pending(tmp_path), unclaimed, raw_store=raw, archive_path=_archive(tmp_path)
+            _pending(tmp_path),
+            unclaimed,
+            raw_store=_rs(raw, "raw_root"),
+            archive_path=_archive(tmp_path),
         )
         item = list_unanswered(_pending(tmp_path))[0]
         # Bounded sample: not all 20 paths are embedded verbatim.
@@ -304,10 +399,15 @@ class TestRaiseGroupsNotFiles:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/lane_foo.md", "---\n---\nbody\n")  # naming
         _write(raw, "auto-memory/scope-a/lane_bar.txt", "plain\n")  # extension
-        unclaimed = find_unclaimed_raw_files(raw, tmp_path, store=store)
+        unclaimed = find_unclaimed_raw_files(
+            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
+        )
         assert len(unclaimed) == 2
         summary = raise_unclaimed_files(
-            _pending(tmp_path), unclaimed, raw_store=raw, archive_path=_archive(tmp_path)
+            _pending(tmp_path),
+            unclaimed,
+            raw_store=_rs(raw, "raw_root"),
+            archive_path=_archive(tmp_path),
         )
         assert summary["groups"] == 2
         assert summary["raised_groups"] == 2
@@ -324,7 +424,10 @@ class TestAutoMemoryNamingConvention:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/notes.md", "---\n---\nbody\n")
         summary = run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert summary["raised_groups"] == 1
         items = list_unanswered(_pending(tmp_path))
@@ -335,7 +438,10 @@ class TestAutoMemoryNamingConvention:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/project_notes.md", "---\n---\nbody\n")
         summary = run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert summary["unclaimed_files"] == 0
         assert not _pending(tmp_path).exists()
@@ -353,13 +459,19 @@ class TestIdempotence:
             _write(raw, f"daily-activity/{i:03d}.bak", "{}\n")
 
         run1 = run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert run1["raised_groups"] == 1
         assert run1["already_open_groups"] == 0
 
         run2 = run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert run2["raised_groups"] == 0
         assert run2["already_open_groups"] == 1
@@ -374,7 +486,10 @@ class TestIdempotence:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/001.bak", "{}\n")
         run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert len(list_unanswered(_pending(tmp_path))) == 1
 
@@ -382,7 +497,10 @@ class TestIdempotence:
         for i in range(2, 10):
             _write(raw, f"daily-activity/{i:03d}.bak", "{}\n")
         run2 = run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert run2["raised_groups"] == 0
         assert len(list_unanswered(_pending(tmp_path))) == 1
@@ -400,7 +518,10 @@ class TestResolutionClearsTheFlag:
             _write(raw, f"daily-activity/{i}.bak", "{}\n")
 
         run1 = run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert run1["raised_groups"] == 1
         pending = _pending(tmp_path)
@@ -415,7 +536,10 @@ class TestResolutionClearsTheFlag:
         # The raw files are untouched (out of scope: what to DO with them is
         # a separate decision) -- but the decision must not come back.
         run2 = run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert run2["raised_groups"] == 0
         assert run2["already_open_groups"] == 1
@@ -436,7 +560,12 @@ class TestResolutionClearsTheFlag:
         wiki = tmp_path / "wiki"
         _write(raw, "daily-activity/only.bak", "{}\n")
 
-        run_intake_audit(raw_store=raw, wiki_store=wiki, knowledge_store=tmp_path, store=store)
+        run_intake_audit(
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(wiki, "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
+        )
         pending = _pending(tmp_path)
         decision_id = list_unanswered(pending)[0]["id"]
         resolve_by_id(pending, decision_id, "Ignore -- pipeline logs.")
@@ -447,7 +576,10 @@ class TestResolutionClearsTheFlag:
         assert _archive(tmp_path).exists()
 
         run2 = run_intake_audit(
-            raw_store=raw, wiki_store=wiki, knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(wiki, "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert run2["raised_groups"] == 0
         assert run2["already_open_groups"] == 1
@@ -465,7 +597,10 @@ class TestExactlyOneVsZero:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/only.bak", "{}\n")
         summary = run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert summary["raised_groups"] == 1
         assert len(list_unanswered(_pending(tmp_path))) == 1
@@ -475,7 +610,10 @@ class TestExactlyOneVsZero:
         _write(raw, "sessions/20260810T120000Z-abcdef05.md", "---\n---\nbody\n")
         _write(raw, "auto-memory/scope-a/user_pref.md", "---\n---\nbody\n")
         summary = run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert summary["raised_groups"] == 0
         assert summary["unclaimed_files"] == 0
@@ -496,7 +634,10 @@ class TestSummaryCounters:
         _write(raw, "auto-memory/scope-a/lane_foo.md", "---\n---\nbody\n")
 
         summary = run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert summary["unclaimed_files"] == 6
         assert summary["groups"] == 2
@@ -509,9 +650,9 @@ class TestSummaryCounters:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/only.bak", "{}\n")
         summary = run_intake_audit(
-            raw_store=raw,
-            wiki_store=tmp_path / "wiki",
-            knowledge_store=tmp_path,
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
             store=store,
             dry_run=True,
         )
@@ -534,7 +675,10 @@ class TestSummaryCounters:
         for i in range(3):
             _write(raw, f"daily-activity/{i}.bak", "{}\n")
         run1 = run_intake_audit(
-            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+            raw_store=_rs(raw, "raw_root"),
+            wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            store=store,
         )
         assert run1["raised_files"] == run1["unclaimed_files"]
 
@@ -543,7 +687,10 @@ class TestSummaryCounters:
         _write(raw, "auto-memory/scope-a/lane_foo.md", "---\n---\nbody\n")
         with caplog.at_level("ERROR"):
             run2 = run_intake_audit(
-                raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+                raw_store=_rs(raw, "raw_root"),
+                wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+                knowledge_store=_rs(tmp_path, "knowledge_root"),
+                store=store,
             )
         assert run2["unclaimed_files"] == 4  # 3 daily-activity + 1 auto-memory
         assert run2["raised_groups"] == 1  # only the new group
@@ -575,7 +722,10 @@ def test_raised_block_parses_with_clean_description_and_fingerprint(tmp_path: Pa
     raw = tmp_path / "raw"
     _write(raw, "daily-activity/only.bak", "{}\n")
     run_intake_audit(
-        raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
+        raw_store=_rs(raw, "raw_root"),
+        wiki_store=_rs(tmp_path / "wiki", "wiki_root"),
+        knowledge_store=_rs(tmp_path, "knowledge_root"),
+        store=store,
     )
     pq = parse_pending_questions(_pending(tmp_path))[0]
     assert pq.fingerprint.startswith("unclaimed-")

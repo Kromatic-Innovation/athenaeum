@@ -20,6 +20,13 @@ from athenaeum.corrections import (
 )
 from athenaeum.storage import load_entity_index
 
+
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
+
 SUBMITTER = "enrichment-service"
 BATCH_ID = "20260806T030000Z-1a2b3c4d"
 MARKER = "zz-sentinel-value-zz"
@@ -75,9 +82,9 @@ def _config() -> dict[str, Any]:
 
 def _phase(tmp_path: Path, wiki: Path, raw: Path, content_reader) -> None:
     run_correction_phase(
-        raw_store=raw,
-        wiki_store=wiki,
-        knowledge_store=tmp_path,
+        raw_store=_rs(raw, "raw_root"),
+        wiki_store=_rs(wiki, "wiki_root"),
+        knowledge_store=_rs(tmp_path, "knowledge_root"),
         index=load_entity_index(wiki, reader=content_reader),
         config=_config(),
         escalate_one=lambda r, o: True,
@@ -108,7 +115,7 @@ def test_new_line_carries_refs_not_values_or_ids(tmp_path: Path, content_reader)
     wiki, raw = _seed(tmp_path)
     ids = _computed_ids(tmp_path, wiki, raw, content_reader=content_reader)
     _phase(tmp_path, wiki, raw, content_reader=content_reader)
-    line = default_corrections_ledger_path(wiki).read_text()
+    line = default_corrections_ledger_path(_rs(wiki, "wiki_root")).read_text()
     rec = json.loads(line)
     assert rec["raised_tier_refs"] == [0, 1, 2]
     assert rec["non_trivial_refs"] == [0, 1, 2]
@@ -173,11 +180,11 @@ def test_old_format_line_still_guards_the_batch(tmp_path: Path, content_reader) 
         "raised_tier_correction_ids": ids,
         "redacted_correction_payloads": [],
     }
-    default_corrections_ledger_path(wiki).write_text(json.dumps(old) + "\n")
+    default_corrections_ledger_path(_rs(wiki, "wiki_root")).write_text(json.dumps(old) + "\n")
     _phase(tmp_path, wiki, raw, content_reader=content_reader)
     assert _notes(raw) == []  # every record was already handed off
     # The old line is not rewritten.
-    first = default_corrections_ledger_path(wiki).read_text().splitlines()[0]
+    first = default_corrections_ledger_path(_rs(wiki, "wiki_root")).read_text().splitlines()[0]
     assert json.loads(first) == old
 
 
@@ -196,9 +203,9 @@ def test_parked_row_keeps_the_original_ordinal(tmp_path: Path, content_reader) -
     parked = outcome.results[1]
     parked.disposition = "parked"
     corrections._park_new_results(
-        wiki, [parked], envelope=envelope, outcome=outcome, today=date(2026, 8, 6)
+        _rs(wiki, "wiki_root"), [parked], envelope=envelope, outcome=outcome, today=date(2026, 8, 6)
     )
-    (row,) = corrections.load_parked_corrections(wiki).values()
+    (row,) = corrections.load_parked_corrections(_rs(wiki, "wiki_root")).values()
     assert row["ordinal"] == 1
 
 
@@ -224,7 +231,10 @@ def test_a_vaulted_value_is_named_in_the_note_by_reference(tmp_path: Path) -> No
         results=[result],
     )
     note = corrections.write_correction_handoff(
-        outcome, [result], raw_store=tmp_path / "raw", knowledge_store=tmp_path
+        outcome,
+        [result],
+        raw_store=_rs(tmp_path / "raw", "raw_root"),
+        knowledge_store=_rs(tmp_path, "knowledge_root"),
     )
     text = note.read_text()
     assert f"value withheld; stored in the vault under reference {BATCH_ID}#4" in text

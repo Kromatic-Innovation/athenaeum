@@ -22,6 +22,13 @@ from athenaeum.config import parse_config
 from athenaeum.librarian import run
 from tests.test_session_end import _write_tier0_raw
 
+
+def _rs(path, kind):
+    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
+    from athenaeum import storage
+
+    return storage.resolve_store_arg(path, kind).store
+
 BATCH_NAME = "20260806T140211Z-9f3ac1d2.jsonl"
 
 
@@ -112,9 +119,9 @@ def test_correction_phase_summary_records_the_skip(tmp_path: Path, content_reade
     from athenaeum.storage import load_config
 
     summary = run_correction_phase(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        knowledge_store=root,
+        raw_store=_rs(root / "raw", "raw_root"),
+        wiki_store=_rs(root / "wiki", "wiki_root"),
+        knowledge_store=_rs(root, "knowledge_root"),
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=load_config(root),
         escalate_one=lambda _r, _o: False,
