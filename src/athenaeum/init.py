@@ -248,14 +248,16 @@ def _scaffold(
         if store.ensure_dir(ref):
             undo.append(partial(store.remove_empty_dir, ref))
 
-    # 2. Copy bundled schema files, 3. create master index (skip if already present)
+    # 2. Copy bundled schema files, 3. create master index (skip if already present).
+    # Named by the store's namespaces, not by path (athenaeum#3919): the schema files
+    # are config under ``wiki/_schema/``, the master index is state.
     scaffold = [
-        (path / "wiki" / "_schema" / fname, local.resource("athenaeum.schema", fname))
+        (store.config.ref(f"wiki/_schema/{fname}"), local.resource("athenaeum.schema", fname))
         for fname in _SCHEMA_FILES
     ]
-    scaffold.append((path / "wiki" / "_index.md", _INDEX_CONTENT.encode("utf-8")))
+    scaffold.append((store.state.ref("_index.md"), _INDEX_CONTENT.encode("utf-8")))
     for target, data in scaffold:
-        written = _put(store, store.ref_for_path(target), data)
+        written = _put(store, target, data)
         if written is not None:
             undo.append(partial(store.delete, written))
 
@@ -266,7 +268,7 @@ def _scaffold(
     if not local.probe(config_file).exists or local.is_config_marker(path):
         # Opening the store wrote its marker (athenaeum#3646); the default replaces it,
         # and a failed init takes the file away with the rest of what it made.
-        undo.append(partial(store.delete, store.ref_for_path(config_file)))
+        undo.append(partial(store.delete, store.config.ref(config_file.name)))
     write_default_config(path, history=history)
 
     # 5. Make the initial commit, only in a repository this call created (none
@@ -311,14 +313,13 @@ def _refuse_unaddressable(store: StorageFacade, dest: Path, names: list[str], wh
     Such a directory (``<knowledge_root>/my-templates``, ``<knowledge_root>/.git/x``)
     is inside the store but nothing in it is the store's to write.
     """
-    try:
-        for fname in names:
-            store.ref_for_path(dest / fname)
-    except ValueError:
+    from athenaeum.storage import owns_path
+
+    if not all(owns_path(store, dest / fname) for fname in names):
         raise SystemExit(
             f"athenaeum init: {what} destination must be outside the knowledge directory "
             f"or under its templates/ or rules/ directory: {dest}"
-        ) from None
+        )
 
 
 def check_copy_destination(
@@ -358,11 +359,7 @@ def _copy_bundled(
     skipped: list[str] = []
     for fname in names:
         data = local.resource(package, fname)
-        if store is not None:
-            ref = store.ref_for_path(dest / fname)
-            placed = _put(store, ref, data, overwrite=force) is not None
-        else:
-            placed = place_file(dest / fname, data, overwrite=force) == "written"
+        placed = place_file(dest / fname, data, overwrite=force, store=store) == "written"
         (written if placed else skipped).append(fname)
     return written, skipped
 

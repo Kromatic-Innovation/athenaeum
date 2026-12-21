@@ -383,3 +383,35 @@ def test_relaxed_stale_baseline_line_passes(tmp_path: Path) -> None:
     src = _tree(tmp_path)
     baseline = [*sorted(path_params.census(src)), ("gone", "h", "raw_root")]
     assert _failures(path_params.census(src), baseline, strict=False) == []
+
+
+# -- the ref_for_path lint (athenaeum#3919) --------------------------------------------
+
+#: Calls of ``ref_for_path`` outside ``storage/`` still allowed, as ``(module, function)``.
+#: Only shrinks. ``fold_bodies.stash_page`` maps a page path outside the wiki to its undo
+#: ref; it goes with the undo callers that still hand ``as_ref`` a path.
+REF_FOR_PATH_ALLOWED = frozenset({("fold_bodies", "stash_page")})
+
+
+def _ref_for_path_calls(src: Path = path_params.SRC) -> set[path_params.FunctionKey]:
+    found: set[path_params.FunctionKey] = set()
+    for path in sorted(src.rglob("*.py")):
+        if path.relative_to(src).parts[0] == "storage":
+            continue
+        module = path_params._module_name(path, src)
+        source = path.read_text(encoding="utf-8")
+        found.update((module, f) for f in path_params._count_calls(source, "ref_for_path"))
+    return found
+
+
+def test_no_module_outside_storage_calls_ref_for_path() -> None:
+    """A path names store content only inside ``storage/``; a new call fails here."""
+    assert _ref_for_path_calls() == REF_FOR_PATH_ALLOWED
+
+
+def test_negative_control_a_new_ref_for_path_call_is_found(tmp_path: Path) -> None:
+    src = _tree(tmp_path, "def h(store, p):\n    return store.ref_for_path(p)\n")
+    (src / "storage" / "ok.py").write_text(
+        "def i(store, p):\n    return store.ref_for_path(p)\n", encoding="utf-8"
+    )
+    assert _ref_for_path_calls(src) == {("mod", "h")}

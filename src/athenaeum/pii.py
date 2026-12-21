@@ -2168,7 +2168,7 @@ def entity_page_type(
     The question :func:`athenaeum.storage.field_destination` asks to pick the rules that
     apply to a uid. Reads through the store's own content reader.
     """
-    res = storage.merge_legacy(store, kind="knowledge_root")
+    res = storage.resolve_store_arg(store, "knowledge_root")
     return _entity_page_type(res.store, config, uid, reader=res.store.content_reader())
 
 

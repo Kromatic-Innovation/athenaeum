@@ -54,7 +54,7 @@ from athenaeum.storage.routing import (
     resolve_adapter_for_class,
     vault_for_path,
 )
-from athenaeum.storage.transition import StoreArg, legacy_path, merge_legacy
+from athenaeum.storage.transition import StoreArg, resolve_store_arg
 from athenaeum.storage.wiki_dir import dir_view
 
 __all__ = [
@@ -149,8 +149,9 @@ def _issue(location: str, root: Path) -> Destination:
 
 
 def _knowledge_path(store: StoreArg | None) -> Path:
-    res = merge_legacy(store, kind="knowledge_root")
-    return legacy_path(res, "knowledge_root")
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    return resolve_store_arg(store, "knowledge_root").store.directory()
 
 
 def _adapter_root(location: str, config: dict[str, Any] | None, knowledge_path: Path) -> Path:
@@ -311,8 +312,10 @@ def remove_record_entry(
     # records. It imports this package, so it is reached through the resolver in routing
     # that already names it, as :func:`_page_type_of` does (the import graph is acyclic).
     records = importlib.import_module("athenaeum.storage.routing")._field_policy()
-    res = merge_legacy(store, kind="knowledge_root")
-    knowledge_path = legacy_path(res, "knowledge_root")
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = resolve_store_arg(store, "knowledge_root")
+    knowledge_path = res.store.directory()
     placed = records.record_placement(
         res.store, config, uid, field=field, reader=res.store.content_reader()
     )

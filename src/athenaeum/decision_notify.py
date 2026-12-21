@@ -320,7 +320,7 @@ def maybe_notify(
     """
     try:
         # Resolved inside the try: this function never raises (athenaeum#3919).
-        res = storage.merge_legacy(store, kind="wiki_root")
+        res = storage.resolve_store_arg(store, "wiki_root")
         wiki_key = str(res.store.directory("wiki", location=res.location))
         refuse_corpus_notify_block(config)
         cfg = settings if settings is not None else load_settings()

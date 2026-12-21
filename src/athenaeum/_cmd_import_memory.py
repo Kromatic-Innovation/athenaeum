@@ -658,10 +658,8 @@ def _check_scope(dest: Path, file: MemoryFile, store: Any, scope: str) -> tuple[
     scope_target = local.probe(dest.parent).resolved
     if _same_file(scope_target / dest.name, file.path):
         return scope_target, True
-    try:
-        store.ref_for_path(scope_target / dest.name)
-    except ValueError:
-        raise _OutsideStore(scope, scope_target) from None
+    if not storage.owns_path(store, scope_target / dest.name):
+        raise _OutsideStore(scope, scope_target)
     return scope_target, False
 
 

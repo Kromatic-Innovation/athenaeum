@@ -1341,8 +1341,26 @@ def as_ref(store: StorageFacade, ref_or_path: Ref | str | os.PathLike[str]) -> R
     return store.ref_for_path(ref_or_path)
 
 
+def owns_path(store: StorageFacade, path: str | os.PathLike[str]) -> bool:
+    """Whether *store* has a namespace for the operator-named *path*, by its text alone.
+
+    The question :meth:`StorageFacade.ref_for_path` answers by raising ``ValueError``,
+    without handing a :class:`Ref` out of the storage package: code outside it names
+    store content by a store and a name, never by a path (athenaeum#3919).
+    """
+    try:
+        store.ref_for_path(path)
+    except ValueError:
+        return False
+    return True
+
+
 def place_file(
-    path: str | os.PathLike[str], data: bytes, *, overwrite: bool = False
+    path: str | os.PathLike[str],
+    data: bytes,
+    *,
+    overwrite: bool = False,
+    store: StorageFacade | None = None,
 ) -> Literal["written", "skipped"]:
     """Write *data* at the operator-named *path*; never replace a file unless asked.
 
@@ -1351,6 +1369,8 @@ def place_file(
     facade's ``put`` does the write: ``expect=None`` (create only if absent, a
     conflict means ``"skipped"``), or ``ANY`` with *overwrite*. Outside every
     store the file is probed and written through :func:`athenaeum.storage.local.export`.
+    With *store* given, that store does the write and the path must be in it (the
+    facade a caller opened with its own file modes, athenaeum#3919).
 
     Refusals propagate and are never ``"skipped"``: a path a store owns that maps
     to no namespace (``ValueError``), a write the facade's authorizer or caller
@@ -1358,7 +1378,10 @@ def place_file(
     describes (:class:`~athenaeum.storage.local.LocalRefusal`).
     """
     text = os.path.normpath(os.fspath(path))
-    owner = _owning_facade(text) if os.path.isabs(text) else None
+    if store is not None:
+        owner: StorageFacade | None = store
+    else:
+        owner = _owning_facade(text) if os.path.isabs(text) else None
     if owner is not None:
         ref = owner.ref_for_path(text)
         try:
@@ -1840,8 +1863,7 @@ class StorageFacade:
           when it carries the whole knowledge-root layout.
 
         A location kept in memory (athenaeum#3517) has no folder on disk: its path is the
-        token directory views classify to it, and nothing exists there. The answer is the
-        one :func:`athenaeum.storage.legacy_path` gives for the same store and location.
+        token directory views classify to it, and nothing exists there.
         """
         if namespace not in (None, "wiki", "raw"):
             raise ValueError(f"namespace must be None, 'wiki' or 'raw', not {namespace!r}")
