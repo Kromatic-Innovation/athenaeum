@@ -8722,8 +8722,8 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             )
 
         unclaimed_candidates = discover_unclaimed_shape_rule_candidates(
-            ctx.raw_root,
-            ctx.knowledge_root,
+            _raw_arg(ctx),
+            _knowledge_arg(ctx),
             ctx.config,
             reader=ctx.content_reader(),
             store=_knowledge_arg(ctx),
@@ -8804,9 +8804,9 @@ def _run_intake_audit_phase(ctx: RunContext) -> None:
         else open_store_scope(ctx.knowledge_root, ctx.config)
     ):
         summary = run_intake_audit(
-            raw_root=ctx.raw_root,
-            wiki_root=ctx.wiki_root,
-            knowledge_root=ctx.knowledge_root,
+            raw_store=_raw_arg(ctx),
+            wiki_store=_wiki_arg(ctx),
+            knowledge_store=_knowledge_arg(ctx),
             config=ctx.config,
             dry_run=ctx.dry_run,
             now=ctx.now,
@@ -10032,9 +10032,9 @@ def _run_correction_phase(ctx: RunContext) -> None:
         index = load_entity_index(ctx.wiki_root, reader=ctx.content_reader())
         _corrections_calls_before = ctx.usage.api_calls
         summary = run_correction_phase(
-            raw_root=ctx.raw_root,
-            wiki_root=ctx.wiki_root,
-            knowledge_root=ctx.knowledge_root,
+            raw_store=_raw_arg(ctx),
+            wiki_store=_wiki_arg(ctx),
+            knowledge_store=_knowledge_arg(ctx),
             index=index,
             config=ctx.config,
             escalate_one=_escalate_one,

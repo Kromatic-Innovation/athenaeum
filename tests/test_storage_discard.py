@@ -393,9 +393,9 @@ def test_discarded_correction_never_escalates_and_leaves_no_trace(
     escalated: list[Any] = []
     caplog.set_level(logging.DEBUG)
     summary = run_correction_phase(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        knowledge_store=root,
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=_corr_cfg(DISCARD_SSN),
         escalate_one=lambda r, o: escalated.append(r) or True,
@@ -695,9 +695,9 @@ def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
     batch.write_text(json.dumps(ENVELOPE) + "\n" + json.dumps(_record()) + "\n")
     allowed.add(batch)
     run_correction_phase(
-        raw_root=root / "raw",
-        wiki_root=root / "wiki",
-        knowledge_root=root,
+        raw_store=root / "raw",
+        wiki_store=root / "wiki",
+        knowledge_store=root,
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=_corr_cfg(DISCARD_SSN),
         escalate_one=lambda r, o: True,

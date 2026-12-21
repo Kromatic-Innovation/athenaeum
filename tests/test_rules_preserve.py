@@ -722,9 +722,9 @@ class TestFactCarriesSourcePointer:
         assert _run(tmp_path, config=config)["dispositions"] == {"preserve": 1}
 
         summary = run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda _r, _o: False,

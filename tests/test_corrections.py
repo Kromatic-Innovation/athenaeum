@@ -2893,7 +2893,7 @@ class TestFallthroughHandoff:
         raised = [r for r in outcome.results if r.disposition == "raised-tier"]
         assert len(raised) == 2
         handoff_path = write_correction_handoff(
-            outcome, raised, raw_root=tmp_path / "raw", knowledge_root=tmp_path
+            outcome, raised, raw_store=tmp_path / "raw", knowledge_store=tmp_path
         )
         assert handoff_path.exists()
         text = handoff_path.read_text()
@@ -3155,9 +3155,9 @@ class TestRetireHeldBatch:
         raw_screening.install_raw_hold(config, root)
         assert has_raw_hold(root)
         summary = run_correction_phase(
-            raw_root=root / "raw",
-            wiki_root=wiki,
-            knowledge_root=root,
+            raw_store=root / "raw",
+            wiki_store=wiki,
+            knowledge_store=root,
             index=load_entity_index(wiki, reader=reader_over(root)),
             config=config,
             escalate_one=lambda result, outcome: False,
@@ -3269,9 +3269,9 @@ class TestVolumeBounds:
             }
         }
         summary = run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
@@ -3312,9 +3312,9 @@ class TestVolumeBounds:
             }
         }
         summary = run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
@@ -3374,9 +3374,9 @@ class TestVolumeBounds:
             }
         }
         summary = run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
@@ -3487,9 +3487,9 @@ class TestEmailKeyedApply:
             raise AssertionError("no record in this batch should escalate/raise a tier")
 
         summary = run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=_fail_escalate,
@@ -3664,9 +3664,9 @@ class TestParkedEmailNoMatchCorrections:
         )
 
         summary = run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3713,9 +3713,9 @@ class TestParkedEmailNoMatchCorrections:
             )
         )
         run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3735,9 +3735,9 @@ class TestParkedEmailNoMatchCorrections:
         )
 
         summary = run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3774,9 +3774,9 @@ class TestParkedEmailNoMatchCorrections:
             )
         )
         run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3785,9 +3785,9 @@ class TestParkedEmailNoMatchCorrections:
         assert len(load_parked_corrections(wiki)) == 1
 
         summary = run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3821,9 +3821,9 @@ class TestParkedEmailNoMatchCorrections:
         batch1 = raw / "20260806T030000Z-1a2b3c4d.jsonl"
         batch1.write_text(_corrections_batch(record, submitter="voltaire"))
         run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3845,9 +3845,9 @@ class TestParkedEmailNoMatchCorrections:
             )
         )
         run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3888,9 +3888,9 @@ class TestParkedEmailNoMatchCorrections:
             )
         )
         run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3903,9 +3903,9 @@ class TestParkedEmailNoMatchCorrections:
 
         # First phase run past the retry window -- expires and hands off.
         summary = run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3926,9 +3926,9 @@ class TestParkedEmailNoMatchCorrections:
         # Second phase run (the parked row is already gone, exactly as it
         # would be after a clean run) -- must not re-emit a handoff.
         run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -5057,9 +5057,9 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
 
         with pytest.raises(TrustGraphConfigError):
             run_correction_phase(
-                raw_root=tmp_path / "raw",
-                wiki_root=wiki,
-                knowledge_root=tmp_path,
+                raw_store=tmp_path / "raw",
+                wiki_store=wiki,
+                knowledge_store=tmp_path,
                 index=load_entity_index(wiki, reader=content_reader),
                 config=config,
                 escalate_one=self._noop_escalate,
@@ -5113,9 +5113,9 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
         config = _with_trust(cfg, enabled=False, edges=self._MALFORMED_EDGES)
 
         summary = run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
@@ -5185,7 +5185,7 @@ class TestTrustDryRunReport:
         config = self._config(edges)
 
         report = run_trust_dryrun(
-            raw_root=raw_root, wiki_root=wiki, knowledge_root=tmp_path, config=config
+            raw_store=raw_root, wiki_store=wiki, knowledge_store=tmp_path, config=config
         )
 
         assert len(report.flips) == 1
@@ -5208,7 +5208,7 @@ class TestTrustDryRunReport:
         raw_root = tmp_path / "raw"
         raw_root.mkdir()
         report = run_trust_dryrun(
-            raw_root=raw_root, wiki_root=wiki, knowledge_root=tmp_path, config={}
+            raw_store=raw_root, wiki_store=wiki, knowledge_store=tmp_path, config={}
         )
         assert report.flips == ()
         assert report.edges == ()
@@ -5231,7 +5231,7 @@ class TestTrustDryRunReport:
         ]
         config = self._config(edges)
         report = run_trust_dryrun(
-            raw_root=raw_root, wiki_root=wiki, knowledge_root=tmp_path, config=config
+            raw_store=raw_root, wiki_store=wiki, knowledge_store=tmp_path, config=config
         )
         assert report.has_evidence_kind_scoped_edge is True
         assert report.flips == ()
@@ -5988,9 +5988,9 @@ class TestOrderBatchesBySource:
         lone = _write("lone", "20261215T000000Z", "lone-1")
 
         summary = run_correction_phase(
-            raw_root=tmp_path / "raw",
-            wiki_root=wiki,
-            knowledge_root=tmp_path,
+            raw_store=tmp_path / "raw",
+            wiki_store=wiki,
+            knowledge_store=tmp_path,
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda r, o: True,

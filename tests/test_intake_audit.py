@@ -273,7 +273,7 @@ class TestRaiseGroupsNotFiles:
         unclaimed = find_unclaimed_raw_files(raw, tmp_path, store=store)
         assert len(unclaimed) == 12
         summary = raise_unclaimed_files(
-            _pending(tmp_path), unclaimed, raw_root=raw, archive_path=_archive(tmp_path)
+            _pending(tmp_path), unclaimed, raw_store=raw, archive_path=_archive(tmp_path)
         )
         assert summary["groups"] == 1
         assert summary["raised_groups"] == 1
@@ -292,7 +292,7 @@ class TestRaiseGroupsNotFiles:
             _write(raw, f"daily-activity/f{i:02d}.bak", "{}\n")
         unclaimed = find_unclaimed_raw_files(raw, tmp_path, store=store)
         raise_unclaimed_files(
-            _pending(tmp_path), unclaimed, raw_root=raw, archive_path=_archive(tmp_path)
+            _pending(tmp_path), unclaimed, raw_store=raw, archive_path=_archive(tmp_path)
         )
         item = list_unanswered(_pending(tmp_path))[0]
         # Bounded sample: not all 20 paths are embedded verbatim.
@@ -307,7 +307,7 @@ class TestRaiseGroupsNotFiles:
         unclaimed = find_unclaimed_raw_files(raw, tmp_path, store=store)
         assert len(unclaimed) == 2
         summary = raise_unclaimed_files(
-            _pending(tmp_path), unclaimed, raw_root=raw, archive_path=_archive(tmp_path)
+            _pending(tmp_path), unclaimed, raw_store=raw, archive_path=_archive(tmp_path)
         )
         assert summary["groups"] == 2
         assert summary["raised_groups"] == 2
@@ -324,7 +324,7 @@ class TestAutoMemoryNamingConvention:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/notes.md", "---\n---\nbody\n")
         summary = run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert summary["raised_groups"] == 1
         items = list_unanswered(_pending(tmp_path))
@@ -335,7 +335,7 @@ class TestAutoMemoryNamingConvention:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/scope-a/project_notes.md", "---\n---\nbody\n")
         summary = run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert summary["unclaimed_files"] == 0
         assert not _pending(tmp_path).exists()
@@ -353,13 +353,13 @@ class TestIdempotence:
             _write(raw, f"daily-activity/{i:03d}.bak", "{}\n")
 
         run1 = run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert run1["raised_groups"] == 1
         assert run1["already_open_groups"] == 0
 
         run2 = run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert run2["raised_groups"] == 0
         assert run2["already_open_groups"] == 1
@@ -374,7 +374,7 @@ class TestIdempotence:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/001.bak", "{}\n")
         run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert len(list_unanswered(_pending(tmp_path))) == 1
 
@@ -382,7 +382,7 @@ class TestIdempotence:
         for i in range(2, 10):
             _write(raw, f"daily-activity/{i:03d}.bak", "{}\n")
         run2 = run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert run2["raised_groups"] == 0
         assert len(list_unanswered(_pending(tmp_path))) == 1
@@ -400,7 +400,7 @@ class TestResolutionClearsTheFlag:
             _write(raw, f"daily-activity/{i}.bak", "{}\n")
 
         run1 = run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert run1["raised_groups"] == 1
         pending = _pending(tmp_path)
@@ -415,7 +415,7 @@ class TestResolutionClearsTheFlag:
         # The raw files are untouched (out of scope: what to DO with them is
         # a separate decision) -- but the decision must not come back.
         run2 = run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert run2["raised_groups"] == 0
         assert run2["already_open_groups"] == 1
@@ -436,7 +436,7 @@ class TestResolutionClearsTheFlag:
         wiki = tmp_path / "wiki"
         _write(raw, "daily-activity/only.bak", "{}\n")
 
-        run_intake_audit(raw_root=raw, wiki_root=wiki, knowledge_root=tmp_path, store=store)
+        run_intake_audit(raw_store=raw, wiki_store=wiki, knowledge_store=tmp_path, store=store)
         pending = _pending(tmp_path)
         decision_id = list_unanswered(pending)[0]["id"]
         resolve_by_id(pending, decision_id, "Ignore -- pipeline logs.")
@@ -446,7 +446,9 @@ class TestResolutionClearsTheFlag:
         assert list_unanswered(pending) == []
         assert _archive(tmp_path).exists()
 
-        run2 = run_intake_audit(raw_root=raw, wiki_root=wiki, knowledge_root=tmp_path, store=store)
+        run2 = run_intake_audit(
+            raw_store=raw, wiki_store=wiki, knowledge_store=tmp_path, store=store
+        )
         assert run2["raised_groups"] == 0
         assert run2["already_open_groups"] == 1
         assert list_unanswered(pending) == []
@@ -463,7 +465,7 @@ class TestExactlyOneVsZero:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/only.bak", "{}\n")
         summary = run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert summary["raised_groups"] == 1
         assert len(list_unanswered(_pending(tmp_path))) == 1
@@ -473,7 +475,7 @@ class TestExactlyOneVsZero:
         _write(raw, "sessions/20260810T120000Z-abcdef05.md", "---\n---\nbody\n")
         _write(raw, "auto-memory/scope-a/user_pref.md", "---\n---\nbody\n")
         summary = run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert summary["raised_groups"] == 0
         assert summary["unclaimed_files"] == 0
@@ -494,7 +496,7 @@ class TestSummaryCounters:
         _write(raw, "auto-memory/scope-a/lane_foo.md", "---\n---\nbody\n")
 
         summary = run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert summary["unclaimed_files"] == 6
         assert summary["groups"] == 2
@@ -507,9 +509,9 @@ class TestSummaryCounters:
         raw = tmp_path / "raw"
         _write(raw, "daily-activity/only.bak", "{}\n")
         summary = run_intake_audit(
-            raw_root=raw,
-            wiki_root=tmp_path / "wiki",
-            knowledge_root=tmp_path,
+            raw_store=raw,
+            wiki_store=tmp_path / "wiki",
+            knowledge_store=tmp_path,
             store=store,
             dry_run=True,
         )
@@ -532,7 +534,7 @@ class TestSummaryCounters:
         for i in range(3):
             _write(raw, f"daily-activity/{i}.bak", "{}\n")
         run1 = run_intake_audit(
-            raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+            raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
         )
         assert run1["raised_files"] == run1["unclaimed_files"]
 
@@ -541,7 +543,7 @@ class TestSummaryCounters:
         _write(raw, "auto-memory/scope-a/lane_foo.md", "---\n---\nbody\n")
         with caplog.at_level("ERROR"):
             run2 = run_intake_audit(
-                raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+                raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
             )
         assert run2["unclaimed_files"] == 4  # 3 daily-activity + 1 auto-memory
         assert run2["raised_groups"] == 1  # only the new group
@@ -573,7 +575,7 @@ def test_raised_block_parses_with_clean_description_and_fingerprint(tmp_path: Pa
     raw = tmp_path / "raw"
     _write(raw, "daily-activity/only.bak", "{}\n")
     run_intake_audit(
-        raw_root=raw, wiki_root=tmp_path / "wiki", knowledge_root=tmp_path, store=store
+        raw_store=raw, wiki_store=tmp_path / "wiki", knowledge_store=tmp_path, store=store
     )
     pq = parse_pending_questions(_pending(tmp_path))[0]
     assert pq.fingerprint.startswith("unclaimed-")
