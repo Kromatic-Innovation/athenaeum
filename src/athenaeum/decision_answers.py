@@ -1867,7 +1867,7 @@ def _apply_merge_answer(
             # is unset (the default) — record_pair_decision falls back to
             # its pre-athenaeum#984 refuse-and-drop behavior.
             config=config,
-            knowledge_root=wiki_dir.parent,
+            knowledge_store=wiki_dir.parent,
         )
 
     return DecisionAnswerOutcome(
@@ -3616,7 +3616,7 @@ def _apply_coordinate_answer(
                 },
                 location=location,
             )
-            queue_coordinate_batch([pending_scope_item], wiki_root=wiki_arg, config=config)
+            queue_coordinate_batch([pending_scope_item], store=wiki_arg, config=config)
 
         # Issue athenaeum#1994: the FRESH entry's basis.coord_origins maps
         # each dimension THIS answer supplied for this pair to the same

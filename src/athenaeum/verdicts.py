@@ -449,26 +449,29 @@ def build_verdict_entry(
 # ---------------------------------------------------------------------------
 
 
-def ledger_dir(wiki_root: Path) -> Path:
-    return Path(wiki_root) / LEDGER_DIRNAME
+def ledger_dir(store: storage.StoreArg | None) -> Path:
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
+    return res.store.directory("wiki", location=res.location) / LEDGER_DIRNAME
 
 
-def partition_path(wiki_root: Path, month: str) -> Path:
+def partition_path(store: storage.StoreArg | None, month: str) -> Path:
     """Live partition path for ``month`` (``"YYYY-MM"``)."""
-    return ledger_dir(wiki_root) / f"{month}.jsonl"
+    return ledger_dir(store) / f"{month}.jsonl"
 
 
-def history_path(wiki_root: Path) -> Path:
-    return ledger_dir(wiki_root) / HISTORY_FILENAME
+def history_path(store: storage.StoreArg | None) -> Path:
+    return ledger_dir(store) / HISTORY_FILENAME
 
 
-def epoch_registry_path(wiki_root: Path) -> Path:
-    return ledger_dir(wiki_root) / EPOCH_REGISTRY_FILENAME
+def epoch_registry_path(store: storage.StoreArg | None) -> Path:
+    return ledger_dir(store) / EPOCH_REGISTRY_FILENAME
 
 
-def ledger_exists(wiki_root: Path) -> bool:
+def ledger_exists(store: storage.StoreArg | None) -> bool:
     """True if the ledger directory has been materialized at all."""
-    return LEDGER_DIRNAME in _files(wiki_root).dirs("")
+    return LEDGER_DIRNAME in _files(store).dirs("")
 
 
 # ---------------------------------------------------------------------------
@@ -476,23 +479,12 @@ def ledger_exists(wiki_root: Path) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _files(wiki_root: Path) -> Any:
-    """The file door of a view over *wiki_root* (where the ledger and registry live)."""
-    return storage.dir_view(wiki_root).files
-
-
-def _wiki_arg(res: storage.Resolved, wiki_dir: Path) -> Any:
-    """What a caller that resolved its wiki to *res* hands a sibling ledger function
-    (athenaeum#3919).
-
-    The store, when *res* names its default wiki: the sibling reads the same directory
-    from it and the call crosses no path seam. A surface's root is not the store's wiki
-    directory, and the store alone would drop that location, so the directory stays
-    what is passed.
-    """
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki_dir
+def _files(store: storage.StoreArg | None) -> Any:
+    """The file door of a view over the wiki (where the ledger and registry live)."""
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
+    return storage.dir_view(res.store.directory("wiki", location=res.location)).files
 
 
 def _name(*parts: str) -> str:
@@ -500,11 +492,11 @@ def _name(*parts: str) -> str:
     return "/".join((LEDGER_DIRNAME, *parts))
 
 
-def _append_jsonl_line(wiki_root: Path, name: str, line: str) -> None:
+def _append_jsonl_line(store: storage.StoreArg | None, name: str, line: str) -> None:
     """Append one line to the ledger file *name* durably (``O_APPEND`` + fsync), via
     :func:`athenaeum.storage.dir_view` — the single shared storage primitive
     (issue athenaeum#980 S5; athenaeum#3245)."""
-    _files(wiki_root).append(name, line.encode("utf-8"))
+    _files(store).append(name, line.encode("utf-8"))
 
 
 def _parse_jsonl_tolerant(raw: bytes) -> list[dict[str, Any]]:
@@ -522,19 +514,19 @@ def _parse_jsonl_tolerant(raw: bytes) -> list[dict[str, Any]]:
     return out
 
 
-def _read_jsonl_tolerant(wiki_root: Path, name: str) -> list[dict[str, Any]]:
+def _read_jsonl_tolerant(store: storage.StoreArg | None, name: str) -> list[dict[str, Any]]:
     """Read the ledger file *name* as JSONL, skipping blank/malformed/torn lines.
     ``[]`` if absent."""
     try:
-        raw = _files(wiki_root).read(name)
+        raw = _files(store).read(name)
     except _READ_ERRORS:
         return []
     return [] if raw is None else _parse_jsonl_tolerant(raw)
 
 
-def _partition_months(wiki_root: Path) -> list[str]:
+def _partition_months(store: storage.StoreArg | None) -> list[str]:
     """The month of every live partition, sorted (the history file is not one)."""
-    found = _files(wiki_root).list(f"{LEDGER_DIRNAME}/", recursive=False, pattern="*.jsonl")
+    found = _files(store).list(f"{LEDGER_DIRNAME}/", recursive=False, pattern="*.jsonl")
     return sorted(Path(m.key.name).stem for m in found if Path(m.key.name).name != HISTORY_FILENAME)
 
 
@@ -548,7 +540,6 @@ def append_verdict(
     entry: VerdictEntry = _MISSING,
     *,
     lock: RunLock,
-    wiki_root: storage.StoreArg | None = None,
 ) -> Path:
     """Append *entry* to its month's live partition. Returns the partition path.
 
@@ -558,12 +549,12 @@ def append_verdict(
     _require_lock(lock)
     if entry is _MISSING:
         raise TypeError("append_verdict() missing required argument: 'entry'")
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = res.store.directory("wiki", location=res.location)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
     month = (entry.at or date.today().isoformat())[:7]
-    path = partition_path(wiki_root, month)
+    path = partition_path(store, month)
     line = json.dumps(entry.to_dict(), separators=(",", ":")) + "\n"
-    _append_jsonl_line(wiki_root, _name(f"{month}.jsonl"), line)
+    _append_jsonl_line(store, _name(f"{month}.jsonl"), line)
     return path
 
 
@@ -574,8 +565,6 @@ def append_verdict(
 
 def iter_live_entries(
     store: storage.StoreArg | None = None,
-    *,
-    wiki_root: storage.StoreArg | None = None,
 ) -> list[tuple[str, VerdictEntry]]:
     """Every entry across every live monthly partition, as ``(month, entry)``.
 
@@ -585,25 +574,21 @@ def iter_live_entries(
     from here — never from history (issue athenaeum#712 AC).
     """
     out: list[tuple[str, VerdictEntry]] = []
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = res.store.directory("wiki", location=res.location)
-    for month in _partition_months(wiki_root):
-        for record in _read_jsonl_tolerant(wiki_root, _name(f"{month}.jsonl")):
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    for month in _partition_months(store):
+        for record in _read_jsonl_tolerant(store, _name(f"{month}.jsonl")):
             out.append((month, VerdictEntry.from_dict(record)))
     return out
 
 
-def read_history_entries(wiki_root: Path) -> list[VerdictEntry]:
-    return [
-        VerdictEntry.from_dict(r) for r in _read_jsonl_tolerant(wiki_root, _name(HISTORY_FILENAME))
-    ]
+def read_history_entries(store: storage.StoreArg | None) -> list[VerdictEntry]:
+    return [VerdictEntry.from_dict(r) for r in _read_jsonl_tolerant(store, _name(HISTORY_FILENAME))]
 
 
 def lookup_pair(
     store: storage.StoreArg | None = None,
     pair_key: str = _MISSING,
-    *,
-    wiki_root: storage.StoreArg | None = None,
 ) -> VerdictEntry | None:
     """The current LIVE verdict for *pair_key*, or ``None`` if never decided.
 
@@ -612,9 +597,9 @@ def lookup_pair(
     """
     if pair_key is _MISSING:
         raise TypeError("lookup_pair() missing required argument: 'pair_key'")
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = res.store.directory("wiki", location=res.location)
-    candidates = [e for _, e in iter_live_entries(_wiki_arg(res, wiki_root)) if e.pair == pair_key]
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    candidates = [e for _, e in iter_live_entries(store) if e.pair == pair_key]
     if not candidates:
         return None
     # ``at`` is date-only, so same-day entries tie: break the tie by ledger
@@ -626,8 +611,6 @@ def lookup_pair(
 def get_verdict_status(
     store: storage.StoreArg | None = None,
     pair_key: str = _MISSING,
-    *,
-    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """Answer "has this pair been decided, and is it fresh?" in one call.
 
@@ -638,9 +621,9 @@ def get_verdict_status(
     """
     if pair_key is _MISSING:
         raise TypeError("get_verdict_status() missing required argument: 'pair_key'")
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = res.store.directory("wiki", location=res.location)
-    entry = lookup_pair(_wiki_arg(res, wiki_root), pair_key)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    entry = lookup_pair(store, pair_key)
     if entry is None:
         return {"decided": False, "fresh": False, "verdict": None, "at": None, "stale_reason": None}
     return {
@@ -809,7 +792,6 @@ def mark_pairs_stale(
     pair_reasons: dict[str, str] = _MISSING,
     *,
     lock: RunLock,
-    wiki_root: storage.StoreArg | None = None,
 ) -> int:
     """Persist stale marks for ``{pair: reason}`` across the live partitions.
 
@@ -831,11 +813,11 @@ def mark_pairs_stale(
         raise TypeError("mark_pairs_stale() missing required argument: 'pair_reasons'")
     if not pair_reasons:
         return 0
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = res.store.directory("wiki", location=res.location)
-    files = _files(wiki_root)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    files = _files(store)
     marked = 0
-    for month in _partition_months(wiki_root):
+    for month in _partition_months(store):
         name = _name(f"{month}.jsonl")
         for _attempt in range(_EDIT_ATTEMPTS):
             # Re-plan from a fresh read of the partition on every attempt, and
@@ -871,7 +853,6 @@ def challenge_coordinate_answer(
     answer_id: str = _MISSING,
     *,
     lock: RunLock,
-    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """Challenge/revoke a previously-recorded coordinate answer (issue athenaeum#1994).
 
@@ -922,14 +903,14 @@ def challenge_coordinate_answer(
     """
     if answer_id is _MISSING:
         raise TypeError("challenge_coordinate_answer() missing required argument: 'answer_id'")
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    ledger = _wiki_arg(res, res.store.directory("wiki", location=res.location))
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
     current_by_pair: dict[str, VerdictEntry] = {}
-    for _, entry in iter_live_entries(ledger):
+    for _, entry in iter_live_entries(store):
         current_by_pair[entry.pair] = entry
     entries = list(current_by_pair.values())
     reasons = select_stale_for_coordinate_challenged(entries, answer_id)
-    marked = mark_pairs_stale(ledger, reasons, lock=lock) if reasons else 0
+    marked = mark_pairs_stale(store, reasons, lock=lock) if reasons else 0
     return {
         "ok": True,
         "answer_id": answer_id,
@@ -1003,9 +984,9 @@ def _registry_bytes(registry: dict[str, BranchEpochState]) -> bytes:
     return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
-def load_epoch_registry(wiki_root: Path) -> dict[str, BranchEpochState]:
+def load_epoch_registry(store: storage.StoreArg | None) -> dict[str, BranchEpochState]:
     try:
-        raw = _files(wiki_root).read(_name(EPOCH_REGISTRY_FILENAME))
+        raw = _files(store).read(_name(EPOCH_REGISTRY_FILENAME))
     except _READ_ERRORS:
         return {}
     return _parse_epoch_registry(raw)
@@ -1015,7 +996,7 @@ _R = TypeVar("_R")
 
 
 def _edit_epoch_registry(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     edit: Callable[[dict[str, BranchEpochState]], tuple[_R, bool]],
 ) -> _R:
     """Read the registry at its version, apply *edit*, and put it back at that version.
@@ -1025,7 +1006,7 @@ def _edit_epoch_registry(
     run again on a fresh read, never replayed over the newer registry. After the
     last attempt it raises ``ConflictError`` (a ``RuntimeError``, not an ``OSError``).
     """
-    files = _files(wiki_root)
+    files = _files(store)
     name = _name(EPOCH_REGISTRY_FILENAME)
     for _attempt in range(_EDIT_ATTEMPTS):
         found = files.meta(name)
@@ -1047,7 +1028,7 @@ def _edit_epoch_registry(
 
 
 def open_epoch(
-    wiki_root: Path,
+    store: storage.StoreArg | None,
     branch: str,
     new_version: str,
     *,
@@ -1084,10 +1065,12 @@ def open_epoch(
         registry[branch] = state
         return state, True
 
-    return _edit_epoch_registry(wiki_root, _open)
+    return _edit_epoch_registry(store, _open)
 
 
-def close_wave(wiki_root: Path, branch: str, *, lock: RunLock) -> BranchEpochState | None:
+def close_wave(
+    store: storage.StoreArg | None, branch: str, *, lock: RunLock
+) -> BranchEpochState | None:
     """Close *branch*'s open re-comparison wave. No-op (returns ``None``) if absent."""
     _require_lock(lock)
 
@@ -1099,10 +1082,10 @@ def close_wave(wiki_root: Path, branch: str, *, lock: RunLock) -> BranchEpochSta
         registry[branch] = state
         return state, True
 
-    return _edit_epoch_registry(wiki_root, _close)
+    return _edit_epoch_registry(store, _close)
 
 
-def note_run_night(wiki_root: Path, *, lock: RunLock) -> dict[str, float]:
+def note_run_night(store: storage.StoreArg | None, *, lock: RunLock) -> dict[str, float]:
     """Increment nights_total (and nights_in_wave for any open branch) by one night.
 
     Called once per ``athenaeum run`` when the verdict ledger is enabled
@@ -1122,16 +1105,16 @@ def note_run_night(wiki_root: Path, *, lock: RunLock) -> dict[str, float]:
                 state.nights_in_wave += 1
         return {branch: duty_cycle(state) for branch, state in registry.items()}, True
 
-    return _edit_epoch_registry(wiki_root, _bump)
+    return _edit_epoch_registry(store, _bump)
 
 
-def duty_cycle_report(wiki_root: Path) -> dict[str, float]:
+def duty_cycle_report(store: storage.StoreArg | None) -> dict[str, float]:
     """Read-only duty-cycle report per branch — the CLI/`athenaeum status` surface."""
-    registry = load_epoch_registry(wiki_root)
+    registry = load_epoch_registry(store)
     return {branch: duty_cycle(state) for branch, state in registry.items()}
 
 
-def ensure_ledger_initialized(wiki_root: Path, *, lock: RunLock) -> Path:
+def ensure_ledger_initialized(store: storage.StoreArg | None, *, lock: RunLock) -> Path:
     """Materialize the ledger directory (and epoch registry file) if absent.
 
     Idempotent — a second call on an already-initialized ledger touches
@@ -1143,16 +1126,19 @@ def ensure_ledger_initialized(wiki_root: Path, *, lock: RunLock) -> Path:
     exists to populate it with real verdicts.
     """
     _require_lock(lock)
-    storage.dir_view(wiki_root).ensure_dir(LEDGER_DIRNAME)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    res = storage.resolve_store_arg(store, "wiki_root")
+    storage.dir_view(res.store.directory("wiki", location=res.location)).ensure_dir(LEDGER_DIRNAME)
     try:
-        _files(wiki_root).put(
+        _files(store).put(
             _name(EPOCH_REGISTRY_FILENAME),
             (json.dumps({}, indent=2) + "\n").encode("utf-8"),
             expect=None,
         )
     except storage.ConflictError:
         pass  # already initialized: nothing to touch
-    return ledger_dir(wiki_root)
+    return ledger_dir(store)
 
 
 # ---------------------------------------------------------------------------
@@ -1219,9 +1205,8 @@ def record_pair_decision(
     comparator_version: str | None = None,
     at: str | None = None,
     config: dict[str, Any] | None = None,
-    knowledge_root: Path | None = None,
+    knowledge_store: storage.StoreArg | None = None,
     coord_origins: dict[str, str] | None = None,
-    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any]:
     """Record one verdict for a pair the pipeline just decided, end to end.
 
@@ -1243,17 +1228,17 @@ def record_pair_decision(
     the sensitivity signal athenaeum#712 already gates a refusal on; real
     HMAC-keyed erasure-class hashing is athenaeum#985's separate scope, not
     this function's), the pair is a cross-boundary or fully-off-corpus pair
-    and must never reach the in-git ledger. *config* and *knowledge_root*
+    and must never reach the in-git ledger. *config* and *knowledge_store*
     (both optional, ``None`` by default) are what let this function route
     such a pair to the off-corpus ledger shard
     (:func:`athenaeum.storage.append_erasure_class_verdict`) instead of
     refusing it outright: when both are supplied AND
     ``off_corpus.enabled`` resolves true with a valid ``off_corpus.adapter``,
-    the pair is written there. Any caller that omits *config*/*knowledge_root*
+    the pair is written there. Any caller that omits *config*/*knowledge_store*
     (or whose deployment has not configured off-corpus) gets the exact
     pre-athenaeum#984 behavior: refuse and drop, logged, never written
     anywhere — this is the "documented config key defaulting to off" the
-    issue's Wiring AC describes; ``config=None``/``knowledge_root=None`` is
+    issue's Wiring AC describes; ``config=None``/``knowledge_store=None`` is
     the off state.
 
     *coord_origins* (issue athenaeum#1994, optional, ``None`` by default):
@@ -1270,18 +1255,16 @@ def record_pair_decision(
     (which must not let a ledger write block the merge it is recording) can
     log and continue.
     """
-    if store is None and wiki_root is None:
+    if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     try:
         erasure_class_sources = [
-            src
-            for src in (source_a, source_b)
-            if refuse_if_erasure_class(Path(src)) is not None
+            src for src in (source_a, source_b) if refuse_if_erasure_class(Path(src)) is not None
         ]
 
         write_off_corpus = False
         if erasure_class_sources:
-            if config is not None and knowledge_root is not None:
+            if config is not None and knowledge_store is not None:
                 try:
                     write_off_corpus = storage.off_corpus_configured(config)
                 except storage.OffCorpusConfigError as exc:
@@ -1300,7 +1283,9 @@ def record_pair_decision(
                 )
                 return {"ok": False, "error_code": "erasure_class_refused", "pair": None}
 
-        res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
+        if store is None:
+            raise TypeError("a store is required (athenaeum#3940)")
+        res = storage.resolve_store_arg(store, "wiki_root")
         wiki_root = res.store.directory("wiki", location=res.location)
         id_a = page_id_for_path(Path(source_a), root=wiki_root)
         id_b = page_id_for_path(Path(source_b), root=wiki_root)
@@ -1343,13 +1328,14 @@ def record_pair_decision(
         )
 
         if write_off_corpus:
-            assert knowledge_root is not None  # write_off_corpus implies both were given
+            assert knowledge_store is not None  # write_off_corpus implies both were given
+            knowledge_res = storage.resolve_store_arg(knowledge_store, "knowledge_root")
             storage.append_erasure_class_verdict(
-                config, knowledge_root, entry.to_dict(), at=entry.at
+                config, knowledge_res.store.directory(), entry.to_dict(), at=entry.at
             )
             return {"ok": True, "error_code": None, "pair": entry.pair, "ledger": "off-corpus"}
 
-        append_verdict(_wiki_arg(res, wiki_root), entry, lock=lock)
+        append_verdict(store, entry, lock=lock)
         return {"ok": True, "error_code": None, "pair": entry.pair}
     except Exception as exc:  # noqa: BLE001 — a ledger write must never break
         # the merge decision it is recording (same discipline as
@@ -1364,22 +1350,20 @@ def record_pair_decision(
 
 
 def ledger_count(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.StoreArg | None = None
+    store: storage.StoreArg | None = None,
 ) -> int:
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    ledger = _wiki_arg(res, res.store.directory("wiki", location=res.location))
-    return len(iter_live_entries(ledger))
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    return len(iter_live_entries(store))
 
 
 def list_by_verdict(
     store: storage.StoreArg | None = None,
     verdict: str | None = None,
-    *,
-    wiki_root: storage.StoreArg | None = None,
 ) -> list[dict[str, Any]]:
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    wiki_root = res.store.directory("wiki", location=res.location)
-    entries = [e for _, e in iter_live_entries(_wiki_arg(res, wiki_root))]
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    entries = [e for _, e in iter_live_entries(store)]
     if verdict is not None:
         entries = [e for e in entries if e.verdict == verdict]
     return [e.to_dict() for e in sorted(entries, key=lambda e: e.pair)]
@@ -1388,23 +1372,21 @@ def list_by_verdict(
 def show_one_pair(
     store: storage.StoreArg | None = None,
     pair_key: str = _MISSING,
-    *,
-    wiki_root: storage.StoreArg | None = None,
 ) -> dict[str, Any] | None:
     if pair_key is _MISSING:
         raise TypeError("show_one_pair() missing required argument: 'pair_key'")
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    ledger = _wiki_arg(res, res.store.directory("wiki", location=res.location))
-    entry = lookup_pair(ledger, pair_key)
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    entry = lookup_pair(store, pair_key)
     return entry.to_dict() if entry is not None else None
 
 
 def show_stale(
-    store: storage.StoreArg | None = None, *, wiki_root: storage.StoreArg | None = None
+    store: storage.StoreArg | None = None,
 ) -> list[dict[str, Any]]:
-    res = storage.merge_legacy(store, kind="wiki_root", wiki_root=wiki_root)
-    ledger = _wiki_arg(res, res.store.directory("wiki", location=res.location))
-    entries = [e for _, e in iter_live_entries(ledger) if e.stale]
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
+    entries = [e for _, e in iter_live_entries(store) if e.stale]
     return [e.to_dict() for e in sorted(entries, key=lambda e: e.pair)]
 
 

@@ -80,7 +80,7 @@ def _seed_coordinate_item(wiki_root: Path) -> str:
         "request": build_coordinate_request(page_a, page_b, outcome),
         "conflict_type": "ambiguous",
     }
-    queue_coordinate_batch([member], wiki_root=wiki_root, config=None)
+    queue_coordinate_batch([member], store=wiki_root, config=None)
 
     from athenaeum.decisions import list_pending_decisions
 

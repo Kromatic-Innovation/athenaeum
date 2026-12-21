@@ -122,7 +122,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
             winner,
             loser,
             _contradiction(),
-            wiki_root=tmp_path,
+            store=tmp_path,
             path_a=winner_path,
             path_b=loser_path,
             config=_AUTO_ON,
@@ -148,7 +148,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
             winner,
             loser,
             _contradiction(),
-            wiki_root=tmp_path,
+            store=tmp_path,
             config={"librarian": {}},
             now=NOW,
         )
@@ -165,7 +165,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
         # is never truth."
         winner, loser = _pair(winner_asserter=ALICE, loser_asserter=BOB)
         result = apply_verdict_effect(
-            winner, loser, _contradiction(), wiki_root=tmp_path, config=_AUTO_ON, now=NOW
+            winner, loser, _contradiction(), store=tmp_path, config=_AUTO_ON, now=NOW
         )
         assert result.action == "queued"
         assert result.details["blocked_by"]
@@ -177,7 +177,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
         # is no claim to retire, so nothing may be enacted.
         winner, loser = _pair()
         result = apply_verdict_effect(
-            winner, loser, _contradiction([]), wiki_root=tmp_path, config=_AUTO_ON, now=NOW
+            winner, loser, _contradiction([]), store=tmp_path, config=_AUTO_ON, now=NOW
         )
         assert result.action == "queued"
         assert "located" in result.details["blocked_by"]
@@ -189,7 +189,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
         # a retirement happened, never a projection of one.
         winner, loser = _pair()
         apply_verdict_effect(
-            winner, loser, _contradiction(), wiki_root=tmp_path, config=_AUTO_ON, now=NOW
+            winner, loser, _contradiction(), store=tmp_path, config=_AUTO_ON, now=NOW
         )
         assert read_supersession_records(tmp_path) == []
 
@@ -220,7 +220,7 @@ class TestDecisionAgreesWithTheEffectLayer:
             winner,
             loser,
             outcome,
-            wiki_root=tmp_path,
+            store=tmp_path,
             path_a=winner_path,
             path_b=loser_path,
             config=_AUTO_ON,

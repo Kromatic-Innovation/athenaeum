@@ -1317,7 +1317,7 @@ class TestCoordinateBatchingReplacesPerPairQueueing:
         page_a = page_from_path(pages[0])
         page_b = page_from_path(pages[1])
         direct_outcome = CompareOutcome(verdict=VERDICT_UNDERDETERMINED, missing=["scope"])
-        apply_verdict_effect(page_a, page_b, direct_outcome, wiki_root=wiki_root)
+        apply_verdict_effect(page_a, page_b, direct_outcome, store=wiki_root)
 
         decisions = list_pending_decisions(wiki_root)
         # Issue athenaeum#1993: see the comment in the sibling test above --

@@ -103,7 +103,7 @@ class TestSuppressAndAttributeBothThresholdBands:
         threshold = RESOLVER_AUTO_APPLY_THRESHOLD_PER_ACTION[action]
         wiki_root = tmp_path / "wiki"
         result = apply_suppress_or_attribute_both_effect(
-            action, threshold, _page("a"), _page("b"), wiki_root=wiki_root
+            action, threshold, _page("a"), _page("b"), store=wiki_root
         )
         assert result.action == "auto-applied"
         assert result.queued == []
@@ -117,7 +117,7 @@ class TestSuppressAndAttributeBothThresholdBands:
         threshold = RESOLVER_AUTO_APPLY_THRESHOLD_PER_ACTION[action]
         wiki_root = tmp_path / "wiki"
         result = apply_suppress_or_attribute_both_effect(
-            action, threshold - 0.01, _page("a"), _page("b"), wiki_root=wiki_root
+            action, threshold - 0.01, _page("a"), _page("b"), store=wiki_root
         )
         assert result.action == "queued"
         assert result.queued
@@ -133,7 +133,7 @@ class TestSuppressAndAttributeBothThresholdBands:
             1.0,
             _page("a"),
             _page("b"),
-            wiki_root=tmp_path / "wiki",
+            store=tmp_path / "wiki",
         )
         assert result.action == "auto-applied"
 
@@ -147,7 +147,7 @@ class TestSuppressAndAttributeBothThresholdBands:
             0.92,
             _page("a"),
             _page("b"),
-            wiki_root=tmp_path / "wiki",
+            store=tmp_path / "wiki",
         )
         assert result.action == "auto-applied"
 
@@ -157,7 +157,7 @@ class TestSuppressAndAttributeBothThresholdBands:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
         apply_suppress_or_attribute_both_effect(
-            RESOLVER_SUPPRESS_ACTION, 0.5, _page("a"), _page("b"), wiki_root=wiki_root
+            RESOLVER_SUPPRESS_ACTION, 0.5, _page("a"), _page("b"), store=wiki_root
         )
         decisions = list_pending_decisions(store)
         assert any(d["type"] == "question" for d in decisions)
@@ -167,13 +167,13 @@ class TestSuppressAndAttributeBothThresholdBands:
     ) -> None:
         with pytest.raises(ValueError, match="apply_propose_merge_effect"):
             apply_suppress_or_attribute_both_effect(
-                RESOLVER_PROPOSE_MERGE_ACTION, 1.0, _page("a"), _page("b"), wiki_root=tmp_path
+                RESOLVER_PROPOSE_MERGE_ACTION, 1.0, _page("a"), _page("b"), store=tmp_path
             )
 
     def test_unknown_action_raises_not_silent_noop(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError):
             apply_suppress_or_attribute_both_effect(
-                "not-a-real-action", 1.0, _page("a"), _page("b"), wiki_root=tmp_path
+                "not-a-real-action", 1.0, _page("a"), _page("b"), store=tmp_path
             )
 
 
@@ -203,13 +203,13 @@ class TestProposeMergeNeverAutoApplies:
         # behavior is identical, because it structurally cannot consult it.
         del confidence_shaped_value
         wiki_root = tmp_path / "wiki"
-        result = apply_propose_merge_effect(_page("a"), _page("b"), wiki_root=wiki_root)
+        result = apply_propose_merge_effect(_page("a"), _page("b"), store=wiki_root)
         assert result.action == "queued"
         assert result.queued
         assert (wiki_root / "_pending_questions.md").is_file()
 
     def test_result_carries_no_confidence_or_draft_merged_body(self, tmp_path: Path) -> None:
-        result = apply_propose_merge_effect(_page("a"), _page("b"), wiki_root=tmp_path / "wiki")
+        result = apply_propose_merge_effect(_page("a"), _page("b"), store=tmp_path / "wiki")
         assert "confidence" not in result.details
         assert "draft_merged_body" not in result.details
         assert not any("confidence" in k for k in result.details)
@@ -220,7 +220,7 @@ class TestProposeMergeNeverAutoApplies:
         # confidence + draft_merged_body -- this module's queue path must
         # never touch that file (module docstring, "Queue routing").
         wiki_root = tmp_path / "wiki"
-        apply_propose_merge_effect(_page("a"), _page("b"), wiki_root=wiki_root)
+        apply_propose_merge_effect(_page("a"), _page("b"), store=wiki_root)
         assert not (wiki_root / "_pending_merges.md").exists()
 
     def test_queue_item_visible_in_unified_decisions_with_no_confidence(
@@ -228,7 +228,7 @@ class TestProposeMergeNeverAutoApplies:
     ) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
-        apply_propose_merge_effect(_page("a"), _page("b"), wiki_root=wiki_root)
+        apply_propose_merge_effect(_page("a"), _page("b"), store=wiki_root)
         decisions = list_pending_decisions(store)
         matches = [d for d in decisions if d["type"] == "question"]
         assert matches
@@ -246,10 +246,10 @@ class TestProposeMergeNeverAutoApplies:
 class TestEffectResultShapeParity:
     def test_auto_applied_result_is_an_effect_result(self, tmp_path: Path) -> None:
         result = apply_suppress_or_attribute_both_effect(
-            RESOLVER_SUPPRESS_ACTION, 0.99, _page("a"), _page("b"), wiki_root=tmp_path / "wiki"
+            RESOLVER_SUPPRESS_ACTION, 0.99, _page("a"), _page("b"), store=tmp_path / "wiki"
         )
         assert isinstance(result, EffectResult)
 
     def test_queued_result_is_an_effect_result(self, tmp_path: Path) -> None:
-        result = apply_propose_merge_effect(_page("a"), _page("b"), wiki_root=tmp_path / "wiki")
+        result = apply_propose_merge_effect(_page("a"), _page("b"), store=tmp_path / "wiki")
         assert isinstance(result, EffectResult)

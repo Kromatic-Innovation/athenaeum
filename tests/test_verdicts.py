@@ -916,7 +916,7 @@ class TestOffCorpusLedgerRouting:
                 decided_by="pipeline:merge-approve",
                 lock=lock,
                 config=config,
-                knowledge_root=knowledge_root,
+                knowledge_store=knowledge_root,
             )
 
         assert result["ok"] is True
@@ -978,7 +978,7 @@ class TestOffCorpusLedgerRouting:
                 decided_by="pipeline:merge-approve",
                 lock=lock,
                 config=config,
-                knowledge_root=knowledge_root,
+                knowledge_store=knowledge_root,
             )
         assert result["ok"] is True
         assert result["ledger"] == "off-corpus"
@@ -1060,7 +1060,7 @@ class TestOffCorpusLedgerRouting:
                     decided_by="pipeline:merge-approve",
                     lock=lock,
                     config=config,
-                    knowledge_root=knowledge_root,
+                    knowledge_store=knowledge_root,
                 )
 
         # Same observable refusal as the disabled/omitted-config path...
@@ -1177,12 +1177,12 @@ class TestConflictInjection:
 
 
 def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
-    """The three ways a caller names one wiki: the open store, its path, the old keyword."""
-    return {"store": ((store,), {}), "path": ((wiki,), {}), "keyword": ((), {"wiki_root": wiki})}
+    """The two ways a caller names one wiki: the open store, its path."""
+    return {"store": ((store,), {}), "path": ((wiki,), {})}
 
 
-@pytest.mark.parametrize("form", ["store", "path", "keyword"])
-def test_ledger_functions_accept_a_store_a_path_or_the_old_keyword(
+@pytest.mark.parametrize("form", ["store", "path"])
+def test_ledger_functions_accept_a_store_or_a_path(
     store: Any, tmp_path: Path, form: str
 ) -> None:
     wiki = tmp_path / "wiki"
@@ -1199,8 +1199,8 @@ def test_ledger_functions_accept_a_store_a_path_or_the_old_keyword(
     assert [d["pair"] for d in list_by_verdict(*args, verdict="duplicate", **kw)] == [entry.pair]
 
 
-@pytest.mark.parametrize("form", ["store", "path", "keyword"])
-def test_record_pair_decision_accepts_a_store_a_path_or_the_old_keyword(
+@pytest.mark.parametrize("form", ["store", "path"])
+def test_record_pair_decision_accepts_a_store_or_a_path(
     store: Any, tmp_path: Path, form: str
 ) -> None:
     wiki = tmp_path / "wiki"
@@ -1222,12 +1222,7 @@ def test_record_pair_decision_accepts_a_store_a_path_or_the_old_keyword(
     assert len(iter_live_entries(*args, **kw)) == 1
 
 
-def test_ledger_functions_refuse_both_or_neither_of_store_and_old_keyword(
-    store: Any, tmp_path: Path
-) -> None:
-    wiki = tmp_path / "wiki"
-    with pytest.raises(TypeError):
-        iter_live_entries(store, wiki_root=wiki)
+def test_ledger_functions_refuse_no_store(store: Any, tmp_path: Path) -> None:
     with pytest.raises(TypeError):
         iter_live_entries()
     with pytest.raises(TypeError):
