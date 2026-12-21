@@ -4522,11 +4522,13 @@ def ingest_resolved_merges(
     from athenaeum import access as _access
 
     knowledge_root = merges_path.parent.parent
+    # The knowledge root's store (its live one, else a detached one over the root): the
+    # gate's config and recorded-actor check read the root, not the wiki (athenaeum#3919).
+    store = storage.as_store(knowledge_root)
     if config is None:
         # A caller that passes no config gets the one the knowledge root has; one that
         # exists but cannot be read or parsed fails closed rather than reading as single-user.
         try:
-            store = _store_if_its_wiki(None, merges_path.parent).store
             config = _access.acts.load_gate_config(store)
         except Exception as exc:  # noqa: BLE001 -- fail closed: archive nothing
             log.warning(
@@ -4537,8 +4539,6 @@ def ingest_resolved_merges(
                 exc,
             )
             return 0
-    else:
-        store = _store_if_its_wiki(None, merges_path.parent).store
     if not _access.acts.edit_permitted("ingest-merges", edit, config=config, store=store):
         log.warning(
             "pending_merges: the recorded actor of the edits to %s may not approve; "
