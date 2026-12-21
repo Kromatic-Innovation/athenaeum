@@ -54,6 +54,7 @@ from athenaeum.shadow_parity import (
     run_shadow_parity,
     write_report,
 )
+from athenaeum.storage import dir_view
 from tests.evals.harness import EVAL_DATA_ROOT
 
 # ---------------------------------------------------------------------------
@@ -218,7 +219,7 @@ class TestMaterialiseMembers:
             "c1",
             (_member("a.md", "the body text", {"type": "project", "name": "a-name"}),),
         )
-        members = materialise_members(case, tmp_path / "scope", reader=content_reader)
+        members = materialise_members(case, dir_view(tmp_path / "scope"), reader=content_reader)
         assert len(members) == 1
         am = members[0]
         assert am.path.is_file()
@@ -815,9 +816,11 @@ class TestMultiplierKnownCallCount:
 
 
 class TestDryRunZeroCalls:
-    def test_project_shadow_parity_takes_no_client_argument(self, tmp_path: Path) -> None:
+    def test_project_shadow_parity_takes_no_client_argument(
+        self, tmp_path: Path, content_reader
+    ) -> None:
         cases = [_sized_case("s2", 2), _sized_case("s3", 3)]
-        projection = project_shadow_parity(cases, workdir=tmp_path)
+        projection = project_shadow_parity(cases, workdir=tmp_path, reader=content_reader)
         assert isinstance(projection, ParityProjection)
         assert projection.projected_detector_calls == 2
         assert projection.projected_comparator_calls == 1 + 3
@@ -1295,6 +1298,6 @@ class TestReportWriteIsCreateOnly:
             declared_detector=None,
             source="detector",
         )
-        members = materialise_members(case, tmp_path / "scope-c1", reader=content_reader)
+        members = materialise_members(case, dir_view(tmp_path / "scope-c1"), reader=content_reader)
         assert members[0].path.read_text(encoding="utf-8").startswith("---\ntype: feedback\n---\n")
         assert stat.S_IMODE(members[0].path.stat().st_mode) == 0o600

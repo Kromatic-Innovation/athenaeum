@@ -443,9 +443,10 @@ def _backfill(
     limit: int | None = None,
 ):
     from athenaeum.repair import backfill_sources
+    from athenaeum.storage import dir_view
 
     return backfill_sources(
-        auto_memory_root,
+        dir_view(auto_memory_root, external_roots=[projects_root]),
         projects_root=projects_root,
         apply=apply,
         limit=limit,

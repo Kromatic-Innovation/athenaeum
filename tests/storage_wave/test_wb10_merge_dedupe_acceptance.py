@@ -306,12 +306,13 @@ def test_rewrite_references_replans_on_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from athenaeum.dedupe import rewrite_references
+    from athenaeum.storage import dir_view
 
     wiki = tmp_path / "wiki"
     canonical, sibling = _reference_scenario(wiki)
     attempts = _inject(monkeypatch, "put", sibling, _append(sibling, "also [[bbbb2222]]\n"))
 
-    count = rewrite_references("bbbb2222", "aaaa1111", canonical, wiki)
+    count = rewrite_references("bbbb2222", "aaaa1111", canonical, dir_view(wiki))
 
     assert count == 1 and len(attempts) == 2
     final = sibling.read_text(encoding="utf-8")
@@ -323,14 +324,14 @@ def test_rewrite_references_that_never_settles_raises_and_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from athenaeum.dedupe import rewrite_references
-    from athenaeum.storage import ConflictError
+    from athenaeum.storage import ConflictError, dir_view
 
     wiki = tmp_path / "wiki"
     canonical, sibling = _reference_scenario(wiki)
     attempts = _inject(monkeypatch, "put", sibling, _append(sibling, "[[bbbb2222]]\n"), always=True)
 
     with pytest.raises(ConflictError):
-        rewrite_references("bbbb2222", "aaaa1111", canonical, wiki)
+        rewrite_references("bbbb2222", "aaaa1111", canonical, dir_view(wiki))
 
     assert len(attempts) == 5
     assert "aaaa1111" not in sibling.read_text(encoding="utf-8")

@@ -450,7 +450,10 @@ def _cmd_repair_backfill_sources(args: argparse.Namespace) -> int:
             facade_for(knowledge_root, cfg)  # the writes below run under an open store
     try:
         report = backfill_sources(
-            auto_memory_root,
+            storage.dir_view(
+                auto_memory_root,
+                external_roots=[projects_root] if projects_root is not None else [],
+            ),
             projects_root=projects_root,
             apply=args.apply,
             asserter=asserter,

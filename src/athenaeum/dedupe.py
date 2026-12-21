@@ -979,13 +979,13 @@ def rewrite_references(
     absorbed_uid: str,
     canonical_uid: str,
     canonical_path: Path,
-    wiki_dir: Path,
+    wiki_view: storage.DirView,
     *,
     dry_run: bool = False,
 ) -> int:
     """Repoint cross-references to ``absorbed_uid`` at ``canonical_uid``.
 
-    Walks every ``*.md`` in ``wiki_dir`` and substitutes any occurrence of
+    Walks every ``*.md`` in the directory *wiki_view* is over and substitutes any occurrence of
     ``absorbed_uid`` with ``canonical_uid`` (flat string replace — catches
     ``[[uid]]`` body links, frontmatter list entries, and prose mentions
     alike). Idempotent: when no sibling still mentions ``absorbed_uid``,
@@ -1007,7 +1007,8 @@ def rewrite_references(
     """
     n = 0
     canonical_resolved = local.probe(canonical_path).resolved
-    view = dir_view(wiki_dir)
+    view = wiki_view
+    wiki_dir = view.root
     for found in view.files.list(recursive=False, pattern="*.md"):
         name = found.key.name
         if name.startswith("_"):
@@ -1227,7 +1228,7 @@ def merge_duplicate_persons(
                         absorbed_uid=pair.absorbed_uid,
                         canonical_uid=pair.canonical_uid,
                         canonical_path=cpath,
-                        wiki_dir=sweep_dir,
+                        wiki_view=dir_view(sweep_dir),
                         dry_run=not apply,
                     )
                 except (local.LocalRefusal, AccessDenied, BackendKeyError):

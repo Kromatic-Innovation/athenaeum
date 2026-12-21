@@ -271,6 +271,7 @@ def test_backfill_sources_replans_on_conflict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from athenaeum.repair import backfill_sources
+    from athenaeum.storage import dir_view
     from tests.test_backfill_sources import _user_record, _write_memory, _write_transcript
 
     projects = tmp_path / "projects"
@@ -286,7 +287,9 @@ def test_backfill_sources_replans_on_conflict(
     )
     attempts = _inject_before_put(monkeypatch, path, _append(path, "added meanwhile\n"))
 
-    report = backfill_sources(memory_root, projects_root=projects, apply=True)
+    report = backfill_sources(
+        dir_view(memory_root, external_roots=[projects]), projects_root=projects, apply=True
+    )
 
     assert len(attempts) == 2
     # Counted once, for the write that landed.

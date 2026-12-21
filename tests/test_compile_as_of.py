@@ -29,6 +29,7 @@ from typing import Any
 import pytest
 
 from athenaeum.merge import compile_as_of, merge_clusters_to_wiki
+from athenaeum.storage import dir_view
 
 
 def _store(root: Path) -> Any:
@@ -125,7 +126,7 @@ class TestCompileAsOf:
         self, temporal_root: Path, tmp_path: Path
     ) -> None:
         out = tmp_path / "asof-2024"
-        entries = compile_as_of(_store(temporal_root), date(2024, 6, 1), out)
+        entries = compile_as_of(_store(temporal_root), date(2024, 6, 1), dir_view(out))
         assert len(entries) == 1
         text = _page_text(out)
         # Both members were valid on 2024-06-01 → both blended.
@@ -141,7 +142,7 @@ class TestCompileAsOf:
         assert "Bravo guidance" not in live_text
 
         out = tmp_path / "asof-2024"
-        compile_as_of(_store(temporal_root), date(2024, 6, 1), out)
+        compile_as_of(_store(temporal_root), date(2024, 6, 1), dir_view(out))
         asof_text = _page_text(out)
         assert "Bravo guidance" in asof_text
         assert asof_text != live_text
@@ -151,26 +152,26 @@ class TestCompileAsOf:
         # compile-as-of. Confirms the rewind is a real predicate, not
         # "include everything".
         out = tmp_path / "asof-2025"
-        compile_as_of(_store(temporal_root), date(2025, 6, 1), out)
+        compile_as_of(_store(temporal_root), date(2025, 6, 1), dir_view(out))
         text = _page_text(out)
         assert "Alpha guidance" in text
         assert "Bravo guidance" not in text
 
     def test_does_not_touch_live_wiki(self, temporal_root: Path, tmp_path: Path) -> None:
         out = tmp_path / "asof-only"
-        compile_as_of(_store(temporal_root), date(2024, 6, 1), out)
+        compile_as_of(_store(temporal_root), date(2024, 6, 1), dir_view(out))
         # The live wiki was never compiled in this test → stays empty.
         assert not list((temporal_root / "wiki").glob("auto-*.md"))
         assert list(out.glob("auto-*.md"))
 
     def test_out_dir_may_not_be_live_wiki(self, temporal_root: Path) -> None:
         with pytest.raises(ValueError, match="must not be the live wiki"):
-            compile_as_of(_store(temporal_root), date(2024, 6, 1), temporal_root / "wiki")
+            compile_as_of(_store(temporal_root), date(2024, 6, 1), dir_view(temporal_root / "wiki"))
 
     def test_raw_members_are_not_mutated(self, temporal_root: Path, tmp_path: Path) -> None:
         bravo = temporal_root / "raw" / "auto-memory" / SCOPE / "feedback_bravo.md"
         before = bravo.read_text(encoding="utf-8")
-        compile_as_of(_store(temporal_root), date(2024, 6, 1), tmp_path / "asof")
+        compile_as_of(_store(temporal_root), date(2024, 6, 1), dir_view(tmp_path / "asof"))
         assert bravo.read_text(encoding="utf-8") == before
 
 
@@ -200,7 +201,7 @@ class TestDocumentedLimitation:
             [f"{SCOPE}/feedback_keep.md", f"{SCOPE}/feedback_gone.md"],
         )
         out = tmp_path / "asof"
-        compile_as_of(_store(knowledge_root), date(2020, 1, 1), out)
+        compile_as_of(_store(knowledge_root), date(2020, 1, 1), dir_view(out))
         text = _page_text(out)
         # An undated tombstone carries no application date, so compile-as-of
         # (valid-time) cannot resurrect it even on a very early date.
