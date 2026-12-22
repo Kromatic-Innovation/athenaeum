@@ -199,7 +199,9 @@ class TestIndexableModeAndFederatedRecall:
         cache_dir = tmp_path / "cache"
 
         build_fts5_index(_wiki_store(wiki_root), cache_dir, config=config)
-        counts = off_corpus.build_off_corpus_index(config, scratch_knowledge_root, cache_dir)
+        counts = off_corpus.build_off_corpus_index(
+            config, _kstore(scratch_knowledge_root), cache_dir
+        )
         assert counts is not None
         assert counts["fts5"] == 1
 
@@ -269,7 +271,7 @@ class TestErasureDelete:
         cache_dir = tmp_path / "cache"
 
         build_fts5_index(_wiki_store(wiki_root), cache_dir, config=config)
-        off_corpus.build_off_corpus_index(config, scratch_knowledge_root, cache_dir)
+        off_corpus.build_off_corpus_index(config, _kstore(scratch_knowledge_root), cache_dir)
 
         before = recall_search(
             _wiki_store(wiki_root),
@@ -358,7 +360,7 @@ class TestBuildOffCorpusIndexVectorFallback:
 
         with caplog.at_level(logging.INFO, logger="athenaeum.off_corpus"):
             counts = off_corpus.build_off_corpus_index(
-                config, scratch_knowledge_root, cache_dir
+                config, _kstore(scratch_knowledge_root), cache_dir
             )
 
         # Never raises, never returns None (that would mean "disabled",
@@ -394,7 +396,7 @@ class TestQueryOffCorpusUnknownBackend:
         )
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
-        off_corpus.build_off_corpus_index(config, scratch_knowledge_root, cache_dir)
+        off_corpus.build_off_corpus_index(config, _kstore(scratch_knowledge_root), cache_dir)
 
         result = off_corpus.query_off_corpus(
             config,
@@ -428,7 +430,7 @@ class TestQueryOffCorpusUnknownBackend:
         )
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
-        off_corpus.build_off_corpus_index(config, scratch_knowledge_root, cache_dir)
+        off_corpus.build_off_corpus_index(config, _kstore(scratch_knowledge_root), cache_dir)
 
         result = off_corpus.query_off_corpus(
             config,

@@ -16,7 +16,7 @@ from athenaeum.mcp_server import (
     remember_write,
 )
 from athenaeum.search import score_keyword_page, tokenize_keyword_query
-from athenaeum.storage import resolve_store_arg
+from athenaeum.storage import as_store, resolve_store_arg
 
 # ---------------------------------------------------------------------------
 # Tokenizer
@@ -2971,7 +2971,7 @@ class TestRecallSearchHybridOffCorpusInteraction:
 
         build_fts5_index(wiki_root, cache_dir, config=config)
         VectorBackend().build_index(wiki_root, cache_dir)
-        counts = off_corpus.build_off_corpus_index(config, knowledge_root, cache_dir)
+        counts = off_corpus.build_off_corpus_index(config, as_store(knowledge_root), cache_dir)
         assert counts is not None and counts["fts5"] == 1
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):

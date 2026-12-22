@@ -2250,10 +2250,10 @@ def _recall_via_backend(
     from athenaeum import off_corpus
 
     try:
-        knowledge_root = wiki_path.parent
+        # athenaeum#3919: the reader takes a store; the wiki's parent stands for it.
         off_corpus_result = off_corpus.query_off_corpus(
             config,
-            knowledge_root,
+            storage.as_store(wiki_path.parent),
             effective_cache,
             query,
             backend_name=backend_name,

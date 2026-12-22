@@ -199,6 +199,7 @@ librarian,process_one,param:store,1
 librarian,process_one,resolve_store_arg,1
 librarian,pull_read_only_surfaces,param:store,1
 librarian,rebuild_index,param:store,1
+librarian,reindex,as_store,1
 librarian,reindex,param:store,1
 librarian,reindex,param:wiki_store,1
 librarian,resolve_raw_targets,param:store,1
@@ -213,6 +214,7 @@ librarian,tier0_bounce_mark,param:store,1
 librarian,tier0_bounce_verdict_mark,param:store,1
 librarian,tier0_do_not_email_mark,param:store,1
 librarian,tier0_handle_upsert,param:store,1
+mcp_server,_recall_via_backend,as_store,1
 mcp_server,create_server,param:store,1
 mcp_server,create_server,param:wiki_store,1
 mcp_server,create_server,resolve_store_arg,3
@@ -225,10 +227,6 @@ mcp_server,remember_write,param:knowledge_store,1
 mcp_server,remember_write,param:store,1
 mcp_server,remember_write,param:wiki_store,1
 mcp_server,remember_write,resolve_store_arg,4
-off_corpus,build_off_corpus_index,param:store,1
-off_corpus,build_off_corpus_index,resolve_store_arg,1
-off_corpus,query_off_corpus,param:store,1
-off_corpus,query_off_corpus,resolve_store_arg,1
 page_recompile_apply,compute_apply._new_page_root,as_store,1
 pending_merges,_apply_fold_into_existing,as_store,1
 pending_merges,_archive_stale_merge_block,resolve_store_arg,1
