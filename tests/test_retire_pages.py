@@ -311,8 +311,9 @@ class TestRecallIndexRebuildWiring:
 
         calls: list[Path] = []
 
-        def _fake_build_vector_index(wiki_root: Path, cache_dir: Path, **kwargs: object) -> int:
-            calls.append(wiki_root)
+        def _fake_build_vector_index(store: Any, cache_dir: Path, **kwargs: Any) -> int:
+            # athenaeum#3919: the builders take the store; record the wiki it names.
+            calls.append(store.directory("wiki", location=kwargs.get("location")))
             return 1
 
         monkeypatch.setattr(search_mod, "build_vector_index", _fake_build_vector_index)
@@ -390,8 +391,9 @@ class TestRecallIndexRebuildFts5OptOut:
 
         calls: list[Path] = []
 
-        def _fake_build_fts5_index(wiki_root: Path, cache_dir: Path, **kwargs: object) -> int:
-            calls.append(wiki_root)
+        def _fake_build_fts5_index(store: Any, cache_dir: Path, **kwargs: Any) -> int:
+            # athenaeum#3919: the builders take the store; record the wiki it names.
+            calls.append(store.directory("wiki", location=kwargs.get("location")))
             return 1
 
         monkeypatch.setattr(search_mod, "build_fts5_index", _fake_build_fts5_index)
