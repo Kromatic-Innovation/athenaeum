@@ -421,7 +421,7 @@ class TestCompileDoesNotRevertRenamedName:
             content_reader=content_reader,
         )
         index = load_entity_index(wiki, reader=content_reader)
-        out = tier0_handle_upsert(raw, index, wiki, ["company"])
+        out = tier0_handle_upsert(raw, index, _wiki_store(wiki), ["company"])
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -449,7 +449,7 @@ class TestCompileDoesNotRevertRenamedName:
         index = load_entity_index(wiki, reader=content_reader)
         assert index.lookup("acme") is not None  # sanity: resolves via the new alias
 
-        out = tier0_handle_upsert(raw, index, wiki, ["company"])
+        out = tier0_handle_upsert(raw, index, _wiki_store(wiki), ["company"])
         assert out is not None
         _, changed = out
         assert changed is True

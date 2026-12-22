@@ -92,7 +92,9 @@ def test_handle_upsert_passes_declared_types(tmp_path: Path, content_reader) -> 
         f"---\nuid: {TYPE}-x\ntype: {TYPE}\nname: X\ndomains:\n  - x.example\n---\n\n# X\n",
         content_reader=content_reader,
     )
-    out = tier0_handle_upsert(raw, load_entity_index(wiki, reader=content_reader), wiki, [TYPE])
+    out = tier0_handle_upsert(
+        raw, load_entity_index(wiki, reader=content_reader), as_store(tmp_path), [TYPE]
+    )
     assert out is not None and out[1] is True
     assert "x.example" in page.read_text(encoding="utf-8")
 

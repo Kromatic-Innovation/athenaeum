@@ -327,7 +327,7 @@ def apply_retirement(
         # index rather than the recall search index (that one is rebuilt
         # separately, outside git — see `_cmd_retire.py`).
         try:
-            rebuild_index(wiki_root)
+            rebuild_index(store)
         except OSError as exc:
             # Abort before Commit B rather than propagating: an unhandled
             # raise here escapes `archive_via_two_commit_git_rm` with the

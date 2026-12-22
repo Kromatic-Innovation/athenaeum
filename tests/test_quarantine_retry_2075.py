@@ -287,7 +287,7 @@ def test_retries_over_days_relax_bound_then_park_with_history(
     # Attempt 1: bound 2 trips, retry scheduled, file stays in raw/.
     assert _run()["quarantined_files"] == []
     assert raw_file.exists()
-    entry = next(iter(_load_quarantine_candidates(wiki).values()))
+    entry = next(iter(_load_quarantine_candidates(_kstore(wiki)).values()))
     assert entry["violations"] == 1 and entry["retry_after"] > "2026"
 
     # Inside the retry window: skipped, no LLM client call at all.

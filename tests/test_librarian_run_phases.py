@@ -1989,11 +1989,28 @@ class TestRootRouting:
     default location reaches a callee as its directory, never as the store (whose
     ``<root>/wiki`` it would otherwise stand for)."""
 
+    def test_a_store_and_a_surface_location_reach_the_surface_wiki(self, store) -> None:
+        """A helper given a store and a surface's ``location=`` reads and writes that
+        surface's wiki, never the store's default one (athenaeum#3919)."""
+        from athenaeum.librarian import (
+            _load_quarantine_candidates,
+            _root_arg,
+            _write_quarantine_candidates,
+        )
+
+        surface = store.directory("wiki", location="excluded")
+        assert surface != store.directory("wiki")
+        assert _root_arg(store, "wiki_root", location="excluded") == surface
+        ledger = {"raw/a.md": {"violations": 2}}
+        _write_quarantine_candidates(store, ledger, location="excluded")
+        assert _load_quarantine_candidates(store, location="excluded") == ledger
+        assert _load_quarantine_candidates(store) == {}
+
     def test_the_knowledge_stores_default_wiki_and_raw_pass_the_store(
         self, tmp_path: Path, store
     ) -> None:
         from athenaeum import storage
-        from athenaeum.librarian import _knowledge_arg, _one_store, _raw_arg, _wiki_arg
+        from athenaeum.librarian import _knowledge_arg, _one_store, _wiki_arg
 
         default = storage.DEFAULT_ADAPTER_NAME
         ctx = _roots_ctx(
@@ -2004,14 +2021,13 @@ class TestRootRouting:
         )
         assert _knowledge_arg(ctx) is store
         assert _wiki_arg(ctx) is store
-        assert _raw_arg(ctx) is store
         assert _one_store(ctx) is store
 
     def test_a_surface_wiki_or_raw_falls_back_to_the_directory(
         self, tmp_path: Path, store
     ) -> None:
         from athenaeum import storage
-        from athenaeum.librarian import _one_store, _raw_arg, _wiki_arg
+        from athenaeum.librarian import _one_store, _wiki_arg
 
         ctx = _roots_ctx(
             tmp_path,
@@ -2020,7 +2036,6 @@ class TestRootRouting:
             storage.Resolved(store, "a-surface"),
         )
         assert _wiki_arg(ctx) == tmp_path / "surface-wiki"
-        assert _raw_arg(ctx) == tmp_path / "surface-raw"
         assert _one_store(ctx) is None
         assert _one_store(ctx, raw=False) is None
 
@@ -2028,7 +2043,7 @@ class TestRootRouting:
         self, tmp_path: Path, store
     ) -> None:
         from athenaeum import storage
-        from athenaeum.librarian import _one_store, _raw_arg, _wiki_arg
+        from athenaeum.librarian import _one_store, _wiki_arg
 
         other = _other_store(tmp_path / "elsewhere")
         default = storage.DEFAULT_ADAPTER_NAME
@@ -2039,7 +2054,6 @@ class TestRootRouting:
             storage.Resolved(other, default),
         )
         assert _wiki_arg(ctx) == tmp_path / "surface-wiki"
-        assert _raw_arg(ctx) == tmp_path / "surface-raw"
         assert _one_store(ctx) is None
 
     def test_a_context_without_resolved_roots_passes_the_directories(
@@ -2047,14 +2061,13 @@ class TestRootRouting:
     ) -> None:
         from types import SimpleNamespace
 
-        from athenaeum.librarian import _knowledge_arg, _one_store, _raw_arg, _wiki_arg
+        from athenaeum.librarian import _knowledge_arg, _one_store, _wiki_arg
 
         ctx = SimpleNamespace(
             knowledge_root=tmp_path, wiki_root=tmp_path / "wiki", raw_root=tmp_path / "raw"
         )
         assert _knowledge_arg(ctx) == tmp_path
         assert _wiki_arg(ctx) == tmp_path / "wiki"
-        assert _raw_arg(ctx) == tmp_path / "raw"
         assert _one_store(ctx) is None
 
     def test_only_a_root_given_as_a_store_is_kept(self, tmp_path: Path, store) -> None:

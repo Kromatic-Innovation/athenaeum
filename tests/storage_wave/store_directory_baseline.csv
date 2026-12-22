@@ -206,7 +206,6 @@ intake_destination,resolve_destination,1
 layout_migrate,cache_dir_inside_store_message,1
 layout_migrate,open_context,1
 layout_migrate,refuse_if_migration_pending,1
-librarian,_rekey_content_records,1
 librarian,_root_arg,3
 librarian,_write_never_ingest_holdouts,1
 librarian,_write_stuck_ledger,1

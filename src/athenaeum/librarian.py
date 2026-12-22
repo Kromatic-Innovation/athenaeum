@@ -415,7 +415,9 @@ _STORAGE_REFUSALS = (
 _MISSING: Any = object()
 
 
-def _root_arg(store: Any, kind: str, *, default: Any = _MISSING) -> Any:
+def _root_arg(
+    store: Any, kind: str, *, default: Any = _MISSING, location: str | None = None
+) -> Any:
     """The directory a converted root parameter's argument stands for (athenaeum#3917).
 
     *store* is the converted parameter: a store, or the path of the directory the old
@@ -425,6 +427,10 @@ def _root_arg(store: Any, kind: str, *, default: Any = _MISSING) -> Any:
     function's path-based body runs on the directory it was always given. With no
     argument given, *default* (the old parameter's default) is returned when there is
     one; otherwise ``TypeError`` is raised.
+
+    *location* names the store's location for a ``wiki_root`` or ``raw_root`` when
+    *store* is a store (a surface; ``None`` is the default location). A function that
+    takes a store and a ``location=`` keyword resolves its directory through it.
     """
     if store is _MISSING:
         store = None
@@ -439,12 +445,19 @@ def _root_arg(store: Any, kind: str, *, default: Any = _MISSING) -> Any:
         # ``directory()`` with no namespace refuses one.
         return _storage.resolve_store_arg(store, "knowledge_root").store.directory()
     if kind == "wiki_root":
-        res = _storage.resolve_store_arg(store, "wiki_root")
+        res = _located(store, location) or _storage.resolve_store_arg(store, "wiki_root")
         return res.store.directory("wiki", location=res.location)
     if kind == "raw_root":
-        res = _storage.resolve_store_arg(store, "raw_root")
+        res = _located(store, location) or _storage.resolve_store_arg(store, "raw_root")
         return res.store.directory("raw", location=res.location)
     raise ValueError(f"kind must be knowledge_root, wiki_root or raw_root, not {kind!r}")
+
+
+def _located(store: Any, location: str | None) -> "_storage.Resolved | None":
+    """*store* at *location*, when a store and a location were both given (athenaeum#3919)."""
+    if location is None or not isinstance(store, _storage.StorageFacade):
+        return None
+    return _storage.Resolved(store, location)
 
 
 #: The locations a store alone stands for: a surface's root needs its directory passed.
@@ -568,11 +581,6 @@ def _wiki_store(ctx: Any) -> Any:
     if Path(ctx.wiki_root) != Path(ctx.knowledge_root) / "wiki":
         raise ValueError("the wiki is not <knowledge root>/wiki; no store names it")
     return _knowledge_store(ctx)
-
-
-def _raw_arg(ctx: Any) -> Any:
-    """What a phase hands a ``raw_root`` callee; see :func:`_wiki_arg` (athenaeum#3919)."""
-    return _same_store(ctx, getattr(ctx, "raw_res", None), ctx.raw_root)
 
 
 def _same_store(ctx: Any, res: Any, path: Path) -> Any:
@@ -1051,12 +1059,13 @@ FALLBACK_TAGS = [
 
 
 def rebuild_index(
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade = _MISSING,
     *,
     config: dict[str, Any] | None = None,
+    location: str | None = None,
 ) -> None:
     """Rebuild _index.md from all entity pages in the wiki."""
-    wiki_root = _root_arg(store, "wiki_root")
+    wiki_root = _root_arg(store, "wiki_root", location=location)
     from datetime import date
 
     by_type: dict[str, list[tuple[str, str, str]]] = {}
@@ -1914,12 +1923,13 @@ def _retain_raw_on_read_only(result: ProcessingResult, exc: Exception) -> Proces
 def tier0_handle_upsert(
     raw: RawFile,
     index: EntityIndex,
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade = _MISSING,
     valid_types: list[str] = _MISSING,
     dry_run: bool = False,
     *,
     person_registry: "PersonRegistry | None" = None,
     config: dict[str, object] | None = None,
+    location: str | None = None,
 ) -> tuple[WikiEntity, bool] | None:
     """Deterministically merge a pre-structured seed's source-handle keys onto
     an EXISTING entity page, LLM-free (issue athenaeum#486).
@@ -1979,7 +1989,7 @@ def tier0_handle_upsert(
     ``updated`` stamped to today) and ``(entity, True)`` is returned.
     """
     _require("tier0_handle_upsert", valid_types=valid_types)
-    wiki_root = _root_arg(store, "wiki_root")
+    wiki_root = _root_arg(store, "wiki_root", location=location)
     meta, _ = parse_frontmatter(raw.content)
     if not meta:
         return None
@@ -2161,10 +2171,12 @@ def tier0_handle_upsert(
 
 def tier0_bounce_mark(
     raw: RawFile,
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade = _MISSING,
     config: dict[str, object] | None = None,
     dry_run: bool = False,
     excluded_index: ExcludedRecordIndex | None = None,
+    *,
+    location: str | None = None,
 ) -> HardBounceFact | None:
     """Deterministically recognize + mark a hard-bounce fact, LLM-free (issue athenaeum#765).
 
@@ -2212,7 +2224,7 @@ def tier0_bounce_mark(
             caller, and every test calling this directly) keeps today's
             unindexed per-call scan and today's behaviour exactly.
     """
-    wiki_root = _root_arg(store, "wiki_root")
+    wiki_root = _root_arg(store, "wiki_root", location=location)
     check = check_tier0_bounce_conformance(raw.content)
     if not check.conforms:
         return None
@@ -2247,10 +2259,11 @@ def tier0_bounce_mark(
 def tier0_bounce_verdict_mark(
     raw: RawFile,
     index: EntityIndex,
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade = _MISSING,
     dry_run: bool = False,
     *,
     config: dict[str, object] | None = None,
+    location: str | None = None,
 ) -> tuple[WikiEntity, bool] | None:
     """Deterministically stamp a verified-undeliverable, non-RFC bounce
     verdict onto an EXISTING wiki page's ``bounced:`` frontmatter field
@@ -2319,7 +2332,7 @@ def tier0_bounce_verdict_mark(
     Respects *dry_run* exactly like :func:`tier0_bounce_mark` /
     :func:`tier0_do_not_email_mark`: detect and report, never write.
     """
-    wiki_root = _root_arg(store, "wiki_root")
+    wiki_root = _root_arg(store, "wiki_root", location=location)
     check = check_tier0_bounce_verdict_conformance(raw.content)
     if not check.conforms:
         return None
@@ -2445,10 +2458,11 @@ def tier0_bounce_verdict_mark(
 def tier0_do_not_email_mark(
     raw: RawFile,
     index: EntityIndex,
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade = _MISSING,
     dry_run: bool = False,
     *,
     config: dict[str, object] | None = None,
+    location: str | None = None,
 ) -> tuple[WikiEntity, bool] | None:
     """Deterministically stamp ``do_not_email: true`` onto an EXISTING wiki
     page's frontmatter from a free-text opt-out statement, LLM-free (issue
@@ -2504,7 +2518,7 @@ def tier0_do_not_email_mark(
     ``observed_at``, when present) are merged onto the existing frontmatter
     and ``(entity, True)`` is returned.
     """
-    wiki_root = _root_arg(store, "wiki_root")
+    wiki_root = _root_arg(store, "wiki_root", location=location)
     meta, body_text = parse_frontmatter(raw.content)
     fact: DoNotEmailFact | None = detect_do_not_email_fact(body_text)
     if fact is None:
@@ -2779,10 +2793,11 @@ def _record_correspondent_contact(
     raw: "RawFile | None",
     created_people: list[WikiEntity],
     escalations: list[EscalationItem],
-    store: _storage.StoreArg | None = None,
+    store: _storage.StorageFacade | None = None,
     index: EntityIndex,
     config: dict[str, object] | None,
     excluded_index: ExcludedRecordIndex | None,
+    location: str | None = None,
 ) -> None:
     """Record the correspondent's address on a page this compile just created.
 
@@ -2849,7 +2864,7 @@ def _record_correspondent_contact(
     if raw is None:
         return
     try:
-        wiki_root = _root_arg(store, "wiki_root")
+        wiki_root = _root_arg(store, "wiki_root", location=location)
     except Exception:  # fail-open: a refused argument records nothing
         log.warning(
             "  Could not resolve the wiki directory for %s; correspondent address "
@@ -3475,7 +3490,8 @@ def _apply_tier3_results(
         raw=raw,
         created_people=_created_people,
         escalations=escalations,
-        store=_fwd(store, wiki_root),
+        store=_wres.store,
+        location=_wres.location,
         index=index,
         config=config,
         excluded_index=excluded_index,
@@ -3831,11 +3847,12 @@ def process_one(
         upsert = tier0_handle_upsert(
             raw,
             index,
-            _fwd(store, wiki_root),
+            _wres.store,
             valid_types,
             dry_run=dry_run,
             person_registry=person_registry,
             config=config,
+            location=_wres.location,
         )
     except ReadOnlySurfaceError as exc:
         return _retain_raw_on_read_only(result, exc)
@@ -3867,7 +3884,12 @@ def process_one(
     # 4.x code, missing observed_at/source) falls through to Tier 1/2/3
     # completely unchanged.
     bounce_fact = tier0_bounce_mark(
-        raw, _fwd(store, wiki_root), config=config, dry_run=dry_run, excluded_index=excluded_index
+        raw,
+        _wres.store,
+        config=config,
+        dry_run=dry_run,
+        excluded_index=excluded_index,
+        location=_wres.location,
     )
     if bounce_fact is not None:
         log.info(
@@ -3895,7 +3917,7 @@ def process_one(
     # completely unchanged.
     try:
         verdict_upsert = tier0_bounce_verdict_mark(
-            raw, index, _fwd(store, wiki_root), dry_run=dry_run, config=config
+            raw, index, _wres.store, dry_run=dry_run, config=config, location=_wres.location
         )
     except ReadOnlySurfaceError as exc:
         return _retain_raw_on_read_only(result, exc)
@@ -3929,7 +3951,7 @@ def process_one(
     # no matching existing page) falls through to Tier 1/2/3 unchanged.
     try:
         dne_upsert = tier0_do_not_email_mark(
-            raw, index, _fwd(store, wiki_root), dry_run=dry_run, config=config
+            raw, index, _wres.store, dry_run=dry_run, config=config, location=_wres.location
         )
     except ReadOnlySurfaceError as exc:
         return _retain_raw_on_read_only(result, exc)
@@ -5795,14 +5817,16 @@ def _quarantine_content_hash(raw: Any, *, bound: str) -> str:
 
 
 def _load_quarantine_candidates(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
+    *,
+    location: str | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Load the persistent bound-violation ledger (athenaeum#898). Missing/corrupt → empty.
 
     Mirrors :func:`_load_stuck_ledger`: a corrupt ledger must never wedge a
     run — a parse error is treated as "no violations known", so at worst a
     genuinely-over-bound file gets one more run before it quarantines."""
-    wiki_root = _root_arg(store, "wiki_root")
+    wiki_root = _root_arg(store, "wiki_root", location=location)
     path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
     if not _path_exists(path):
         return {}
@@ -5821,17 +5845,18 @@ def _load_quarantine_candidates(
 
 
 def _write_quarantine_candidates(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     ledger: dict[str, dict[str, Any]],
     *,
     config: dict[str, Any] | None = None,
+    location: str | None = None,
 ) -> None:
     """Persist the bound-violation ledger (athenaeum#898), or remove it when empty.
 
     Mirrors :func:`_write_stuck_ledger`: written beside the deferred/stuck
     manifests under wiki_root so it rides the run's git snapshot. An empty
     ledger removes the file so a recovered corpus leaves no stale record."""
-    wiki_root = _root_arg(store, "wiki_root")
+    wiki_root = _root_arg(store, "wiki_root", location=location)
     path = wiki_root / QUARANTINE_CANDIDATE_MANIFEST_NAME
     from athenaeum.store_decisions import open_store_scope
 
@@ -6311,7 +6336,9 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
 
 
 def _clear_stale_deferred_manifest(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
+    *,
+    location: str | None = None,
 ) -> None:
     """Remove a stale deferred-work manifest left by a budget-tripped run.
 
@@ -6320,7 +6347,7 @@ def _clear_stale_deferred_manifest(
     early returns — so a stale manifest cannot outlive the backlog it
     described.
     """
-    wiki_root = _root_arg(store, "wiki_root")
+    wiki_root = _root_arg(store, "wiki_root", location=location)
     stale = wiki_root / DEFERRED_MANIFEST_NAME
     if _path_exists(stale):
         _remove_path(stale)
@@ -6342,7 +6369,7 @@ def _spend_ceiling_keys() -> list[str]:
 
 
 def _write_deferred_manifest(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     deferred_refs: list[str],
     *,
     api_calls: int,
@@ -6351,6 +6378,7 @@ def _write_deferred_manifest(
     failed_refs: list[str] | None = None,
     reason: str = "budget",
     config: dict[str, Any] | None = None,
+    location: str | None = None,
 ) -> Path:
     """Write the deferred-work manifest after a budget- or deadline-tripped run.
 
@@ -6377,7 +6405,7 @@ def _write_deferred_manifest(
     manifest — the counts and the deferred-file list — is identical either
     way; only the explanatory header differs.
     """
-    wiki_root = _root_arg(store, "wiki_root")
+    wiki_root = _root_arg(store, "wiki_root", location=location)
     path = wiki_root / DEFERRED_MANIFEST_NAME
     now = now_iso()
     total_deferred = len(deferred_refs) + beyond_window
@@ -7259,7 +7287,7 @@ class RunContext:
     #: athenaeum#3919: what ``run()``'s three root arguments resolved to (store and
     #: location), kept so a phase hands a callee the store instead of the directory.
     #: ``None`` (a ``RunContext`` built without them) keeps every call on the path; see
-    #: :func:`_knowledge_arg`, :func:`_wiki_arg`, :func:`_raw_arg`, :func:`_one_store`.
+    #: :func:`_knowledge_arg`, :func:`_wiki_arg`, :func:`_raw_res`, :func:`_one_store`.
     knowledge_res: _storage.Resolved | None = None
     wiki_res: _storage.Resolved | None = None
     raw_res: _storage.Resolved | None = None
@@ -7390,7 +7418,7 @@ class RunContext:
         if not self.targeted:
             return
         path = target.path if isinstance(target, RawFile) else target
-        rel = _raw_target_ref(_raw_arg(self), path)
+        rel = _raw_target_ref_in(self, path)
         self.file_outcomes.append(
             {
                 "ref": target.ref if isinstance(target, RawFile) else rel,
@@ -8407,19 +8435,11 @@ def _rekey_content_records(
 
     if not rewrites:
         return
-    # The quarantine ledger still takes a root: the store for its default wiki, a surface's
-    # directory otherwise, because the store alone would drop the surface (athenaeum#3919).
-    quarantine_wiki: Any = (
-        store
-        if location in _DEFAULT_LOCATIONS
-        else Path(store.directory("wiki", location=location))
-    )
-
     def _fp_hash(fingerprint: str) -> str:
         return hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
 
     stuck = _load_stuck_ledger(store, location)
-    quarantine = _load_quarantine_candidates(quarantine_wiki)
+    quarantine = _load_quarantine_candidates(store, location=location)
     holdouts = _load_never_ingest_holdouts(store, location)
     changed = {"stuck": False, "quarantine": False, "holdout": False}
     for rw in rewrites:
@@ -8444,7 +8464,7 @@ def _rekey_content_records(
     if changed["stuck"]:
         _write_stuck_ledger(store, stuck, config=config, location=location)
     if changed["quarantine"]:
-        _write_quarantine_candidates(quarantine_wiki, quarantine, config=config)
+        _write_quarantine_candidates(store, quarantine, config=config, location=location)
     if changed["holdout"]:
         _write_never_ingest_holdouts(store, holdouts, config=config, location=location)
 
@@ -10574,7 +10594,8 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         # A merge-only run is a clean run from the manifest's
         # perspective: clear a stale deferred-work manifest left by a
         # prior budget-tripped run (v0.7.3 release-gate review).
-        _clear_stale_deferred_manifest(_wiki_arg(ctx))
+        _dwiki = _wiki_res(ctx)
+        _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
         _sweep_pending_batch_leases()
     _maybe_push_after_run(
         _knowledge_store(ctx),
@@ -10637,19 +10658,34 @@ def _prioritize_caller_scoped_raw(
 
 
 def _raw_target_ref(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     path: Path,
+    *,
+    location: str | None = None,
 ) -> str:
     """The display ref for a named raw path: POSIX, relative to *raw_root* (athenaeum#3223).
 
-    *store* (a store, or the raw directory's path) names the raw directory; a value the
-    store-argument seam refuses gives the bare path, as any other failure here does.
+    *store* at *location* names the raw directory; a directory the store refuses gives
+    the bare path, as any other failure here does.
     """
     try:
-        raw_root = _root_arg(store, "raw_root")
+        raw_root = _root_arg(store, "raw_root", location=location)
         return _resolved(path).relative_to(_resolved(raw_root)).as_posix()
     except (ValueError, OSError, TypeError):
         return str(path)
+
+
+def _raw_target_ref_in(ctx: Any, path: Path) -> str:
+    """:func:`_raw_target_ref` against the run's raw directory (athenaeum#3919).
+
+    A raw directory that names no usable store gives the bare path, as the ref's own
+    failures do.
+    """
+    try:
+        raw = _raw_res(ctx)
+    except (AttributeError, TypeError, ValueError):
+        return str(path)
+    return _raw_target_ref(raw.store, path, location=raw.location)
 
 
 def _report_held_targeted(ctx: RunContext, named: list[RawFile]) -> None:
@@ -10713,8 +10749,10 @@ def _note_processed_outcome(ctx: RunContext, raw: RawFile, result: Any) -> None:
 
 
 def _resolve_schema_lists(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     reader: ContentReader,
+    *,
+    location: str | None = None,
 ) -> tuple[list[str], list[str], list[str]]:
     """The corpus's ``(types, tags, access)`` vocabularies, with fallbacks.
 
@@ -10723,7 +10761,7 @@ def _resolve_schema_lists(
     tier-2 classifications and must validate them against exactly the same
     vocabularies the submitting run used.
     """
-    wiki_root = _root_arg(store, "wiki_root")
+    wiki_root = _root_arg(store, "wiki_root", location=location)
     schema_path = wiki_root / "_schema"
     valid_types = load_schema_list(reader, schema_path, "types.md") or sorted(KNOWN_TYPES)
     valid_tags = load_schema_list(reader, schema_path, "tags.md") or FALLBACK_TAGS
@@ -10760,8 +10798,9 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     from athenaeum.batch import collect_pending_batches
     from athenaeum.store_decisions import open_store_scope
 
+    _wres = _wiki_res(ctx)
     valid_types, valid_tags, valid_access = _resolve_schema_lists(
-        _wiki_arg(ctx), ctx.content_reader()
+        _wres.store, ctx.content_reader(), location=_wres.location
     )
     index = load_entity_index(
         ctx.wiki_root,
@@ -10968,7 +11007,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # Issue athenaeum#3223: the deferred manifest and the lease sweep
             # describe the WHOLE queue; a targeted run never touches them.
             if not ctx.dry_run and not ctx.targeted:
-                _clear_stale_deferred_manifest(_wiki_arg(ctx))
+                _dwiki = _wiki_res(ctx)
+                _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
                 _sweep_pending_batch_leases()
             log.info("No raw files to process. Nothing to do.")
         else:
@@ -11101,8 +11141,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     ", ".join(ctx.starved_sources),
                 )
 
+            _schema_wiki = _wiki_res(ctx)
             valid_types, valid_tags, valid_access = _resolve_schema_lists(
-                _wiki_arg(ctx), ctx.content_reader()
+                _schema_wiki.store, ctx.content_reader(), location=_schema_wiki.location
             )
 
             # athenaeum#2617: the index also covers the indexed surfaces outside
@@ -11380,7 +11421,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # file that exceeds its per-file byte/LLM-call/wall-clock bound
                     # on ``quarantine_threshold`` consecutive runs is quarantined
                     # below: physically moved out of the discovery set.
-                    quarantine_candidates = _load_quarantine_candidates(_wiki_arg(ctx))
+                    quarantine_candidates = _load_quarantine_candidates(
+                        _wiki_res(ctx).store, location=_wiki_res(ctx).location
+                    )
                     quarantine_threshold = librarian_quarantine_threshold(ctx.config)
                     # Issue athenaeum#2075: the retry schedule for LLM-call /
                     # wall-clock trips (the byte bound keeps the plain
@@ -12236,8 +12279,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # it when empty). Durable cross-run state, committed with the
                     # run's git snapshot exactly like the deferred manifest.
                     if not ctx.dry_run:
+                        _qwiki = _wiki_res(ctx)
                         _write_quarantine_candidates(
-                            _wiki_arg(ctx), quarantine_candidates, config=ctx.config
+                            _qwiki.store,
+                            quarantine_candidates,
+                            config=ctx.config,
+                            location=_qwiki.location,
                         )
                         if ledger_wiki is None:
                             ledger_wiki = _wiki_res(ctx)  # raises, as the write always did
@@ -12312,7 +12359,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         None
                         if ctx.targeted
                         else _write_deferred_manifest(
-                            _wiki_arg(ctx),
+                            _wiki_res(ctx).store,
                             ctx.deferred_refs,
                             api_calls=ctx.usage.api_calls,
                             budget=ctx.max_api_calls,
@@ -12320,6 +12367,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             failed_refs=ctx.failed_files,
                             reason=manifest_reason,
                             config=ctx.config,
+                            location=_wiki_res(ctx).location,
                         )
                     )
                     log.warning(
@@ -12336,7 +12384,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                 else:
                     if not ctx.dry_run and not ctx.targeted:
-                        _clear_stale_deferred_manifest(_wiki_arg(ctx))
+                        _dwiki = _wiki_res(ctx)
+                        _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
                         _sweep_pending_batch_leases()
                     log.info(
                         "Done: %d created, %d updated, %d escalated, %d skipped, %d failed",
@@ -12354,7 +12403,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 # observe. Recording here would drop all of it. Both moved to
                 # the finalize section below so they reflect the WHOLE run.
                 if not ctx.dry_run and (ctx.total_created > 0 or ctx.total_updated > 0):
-                    rebuild_index(_wiki_arg(ctx), config=ctx.config)
+                    _rwiki = _wiki_res(ctx)
+                    rebuild_index(_rwiki.store, config=ctx.config, location=_rwiki.location)
 
                 if not ctx.dry_run:
                     _processed_n = len(ctx.raw_files) - len(ctx.deferred_refs)
@@ -12818,7 +12868,8 @@ def _stamp_unclassified_claim_kinds(
     config: dict[str, object] | None,
     usage: TokenUsage | None,
     *,
-    store: _storage.StoreArg | None = None,
+    store: _storage.StorageFacade | None = None,
+    location: str | None = None,
 ) -> None:
     """Stamp ``claim_kind:`` onto each not-yet-classified auto-memory file (athenaeum#742).
 
@@ -12878,7 +12929,7 @@ def _stamp_unclassified_claim_kinds(
             try:
                 # Inside the guard: a value the store-argument seam refuses is
                 # reported like a store that cannot be opened (athenaeum#3917).
-                wiki_root = _root_arg(store, "wiki_root")
+                wiki_root = _root_arg(store, "wiki_root", location=location)
                 scope.enter_context(open_store_scope(wiki_root.parent, config))
             except Exception as exc:  # noqa: BLE001 - this pass never raises
                 log.warning("claim_kind: the store could not be opened (%s); nothing stamped", exc)
@@ -12910,7 +12961,8 @@ def _stamp_unbucketed_auto_memory(
     config: dict[str, object] | None,
     usage: TokenUsage | None,
     *,
-    store: _storage.StoreArg | None = None,
+    store: _storage.StorageFacade | None = None,
+    location: str | None = None,
 ) -> None:
     """Stamp ``bucket:`` onto each not-yet-bucketed auto-memory file (athenaeum#1837).
 
@@ -12974,7 +13026,7 @@ def _stamp_unbucketed_auto_memory(
             try:
                 # Inside the guard: a value the store-argument seam refuses is
                 # reported like a store that cannot be opened (athenaeum#3917).
-                wiki_root = _root_arg(store, "wiki_root")
+                wiki_root = _root_arg(store, "wiki_root", location=location)
                 scope.enter_context(open_store_scope(wiki_root.parent, config))
             except Exception as exc:  # noqa: BLE001 - this pass never raises
                 log.warning(
@@ -13285,26 +13337,42 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         # (no LLM call, no write) when the run has no client (dry-run/keyless)
         # — mirrors every other LLM-bearing step in this phase, which is
         # already skipped above for dry-run.
-        _stamp_unclassified_claim_kinds(
-            auto_memory_files,
-            ctx.classify_client,
-            ctx.config,
-            ctx.usage,
-            store=_wiki_arg(ctx),
-        )
-        # Issue athenaeum#1837: then stamp the decay ``bucket`` on every
-        # not-yet-bucketed member, on the SAME classify-knob client. A second
-        # pass rather than a widened first one, because stamp_claim_kind
-        # skips files that already declare claim_kind: — which is most of
-        # them — and those are exactly the files that need a bucket. Also
-        # a no-op with no LLM call when the run has no client.
-        _stamp_unbucketed_auto_memory(
-            auto_memory_files,
-            ctx.classify_client,
-            ctx.config,
-            ctx.usage,
-            store=_wiki_arg(ctx),
-        )
+        # The wiki is resolved here, so a wiki that names no usable store is reported as
+        # each pass reported a store it could not open: these passes never raise.
+        stamp_wiki: "_storage.Resolved | None" = None
+        try:
+            stamp_wiki = _wiki_res(ctx)
+        except Exception as exc:  # noqa: BLE001 - the stamp passes never raise
+            if ctx.classify_client is not None and auto_memory_files:
+                for stamp_pass in ("claim_kind", "decay_bucket"):
+                    log.warning(
+                        "%s: the store could not be opened (%s); nothing stamped",
+                        stamp_pass,
+                        exc,
+                    )
+        if stamp_wiki is not None:
+            _stamp_unclassified_claim_kinds(
+                auto_memory_files,
+                ctx.classify_client,
+                ctx.config,
+                ctx.usage,
+                store=stamp_wiki.store,
+                location=stamp_wiki.location,
+            )
+            # Issue athenaeum#1837: then stamp the decay ``bucket`` on every
+            # not-yet-bucketed member, on the SAME classify-knob client. A second
+            # pass rather than a widened first one, because stamp_claim_kind
+            # skips files that already declare claim_kind: — which is most of
+            # them — and those are exactly the files that need a bucket. Also
+            # a no-op with no LLM call when the run has no client.
+            _stamp_unbucketed_auto_memory(
+                auto_memory_files,
+                ctx.classify_client,
+                ctx.config,
+                ctx.usage,
+                store=stamp_wiki.store,
+                location=stamp_wiki.location,
+            )
         # Issue athenaeum#2690: bridge author-typed owner notes (default
         # ``owner.bridge_memory_types: ["user"]``, ``feedback`` excluded since
         # those are standing assistant instructions that would flood the owner
@@ -14891,7 +14959,8 @@ def _run_pipeline(
         # Same contract as the merge-only early return above: a clean
         # cluster-only run must not preserve a stale deferred manifest.
         if not dry_run:
-            _clear_stale_deferred_manifest(_fwd(wiki_store, wiki_root))
+            _cleared = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
+            _clear_stale_deferred_manifest(_cleared.store, location=_cleared.location)
             _sweep_pending_batch_leases()
         # Resolved to a concrete bool by ``_resolve_run_config`` above (athenaeum#546:
         # narrows ``bool | None`` — never fires for a valid run).
@@ -15046,13 +15115,15 @@ _GLOB_META = frozenset("*?[")
 
 
 def _glob_raw_names(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     prefix: str,
     rest: Sequence[str],
+    *,
+    location: str | None = None,
 ) -> list[str]:
     """Names under the raw directory that glob *rest* matches below the directory *prefix*.
 
-    *store* (a store, or the raw directory's path) names the raw directory (athenaeum#3917).
+    *store* at *location* names the raw directory (athenaeum#3917).
 
     ``*`` and ``?`` stay inside one path segment and ``**`` spans directories, as in
     ``glob``; a hidden segment matches only a pattern segment that starts with a dot.
@@ -15067,7 +15138,7 @@ def _glob_raw_names(
     deep = "**" in rest or len(rest) > 1
     found: list[str] = []
     try:
-        root = _root_arg(store, "raw_root")
+        root = _root_arg(store, "raw_root", location=location)
     except TypeError:  # a path the seam refuses lists nothing, as a storage refusal does
         return []
     try:
@@ -15086,8 +15157,10 @@ def _glob_raw_names(
 
 
 def resolve_raw_targets(
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade = _MISSING,
     targets: Sequence[str] = _MISSING,
+    *,
+    location: str | None = None,
 ) -> tuple[list[Path], list[str]]:
     """Resolve ``--raw`` paths and globs against *raw_root* (athenaeum#3223).
 
@@ -15103,7 +15176,7 @@ def resolve_raw_targets(
     real path (symlinks followed) lies outside.
     """
     _require("resolve_raw_targets", targets=targets)
-    raw_root = _root_arg(store, "raw_root")
+    raw_root = _root_arg(store, "raw_root", location=location)
     root = _resolved(raw_root)
     files: set[Path] = set()
     unmatched: list[str] = []
@@ -15148,7 +15221,10 @@ def resolve_raw_targets(
             else [
                 str(root / name)
                 for name in _glob_raw_names(
-                    root, checked.relative_to(root).as_posix(), parts[len(literal) :]
+                    store,
+                    checked.relative_to(root).as_posix(),
+                    parts[len(literal) :],
+                    location=location,
                 )
             ]
         )
@@ -15198,8 +15274,9 @@ def _ingest_raw_targets(
     raw_root = _root_arg(raw_store, "raw_root")
     wiki_root = _root_arg(wiki_store, "wiki_root")
     knowledge_root = _root_arg(store, "knowledge_root")
+    raw_at = _root_res(raw_store, "raw_root")
     start = time.monotonic()
-    files, unmatched = resolve_raw_targets(_fwd(raw_store, raw_root), targets)
+    files, unmatched = resolve_raw_targets(raw_at.store, targets, location=raw_at.location)
     outcomes: list[dict[str, Any]] = [
         {
             "ref": t,
@@ -15235,7 +15312,7 @@ def _ingest_raw_targets(
         outcomes.extend(run_stats.get("file_outcomes") or [])
     known = {str(o.get("path")) for o in outcomes}
     for fpath in files:
-        ref = _raw_target_ref(_fwd(raw_store, raw_root), fpath)
+        ref = _raw_target_ref(raw_at.store, fpath, location=raw_at.location)
         if ref not in known:
             # The run ended before reaching the file (a refusal or an early
             # return): say so rather than leave it silent.
@@ -15281,13 +15358,14 @@ _RAW_SNAPSHOT_SKIP_SOURCES: frozenset[str] = frozenset({"answers"})
 
 
 def _raw_hash_snapshot(
-    raw_store: _storage.StoreArg,
-    store: _storage.StoreArg,
+    raw_store: _storage.StorageFacade,
+    store: _storage.StorageFacade,
     *,
     session: str | None = None,
     prior_stats: dict[str, tuple[int, int, str]] | None = None,
     out_stats: dict[str, tuple[int, int]] | None = None,
     skip_sources: Collection[str] = _RAW_SNAPSHOT_SKIP_SOURCES,
+    raw_location: str | None = None,
 ) -> dict[str, str]:
     """Map ``relpath -> sha256`` for every raw intake ``*.md`` under *raw_root*.
 
@@ -15313,7 +15391,7 @@ def _raw_hash_snapshot(
     hash. ``out_stats``, when provided, collects ``relpath -> (mtime_ns, size)``
     for every included file so the caller can persist it for the next run.
     """
-    raw_root = _root_arg(raw_store, "raw_root")
+    raw_root = _root_arg(raw_store, "raw_root", location=raw_location)
     knowledge_root = _root_arg(store, "knowledge_root")
     snapshot: dict[str, str] = {}
     if not _path_exists(raw_root):
@@ -15759,9 +15837,12 @@ def ingest(
     # the operator's ``non_intake_sources`` are never compiled or drained, so
     # leaving them in made ``new_or_changed`` unable to reach zero.
     skip_sources = _RAW_SNAPSHOT_SKIP_SOURCES | frozenset(_resolve_non_intake_sources(config))
+    raw_at = _root_res(_fwd(raw_store, raw_root), "raw_root")
+    snapshot_store = _root_res(_fwd(store, knowledge_root), "knowledge_root").store
     before = _raw_hash_snapshot(
-        _fwd(raw_store, raw_root),
-        _fwd(store, knowledge_root),
+        raw_at.store,
+        snapshot_store,
+        raw_location=raw_at.location,
         session=session,
         prior_stats=raw_prior,
         out_stats=(before_all_stats if session is None else None),
@@ -15771,8 +15852,9 @@ def ingest(
         before
         if session is None
         else _raw_hash_snapshot(
-            _fwd(raw_store, raw_root),
-            _fwd(store, knowledge_root),
+            raw_at.store,
+            snapshot_store,
+            raw_location=raw_at.location,
             prior_stats=raw_prior,
             out_stats=before_all_stats,
             skip_sources=skip_sources,
@@ -15866,7 +15948,7 @@ def ingest(
     )
 
     after_all = _raw_hash_snapshot(
-        _fwd(raw_store, raw_root), _fwd(store, knowledge_root), skip_sources=skip_sources
+        raw_at.store, snapshot_store, raw_location=raw_at.location, skip_sources=skip_sources
     )
     # Issue athenaeum#895: the per-file drained set. A raw file that was present before
     # the compile and is gone after it is one this run actually PROCESSED — the

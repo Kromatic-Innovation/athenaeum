@@ -105,7 +105,9 @@ def test_tier0_update_files_restorable_undo(tmp_path: Path) -> None:
         "Do not email fixture-optout@example.com. Reported by an operator.\n",
         store.content_reader(),
     )
-    out = tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=store.content_reader()), wiki)
+    out = tier0_do_not_email_mark(
+        raw, load_entity_index(wiki, reader=store.content_reader()), store
+    )
     assert out is not None and out[1] is True
     assert page.read_bytes() != old  # the writer really replaced the page
     _assert_restorable(store, page, old)

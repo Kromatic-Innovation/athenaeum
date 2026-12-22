@@ -124,11 +124,13 @@ class TestResolveQuarantineThreshold:
 
 def test_ledger_roundtrip_and_empty_removes_file(tmp_path: Path) -> None:
     entry = {"hash": "abc123", "violations": 2, "escalated": True, "last_bound": "bytes"}
-    _write_quarantine_candidates(tmp_path, {"sessions/x.md": entry})
+    res = storage.resolve_store_arg(tmp_path, "wiki_root")
+    _write_quarantine_candidates(res.store, {"sessions/x.md": entry}, location=res.location)
     assert (tmp_path / QUARANTINE_CANDIDATE_MANIFEST_NAME).exists()
-    assert _load_quarantine_candidates(tmp_path) == {"sessions/x.md": entry}
+    loaded = _load_quarantine_candidates(res.store, location=res.location)
+    assert loaded == {"sessions/x.md": entry}
 
-    _write_quarantine_candidates(tmp_path, {})
+    _write_quarantine_candidates(res.store, {}, location=res.location)
     assert not (tmp_path / QUARANTINE_CANDIDATE_MANIFEST_NAME).exists()
 
 
@@ -136,7 +138,8 @@ def test_corrupt_ledger_reads_as_empty(tmp_path: Path) -> None:
     (tmp_path / QUARANTINE_CANDIDATE_MANIFEST_NAME).write_text(
         "{ not valid json", encoding="utf-8"
     )
-    assert _load_quarantine_candidates(tmp_path) == {}
+    res = storage.resolve_store_arg(tmp_path, "wiki_root")
+    assert _load_quarantine_candidates(res.store, location=res.location) == {}
 
 
 def test_record_crosses_threshold_exactly_once(tmp_path: Path, content_reader) -> None:
@@ -262,7 +265,7 @@ def test_oversized_file_is_quarantined_after_n_runs(
     stats1 = _run()
     assert stats1["quarantined_files"] == []
     assert raw_file.exists()
-    candidates = _load_quarantine_candidates(root / "wiki")
+    candidates = _load_quarantine_candidates(_kstore(root / "wiki"))
     assert candidates[next(iter(candidates))]["violations"] == 1
 
     # Run 2: second violation crosses the threshold — quarantined.
@@ -282,7 +285,7 @@ def test_oversized_file_is_quarantined_after_n_runs(
     assert moved.exists()
 
     # The candidate ledger no longer tracks it (terminal disposition).
-    assert _load_quarantine_candidates(root / "wiki") == {}
+    assert _load_quarantine_candidates(_kstore(root / "wiki")) == {}
 
     # Pending-decision listing surface (AC 5).
     pending = list_pending_quarantine(_kstore(root / "wiki"))
@@ -322,7 +325,7 @@ def test_dry_run_byte_bound_hit_records_nothing_and_moves_nothing(
 
     assert stats["quarantined_files"] == []
     assert raw_file.exists()
-    assert _load_quarantine_candidates(root / "wiki") == {}
+    assert _load_quarantine_candidates(_kstore(root / "wiki")) == {}
     assert list_pending_quarantine(_kstore(root / "wiki")) == []
 
 
@@ -386,7 +389,7 @@ def test_quarantine_action_failure_does_not_crash_run_and_stays_retry_eligible(
     # Not moved (the failure happened inside the quarantine attempt) and
     # the candidate ledger entry survives, retry-eligible.
     assert raw_file.exists()
-    candidates = _load_quarantine_candidates(root / "wiki")
+    candidates = _load_quarantine_candidates(_kstore(root / "wiki"))
     assert len(candidates) == 1
     entry = candidates[next(iter(candidates))]
     assert entry["violations"] == 2
@@ -535,7 +538,7 @@ def test_budget_looping_file_lands_partial_progress_and_is_quarantined_after_n_r
     assert any(p.name.endswith("budget-blower-1.md") for p in pages1)
     assert not any(p.name.endswith("budget-blower-2.md") for p in pages1)
     assert not any(p.name.endswith("budget-blower-3.md") for p in pages1)
-    candidates = _load_quarantine_candidates(root / "wiki")
+    candidates = _load_quarantine_candidates(_kstore(root / "wiki"))
     entry = candidates[next(iter(candidates))]
     assert entry["violations"] == 1
 
@@ -687,7 +690,7 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
     # simply nothing further to land.
     stats1 = _run()
     assert stats1["quarantined_files"] == []
-    candidates = _load_quarantine_candidates(root / "wiki")
+    candidates = _load_quarantine_candidates(_kstore(root / "wiki"))
     entry = candidates[next(iter(candidates))]
     assert entry["last_bound"] == "wall_clock"
     assert entry["violations"] == 0
@@ -700,7 +703,7 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
     # Run 2: the repeat counts as attempt 1 of 2 — not yet quarantined.
     stats_mid = _run()
     assert stats_mid["quarantined_files"] == []
-    candidates = _load_quarantine_candidates(root / "wiki")
+    candidates = _load_quarantine_candidates(_kstore(root / "wiki"))
     assert candidates[next(iter(candidates))]["violations"] == 1
 
     # Run 3: the raw file is re-derived from scratch and crosses the
@@ -717,7 +720,7 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
     assert quarantined["violations"] == 2
     assert QUARANTINE_FILE_PREFIX in caplog.text
     assert not raw_file.exists()
-    assert _load_quarantine_candidates(root / "wiki") == {}
+    assert _load_quarantine_candidates(_kstore(root / "wiki")) == {}
 
     # Issue athenaeum#1170 pin: run 2 disambiguated, it did not duplicate.
     # Still exactly ONE entity page (no second "slow-entity" page minted),

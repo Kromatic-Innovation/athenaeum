@@ -48,6 +48,7 @@ from athenaeum.bounce_contract import (
 from athenaeum.cli import main as cli_main
 from athenaeum.librarian import tier0_bounce_mark
 from athenaeum.models import RawFile
+from athenaeum.storage import as_store
 
 CONTRACT_DOC = (
     Path(__file__).resolve().parents[1]
@@ -251,7 +252,9 @@ class TestGateAgreement:
 
         check = check_tier0_bounce_conformance(note)
         fact = tier0_bounce_mark(
-            self._raw(tmp_path, name, note, content_reader=content_reader), wiki, dry_run=True
+            self._raw(tmp_path, name, note, content_reader=content_reader),
+            as_store(wiki.parent),
+            dry_run=True,
         )
 
         assert check.conforms is (fact is not None), (
@@ -275,7 +278,7 @@ class TestGateAgreement:
 
         fact = tier0_bounce_mark(
             self._raw(tmp_path, "conforming", CONFORMING, content_reader=content_reader),
-            wiki,
+            as_store(wiki.parent),
             config=config,
         )
 

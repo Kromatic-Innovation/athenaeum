@@ -879,7 +879,7 @@ class TestTier0HandleUpsert:
         )
         index = load_entity_index(wiki, reader=content_reader)
 
-        out = tier0_handle_upsert(raw, index, wiki, ["company"])
+        out = tier0_handle_upsert(raw, index, storage.as_store(wiki.parent), ["company"])
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -902,7 +902,10 @@ class TestTier0HandleUpsert:
             content_reader=content_reader,
         )
         out = tier0_handle_upsert(
-            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+            raw,
+            load_entity_index(wiki, reader=content_reader),
+            storage.as_store(wiki.parent),
+            ["company"],
         )
         assert out is not None
         _, changed = out
@@ -922,7 +925,11 @@ class TestTier0HandleUpsert:
             content_reader=content_reader,
         )
         out = tier0_handle_upsert(
-            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"], dry_run=True
+            raw,
+            load_entity_index(wiki, reader=content_reader),
+            storage.as_store(wiki.parent),
+            ["company"],
+            dry_run=True,
         )
         assert out is not None and out[1] is True  # reports a delta...
         assert page.read_text(encoding="utf-8") == before  # ...but writes nothing
@@ -941,7 +948,10 @@ class TestTier0HandleUpsert:
         )
         assert (
             tier0_handle_upsert(
-                raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+                raw,
+                load_entity_index(wiki, reader=content_reader),
+                storage.as_store(wiki.parent),
+                ["company"],
             )
             is None
         )
@@ -961,7 +971,10 @@ class TestTier0HandleUpsert:
         )
         assert (
             tier0_handle_upsert(
-                raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+                raw,
+                load_entity_index(wiki, reader=content_reader),
+                storage.as_store(wiki.parent),
+                ["company"],
             )
             is None
         )
@@ -976,7 +989,15 @@ class TestTier0HandleUpsert:
         raw_none = self._make_raw(
             tmp_path, "just prose, no frontmatter\n", content_reader=content_reader
         )
-        assert tier0_handle_upsert(raw_none, index, wiki, ["company"]) is None
+        assert (
+            tier0_handle_upsert(
+                raw_none,
+                index,
+                storage.as_store(wiki.parent),
+                ["company"],
+            )
+            is None
+        )
         # type not in the allowlist.
         raw_bad = RawFile(
             path=self._make_raw(
@@ -989,7 +1010,15 @@ class TestTier0HandleUpsert:
             uuid8="",
             reader=content_reader,
         )
-        assert tier0_handle_upsert(raw_bad, index, wiki, ["company"]) is None
+        assert (
+            tier0_handle_upsert(
+                raw_bad,
+                index,
+                storage.as_store(wiki.parent),
+                ["company"],
+            )
+            is None
+        )
 
     # --- athenaeum#692: a seed with source handles + type/name but NO uid must resolve
     # the existing entity by name and land as frontmatter, not degrade to prose.
@@ -1009,7 +1038,10 @@ class TestTier0HandleUpsert:
             content_reader=content_reader,
         )
         out = tier0_handle_upsert(
-            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+            raw,
+            load_entity_index(wiki, reader=content_reader),
+            storage.as_store(wiki.parent),
+            ["company"],
         )
         assert out is not None
         entity, changed = out
@@ -1030,7 +1062,10 @@ class TestTier0HandleUpsert:
             content_reader=content_reader,
         )
         out = tier0_handle_upsert(
-            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+            raw,
+            load_entity_index(wiki, reader=content_reader),
+            storage.as_store(wiki.parent),
+            ["company"],
         )
         assert out is not None and out[1] is True
         assert "x.example" in page.read_text()
@@ -1047,7 +1082,10 @@ class TestTier0HandleUpsert:
             content_reader=content_reader,
         )
         out = tier0_handle_upsert(
-            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+            raw,
+            load_entity_index(wiki, reader=content_reader),
+            storage.as_store(wiki.parent),
+            ["company"],
         )
         assert out is not None and out[1] is False
         assert page.read_text(encoding="utf-8") == before  # byte-for-byte stable
@@ -1067,7 +1105,10 @@ class TestTier0HandleUpsert:
         )
         assert (
             tier0_handle_upsert(
-                raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+                raw,
+                load_entity_index(wiki, reader=content_reader),
+                storage.as_store(wiki.parent),
+                ["company"],
             )
             is None
         )
@@ -1091,7 +1132,10 @@ class TestTier0HandleUpsert:
         with caplog.at_level(logging.WARNING):
             assert (
                 tier0_handle_upsert(
-                    raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+                    raw,
+                    load_entity_index(wiki, reader=content_reader),
+                    storage.as_store(wiki.parent),
+                    ["company"],
                 )
                 is None
             )
@@ -1116,7 +1160,10 @@ class TestTier0HandleUpsert:
         )
         assert (
             tier0_handle_upsert(
-                raw, load_entity_index(wiki, reader=content_reader), wiki, ["company", "person"]
+                raw,
+                load_entity_index(wiki, reader=content_reader),
+                storage.as_store(wiki.parent),
+                ["company", "person"],
             )
             is None
         )
@@ -1207,7 +1254,10 @@ class TestTier0HandleUpsert:
         )
         with caplog.at_level(logging.WARNING):
             out = tier0_handle_upsert(
-                raw, load_entity_index(wiki, reader=content_reader), wiki, ["company", "person"]
+                raw,
+                load_entity_index(wiki, reader=content_reader),
+                storage.as_store(wiki.parent),
+                ["company", "person"],
             )
 
         assert out is None  # falls through to the LLM tiers
@@ -1246,7 +1296,10 @@ class TestTier0HandleUpsert:
             content_reader=content_reader,
         )
         out = tier0_handle_upsert(
-            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company", "person"]
+            raw,
+            load_entity_index(wiki, reader=content_reader),
+            storage.as_store(wiki.parent),
+            ["company", "person"],
         )
 
         assert out is not None
@@ -1307,7 +1360,7 @@ class TestTier0HandleUpsert:
             )
 
             assert (
-                tier0_handle_upsert(raw, index, wiki, ["company"]) is None
+                tier0_handle_upsert(raw, index, storage.as_store(wiki.parent), ["company"]) is None
             ), f"{label}: expected a clean fallthrough to the LLM tiers"
             assert (
                 page.read_text(encoding="utf-8") == before
@@ -1345,7 +1398,10 @@ class TestTier0HandleUpsert:
         # absent from the allowlist stands in the way.
         assert (
             tier0_handle_upsert(
-                raw, load_entity_index(wiki, reader=content_reader), wiki, ["person"]
+                raw,
+                load_entity_index(wiki, reader=content_reader),
+                storage.as_store(wiki.parent),
+                ["person"],
             )
             is None
         )
@@ -1355,7 +1411,10 @@ class TestTier0HandleUpsert:
         # now upserts — proving the decline above was the allowlist, not some
         # other unmet condition.
         out = tier0_handle_upsert(
-            raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+            raw,
+            load_entity_index(wiki, reader=content_reader),
+            storage.as_store(wiki.parent),
+            ["company"],
         )
         assert out is not None and out[1] is True
         assert "x.example" in page.read_text(encoding="utf-8")
@@ -1392,7 +1451,10 @@ class TestTier0HandleUpsert:
         with caplog.at_level(logging.WARNING):
             assert (
                 tier0_handle_upsert(
-                    raw, load_entity_index(wiki, reader=content_reader), wiki, ["company"]
+                    raw,
+                    load_entity_index(wiki, reader=content_reader),
+                    storage.as_store(wiki.parent),
+                    ["company"],
                 )
                 is None
             )
@@ -1535,7 +1597,7 @@ class TestRebuildIndex:
     def test_creates_index(self, wiki_dir: Path) -> None:
         from athenaeum.librarian import rebuild_index
 
-        rebuild_index(wiki_dir)
+        rebuild_index(storage.as_store(wiki_dir.parent))
         index_path = wiki_dir / "_index.md"
         assert index_path.exists()
         content = index_path.read_text()
@@ -1545,7 +1607,7 @@ class TestRebuildIndex:
     def test_groups_by_type(self, wiki_dir: Path) -> None:
         from athenaeum.librarian import rebuild_index
 
-        rebuild_index(wiki_dir)
+        rebuild_index(storage.as_store(wiki_dir.parent))
         content = (wiki_dir / "_index.md").read_text()
         assert "## Company" in content
         assert "## Project" in content
@@ -1555,7 +1617,7 @@ class TestRebuildIndex:
 
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        rebuild_index(wiki)
+        rebuild_index(storage.as_store(tmp_path))
         content = (wiki / "_index.md").read_text()
         assert "Total entities: 0" in content
 
@@ -1564,7 +1626,7 @@ class TestRebuildIndex:
 
         # Add an underscore file that should not appear in index
         (wiki_dir / "_config.md").write_text("---\nname: Config\ntype: tool\n---\n")
-        rebuild_index(wiki_dir)
+        rebuild_index(storage.as_store(wiki_dir.parent))
         content = (wiki_dir / "_index.md").read_text()
         assert "Config" not in content
 
