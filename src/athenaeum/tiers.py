@@ -8029,6 +8029,23 @@ def _pending_wiki(pending_path: Path) -> storage.Resolved:
     return storage.resolve_store_arg(pending_path.parent, "wiki_root")
 
 
+def _correct_gate_wiki(
+    pending_path: Path, config: dict[str, Any] | None
+) -> tuple[storage.StorageFacade | None, str | None]:
+    """The store and location the correct-gate reads receipts from, or ``(None, None)``.
+
+    The gate reads the receipt ledger only with ``librarian.transcript_receipts_enabled``
+    on, so only then is the wiki behind *pending_path* resolved (athenaeum#3919): with the
+    flag off no store is needed, and a folder the resolver would refuse must not raise.
+    """
+    from athenaeum.config import resolve_transcript_receipts_enabled
+
+    if not resolve_transcript_receipts_enabled(config):
+        return None, None
+    wiki = _pending_wiki(pending_path)
+    return wiki.store, wiki.location
+
+
 def tier4_escalate(
     items: list[EscalationItem],
     pending_path: Path,
@@ -8242,14 +8259,14 @@ def tier4_escalate(
         if not isinstance(action, str):
             return (False, None)
         if action in _CORRECT_ACTIONS:
-            wiki = _pending_wiki(pending_path)
+            gate_store, gate_location = _correct_gate_wiki(pending_path, config)
             authorized, channel_ref = _transcript_authorizes_correct(
                 prop,
                 members,
                 config,
                 projects_root,
-                store=wiki.store,
-                location=wiki.location,
+                store=gate_store,
+                location=gate_location,
             )
             if authorized:
                 log.info(
@@ -9265,14 +9282,14 @@ def _reresolve_open_questions_impl(
         # human authorship, not confidence — the per-action threshold is not
         # consulted for these two actions. See resolutions._transcript_authorizes_correct.
         if action in _CORRECT_ACTIONS:
-            wiki = _pending_wiki(pending_path)
+            gate_store, gate_location = _correct_gate_wiki(pending_path, resolved_config)
             authorized, channel_ref = _transcript_authorizes_correct(
                 prop,
                 members,
                 resolved_config,
                 projects_root,
-                store=wiki.store,
-                location=wiki.location,
+                store=gate_store,
+                location=gate_location,
             )
             if authorized:
                 log.info(

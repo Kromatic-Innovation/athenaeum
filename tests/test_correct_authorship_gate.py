@@ -603,3 +603,37 @@ class TestRecoveredAndPersistedSessionAuthorizesOnNextRun:
         )
         assert authorized_after is True
         assert ref_after.startswith("user-stated")
+
+
+# -- the correct-gate's store resolution (athenaeum#3919) -------------------------------
+
+
+def test_correct_gate_resolves_no_store_with_receipts_off(tmp_path, monkeypatch):
+    """With receipts off the gate reads no ledger, so the wiki behind the pending file is
+    never resolved and a folder the resolver would refuse cannot raise."""
+    from athenaeum import tiers
+
+    monkeypatch.delenv("ATHENAEUM_TRANSCRIPT_RECEIPTS_ENABLED", raising=False)
+
+    def _refuse(pending_path):
+        raise TypeError("refused")
+
+    monkeypatch.setattr(tiers, "_pending_wiki", _refuse)
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    assert tiers._correct_gate_wiki(pending, None) == (None, None)
+    assert tiers._correct_gate_wiki(pending, {"librarian": {}}) == (None, None)
+    with pytest.raises(TypeError, match="refused"):
+        tiers._correct_gate_wiki(pending, {"librarian": {"transcript_receipts_enabled": True}})
+
+
+def test_correct_gate_resolves_the_pending_wiki_with_receipts_on(tmp_path, monkeypatch):
+    from athenaeum import tiers
+
+    monkeypatch.delenv("ATHENAEUM_TRANSCRIPT_RECEIPTS_ENABLED", raising=False)
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    store, location = tiers._correct_gate_wiki(
+        wiki / "_pending_questions.md", {"librarian": {"transcript_receipts_enabled": True}}
+    )
+    assert store is not None
+    assert store.directory("wiki", location=location) == wiki
