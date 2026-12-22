@@ -1068,3 +1068,22 @@ def store(tmp_path: Path) -> Iterator[Any]:
             close = getattr(facade, "close", None)
             if callable(close):
                 close()
+
+
+@pytest.fixture
+def open_test_store() -> Iterator[Any]:
+    """A callable that opens a real files-backed store over any root (athenaeum#4116).
+
+    ``open_test_store(root)`` opens a store over *root* the way the ``store`` fixture
+    opens one over ``tmp_path``; ``open_test_store.for_directory(root / "wiki")`` gives
+    the store over ``root`` and its default location, for a test that used
+    ``resolve_store_arg(root / "wiki", "wiki_root")``. Every store it opened is closed at
+    teardown. See ``tests/store_support.py``.
+    """
+    from tests.store_support import StoreOpener
+
+    opener = StoreOpener()
+    try:
+        yield opener
+    finally:
+        opener.close()

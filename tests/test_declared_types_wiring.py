@@ -13,10 +13,9 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.schemas import KNOWN_TYPES
-from athenaeum.storage import as_store, load_entity_index, resolve_store_arg
+from athenaeum.storage import load_entity_index
 
 TYPE = "dishware"  # declared by the deployment, not built in
 assert TYPE not in KNOWN_TYPES
@@ -54,7 +53,9 @@ def _page(wiki: Path, uid: str = f"{TYPE}-x") -> Path:
     return p
 
 
-def test_structured_upsert_passes_declared_types(tmp_path: Path, content_reader) -> None:
+def test_structured_upsert_passes_declared_types(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     from athenaeum.structured_upsert import tier0_structured_upsert
 
     wiki = tmp_path / "wiki"
@@ -74,7 +75,7 @@ def test_structured_upsert_passes_declared_types(tmp_path: Path, content_reader)
     out = tier0_structured_upsert(
         raw,
         load_entity_index(wiki, reader=content_reader),
-        resolve_store_arg(wiki, "wiki_root").store,
+        open_test_store.for_directory(wiki).store,
         [TYPE],
         config=config,
     )
@@ -82,7 +83,9 @@ def test_structured_upsert_passes_declared_types(tmp_path: Path, content_reader)
     assert "- b" in page.read_text(encoding="utf-8")
 
 
-def test_handle_upsert_passes_declared_types(tmp_path: Path, content_reader) -> None:
+def test_handle_upsert_passes_declared_types(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     from athenaeum.librarian import tier0_handle_upsert
 
     wiki = tmp_path / "wiki"
@@ -93,13 +96,15 @@ def test_handle_upsert_passes_declared_types(tmp_path: Path, content_reader) -> 
         content_reader=content_reader,
     )
     out = tier0_handle_upsert(
-        raw, load_entity_index(wiki, reader=content_reader), as_store(tmp_path), [TYPE]
+        raw, load_entity_index(wiki, reader=content_reader), open_test_store(tmp_path), [TYPE]
     )
     assert out is not None and out[1] is True
     assert "x.example" in page.read_text(encoding="utf-8")
 
 
-def test_tier3_create_passes_declared_types(tmp_path: Path, content_reader) -> None:
+def test_tier3_create_passes_declared_types(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     from athenaeum.librarian import _apply_tier3_results
 
     wiki = tmp_path / "wiki"
@@ -121,7 +126,7 @@ def test_tier3_create_passes_declared_types(tmp_path: Path, content_reader) -> N
         pending_updates=[],
         updated_uids=[],
         escalations=[],
-        store=wiki,
+        store=open_test_store.for_directory(wiki).store,
         index=load_entity_index(wiki, reader=content_reader),
         config=None,
     )
@@ -161,7 +166,9 @@ def _corrections_envelope() -> dict:
     }
 
 
-def test_corrections_create_passes_declared_types(tmp_path: Path, content_reader) -> None:
+def test_corrections_create_passes_declared_types(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     from athenaeum.corrections import process_correction_record
 
     wiki = tmp_path / "wiki"
@@ -171,14 +178,16 @@ def test_corrections_create_passes_declared_types(tmp_path: Path, content_reader
         _corrections_record(type=TYPE, handle={"domains": "plates.example"}),
         _corrections_envelope(),
         index=load_entity_index(wiki, reader=content_reader),
-        store=as_store(tmp_path),
+        store=open_test_store(tmp_path),
         registry_entities={},
         config=_corrections_cfg(),
     )
     assert result.disposition == "applied"
 
 
-def test_corrections_update_passes_declared_types(tmp_path: Path, content_reader) -> None:
+def test_corrections_update_passes_declared_types(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     from athenaeum.corrections import process_correction_record
 
     wiki = tmp_path / "wiki"
@@ -188,14 +197,16 @@ def test_corrections_update_passes_declared_types(tmp_path: Path, content_reader
         _corrections_record(uid=f"{TYPE}-x"),
         _corrections_envelope(),
         index=load_entity_index(wiki, reader=content_reader),
-        store=as_store(tmp_path),
+        store=open_test_store(tmp_path),
         registry_entities={},
         config=_corrections_cfg(),
     )
     assert result.disposition == "applied"
 
 
-def test_batch_create_passes_declared_types(tmp_path: Path, content_reader) -> None:
+def test_batch_create_passes_declared_types(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     import json
 
     from athenaeum.batch import process_batch_run
@@ -217,10 +228,11 @@ def test_batch_create_passes_declared_types(tmp_path: Path, content_reader) -> N
 
     root = _seed_root(tmp_path, "k", ["Standalone fact about WidgetPlate gadget.\n"])
     _declare(root / "wiki")
+    store = open_test_store(root)
     result = process_batch_run(
-        discover_raw_files(storage.as_store(root), reader=content_reader),
+        discover_raw_files(store, reader=content_reader),
         load_entity_index(root / "wiki", reader=content_reader),
-        resolve_store_arg(root / "wiki", "wiki_root").store,
+        open_test_store.for_directory(root / "wiki").store,
         _FakeClient(responder, allow_sync=False),
         [TYPE, "concept"],
         FALLBACK_TAGS,
