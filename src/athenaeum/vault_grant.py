@@ -30,7 +30,7 @@ def caller_vault_read_check(
     *,
     enforce: bool,
     config: dict[str, Any] | None,
-    store: storage.StoreArg,
+    store: storage.StorageFacade | Callable[[], storage.StorageFacade],
 ) -> Callable[[RequestContext, str], bool]:
     """The per-caller vault grant: ``(caller, vault) -> bool``.
 
@@ -39,6 +39,11 @@ def caller_vault_read_check(
     answers another. No principal holds nothing, and a vault the configuration cannot name
     is refused. ``enforce=False`` -- a process that is not a resource server -- allows
     every vault read.
+
+    *store* is the store whose locations the grant reads, or a function of no arguments
+    that returns it, for a caller that hands this check to the store it is still opening
+    (``open_store(vault_read_allowed=...)``): the function is called per check, once the
+    store exists (athenaeum#3919).
     """
 
     def check(caller: RequestContext, vault: str) -> bool:
@@ -46,7 +51,8 @@ def caller_vault_read_check(
             return True
         principal = caller.principal if isinstance(caller.principal, tuple) else None
         try:
-            return can(principal, vault, "read", config=config, store=store)
+            held = store if isinstance(store, storage.StorageFacade) else store()
+            return can(principal, vault, "read", config=config, store=held)
         except ValueError:
             return False
 

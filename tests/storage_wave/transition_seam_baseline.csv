@@ -20,8 +20,6 @@ _cmd_storage,_cmd_storage_lint_pii,resolve_store_arg,2
 _cmd_storage,_cmd_storage_migrate,as_store,1
 _cmd_storage,_cmd_storage_status,as_store,1
 _cmd_surface_divergence,cmd_surface_divergence,resolve_store_arg,1
-access.predicate,can,param:store,1
-access.predicate,can,resolve_store_arg,1
 answers,ingest_answers,as_store,1
 answers,ingest_answers,resolve_store_arg,1
 batch,collect_pending_batches,as_store,1
@@ -125,4 +123,3 @@ tiers,tier3_create_params,as_store,1
 tiers,tier4_escalate,as_store,1
 tiers,tier4_escalate,param:store,1
 tiers,validate_create_name,resolve_store_arg,1
-vault_grant,caller_vault_read_check,param:store,1

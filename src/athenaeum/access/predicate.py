@@ -63,7 +63,7 @@ def can(
     right: str,
     *,
     config: dict[str, Any] | None,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
 ) -> bool:
     """Whether the identity key *principal* holds *right* on the named *location*.
 
@@ -79,8 +79,7 @@ def can(
     if not principal or isinstance(principal, str):
         return False
     identity = tuple(principal)
-    res = storage.resolve_store_arg(store, "knowledge_root")
-    root = adapters[location].resolve_root(res.store.directory())
+    root = adapters[location].resolve_root(store.directory())
     owner = tuple(asserter_identity_key(resolve_owner_asserter(config)))
     is_owner = bool(owner) and identity == owner
 

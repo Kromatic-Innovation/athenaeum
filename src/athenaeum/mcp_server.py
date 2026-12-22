@@ -4085,10 +4085,12 @@ def create_server(
     _store_config = config if config is not None else load_config(_knowledge_root)
     from athenaeum import access as _access
 
+    # The check is handed to the store it reads (``_server_store``, opened just below), so
+    # it is given that store through a function called per check (athenaeum#3919).
     _server_vault_read = caller_vault_read_check(
         enforce=serve_auth is not None,
         config=_store_config,
-        store=_knowledge_root,
+        store=lambda: _server_store,
     )
     # athenaeum#3292: the access module is the server store's authorizer.
     _server_store = open_facade(

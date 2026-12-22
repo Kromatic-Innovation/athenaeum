@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from athenaeum.request_context import Caller, RequestContext, acting_as
+from athenaeum.storage import as_store
 from athenaeum.storage.authz import AccessDenied, DefaultAuthorizer
 from athenaeum.storage.facade import NoCallerError, open_store
 from athenaeum.storage.filestore import StoreCapabilityError
@@ -171,7 +172,7 @@ def test_the_gate_predicate_answers_per_caller_and_audits_nothing_itself(tmp_pat
     from tests.test_vault_read_grant import ALICE as A
     from tests.test_vault_read_grant import BOB as B
 
-    check = caller_vault_read_check(enforce=True, config=config, store=knowledge)
+    check = caller_vault_read_check(enforce=True, config=config, store=as_store(knowledge))
     alice, bob = RequestContext(principal=A), RequestContext(principal=B)
     assert check(alice, "vault_a") and not check(alice, "vault_b")
     assert check(bob, "vault_b") and not check(bob, "vault_a")
@@ -183,7 +184,7 @@ def test_the_gate_predicate_answers_per_caller_and_audits_nothing_itself(tmp_pat
 
 
 def test_an_unenforced_process_allows_every_vault_read_as_today(tmp_path: Path) -> None:
-    check = caller_vault_read_check(enforce=False, config=VAULT_CONFIG, store=tmp_path)
+    check = caller_vault_read_check(enforce=False, config=VAULT_CONFIG, store=as_store(tmp_path))
     assert check(RequestContext(), "vault")
 
 

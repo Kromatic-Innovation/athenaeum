@@ -102,7 +102,7 @@ class _World:
             vault_read_allowed=caller_vault_read_check(
                 enforce=True,
                 config=CONFIG,
-                store=knowledge,
+                store=lambda: self.store,
             ),
         )
         # Seeded under the backend: the vault's declaration grants this install no compile.
