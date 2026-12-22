@@ -14,6 +14,7 @@ from athenaeum.access.providers import request as shim
 from athenaeum.access.providers.local import LocalProvider, default_installation_lookup
 from athenaeum.access.providers.oidc import OidcProvider
 from athenaeum.access.vocab import IdentityProof
+from athenaeum.storage import as_store
 from athenaeum.storage.facade import facade_for
 from tests.test_mcp_oauth_resource_server import (
     _no_ambient_serve_auth_env as _env_fixture,
@@ -314,7 +315,7 @@ class TestLocalInstallIdentityOnStdio:
             installation_lookup=lambda: install_key.installation_id_if_present(tmp_path)
         ).authenticate(Evidence(claims=None, config=None))
         assert found is not None and found.identity_key == principal
-        check = caller_vault_read_check(enforce=False, config=None, store=tmp_path)
+        check = caller_vault_read_check(enforce=False, config=None, store=as_store(tmp_path))
         assert check(RequestContext(principal=principal, transport="mcp"), "any-vault") is True
 
 

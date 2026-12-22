@@ -356,7 +356,7 @@ def test_the_sensitive_read_is_one_decision_and_one_audit_row(tmp_path: Path) ->
         knowledge,
         cache_dir=cache,
         vault_read_allowed=caller_vault_read_check(
-            enforce=True, config=cfg, store=knowledge
+            enforce=True, config=cfg, store=lambda: store
         ),
         class_read_policy_unrestricted=True,
     )
