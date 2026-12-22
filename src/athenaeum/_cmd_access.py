@@ -106,9 +106,10 @@ def cmd_access_migrate(args: argparse.Namespace) -> int:
     from athenaeum.access.migrate import MigrationRefused, apply_migration, plan_migration
 
     knowledge_root = _resolve_knowledge_root(args)
+    store = as_store(knowledge_root)
     try:
         if not args.apply:
-            plan = plan_migration(load_config(knowledge_root), knowledge_root)
+            plan = plan_migration(load_config(knowledge_root), store)
             if args.json:
                 sys.stdout.write(json.dumps(plan.to_dict(), indent=2, sort_keys=True) + "\n")
                 return 0 if plan.check.ok else 1
@@ -131,13 +132,13 @@ def cmd_access_migrate(args: argparse.Namespace) -> int:
         except StorageConfigError:
             # The lock never needed a store; a configuration that does not open is
             # refused by the migration itself, as before (athenaeum#3919).
-            lock_store = as_store(knowledge_root)
+            lock_store = store
         lock = _acquire_or_exit(lock_store, args, lock_config)
         if isinstance(lock, int):
             return lock
         try:
             config = load_config(knowledge_root)
-            plan = plan_migration(config, knowledge_root)
+            plan = plan_migration(config, store)
             sys.stdout.write(plan.render())
             if plan.nothing_to_do:
                 return 0
@@ -146,11 +147,11 @@ def cmd_access_migrate(args: argparse.Namespace) -> int:
                 return 1
             from athenaeum.vault_declaration import refuse_if_undeclared
 
-            refused = refuse_if_undeclared(config, as_store(knowledge_root))
+            refused = refuse_if_undeclared(config, store)
             if refused is not None:
                 return refused
             result = apply_migration(
-                plan, config, knowledge_root, cache_dir=getattr(args, "cache_dir", None)
+                plan, config, store, cache_dir=getattr(args, "cache_dir", None)
             )
         finally:
             lock.release()
@@ -193,7 +194,7 @@ def _break_glass_session(args: argparse.Namespace) -> tuple[Any, Path, Path | No
     from athenaeum import access
 
     knowledge_root = _resolve_knowledge_root(args)
-    unusable = access.acts.config_unusable(knowledge_root)
+    unusable = access.acts.config_unusable(as_store(knowledge_root))
     if unusable is not None:
         print("refused: not-permitted (athenaeum.yaml cannot be trusted)", file=sys.stderr)
         return 1

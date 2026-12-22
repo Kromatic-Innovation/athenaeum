@@ -186,7 +186,6 @@ fold_migrate,restore_migration,1
 fold_target_repair,_repair_one,1
 fold_target_repair,_rewrite_ledger_canonical_slugs,1
 fold_target_repair,repair_dangling_fold_targets,1
-identity_resolution,_wiki_for,2
 identity_resolution,_wiki_of,1
 identity_resolution,resolve_person_mention,1
 init,check_copy_destination,1
@@ -241,11 +240,8 @@ note_corrections,apply_batch,1
 note_corrections,dry_run_report,1
 note_corrections,previously_applied,1
 off_corpus,append_verdict_off_corpus,1
-off_corpus,build_off_corpus_index,1
-off_corpus,erase_off_corpus_record,1
 off_corpus,off_corpus_root,1
 off_corpus,off_corpus_store,1
-off_corpus,query_off_corpus,1
 ordinary_night_table,build_ordinary_night_table,1
 ordinary_night_table,measure_files_per_day,1
 owner_memory_bridge,bridge_owner_memories,1
@@ -418,7 +414,6 @@ storage_migrate,iter_entity_pages,1
 storage_migrate,iter_glob_pages,1
 storage_move,plan_move,2
 storage_move,validate_move_target,1
-storage_status,_readers,1
 storage_status,build_status,1
 store_access_check,check_access,1
 store_boundary,locator_for,1
@@ -458,7 +453,6 @@ tiers,_merge_type_guidance_section,1
 tiers,_perform_oversize_log_demote,1
 tiers,_retired_names_path,1
 tiers,attach_contradiction_writeback_copy,1
-tiers,resolve_address_named_classifications,1
 tiers,schema_fragment_state,1
 tiers,tier3_create_params,1
 tombstone_repair,_apply_removal,1

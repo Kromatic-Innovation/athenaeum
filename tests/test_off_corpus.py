@@ -42,6 +42,13 @@ from athenaeum.storage.filestore import ARTIFACT_REGISTRY
 from tests.conftest import init_git_repo
 
 
+def _kstore(root: Path) -> Any:
+    """The detached store of the knowledge root *root* (athenaeum#3919)."""
+    from athenaeum.storage import as_store
+
+    return as_store(root)
+
+
 def _wiki_store(wiki: Path) -> Any:
     """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
     (athenaeum#3919)."""
@@ -101,8 +108,8 @@ def scratch_knowledge_root(tmp_path: Path) -> Path:
 class TestAdapterAndRootResolution:
     def test_disabled_by_default_is_a_strict_noop(self) -> None:
         assert off_corpus.off_corpus_adapter(None) is None
-        assert off_corpus.off_corpus_root(None, Path("/tmp/whatever")) is None
-        assert off_corpus.off_corpus_store(None, Path("/tmp/whatever")) is None
+        assert off_corpus.off_corpus_root(None, _kstore(Path("/tmp/whatever"))) is None
+        assert off_corpus.off_corpus_store(None, _kstore(Path("/tmp/whatever"))) is None
 
     def test_enabled_without_adapter_name_raises(self) -> None:
         with pytest.raises(off_corpus.OffCorpusConfigError, match="adapter"):
@@ -124,14 +131,14 @@ class TestAdapterAndRootResolution:
         inside = scratch_knowledge_root / "off-corpus-inside"
         config = _make_config(inside)
         with pytest.raises(off_corpus.OffCorpusConfigError, match="OUTSIDE"):
-            off_corpus.off_corpus_root(config, scratch_knowledge_root)
+            off_corpus.off_corpus_root(config, _kstore(scratch_knowledge_root))
 
     def test_adapter_root_outside_knowledge_root_resolves(
         self, tmp_path: Path, scratch_knowledge_root: Path
     ) -> None:
         outside = tmp_path / "off-corpus-outside"
         config = _make_config(outside)
-        root = off_corpus.off_corpus_root(config, scratch_knowledge_root)
+        root = off_corpus.off_corpus_root(config, _kstore(scratch_knowledge_root))
         assert root == outside.resolve()
 
     def test_store_capabilities_are_genuinely_purgeable_and_unversioned(
@@ -143,7 +150,7 @@ class TestAdapterAndRootResolution:
         no ``.git`` of its own), not merely declared."""
         outside = tmp_path / "off-corpus-outside"
         config = _make_config(outside)
-        store = off_corpus.off_corpus_store(config, scratch_knowledge_root)
+        store = off_corpus.off_corpus_store(config, _kstore(scratch_knowledge_root))
         assert store is not None
         assert store.capabilities.purgeable is True
         assert store.capabilities.versioned is False
@@ -274,7 +281,7 @@ class TestErasureDelete:
         assert "Quixoticgadgets Erasure Claim" in before
 
         deleted = off_corpus.erase_off_corpus_record(
-            config, scratch_knowledge_root, cache_dir, "erasure-claim-two.md"
+            config, _kstore(scratch_knowledge_root), cache_dir, "erasure-claim-two.md"
         )
         assert deleted is True
 
@@ -301,13 +308,13 @@ class TestErasureDelete:
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
         deleted = off_corpus.erase_off_corpus_record(
-            config, scratch_knowledge_root, cache_dir, "never-existed.md"
+            config, _kstore(scratch_knowledge_root), cache_dir, "never-existed.md"
         )
         assert deleted is False
 
     def test_erasure_without_configuration_raises(self, tmp_path: Path) -> None:
         with pytest.raises(off_corpus.OffCorpusConfigError):
-            off_corpus.erase_off_corpus_record(None, tmp_path, tmp_path / "cache", "x.md")
+            off_corpus.erase_off_corpus_record(None, _kstore(tmp_path), tmp_path / "cache", "x.md")
 
 
 class TestBuildOffCorpusIndexVectorFallback:
@@ -391,7 +398,7 @@ class TestQueryOffCorpusUnknownBackend:
 
         result = off_corpus.query_off_corpus(
             config,
-            scratch_knowledge_root,
+            _kstore(scratch_knowledge_root),
             cache_dir,
             "Zephyrwidgets",
             backend_name="not-a-real-backend",
@@ -403,7 +410,7 @@ class TestQueryOffCorpusUnknownBackend:
         assert result is not None
         hits, root = result
         assert hits == []
-        assert root == off_corpus.off_corpus_root(config, scratch_knowledge_root)
+        assert root == off_corpus.off_corpus_root(config, _kstore(scratch_knowledge_root))
 
     def test_recognized_backend_still_returns_real_hits(
         self, tmp_path: Path, scratch_knowledge_root: Path
@@ -425,7 +432,7 @@ class TestQueryOffCorpusUnknownBackend:
 
         result = off_corpus.query_off_corpus(
             config,
-            scratch_knowledge_root,
+            _kstore(scratch_knowledge_root),
             cache_dir,
             "Zephyrwidgets",
             backend_name="fts5",

@@ -1131,13 +1131,6 @@ def resolve_address_named_classifications(
         (one ``(address_or_name, reason)`` tuple per declined classification,
         for a WARNING log line and an escalation).
     """
-    # athenaeum#3919: the store itself names the wiki, except a surface's root, which is
-    # handed on as its directory.
-    wiki_arg: Any = (
-        store
-        if location in (None, storage.DEFAULT_ADAPTER_NAME)
-        else store.directory("wiki", location=location)
-    )
     from athenaeum.identity_resolution import carries_email_shape, sole_email_token
 
     kept: list[ClassifiedEntity] = []
@@ -1174,8 +1167,9 @@ def resolve_address_named_classifications(
         # either way.
         resolution = resolve_handle_query(
             store,
-            wiki_arg,
+            store,
             address,
+            location=location,
             with_pii=False,
             config=config,
             excluded_index=excluded_index,

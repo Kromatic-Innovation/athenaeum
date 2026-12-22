@@ -20,21 +20,22 @@ from typing import Any
 
 from athenaeum._cli_shared import _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import DEFAULT_ADAPTER_NAME, load_config
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, StorageFacade, as_store, load_config
 
 
-def _session(args: argparse.Namespace) -> tuple[Path, dict[str, Any], str, Path, Any]:
-    """``(knowledge root, config, store id, store root, cache dir)``; raises ``WritersError``."""
+def _session(args: argparse.Namespace) -> tuple[StorageFacade, dict[str, Any], str, Path, Any]:
+    """``(store, config, store id, store root, cache dir)``; raises ``WritersError``."""
     from athenaeum import access
 
     knowledge_root = _resolve_knowledge_root(args)
-    unusable = access.acts.config_unusable(knowledge_root)
+    store = as_store(knowledge_root)
+    unusable = access.acts.config_unusable(store)
     if unusable is not None:
         raise access.writers.WritersRefused("refused: athenaeum.yaml cannot be trusted")
     config = load_config(knowledge_root)
     store_id = args.store
-    root = access.writers.store_root_for(store_id, config, knowledge_root)
-    return knowledge_root, config, store_id, root, getattr(args, "cache_dir", None)
+    root = access.writers.store_root_for(store_id, config, store)
+    return store, config, store_id, root, getattr(args, "cache_dir", None)
 
 
 def _print_rows(rows: list[dict[str, Any]], store_id: str) -> None:
@@ -64,18 +65,18 @@ def cmd_writers(args: argparse.Namespace) -> int:
         return 2
     w = access.writers
     try:
-        knowledge_root, config, store_id, root, cache_dir = _session(args)
+        store, config, store_id, root, cache_dir = _session(args)
         ctx = access.context.cli()
         common: dict[str, Any] = {
             "store_id": store_id,
             "store_root": root,
             "context": ctx,
             "config": config,
-            "store": knowledge_root,
+            "store": store,
             "cache_dir": cache_dir,
         }
         if action == "list":
-            rows = w.writer_rows(store_id, config=config, store=knowledge_root, cache_dir=cache_dir)
+            rows = w.writer_rows(store_id, config=config, store=store, cache_dir=cache_dir)
             _print_rows(rows, store_id)
             return 0
         if action == "accept":

@@ -65,6 +65,7 @@ from athenaeum.request_context import RequestContext
 from athenaeum.storage import (
     ConflictError,
     DirView,
+    StorageFacade,
     StoreArg,
     dir_view,
     local,
@@ -270,7 +271,7 @@ def _authorize(
     *,
     store_id: str,
     config: Mapping[str, Any] | None,
-    store: StoreArg | None,
+    store: StorageFacade | None,
     cache_dir: Path | str | None,
 ) -> None:
     """Refuse unless *context* may perform the registered act *name* on *store_id*.
@@ -282,10 +283,8 @@ def _authorize(
     right = acts.required_right(name)
     if right is None:
         raise WritersRefused(f"refused: {name} is not a registered act")
-    root = (
-        resolve_store_arg(store, "knowledge_root").store.directory() if store is not None else None
-    )
-    unusable = acts.config_unusable(root)
+    root = store.directory() if store is not None else None
+    unusable = acts.config_unusable(store)
     if unusable is not None:
         raise WritersRefused("refused: not-permitted (athenaeum.yaml cannot be trusted)")
     location = store_location(store_id, config)
@@ -660,7 +659,7 @@ def _write_introduction(
     store_root: Path | str,
     context: RequestContext,
     config: Mapping[str, Any] | None,
-    store: StoreArg | None,
+    store: StorageFacade | None,
     cache_dir: Path | str | None,
     at: str | None,
 ) -> Introduction:
@@ -762,7 +761,7 @@ def accept(
     store_root: Path | str,
     context: RequestContext,
     config: Mapping[str, Any] | None,
-    store: StoreArg | None = None,
+    store: StorageFacade | None = None,
     cache_dir: Path | str | None = None,
     at: str | None = None,
 ) -> Introduction:
@@ -800,7 +799,7 @@ def remove(
     store_root: Path | str,
     context: RequestContext,
     config: Mapping[str, Any] | None,
-    store: StoreArg | None = None,
+    store: StorageFacade | None = None,
     cache_dir: Path | str | None = None,
     at: str | None = None,
 ) -> Introduction:
@@ -1248,7 +1247,7 @@ def peer_answer_honoured(
     *,
     store_id: str,
     config: Mapping[str, Any] | None,
-    store: StoreArg,
+    store: StorageFacade,
     cache_dir: Path | str | None = None,
 ) -> PeerAnswer:
     """Whether an answer from the installation *peer_fingerprint* is applied in *store_id*.
@@ -1259,12 +1258,11 @@ def peer_answer_honoured(
     ``athenaeum.yaml`` that cannot be trusted or a missing grant all give ``not honoured
     here``. What the peer's own installation allows is never consulted.
     """
-    root = resolve_store_arg(store, "knowledge_root").store.directory()
-    if acts.config_unusable(root) is not None:
+    if acts.config_unusable(store) is not None:
         return _not_honoured("config-unusable")
     try:
         policy = load_policy(dict(config) if config is not None else None)
-        registry = load_configured_principals(root, dict(config or {}))
+        registry = load_configured_principals(store, dict(config or {}))
     except (PolicyError, PrincipalsError, OSError):
         return _not_honoured("policy-or-registry-unusable")
     block = policy.stores.get(store_id)
@@ -1281,7 +1279,7 @@ def peer_answer_honoured(
         "channel": "hand-edit",
     }
     verdict = authorizer(
-        dict(config) if config is not None else None, root, cache_dir=cache_dir
+        dict(config) if config is not None else None, store.directory(), cache_dir=cache_dir
     ).check_recorded(actor, Right.APPROVE, location)
     if not verdict.allowed:
         return _not_honoured("no-approve-grant", person.id)
@@ -1313,7 +1311,7 @@ def start_link(
     store_root: Path | str,
     context: RequestContext,
     config: Mapping[str, Any] | None,
-    store: StoreArg | None = None,
+    store: StorageFacade | None = None,
     cache_dir: Path | str | None = None,
     at: str | None = None,
 ) -> str:
@@ -1385,7 +1383,7 @@ def countersign_link(
     store_root: Path | str,
     context: RequestContext,
     config: Mapping[str, Any] | None,
-    store: StoreArg | None = None,
+    store: StorageFacade | None = None,
     cache_dir: Path | str | None = None,
 ) -> HonouredLink:
     """Add this installation's signature to the link *link_id* that names it as ``b``.
@@ -1472,7 +1470,7 @@ def honoured_links(
 def _members_for(
     store_id: str,
     config: Mapping[str, Any] | None,
-    store: StoreArg,
+    store: StorageFacade,
     cache_dir: Path | str | None,
 ) -> tuple[dict[str, str], str | None]:
     """``(honoured members, own fingerprint)``; the seed alone when the store cannot be read.
@@ -1506,7 +1504,7 @@ def writer_rows(
     store_id: str,
     *,
     config: Mapping[str, Any] | None,
-    store: StoreArg,
+    store: StorageFacade,
     cache_dir: Path | str | None = None,
 ) -> list[dict[str, Any]]:
     """One row per writer known in *store_id*, for ``writers list``.
@@ -1539,7 +1537,7 @@ def writer_rows(
 
 
 def notices(
-    store: StoreArg,
+    store: StorageFacade,
     config: Mapping[str, Any] | None,
     *,
     cache_dir: Path | str | None = None,

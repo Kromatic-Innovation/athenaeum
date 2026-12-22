@@ -437,7 +437,7 @@ def test_handle_resolution_reads_the_key_from_the_configured_path(tmp_path: Path
     (knowledge / "wiki").mkdir(parents=True)
     _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
     result = identity_resolution.resolve_handle_query(
-        as_store(knowledge), knowledge / "wiki", "ada@example.org", config=config, cache_dir=cache
+        as_store(knowledge), as_store(knowledge), "ada@example.org", config=config, cache_dir=cache
     )
     assert result is not None
     assert named.is_file()
@@ -453,10 +453,10 @@ def test_handle_resolution_with_a_refused_key_source_reads_no_key_and_makes_none
     (knowledge / "wiki").mkdir(parents=True)
     _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
     refused = identity_resolution.resolve_handle_query(
-        as_store(knowledge), knowledge / "wiki", "ada@example.org", config=config, cache_dir=cache
+        as_store(knowledge), as_store(knowledge), "ada@example.org", config=config, cache_dir=cache
     )
     uncached = identity_resolution.resolve_handle_query(
-        as_store(knowledge), knowledge / "wiki", "ada@example.org", config=config
+        as_store(knowledge), as_store(knowledge), "ada@example.org", config=config
     )
     assert refused is not None and uncached is not None
     assert refused.to_dict() == uncached.to_dict()  # answered, from the uncached scan
@@ -469,8 +469,16 @@ def test_retiring_contact_records_with_a_refused_key_source_retires_nothing(
 ) -> None:
     report = rt.RetireRunReport()
     config = {"erasure": {"key_source": {"type": "bogus"}}}
+    (tmp_path / "knowledge").mkdir()
     rt._apply_contacts(
-        tmp_path / "knowledge", [], "stale", tmp_path / "cache", config, False, report
+        tmp_path / "knowledge",
+        [],
+        "stale",
+        tmp_path / "cache",
+        config,
+        False,
+        report,
+        store=as_store(tmp_path / "knowledge"),
     )
     assert report.committed is False
     assert any("no implementation" in e and "nothing retired" in e for e in report.errors)
@@ -498,7 +506,9 @@ def test_retiring_contact_records_passes_the_configured_key_source_to_the_invali
     monkeypatch.setattr(rt, "invalidate_with_key_source", lambda cr, cd, p, ks: seen.append(ks))
     report = rt.RetireRunReport()
     target = rt.RetireTarget(uid="cccc3333", store="contact", paths=[record])
-    rt._apply_contacts(kr, [target], "stale", tmp_path / "cache", config, False, report)
+    rt._apply_contacts(
+        kr, [target], "stale", tmp_path / "cache", config, False, report, store=as_store(kr)
+    )
     assert report.errors == []
     assert len(seen) == 1
     assert isinstance(seen[0], erasure.LocalFileKeySource) and seen[0].path == named

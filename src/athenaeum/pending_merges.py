@@ -1566,7 +1566,7 @@ def write_pending_merge(
     audit_counters: "AuditOnTouchCounters | None" = None,
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
-    store: storage.StoreArg | None = _MISSING,
+    store: storage.StorageFacade | None = _MISSING,
 ) -> str:
     """Append one merge-proposal block to ``_pending_merges.md``.
 
@@ -4522,11 +4522,14 @@ def ingest_resolved_merges(
     from athenaeum import access as _access
 
     knowledge_root = merges_path.parent.parent
+    # The knowledge root's store (its live one, else a detached one over the root): the
+    # gate's config and recorded-actor check read the root, not the wiki (athenaeum#3919).
+    store = storage.as_store(knowledge_root)
     if config is None:
         # A caller that passes no config gets the one the knowledge root has; one that
         # exists but cannot be read or parsed fails closed rather than reading as single-user.
         try:
-            config = _access.acts.load_gate_config(knowledge_root)
+            config = _access.acts.load_gate_config(store)
         except Exception as exc:  # noqa: BLE001 -- fail closed: archive nothing
             log.warning(
                 "pending_merges: config under %s could not be loaded (%s: %s); "
@@ -4536,9 +4539,7 @@ def ingest_resolved_merges(
                 exc,
             )
             return 0
-    if not _access.acts.edit_permitted(
-        "ingest-merges", edit, config=config, store=knowledge_root
-    ):
+    if not _access.acts.edit_permitted("ingest-merges", edit, config=config, store=store):
         log.warning(
             "pending_merges: the recorded actor of the edits to %s may not approve; "
             "nothing archived",
@@ -4793,7 +4794,7 @@ def _folded_into_matches(
 def revalidate_pending_merges(
     merges_path: Path,
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     config: dict[str, Any] | None = None,
     apply: bool = False,
     now: datetime | None = None,
@@ -4871,10 +4872,7 @@ def revalidate_pending_merges(
     result = RevalidationResult(retired=[], satisfied=[], kept=0, applied=False)
     if not _file_present(merges_path):
         return result
-    wiki_at = _store_if_its_wiki(
-        None if store is None else storage.resolve_store_arg(store, "wiki_root").store,
-        merges_path.parent,
-    )
+    wiki_at = _store_if_its_wiki(store, merges_path.parent)
 
     # The analysis reads the file and the pages it names; the write replaces only the
     # version that was analysed. A queue another writer changed meanwhile is analysed

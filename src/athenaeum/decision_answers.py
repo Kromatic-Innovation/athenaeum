@@ -3855,10 +3855,12 @@ def _recorded_actor_refusal(
     single-user install (no ``access:`` block) is not asked: its answer files carry
     no attribution and its owner holds every right.
     """
-    knowledge_dir = store.directory("wiki", location=location).parent
+    # The gate reads the config of the wiki's parent folder, resolved as the path form did:
+    # a store over a bare wiki folder would name the folder itself (athenaeum#3919).
+    gate_store = storage.as_store(store.directory("wiki", location=location).parent)
     from athenaeum import access
 
-    unusable = access.acts.config_unusable(knowledge_dir)
+    unusable = access.acts.config_unusable(gate_store)
     if unusable is None and not access.acts.needs_attribution(config):
         return None
     if unusable is not None:
@@ -3876,7 +3878,7 @@ def _recorded_actor_refusal(
         "ingest-answers",
         answer.acted_by or None,
         config=config,
-        store=knowledge_dir,
+        store=gate_store,
         decision_type=answer.decision_type,
     )
     if verdict.allowed:

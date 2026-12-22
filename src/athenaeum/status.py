@@ -1073,7 +1073,7 @@ def status(store: storage.StorageFacade) -> StatusInfo:
     try:
         from athenaeum import access
 
-        _writers = access.writers.notices(knowledge_dir, config, cache_dir=resolve_cache_dir())
+        _writers = access.writers.notices(store, config, cache_dir=resolve_cache_dir())
         new_writers = _writers["new_writers"]
         writer_clone_flags = _writers["clone_flags"]
         writer_refusals = _writers["refused"]
