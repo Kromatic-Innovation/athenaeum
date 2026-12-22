@@ -1,7 +1,7 @@
 module,function,count
 _cli_shared,_acquire_or_exit,1
 _cli_shared,_no_history_declared,1
-_cli_shared,rebuild_recall_index,2
+_cli_shared,rebuild_recall_index,1
 _cli_shared,refresh_index_after_run,1
 _cmd_access,_reindex_after_migrate,1
 _cmd_attribution,_merge_proposer,1
@@ -386,11 +386,9 @@ schema_migrate,apply_migrations,1
 schema_migrate,build_migrate_report,1
 schema_migrate,discover_wiki_pages,1
 schema_text,_load_schema_text,1
-search,FTS5Backend.build_index,1
 search,FTS5Backend.expired_candidates_by_type,1
 search,KeywordBackend.build_index,1
 search,KeywordBackend.query,1
-search,VectorBackend._build_index_locked,1
 search,_iter_wiki_entries,1
 search,_scan_indexed_records,1
 search,find_personal_page_by_exact_name,1

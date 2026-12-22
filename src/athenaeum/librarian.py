@@ -16076,6 +16076,8 @@ def reindex(
     # logged and the last good copy is indexed.
     pull_read_only_surfaces(_storage.as_store(_fwd(store, knowledge_root)), config)
     indexed_roots = resolve_indexed_surfaces(knowledge_root, config)
+    # The builders take a store and the location of its wiki in it.
+    wiki_at = _root_res(wiki_arg, "wiki_root")
     include_globs, exclude_globs = resolve_index_globs(config)
     full_rehash_max_age_days = resolve_reindex_full_rehash_max_age_days(
         knowledge_root, config
@@ -16092,8 +16094,9 @@ def reindex(
         if backend_name == "vector":
             try:
                 pages = build_vector_index(
-                    wiki_arg,
+                    wiki_at.store,
                     resolved_cache,
+                    location=wiki_at.location,
                     indexed_roots=indexed_roots,
                     incremental=build_incremental,
                     include_globs=include_globs,
@@ -16123,8 +16126,9 @@ def reindex(
                 )
                 backend_name = "fts5"
                 pages = build_fts5_index(
-                    wiki_arg,
+                    wiki_at.store,
                     resolved_cache,
+                    location=wiki_at.location,
                     indexed_roots=indexed_roots,
                     incremental=build_incremental,
                     include_globs=include_globs,
@@ -16134,8 +16138,9 @@ def reindex(
                 )
         else:
             pages = build_fts5_index(
-                wiki_arg,
+                wiki_at.store,
                 resolved_cache,
+                location=wiki_at.location,
                 indexed_roots=indexed_roots,
                 incremental=build_incremental,
                 include_globs=include_globs,
@@ -16491,11 +16496,14 @@ def _reindex_would_change(
         )
         stored = None
     prior = _scan_prior(stored) if stored is not None else None
+    # athenaeum#3919: the scan takes a store and the location of its wiki.
+    wiki_at = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
     current_hashes = {
         name: h
         for name, _p, h, _t, _m, _s in _scan_indexed_records(
-            _fwd(wiki_store, wiki_root),
+            wiki_at.store,
             indexed_roots,
+            wiki_location=wiki_at.location,
             include_globs=include_globs,
             exclude_globs=exclude_globs,
             prior=prior,

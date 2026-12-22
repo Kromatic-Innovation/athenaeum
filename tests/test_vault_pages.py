@@ -282,7 +282,7 @@ class TestNotInAnyIndex:
         # declares the root a store location, and a machine-local cache may not live in one
         # (athenaeum#3860).
         cache = tmp_path.parent / f"{tmp_path.name}-cache"
-        FTS5Backend().build_index(tmp_path / "wiki", cache, indexed_roots=roots, config=cfg)
+        FTS5Backend().build_index(as_store(tmp_path), cache, indexed_roots=roots, config=cfg)
         assert query_fts5_index(MARKER, cache) == []
         assert (
             load_entity_index(tmp_path / "wiki", reader=content_reader).get_by_uid("ref-0001")

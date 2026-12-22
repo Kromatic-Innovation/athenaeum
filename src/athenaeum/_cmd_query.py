@@ -32,7 +32,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from athenaeum import storage
 from athenaeum._cli_shared import (
@@ -571,7 +571,6 @@ def cmd_recall(args: argparse.Namespace) -> int:
     # refuses a machine-local index inside its location, and recall worked with such a
     # cache before.
     store = None if cache_dir.is_relative_to(knowledge_root) else facade_for(knowledge_root, cfg)
-    wiki_arg: Any = wiki_root if store is None else store
     view_store = storage.as_store(knowledge_root) if store is None else store
 
     # Issue athenaeum#532: enforce the storage-adapter ``recallable`` policy at render
@@ -631,7 +630,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
         query_cache = cache_dir / "_asof" / as_of.isoformat()
         try:
             backend.build_index(
-                wiki_arg,
+                view_store,
                 query_cache,
                 indexed_roots=indexed_roots,
                 as_of=as_of,
@@ -648,7 +647,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
             args.query,
             query_cache,
             n=args.top_k,
-            wiki_store=wiki_arg,
+            wiki_store=view_store,
             as_of=as_of,
             type_filter=type_filter,
         )
@@ -689,7 +688,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     from athenaeum.search import find_personal_page_by_exact_name
 
     personal_rescue = find_personal_page_by_exact_name(
-        args.query, query_cache, wiki_arg
+        args.query, query_cache, view_store
     )
     if personal_rescue is not None:
         rescue_filename, rescue_name, rescue_type = personal_rescue

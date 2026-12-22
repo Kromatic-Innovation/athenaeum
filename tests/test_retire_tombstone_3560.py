@@ -212,7 +212,7 @@ class TestSurfacesHonourRetirement:
 
     def test_recall_index_excludes_it(self, retired: Path, tmp_path: Path) -> None:
         cache = tmp_path / "idx"
-        FTS5Backend().build_index(retired / "wiki", cache)
+        FTS5Backend().build_index(as_store(retired), cache)
         hits = [r[0] for r in query_fts5_index("zebra", cache)]
         assert "nofold.md" not in hits
         assert "canon-rule.md" in hits

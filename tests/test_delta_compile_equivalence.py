@@ -171,7 +171,7 @@ def _build_index(root: Path) -> Path:
     cache = _cache_of(root)
     cache.mkdir(parents=True, exist_ok=True)
     VectorBackend().build_index(
-        root / "wiki", cache, indexed_roots=[root / "raw" / "auto-memory"]
+        as_store(root), cache, indexed_roots=[root / "raw" / "auto-memory"]
     )
     return cache
 
@@ -241,7 +241,7 @@ def _reindex(root: Path) -> None:
 
     # Incremental (athenaeum#348): re-embeds only the added/changed/removed file(s).
     VectorBackend().build_index(
-        root / "wiki", _cache_of(root), indexed_roots=[root / "raw" / "auto-memory"]
+        as_store(root), _cache_of(root), indexed_roots=[root / "raw" / "auto-memory"]
     )
 
 

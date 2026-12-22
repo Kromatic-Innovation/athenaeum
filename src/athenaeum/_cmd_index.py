@@ -668,11 +668,16 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                 # be partial under a manifest that reads as reusable.
                 incremental = False
                 mode = "full"
+            # athenaeum#3919: the builds take a store and the location of its wiki. With
+            # no store open (an as-of rewind, or one that could not be opened) the
+            # wiki folder stands for one, as it did when the builds took the folder.
+            wiki_at = storage.resolve_store_arg(store or wiki_root, "wiki_root")
             if backend == "vector":
                 try:
                     count = build_vector_index(
-                        store or wiki_root,
+                        wiki_at.store,
                         cache_dir,
+                        location=wiki_at.location,
                         indexed_roots=indexed_roots,
                         incremental=incremental,
                         include_globs=include_globs,
@@ -720,8 +725,9 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
 
             if backend == "fts5":
                 count = build_fts5_index(
-                    store or wiki_root,
+                    wiki_at.store,
                     cache_dir,
+                    location=wiki_at.location,
                     indexed_roots=indexed_roots,
                     incremental=incremental,
                     include_globs=include_globs,

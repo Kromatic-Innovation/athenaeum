@@ -2284,7 +2284,7 @@ def build_push_sections_context(
     never raises.
     """
     backend = get_backend(search_backend)
-    hits = backend.query(query, cache_dir, n=top_k, wiki_store=wiki_root)
+    hits = backend.query(query, cache_dir, n=top_k, wiki_store=as_store(wiki_root.parent))
 
     blocks: list[str] = []
     used = 0
@@ -4887,7 +4887,7 @@ def run_probe_all_arms(
     cache_dir = materialize_root / "cache"
     hook_home = materialize_root / "hook_home"
     if search_backend != "keyword":
-        get_backend(search_backend).build_index(wiki_root, cache_dir)
+        get_backend(search_backend).build_index(as_store(wiki_root.parent), cache_dir)
         # Issue athenaeum#1816: production keeps ONE cache dir backing BOTH
         # backends (see tests/evals/test_recall_covers_grep.py's
         # `scale_fixture` comment block for the same layout and rationale),
@@ -4900,7 +4900,7 @@ def run_probe_all_arms(
         # FTS5 second (into the SAME cache_dir, cheap relative to the
         # embedding pass just above) so a vector dispatch always has one.
         if search_backend == "vector":
-            get_backend("fts5").build_index(wiki_root, cache_dir)
+            get_backend("fts5").build_index(as_store(wiki_root.parent), cache_dir)
             if not fts5_index_available(cache_dir):
                 # Should be unreachable -- build_index above either raises
                 # on a real failure or leaves a usable index -- but a
@@ -4929,7 +4929,7 @@ def run_probe_all_arms(
         retrieval_hit_scores: list[float] | None = [
             score
             for (_filename, _name, score) in get_backend(search_backend).query(
-                probe.query, cache_dir, n=5, wiki_store=wiki_root
+                probe.query, cache_dir, n=5, wiki_store=as_store(wiki_root.parent)
             )
         ]
     except Exception:  # noqa: BLE001 -- diagnostic-only, never fatal to a rollout

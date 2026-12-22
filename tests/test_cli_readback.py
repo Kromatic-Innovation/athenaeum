@@ -21,7 +21,7 @@ import yaml
 from athenaeum import pii
 from athenaeum._cmd_query import cmd_recall
 from athenaeum.search import get_backend
-from athenaeum.storage import load_config, resolve_indexed_surfaces
+from athenaeum.storage import as_store, load_config, resolve_indexed_surfaces
 
 # The default output for the fixture query below, captured from the code as it
 # stood before ``--json`` existed. Tabs are literal.
@@ -84,7 +84,10 @@ def knowledge(tmp_path: Path) -> Path:
     (intake / "mem.md").write_text("---\nname: Mem\n---\n\nRaw zephyr memory intake.\n", "utf-8")
     cfg = load_config(k)
     get_backend("fts5").build_index(
-        wiki, k / ".cache", indexed_roots=resolve_indexed_surfaces(k, cfg), config=cfg
+        as_store(wiki.parent),
+        k / ".cache",
+        indexed_roots=resolve_indexed_surfaces(k, cfg),
+        config=cfg,
     )
     return k
 

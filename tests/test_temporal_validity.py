@@ -34,6 +34,7 @@ from athenaeum.models import (
     validity_windows_disjoint,
 )
 from athenaeum.search import FTS5Backend, KeywordBackend
+from athenaeum.storage import as_store
 
 PAST = date(2020, 1, 1)
 FUTURE = date(2999, 12, 31)
@@ -415,10 +416,10 @@ class TestRealRecallPath:
         cache = tmp_path / "cache"
         backend = FTS5Backend()
         # Only the two non-expired pages should be indexed.
-        count = backend.build_index(recall_wiki, cache)
+        count = backend.build_index(as_store(recall_wiki.parent), cache)
         assert count == 2
 
-        results = backend.query("deployment", cache, n=10, wiki_store=recall_wiki)
+        results = backend.query("deployment", cache, n=10, wiki_store=as_store(recall_wiki.parent))
         filenames = {r[0] for r in results}
         assert "expired-deploy.md" not in filenames
         assert "valid-deploy.md" in filenames
@@ -563,7 +564,7 @@ class TestFTS5AsOfIndex:
         backend = FTS5Backend()
         cache = tmp_path / "asof-feb"
         # As of 2026-02-01 everything is still within its window -> all 3.
-        count = backend.build_index(asof_wiki, cache, as_of=date(2026, 2, 1))
+        count = backend.build_index(as_store(asof_wiki.parent), cache, as_of=date(2026, 2, 1))
         assert count == 3
         names = {r[0] for r in backend.query("rollout", cache, n=10)}
         assert names == {"early.md", "mid.md", "always.md"}
@@ -574,7 +575,7 @@ class TestFTS5AsOfIndex:
         backend = FTS5Backend()
         cache = tmp_path / "asof-apr"
         # As of 2026-04-01: ``early`` has expired, ``mid`` is still live.
-        count = backend.build_index(asof_wiki, cache, as_of=date(2026, 4, 1))
+        count = backend.build_index(as_store(asof_wiki.parent), cache, as_of=date(2026, 4, 1))
         assert count == 2
         names = {r[0] for r in backend.query("rollout", cache, n=10)}
         assert names == {"mid.md", "always.md"}
@@ -585,7 +586,7 @@ class TestFTS5AsOfIndex:
         backend = FTS5Backend()
         cache = tmp_path / "asof-jul"
         # As of 2026-07-01 both dated pages are expired — only ``always``.
-        count = backend.build_index(asof_wiki, cache, as_of=date(2026, 7, 1))
+        count = backend.build_index(as_store(asof_wiki.parent), cache, as_of=date(2026, 7, 1))
         assert count == 1
         names = {r[0] for r in backend.query("rollout", cache, n=10)}
         assert names == {"always.md"}
@@ -601,7 +602,11 @@ class TestKeywordAsOfQuery:
         feb = {
             r[0]
             for r in backend.query(
-                "rollout", cache, n=10, wiki_store=asof_wiki, as_of=date(2026, 2, 1)
+                "rollout",
+                cache,
+                n=10,
+                wiki_store=as_store(asof_wiki.parent),
+                as_of=date(2026, 2, 1),
             )
         }
         assert feb == {"early.md", "mid.md", "always.md"}
@@ -609,7 +614,11 @@ class TestKeywordAsOfQuery:
         apr = {
             r[0]
             for r in backend.query(
-                "rollout", cache, n=10, wiki_store=asof_wiki, as_of=date(2026, 4, 1)
+                "rollout",
+                cache,
+                n=10,
+                wiki_store=as_store(asof_wiki.parent),
+                as_of=date(2026, 4, 1),
             )
         }
         assert apr == {"mid.md", "always.md"}

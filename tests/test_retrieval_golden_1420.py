@@ -72,6 +72,7 @@ import pytest
 
 from athenaeum.mcp_server import recall_search
 from athenaeum.search import get_backend
+from athenaeum.storage import as_store
 from tests.fixtures.retrieval_golden import corpus as golden_corpus
 
 BACKEND_NAMES = ("fts5", "vector")
@@ -129,7 +130,7 @@ def golden_caches(
     try:
         for name in BACKEND_NAMES:
             cache_dir = cache_root / name
-            get_backend(name).build_index(golden_wiki, cache_dir)
+            get_backend(name).build_index(as_store(golden_wiki.parent), cache_dir)
             caches[name] = cache_dir
     finally:
         build_patch.undo()

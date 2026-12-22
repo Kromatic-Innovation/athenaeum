@@ -679,8 +679,10 @@ src = os.environ.get('ATHENAEUM_SRC', '')
 if src:
     sys.path.insert(0, os.path.join(src, 'src'))
 from athenaeum.search import build_vector_index
+from athenaeum.storage import resolve_store_arg
 try:
-    count = build_vector_index(sys.argv[1], sys.argv[2])
+    wiki = resolve_store_arg(sys.argv[1], 'wiki_root')
+    count = build_vector_index(wiki.store, sys.argv[2], location=wiki.location)
     print(f'vector index: {count} wiki pages')
 except ImportError as e:
     print(f'vector backend unavailable: {e}', file=sys.stderr)
@@ -1033,7 +1035,9 @@ src = os.environ.get('ATHENAEUM_SRC', '')
 if src:
     sys.path.insert(0, os.path.join(src, 'src'))
 from athenaeum.search import build_fts5_index
-count = build_fts5_index(sys.argv[1], sys.argv[2])
+from athenaeum.storage import resolve_store_arg
+wiki = resolve_store_arg(sys.argv[1], 'wiki_root')
+count = build_fts5_index(wiki.store, sys.argv[2], location=wiki.location)
 print(f'[Knowledge] FTS5 index: {count} wiki pages', file=sys.stderr)
 " "$WIKI_ROOT" "$CACHE_DIR"
 _athenaeum_fts5_status=$?

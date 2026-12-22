@@ -27,6 +27,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.storage import as_store
 from tests.evals import rollout
 from tests.evals.corpus import _TAG_LINE_RE, Observation, build_corpus
 from tests.evals.north_star_report import grade_correctness, tag_followed
@@ -377,7 +378,7 @@ def test_the_tags_recall_alone_cannot_deliver_split_into_two_mechanisms(tmp_path
 
     wiki_root = _CORPUS.materialize(tmp_path)
     cache_dir = tmp_path / "cache"
-    get_backend("fts5").build_index(wiki_root, cache_dir)
+    get_backend("fts5").build_index(as_store(wiki_root.parent), cache_dir)
 
     truncated: dict[str, int] = {}
     unretrieved: dict[str, int] = {}

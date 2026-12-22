@@ -54,7 +54,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import resolve_store_arg
+from athenaeum.storage import as_store, resolve_store_arg
 
 #: Session-id variables ``push_metrics.resolve_session_id`` reads. Cleared or
 #: set explicitly by :func:`_claude_session_env` — never inherited, or a
@@ -161,7 +161,7 @@ def _build_fts5_index(corpus_root: Path, *indexed_roots: Path) -> None:
     from athenaeum.search import FTS5Backend
 
     FTS5Backend().build_index(
-        corpus_root / "wiki",
+        as_store(corpus_root),
         corpus_root.parent / "cache",
         indexed_roots=list(indexed_roots),
     )

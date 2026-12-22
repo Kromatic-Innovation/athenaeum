@@ -2223,7 +2223,8 @@ def _recall_via_backend(
             query,
             effective_cache,
             n=window,
-            wiki_store=wiki_path,
+            wiki_store=store,
+            wiki_location=location,
             type_filter=type_filter,
         )
     except NotImplementedError as exc:
@@ -2380,7 +2381,8 @@ def _recall_via_backend(
                     query,
                     effective_cache,
                     n=window,
-                    wiki_store=wiki_path,
+                    wiki_store=store,
+                    wiki_location=location,
                     type_filter=type_filter,
                 )
                 # Issue athenaeum#1789 cross-lane regression (tracked against
@@ -2399,7 +2401,8 @@ def _recall_via_backend(
                     query,
                     effective_cache,
                     n=window,
-                    wiki_store=wiki_path,
+                    wiki_store=store,
+                    wiki_location=location,
                     type_filter=type_filter,
                     metadata_only=True,
                 )
@@ -2445,7 +2448,9 @@ def _recall_via_backend(
     # below regardless of where the real ranking buried it; declining the
     # rescue when an explicit `type=` filter would be violated keeps this
     # from surprising a caller who deliberately narrowed by type.
-    personal_rescue = find_personal_page_by_exact_name(query, effective_cache, wiki_path)
+    personal_rescue = find_personal_page_by_exact_name(
+        query, effective_cache, store, location=location
+    )
     if personal_rescue is not None:
         rescue_filename, rescue_name, rescue_type = personal_rescue
         type_ok = normalized_types is None or (
@@ -3020,7 +3025,7 @@ def _refresh_extra_root_index(
     try:
         import math
 
-        from athenaeum.search import _wiki_build_arg, get_backend
+        from athenaeum.search import get_backend
         from athenaeum.storage import resolve_indexed_surfaces
 
         with _INDEX_REFRESH_LOCK:
@@ -3035,8 +3040,9 @@ def _refresh_extra_root_index(
             wiki_path = store.directory("wiki", location=location)
             indexed_roots = resolve_indexed_surfaces(wiki_path.parent, config)
             get_backend(search_backend).build_index(
-                _wiki_build_arg(storage.Resolved(store, location), wiki_path),
+                store,
                 cache_dir,
+                location=location,
                 indexed_roots=indexed_roots,
                 incremental=True,
                 full_rehash_max_age_days=math.inf,

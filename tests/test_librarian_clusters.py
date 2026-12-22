@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import storage
+from athenaeum.storage import as_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -62,7 +63,7 @@ def _build_vector_index(knowledge_root: Path, indexed_roots) -> Path:
     # collection still gets populated from indexed_roots.
     wiki_root = knowledge_root / "wiki"
     wiki_root.mkdir(parents=True, exist_ok=True)
-    VectorBackend().build_index(wiki_root, cache_dir, indexed_roots=indexed_roots)
+    VectorBackend().build_index(as_store(wiki_root.parent), cache_dir, indexed_roots=indexed_roots)
     return cache_dir
 
 

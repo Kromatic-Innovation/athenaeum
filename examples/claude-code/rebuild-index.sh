@@ -115,8 +115,11 @@ if path and os.path.isfile(path):
     fn = getattr(mod, '${fn}')
 else:
     from athenaeum.search import ${fn} as fn
+from athenaeum.storage import resolve_store_arg
 try:
-    count = fn(sys.argv[1], sys.argv[2])
+    # The builders take a store and the location of its wiki in it.
+    wiki = resolve_store_arg(sys.argv[1], 'wiki_root')
+    count = fn(wiki.store, sys.argv[2], location=wiki.location)
     print(f'${label} index: {count} wiki pages')
 except ImportError as e:
     print(f'${label} backend unavailable: {e}', file=sys.stderr)

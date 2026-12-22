@@ -625,7 +625,7 @@ class TestFusedClusterAddressability:
         wiki = fused_unrelated_merge_root / "wiki"
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        backend.build_index(wiki, cache)
+        backend.build_index(as_store(wiki.parent), cache)
 
         for original_name in (
             "librarian-organisation-thesis",

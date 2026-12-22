@@ -1537,7 +1537,7 @@ class TestRecallSearchExtraRoots:
         )
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(wiki, cache, indexed_roots=[auto_memory])
+        FTS5Backend().build_index(as_store(wiki.parent), cache, indexed_roots=[auto_memory])
 
         result = recall_search(
             wiki,
@@ -1732,7 +1732,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         # Confirm the raw note really does outscore the wiki page on pure
         # relevance, so the demotion asserted below is proven, not vacuous.
         raw_hits = FTS5Backend().query(
-            "zephyr launch code", cache, n=5, wiki_store=wiki
+            "zephyr launch code", cache, n=5, wiki_store=as_store(wiki.parent)
         )
         assert raw_hits[0][1] != "Project Overview"
 
@@ -1784,7 +1784,9 @@ class TestRecallUncompiledClaudeSessionNotes:
         (wiki / "zilch-widget.md").write_text(
             "---\nname: Zilch Widget\n---\n\nZilch widget approved for launch.\n"
         )
-        FTS5Backend().build_index(wiki, cache, indexed_roots=indexed_roots, incremental=True)
+        FTS5Backend().build_index(
+            as_store(wiki.parent), cache, indexed_roots=indexed_roots, incremental=True
+        )
 
         after = recall_search(
             wiki,
@@ -1808,7 +1810,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         (wiki / "page.md").write_text("---\nname: Page\n---\n\nzephyr content\n")
         remember_write(raw, "zephyr raw note", sources="user-stated:test")
 
-        FTS5Backend().build_index(wiki, cache, indexed_roots=[])
+        FTS5Backend().build_index(as_store(wiki.parent), cache, indexed_roots=[])
         out = recall_search(
             wiki,
             "zephyr",
@@ -1848,7 +1850,9 @@ class TestRecallUncompiledClaudeSessionNotes:
 
         knowledge, wiki, raw, cache = self._init_knowledge(tmp_path)
         (wiki / "page.md").write_text("---\nname: Page\n---\n\nsome content\n")
-        FTS5Backend().build_index(wiki, cache, indexed_roots=[raw / "claude-session"])
+        FTS5Backend().build_index(
+            as_store(wiki.parent), cache, indexed_roots=[raw / "claude-session"]
+        )
 
         manifest_path = cache / "fts5-manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -2746,7 +2750,7 @@ class TestRecallSearchFts5ByteIdentical:
 
         wiki = _hybrid_test_wiki(tmp_path)
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(as_store(wiki.parent), cache)
 
         hybrid_on = recall_search(
             wiki, "Acme", top_k=5, search_backend="fts5", cache_dir=cache, config=None
@@ -2772,7 +2776,7 @@ class TestRecallSearchFts5ByteIdentical:
 
         wiki = _hybrid_test_wiki(tmp_path)
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(as_store(wiki.parent), cache)
 
         before = recall_search(wiki, "Acme", top_k=5, search_backend="fts5", cache_dir=cache)
         after = recall_search(
@@ -2805,8 +2809,8 @@ class TestRecallSearchHybridFloorBeforeFusion:
         (wiki / "page-b.md").write_text("---\nname: Page B\n---\n\nbody\n")
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(wiki, cache)
-        VectorBackend().build_index(wiki, cache)
+        FTS5Backend().build_index(as_store(wiki.parent), cache)
+        VectorBackend().build_index(as_store(wiki.parent), cache)
 
         # page-a: raw vector score 1.0 PASSES a vector floor of 1.7 (lower
         # is better: 1.0 <= 1.7); raw fts5 score -1.0 FAILS an fts5 floor
@@ -2888,8 +2892,8 @@ class TestRecallSearchHybridFloorBeforeFusion:
         (wiki / "page-b.md").write_text("---\nname: Page B\n---\n\nbody\n")
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(wiki, cache)
-        VectorBackend().build_index(wiki, cache)
+        FTS5Backend().build_index(as_store(wiki.parent), cache)
+        VectorBackend().build_index(as_store(wiki.parent), cache)
 
         def fake_vector_query(self, query, cache_dir, *, n=5, **kwargs):
             del query, cache_dir, n, kwargs
@@ -2969,8 +2973,8 @@ class TestRecallSearchHybridOffCorpusInteraction:
         }
         cache_dir = tmp_path / "cache"
 
-        build_fts5_index(wiki_root, cache_dir, config=config)
-        VectorBackend().build_index(wiki_root, cache_dir)
+        build_fts5_index(as_store(wiki_root.parent), cache_dir, config=config)
+        VectorBackend().build_index(as_store(wiki_root.parent), cache_dir)
         counts = off_corpus.build_off_corpus_index(config, as_store(knowledge_root), cache_dir)
         assert counts is not None and counts["fts5"] == 1
 
@@ -3010,7 +3014,7 @@ class TestRecallSearchVectorHybridDispatch:
 
         wiki = _hybrid_test_wiki(tmp_path)
         cache = tmp_path / "vector-only-cache"
-        VectorBackend().build_index(wiki, cache)
+        VectorBackend().build_index(as_store(wiki.parent), cache)
         assert not (cache / "wiki-index.db").is_file()  # no FTS5 index here
 
         result = recall_search(
@@ -3037,7 +3041,7 @@ class TestRecallSearchVectorHybridDispatch:
 
         wiki = _hybrid_test_wiki(tmp_path)
         cache = tmp_path / "vector-only-cache"
-        VectorBackend().build_index(wiki, cache)
+        VectorBackend().build_index(as_store(wiki.parent), cache)
         assert not (cache / "wiki-index.db").is_file()
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):
@@ -3092,8 +3096,8 @@ class TestRecallSearchVectorHybridDispatch:
         )
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(wiki, cache)
-        VectorBackend().build_index(wiki, cache)
+        FTS5Backend().build_index(as_store(wiki.parent), cache)
+        VectorBackend().build_index(as_store(wiki.parent), cache)
 
         vector_only = recall_search(
             wiki,
@@ -3149,7 +3153,7 @@ class TestRecallSearchChromadbMissing:
         cache = tmp_path / "cache"
         # FTS5 is built unconditionally by session-start-recall.sh in every
         # real deployment regardless of search_backend -- reproduce that.
-        FTS5Backend().build_index(wiki, cache)
+        FTS5Backend().build_index(as_store(wiki.parent), cache)
         assert not (cache / "wiki-vectors").is_dir()  # no vector index either
 
         monkeypatch.setitem(sys.modules, "chromadb", None)

@@ -23,6 +23,7 @@ from athenaeum.mcp_server import recall_search
 from athenaeum.search import get_backend
 from athenaeum.storage import (
     ReadOnlySurfaceError,
+    as_store,
     open_store,
     resolve_indexed_surfaces,
     route_for,
@@ -64,7 +65,7 @@ def test_guide_blocks_equal_the_fixtures() -> None:
 def _recall(kr: Path, config: dict[str, Any], query: str) -> str:
     cache = kr / "cache"
     surfaces = resolve_indexed_surfaces(kr, config)
-    get_backend("fts5").build_index(kr / "wiki", cache, indexed_roots=surfaces, config=config)
+    get_backend("fts5").build_index(as_store(kr), cache, indexed_roots=surfaces, config=config)
     return recall_search(
         kr / "wiki", query, top_k=5, search_backend="fts5",
         cache_dir=cache, indexed_roots=[*surfaces], config=config,

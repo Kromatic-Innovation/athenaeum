@@ -532,7 +532,7 @@ class TestPullAndPush:
         hits = get_backend("fts5").query(
             "quokkabread",
             cache,
-            wiki_store=kr / "wiki",
+            wiki_store=as_store(kr),
         )
         assert hits
 
@@ -608,7 +608,7 @@ class TestReadOnlyMountIsServed:
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         cache = kb.with_name(kb.name + "-cache")
-        get_backend("fts5").build_index(kb / "wiki", cache, indexed_roots=surfaces, config=cfg)
+        get_backend("fts5").build_index(as_store(kb), cache, indexed_roots=surfaces, config=cfg)
         rendered = recall_search(
             kb / "wiki",
             "zephyrloaf",

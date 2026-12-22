@@ -116,6 +116,7 @@ import pytest
 from athenaeum.config import resolve_recall_cap_ceiling
 from athenaeum.mcp_server import recall_search
 from athenaeum.search import get_backend
+from athenaeum.storage import as_store
 from tests.evals.corpus import Corpus, Probe, _content_terms, build_corpus
 from tests.evals.relevance_metrics import (
     CAP_SIGNAL_EPS,
@@ -248,7 +249,9 @@ def _recall_scored_hits(
     instead. The coverage assertion itself also uses
     :func:`_recall_ranked_uids`, the real public entry point.
     """
-    hits = get_backend(search_backend).query(query, cache_dir, n=_TOP_K, wiki_store=wiki_root)
+    hits = get_backend(search_backend).query(
+        query, cache_dir, n=_TOP_K, wiki_store=as_store(wiki_root.parent)
+    )
     scored: list[tuple[str, float]] = []
     for filename, _name, score in hits:
         uid = filename[:-3] if filename.endswith(".md") else filename
@@ -361,7 +364,9 @@ def _hook_ranked_uids(
         uids = [name_to_uid[name] for name in names if name in name_to_uid]
         result = (uids, True)
     else:
-        hits = get_backend("fts5").query(query, fts5_cache_dir, n=_HOOK_TOP_K, wiki_store=wiki_root)
+        hits = get_backend("fts5").query(
+            query, fts5_cache_dir, n=_HOOK_TOP_K, wiki_store=as_store(wiki_root.parent)
+        )
         uids = [fname[:-3] if fname.endswith(".md") else fname for fname, _n, _s in hits]
         result = (uids, False)
     if cache is not None:
@@ -596,7 +601,7 @@ def scale_fixture(
     root = tmp_path_factory.mktemp(f"corpus-{scale}")
     wiki_root = corpus.materialize(root)
     fts5_cache_dir = root / "fts5-cache"
-    get_backend("fts5").build_index(wiki_root, fts5_cache_dir)
+    get_backend("fts5").build_index(as_store(wiki_root.parent), fts5_cache_dir)
 
     # Issue athenaeum#1792: the vector index shares `fts5_cache_dir` as its
     # cache root (FTS5's `wiki-index.db` and the vector backend's
@@ -633,7 +638,7 @@ def scale_fixture(
         build_patch = pytest.MonkeyPatch()
         build_patch.setattr(onnx_module, "ONNXMiniLM_L6_V2", OfflineONNXMiniLMStub)
         try:
-            get_backend("vector").build_index(wiki_root, vector_cache_dir)
+            get_backend("vector").build_index(as_store(wiki_root.parent), vector_cache_dir)
         finally:
             build_patch.undo()
 
