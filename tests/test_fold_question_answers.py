@@ -114,7 +114,7 @@ def _run(wiki: Path, raw_root: Path, *, answer: str, report: IngestAnswersReport
         pending_path,
         _kstore(raw_root),
         report=report,
-        fold_applier=lambda pq: _resolve_fold_question(pq, wiki, config=None),
+        fold_applier=lambda pq: _resolve_fold_question(pq, _kstore(wiki), config=None),
     )
 
 
@@ -300,7 +300,7 @@ class TestFoldSameSlugPair:
             pending_path,
             _kstore(raw_root),
             report=report,
-            fold_applier=lambda pq: _resolve_fold_question(pq, wiki, config=None),
+            fold_applier=lambda pq: _resolve_fold_question(pq, _kstore(wiki), config=None),
         )
 
         assert count == 1
