@@ -1344,7 +1344,8 @@ def classify_for_correct_gate(
     claim: str,
     *,
     projects_root: Path | None = None,
-    store: StoreArg | None = None,
+    store: StorageFacade | None = None,
+    location: str | None = None,
     receipts_enabled: bool = False,
 ) -> tuple[bool, str]:
     """The receipt-aware half of ``resolutions._transcript_authorizes_correct``.
@@ -1395,13 +1396,12 @@ def classify_for_correct_gate(
     receipt: ReceiptEntry | None = None
     digest = memory_digest(claim)
     if receipts_enabled and store is not None:
-        res = resolve_store_arg(store, "wiki_root")
         receipt = lookup_receipt(
-            res.store,
+            store,
             origin_scope,
             digest,
             origin_session_id=origin_session_id,
-            location=res.location,
+            location=location,
         )
 
     effective_session = origin_session_id or (receipt.origin_session_id if receipt else None)

@@ -8018,6 +8018,17 @@ def _append_also_affects(block: str, entity_name: str) -> str:
     return "\n".join(lines) + ("\n" if block.endswith("\n") else "")
 
 
+def _pending_wiki(pending_path: Path) -> storage.Resolved:
+    """The wiki store and location behind *pending_path* (athenaeum#3919).
+
+    ``_pending_questions.md`` sits at the top of its wiki, so its folder IS that wiki
+    (default or a surface); the resolver seam functions take the store and the location.
+    Called at each use, not up front: a folder inside a store's location is refused, and
+    a run that never reaches a resolver call must not trip it.
+    """
+    return storage.resolve_store_arg(pending_path.parent, "wiki_root")
+
+
 def tier4_escalate(
     items: list[EscalationItem],
     pending_path: Path,
@@ -8191,8 +8202,9 @@ def tier4_escalate(
         """
         if config is None:
             return None
+        wiki = _pending_wiki(pending_path)
         return resolve_auto_apply_threshold_for(
-            config, action, store=pending_path.parent
+            config, action, store=wiki.store, location=wiki.location
         )
 
     def _should_auto_apply(
@@ -8230,8 +8242,14 @@ def tier4_escalate(
         if not isinstance(action, str):
             return (False, None)
         if action in _CORRECT_ACTIONS:
+            wiki = _pending_wiki(pending_path)
             authorized, channel_ref = _transcript_authorizes_correct(
-                prop, members, config, projects_root, pending_path.parent
+                prop,
+                members,
+                config,
+                projects_root,
+                store=wiki.store,
+                location=wiki.location,
             )
             if authorized:
                 log.info(
@@ -9247,8 +9265,14 @@ def _reresolve_open_questions_impl(
         # human authorship, not confidence — the per-action threshold is not
         # consulted for these two actions. See resolutions._transcript_authorizes_correct.
         if action in _CORRECT_ACTIONS:
+            wiki = _pending_wiki(pending_path)
             authorized, channel_ref = _transcript_authorizes_correct(
-                prop, members, resolved_config, projects_root, pending_path.parent
+                prop,
+                members,
+                resolved_config,
+                projects_root,
+                store=wiki.store,
+                location=wiki.location,
             )
             if authorized:
                 log.info(
@@ -9265,8 +9289,13 @@ def _reresolve_open_questions_impl(
                     channel_ref,
                 )
             return authorized
+        wiki = _pending_wiki(pending_path)
         thr = resolve_auto_apply_threshold_for(
-            resolved_config, action, store=pending_path.parent, as_of=as_of
+            resolved_config,
+            action,
+            store=wiki.store,
+            location=wiki.location,
+            as_of=as_of,
         )
         if thr is None:
             return False
@@ -9325,16 +9354,11 @@ def _reresolve_open_questions_impl(
         # propose_resolution via the threaded ``usage`` (athenaeum#239).
         if usage is not None and client is not None:
             usage.api_calls += 1
-        # Issue athenaeum#980 AC4: pending_path is <wiki_root>/_pending_questions.md
-        # (module contract shared with athenaeum.answers), so its parent IS
-        # wiki_root — no new parameter needed to resolve the ledger behind
-        # the seam.
         proposal = propose_resolution(
             result,
             members,
             client,
             usage=usage,
-            store=pending_path.parent,
             decision_backend=decision_backend,
             decision_redact_outbound=decision_redact_outbound,
         )

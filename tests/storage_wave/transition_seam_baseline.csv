@@ -239,12 +239,6 @@ raise_retract,_remove,as_store,1
 raw_screening,install_raw_hold,param:store,1
 raw_screening,install_raw_hold,resolve_store_arg,1
 raw_screening,make_raw_hold.hold,as_store,1
-resolutions,_parse_response,param:store,1
-resolutions,_propose_via_jev,param:store,1
-resolutions,_transcript_authorizes_correct,param:store,1
-resolutions,propose_resolution,param:store,1
-resolutions,resolve_auto_apply_threshold_for,param:store,1
-resolutions,resolve_auto_apply_threshold_for,resolve_store_arg,1
 search,FTS5Backend.build_index,param:store,1
 search,FTS5Backend.build_index,resolve_store_arg,1
 search,FTS5Backend.expired_candidates_by_type,param:wiki_store,1
@@ -274,12 +268,11 @@ sensitivity_lint,scan_sensitivity_class_names,resolve_store_arg,1
 shadow_parity,run_shadow_parity,resolve_store_arg,1
 tiers,_load_index_retired_names,resolve_store_arg,1
 tiers,_merge_type_guidance_section,as_store,1
+tiers,_pending_wiki,resolve_store_arg,1
 tiers,_perform_oversize_log_demote,as_store,2
 tiers,_reresolve_open_questions_impl,as_store,1
 tiers,tier3_create_params,as_store,1
 tiers,tier4_escalate,as_store,1
 tiers,tier4_escalate,param:store,1
 tiers,validate_create_name,resolve_store_arg,1
-transcript_receipts,classify_for_correct_gate,param:store,1
-transcript_receipts,classify_for_correct_gate,resolve_store_arg,1
 vault_grant,caller_vault_read_check,param:store,1

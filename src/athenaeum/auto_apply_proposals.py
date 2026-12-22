@@ -151,16 +151,6 @@ REJECT_KIND = "reject"
 _WIDENING_TIER = "T1"
 
 
-def _wiki_arg(store: StorageFacade, location: str | None, wiki_dir: Any) -> Any:
-    """What a function that holds *store* and *location* hands the next path-seam function
-    (athenaeum#3919): the store when *location* names the default wiki, so the call crosses
-    no path seam; a surface's root (*wiki_dir*) stays a path, because the store alone would
-    drop it."""
-    if location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return store
-    return wiki_dir
-
-
 def default_auto_apply_proposals_ledger_path(
     store: StorageFacade,
     *,
@@ -320,13 +310,12 @@ def draft_auto_apply_threshold_proposal(
     step would not actually widen the floor (clamped to ``0.0`` and
     already at or below it) — see module docstring's "Never narrows".
     """
-    wiki = _wiki_arg(store, location, store.directory("wiki", location=location))
     rate = disagreement_rate(store, tier=tier, location=location)
     trigger = resolve_auto_apply_proposals_disagreement_trigger(config)
     if rate is None or rate < trigger:
         return None
 
-    current = resolve_auto_apply_threshold_for(config, action, store=wiki)
+    current = resolve_auto_apply_threshold_for(config, action, store=store, location=location)
     if current is None:
         return None
 

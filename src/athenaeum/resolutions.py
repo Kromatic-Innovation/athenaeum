@@ -805,7 +805,8 @@ def resolve_auto_apply_threshold_for(
     config: dict[str, Any] | None,
     action: str,
     *,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
     as_of: str | None = None,
 ) -> float | None:
     """Resolve the auto-apply threshold for a SPECIFIC resolver action.
@@ -841,7 +842,8 @@ def resolve_auto_apply_threshold_for(
 
     Values are validated against ``[0.0, 1.0]`` with :class:`ValueError`
     raised on out-of-range — same loud-fail discipline as
-    :func:`resolve_auto_apply_threshold`. *store* defaults to ``None``
+    :func:`resolve_auto_apply_threshold`. *location* names the wiki surface
+    *store* is read at (``None`` is the default wiki). *store* defaults to ``None``
     (every pre-athenaeum#2018 call site), which skips layer 3 entirely and
     reproduces this function's exact prior behavior.
 
@@ -884,9 +886,8 @@ def resolve_auto_apply_threshold_for(
     # a store; every pre-athenaeum#2018 call site omits it, so this layer
     # is a pure no-op for them.
     if store is not None:
-        resolved = storage.resolve_store_arg(store, "wiki_root")
         ledger_override = auto_apply_threshold_ledger_override_for(
-            action, store=resolved.store, location=resolved.location, config=config, as_of=as_of
+            action, store=store, location=location, config=config, as_of=as_of
         )
         if ledger_override is not None:
             return ledger_override
@@ -1800,9 +1801,7 @@ def _fallback(rationale: str, *, incomplete: bool = False) -> ResolutionProposal
     )
 
 
-def _parse_response(
-    text: str, *, store: storage.StoreArg | None = None
-) -> "ResolutionProposal | MergeProposal":
+def _parse_response(text: str) -> "ResolutionProposal | MergeProposal":
     """Parse the resolver's JSON output.
 
     Returns :class:`MergeProposal` when ``action="propose_merge"``;
@@ -1937,7 +1936,6 @@ def _propose_via_jev(
     *,
     redact_outbound: bool,
     config: dict[str, Any] | None,
-    store: storage.StoreArg | None,
 ) -> "ResolutionProposal":
     """Resolve one contradiction via the Jev typed-decision backend (athenaeum#1997).
 
@@ -2055,7 +2053,6 @@ def propose_resolution(
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
     *,
-    store: storage.StoreArg | None = None,
     decision_backend: "_DecisionBackend | None" = None,
     decision_redact_outbound: bool = True,
 ) -> "ResolutionProposal | MergeProposal":
@@ -2156,7 +2153,6 @@ def propose_resolution(
             decision_backend,
             redact_outbound=decision_redact_outbound,
             config=config,
-            store=store,
         )
 
     if client is None:
@@ -2287,7 +2283,7 @@ def propose_resolution(
         # A parseable object on this attempt — route it normally. This is the
         # common path; the retry only triggers on the no-JSON branch below.
         if extract_json_object(text) is not None:
-            return _parse_response(text, store=store)
+            return _parse_response(text)
 
         # No parseable JSON. Retry once with a strict-JSON reminder before
         # letting _parse_response emit the deterministic fallback.
@@ -2305,7 +2301,7 @@ def propose_resolution(
 
     # Attempts exhausted without a parseable object — _parse_response emits the
     # ``resolver-returned-no-json`` fallback (the last resort, as intended).
-    return _parse_response(text, store=store)
+    return _parse_response(text)
 
 
 # ---------------------------------------------------------------------------
@@ -2829,7 +2825,8 @@ def _transcript_authorizes_correct(
     member_paths: list[Path] | list[str] | None,
     config: dict[str, Any] | None = None,
     projects_root: Path | None = None,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
+    location: str | None = None,
 ) -> tuple[bool, str]:
     """Gate a ``correct_a``/``correct_b`` delete on transcript-verified authorship.
 
@@ -2885,6 +2882,7 @@ def _transcript_authorizes_correct(
         claim,
         projects_root=projects_root,
         store=store,
+        location=location,
         receipts_enabled=receipts_enabled,
     )
 
