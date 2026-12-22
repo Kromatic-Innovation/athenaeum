@@ -29,7 +29,7 @@ import pytest
 
 from athenaeum.models import EntityAction, RawFile, TokenUsage
 from athenaeum.provider import text_or_truncated
-from athenaeum.storage import as_store, load_entity_index
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     MAX_PARKED_OBSERVATION_CHARS,
     TIER3_CREATE_TRUNCATED_MARKER,
@@ -285,7 +285,8 @@ class TestTier3DeriveActionsEscalatesATruncatedCreate:
     """
 
     def test_truncated_create_escalates_and_sibling_still_lands(
-        self, wiki_dir: Path, content_reader
+        self,
+        open_test_store, wiki_dir: Path, content_reader
     ) -> None:
         raw = _make_raw(
             "WidgetTruncated and WidgetGood both mentioned.", content_reader=content_reader
@@ -302,7 +303,7 @@ class TestTier3DeriveActionsEscalatesATruncatedCreate:
                 raw,
                 [_create_action("WidgetTruncated"), _create_action("WidgetGood")],
                 index,
-                as_store(wiki_dir.parent),
+                open_test_store(wiki_dir.parent),
                 client,
                 usage=TokenUsage(),
             )
