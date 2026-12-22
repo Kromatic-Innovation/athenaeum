@@ -23,6 +23,7 @@ from athenaeum.storage import (
     PushResult,
     Repository,
     StorageConfigError,
+    as_store,
     available_adapters,
     repository,
 )
@@ -442,10 +443,15 @@ def _wired(
 def _run_second(kr: Any, cfg: dict) -> librarian.SurfaceSyncState:
     state = librarian.SurfaceSyncState()
     librarian._maybe_pull_before_run(
-        kr, config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
+        as_store(kr), config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
     )
     librarian._maybe_push_after_run(
-        kr, config=cfg, push_after_run=True, dry_run=False, head_at_start=None, surface_sync=state
+        as_store(kr),
+        config=cfg,
+        push_after_run=True,
+        dry_run=False,
+        head_at_start=None,
+        surface_sync=state,
     )
     return state
 

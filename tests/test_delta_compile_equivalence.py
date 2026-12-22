@@ -187,7 +187,7 @@ def _compile(root: Path, *, changed: set[Path] | None, monkeypatch, content_read
     files = discover_auto_memory_files(as_store(root), config=config, reader=content_reader)
     _compile_auto_memory(
         files,
-        root,
+        as_store(root),
         config=config,
         dry_run=False,
         client=None,

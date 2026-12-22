@@ -15,7 +15,7 @@ import yaml
 
 from athenaeum import librarian, storage, sync_filing_checks, sync_integrate
 from athenaeum.models import render_frontmatter
-from athenaeum.storage import PushResult, Repository, repository
+from athenaeum.storage import PushResult, Repository, as_store, repository
 from athenaeum.store_decisions import load_queue, queue_path
 from athenaeum.sync_filing_checks import (
     CHECK_HELD_ELSEWHERE,
@@ -471,10 +471,15 @@ def test_a_declared_integrate_run_files_the_decision_and_reports_a_filing_checks
     )
     state = librarian.SurfaceSyncState()
     librarian._maybe_pull_before_run(
-        kr, config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
+        as_store(kr), config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
     )
     librarian._maybe_push_after_run(
-        kr, config=cfg, push_after_run=True, dry_run=False, head_at_start=None, surface_sync=state
+        as_store(kr),
+        config=cfg,
+        push_after_run=True,
+        dry_run=False,
+        head_at_start=None,
+        surface_sync=state,
     )
     rows = {(r["surface"], r["op"]): r["outcome"] for r in state.results}
     assert rows[("pages", "push")] == "ok" and rows[("pages", "filing-checks")] == "ok"
@@ -510,10 +515,15 @@ def test_a_crash_in_the_checks_does_not_fail_the_librarian_run(
     monkeypatch.setattr(sync_filing_checks, "run_filing_checks", boom)
     state = librarian.SurfaceSyncState()
     librarian._maybe_pull_before_run(
-        kr, config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
+        as_store(kr), config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
     )
     librarian._maybe_push_after_run(
-        kr, config=cfg, push_after_run=True, dry_run=False, head_at_start=None, surface_sync=state
+        as_store(kr),
+        config=cfg,
+        push_after_run=True,
+        dry_run=False,
+        head_at_start=None,
+        surface_sync=state,
     )
     rows = {(r["surface"], r["op"]): r["outcome"] for r in state.results}
     assert rows[("pages", "push")] == "ok"

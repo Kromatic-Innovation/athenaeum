@@ -68,15 +68,13 @@ def _assert_bound(writes: UnboundWrites) -> None:
     assert not writes.from_modules(*_GROUP), writes.describe()
 
 
-
-
 def _retire_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
     kr, member, scope_name = _knowledge_root(tmp_path)
     entry = _landed_entry(scope_name)
 
     def run() -> None:
         report = _run_retire(
-            [entry], kr, config=_config(), dry_run=False, projects_root=None
+            [entry], as_store(kr), config=_config(), dry_run=False, projects_root=None
         )
         assert report is not None and report.committed is True
         assert not member.exists()  # the raw delete
@@ -233,13 +231,13 @@ def test_run_retire_outcome_pinned_live_and_dry_run(tmp_path: Path) -> None:
     index = kr / "raw" / "auto-memory" / scope_name / "MEMORY.md"
     head = _git_head(kr)
 
-    dry = _run_retire([entry], kr, config=_config(), dry_run=True, projects_root=None)
+    dry = _run_retire([entry], as_store(kr), config=_config(), dry_run=True, projects_root=None)
     assert dry is not None and dry.dry_run is True and dry.committed is False
     assert member.exists()
     assert "project_repo_owned_skills_contract.md" in index.read_text("utf-8")
     assert _git_head(kr) == head
 
-    live = _run_retire([entry], kr, config=_config(), dry_run=False, projects_root=None)
+    live = _run_retire([entry], as_store(kr), config=_config(), dry_run=False, projects_root=None)
     assert live is not None and live.committed is True
     assert not member.exists()
     assert (member.parent / "feedback_kept.md").exists()
@@ -272,7 +270,7 @@ def test_run_retire_hands_the_scopes_live_store(
 
     monkeypatch.setattr("athenaeum.retire.run_retire_pass", _record)
     _settle(kr)
-    report = _run_retire([entry], kr, config=_config(), dry_run=False, projects_root=None)
+    report = _run_retire([entry], as_store(kr), config=_config(), dry_run=False, projects_root=None)
     assert report is not None and report.committed is True
     assert not member.exists()
     assert len(seen) == 1 and isinstance(seen[0], StorageFacade)

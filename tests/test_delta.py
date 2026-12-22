@@ -19,6 +19,7 @@ from athenaeum.delta import (
     compute_affected_clusters,
     splice_cluster_report,
 )
+from athenaeum.storage import as_store
 
 
 def _write_am(root: Path, scope: str, name: str, body: str) -> Path:
@@ -245,7 +246,7 @@ def test_d5_live_client_delta_eligible_by_default(
     monkeypatch.setattr(lib, "merge_clusters_to_wiki", fake_merge)
     lib._compile_auto_memory(
         files,
-        root,
+        as_store(root),
         config=config,
         dry_run=False,
         client=_FakeClient(),
@@ -278,7 +279,7 @@ def test_d5_live_client_full_compile_due_forces_whole_corpus(
     seen = _capture_compile(monkeypatch)
     lib._compile_auto_memory(
         files,
-        root,
+        as_store(root),
         config=config,
         dry_run=False,
         client=_FakeClient(),
@@ -336,7 +337,7 @@ def test_delta_live_client_key_removed_no_longer_forces_whole_corpus(
     monkeypatch.setattr(lib, "merge_clusters_to_wiki", fake_merge)
     lib._compile_auto_memory(
         files,
-        root,
+        as_store(root),
         config=config,
         dry_run=False,
         client=_FakeClient(),
@@ -396,7 +397,7 @@ def test_delta_enabled_key_removed_no_longer_forces_whole_corpus(
 
     lib._compile_auto_memory(
         files,
-        root,
+        as_store(root),
         config=config,
         dry_run=False,
         client=None,
@@ -445,7 +446,7 @@ def test_delta_engages_on_client_none(tmp_path: Path, monkeypatch, content_reade
 
     lib._compile_auto_memory(
         files,
-        root,
+        as_store(root),
         config=config,
         dry_run=False,
         client=None,

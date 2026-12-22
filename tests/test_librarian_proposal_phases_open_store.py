@@ -28,8 +28,8 @@ from athenaeum.librarian import (
     _run_tier_movement_proposals_phase,
     _write_cluster_report_and_prune,
 )
+from athenaeum.storage import as_store, resolve_store_arg
 from athenaeum.storage import facade as facade_mod
-from athenaeum.storage import resolve_store_arg
 from athenaeum.tier_movement_proposals import read_tier_movement_proposals_ledger
 from tests import unbound_writes
 from tests.test_librarian_run_phases import _rule_proposal_ctx, _rule_proposals_config
@@ -212,7 +212,7 @@ def test_cluster_report_write_and_prune_are_bound(
     config = {"librarian": {"rotation_retention": 1}}
     _settle(tmp_path)
     with record_unbound_writes() as writes:
-        _write_cluster_report_and_prune(clusters, out, knowledge, config)
+        _write_cluster_report_and_prune(clusters, out, as_store(knowledge), config)
     assert out.is_file()  # write_cluster_report: put
     assert not any(p.exists() for p in old)  # prune_cluster_rotations: delete
     _assert_bound(writes)

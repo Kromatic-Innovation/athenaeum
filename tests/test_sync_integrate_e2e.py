@@ -18,6 +18,7 @@ from typing import Any
 import yaml
 
 from athenaeum import librarian, storage
+from athenaeum.storage import as_store
 from athenaeum.store_decisions import load_queue
 from athenaeum.sync_integrate import DECISION_KIND_HELD_PAGE
 from tests.fixtures.two_clone_harness import Install, TwoCloneHarness, git, make_two_clone_harness
@@ -56,10 +57,14 @@ class Run:
     def sync(self) -> librarian.SurfaceSyncState:
         state = librarian.SurfaceSyncState()
         librarian._maybe_pull_before_run(
-            self.kr, config=self.config, pull_before_run=True, dry_run=False, surface_sync=state
+            as_store(self.kr),
+            config=self.config,
+            pull_before_run=True,
+            dry_run=False,
+            surface_sync=state,
         )
         librarian._maybe_push_after_run(
-            self.kr,
+            as_store(self.kr),
             config=self.config,
             push_after_run=True,
             dry_run=False,
