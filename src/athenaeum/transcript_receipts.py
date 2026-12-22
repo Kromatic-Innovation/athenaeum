@@ -81,16 +81,12 @@ from athenaeum.config import (
 )
 from athenaeum.models import AutoMemoryFile, parse_frontmatter
 from athenaeum.storage import (
-    DEFAULT_ADAPTER_NAME,
     BackendKeyError,
-    Resolved,
     RunLock,
     StorageFacade,
-    StoreArg,
     dir_view,
     local,
     read_file,
-    resolve_store_arg,
 )
 from athenaeum.transcript_verify import (
     BackfillClassification,
@@ -218,6 +214,30 @@ class SealRecord:
     detail: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class ReceiptPartition:
+    """One receipt partition, named by the store and location that hold it (athenaeum#3919).
+
+    What a :class:`Sealer` is handed in place of a filesystem path: a sealer reads the
+    partition's lines and writes its own records through ``store`` (at ``location``),
+    so it never derives a folder from a path. ``month`` is ``"YYYY-MM"``.
+    """
+
+    store: StorageFacade
+    month: str
+    location: str | None = None
+
+    @property
+    def name(self) -> str:
+        """The partition file name, ``"<month>.jsonl"`` (what a seal's payload commits to)."""
+        return f"{self.month}.jsonl"
+
+    @property
+    def ledger_name(self) -> str:
+        """The partition's name relative to the wiki, ``"_transcript_receipts/<month>.jsonl"``."""
+        return f"{RECEIPTS_DIRNAME}/{self.name}"
+
+
 @runtime_checkable
 class Sealer(Protocol):
     """A seam over the receipt ledger: seal a contiguous range, verify a seal.
@@ -225,16 +245,16 @@ class Sealer(Protocol):
     Issues athenaeum#2039 (operator-held signing key) and athenaeum#2040
     (external timestamp anchoring) implement this Protocol WITHOUT touching
     this module. ``seal`` is called once per contiguous range of raw JSONL
-    lines just appended to one partition; ``verify`` re-checks a
+    lines just appended to one :class:`ReceiptPartition`; ``verify`` re-checks a
     previously-produced :class:`SealRecord` against that same range.
     """
 
     def seal(
-        self, partition_path: Path, start_line: int, end_line: int, lines: list[str]
+        self, partition: ReceiptPartition, start_line: int, end_line: int, lines: list[str]
     ) -> SealRecord | None: ...
 
     def verify(
-        self, partition_path: Path, start_line: int, end_line: int, seal: SealRecord | None
+        self, partition: ReceiptPartition, start_line: int, end_line: int, seal: SealRecord | None
     ) -> bool: ...
 
 
@@ -251,15 +271,15 @@ class NoopSealer:
     name = "noop"
 
     def seal(
-        self, partition_path: Path, start_line: int, end_line: int, lines: list[str]
+        self, partition: ReceiptPartition, start_line: int, end_line: int, lines: list[str]
     ) -> SealRecord | None:
-        del partition_path, start_line, end_line, lines
+        del partition, start_line, end_line, lines
         return None
 
     def verify(
-        self, partition_path: Path, start_line: int, end_line: int, seal: SealRecord | None
+        self, partition: ReceiptPartition, start_line: int, end_line: int, seal: SealRecord | None
     ) -> bool:
-        del partition_path, start_line, end_line
+        del partition, start_line, end_line
         return seal is None
 
 
@@ -395,31 +415,11 @@ class ReceiptEntry:
 _MISSING: Any = object()
 
 
-def ledger_wiki_arg(res: Resolved, wiki: Path) -> StoreArg:
-    """What a caller that resolved its wiki to *res* (directory *wiki*) hands a sibling
-    ledger function (athenaeum#3919).
-
-    The store, when *res* names its default wiki: the sibling reads the same directory
-    from it and the call crosses no path seam. A surface's root is not the store's wiki
-    directory, and the store alone would drop that location, so the directory stays
-    what is passed.
-    """
-    if res.location in (None, DEFAULT_ADAPTER_NAME):
-        return res.store
-    return wiki
-
-
-def ledger_dir(store: StoreArg | None = None, *, location: str | None = None) -> Path:
-    """The receipts directory of *store*'s wiki; *location* names a surface of *store*.
-
-    Still takes a wiki path as well as a store: the sealers derive the wiki from a
-    partition path alone (athenaeum#3919).
-    """
+def ledger_dir(store: StorageFacade | None = None, *, location: str | None = None) -> Path:
+    """The receipts directory of *store*'s wiki; *location* names a surface of *store*."""
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    res = resolve_store_arg(store, "wiki_root")
-    where = res.location if location is None else location
-    return Path(res.store.directory("wiki", location=where)) / RECEIPTS_DIRNAME
+    return Path(store.directory("wiki", location=location)) / RECEIPTS_DIRNAME
 
 
 def partition_path(
@@ -440,7 +440,7 @@ _LEDGER_READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError)
 
 
 def read_ledger_bytes(
-    store: StoreArg | None = None,
+    store: StorageFacade | None = None,
     name: str = _MISSING,
     *,
     location: str | None = None,
@@ -455,11 +455,7 @@ def read_ledger_bytes(
         raise TypeError("read_ledger_bytes() missing required argument: 'name'")
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    try:
-        res = resolve_store_arg(store, "wiki_root")
-    except TypeError:  # an unusable store argument reads as an unreadable ledger
-        return None
-    wiki_dir = res.store.directory("wiki", location=res.location if location is None else location)
+    wiki_dir = store.directory("wiki", location=location)
     try:
         return dir_view(wiki_dir).files.read(name)
     except _LEDGER_READ_ERRORS:
@@ -486,12 +482,10 @@ def list_ledger_names(
 
 
 def append_ledger_bytes(
-    store: StoreArg, name: str, data: bytes, *, location: str | None = None
+    store: StorageFacade, name: str, data: bytes, *, location: str | None = None
 ) -> None:
     """Append *data* to the ledger file *name* exactly as given, durably (``0644`` when new)."""
-    res = resolve_store_arg(store, "wiki_root")
-    where = res.location if location is None else location
-    dir_view(res.store.directory("wiki", location=where)).files.append(name, data)
+    dir_view(store.directory("wiki", location=location)).files.append(name, data)
 
 
 def _read_jsonl_tolerant(
@@ -764,7 +758,12 @@ def append_receipt(
     current_count = run.record_append(entry, path)
 
     try:
-        sealer.seal(path, current_count, current_count, [line.rstrip("\n")])
+        sealer.seal(
+            ReceiptPartition(store, month, location),
+            current_count,
+            current_count,
+            [line.rstrip("\n")],
+        )
     except Exception as exc:  # noqa: BLE001 — a sealer must never break intake.
         log.warning("transcript_receipts: sealer %r failed (non-fatal): %s", sealer, exc)
 
@@ -1343,7 +1342,8 @@ def classify_for_correct_gate(
     claim: str,
     *,
     projects_root: Path | None = None,
-    store: StoreArg | None = None,
+    store: StorageFacade | None = None,
+    location: str | None = None,
     receipts_enabled: bool = False,
 ) -> tuple[bool, str]:
     """The receipt-aware half of ``resolutions._transcript_authorizes_correct``.
@@ -1394,13 +1394,12 @@ def classify_for_correct_gate(
     receipt: ReceiptEntry | None = None
     digest = memory_digest(claim)
     if receipts_enabled and store is not None:
-        res = resolve_store_arg(store, "wiki_root")
         receipt = lookup_receipt(
-            res.store,
+            store,
             origin_scope,
             digest,
             origin_session_id=origin_session_id,
-            location=res.location,
+            location=location,
         )
 
     effective_session = origin_session_id or (receipt.origin_session_id if receipt else None)

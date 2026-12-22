@@ -68,6 +68,7 @@ from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import (
     LockNotHeld,
     ReceiptEntry,
+    ReceiptPartition,
     Sealer,
     append_receipt,
     partition_path,
@@ -254,10 +255,12 @@ def _store_of(wiki: Path) -> Any:
     return facade_for(wiki.parent)
 
 
-def _sealer(wiki: Path, anchorers: list[Any], lock: Any = None) -> AnchoringSealer:
-    return AnchoringSealer(
-        anchorers=anchorers, lock=lock or _HeldLock(), wiki_root=wiki, timeout=1.0
-    )
+def _part(wiki: Path) -> ReceiptPartition:
+    return ReceiptPartition(_store_of(wiki), MONTH)
+
+
+def _sealer(anchorers: list[Any], lock: Any = None) -> AnchoringSealer:
+    return AnchoringSealer(anchorers=anchorers, lock=lock or _HeldLock(), timeout=1.0)
 
 
 def _append_witness_anchor(
@@ -309,7 +312,7 @@ def _append_witness_turn(ledger_dir: Path, *, prompt_digest: str) -> None:
 
 class TestAnchoringSealerIsASealer:
     def test_isinstance_of_the_protocol(self, tmp_path: Path) -> None:
-        sealer = _sealer(tmp_path, [_FakeMethod()])
+        sealer = _sealer([_FakeMethod()])
         assert isinstance(sealer, Sealer)
 
     def test_transcript_receipts_imports_nothing_from_the_sealers(self) -> None:
@@ -332,7 +335,7 @@ class TestAnchoringSealerIsASealer:
         del knowledge_root
         partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        record = _sealer(wiki, [_FakeMethod()]).seal(partition, 1, len(lines), lines)
+        record = _sealer([_FakeMethod()]).seal(_part(wiki), 1, len(lines), lines)
         assert record is not None
         assert record.sealer == receipt_sealers.ANCHOR_SEALER_NAME == "anchor"
         assert record.detail["subject"] == receipts_subject(MONTH, len(lines))
@@ -345,11 +348,11 @@ class TestAnchoringSealerIsASealer:
         partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
         anchorer = _FakeMethod()
-        sealer = _sealer(wiki, [anchorer])
-        record = sealer.seal(partition, 1, len(lines), lines)
+        sealer = _sealer([anchorer])
+        record = sealer.seal(_part(wiki), 1, len(lines), lines)
         assert record is not None
 
-        assert sealer.verify(partition, 1, len(lines), record) is True
+        assert sealer.verify(_part(wiki), 1, len(lines), record) is True
         assert [r["verify_source"] for r in sealer.last_verify_results] == [
             "block-explorer:example.invalid/opentimestamps"
         ]
@@ -358,17 +361,17 @@ class TestAnchoringSealerIsASealer:
         knowledge_root, wiki, _ledger = _ledger_with_receipts(tmp_path)
         partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        sealer = _sealer(wiki, [_FakeMethod()])
-        record = sealer.seal(partition, 1, len(lines), lines)
+        sealer = _sealer([_FakeMethod()])
+        record = sealer.seal(_part(wiki), 1, len(lines), lines)
         assert record is not None
 
         _receipt(wiki, knowledge_root, "a-later-receipt")
         grown = partition.read_text(encoding="utf-8").splitlines()
-        assert sealer.verify(partition, 1, len(grown), record) is False
+        assert sealer.verify(_part(wiki), 1, len(grown), record) is False
 
     def test_verify_rejects_an_absent_seal(self, tmp_path: Path) -> None:
-        sealer = _sealer(tmp_path, [_FakeMethod()])
-        assert sealer.verify(tmp_path / "nope.jsonl", 1, 1, None) is False
+        sealer = _sealer([_FakeMethod()])
+        assert sealer.verify(_part(tmp_path), 1, 1, None) is False
 
     def test_verify_reports_an_unconfigured_source_as_unverified(self, tmp_path: Path) -> None:
         """An operator who drops an adapter from ``adapters`` must not thereby
@@ -377,11 +380,11 @@ class TestAnchoringSealerIsASealer:
         del knowledge_root
         partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        record = _sealer(wiki, [_FakeMethod()]).seal(partition, 1, len(lines), lines)
+        record = _sealer([_FakeMethod()]).seal(_part(wiki), 1, len(lines), lines)
         assert record is not None
 
-        dropped = _sealer(wiki, [])
-        assert dropped.verify(partition, 1, len(lines), record) is False
+        dropped = _sealer([])
+        assert dropped.verify(_part(wiki), 1, len(lines), record) is False
         assert dropped.last_verify_results == [
             {
                 "status": "failed",
@@ -433,9 +436,9 @@ class TestStoredProof:
             )
 
         monkeypatch.setattr(athenaeum_witness, "verify_attestation", _spy)
-        sealer = _sealer(wiki, select_anchorers(OTS_CONFIG))
+        sealer = _sealer(select_anchorers(OTS_CONFIG))
 
-        assert sealer.verify(partition, 1, len(lines), stored.as_seal_record()) is True
+        assert sealer.verify(_part(wiki), 1, len(lines), stored.as_seal_record()) is True
 
         # Only the OpenTimestamps attestation goes to the package; the local
         # clock has nothing to check.
@@ -479,7 +482,7 @@ class TestStoredProof:
             op="anchor",
             attestations=[legacy, local],
         )
-        sealer = _sealer(wiki, select_anchorers(OTS_CONFIG))
+        sealer = _sealer(select_anchorers(OTS_CONFIG))
         return partition, lines, record, sealer
 
     def test_a_legacy_record_without_an_inline_proof_is_reported_not_stored(
@@ -495,7 +498,8 @@ class TestStoredProof:
         )
 
         # On its own it neither passes ...
-        assert sealer.verify(partition, 1, len(lines), only_legacy.as_seal_record()) is False
+        part = _part(tmp_path / "knowledge" / "wiki")
+        assert sealer.verify(part, 1, len(lines), only_legacy.as_seal_record()) is False
         assert sealer.last_verify_results == [
             {
                 "status": "failed",
@@ -513,7 +517,8 @@ class TestStoredProof:
         local clock still verifies, so the record as a whole holds."""
         partition, lines, record, sealer = self._legacy_record(tmp_path)
 
-        assert sealer.verify(partition, 1, len(lines), record.as_seal_record()) is True
+        part = _part(tmp_path / "knowledge" / "wiki")
+        assert sealer.verify(part, 1, len(lines), record.as_seal_record()) is True
         assert [r["verify_source"] for r in sealer.last_verify_results] == [
             "proof-not-stored",
             "local-clock",
@@ -741,9 +746,9 @@ class TestLockIsRequired:
         del knowledge_root
         partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        sealer = _sealer(wiki, [_FakeMethod()], lock=_UnacquiredLock())
+        sealer = _sealer([_FakeMethod()], lock=_UnacquiredLock())
         with pytest.raises(LockNotHeld):
-            sealer.seal(partition, 1, len(lines), lines)
+            sealer.seal(_part(wiki), 1, len(lines), lines)
         assert iter_stored_anchors(_store_of(wiki), MONTH) == []
 
     def test_append_stored_anchor_refuses_an_unacquired_lock(self, tmp_path: Path) -> None:
@@ -1232,9 +1237,9 @@ class TestWholePartitionOnly:
         del knowledge_root
         partition = partition_path(_store_of(wiki), MONTH)
         lines = partition.read_text(encoding="utf-8").splitlines()
-        sealer = _sealer(wiki, [_FakeMethod()])
+        sealer = _sealer([_FakeMethod()])
         with pytest.raises(ValueError, match="whole partitions only"):
-            sealer.seal(partition, 2, 3, lines[1:])
+            sealer.seal(_part(wiki), 2, 3, lines[1:])
         assert iter_stored_anchors(_store_of(wiki), MONTH) == []
 
     def test_select_sealer_can_never_name_this_sealer(self) -> None:

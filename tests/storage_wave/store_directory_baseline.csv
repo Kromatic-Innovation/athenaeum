@@ -56,7 +56,6 @@ audit,identity_key,1
 authority,find_duplicates_in_wiki,1
 auto_apply,enact_verdict_effect,1
 auto_apply_proposals,default_auto_apply_proposals_ledger_path,1
-auto_apply_proposals,draft_auto_apply_threshold_proposal,1
 auto_memory_prune,discover_auto_pages,1
 axiom_governance,default_axiom_ledger_path,1
 backlog_price_sheet,build_price_sheet,1
@@ -319,10 +318,6 @@ raw_screening,screen_raw_intake,1
 raw_screening,unscreened_raw_files,1
 reasoning_tiers,default_reasoning_tier_log_path,1
 reasoning_tiers,load_authority_manifest_for_pipeline,1
-receipt_sealers,_read_jsonl_tolerant,1
-receipt_sealers,append_stored_anchor,1
-receipt_sealers,append_stored_seal,1
-receipt_sealers,seals_dir,1
 recompare,recompare_pending_merges,1
 recompare,resolve_source_path,1
 reconcile,_versioned_repository,1
@@ -495,5 +490,4 @@ wiki_write_guard,list_type_rejected,1
 witness_anchor,_copy_proof,1
 witness_anchor,_read_ledger_text,1
 witness_anchor,mirror_witness_anchors,1
-witness_anchor,run_nightly_anchor,1
 witness_anchor,witness_anchors_dir,1

@@ -23,6 +23,7 @@ from athenaeum import drain, drain_advisor, spend
 from athenaeum.cli import main
 from athenaeum.config import resolve_drain_warn_days
 from athenaeum.models import TokenUsage
+from athenaeum.storage import as_store
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -426,7 +427,6 @@ class TestRunDrainLoop:
         per_window: list of (files_drained, cost_usd) applied per window.
         """
         ledger = tmp_path / "spend.jsonl"
-        raw_root = tmp_path / "raw"
         backlog = [backlog_start]
         start = datetime(2026, 7, 10, tzinfo=timezone.utc)
         calls = {"n": 0}
@@ -449,10 +449,11 @@ class TestRunDrainLoop:
                     )
             return 0
 
+        ks = as_store(tmp_path)
         kwargs = dict(
-            store=tmp_path,
-            raw_store=raw_root,
-            wiki_store=tmp_path / "wiki",
+            store=ks,
+            raw_store=ks,
+            wiki_store=ks,
             max_files=50,
             ledger_path=ledger,
             run_fn=fake_run,
@@ -460,6 +461,32 @@ class TestRunDrainLoop:
             now=start,
         )
         return kwargs, calls, backlog
+
+    def test_run_fn_gets_the_store_for_a_default_location_and_the_folder_for_a_surface(
+        self, tmp_path: Path
+    ) -> None:
+        # athenaeum#3919: a store stands for its default location only, so a surface
+        # (a non-default wiki) must reach ``run_fn`` as its folder or it is lost.
+        kwargs, _calls, backlog = self._harness(tmp_path, 1, [(1, 0.1)])
+        ks = kwargs["store"]
+        surface_dir = tmp_path / "surface"
+
+        class _Surfaced:
+            def directory(self, namespace: str, *, location: str | None = None) -> Path:
+                assert location == "surface"
+                return surface_dir
+
+        seen: dict[str, object] = {}
+
+        def run_fn(**kw: object) -> int:
+            seen.update(kw)
+            backlog[0] = 0
+            return 0
+
+        kwargs.update(run_fn=run_fn, wiki_store=_Surfaced(), wiki_location="surface")
+        assert drain.run_drain(max_usd=10.0, **kwargs) == 0
+        assert seen["raw_store"] is ks and seen["store"] is ks
+        assert seen["wiki_store"] == surface_dir
 
     def test_heartbeat_is_threaded_into_every_window(self, tmp_path: Path) -> None:
         # Issue athenaeum#1230: the drain loop forces max_runtime=0 (unbounded —
@@ -482,10 +509,11 @@ class TestRunDrainLoop:
         def sentinel_heartbeat() -> None:
             pass
 
+        ks = as_store(tmp_path)
         rc = drain.run_drain(
-            store=tmp_path,
-            raw_store=tmp_path / "raw",
-            wiki_store=tmp_path / "wiki",
+            store=ks,
+            raw_store=ks,
+            wiki_store=ks,
             max_usd=10.0,
             max_files=50,
             ledger_path=ledger,

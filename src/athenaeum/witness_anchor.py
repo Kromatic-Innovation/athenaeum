@@ -557,16 +557,15 @@ def run_nightly_anchor(
         resolve_receipt_anchor_ots_calendars,
         resolve_receipt_anchor_timeout_seconds,
     )
+    from athenaeum.transcript_receipts import ReceiptPartition, partition_path
 
     receipt_sealers.require_lock(lock)
-    wiki = store.directory() / "wiki"
     timeout = resolve_receipt_anchor_timeout_seconds(config)
     calendars = tuple(resolve_receipt_anchor_ots_calendars(config))
     anchorers = receipt_sealers.select_anchorers(config)
     sealer = receipt_sealers.AnchoringSealer(
         anchorers=anchorers,
         lock=lock,
-        wiki_root=wiki,
         timeout=timeout,
     )
     report = NightlyAnchorReport()
@@ -574,7 +573,7 @@ def run_nightly_anchor(
 
     # 1. Receipt partitions.
     for month in receipt_sealers.iter_months(store):
-        partition = receipt_sealers.partition_path(store, month)
+        partition = partition_path(store, month)
         text = _read_ledger_text(store, partition)
         if text is None:
             continue
@@ -586,7 +585,7 @@ def run_nightly_anchor(
         if covered and set(configured_sources) <= covered:
             report.unchanged.append(month)
             continue
-        sealer.seal(partition, 1, len(lines), lines)
+        sealer.seal(ReceiptPartition(store, month), 1, len(lines), lines)
         report.anchored.append(month)
 
     # 2. The witness chain head, read HERE rather than at the top of the

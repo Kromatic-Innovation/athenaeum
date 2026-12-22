@@ -35,6 +35,7 @@ from athenaeum.transcript_receipts import (
     LockNotHeld,
     NoopSealer,
     ReceiptEntry,
+    ReceiptPartition,
     ReceiptRun,
     ReceiptsRunStats,
     SealRecord,
@@ -960,15 +961,15 @@ class TestPrefixDigest:
 
 class _FakeSealer:
     def __init__(self) -> None:
-        self.seal_calls: list[tuple[Path, int, int, list[str]]] = []
-        self.verify_calls: list[tuple[Path, int, int, SealRecord | None]] = []
+        self.seal_calls: list[tuple[ReceiptPartition, int, int, list[str]]] = []
+        self.verify_calls: list[tuple[ReceiptPartition, int, int, SealRecord | None]] = []
 
-    def seal(self, partition_path, start_line, end_line, lines):
-        self.seal_calls.append((partition_path, start_line, end_line, list(lines)))
+    def seal(self, partition, start_line, end_line, lines):
+        self.seal_calls.append((partition, start_line, end_line, list(lines)))
         return SealRecord(sealer="fake", detail={"n": end_line})
 
-    def verify(self, partition_path, start_line, end_line, seal):
-        self.verify_calls.append((partition_path, start_line, end_line, seal))
+    def verify(self, partition, start_line, end_line, seal):
+        self.verify_calls.append((partition, start_line, end_line, seal))
         return seal is not None and seal.sealer == "fake"
 
 
@@ -996,8 +997,12 @@ class TestSealerSeam:
         with lock:
             append_receipt(store, entry, lock=lock, sealer=fake)
         assert len(fake.seal_calls) == 1
-        path, start, end, lines = fake.seal_calls[0]
-        assert path == wiki / "_transcript_receipts" / "2026-10.jsonl"
+        partition, start, end, lines = fake.seal_calls[0]
+        assert partition == ReceiptPartition(store, "2026-10", None)
+        assert partition.name == "2026-10.jsonl"
+        assert partition_path(store, partition.month) == (
+            wiki / "_transcript_receipts" / "2026-10.jsonl"
+        )
         assert start == end == 1
         assert len(lines) == 1
 
@@ -2273,29 +2278,18 @@ class TestWitnessPasteReceipt:
 # -- the store seam of athenaeum#3919 (wave 0): a store or a path ---------
 
 
-def _forms(store: Any, wiki: Path) -> dict[str, tuple[tuple[Any, ...], dict[str, Any]]]:
-    """The two ways a caller names one wiki: the open store, its path."""
-    return {"store": ((store,), {}), "path": ((wiki,), {})}
-
-
-@pytest.mark.parametrize("form", ["store", "path"])
-def test_receipt_ledger_readers_accept_a_store_or_a_path(
-    store: Any, tmp_path: Path, form: str
-) -> None:
+def test_receipt_ledger_readers_take_a_store(store: Any, tmp_path: Path) -> None:
     from athenaeum.transcript_receipts import ledger_dir, list_ledger_names, read_ledger_bytes
 
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    args, kw = _forms(store, wiki)[form]
     entry = ReceiptEntry(
         origin_scope="s", memory_digest="d", channel="user-stated", recorded_at="2026-10-09"
     )
     with RunLock(tmp_path) as lock:
         append_receipt(store, entry, lock=lock)
-    # The sealers hand these two a wiki path as well as a store.
-    assert ledger_dir(*args, **kw) == wiki / "_transcript_receipts"
-    assert read_ledger_bytes(*args, name="_transcript_receipts/2026-10.jsonl", **kw)
-    # The rest take a store only.
+    assert ledger_dir(store) == wiki / "_transcript_receipts"
+    assert read_ledger_bytes(store, name="_transcript_receipts/2026-10.jsonl")
     assert partition_path(store, month="2026-10").name == "2026-10.jsonl"
     assert list_ledger_names(store, dirname="_transcript_receipts") == [
         "_transcript_receipts/2026-10.jsonl"
@@ -2303,13 +2297,10 @@ def test_receipt_ledger_readers_accept_a_store_or_a_path(
     assert len(iter_receipts(store)) == 1
 
 
-def test_receipt_ledger_reads_degrade_on_a_path_the_seam_refuses(
-    store: Any, tmp_path: Path
-) -> None:
-    from athenaeum.transcript_receipts import read_ledger_bytes
+def test_receipt_ledger_reads_require_a_store() -> None:
+    from athenaeum.transcript_receipts import ledger_dir, read_ledger_bytes
 
-    inside = tmp_path / "wiki" / "sub"
-    inside.mkdir(parents=True)
-    assert read_ledger_bytes(inside, "x.jsonl") is None
     with pytest.raises(TypeError):
         read_ledger_bytes(name="x.jsonl")
+    with pytest.raises(TypeError):
+        ledger_dir()

@@ -161,7 +161,8 @@ def cmd_drain(args: argparse.Namespace) -> int:
 
     # Backlog + up-front cost estimate.
     # athenaeum#3919: the store's own raw namespace when --raw-root is the default one.
-    if raw_root == knowledge_root / "raw":
+    raw_is_default = raw_root == knowledge_root / "raw"
+    if raw_is_default:
         backlog_store, backlog_location = facade_for(knowledge_root, config), None
     else:
         backlog_store, backlog_location = resolve_store_arg(raw_root, "raw_root")
@@ -225,14 +226,27 @@ def cmd_drain(args: argparse.Namespace) -> int:
             )
             return 1
 
-    lock = _acquire_or_exit(as_store(knowledge_root), args, config)
+    knowledge_store = as_store(knowledge_root)
+    # athenaeum#3919: the raw intake and wiki are the knowledge store's own unless a
+    # --raw-root / --wiki-root names another location; that is resolved once, here.
+    if raw_is_default:
+        raw_store, raw_location = knowledge_store, None
+    else:
+        raw_store, raw_location = backlog_store, backlog_location
+    if wiki_root == knowledge_root / "wiki":
+        wiki_store, wiki_location = knowledge_store, None
+    else:
+        wiki_store, wiki_location = resolve_store_arg(wiki_root, "wiki_root")
+    lock = _acquire_or_exit(knowledge_store, args, config)
     if isinstance(lock, int):
         return lock
     try:
         return drain.run_drain(
-            store=knowledge_root,
-            raw_store=raw_root,
-            wiki_store=wiki_root,
+            store=knowledge_store,
+            raw_store=raw_store,
+            raw_location=raw_location,
+            wiki_store=wiki_store,
+            wiki_location=wiki_location,
             max_usd=args.max_usd,
             max_files=args.max_files,
             config=config,
