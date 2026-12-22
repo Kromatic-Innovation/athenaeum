@@ -21,27 +21,11 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import StorageConfigError, as_store, facade_for
+from athenaeum.storage import as_store, facade_for
 from athenaeum.storage import local as _local_storage
-
-
-def _read_store(open_store: Callable[[], Any], fallback: Any) -> Any:
-    """The store a read-only command hands its readers (athenaeum#3919).
-
-    *open_store* opens the knowledge root's store, ``lambda: facade_for(root, config)``.
-    When its storage configuration is invalid (``StorageConfigError``) *fallback* comes
-    back: the path the command handed its readers before, which they resolve as before. A
-    read-only command never opened a store, so an invalid configuration did not stop it.
-    """
-    try:
-        return open_store()
-    except StorageConfigError:
-        return fallback
 
 
 def _resolved(path: Path) -> Path:
@@ -514,7 +498,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             file=stream,
         )
         return 1
-    info = status(_read_store(lambda: facade_for(target), target))
+    info = status(facade_for(target))
     if as_json:
         # ``default=str`` only so an unexpected non-JSON-native value a
         # future StatusInfo key introduces degrades to its repr instead of
@@ -603,11 +587,7 @@ def cmd_spend(args: argparse.Namespace) -> int:
     config = load_config(target) if _local_storage.probe(target).exists else None
     # The store the reservation reader takes: the opened one over an existing knowledge
     # root, else a detached store over the directory (nothing is opened or registered).
-    reservation_store = as_store(target)
-    if config is not None:
-        opened = _read_store(lambda: facade_for(target, config), None)
-        if opened is not None:
-            reservation_store = opened
+    reservation_store = as_store(target) if config is None else facade_for(target, config)
 
     if args.ledger is not None:
         ledger_path = _resolved(args.ledger.expanduser())

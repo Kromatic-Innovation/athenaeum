@@ -485,7 +485,6 @@ def cmd_registry(args: argparse.Namespace) -> int:
     an error — it yields a well-formed empty registry (issue athenaeum#453/#454: the
     seed lands later and must not gate the builder).
     """
-    from athenaeum._cli_shared import read_store
     from athenaeum.registry import (
         BODY_EMAIL_INDEX_NAME,
         build_body_email_index,
@@ -494,10 +493,9 @@ def cmd_registry(args: argparse.Namespace) -> int:
     )
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
-    # athenaeum#3919: the readers take the root's store. With an invalid storage
-    # configuration a detached store over the root comes back; the write path below still
-    # refuses it when ``facade_for`` opens the store for the writes.
-    store = read_store(lambda: facade_for(knowledge_root), storage.as_store(knowledge_root))
+    # athenaeum#3919: the readers take the root's store;
+    # an invalid storage configuration stops it (athenaeum#4109).
+    store = facade_for(knowledge_root)
     registry = build_registry(store)
     text = render_registry(registry)
 

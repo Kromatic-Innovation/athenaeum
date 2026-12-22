@@ -21,7 +21,6 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _iso_date,
-    read_store,
     rebuild_recall_index,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
@@ -84,7 +83,7 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         2 - dry-run found pages that WOULD be archived (CI / sign-off signal).
     """
     from athenaeum.decay_sweep import apply_sweep, build_sweep_report
-    from athenaeum.storage import as_store, facade_for, load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -93,11 +92,9 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
-    # The report is read-only: with an invalid storage configuration it still reads the
-    # paths (``None`` here), as before (athenaeum#3919).
-    opened = read_store(lambda: facade_for(knowledge_root, cfg), None)
-    # No store is opened to read it when the configuration is invalid: a detached one.
-    store = opened if opened is not None else as_store(knowledge_root)
+    # The report is read-only, but it opens the store all the same: an invalid storage
+    # configuration stops it (athenaeum#4109).
+    store = facade_for(knowledge_root, cfg)
     report = build_sweep_report(store, as_of=args.as_of, config=cfg)
 
     mode = "APPLY" if args.apply else "DRY RUN"
@@ -140,8 +137,7 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
         return 2 if (report.kill or report.routed_off_corpus) else 0
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
-    lock_store = opened if opened is not None else as_store(knowledge_root)
-    lock = _acquire_or_exit(lock_store, args, cfg)
+    lock = _acquire_or_exit(store, args, cfg)
     if isinstance(lock, int):
         return lock
     try:
@@ -156,7 +152,7 @@ def cmd_decay_sweep(args: argparse.Namespace) -> int:
                 f"\n  archived {len(report.kill)} page(s), routed "
                 f"{len(report.routed_off_corpus)} page(s) off-corpus; committed."
             )
-            rebuild_recall_index(lock_store, cfg, args)
+            rebuild_recall_index(store, cfg, args)
         else:
             print("\n  nothing archived or routed.")
         return 0

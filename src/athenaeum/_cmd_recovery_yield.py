@@ -49,7 +49,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from athenaeum import storage
-from athenaeum._cli_shared import read_store
 from athenaeum.auto_memory_prune import AUTO_MEMORY_TYPE, discover_auto_pages
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.models import parse_frontmatter
@@ -159,12 +158,9 @@ def cmd_recovery_yield(args: argparse.Namespace) -> int:
         "verdict": evaluation.verdict,
         "updated": _load_updated(cache_dir),
     }
-    # athenaeum#3919: the scan reads through the knowledge root's store. A read-only readout
-    # never opened one, so a storage configuration that will not open must not stop it:
-    # the root's detached store stands in and resolves as the path did.
-    scan_store = read_store(
-        lambda: storage.facade_for(knowledge_root, cfg), storage.as_store(knowledge_root)
-    )
+    # athenaeum#3919: the scan reads through the knowledge root's store; an invalid
+    # storage configuration stops the readout (athenaeum#4109).
+    scan_store = storage.facade_for(knowledge_root, cfg)
     payload.update(_scan_corpus(scan_store))
 
     print(json.dumps(payload, indent=2, sort_keys=True))

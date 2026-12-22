@@ -69,7 +69,6 @@ import json
 import sys
 from pathlib import Path
 
-from athenaeum._cli_shared import read_store
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import content_reader_for, dir_view, facade_for
 from athenaeum.storage import local as _local_storage
@@ -423,11 +422,9 @@ def cmd_coordinate_coverage(args: argparse.Namespace) -> int:
     )
 
     knowledge_root = _local_storage.probe(args.path.expanduser()).resolved
-    # An invalid storage config stopped no read-only command before: the readers get a
-    # store over the default layout (an empty configuration) rather than none.
-    store = read_store(lambda: facade_for(knowledge_root), None)
-    if store is None:
-        store = facade_for(knowledge_root, {})
+    # A read-only command opens the store like any other: an invalid storage config stops
+    # it (athenaeum#4109).
+    store = facade_for(knowledge_root)
 
     report = measure_coordinate_coverage(store)
 

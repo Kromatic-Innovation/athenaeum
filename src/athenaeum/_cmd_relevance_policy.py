@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 from athenaeum import storage
-from athenaeum._cli_shared import _resolve_knowledge_root, read_store
+from athenaeum._cli_shared import _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 
@@ -30,8 +30,8 @@ def cmd_relevance_policy(args: argparse.Namespace) -> int:
     )
 
     knowledge_root = _resolve_knowledge_root(args)
-    # A read-only report: an invalid storage config must not stop it (athenaeum#3919).
-    store = read_store(lambda: storage.facade_for(knowledge_root), storage.as_store(knowledge_root))
+    # A read-only report, but an invalid storage configuration stops it (athenaeum#4109).
+    store = storage.facade_for(knowledge_root)
     try:
         policy = load_relevance_policy(store)
     except RelevancePolicyError as exc:
@@ -54,8 +54,8 @@ def cmd_relevance_policy_report(args: argparse.Namespace) -> int:
     )
 
     knowledge_root = _resolve_knowledge_root(args)
-    # A read-only report: an invalid storage config must not stop it (athenaeum#3919).
-    store = read_store(lambda: storage.facade_for(knowledge_root), storage.as_store(knowledge_root))
+    # A read-only report, but an invalid storage configuration stops it (athenaeum#4109).
+    store = storage.facade_for(knowledge_root)
     try:
         policy = load_relevance_policy(store)
     except RelevancePolicyError as exc:

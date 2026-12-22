@@ -68,8 +68,7 @@ def cmd_memory_class(args: argparse.Namespace) -> int:
             )
             return 1
 
-    from athenaeum._cli_shared import read_store
-    from athenaeum.storage import as_store, facade_for, load_config
+    from athenaeum.storage import facade_for, load_config
 
     def _open() -> Any:
         return facade_for(
@@ -77,9 +76,9 @@ def cmd_memory_class(args: argparse.Namespace) -> int:
         )
 
     # Open the store of the knowledge root so the page writes below are gated by it
-    # (athenaeum#3853); a report-only run reads through it, or through a detached
-    # store when the storage configuration is invalid, as before (athenaeum#3919).
-    wiki_store: Any = _open() if should_write else read_store(_open, as_store(knowledge_root))
+    # (athenaeum#3853); a report-only run reads through it too, so an invalid storage
+    # configuration stops both (athenaeum#4109).
+    wiki_store: Any = _open()
     report = build_backfill_report(
         wiki_store,
         use_classifier=args.classifier,

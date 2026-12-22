@@ -41,7 +41,6 @@ from athenaeum._cli_shared import (
     _acquire_or_exit,
     _add_lock_args,
     _iso_date,
-    read_store,
     rebuild_recall_index,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
@@ -466,14 +465,13 @@ def cmd_resolve_handles(args: argparse.Namespace) -> int:
     if _undeclared:
         print(f"warning: {undeclared_vault_summary(_undeclared)}", file=sys.stderr)
     cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
-    # athenaeum#3919: read-only, so the readers get the root's store, or the paths as
-    # before when the storage configuration is invalid.
-    store = read_store(lambda: facade_for(knowledge_root, cfg), None)
+    # athenaeum#3919: the readers get the root's store (an invalid storage configuration
+    # stops a read-only command too, athenaeum#4109).
+    store = facade_for(knowledge_root, cfg)
 
-    read_store_arg = storage.as_store(knowledge_root) if store is None else store
     for handle, resolution in identity_resolution.resolve_handles(
-        read_store_arg,
-        read_store_arg,
+        store,
+        store,
         handles,
         config=cfg,
         with_pii=bool(getattr(args, "include_sensitive", False)),
@@ -572,11 +570,7 @@ def cmd_recall(args: argparse.Namespace) -> int:
     # A ``--cache-dir`` inside the knowledge root keeps the paths: an opened store
     # refuses a machine-local index inside its location, and recall worked with such a
     # cache before.
-    store = (
-        None
-        if cache_dir.is_relative_to(knowledge_root)
-        else read_store(lambda: facade_for(knowledge_root, cfg), None)
-    )
+    store = None if cache_dir.is_relative_to(knowledge_root) else facade_for(knowledge_root, cfg)
     wiki_arg: Any = wiki_root if store is None else store
     view_store = storage.as_store(knowledge_root) if store is None else store
 

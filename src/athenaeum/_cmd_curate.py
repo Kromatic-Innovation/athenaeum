@@ -26,7 +26,6 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _refuse_external_wiki_root,
     exit_when_compile_disabled,
-    read_store,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local as _local_storage
@@ -204,13 +203,13 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
             print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
             return 1
         from athenaeum.config import resolve_owner, resolve_strong_identifier_keys
-        from athenaeum.storage import as_store, facade_for, load_config
+        from athenaeum.storage import facade_for, load_config
 
         cfg = load_config(wiki_root.parent)
-        # athenaeum#3919: --find is read-only, so it reads the store of the wiki's
-        # knowledge root, or a detached store over it when the configuration is invalid.
+        # athenaeum#3919: --find is read-only and reads the store of the wiki's knowledge
+        # root; an invalid storage configuration stops it (athenaeum#4109).
         find_store = _wiki_reader(
-            read_store(lambda: facade_for(wiki_root.parent, cfg), as_store(wiki_root.parent)),
+            facade_for(wiki_root.parent, cfg),
             wiki_root,
         )
         owner = resolve_owner(cfg)
@@ -432,13 +431,11 @@ def cmd_claims(args: argparse.Namespace) -> int:
     threshold = args.threshold if args.threshold is not None else DEFAULT_THRESHOLD
     # Scan the wiki ONCE: reuse the occurrence list for both the entity count
     # and the grouping pass instead of re-walking the tree (C6).
-    from athenaeum.storage import as_store, facade_for
+    from athenaeum.storage import facade_for
 
-    # athenaeum#3919: read-only, so a detached store over the root comes back when the
-    # storage configuration is invalid.
-    occurrences = extract_claim_occurrences(
-        read_store(lambda: facade_for(knowledge_root), as_store(knowledge_root))
-    )
+    # athenaeum#3919: read-only, it reads the root's store;
+    # an invalid storage configuration stops it (athenaeum#4109).
+    occurrences = extract_claim_occurrences(facade_for(knowledge_root))
     entities_scanned = len({o.entity_id for o in occurrences})
     groups = group_recurring_claims(
         occurrences, threshold=threshold, embedding_provider=embed_texts
