@@ -34,7 +34,7 @@ from typing import Any
 from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import StorageConfigError, as_store, facade_for, load_config
+from athenaeum.storage import StorageConfigError, facade_for, load_config
 
 
 def cmd_access(args: argparse.Namespace) -> int:
@@ -106,7 +106,7 @@ def cmd_access_migrate(args: argparse.Namespace) -> int:
     from athenaeum.access.migrate import MigrationRefused, apply_migration, plan_migration
 
     knowledge_root = _resolve_knowledge_root(args)
-    store = as_store(knowledge_root)
+    store = facade_for(knowledge_root)
     try:
         if not args.apply:
             plan = plan_migration(load_config(knowledge_root), store)
@@ -194,7 +194,7 @@ def _break_glass_session(args: argparse.Namespace) -> tuple[Any, Path, Path | No
     from athenaeum import access
 
     knowledge_root = _resolve_knowledge_root(args)
-    unusable = access.acts.config_unusable(as_store(knowledge_root))
+    unusable = access.acts.config_unusable(facade_for(knowledge_root))
     if unusable is not None:
         print("refused: not-permitted (athenaeum.yaml cannot be trusted)", file=sys.stderr)
         return 1

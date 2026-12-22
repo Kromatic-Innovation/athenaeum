@@ -114,7 +114,7 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
     refused_wiki = _refuse_external_wiki_root("pii-restore", args.wiki_root, knowledge_root)
     if refused_wiki is not None:
         return refused_wiki
-    if _no_history_declared(storage.as_store(knowledge_root), "pii-restore"):
+    if _no_history_declared(storage.facade_for(knowledge_root), "pii-restore"):
         return 0
     wiki_probe = local.probe((args.wiki_root or (knowledge_root / "wiki")).expanduser())
     wiki_root = wiki_probe.resolved
@@ -139,8 +139,8 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
         else records_root_for_read(knowledge_root, config, surface_class=PII_ENTITY_CLASS)
     )
 
-    # Planning is read-only: a detached store over the knowledge root, nothing opened.
-    plan = build_restore_plan(storage.as_store(knowledge_root), contacts_root, limit=args.limit)
+    # Planning is read-only: it reads through the knowledge root's store.
+    plan = build_restore_plan(storage.facade_for(knowledge_root), contacts_root, limit=args.limit)
 
     unavailable = plan.git_history_unavailable_count()
     if unavailable:
@@ -165,7 +165,7 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
         print(render_report(plan, applied=False))
         return 2 if plan.restorations else 0
 
-    lock: "RunLock | int" = _acquire_or_exit(storage.as_store(knowledge_root), args, config)
+    lock: "RunLock | int" = _acquire_or_exit(storage.facade_for(knowledge_root), args, config)
     if isinstance(lock, int):
         return lock
     try:

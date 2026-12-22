@@ -45,18 +45,15 @@ def cmd_schema(args: argparse.Namespace) -> int:
 
     # Writing path only (issue athenaeum#2453): acquire the single-machine
     # run lock before any write, same helper every other writing _cmd_*
-    # module uses. A dry-run never reaches this branch, and opens no store.
+    # module uses. A dry-run never reaches this branch.
     lock: Any = None  # a ``RunLock`` once acquired
-    from athenaeum.storage import as_store
+    from athenaeum.storage import facade_for, load_config
 
-    store: Any = as_store(knowledge_root)  # a dry run opens nothing
+    config = load_config(knowledge_root)
+    # The store of the knowledge root: the page writes below are gated by it
+    # (athenaeum#3853), and the lock, the scan and the writer take it (athenaeum#3919).
+    store: Any = facade_for(knowledge_root, config)
     if should_write:
-        from athenaeum.storage import facade_for, load_config
-
-        config = load_config(knowledge_root)
-        # Open the store of the knowledge root so the page writes below are gated by it
-        # (athenaeum#3853), and hand it to the lock, the scan and the writer (athenaeum#3919).
-        store = facade_for(knowledge_root, config)
         lock = _acquire_or_exit(store, args, config)
         if isinstance(lock, int):
             return lock

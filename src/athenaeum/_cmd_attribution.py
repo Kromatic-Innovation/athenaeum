@@ -93,7 +93,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import Destination, as_store, facade_for
+from athenaeum.storage import Destination, facade_for
 from athenaeum.storage import local as _local_storage
 from athenaeum.storage import read_file as _read_file
 
@@ -294,7 +294,7 @@ def _cmd_ack_observe_report(args: argparse.Namespace) -> int:
     knowledge_root, config, contacts_place = _resolve_roots(args)
     contacts_root = _root_path(contacts_place)
 
-    lock: "RunLock | int" = _acquire_or_exit(as_store(knowledge_root), args, config)
+    lock: "RunLock | int" = _acquire_or_exit(facade_for(knowledge_root), args, config)
     if isinstance(lock, int):
         return lock
     facade_for(knowledge_root, config)  # athenaeum#3858: the ack row runs under the store
@@ -416,7 +416,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
     # athenaeum#3170: refuse undeclared vault data before writing a record.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    refused = refuse_if_undeclared(config, as_store(knowledge_root))
+    refused = refuse_if_undeclared(config, facade_for(knowledge_root))
     if refused is not None:
         return refused
     # athenaeum#3858: the record, ledger and attribution-key writes run under the store.
@@ -498,7 +498,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
             pii_attribution.check_contact_attribution, context=context
         )
 
-    lock: "RunLock | int" = _acquire_or_exit(as_store(knowledge_root), args, config)
+    lock: "RunLock | int" = _acquire_or_exit(facade_for(knowledge_root), args, config)
     if isinstance(lock, int):
         return lock
     try:

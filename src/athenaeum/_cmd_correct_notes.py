@@ -130,8 +130,8 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
         return 1
 
     if args.dry_run:
-        # A detached store over the root: the dry run opens and writes nothing.
-        dry_store = storage.as_store(knowledge_root)
+        # The root's store; the dry run writes nothing through it.
+        dry_store = storage.facade_for(knowledge_root)
         try:
             report = dry_run_report(dry_store, envelope)
         except NoteCorrectionError as exc:
@@ -162,11 +162,11 @@ def cmd_correct_notes(args: argparse.Namespace) -> int:
     cfg = load_config(knowledge_root)
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    refused = refuse_if_undeclared(cfg, storage.as_store(knowledge_root))
+    refused = refuse_if_undeclared(cfg, storage.facade_for(knowledge_root))
     if refused is not None:
         return refused
     store = facade_for(knowledge_root, cfg)  # the page and ledger writes run under this store
-    lock = _acquire_or_exit(storage.as_store(knowledge_root), args, cfg)
+    lock = _acquire_or_exit(storage.facade_for(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
     try:

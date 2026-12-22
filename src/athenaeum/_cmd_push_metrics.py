@@ -118,7 +118,7 @@ from typing import Any
 
 from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import as_store, facade_for
+from athenaeum.storage import facade_for
 from athenaeum.storage import local as _local_storage
 
 _SUBCOMMANDS = (
@@ -464,9 +464,9 @@ def _cmd_push_metrics_sample_for_labelling(args: argparse.Namespace) -> int:
         pages = push_used_scoring.stratified_sample_pushed_pages(
             cache_dir=args.cache_dir,
             n_per_stratum=args.n_per_stratum,
-            # athenaeum#3919: a read-only sampler: a detached store over the root, which
-            # writes no audit row (the ledger it reads is under the cache dir).
-            store=as_store(_resolve_knowledge_root(args)),
+            # athenaeum#3919: a read-only sampler over the root's store (the ledger it
+            # reads is under the cache dir).
+            store=facade_for(_resolve_knowledge_root(args)),
             short_max=args.short_max,
             medium_max=args.medium_max,
             seed=args.seed,

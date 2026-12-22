@@ -219,15 +219,15 @@ def cmd_retire(args: argparse.Namespace) -> int:
         if args.pageless:
             print("--pageless cannot be combined with --mode tombstone/--restore", file=sys.stderr)
             return 1
-        return _cmd_retire_reversible(args, storage.as_store(knowledge_root), cfg)
+        return _cmd_retire_reversible(args, storage.facade_for(knowledge_root), cfg)
     if not args.reason:
         print("--reason is required", file=sys.stderr)
         return 1
     if args.pageless:
-        plan = plan_pageless_retirement(storage.as_store(knowledge_root), cfg)
+        plan = plan_pageless_retirement(storage.facade_for(knowledge_root), cfg)
     else:
         plan = plan_retirement(
-            storage.as_store(knowledge_root), _read_uids(args.uids), cfg, force=args.force_retire
+            storage.facade_for(knowledge_root), _read_uids(args.uids), cfg, force=args.force_retire
         )
 
     if plan.blocked:
@@ -282,7 +282,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         print(f"  note: {_OFF_CORPUS_HINT}")
 
     if pages:
-        preview = preview_pages(storage.as_store(knowledge_root), plan)
+        preview = preview_pages(storage.facade_for(knowledge_root), plan)
         if preview.withdrawn_merges:
             print("\n  PENDING MERGES TO WITHDRAW:")
             for w in preview.withdrawn_merges:
@@ -296,7 +296,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         return 2
 
     # --apply (mutating): acquire the single-machine run lock (issue athenaeum#309).
-    lock = _acquire_or_exit(storage.as_store(knowledge_root), args, cfg)
+    lock = _acquire_or_exit(storage.facade_for(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
     # athenaeum#3858: the page, contact-record and ledger writes of the retirement run
@@ -318,7 +318,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
         pages_done = bool(report.pages and report.pages.committed)
         if pages_done:
             print(f"\n  retired {len(pages)} page(s); committed.")
-            rebuild_recall_index(storage.as_store(knowledge_root), cfg, args)
+            rebuild_recall_index(storage.facade_for(knowledge_root), cfg, args)
         if report.contact_records_retired:
             print(f"  retired {report.contact_records_retired} contact record(s); committed.")
         if report.off_corpus_erased:

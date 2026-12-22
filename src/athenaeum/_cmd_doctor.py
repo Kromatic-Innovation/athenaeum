@@ -81,9 +81,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     from athenaeum.storage import local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
-    # Read-only: a detached store over the root; nothing is opened or registered.
+    # The root's store (athenaeum#3919, ruling athenaeum#4109).
     results = doctor.run_checks(
-        storage.as_store(knowledge_root),
+        storage.facade_for(knowledge_root),
         cache_dir=args.cache_dir,
         claude_config_dir=args.claude_config_dir,
         home=args.home,

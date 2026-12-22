@@ -57,7 +57,7 @@ from athenaeum._cli_shared import (
     _resolve_knowledge_root,
     add_path_json_args,
 )
-from athenaeum.storage import as_store, facade_for, load_config
+from athenaeum.storage import facade_for, load_config
 
 #: Exit code for `verify` when any seal failed or any range is unsealed. A
 #: distinct non-zero code (not 1) so a wrapper can tell "the ledger has a
@@ -128,9 +128,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     sealer = _sealer_for(args)
     if sealer is None:
         return 2
-    # Read-only: the root's detached store reads the ledger as the wiki path did, with no
-    # store opened (athenaeum#3919).
-    report = verify_all(as_store(_resolve_knowledge_root(args)), sealer)  # type: ignore[arg-type]
+    # Read-only: the root's store reads the ledger (athenaeum#3919).
+    report = verify_all(facade_for(_resolve_knowledge_root(args)), sealer)  # type: ignore[arg-type]
 
     if args.json:
         sys.stdout.write(json.dumps(report.to_dict()) + "\n")
@@ -161,7 +160,7 @@ def _cmd_anchor(args: argparse.Namespace) -> int:
 
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
-    acquired = _acquire_or_exit(as_store(knowledge_root), args, config)
+    acquired = _acquire_or_exit(facade_for(knowledge_root), args, config)
     if isinstance(acquired, int):
         return acquired
     try:
@@ -223,10 +222,9 @@ def _cmd_attest_readout(args: argparse.Namespace) -> int:
     """
     from athenaeum.witness_readout import build_readout, render_text
 
-    # Read-only: the root's detached store reads the ledger as the wiki path did, with no
-    # store opened (athenaeum#3919).
+    # Read-only: the root's store reads the ledger (athenaeum#3919).
     summary = build_readout(
-        as_store(_resolve_knowledge_root(args)), since=getattr(args, "since", None)
+        facade_for(_resolve_knowledge_root(args)), since=getattr(args, "since", None)
     )
     if args.json:
         sys.stdout.write(json.dumps(summary.to_dict()) + "\n")

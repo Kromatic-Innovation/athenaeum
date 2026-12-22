@@ -65,7 +65,7 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
         release_quarantine,
         requeue_legacy_quarantine,
     )
-    from athenaeum.storage import as_store, facade_for, load_config, local
+    from athenaeum.storage import facade_for, load_config, local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -77,7 +77,7 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
         if not args.id:
             print("quarantine release needs --id <id>", file=sys.stderr)
             return 2
-        pending = {str(r.get("id")): r for r in list_pending_quarantine(as_store(knowledge_root))}
+        pending = {str(r.get("id")): r for r in list_pending_quarantine(facade_for(knowledge_root))}
         rec = pending.get(str(args.id))
         if rec is None:
             print(f"No pending quarantine record with id {args.id!r}", file=sys.stderr)
@@ -109,9 +109,8 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
         return 0
 
     lock: RunLock | None = None
-    # A dry run opens no store: a detached one over the root reads the same folders
-    # (athenaeum#3919).
-    wiki_arg = raw_arg = as_store(knowledge_root)
+    # The root's store reads the folders, for a dry run too (athenaeum#3919).
+    wiki_arg = raw_arg = facade_for(knowledge_root)
     if args.apply:
         config = load_config(knowledge_root)
         store = facade_for(knowledge_root, config)  # athenaeum#3850: the moves run under it

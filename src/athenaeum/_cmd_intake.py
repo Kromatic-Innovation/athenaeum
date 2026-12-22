@@ -78,7 +78,7 @@ def cmd_intake_check(args: argparse.Namespace) -> int:
         if not storage.dir_view(knowledge_root).present():
             raise intake_check.IntakeCheckError("the knowledge directory does not exist")
         config = storage.load_config(knowledge_root)
-        report = intake_check.check_paths(args.targets, storage.as_store(knowledge_root), config)
+        report = intake_check.check_paths(args.targets, storage.facade_for(knowledge_root), config)
     except intake_check.IntakeCheckError as exc:
         print(f"intake check: {exc}", file=sys.stderr)
         return EXIT_COULD_NOT_RUN

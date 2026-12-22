@@ -20,7 +20,7 @@ from typing import Any
 
 from athenaeum._cli_shared import _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import DEFAULT_ADAPTER_NAME, StorageFacade, as_store, load_config
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, StorageFacade, facade_for, load_config
 
 
 def _session(args: argparse.Namespace) -> tuple[StorageFacade, dict[str, Any], str, Path, Any]:
@@ -28,7 +28,7 @@ def _session(args: argparse.Namespace) -> tuple[StorageFacade, dict[str, Any], s
     from athenaeum import access
 
     knowledge_root = _resolve_knowledge_root(args)
-    store = as_store(knowledge_root)
+    store = facade_for(knowledge_root)
     unusable = access.acts.config_unusable(store)
     if unusable is not None:
         raise access.writers.WritersRefused("refused: athenaeum.yaml cannot be trusted")
