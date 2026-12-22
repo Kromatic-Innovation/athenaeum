@@ -91,6 +91,7 @@ import re
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -981,12 +982,12 @@ def single_user_kb(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_single_user_owner_reads_writes_and_performs_every_act(
-    single_user_kb: Path, tmp_path: Path
+    single_user_kb: Path, tmp_path: Path, open_test_store: Any
 ) -> None:
     from athenaeum import access
     from athenaeum.access.acts import ACTS
     from athenaeum.access.authorization import OP_RIGHTS
-    from athenaeum.storage import as_store, load_config
+    from athenaeum.storage import load_config
     from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
 
     config = load_config(single_user_kb)
@@ -1002,7 +1003,7 @@ def test_single_user_owner_reads_writes_and_performs_every_act(
             name,
             cli,
             config=config,
-            store=as_store(single_user_kb),
+            store=open_test_store(single_user_kb),
             cache_dir=tmp_path / "cache",
         )
         assert verdict.allowed, (name, verdict)

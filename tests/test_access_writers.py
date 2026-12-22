@@ -20,7 +20,7 @@ from athenaeum import access, cli
 from athenaeum.access import install_key, writers
 from athenaeum.access.vocab import Channel
 from athenaeum.status import format_status, status
-from athenaeum.storage import DEFAULT_ADAPTER_NAME, as_store, dir_view, local
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, dir_view, local
 
 STORE = DEFAULT_ADAPTER_NAME
 
@@ -40,11 +40,16 @@ def _fresh_locations() -> Any:
 
 
 @pytest.fixture
-def install(tmp_path: Path) -> Any:
-    """``install("a")`` -> (cache dir, full fingerprint) of a distinct installation."""
+def install(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    """``install("a")`` -> (cache dir, full fingerprint) of a distinct installation.
+
+    The caches live outside ``tmp_path``: a test's store root is declared a store location,
+    and a machine-local folder inside one is refused.
+    """
+    base = tmp_path_factory.mktemp("installs")
 
     def make(name: str) -> tuple[Path, str]:
-        cache = tmp_path / name
+        cache = base / name
         return cache, install_key.installation_id(cache)[1]
 
     return make
@@ -142,7 +147,7 @@ def test_acceptance_from_a_non_local_channel_is_refused_even_with_the_right(
 
 
 def test_the_acts_need_manage_identities_and_a_grant_when_there_is_a_policy(
-    install: Any, shared: Path, tmp_path: Path
+    install: Any, shared: Path, tmp_path: Path, open_test_store: Any
 ) -> None:
     cache_a, _ = install("a")
     _, fp_c = install("c")
@@ -162,7 +167,7 @@ def test_the_acts_need_manage_identities_and_a_grant_when_there_is_a_policy(
             store_root=shared,
             context=access.context.cli(),
             config=config,
-            store=as_store(tmp_path),
+            store=open_test_store(tmp_path),
             cache_dir=cache_a,
         )
     config["access"]["grants"].append(
@@ -175,7 +180,7 @@ def test_the_acts_need_manage_identities_and_a_grant_when_there_is_a_policy(
         store_root=shared,
         context=access.context.cli(),
         config=config,
-        store=as_store(tmp_path),
+        store=open_test_store(tmp_path),
         cache_dir=cache_a,
     )
 
@@ -479,24 +484,32 @@ def _peer_setup(tmp_path: Path, peer_fp: str, bob_grant: bool) -> dict[str, Any]
 
 
 def test_a_peer_answer_is_refused_under_a_disagreeing_local_policy_and_shown(
-    install: Any, tmp_path: Path
+    install: Any, tmp_path: Path, open_test_store: Any
 ) -> None:
     _, peer = install("peer")
     config = _peer_setup(tmp_path, peer, bob_grant=False)
     answer = writers.peer_answer_honoured(
-        peer, store_id=STORE, config=config, store=as_store(tmp_path), cache_dir=tmp_path / "me"
+        peer,
+        store_id=STORE,
+        config=config,
+        store=open_test_store(tmp_path),
+        cache_dir=tmp_path.with_name(tmp_path.name + "-me"),
     )
     assert not answer.honoured
     assert answer.display == "not honoured here" == writers.NOT_HONOURED_TEXT
     config = _peer_setup(tmp_path, peer, bob_grant=True)
     answer = writers.peer_answer_honoured(
-        peer, store_id=STORE, config=config, store=as_store(tmp_path), cache_dir=tmp_path / "me"
+        peer,
+        store_id=STORE,
+        config=config,
+        store=open_test_store(tmp_path),
+        cache_dir=tmp_path.with_name(tmp_path.name + "-me"),
     )
     assert answer.honoured and answer.person == "bob"
 
 
 def test_an_unknown_peer_or_unknown_store_or_single_user_install_is_not_honoured(
-    install: Any, tmp_path: Path
+    install: Any, tmp_path: Path, open_test_store: Any
 ) -> None:
     _, peer = install("peer")
     _, stranger = install("stranger")
@@ -507,7 +520,11 @@ def test_an_unknown_peer_or_unknown_store_or_single_user_install_is_not_honoured
         (peer, STORE, {}),
     ):
         answer = writers.peer_answer_honoured(
-            fp, store_id=store, config=cfg, store=as_store(tmp_path), cache_dir=tmp_path / "me"
+            fp,
+            store_id=store,
+            config=cfg,
+            store=open_test_store(tmp_path),
+            cache_dir=tmp_path.with_name(tmp_path.name + "-me"),
         )
         assert not answer.honoured and answer.display == "not honoured here"
 
@@ -641,12 +658,12 @@ def test_writers_link_cli_round_trip(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    _, fp_other = install("other")
+    cache_other, fp_other = install("other")
     assert cli.main(["writers", "link", "--path", str(knowledge)]) == 2
     capsys.readouterr()
     assert cli.main(["writers", "link", fp_other, "--as", "carol", "--path", str(knowledge)]) == 0
     link_id = capsys.readouterr().out.split("Wrote link ")[1].split(";")[0]
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "other"))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_other))
     assert cli.main(["writers", "link", "--countersign", link_id, "--path", str(knowledge)]) == 0
     links, _ = writers.honoured_links(knowledge / "wiki", store_id=STORE)
     assert [link.id for link in links] == [link_id]
@@ -774,7 +791,7 @@ def test_countersigning_a_link_that_changed_underneath_is_refused_not_a_tracebac
 
 
 def test_a_store_the_policy_does_not_describe_is_refused_and_nothing_is_written(
-    install: Any, shared: Path, tmp_path: Path
+    install: Any, shared: Path, tmp_path: Path, open_test_store: Any
 ) -> None:
     cache_a, _ = install("a")
     _, fp_c = install("c")
@@ -794,11 +811,11 @@ def test_a_store_the_policy_does_not_describe_is_refused_and_nothing_is_written(
             store_root=shared,
             context=access.context.cli(),
             config=config,
-            store=as_store(tmp_path),
+            store=open_test_store(tmp_path),
             cache_dir=cache_a,
         )
     with pytest.raises(writers.WritersRefused, match="not described"):
-        writers.store_root_for("elsewhere", config, as_store(tmp_path))
+        writers.store_root_for("elsewhere", config, open_test_store(tmp_path))
     assert not [p for p in shared.rglob("*") if ".git" not in p.parts]
     assert writers.store_location("elsewhere", {}) == "elsewhere"  # single-user: the id
 
@@ -1179,7 +1196,7 @@ def test_writers_list_shows_the_shallow_refusal_instead_of_a_wrong_list(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     _, fp_x = _shallow_store_with_removal(install, shared, tmp_path, monkeypatch)
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "s"))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(install("s")[0]))
     capsys.readouterr()
     rc = cli.main(["writers", "list", "--path", str(knowledge)])
     captured = capsys.readouterr()
