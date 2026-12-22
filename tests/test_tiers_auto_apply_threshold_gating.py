@@ -21,6 +21,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from athenaeum.answers import parse_pending_questions
 from athenaeum.auto_apply_proposals import (
     AutoApplyThresholdProposalDraft,
@@ -298,3 +300,37 @@ class TestReresolveOpenQuestionsAsOfCutoff:
         parsed = parse_pending_questions(pending)
         assert parsed[0].answered is False
         assert "**Auto-resolved**" not in parsed[0].raw_block
+
+
+# -- the correct-gate's store resolution (athenaeum#3919) -------------------------------
+
+
+def test_correct_gate_resolves_no_store_with_receipts_off(tmp_path, monkeypatch):
+    """With receipts off the gate reads no ledger, so the wiki behind the pending file is
+    never resolved and a folder the resolver would refuse cannot raise."""
+    from athenaeum import tiers
+
+    monkeypatch.delenv("ATHENAEUM_TRANSCRIPT_RECEIPTS_ENABLED", raising=False)
+
+    def _refuse(pending_path):
+        raise TypeError("refused")
+
+    monkeypatch.setattr(tiers, "_pending_wiki", _refuse)
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    assert tiers._correct_gate_wiki(pending, None) == (None, None)
+    assert tiers._correct_gate_wiki(pending, {"librarian": {}}) == (None, None)
+    with pytest.raises(TypeError, match="refused"):
+        tiers._correct_gate_wiki(pending, {"librarian": {"transcript_receipts_enabled": True}})
+
+
+def test_correct_gate_resolves_the_pending_wiki_with_receipts_on(tmp_path, monkeypatch):
+    from athenaeum import tiers
+
+    monkeypatch.delenv("ATHENAEUM_TRANSCRIPT_RECEIPTS_ENABLED", raising=False)
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    store, location = tiers._correct_gate_wiki(
+        wiki / "_pending_questions.md", {"librarian": {"transcript_receipts_enabled": True}}
+    )
+    assert store is not None
+    assert store.directory("wiki", location=location) == wiki
