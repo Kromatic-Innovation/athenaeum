@@ -800,6 +800,7 @@ wb19-sync-federation,tests/test_store_reviews.py
 wb19-sync-federation,tests/test_store_rights.py
 wb19-sync-federation,tests/test_store_rights_run_start.py
 wb19-sync-federation,tests/test_store_smudge_filter.py
+wx-shared,tests/test_store_support.py
 wx-shared,tests/test_store_sync_read.py
 wx-shared,tests/test_store_sync_write.py
 wb13-page-structure,tests/test_structured_upsert.py

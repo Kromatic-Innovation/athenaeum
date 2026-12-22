@@ -1,0 +1,118 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A real files-backed store over any directory a test names (athenaeum#4116).
+
+The store-reference rename (athenaeum#3919) ends with ``as_store(<path>)`` refusing a
+path and the detached store deleted (athenaeum#4109). A test that builds a store from a
+scratch folder with ``as_store(path)`` or ``resolve_store_arg(path, kind).store`` moves
+to a store opened here instead.
+
+The store is opened the way the ``store`` fixture in ``tests/conftest.py`` opens one
+(athenaeum#3898): ``storage.open_facade({"storage": {"history": "none"}}, root,
+create=True)`` inside ``acting_as(RequestContext.system("cli"))``. The caller is ``cli``
+because ``system("test")`` is not a known system caller and is denied every write.
+
+Unlike a detached store, an opened store is registered: a lookup of its root by path
+(``resolve_store_arg(root, "knowledge_root")``, ``facade_for(root)``) finds it until it
+is closed with ``storage.close_facade``. :class:`StoreOpener` (the ``open_test_store``
+fixture) closes every store it opened at teardown.
+
+What opening a store changes, for a test moving off a detached one:
+
+* ``create=True`` makes the store's surface directories, ``<root>/excluded/`` with the
+  default config. It writes no marker file, and ``wiki/`` and ``raw/`` are made only by
+  the first write into them. A test that lists *root* or asserts nothing was written
+  there either opens the store over a directory beside the one it lists, or leaves
+  ``excluded`` out of the listing.
+* The root is a declared store location until the test ends: a machine-local folder (a
+  cache, a home or a ``.claude`` directory) inside it is refused with ``LocalRefusal``.
+  Put those under ``tmp_path_factory.mktemp(...)`` or beside the root.
+* A path lookup inside the root now finds this store, so a function the test calls with
+  a path under the root reads and writes through it, as production code does.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+
+from athenaeum import storage
+from athenaeum.request_context import RequestContext
+from athenaeum.storage.facade import StorageFacade
+from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
+from athenaeum.storage.transition import Resolved
+
+#: The directory names that stand for a store's default location, by the old parameter.
+_LOCATION_DIRECTORIES = ("wiki", "raw")
+
+
+def open_test_store(root: Path) -> StorageFacade:
+    """A real files-backed store over *root*, opened as the ``store`` fixture opens one.
+
+    The caller closes it with ``storage.close_facade``; :func:`scratch_store` and the
+    ``open_test_store`` fixture do that for you.
+    """
+    with storage.acting_as(RequestContext.system("cli")):
+        return storage.open_facade({"storage": {"history": "none"}}, root, create=True)
+
+
+@contextmanager
+def scratch_store(root: Path) -> Iterator[StorageFacade]:
+    """:func:`open_test_store` over *root*, closed when the block ends."""
+    facade = open_test_store(root)
+    try:
+        yield facade
+    finally:
+        storage.close_facade(facade)
+
+
+def location_root(directory: Path) -> Path:
+    """The store root whose default location *directory* (a ``wiki/`` or ``raw/``) is.
+
+    Raises ``ValueError`` for any other directory: an opened store's default location
+    always keeps its wiki and raw files in ``<root>/wiki`` and ``<root>/raw``, so a
+    directory with another name is not one a real store can stand for.
+    """
+    directory = Path(directory)
+    if directory.name not in _LOCATION_DIRECTORIES:
+        raise ValueError(
+            f"{os.fspath(directory)!r} is not a wiki/ or raw/ directory; open a store over "
+            "its parent only when it is one"
+        )
+    return directory.parent
+
+
+class StoreOpener:
+    """Opens real test stores and closes them all at teardown (the ``open_test_store`` fixture).
+
+    Calling it with a root opens a store over that root, once: a second call with the
+    same directory returns the same store. :meth:`for_directory` gives the store and
+    location a ``wiki/`` or ``raw/`` directory stands for.
+    """
+
+    def __init__(self) -> None:
+        self._opened: dict[str, StorageFacade] = {}
+
+    def __call__(self, root: Path) -> StorageFacade:
+        key = os.path.realpath(os.fspath(root))
+        facade = self._opened.get(key)
+        if facade is None:
+            facade = open_test_store(Path(root))
+            self._opened[key] = facade
+        return facade
+
+    def for_directory(self, directory: Path) -> Resolved:
+        """The store over *directory*'s parent and its default location.
+
+        What ``resolve_store_arg(root / "wiki", "wiki_root")`` (or ``raw_root``) gave
+        as a detached store, as a real one: a store over ``root`` whose default location
+        keeps its wiki in ``root / "wiki"`` and its raw files in ``root / "raw"``.
+        """
+        return Resolved(self(location_root(directory)), DEFAULT_ADAPTER_NAME)
+
+    def close(self) -> None:
+        """Close every store this opener opened."""
+        for facade in self._opened.values():
+            storage.close_facade(facade)
+        self._opened.clear()
