@@ -617,8 +617,12 @@ def load_principals(path: Path) -> PrincipalRegistry:
 
 
 def load_configured_principals(
-    store: storage.StoreArg, config: dict[str, Any] | None = None
+    store: storage.StorageFacade, config: dict[str, Any] | None = None
 ) -> PrincipalRegistry:
-    """Load the registry at the path :func:`resolve_principals_path` names."""
-    res = storage.resolve_store_arg(store, "knowledge_root")
-    return load_principals(resolve_principals_path(res.store.directory(), config))
+    """Load the registry at the path :func:`resolve_principals_path` names for *store*.
+
+    A caller that holds only the knowledge-root folder, because no store is open yet (the
+    store's own authorizer, the arrival check), loads
+    ``load_principals(resolve_principals_path(root, config))`` itself.
+    """
+    return load_principals(resolve_principals_path(store.directory(), config))

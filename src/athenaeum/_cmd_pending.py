@@ -142,9 +142,10 @@ def _read_page_text(path: Path) -> str:
 
 def _resolve_fold_question(
     pq: "PendingQuestion",
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
     *,
     config: dict | None,
+    location: str | None = None,
 ) -> tuple[str, str]:
     """Approve or reject one answered fold question (issue athenaeum#2518).
 
@@ -262,10 +263,13 @@ def _resolve_fold_question(
             reason=f"fold question refused: {reason}",
         )
 
-    # This function never raises (athenaeum#3919): an unusable store argument is a "held".
+    # This function never raises (athenaeum#3919): no store, or a *location* the store
+    # does not have, is a "held".
     try:
-        res = storage.resolve_store_arg(store, "wiki_root")
-        wiki_dir = res.store.directory("wiki", location=res.location)
+        if store is None:
+            raise TypeError("no store was given")
+        wiki_dir = store.directory("wiki", location=location)
+        res = storage.Resolved(store, location)
     except Exception as exc:  # converted to the "held" outcome
         log.exception("fold question %s: unusable store argument", pq.id)
         return "held", f"unexpected error resolving fold question: {exc}"

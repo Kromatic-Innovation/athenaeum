@@ -663,11 +663,11 @@ def _store_resolver(
         try:
             own = install_key.installation_id_if_present(cache_dir)
             honoured = writers.accepted_writers(
-                writers.store_root_for(store_id, config, Path(registry_root)),
+                writers.store_root_at(store_id, config, Path(registry_root).expanduser()),
                 store_id=store_id,
                 own_fingerprint=own[1] if own is not None else None,
                 acceptance=writers.acceptance_from_config(config),
-                local_members=writers.registry_members(registry_root, config),
+                local_members=writers.registry_members_at(Path(registry_root).expanduser(), config),
             )
         except (writers.WritersError, install_key.InstallKeyError, OSError, ValueError):
             return None
@@ -681,11 +681,13 @@ def _registry_resolver(config: Mapping[str, Any] | None, registry_root: Path | s
     loaded: list[Any] = []
 
     def resolver(fingerprint: str) -> str | None:
-        from athenaeum.access.principals import PrincipalsError, load_configured_principals
+        from athenaeum.access.principals import PrincipalsError, load_principals
+        from athenaeum.config import resolve_principals_path
 
         if not loaded:
             try:
-                loaded.append(load_configured_principals(Path(registry_root), dict(config or {})))
+                path = resolve_principals_path(Path(registry_root).expanduser(), dict(config or {}))
+                loaded.append(load_principals(path))
             except (PrincipalsError, OSError, ValueError):
                 loaded.append(None)
         registry = loaded[0]

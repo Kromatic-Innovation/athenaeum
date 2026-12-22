@@ -247,10 +247,15 @@ class AccessAuthorizer:
     def _registry(self) -> PrincipalRegistry | None:
         if not self._principals_loaded:
             self._principals_loaded = True
-            from athenaeum.access.principals import load_configured_principals
+            from athenaeum.access.principals import load_principals
+            from athenaeum.config import resolve_principals_path
 
+            # The authorizer is built while its store is opened, so it holds the
+            # knowledge-root folder, not a store (athenaeum#3919).
             try:
-                self._principals = load_configured_principals(self._root, self._config)
+                self._principals = load_principals(
+                    resolve_principals_path(self._root.expanduser(), self._config)
+                )
             except (PrincipalsError, OSError):
                 self._principals = None
         return self._principals

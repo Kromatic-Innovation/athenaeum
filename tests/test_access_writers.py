@@ -798,7 +798,7 @@ def test_a_store_the_policy_does_not_describe_is_refused_and_nothing_is_written(
             cache_dir=cache_a,
         )
     with pytest.raises(writers.WritersRefused, match="not described"):
-        writers.store_root_for("elsewhere", config, tmp_path)
+        writers.store_root_for("elsewhere", config, as_store(tmp_path))
     assert not [p for p in shared.rglob("*") if ".git" not in p.parts]
     assert writers.store_location("elsewhere", {}) == "elsewhere"  # single-user: the id
 

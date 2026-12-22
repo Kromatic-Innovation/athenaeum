@@ -20,7 +20,6 @@ _cmd_pending,_resolve_fold_question,1
 _cmd_pii_restore,_post_apply_index_step,1
 _cmd_query,_excluded_suffix_for_hit,1
 _cmd_query,_recall_index_unusable,1
-_cmd_quiesce,_read_on_disk_holder,1
 _cmd_recovery_yield,_scan_corpus,1
 _cmd_retire,_cmd_retire_reversible,1
 _cmd_run,_purge_undo_area,1

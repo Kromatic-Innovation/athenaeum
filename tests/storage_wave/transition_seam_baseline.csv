@@ -1,6 +1,4 @@
 module,function,item,count
-_cmd_access,_reindex_after_migrate,param:store,1
-_cmd_access,_reindex_after_migrate,resolve_store_arg,1
 _cmd_curate,_wiki_reader,resolve_store_arg,1
 _cmd_doctor,cmd_doctor,as_store,1
 _cmd_drain,cmd_drain,resolve_store_arg,2
@@ -12,12 +10,8 @@ _cmd_lifecycle,cmd_init,as_store,1
 _cmd_lifecycle,cmd_spend,as_store,1
 _cmd_merges,_cmd_propose_fold,resolve_store_arg,1
 _cmd_merges,_cmd_recompare,as_store,1
-_cmd_pending,_resolve_fold_question,param:store,1
-_cmd_pending,_resolve_fold_question,resolve_store_arg,1
 _cmd_query,cmd_query_topics,resolve_store_arg,1
 _cmd_query,cmd_recall,as_store,1
-_cmd_quiesce,_read_on_disk_holder,param:store,1
-_cmd_quiesce,_read_on_disk_holder,resolve_store_arg,1
 _cmd_repair,_cmd_repair_backfill_sources,as_store,1
 _cmd_repair,_repair_wiki_store,resolve_store_arg,2
 _cmd_run,cmd_run,as_store,7
@@ -28,12 +22,6 @@ _cmd_storage,_cmd_storage_status,as_store,1
 _cmd_surface_divergence,cmd_surface_divergence,resolve_store_arg,1
 access.predicate,can,param:store,1
 access.predicate,can,resolve_store_arg,1
-access.principals,load_configured_principals,param:store,1
-access.principals,load_configured_principals,resolve_store_arg,1
-access.writers,registry_members,param:store,1
-access.writers,registry_members,resolve_store_arg,1
-access.writers,store_root_for,param:store,1
-access.writers,store_root_for,resolve_store_arg,1
 answers,ingest_answers,as_store,1
 answers,ingest_answers,resolve_store_arg,1
 batch,collect_pending_batches,as_store,1
