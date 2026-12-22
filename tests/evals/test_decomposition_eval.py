@@ -40,7 +40,6 @@ from typing import Any
 import pytest
 
 from athenaeum.models import RawFile, TokenUsage
-from athenaeum.storage import as_store
 from athenaeum.tiers import tier2_classify
 from tests.evals.decomposition import Case, load_cases, materialize
 from tests.evals.harness import (
@@ -112,6 +111,7 @@ def test_decomposed_hub_keeps_facet_intake_off_a_new_page(
     eval_session: Any,
     _live_ready: None,
     content_reader,
+    open_test_store,
 ) -> None:
     """Case D, against a real classify call. See the module docstring."""
     case = _case()
@@ -139,7 +139,7 @@ def test_decomposed_hub_keeps_facet_intake_off_a_new_page(
         list(case.page.tags),
         [case.page.access],
         client,
-        store=as_store(wiki.parent),
+        store=open_test_store(wiki.parent),
         usage=usage,
     )
 

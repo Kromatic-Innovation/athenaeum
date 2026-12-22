@@ -17,7 +17,6 @@ import pytest
 from athenaeum import config as cfg
 from athenaeum import doctor, librarian, spend
 from athenaeum.status import status
-from athenaeum.storage import resolve_store_arg
 
 
 def _store(root: Path) -> Any:
@@ -65,8 +64,8 @@ class TestDoctorWarnsOnUnusableValue:
 
 
 class TestManifestHeaderKeys:
-    def test_header_names_the_resolvers_keys(self, tmp_path: Path) -> None:
-        res = resolve_store_arg(tmp_path, "wiki_root")
+    def test_header_names_the_resolvers_keys(self, tmp_path: Path, open_test_store) -> None:
+        res = open_test_store.for_directory(tmp_path / "wiki")
         path = librarian._write_deferred_manifest(
             res.store, [], api_calls=0, budget=0, reason="spend-ceiling", location=res.location
         )

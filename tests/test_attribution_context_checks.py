@@ -18,7 +18,6 @@ import pytest
 
 from athenaeum import pii, pii_attribution
 from athenaeum.models import render_frontmatter
-from athenaeum.storage import as_store
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -57,12 +56,12 @@ def _write_contact_record(
 
 
 def _context(
-    tmp_path: Path, *, config: dict[str, object] | None = None
+    open_test_store, tmp_path: Path, *, config: dict[str, object] | None = None
 ) -> pii_attribution.AttributionContext:
     knowledge = tmp_path / "knowledge"
     (knowledge / "wiki").mkdir(parents=True, exist_ok=True)
     cfg = config if config is not None else EXCLUDED_CONFIG
-    return pii_attribution.build_attribution_context(as_store(knowledge), cfg)
+    return pii_attribution.build_attribution_context(open_test_store(knowledge), cfg)
 
 
 def _write_source(tmp_path: Path, text: str, name: str = "raw-source.md") -> str:
@@ -77,7 +76,11 @@ def _write_source(tmp_path: Path, text: str, name: str = "raw-source.md") -> str
 
 
 class TestC1InlineElsewhere:
-    def test_fires_when_value_inline_on_another_uids_page_body(self, tmp_path: Path) -> None:
+    def test_fires_when_value_inline_on_another_uids_page_body(
+        self,
+        open_test_store,
+        tmp_path: Path,
+    ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(
@@ -86,7 +89,9 @@ class TestC1InlineElsewhere:
             name="Other Holder",
             body="Reach out via inline-c1@example.org for questions.\n",
         )
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "inline-c1@example.org",
             target_uid="uid-target",
@@ -103,7 +108,7 @@ class TestC1InlineElsewhere:
         assert c1 and c1[0].uids == ("uid-holder",)
         assert "uid-holder" in verdict.candidates
 
-    def test_does_not_fire_on_the_targets_own_page(self, tmp_path: Path) -> None:
+    def test_does_not_fire_on_the_targets_own_page(self, open_test_store, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(
@@ -112,7 +117,9 @@ class TestC1InlineElsewhere:
             name="Target Person",
             body="Reach out via inline-own@example.org for questions.\n",
         )
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "inline-own@example.org",
             target_uid="uid-target",
@@ -127,7 +134,7 @@ class TestC1InlineElsewhere:
         )
 
     def test_both_indexes_are_built_once_per_context_not_once_per_call(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, open_test_store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Design §5.1: the per-run index is "built once ... never a
         per-token search". Counts actual invocations of the builder rather
@@ -145,7 +152,9 @@ class TestC1InlineElsewhere:
 
         monkeypatch.setattr(pii_attribution, "_build_child_c_indexes", counting_builder)
 
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         assert len(calls) == 1
 
         for value in ("x2@example.org", "unrelated-1@example.org", "unrelated-2@example.org"):
@@ -161,7 +170,7 @@ class TestC1InlineElsewhere:
         assert len(calls) == 1
 
     def test_memoized_across_contexts_sharing_the_same_entity_index_object(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, open_test_store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
     ) -> None:
         """PR review finding (issue athenaeum#2258): several callers build a
         NEW ``AttributionContext`` per record/batch-file but pass in an
@@ -192,13 +201,13 @@ class TestC1InlineElsewhere:
 
         shared_index = load_entity_index(wiki_root, reader=content_reader)
         pii_attribution.build_attribution_context(
-            as_store(knowledge), EXCLUDED_CONFIG, entity_index=shared_index
+            open_test_store(knowledge), EXCLUDED_CONFIG, entity_index=shared_index
         )
         assert len(calls) == 1
 
         # Same EntityIndex OBJECT again -> cache hit, no second real build.
         pii_attribution.build_attribution_context(
-            as_store(knowledge), EXCLUDED_CONFIG, entity_index=shared_index
+            open_test_store(knowledge), EXCLUDED_CONFIG, entity_index=shared_index
         )
         assert len(calls) == 1
 
@@ -206,7 +215,7 @@ class TestC1InlineElsewhere:
         # -> cache miss, a second real build.
         fresh_index = load_entity_index(wiki_root, reader=content_reader)
         pii_attribution.build_attribution_context(
-            as_store(knowledge), EXCLUDED_CONFIG, entity_index=fresh_index
+            open_test_store(knowledge), EXCLUDED_CONFIG, entity_index=fresh_index
         )
         assert len(calls) == 2
 
@@ -257,11 +266,18 @@ class TestC2LocalPartNamesSomeoneElse:
         ["nperson", "namesake.person", "namesakeperson"],
         ids=["flast", "first.last", "firstlast"],
     )
-    def test_fires_on_each_abbreviated_form(self, tmp_path: Path, local_part: str) -> None:
+    def test_fires_on_each_abbreviated_form(
+        self,
+        open_test_store,
+        tmp_path: Path,
+        local_part: str,
+    ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Person")
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             f"{local_part}@example.org",
             target_uid="uid-target",
@@ -279,11 +295,13 @@ class TestC2LocalPartNamesSomeoneElse:
         ]
         assert c2 and c2[0].uids == ("uid-namesake",)
 
-    def test_fires_on_full_name_form(self, tmp_path: Path) -> None:
+    def test_fires_on_full_name_form(self, open_test_store, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Quincy Person")
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "namesakequincyperson@example.org",
             target_uid="uid-target",
@@ -297,11 +315,13 @@ class TestC2LocalPartNamesSomeoneElse:
             c.check_id == pii_attribution.CHECK_C2_LOCAL_PART_NAMES_OTHER for c in verdict.checks
         )
 
-    def test_first_name_only_never_fires(self, tmp_path: Path) -> None:
+    def test_first_name_only_never_fires(self, open_test_store, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Person")
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "namesake@example.org",
             target_uid="uid-target",
@@ -316,11 +336,13 @@ class TestC2LocalPartNamesSomeoneElse:
         )
         assert verdict.disposition == pii_attribution.DISPOSITION_PASS
 
-    def test_local_part_with_no_name_signal_passes(self, tmp_path: Path) -> None:
+    def test_local_part_with_no_name_signal_passes(self, open_test_store, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Person")
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "random-token-9@example.org",
             target_uid="uid-target",
@@ -332,7 +354,7 @@ class TestC2LocalPartNamesSomeoneElse:
         )
         assert verdict.disposition == pii_attribution.DISPOSITION_PASS
 
-    def test_matches_target_and_someone_else_passes(self, tmp_path: Path) -> None:
+    def test_matches_target_and_someone_else_passes(self, open_test_store, tmp_path: Path) -> None:
         """Issue AC: "a local part matching BOTH the target and someone
         else" — two different ``uid``s whose name forms collide on the same
         local part — passes, because the target's own match is among them."""
@@ -340,7 +362,9 @@ class TestC2LocalPartNamesSomeoneElse:
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-target", name="Jordan Smith")
         _write_page(wiki_root, uid="uid-other", name="Jordan Smith")
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "jsmith@example.org",
             target_uid="uid-target",
@@ -354,13 +378,15 @@ class TestC2LocalPartNamesSomeoneElse:
             c.check_id == pii_attribution.CHECK_C2_LOCAL_PART_NAMES_OTHER for c in verdict.checks
         )
 
-    def test_inert_for_a_phone_value(self, tmp_path: Path) -> None:
+    def test_inert_for_a_phone_value(self, open_test_store, tmp_path: Path) -> None:
         """No ``@`` means no local part — C2 must stay inert rather than
         treating the whole phone digit string as a "local part"."""
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Person")
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "+1-555-0199",
             target_uid="uid-target",
@@ -376,12 +402,12 @@ class TestC2LocalPartNamesSomeoneElse:
 
 
 class TestC3SourceContext:
-    def test_label_hit(self, tmp_path: Path) -> None:
+    def test_label_hit(self, open_test_store, tmp_path: Path) -> None:
         source = _write_source(
             tmp_path,
             "Referred by Alex Example. Reach them at suspect-c3a@example.org for details.\n",
         )
-        context = _context(tmp_path)
+        context = _context(open_test_store, tmp_path)
         verdict = pii_attribution.check_contact_attribution(
             "suspect-c3a@example.org",
             target_uid="uid-target",
@@ -395,7 +421,7 @@ class TestC3SourceContext:
         c3 = [c for c in verdict.checks if c.check_id == pii_attribution.CHECK_C3_SOURCE_CONTEXT]
         assert c3 and c3[0].label == "label:referred by"
 
-    def test_name_proximity_hit(self, tmp_path: Path) -> None:
+    def test_name_proximity_hit(self, open_test_store, tmp_path: Path) -> None:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-colleague", name="Robin Colleague")
@@ -403,7 +429,9 @@ class TestC3SourceContext:
             tmp_path,
             "Chatting with Robin Colleague earlier, reach suspect-c3b@example.org for the file.\n",
         )
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "suspect-c3b@example.org",
             target_uid="uid-target",
@@ -418,7 +446,11 @@ class TestC3SourceContext:
         assert c3 and c3[0].label == "name-proximity"
         assert c3[0].uids == ("uid-colleague",)
 
-    def test_name_proximity_excludes_the_targets_own_name(self, tmp_path: Path) -> None:
+    def test_name_proximity_excludes_the_targets_own_name(
+        self,
+        open_test_store,
+        tmp_path: Path,
+    ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-target", name="Target Person")
@@ -426,7 +458,9 @@ class TestC3SourceContext:
             tmp_path,
             "Target Person asked us to note suspect-c3e@example.org for the file.\n",
         )
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "suspect-c3e@example.org",
             target_uid="uid-target",
@@ -440,9 +474,9 @@ class TestC3SourceContext:
             c.check_id == pii_attribution.CHECK_C3_SOURCE_CONTEXT for c in verdict.checks
         )
 
-    def test_value_absent_fires(self, tmp_path: Path) -> None:
+    def test_value_absent_fires(self, open_test_store, tmp_path: Path) -> None:
         source = _write_source(tmp_path, "Nothing relevant to contacts in this note.\n")
-        context = _context(tmp_path)
+        context = _context(open_test_store, tmp_path)
         verdict = pii_attribution.check_contact_attribution(
             "missing-c3c@example.org",
             target_uid="uid-target",
@@ -456,8 +490,8 @@ class TestC3SourceContext:
         c3 = [c for c in verdict.checks if c.check_id == pii_attribution.CHECK_C3_SOURCE_CONTEXT]
         assert c3 and c3[0].label == "value-absent"
 
-    def test_source_missing_does_not_fire(self, tmp_path: Path) -> None:
-        context = _context(tmp_path)
+    def test_source_missing_does_not_fire(self, open_test_store, tmp_path: Path) -> None:
+        context = _context(open_test_store, tmp_path)
         verdict = pii_attribution.check_contact_attribution(
             "nosource-c3d@example.org",
             target_uid="uid-target",
@@ -472,8 +506,8 @@ class TestC3SourceContext:
             c.check_id == pii_attribution.CHECK_C3_SOURCE_CONTEXT for c in verdict.checks
         )
 
-    def test_no_source_ref_at_all_does_not_fire(self, tmp_path: Path) -> None:
-        context = _context(tmp_path)
+    def test_no_source_ref_at_all_does_not_fire(self, open_test_store, tmp_path: Path) -> None:
+        context = _context(open_test_store, tmp_path)
         verdict = pii_attribution.check_contact_attribution(
             "nosourceref@example.org",
             target_uid="uid-target",
@@ -485,12 +519,12 @@ class TestC3SourceContext:
         )
         assert verdict.disposition == pii_attribution.DISPOSITION_PASS
 
-    def test_quoted_block_from_label_fires(self, tmp_path: Path) -> None:
+    def test_quoted_block_from_label_fires(self, open_test_store, tmp_path: Path) -> None:
         source = _write_source(
             tmp_path,
             "See note below.\n\n> From: suspect-c3f@example.org\n> Subject: intro\n",
         )
-        context = _context(tmp_path)
+        context = _context(open_test_store, tmp_path)
         verdict = pii_attribution.check_contact_attribution(
             "suspect-c3f@example.org",
             target_uid="uid-target",
@@ -503,12 +537,16 @@ class TestC3SourceContext:
         c3 = [c for c in verdict.checks if c.check_id == pii_attribution.CHECK_C3_SOURCE_CONTEXT]
         assert c3 and c3[0].label == f"label:{pii_attribution.QUOTED_BLOCK_LABEL}"
 
-    def test_bare_from_outside_a_quoted_block_is_not_a_label_hit(self, tmp_path: Path) -> None:
+    def test_bare_from_outside_a_quoted_block_is_not_a_label_hit(
+        self,
+        open_test_store,
+        tmp_path: Path,
+    ) -> None:
         source = _write_source(
             tmp_path,
             "Notes from: an onboarding call. Contact plainvalue-c3g@example.org directly.\n",
         )
-        context = _context(tmp_path)
+        context = _context(open_test_store, tmp_path)
         verdict = pii_attribution.check_contact_attribution(
             "plainvalue-c3g@example.org",
             target_uid="uid-target",
@@ -520,11 +558,11 @@ class TestC3SourceContext:
         )
         assert verdict.disposition == pii_attribution.DISPOSITION_PASS
 
-    def test_source_ref_as_dict_with_path_key(self, tmp_path: Path) -> None:
+    def test_source_ref_as_dict_with_path_key(self, open_test_store, tmp_path: Path) -> None:
         source = _write_source(
             tmp_path, "cc suspect-c3h@example.org on all replies please.\n"
         )
-        context = _context(tmp_path)
+        context = _context(open_test_store, tmp_path)
         verdict = pii_attribution.check_contact_attribution(
             "suspect-c3h@example.org",
             target_uid="uid-target",
@@ -538,7 +576,7 @@ class TestC3SourceContext:
         assert c3 and c3[0].label == "label:cc"
 
     def test_self_citation_guard_suppresses_a_hit_on_the_targets_own_page(
-        self, tmp_path: Path
+        self, open_test_store, tmp_path: Path
     ) -> None:
         """Positive control: a label sits well within range of the value,
         but *source_ref* is the TARGET's own entity page — C3 must not
@@ -551,7 +589,9 @@ class TestC3SourceContext:
             name="Target Person",
             body="Referred by Alex Example. Reach them at selfcite-c3i@example.org directly.\n",
         )
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "selfcite-c3i@example.org",
             target_uid="uid-target",
@@ -566,7 +606,11 @@ class TestC3SourceContext:
         )
         assert verdict.disposition == pii_attribution.DISPOSITION_PASS
 
-    def test_guard_is_narrow_a_different_uids_page_still_fires(self, tmp_path: Path) -> None:
+    def test_guard_is_narrow_a_different_uids_page_still_fires(
+        self,
+        open_test_store,
+        tmp_path: Path,
+    ) -> None:
         """Negative control: the SAME shape (a label in range, source_ref a
         wiki page), but the page belongs to a DIFFERENT uid than the
         target — this must still fire normally, proving the guard above is
@@ -579,7 +623,9 @@ class TestC3SourceContext:
             name="Other Person",
             body="Referred by Alex Example. Reach them at othercite-c3j@example.org directly.\n",
         )
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "othercite-c3j@example.org",
             target_uid="uid-target",
@@ -594,15 +640,21 @@ class TestC3SourceContext:
 
 
 class TestOrderingAndCompleteness:
-    def test_c_checks_run_after_d_checks_and_evidence_is_complete(self, tmp_path: Path) -> None:
+    def test_c_checks_run_after_d_checks_and_evidence_is_complete(
+        self,
+        open_test_store,
+        tmp_path: Path,
+    ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Namesake Person")
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         _write_contact_record(
             contacts, "uid-namesake.md", uid="uid-namesake", emails=["nperson@example.org"]
         )
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "nperson@example.org",
             target_uid="uid-target",
@@ -623,7 +675,11 @@ class TestOrderingAndCompleteness:
         assert max(d_positions) < min(c_positions)
         assert "uid-namesake" in verdict.candidates
 
-    def test_evidence_never_carries_the_raw_value_for_c_checks(self, tmp_path: Path) -> None:
+    def test_evidence_never_carries_the_raw_value_for_c_checks(
+        self,
+        open_test_store,
+        tmp_path: Path,
+    ) -> None:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(
@@ -632,7 +688,9 @@ class TestOrderingAndCompleteness:
             name="Carrier Person",
             body="carrier-evidence@example.org appears here too.\n",
         )
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         verdict = pii_attribution.check_contact_attribution(
             "carrier-evidence@example.org",
             target_uid="uid-target",
@@ -650,7 +708,11 @@ class TestOrderingAndCompleteness:
             for uid in check.uids:
                 assert "carrier-evidence@example.org" not in uid
 
-    def test_a_c_check_row_lands_in_the_attribution_log(self, tmp_path: Path) -> None:
+    def test_a_c_check_row_lands_in_the_attribution_log(
+        self,
+        open_test_store,
+        tmp_path: Path,
+    ) -> None:
         """Issue AC: "one fixture run shows C-check rows in the attribution
         log" — not just evidence on the in-memory verdict."""
         import json
@@ -658,7 +720,9 @@ class TestOrderingAndCompleteness:
         knowledge = tmp_path / "knowledge"
         wiki_root = knowledge / "wiki"
         _write_page(wiki_root, uid="uid-namesake", name="Logrow Person")
-        context = pii_attribution.build_attribution_context(as_store(knowledge), EXCLUDED_CONFIG)
+        context = pii_attribution.build_attribution_context(
+            open_test_store(knowledge), EXCLUDED_CONFIG
+        )
         pii_attribution.check_contact_attribution(
             "lperson@example.org",
             target_uid="uid-target",

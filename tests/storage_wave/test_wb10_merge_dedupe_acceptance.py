@@ -343,13 +343,13 @@ def test_rewrite_references_that_never_settles_raises_and_writes_nothing(
 
 
 def test_a_storage_refusal_on_a_ledger_append_is_not_swallowed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
 ) -> None:
     """``AccessDenied`` is a ``PermissionError``: the ledger writers' "never raises on an
     I/O failure" contract must not turn it into a ``False`` return."""
     from athenaeum.entity_rename import record_rename_provenance
     from athenaeum.provenance import record_merge_provenance
-    from athenaeum.storage import AccessDenied, as_store, wiki_dir
+    from athenaeum.storage import AccessDenied, wiki_dir
 
     def refuse(self: Any, name: str, *args: Any, **kwargs: Any) -> Any:
         raise AccessDenied("put", "wiki", "refused for the test")
@@ -362,7 +362,7 @@ def test_a_storage_refusal_on_a_ledger_append_is_not_swallowed(
         )
     with pytest.raises(AccessDenied):
         record_rename_provenance(
-            as_store(tmp_path), uid="u", old_name="a", new_name="b", by="tester", reason=""
+            open_test_store(tmp_path), uid="u", old_name="a", new_name="b", by="tester", reason=""
         )
 
 

@@ -41,7 +41,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import process_one
 from athenaeum.models import TokenUsage, parse_frontmatter
@@ -154,7 +153,9 @@ def test_observations_carry_the_planted_answer_tokens() -> None:
     )
 
 
-def test_raw_observation_round_trip_survives_compile_wiring(tmp_path: Path, content_reader) -> None:
+def test_raw_observation_round_trip_survives_compile_wiring(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     """page -> observations -> librarian (scripted client) -> page whose
     answer_tokens survive. See module docstring for exactly what this does
     and does not establish."""
@@ -166,7 +167,7 @@ def test_raw_observation_round_trip_survives_compile_wiring(tmp_path: Path, cont
     from tests.evals.corpus import ObservationStream
 
     ObservationStream(observations=observations).materialize(stream_root)
-    raws = discover_raw_files(storage.as_store(stream_root), reader=content_reader)
+    raws = discover_raw_files(open_test_store(stream_root), reader=content_reader)
     assert len(raws) == len(observations), "materialized stream is not fully discoverable"
 
     by_body = {obs.body: obs for obs in observations}

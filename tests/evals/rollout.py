@@ -164,6 +164,7 @@ from tests.evals.containment import GridCell, SpendCeilingExceededError, build_g
 from tests.evals.corpus import Corpus, Observation, Probe, build_corpus
 from tests.evals.harness import EvalSession, build_live_client
 from tests.op_isolation import install_sentinel_op
+from tests.store_support import scratch_store
 
 # ---------------------------------------------------------------------------
 # Arms
@@ -2284,6 +2285,9 @@ def build_push_sections_context(
     never raises.
     """
     backend = get_backend(search_backend)
+    # Path form on purpose: ``cache_dir`` is ``materialize_root / "cache"``, inside the
+    # store root, and a real store refuses a machine-local kind inside its own root
+    # (athenaeum#4117).
     hits = backend.query(query, cache_dir, n=top_k, wiki_store=as_store(wiki_root.parent))
 
     blocks: list[str] = []
@@ -3046,7 +3050,8 @@ def _entity_classes_str_for(wiki_root: Path) -> str:
     ``_entity_classes_str``), so the api-mode tool's ``type`` parameter
     description names the actual classes this materialized corpus declares,
     not a placeholder."""
-    declared = sorted(declared_entity_classes(as_store(wiki_root.parent)))
+    with scratch_store(wiki_root.parent) as store:
+        declared = sorted(declared_entity_classes(store))
     return ", ".join(declared) if declared else "(none yet)"
 
 
@@ -4887,6 +4892,10 @@ def run_probe_all_arms(
     cache_dir = materialize_root / "cache"
     hook_home = materialize_root / "hook_home"
     if search_backend != "keyword":
+        # Not a real store: ``cache_dir`` is ``materialize_root / "cache"``, inside the
+        # store root, and a real store refuses a machine-local kind (the vector write
+        # lock) inside its own root (LocalRefusal). tests/evals/test_rollout.py asserts
+        # the ``tmp_path / "cache"`` layout, so it stays a path form here (athenaeum#4117).
         get_backend(search_backend).build_index(as_store(wiki_root.parent), cache_dir)
         # Issue athenaeum#1816: production keeps ONE cache dir backing BOTH
         # backends (see tests/evals/test_recall_covers_grep.py's

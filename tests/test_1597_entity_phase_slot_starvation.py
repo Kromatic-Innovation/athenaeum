@@ -73,7 +73,6 @@ import pytest
 
 from athenaeum.librarian import run
 from athenaeum.status import format_status, status
-from athenaeum.storage import as_store
 from athenaeum.stuck_ledger import STUCK_MANIFEST_NAME
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
@@ -346,8 +345,9 @@ class TestStuckBacklogWarningOnStatus:
         return root
 
     def test_a_backlog_dominated_by_a_permanent_refusal_is_surfaced(
-        self, tmp_path: Path, content_reader
-    ) -> None:
+        self, tmp_path: Path, content_reader,
+        open_test_store
+) -> None:
         # 30 of 31 pending raw files are permanently held (97%, above the 90%
         # alert ratio) — the live shape (355/358 = 99%), scaled down.
         root = self._seed_status_knowledge(
@@ -358,7 +358,7 @@ class TestStuckBacklogWarningOnStatus:
             content_reader=content_reader,
         )
 
-        info = status(as_store(root))
+        info = status(open_test_store(root))
 
         assert info["stuck_backlog_warning"] is not None
         warning = info["stuck_backlog_warning"]
@@ -374,8 +374,9 @@ class TestStuckBacklogWarningOnStatus:
         assert "30/31" in rendered
 
     def test_a_backlog_with_healthy_headroom_is_not_alarmed(
-        self, tmp_path: Path, content_reader
-    ) -> None:
+        self, tmp_path: Path, content_reader,
+        open_test_store
+) -> None:
         # Only 3 of 10 pending files are stuck (30%, below the 90% ratio) --
         # a genuine backlog awaiting capacity, not a starved one.
         root = self._seed_status_knowledge(
@@ -386,15 +387,16 @@ class TestStuckBacklogWarningOnStatus:
             content_reader=content_reader,
         )
 
-        info = status(as_store(root))
+        info = status(open_test_store(root))
 
         assert info["stuck_backlog_warning"] is None
         rendered = format_status(info)
         assert "entity phase starved" not in rendered
 
     def test_dominant_error_is_correctly_identified_among_two(
-        self, tmp_path: Path, content_reader
-    ) -> None:
+        self, tmp_path: Path, content_reader,
+        open_test_store
+) -> None:
         # AC4: BadRequestError and ProviderRefusalError coexist in the
         # live ledger. The WARNING must name whichever dominates, not
         # whichever sorts first / was written last.
@@ -428,7 +430,7 @@ class TestStuckBacklogWarningOnStatus:
             content_reader=content_reader,
         )
 
-        info = status(as_store(root))
+        info = status(open_test_store(root))
 
         warning = info["stuck_backlog_warning"]
         assert warning is not None
@@ -439,8 +441,9 @@ class TestStuckBacklogWarningOnStatus:
         assert warning["held"] == 35
 
     def test_fixture_ledger_shape_reproduces_the_live_ratio(
-        self, tmp_path: Path, content_reader
-    ) -> None:
+        self, tmp_path: Path, content_reader,
+        open_test_store
+) -> None:
         # Drops the committed fixture (a scrubbed, proportionally-scaled copy
         # of the live wiki/_stuck_files.json) directly into a knowledge root
         # and confirms `status` reads it exactly as it would in production.
@@ -483,7 +486,7 @@ class TestStuckBacklogWarningOnStatus:
             encoding="utf-8",
         )
 
-        info = status(as_store(root))
+        info = status(open_test_store(root))
 
         warning = info["stuck_backlog_warning"]
         assert warning is not None
