@@ -40,7 +40,6 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +47,7 @@ import athenaeum_witness
 import pytest
 
 from athenaeum import witness_readout
-from athenaeum.storage import as_store
+from athenaeum.storage.facade import StorageFacade
 from athenaeum.transcript_receipts import ReceiptEntry, append_receipt
 from athenaeum.witness_attestation import MISS_REASONS
 from athenaeum.witness_readout import (
@@ -121,7 +120,7 @@ class _HeldLock:
 
 
 def _receipt(
-    wiki: Path,
+    store: StorageFacade,
     *,
     digest: str,
     channel: str = "user-stated",
@@ -150,7 +149,7 @@ def _receipt(
         transcript_origin=transcript_origin,
         transcript_entrypoint=transcript_entrypoint,
     )
-    append_receipt(as_store(wiki.parent), entry, lock=_HeldLock())
+    append_receipt(store, entry, lock=_HeldLock())
     return entry
 
 
@@ -264,40 +263,30 @@ def _hook_errors(cache_dir: Path, *names: str, torn: bool = False) -> None:
 
 
 @pytest.fixture
-def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store: Any) -> dict[str, Any]:
     """``{knowledge, wiki, store, witness, cache}``, every path under ``tmp_path``.
 
     Both env overrides are set so neither the witness ledger nor the cache
     dir can reach a real machine path — and so no absolute home-directory
     literal is ever written into this file (``public-safe-lint``).
 
-    ``store`` is a files-backed store over ``knowledge``, opened as the ``store`` fixture
-    opens one (athenaeum#3919); the witness and cache directories stay beside it, outside
-    the store.
+    ``store`` is a files-backed store over ``knowledge``, opened by the
+    ``open_test_store`` fixture (athenaeum#3919, athenaeum#4116); the witness and cache
+    directories stay beside it, outside the store.
     """
-    from athenaeum import storage
-    from athenaeum.request_context import RequestContext
-
     knowledge = tmp_path / "knowledge"
     wiki = knowledge / "wiki"
     witness = tmp_path / "witness"
     cache = tmp_path / "cache"
     monkeypatch.setenv("ATHENAEUM_WITNESS_DIR", str(witness))
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
-    with storage.acting_as(RequestContext.system("cli")):
-        facade = storage.open_facade({"storage": {"history": "none"}}, knowledge, create=True)
-        try:
-            yield {
-                "knowledge": knowledge,
-                "wiki": wiki,
-                "store": facade,
-                "witness": witness,
-                "cache": cache,
-            }
-        finally:
-            close = getattr(facade, "close", None)
-            if callable(close):
-                close()
+    return {
+        "knowledge": knowledge,
+        "wiki": wiki,
+        "store": open_test_store(knowledge),
+        "witness": witness,
+        "cache": cache,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -308,17 +297,17 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str,
 class TestEveryMissReason:
     def _ledger(self, world: dict[str, Any]) -> None:
         for n, reason in enumerate(EVERY_REASON):
-            _receipt(world["wiki"], digest=_digest(n), witness_miss=reason)
+            _receipt(world["store"], digest=_digest(n), witness_miss=reason)
         # Two hits, one per witness_tag, so the tag split is non-trivial.
         _receipt(
-            world["wiki"],
+            world["store"],
             digest=_digest(90),
             channel="witnessed",
             witness_tag="typed",
             witness_ref="pw-0123456789abcdef:4",
         )
         _receipt(
-            world["wiki"],
+            world["store"],
             digest=_digest(91),
             channel="witnessed",
             witness_tag="slash-args",
@@ -443,7 +432,7 @@ class TestStrengthMismatchPartitionsFromMiss:
 
     def _mismatch_receipt(self, world: dict[str, Any]) -> None:
         _receipt(
-            world["wiki"],
+            world["store"],
             digest=_digest(1),
             channel="witnessed",
             witness_tag="typed",
@@ -521,13 +510,13 @@ class TestExitCode:
         self, world: dict[str, Any], capsys: pytest.CaptureFixture[str]
     ) -> None:
         _receipt(
-            world["wiki"],
+            world["store"],
             digest=_digest(1),
             channel="witnessed",
             witness_tag="typed",
             witness_ref="pw-0123456789abcdef:1",
         )
-        _receipt(world["wiki"], digest=_digest(2), witness_miss="flag-off")
+        _receipt(world["store"], digest=_digest(2), witness_miss="flag-off")
         _ended_session_with_deficit(world["witness"], session="s-clean", unwitnessed=0, witnessed=4)
         assert self._run(world, capsys) == 0
 
@@ -536,7 +525,7 @@ class TestExitCode:
     ) -> None:
         from athenaeum._cmd_receipts import INCIDENT_EXIT
 
-        _receipt(world["wiki"], digest=_digest(1), witness_miss="no-entry")
+        _receipt(world["store"], digest=_digest(1), witness_miss="no-entry")
         assert self._run(world, capsys) == INCIDENT_EXIT
 
     def test_a_single_hook_error_exits_the_incident_code(
@@ -544,7 +533,7 @@ class TestExitCode:
     ) -> None:
         from athenaeum._cmd_receipts import INCIDENT_EXIT
 
-        _receipt(world["wiki"], digest=_digest(1), witness_miss="flag-off")
+        _receipt(world["store"], digest=_digest(1), witness_miss="flag-off")
         _hook_errors(world["cache"], "OSError")
         assert self._run(world, capsys) == INCIDENT_EXIT
 
@@ -553,7 +542,7 @@ class TestExitCode:
     ) -> None:
         from athenaeum._cmd_receipts import INCIDENT_EXIT
 
-        _receipt(world["wiki"], digest=_digest(1), witness_miss="flag-off")
+        _receipt(world["store"], digest=_digest(1), witness_miss="flag-off")
         _ended_session_with_deficit(world["witness"], session="s-short", unwitnessed=2)
         assert self._run(world, capsys) == INCIDENT_EXIT
 
@@ -577,9 +566,9 @@ class TestExitCode:
 class TestNoPlaintext:
     def test_neither_rendering_contains_a_64_hex_run(self, world: dict[str, Any]) -> None:
         for n, reason in enumerate(EVERY_REASON):
-            _receipt(world["wiki"], digest=_digest(n), witness_miss=reason)
+            _receipt(world["store"], digest=_digest(n), witness_miss=reason)
         _receipt(
-            world["wiki"],
+            world["store"],
             digest=_digest(50),
             channel="witnessed",
             witness_tag="typed",
@@ -606,7 +595,7 @@ class TestNoPlaintext:
     def test_no_claim_text_field_exists_on_the_summary(self, world: dict[str, Any]) -> None:
         """Structural: the JSON shape has no text-bearing key at all, so a
         future field cannot leak plaintext without failing this test."""
-        _receipt(world["wiki"], digest=_digest(1), witness_miss="no-entry")
+        _receipt(world["store"], digest=_digest(1), witness_miss="no-entry")
         payload = build_readout(
             world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         ).to_dict()
@@ -622,7 +611,7 @@ class TestNoPlaintext:
 class TestLikelyFalseNegative:
     def test_human_origin_and_cli_entrypoint_is_flagged(self, world: dict[str, Any]) -> None:
         _receipt(
-            world["wiki"],
+            world["store"],
             digest=_digest(1),
             witness_miss="digest-mismatch",
             witness_ref="pw-0123456789abcdef:7",
@@ -656,7 +645,7 @@ class TestLikelyFalseNegative:
         """Pinned in the negative direction too: the flag is an AND over two
         fields, and a receipt written before schema v2 carries neither."""
         _receipt(
-            world["wiki"],
+            world["store"],
             digest=_digest(2),
             witness_miss="digest-mismatch",
             transcript_origin=origin,
@@ -704,7 +693,7 @@ class TestNightly:
         # Five provenance misses, two hook-error classes, one deficit: eight
         # incidents in three classes. One WARNING per CLASS is the AC.
         for n in range(5):
-            _receipt(world["wiki"], digest=_digest(n), witness_miss="no-entry")
+            _receipt(world["store"], digest=_digest(n), witness_miss="no-entry")
         _hook_errors(world["cache"], "OSError", "OSError", "RuntimeError")
         _ended_session_with_deficit(world["witness"], session="s-short", unwitnessed=4)
 
@@ -728,7 +717,7 @@ class TestNightly:
     ) -> None:
         from athenaeum.librarian import _maybe_run_nightly_witness_readout
 
-        _receipt(world["wiki"], digest=_digest(1), witness_miss="flag-off")
+        _receipt(world["store"], digest=_digest(1), witness_miss="flag-off")
         monkeypatch.setenv("ATHENAEUM_WITNESS_ATTESTATION_ENABLED", "1")
         with caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
             _maybe_run_nightly_witness_readout(_FakeCtx(world["wiki"]))
@@ -742,7 +731,7 @@ class TestNightly:
     ) -> None:
         from athenaeum.librarian import _maybe_run_nightly_witness_readout
 
-        _receipt(world["wiki"], digest=_digest(1), witness_miss="no-entry")
+        _receipt(world["store"], digest=_digest(1), witness_miss="no-entry")
         monkeypatch.delenv("ATHENAEUM_WITNESS_ATTESTATION_ENABLED", raising=False)
         with caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
             _maybe_run_nightly_witness_readout(_FakeCtx(world["wiki"]))
@@ -989,8 +978,8 @@ class TestWitnessSide:
     def test_since_filters_receipts_witness_lines_and_hook_errors(
         self, world: dict[str, Any]
     ) -> None:
-        _receipt(world["wiki"], digest=_digest(1), witness_miss="no-entry", month="2026-08")
-        _receipt(world["wiki"], digest=_digest(2), witness_miss="no-entry", month=MONTH)
+        _receipt(world["store"], digest=_digest(1), witness_miss="no-entry", month="2026-08")
+        _receipt(world["store"], digest=_digest(2), witness_miss="no-entry", month=MONTH)
         _hook_errors(world["cache"], "OSError")
         _ended_session_with_deficit(world["witness"], session="s-a", unwitnessed=2)
 
@@ -1066,9 +1055,9 @@ class TestSupersededReceipts:
         from athenaeum.cli import main
 
         # One memory, two lines: the miss, then the witnessed hit.
-        _receipt(world["wiki"], digest=_digest(1), witness_miss="no-entry", day=9)
+        _receipt(world["store"], digest=_digest(1), witness_miss="no-entry", day=9)
         _receipt(
-            world["wiki"],
+            world["store"],
             digest=_digest(1),
             channel="witnessed",
             witness_tag="typed",
@@ -1094,14 +1083,14 @@ class TestSupersededReceipts:
         """The other direction, so the collapse cannot silently swallow a
         live miss: a witnessed line SUPERSEDED by a later miss still fires."""
         _receipt(
-            world["wiki"],
+            world["store"],
             digest=_digest(2),
             channel="witnessed",
             witness_tag="typed",
             witness_ref="pw-0123456789abcdef:3",
             day=9,
         )
-        _receipt(world["wiki"], digest=_digest(2), witness_miss="chain-broken", day=11)
+        _receipt(world["store"], digest=_digest(2), witness_miss="chain-broken", day=11)
         summary = build_readout(
             world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
@@ -1116,9 +1105,9 @@ class TestSupersededReceipts:
         ``transcript_receipts.lookup_receipt`` makes."""
         from athenaeum.transcript_receipts import lookup_receipt
 
-        _receipt(world["wiki"], digest=_digest(3), witness_miss="no-entry", day=9)
+        _receipt(world["store"], digest=_digest(3), witness_miss="no-entry", day=9)
         _receipt(
-            world["wiki"],
+            world["store"],
             digest=_digest(3),
             channel="witnessed",
             witness_tag="slash-args",
@@ -1139,8 +1128,8 @@ class TestSupersededReceipts:
     ) -> None:
         """The collapse key is per MEMORY, not per session — two different
         memories from one session each keep their own incident."""
-        _receipt(world["wiki"], digest=_digest(4), witness_miss="no-entry")
-        _receipt(world["wiki"], digest=_digest(5), witness_miss="sidechain")
+        _receipt(world["store"], digest=_digest(4), witness_miss="no-entry")
+        _receipt(world["store"], digest=_digest(5), witness_miss="sidechain")
         summary = build_readout(
             world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
@@ -1153,8 +1142,8 @@ class TestSupersededReceipts:
         never speak for another, so the collapse key carries the session —
         strictly finer than ``(origin_scope, memory_digest)``, which can only
         keep MORE incidents."""
-        _receipt(world["wiki"], digest=_digest(6), witness_miss="no-entry", session="s-one")
-        _receipt(world["wiki"], digest=_digest(6), witness_miss="no-entry", session="s-two")
+        _receipt(world["store"], digest=_digest(6), witness_miss="no-entry", session="s-one")
+        _receipt(world["store"], digest=_digest(6), witness_miss="no-entry", session="s-two")
         summary = build_readout(
             world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
@@ -1164,9 +1153,9 @@ class TestSupersededReceipts:
 
     def test_the_window_is_applied_before_the_collapse(self, world: dict[str, Any]) -> None:
         """Otherwise the kept line could be one the window excluded."""
-        _receipt(world["wiki"], digest=_digest(7), witness_miss="no-entry", month="2026-08", day=9)
+        _receipt(world["store"], digest=_digest(7), witness_miss="no-entry", month="2026-08", day=9)
         _receipt(
-            world["wiki"],
+            world["store"],
             digest=_digest(7),
             channel="witnessed",
             witness_tag="typed",
@@ -1291,7 +1280,7 @@ print(json.dumps({{
         the package is still missing does not fail the command (AC3)."""
         _run_without_witness = _resolve_run_without_witness()
 
-        _receipt(world["wiki"], digest=_digest(1), witness_miss="witness-unavailable")
+        _receipt(world["store"], digest=_digest(1), witness_miss="witness-unavailable")
         result = _run_without_witness(
             f"""
 import contextlib, io, json
@@ -1320,7 +1309,7 @@ print(json.dumps({{"rc": rc, "payload": json.loads(out.getvalue())}}))
         from athenaeum._cmd_receipts import INCIDENT_EXIT
         from athenaeum.cli import main
 
-        _receipt(world["wiki"], digest=_digest(1), witness_miss="witness-unavailable")
+        _receipt(world["store"], digest=_digest(1), witness_miss="witness-unavailable")
         summary = build_readout(
             world["store"], witness_dir=world["witness"], cache_dir=world["cache"]
         )
