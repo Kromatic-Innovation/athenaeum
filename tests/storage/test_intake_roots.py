@@ -26,7 +26,7 @@ from athenaeum.config import (
     write_storage_intake_roots,
 )
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import as_store, intake_roots, local
+from athenaeum.storage import intake_roots, local
 from athenaeum.storage.backend import BackendKeyError, Key
 from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT, FilesBackend
 from athenaeum.storage.facade import StorageFacade, open_store
@@ -716,28 +716,30 @@ def test_an_undeclared_linked_intake_root_is_not_looked_into_after_recording(
 
 
 def test_the_run_command_records_once_and_survives_a_configuration_it_cannot_edit(
-    root: Path, linked: Path, caplog: pytest.LogCaptureFixture
+    root: Path, linked: Path, caplog: pytest.LogCaptureFixture,
+    open_test_store,
 ) -> None:
     (root / "athenaeum.yaml").write_text("storage: {history: none}\n")
     with caplog.at_level(logging.ERROR):
-        _cmd_run._record_intake_roots(as_store(root))  # does not raise
+        _cmd_run._record_intake_roots(open_test_store(root))  # does not raise
     assert "were not recorded" in caplog.text
     assert (root / "athenaeum.yaml").read_text() == "storage: {history: none}\n"
     (root / "athenaeum.yaml").write_text("storage:\n  history: none\n")
-    _cmd_run._record_intake_roots(as_store(root))
+    _cmd_run._record_intake_roots(open_test_store(root))
     assert resolve_storage_intake_roots(local_config(root)) == [
         ("raw/auto-memory/proj", str(linked))
     ]
 
 
 def test_doctor_names_the_linked_folders_the_store_will_not_read(
-    root: Path, linked: Path, tmp_path: Path
+    root: Path, linked: Path, tmp_path: Path,
+    open_test_store,
 ) -> None:
-    never = doctor.check_intake_roots(NEVER_RECORDED, as_store(root))
+    never = doctor.check_intake_roots(NEVER_RECORDED, open_test_store(root))
     assert never.status == "warn" and "raw/auto-memory/proj" in never.detail
     assert "athenaeum run" in never.fix
 
-    unlisted = doctor.check_intake_roots(_config(), as_store(root))
+    unlisted = doctor.check_intake_roots(_config(), open_test_store(root))
     assert unlisted.status == "warn" and "refused" in unlisted.detail
     assert "raw/auto-memory/proj" in unlisted.detail and "storage.intake_roots" in unlisted.fix
     # the fix carries the entry itself, as YAML that can be pasted
@@ -747,22 +749,22 @@ def test_doctor_names_the_linked_folders_the_store_will_not_read(
     ]
 
     listed = doctor.check_intake_roots(
-        _config(("raw/auto-memory/proj", linked)), as_store(root)
+        _config(("raw/auto-memory/proj", linked)), open_test_store(root)
     )
     assert listed.status == "ok" and listed.detail.startswith("1 declared")
 
     gone = doctor.check_intake_roots(
-        _config(("raw/auto-memory/x", tmp_path / "gone")), as_store(root)
+        _config(("raw/auto-memory/x", tmp_path / "gone")), open_test_store(root)
     )
     assert gone.status == "warn" and "not used" in gone.detail
 
-    broken = doctor.check_intake_roots({"storage": {"intake_roots": "nope"}}, as_store(root))
+    broken = doctor.check_intake_roots({"storage": {"intake_roots": "nope"}}, open_test_store(root))
     assert broken.status == "fail" and broken.fix
 
 
-def test_doctor_is_quiet_when_nothing_is_linked(root: Path) -> None:
-    assert doctor.check_intake_roots(NEVER_RECORDED, as_store(root)).status == "ok"
-    assert doctor.check_intake_roots(_config(), as_store(root)).status == "ok"
+def test_doctor_is_quiet_when_nothing_is_linked(root: Path, open_test_store) -> None:
+    assert doctor.check_intake_roots(NEVER_RECORDED, open_test_store(root)).status == "ok"
+    assert doctor.check_intake_roots(_config(), open_test_store(root)).status == "ok"
     assert local.read_config(root) is None  # doctor writes nothing
 
 
@@ -796,7 +798,8 @@ def test_a_link_name_is_kept_exactly_as_written() -> None:
 
 
 def test_doctor_reports_an_entry_no_link_leads_to_and_a_link_inside_a_listed_folder(
-    root: Path, linked: Path, tmp_path: Path
+    root: Path, linked: Path, tmp_path: Path,
+    open_test_store,
 ) -> None:
     third = tmp_path / "third"
     third.mkdir()
@@ -807,18 +810,20 @@ def test_doctor_reports_an_entry_no_link_leads_to_and_a_link_inside_a_listed_fol
     found = intake_roots.intake_roots_status(config, root)
     assert [item.link for item in found.unlinked] == ["raw/auto-memory/gone"]
     assert found.nested == (f"{PROJ}/inner",)
-    result = doctor.check_intake_roots(config, as_store(root))
+    result = doctor.check_intake_roots(config, open_test_store(root))
     assert result.status == "warn"
     assert "raw/auto-memory/gone is listed but no link there leads to its target" in result.detail
     assert f"{PROJ}/inner is a link stored inside a listed folder" in result.detail
 
 
-def test_doctor_reports_a_link_deeper_than_the_first_run_records(root: Path, outside: Path) -> None:
+def test_doctor_reports_a_link_deeper_than_the_first_run_records(
+    root: Path, outside: Path, open_test_store
+) -> None:
     deep = root / "raw" / "sessions" / "2026" / "linked"
     deep.parent.mkdir(parents=True)
     deep.symlink_to(outside, target_is_directory=True)
     for config in (NEVER_RECORDED, _config()):
-        result = doctor.check_intake_roots(config, as_store(root))
+        result = doctor.check_intake_roots(config, open_test_store(root))
         assert result.status == "warn" and "raw/sessions/2026/linked" in result.detail
 
 

@@ -10,7 +10,6 @@ the ``storage_wave`` marker from the tests it makes pass. Helpers:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 from athenaeum.storage import facade_for
 from tests.storage_wave.support import (
@@ -18,16 +17,6 @@ from tests.storage_wave.support import (
     assert_lane_clean,
     memory_config,
 )
-
-
-def _kstore(directory: Path) -> Any:
-    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
-    (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
-
-
 
 LANE = "wb09-retire-erasure"
 
@@ -124,7 +113,7 @@ def _quarantine_tree(tmp_path: Path):  # type: ignore[no-untyped-def]
 
 
 def test_quarantine_fallback_move_recopies_a_source_changed_after_the_read(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, open_test_store
 ) -> None:  # type: ignore[no-untyped-def]
     from athenaeum import quarantine
     from athenaeum.quarantine import quarantine_file
@@ -145,8 +134,8 @@ def test_quarantine_fallback_move_recopies_a_source_changed_after_the_read(
     monkeypatch.setattr(_Files, "read", racing)
     record = quarantine_file(
         raw,
-        wiki_store=_kstore(wiki_root),
-        raw_store=_kstore(raw_root),
+        wiki_store=open_test_store(wiki_root.parent),
+        raw_store=open_test_store(raw_root.parent),
         bound="bytes",
         detail="d",
         violations=2,

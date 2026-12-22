@@ -22,7 +22,7 @@ from athenaeum.config import StorageConfigError
 from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.retire import run_retire_pass
-from athenaeum.storage import as_store, facade_for, intake_roots, load_config, local
+from athenaeum.storage import facade_for, intake_roots, load_config, local
 from athenaeum.storage.backend import BackendKeyError
 from athenaeum.storage.facade import open_store
 from tests.test_librarian_auto_memory import _write_am, _write_clusters
@@ -43,6 +43,15 @@ def outside(tmp_path: Path) -> Path:
     outside = tmp_path / "outside" / "memory"
     outside.mkdir(parents=True)
     return outside
+
+
+def _configured_store(root: Path, tmp_path: Path) -> Any:
+    """A real store over *root* built from the ``athenaeum.yaml`` the test wrote there.
+
+    The ``open_test_store`` fixture opens a store with a fixed config, which cannot declare
+    the intake roots these tests set up in the root's own config (athenaeum#4117).
+    """
+    return open_store(load_config(root), root, cache_dir=tmp_path / "cache")
 
 
 def _write_config(root: Path, **sections: Any) -> None:
@@ -106,9 +115,10 @@ class _Recorder:
 
 
 def test_retire_deletes_in_a_declared_root_through_its_own_location_never_the_link(
-    root: Path, declared: Path, monkeypatch: pytest.MonkeyPatch
+    root: Path, declared: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    entries = merge_clusters_to_wiki(as_store(root))
+    entries = merge_clusters_to_wiki(_configured_store(root, tmp_path))
     seen = _Recorder(monkeypatch)
     report = run_retire_pass(entries, facade_for(root))
     link = root / "raw" / "auto-memory" / SCOPE
@@ -123,12 +133,13 @@ def test_retire_deletes_in_a_declared_root_through_its_own_location_never_the_li
 
 
 def test_a_failed_delete_in_a_declared_root_keeps_the_member_and_finishes_the_pass(
-    root: Path, declared: Path, monkeypatch: pytest.MonkeyPatch
+    root: Path, declared: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """A delete in a declared root that fails (the folder swapped between the plan and the
     delete, a permission error) must not abort the pass after the wiki page is written:
     the member is kept and reported SKIP, and the pass runs to its end."""
-    entries = merge_clusters_to_wiki(as_store(root))
+    entries = merge_clusters_to_wiki(_configured_store(root, tmp_path))
 
     def refuse(*_a: Any, **_k: Any) -> None:
         raise retire.HistoryError("the folder is no longer the declared one")
@@ -143,10 +154,11 @@ def test_a_failed_delete_in_a_declared_root_keeps_the_member_and_finishes_the_pa
 
 
 def test_retire_never_resolves_a_declared_member_through_the_raw_symlink(
-    root: Path, declared: Path, monkeypatch: pytest.MonkeyPatch
+    root: Path, declared: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """The delete names the file by the real path: it succeeds with the link's place gone dark."""
-    entries = merge_clusters_to_wiki(as_store(root))
+    entries = merge_clusters_to_wiki(_configured_store(root, tmp_path))
     names: list[tuple[Path, str]] = []
     real_delete = retire._delete_in_intake_root
 
@@ -162,7 +174,7 @@ def test_retire_never_resolves_a_declared_member_through_the_raw_symlink(
 def test_a_link_that_no_longer_leads_to_the_declared_folder_retires_nothing(
     root: Path, declared: Path, tmp_path: Path
 ) -> None:
-    entries = merge_clusters_to_wiki(as_store(root))
+    entries = merge_clusters_to_wiki(_configured_store(root, tmp_path))
     other = tmp_path / "elsewhere"
     other.mkdir()
     link = root / "raw" / "auto-memory" / SCOPE
@@ -174,18 +186,21 @@ def test_a_link_that_no_longer_leads_to_the_declared_folder_retires_nothing(
 
 
 def test_retire_leaves_the_index_beside_a_declared_member_alone(
-    root: Path, declared: Path
+    root: Path, declared: Path,
+    tmp_path: Path,
 ) -> None:
     index = declared / "MEMORY.md"
     index.write_text("- [Berlin address](fact.md) - where the owner lives\n", encoding="utf-8")
-    entries = merge_clusters_to_wiki(as_store(root))
+    entries = merge_clusters_to_wiki(_configured_store(root, tmp_path))
     run_retire_pass(entries, facade_for(root))
     assert not (declared / "fact.md").exists()
     assert index.read_text(encoding="utf-8").startswith("- [Berlin address](fact.md)")
 
 
-def test_a_dry_run_deletes_nothing_in_a_declared_root(root: Path, declared: Path) -> None:
-    entries = merge_clusters_to_wiki(as_store(root))
+def test_a_dry_run_deletes_nothing_in_a_declared_root(
+    root: Path, declared: Path, tmp_path: Path
+) -> None:
+    entries = merge_clusters_to_wiki(_configured_store(root, tmp_path))
     report = run_retire_pass(entries, facade_for(root), dry_run=True)
     assert len(report.moved) == 1
     assert (declared / "fact.md").exists()
@@ -278,7 +293,8 @@ def test_an_extra_root_inside_the_knowledge_directory_is_not_declared(
 
 
 def test_an_absolute_extra_root_is_retired_in_through_its_own_directory(
-    root: Path, extra: Path
+    root: Path, extra: Path,
+    tmp_path: Path,
 ) -> None:
     _extra_config(root, extra)
     (extra / SCOPE / "note.md").unlink()
@@ -292,7 +308,7 @@ def test_an_absolute_extra_root_is_retired_in_through_its_own_directory(
     )
     _write_config(root, recall={"extra_intake_roots": [str(extra)]})
     _cluster(root, f"{SCOPE}/fact.md")
-    entries = merge_clusters_to_wiki(as_store(root))
+    entries = merge_clusters_to_wiki(_configured_store(root, tmp_path))
     report = run_retire_pass(entries, facade_for(root))
     assert len(report.moved) == 1
     assert not (extra / SCOPE / "fact.md").exists()
@@ -316,21 +332,24 @@ def test_a_relative_extra_root_that_is_missing_still_only_warns(root: Path) -> N
     assert load_config(root)["recall"]["extra_intake_roots"] == ["raw/not-created-yet"]
 
 
-def test_doctor_names_an_extra_root_that_is_not_used(tmp_path: Path, root: Path) -> None:
+def test_doctor_names_an_extra_root_that_is_not_used(
+    tmp_path: Path, root: Path, open_test_store
+) -> None:
     from athenaeum import doctor
 
     holder = root.parent  # an absolute entry that holds the knowledge directory is never used
     _write_config(root, recall={"extra_intake_roots": ["raw/auto-memory", str(holder)]})
-    result = doctor.check_intake_roots(load_config(root), as_store(root), tmp_path / "cache")
+    result = doctor.check_intake_roots(load_config(root), open_test_store(root), tmp_path / "cache")
     assert result.status == "warn"
     assert os.fspath(holder) in result.detail and "configured extra intake root" in result.detail
 
 
 def test_doctor_counts_a_usable_extra_root_before_anything_is_recorded(
-    tmp_path: Path, root: Path, extra: Path
+    tmp_path: Path, root: Path, extra: Path,
+    open_test_store,
 ) -> None:
     from athenaeum import doctor
 
     config = _extra_config(root, extra)
-    result = doctor.check_intake_roots(config, as_store(root), tmp_path / "cache")
+    result = doctor.check_intake_roots(config, open_test_store(root), tmp_path / "cache")
     assert result.status == "ok" and "1 declared extra intake folder" in result.detail

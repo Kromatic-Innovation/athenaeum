@@ -44,7 +44,6 @@ import pytest
 
 from athenaeum.librarian import _stuck_content_hash, run
 from athenaeum.models import RawFile
-from athenaeum.storage import as_store
 from athenaeum.stuck_ledger import (
     STUCK_MANIFEST_NAME,
     load_stuck_ledger,
@@ -99,7 +98,7 @@ def _recording_process_one(seen: list[str], wiki_root: Path):
 class TestReapOrphanedEntriesUnit:
     """Direct unit coverage of the leaf function."""
 
-    def test_drops_entry_whose_file_is_gone(self, tmp_path: Path) -> None:
+    def test_drops_entry_whose_file_is_gone(self, tmp_path: Path, open_test_store) -> None:
         raw_root = tmp_path / "raw"
         (raw_root / "drive").mkdir(parents=True)
         (raw_root / "drive" / "still-here.md").write_text("x", encoding="utf-8")
@@ -112,14 +111,14 @@ class TestReapOrphanedEntriesUnit:
             },
         }
 
-        reaped, n_dropped = reap_orphaned_entries(ledger, as_store(tmp_path))
+        reaped, n_dropped = reap_orphaned_entries(ledger, open_test_store(tmp_path))
 
         assert n_dropped == 1
         assert "drive/gone.md" not in reaped
         assert "drive/still-here.md" in reaped
         assert reaped["drive/still-here.md"] == ledger["drive/still-here.md"]
 
-    def test_keeps_a_ref_that_does_not_parse_cleanly(self, tmp_path: Path) -> None:
+    def test_keeps_a_ref_that_does_not_parse_cleanly(self, tmp_path: Path, open_test_store) -> None:
         # Fail CLOSED on anything ambiguous -- never guess-drop.
         raw_root = tmp_path / "raw"
         raw_root.mkdir()
@@ -128,7 +127,7 @@ class TestReapOrphanedEntriesUnit:
             "../escape/x.md": {"failures": 3, "escalated": True},
         }
 
-        reaped, n_dropped = reap_orphaned_entries(ledger, as_store(tmp_path))
+        reaped, n_dropped = reap_orphaned_entries(ledger, open_test_store(tmp_path))
 
         assert n_dropped == 0
         assert reaped == ledger
@@ -144,8 +143,9 @@ class TestOrphanReapedOnLibrarianRun:
     """
 
     def test_orphan_dropped_live_entry_preserved(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
-    ) -> None:
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader,
+        open_test_store
+) -> None:
         root = _seed(tmp_path, workable_names=["held.md", "workable.md"])
 
         ledger_path = root / "wiki" / STUCK_MANIFEST_NAME
@@ -197,7 +197,7 @@ class TestOrphanReapedOnLibrarianRun:
         # held its file out exactly as before this fix.
         assert seen == ["relationship-stub/workable.md"]
 
-        reloaded = load_stuck_ledger(as_store(root))
+        reloaded = load_stuck_ledger(open_test_store(root))
         assert orphan_ref not in reloaded, "orphaned entry must not survive a run"
         assert "relationship-stub/held.md" in reloaded, (
             "a live, still-on-disk stuck entry must be preserved, not just "
@@ -208,8 +208,9 @@ class TestOrphanReapedOnLibrarianRun:
         assert reloaded["relationship-stub/held.md"]["last_error"] == "BadRequestError"
 
     def test_orphan_reaped_even_when_the_entire_backlog_is_stuck(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
-    ) -> None:
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader,
+        open_test_store
+) -> None:
         # The live-corpus shape (athenaeum#1597): ALL discoverable raw files
         # are held out, so `ctx.raw_files` empties out and the entity loop's
         # OWN stuck-ledger load/write pair (inside the `if ctx.raw_files:
@@ -262,6 +263,6 @@ class TestOrphanReapedOnLibrarianRun:
         assert rc == 0
         assert seen == []  # the only discoverable file was (correctly) held out
 
-        reloaded = load_stuck_ledger(as_store(root))
+        reloaded = load_stuck_ledger(open_test_store(root))
         assert orphan_ref not in reloaded
         assert "relationship-stub/held.md" in reloaded
