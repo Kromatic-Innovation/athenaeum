@@ -273,14 +273,15 @@ class TestSurfacesHonourRetirement:
 
 class TestCoordinateItemsOnRetire:
     def test_coordinate_item_is_withdrawn_when_every_pair_is_retired(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
+        seed = tmp_path / "seed" / "wiki"
         with RunLock(tmp_path) as lock:
-            _seed_underdetermined_coordinate_item(tmp_path, lock)
+            _seed_underdetermined_coordinate_item(open_test_store.for_directory(seed).store, lock)
         root = tmp_path.parent / (tmp_path.name + "-kr")
         wiki = root / "wiki"
         wiki.mkdir(parents=True)
-        for f in tmp_path.glob("*.md"):
+        for f in seed.glob("*.md"):
             (wiki / f.name).write_text(f.read_text())
         _git(root, "init", "-b", "develop")
         _git(root, "config", "user.email", "t@example.com")
@@ -391,13 +392,14 @@ class TestReviewFollowUps:
         assert restore_text(retired) == text
 
     def test_mixed_coordinate_batch_is_left_pending_and_reported(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str], open_test_store
     ) -> None:
         from tests.test_coordinate_answer_loop import _seed_two_pair_coordinate_batch
 
+        seed = tmp_path / "seed" / "wiki"
         with RunLock(tmp_path) as lock:
-            _seed_two_pair_coordinate_batch(tmp_path, lock)
-        root = _git_root(tmp_path, tmp_path)
+            _seed_two_pair_coordinate_batch(open_test_store.for_directory(seed).store, lock)
+        root = _git_root(tmp_path, seed)
         args = ("--path", str(root), "--cache-dir", str(root.parent / "cache"))
         assert _run("--uids", "page-1a", "--mode", "tombstone", "--reason", "r", *args) == 2
         assert "LEFT PENDING" in capsys.readouterr().out

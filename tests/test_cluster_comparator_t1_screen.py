@@ -37,7 +37,6 @@ from athenaeum.cluster_comparator import (
     run_cluster_comparator,
 )
 from athenaeum.models import AutoMemoryFile, TokenUsage
-from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import page_id_for_path
 
@@ -205,7 +204,7 @@ class TestScreenSiting:
 
 class TestT1NotArmed:
     def test_no_screen_context_runs_no_screen(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         """The default posture: ``screen=None`` never calls T1, so every pair
         is compared exactly as it was before athenaeum#1257."""
@@ -221,7 +220,7 @@ class TestT1NotArmed:
                 _comparator_client(),
                 config=_COMPARATOR_ON,
                 cluster_id="c1",
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=open_test_store(tmp_path),
                 lock=lock,
             )
 
@@ -230,7 +229,7 @@ class TestT1NotArmed:
         assert len(result.outcomes) == 1
 
     def test_screen_context_without_t1_knob_runs_no_screen(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         """Arming the COMPARATOR does not arm the SCREEN. T1 keeps its own
         default-OFF ``reasoning_tier_auditing_enabled`` knob (athenaeum#1200),
@@ -248,7 +247,7 @@ class TestT1NotArmed:
                 config=_COMPARATOR_ON,  # comparator on, T1 knob absent -> off
                 cluster_id="c1",
                 screen=_screen_ctx(tmp_path),
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=open_test_store(tmp_path),
                 lock=lock,
             )
 
@@ -313,7 +312,9 @@ class TestT1Armed:
         assert result.screened_out != []
         assert reads == []
 
-    def test_pass_up_flows_through_to_the_comparison(self, tmp_path: Path, content_reader) -> None:
+    def test_pass_up_flows_through_to_the_comparison(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         """A T1 pass-up is NOT a drop: the pair is compared exactly as it
         would be with no screen — the same degrade-to-unscreened contract T1
         has always had on the C4 lane."""
@@ -327,7 +328,7 @@ class TestT1Armed:
                 config=_COMPARATOR_ON_T1_ON,
                 cluster_id="c1",
                 screen=_screen_ctx(tmp_path, client=t1_client),
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=open_test_store(tmp_path),
                 lock=lock,
             )
 
@@ -336,7 +337,7 @@ class TestT1Armed:
         t1_client.messages.create.assert_called_once()
 
     def test_spend_ceiling_degrades_to_an_unscreened_comparison(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         """Fail-safe direction, inherited verbatim from the screen: a tripped
         ceiling never DROPS a pair, it just leaves it unscreened."""
@@ -355,7 +356,7 @@ class TestT1Armed:
                 usage=TokenUsage(),
                 cluster_id="c1",
                 screen=_screen_ctx(tmp_path, client=MagicMock()),
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=open_test_store(tmp_path),
                 lock=lock,
             )
 
@@ -383,7 +384,9 @@ class TestT1Armed:
         # client — the screen was reached, not skipped for want of a client.
         assert result.screened_out != []
 
-    def test_only_the_rejected_pair_is_dropped(self, tmp_path: Path, content_reader) -> None:
+    def test_only_the_rejected_pair_is_dropped(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         """A three-member cluster with one cross-class member: the two pairs
         containing it drop, the remaining same-class pair is compared."""
         # The members' root is passed as ``wiki_root``: it is the store's ``wiki/``, which
@@ -412,7 +415,7 @@ class TestT1Armed:
                 config=_COMPARATOR_ON_T1_ON,
                 cluster_id="c1",
                 screen=_screen_ctx(tmp_path, client=_t1_passup_client()),
-                store=resolve_store_arg(scope.parent, "wiki_root").store,
+                store=open_test_store.for_directory(scope.parent).store,
                 lock=lock,
             )
 

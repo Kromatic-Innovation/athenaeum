@@ -47,8 +47,8 @@ from athenaeum.decision_answers import (
     write_decision_answer,
 )
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
-from athenaeum.storage import as_store
 from tests.conftest import init_git_repo
+from tests.store_support import scratch_store
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -197,19 +197,20 @@ def _seed_audit_item(wiki_root: Path, *, pid: str) -> str:
     """Sample one T2-approve audit item deterministically; return its id."""
     from athenaeum.calibration import sample_tier_decision
 
-    rec = sample_tier_decision(
-        as_store(wiki_root.parent),
-        tier="T2",
-        verdict="approve",
-        proposal_id=pid,
-        reason="calibration check",
-        config={
-            "librarian": {
-                "audit_sample_rate_t1_rejects": 1.0,
-                "audit_sample_rate_t2_approvals": 1.0,
-            }
-        },
-    )
+    with scratch_store(wiki_root.parent) as store:
+        rec = sample_tier_decision(
+            store,
+            tier="T2",
+            verdict="approve",
+            proposal_id=pid,
+            reason="calibration check",
+            config={
+                "librarian": {
+                    "audit_sample_rate_t1_rejects": 1.0,
+                    "audit_sample_rate_t2_approvals": 1.0,
+                }
+            },
+        )
     assert rec is not None
     return rec["id"]
 
@@ -776,7 +777,7 @@ class TestDefaultAcceptanceTaggedAtAnswerTime:
     _SAMPLE_ALL_CONFIG = {"librarian": {"default_acceptance_audit_sample_rate": 1.0}}
 
     def test_accepting_the_default_is_not_sampled_for_a_human_answer(
-        self, wiki_root: Path, raw_root: Path
+        self, wiki_root: Path, raw_root: Path, open_test_store
     ) -> None:
         """
         RETIRED: the default_acceptance calibration population is retired
@@ -805,7 +806,7 @@ class TestDefaultAcceptanceTaggedAtAnswerTime:
         )
         assert report.applied == 1
 
-        ledger = read_calibration_ledger(as_store(wiki_root.parent))
+        ledger = read_calibration_ledger(open_test_store(wiki_root.parent))
         audit_records = [r for r in ledger if r.get("kind") == "audit"]
         assert audit_records == [], (
             "default_acceptance is RETIRED (athenaeum#2079): a human "
@@ -813,7 +814,7 @@ class TestDefaultAcceptanceTaggedAtAnswerTime:
         )
 
     def test_overriding_the_default_is_never_sampled(
-        self, wiki_root: Path, raw_root: Path
+        self, wiki_root: Path, raw_root: Path, open_test_store
     ) -> None:
         from athenaeum.calibration import read_calibration_ledger
 
@@ -834,10 +835,10 @@ class TestDefaultAcceptanceTaggedAtAnswerTime:
             _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
-        assert read_calibration_ledger(as_store(wiki_root.parent)) == []
+        assert read_calibration_ledger(open_test_store(wiki_root.parent)) == []
 
     def test_a_free_text_question_answer_is_never_sampled(
-        self, wiki_root: Path, raw_root: Path
+        self, wiki_root: Path, raw_root: Path, open_test_store
     ) -> None:
         """question is free-text — there is no discrete default a free-text
         answer could match unmodified, so it can never register as a
@@ -857,7 +858,7 @@ class TestDefaultAcceptanceTaggedAtAnswerTime:
             _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
-        assert read_calibration_ledger(as_store(wiki_root.parent)) == []
+        assert read_calibration_ledger(open_test_store(wiki_root.parent)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -887,7 +888,7 @@ class TestEveryDeclaredDefaultAcceptanceTypeIsReachable:
     _SAMPLE_ALL_CONFIG = {"librarian": {"default_acceptance_audit_sample_rate": 1.0}}
 
     def test_confirmation_default_acceptance_is_tagged_through_its_real_applier(
-        self, wiki_root: Path, raw_root: Path
+        self, wiki_root: Path, raw_root: Path, open_test_store
     ) -> None:
         """The exact Seer-found regression: a confirmation item is answered
         through its REAL applier (`answerable_as("confirmation") ==
@@ -922,7 +923,7 @@ class TestEveryDeclaredDefaultAcceptanceTypeIsReachable:
         )
         assert report.applied == 1
 
-        ledger = read_calibration_ledger(as_store(wiki_root.parent))
+        ledger = read_calibration_ledger(open_test_store(wiki_root.parent))
         audit_records = [r for r in ledger if r.get("kind") == "audit"]
         assert audit_records == [], (
             "default_acceptance is RETIRED (athenaeum#2079): a human "
@@ -943,7 +944,7 @@ class TestEveryDeclaredDefaultAcceptanceTypeIsReachable:
         raw_root: Path,
         decision_type: str,
         origin_decision_type: str,
-        accepting_verdict: str,
+        accepting_verdict: str, open_test_store,
     ) -> None:
         """RETIRED population (athenaeum#2079, ruling on athenaeum#2096): every answer file
         reaching apply_decision_answers carries source: decision_answer and a human cannot
@@ -980,7 +981,7 @@ class TestEveryDeclaredDefaultAcceptanceTypeIsReachable:
         )
         assert report.applied == 1
 
-        ledger = read_calibration_ledger(as_store(wiki_root.parent))
+        ledger = read_calibration_ledger(open_test_store(wiki_root.parent))
         audit_records = [r for r in ledger if r.get("kind") == "audit"]
         assert audit_records == [], (
             "default_acceptance is RETIRED (athenaeum#2079): a human "
@@ -1019,7 +1020,7 @@ class TestConfirmationGuard2ThroughTheRealCliPath:
         )
 
     def test_accepting_the_default_through_the_cli_is_tagged(
-        self, tmp_path: Path, wiki_root: Path, raw_root: Path
+        self, tmp_path: Path, wiki_root: Path, raw_root: Path, open_test_store
     ) -> None:
         """confirmation's default_action is "accept the narrowed scope" —
         answering "approve" through the real CLI must round-trip
@@ -1051,7 +1052,7 @@ class TestConfirmationGuard2ThroughTheRealCliPath:
         )
         assert report.applied == 1
 
-        ledger = read_calibration_ledger(as_store(wiki_root.parent))
+        ledger = read_calibration_ledger(open_test_store(wiki_root.parent))
         audit_records = [r for r in ledger if r.get("kind") == "audit"]
         assert audit_records == [], (
             "default_acceptance is RETIRED (athenaeum#2079): a human "
@@ -1059,7 +1060,7 @@ class TestConfirmationGuard2ThroughTheRealCliPath:
         )
 
     def test_overriding_the_default_through_the_cli_is_not_tagged(
-        self, tmp_path: Path, wiki_root: Path, raw_root: Path
+        self, tmp_path: Path, wiki_root: Path, raw_root: Path, open_test_store
     ) -> None:
         """Answering with "reject" overrides confirmation's default — must
         NOT be tagged as a default-acceptance."""
@@ -1075,7 +1076,7 @@ class TestConfirmationGuard2ThroughTheRealCliPath:
             _wiki_store(wiki_root), config=self._SAMPLE_ALL_CONFIG
         )
         assert report.applied == 1
-        assert read_calibration_ledger(as_store(wiki_root.parent)) == []
+        assert read_calibration_ledger(open_test_store(wiki_root.parent)) == []
 
 
 # ---------------------------------------------------------------------------
@@ -1641,7 +1642,7 @@ class TestApplyShortNameEscalated:
 
 
 class TestApplyAudit:
-    def test_apply_records_review(self, wiki_root: Path, raw_root: Path) -> None:
+    def test_apply_records_review(self, wiki_root: Path, raw_root: Path, open_test_store) -> None:
         from athenaeum.calibration import read_calibration_ledger
 
         audit_id = _seed_audit_item(wiki_root, pid="proposal-1")
@@ -1652,14 +1653,14 @@ class TestApplyAudit:
         report = apply_decision_answers(_wiki_store(wiki_root))
 
         assert report.applied == 1
-        records = read_calibration_ledger(as_store(wiki_root.parent))
+        records = read_calibration_ledger(open_test_store(wiki_root.parent))
         reviews = [r for r in records if r.get("kind") == "review"]
         assert len(reviews) == 1
         assert reviews[0]["id"] == audit_id
         assert reviews[0]["overturned"] is False  # verdict matches sampled verdict
 
     def test_apply_ingests_the_review_as_a_resolution_claim(
-        self, wiki_root: Path, raw_root: Path
+        self, wiki_root: Path, raw_root: Path, open_test_store
     ) -> None:
         """Issue athenaeum#2017 AC1: a contradiction call (the audit review of a
         sampled contradiction) is ingested as a claim with provenance."""
@@ -1759,11 +1760,10 @@ class TestApplyProposedRule:
         assert parsed.verdict == "approve"
 
     def test_apply_approve_round_trips_to_observe_mode_rule(
-        self, wiki_root: Path, raw_root: Path
+        self, wiki_root: Path, raw_root: Path, open_test_store
     ) -> None:
         from athenaeum.rule_proposals import list_pending_rule_proposals
         from athenaeum.rules import load_rules
-        from athenaeum.storage import as_store
 
         item_id = _seed_rule_proposal(wiki_root)
         write_decision_answer(
@@ -1789,7 +1789,7 @@ class TestApplyProposedRule:
         # _apply_proposed_rule_answer's docstring) -- this asserts against
         # that SAME layout, not an assumption about it.
         knowledge_root = wiki_root.parent
-        rules, errors = load_rules(as_store(knowledge_root))
+        rules, errors = load_rules(open_test_store(knowledge_root))
         assert errors == []
         assert len(rules) == 1
         assert rules[0].mode == "observe"
@@ -1903,7 +1903,7 @@ _RATCHET_AUTO_APPLY_CONFIG = {
 }
 
 
-def _seed_auto_apply_threshold_pending(wiki_root: Path) -> str:
+def _seed_auto_apply_threshold_pending(store: Any) -> str:
     """Seed one pending ``auto-apply-threshold`` widen proposal; return its
     id (same calibration-sample-then-review dance that makes
     ``run_auto_apply_proposal_detection`` draft a real widen proposal).
@@ -1922,7 +1922,7 @@ def _seed_auto_apply_threshold_pending(wiki_root: Path) -> str:
         human_verdict = "approve" if idx < 3 else "reject"
         proposal_id = f"prop-{idx}"
         sample_tier_decision(
-            as_store(wiki_root.parent),
+            store,
             tier="T1",
             verdict="reject",
             proposal_id=proposal_id,
@@ -1931,17 +1931,17 @@ def _seed_auto_apply_threshold_pending(wiki_root: Path) -> str:
         )
         audit_id = next(
             r["id"]
-            for r in read_calibration_ledger(as_store(wiki_root.parent))
+            for r in read_calibration_ledger(store)
             if r.get("kind") == "audit" and r.get("proposal_id") == proposal_id
         )
         record_audit_review(
-            as_store(wiki_root.parent), audit_id=audit_id, human_verdict=human_verdict
+            store, audit_id=audit_id, human_verdict=human_verdict
         )
 
     run_auto_apply_proposal_detection(
-        ["not_a_conflict"], store=_wiki_store(wiki_root), config=_RATCHET_AUTO_APPLY_CONFIG
+        ["not_a_conflict"], store=store, config=_RATCHET_AUTO_APPLY_CONFIG
     )
-    return list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root))[0]["id"]
+    return list_pending_auto_apply_threshold_proposals(store)[0]["id"]
 
 
 class TestRatchetGuardEffortBudgetBreach:
@@ -1960,14 +1960,14 @@ class TestRatchetGuardEffortBudgetBreach:
     """
 
     def test_approve_in_breach_is_refused_and_ledger_unchanged(
-        self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
+        self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         import athenaeum.decision_budget as decision_budget_mod
         from athenaeum.auto_apply_proposals import (
             list_pending_auto_apply_threshold_proposals,
         )
 
-        item_id = _seed_auto_apply_threshold_pending(wiki_root)
+        item_id = _seed_auto_apply_threshold_pending(open_test_store(wiki_root.parent))
         pending_before = list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root))
 
         real_budget_report = decision_budget_mod.budget_report
@@ -2001,13 +2001,13 @@ class TestRatchetGuardEffortBudgetBreach:
         )
 
     def test_approve_not_in_breach_still_applies(
-        self, wiki_root: Path, raw_root: Path
+        self, wiki_root: Path, raw_root: Path, open_test_store
     ) -> None:
         from athenaeum.auto_apply_proposals import (
             list_pending_auto_apply_threshold_proposals,
         )
 
-        item_id = _seed_auto_apply_threshold_pending(wiki_root)
+        item_id = _seed_auto_apply_threshold_pending(open_test_store(wiki_root.parent))
         write_decision_answer(
             _raw_store(raw_root),
             decision_id=item_id,
@@ -2024,14 +2024,14 @@ class TestRatchetGuardEffortBudgetBreach:
         assert list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == []
 
     def test_reject_in_breach_still_applies(
-        self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
+        self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         import athenaeum.decision_budget as decision_budget_mod
         from athenaeum.auto_apply_proposals import (
             list_pending_auto_apply_threshold_proposals,
         )
 
-        item_id = _seed_auto_apply_threshold_pending(wiki_root)
+        item_id = _seed_auto_apply_threshold_pending(open_test_store(wiki_root.parent))
 
         real_budget_report = decision_budget_mod.budget_report
 
@@ -2058,14 +2058,14 @@ class TestRatchetGuardEffortBudgetBreach:
         assert list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root)) == []
 
     def test_approve_with_unreadable_breach_signal_is_refused_and_ledger_unchanged(
-        self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
+        self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         import athenaeum.decision_budget as decision_budget_mod
         from athenaeum.auto_apply_proposals import (
             list_pending_auto_apply_threshold_proposals,
         )
 
-        item_id = _seed_auto_apply_threshold_pending(wiki_root)
+        item_id = _seed_auto_apply_threshold_pending(open_test_store(wiki_root.parent))
         pending_before = list_pending_auto_apply_threshold_proposals(_wiki_store(wiki_root))
 
         def _boom(*args: object, **kwargs: object) -> dict:
@@ -2095,14 +2095,14 @@ class TestRatchetGuardEffortBudgetBreach:
         )
 
     def test_reject_with_unreadable_breach_signal_still_applies(
-        self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
+        self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         import athenaeum.decision_budget as decision_budget_mod
         from athenaeum.auto_apply_proposals import (
             list_pending_auto_apply_threshold_proposals,
         )
 
-        item_id = _seed_auto_apply_threshold_pending(wiki_root)
+        item_id = _seed_auto_apply_threshold_pending(open_test_store(wiki_root.parent))
 
         def _boom(*args: object, **kwargs: object) -> dict:
             raise RuntimeError("decision-budget ledger unreadable (test)")
@@ -2142,7 +2142,7 @@ class TestBatch:
         assert report.outcomes == []
 
     def test_mixed_batch_applies_in_one_tick(
-        self, wiki_root: Path, raw_root: Path
+        self, wiki_root: Path, raw_root: Path, open_test_store
     ) -> None:
         """AC5: a ``proposed-rule`` answer participates in a mixed-type
         batch applied in one tick, alongside question/merge/audit."""
@@ -2451,12 +2451,13 @@ class TestFailSoft:
         assert not (wiki_root / "already-topic.md").exists()
 
     def test_already_reviewed_audit_logged_and_skipped(
-        self, wiki_root: Path, raw_root: Path
+        self, wiki_root: Path, raw_root: Path, open_test_store
     ) -> None:
         from athenaeum.calibration import record_audit_review
 
         audit_id = _seed_audit_item(wiki_root, pid="dup-proposal")
-        record_audit_review(as_store(wiki_root.parent), audit_id=audit_id, human_verdict="approve")
+        store = open_test_store(wiki_root.parent)
+        record_audit_review(store, audit_id=audit_id, human_verdict="approve")
 
         write_decision_answer(
             _raw_store(raw_root), decision_id=audit_id, decision_type="audit", verdict="reject"
@@ -2565,7 +2566,7 @@ class TestFailSoft:
 
 class TestNoLLMCall:
     def test_apply_never_calls_the_llm_backend(
-        self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
+        self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         from athenaeum import provider
 
@@ -2754,7 +2755,7 @@ class TestMutatorsDefer:
         assert not (_LEGACY_MCP_RESPONSE_KEYS & set(result))
 
     def test_review_audit_item_defers_and_writes_answer_file(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         monkeypatch.setenv("ATHENAEUM_REASONING_TIER_AUDITING_ENABLED", "1")
         wiki = tmp_path / "wiki"
@@ -2775,7 +2776,7 @@ class TestMutatorsDefer:
         # Not yet applied -- no review record in the ledger.
         from athenaeum.calibration import read_calibration_ledger
 
-        records = read_calibration_ledger(as_store(wiki.parent))
+        records = read_calibration_ledger(open_test_store(wiki.parent))
         assert not [r for r in records if r.get("kind") == "review"]
         assert not (_LEGACY_MCP_RESPONSE_KEYS & set(result))
 
@@ -2902,11 +2903,12 @@ class TestPreflightHelpers:
         assert ok is False
         assert code == "already_resolved"
 
-    def test_preflight_audit_already_resolved(self, wiki_root: Path) -> None:
+    def test_preflight_audit_already_resolved(self, wiki_root: Path, open_test_store) -> None:
         from athenaeum.calibration import record_audit_review
 
         audit_id = _seed_audit_item(wiki_root, pid="preflight-proposal")
-        record_audit_review(as_store(wiki_root.parent), audit_id=audit_id, human_verdict="approve")
+        store = open_test_store(wiki_root.parent)
+        record_audit_review(store, audit_id=audit_id, human_verdict="approve")
         ok, code, _ = preflight_audit(_wiki_store(wiki_root), audit_id)
         assert ok is False
         assert code == "already_resolved"

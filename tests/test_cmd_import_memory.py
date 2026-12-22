@@ -41,7 +41,6 @@ from athenaeum._cmd_import_memory import (
     select_projects,
 )
 from athenaeum.memory_discovery import MemoryFile, ProjectMemory, discover_project_memories
-from athenaeum.storage import as_store
 
 
 def _store(root: Path) -> Any:
@@ -687,7 +686,7 @@ class TestDefaultCompileBatch:
     """
 
     def test_passes_raw_and_wiki_roots_derived_from_knowledge_root(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         """AC2: a real call records the raw and wiki directories (``raw_store`` /
         ``wiki_store``) under the NAMED root, never missing and never pointing
@@ -701,7 +700,7 @@ class TestDefaultCompileBatch:
         monkeypatch.setattr("athenaeum.librarian.run", _fake_run)
 
         knowledge_root = tmp_path / "named-root"
-        rc = _default_compile_batch(as_store(knowledge_root), max_files=7, max_api_calls=42)
+        rc = _default_compile_batch(open_test_store(knowledge_root), max_files=7, max_api_calls=42)
 
         assert rc == 0
         # Fails loudly (KeyError) if either kwarg is missing, as the
@@ -717,7 +716,7 @@ class TestDefaultCompileBatch:
         assert recorded["max_api_calls"] == 42
 
     def test_default_roots_are_never_touched(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         """AC3 counter-example: with ``librarian.run``'s OWN defaults
         pointed at a sentinel directory (mirroring its real
@@ -746,7 +745,7 @@ class TestDefaultCompileBatch:
         monkeypatch.setattr("athenaeum.librarian.run", _fake_run)
 
         knowledge_root = tmp_path / "named-root"
-        rc = _default_compile_batch(as_store(knowledge_root), max_files=5, max_api_calls=10)
+        rc = _default_compile_batch(open_test_store(knowledge_root), max_files=5, max_api_calls=10)
 
         assert rc == 0
         assert (knowledge_root / "raw" / "touched.marker").exists()

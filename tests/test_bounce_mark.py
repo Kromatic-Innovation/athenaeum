@@ -30,7 +30,7 @@ from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, default_bounce_record_path, read_bounce_record
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import as_store, load_entity_index
+from athenaeum.storage import load_entity_index
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -54,7 +54,9 @@ _HARD_BOUNCE_NOTE = (
 class TestTier0BounceMarkEligibility:
     """Every required signal must be present, else ``None`` — falls through."""
 
-    def test_recognizes_and_marks_conformant_note(self, tmp_path: Path, content_reader) -> None:
+    def test_recognizes_and_marks_conformant_note(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
         raw = _raw_from_content(
@@ -63,7 +65,7 @@ class TestTier0BounceMarkEligibility:
             content_reader=content_reader,
         )
 
-        fact = tier0_bounce_mark(raw, as_store(wiki.parent), config=EXCLUDED_CONFIG)
+        fact = tier0_bounce_mark(raw, open_test_store(wiki.parent), config=EXCLUDED_CONFIG)
 
         assert fact is not None
         assert fact.identifier == "alex@example.org"
@@ -71,7 +73,9 @@ class TestTier0BounceMarkEligibility:
         record_path = default_bounce_record_path(contacts_root, "alex@example.org")
         assert record_path.exists()
 
-    def test_missing_observed_at_falls_through(self, tmp_path: Path, content_reader) -> None:
+    def test_missing_observed_at_falls_through(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
         content = (
@@ -81,9 +85,11 @@ class TestTier0BounceMarkEligibility:
         raw = _raw_from_content(
             tmp_path / "raw" / "voltaire-bounce-relay", content, content_reader=content_reader
         )
-        assert tier0_bounce_mark(raw, as_store(wiki.parent), config=EXCLUDED_CONFIG) is None
+        assert tier0_bounce_mark(raw, open_test_store(wiki.parent), config=EXCLUDED_CONFIG) is None
 
-    def test_missing_source_falls_through(self, tmp_path: Path, content_reader) -> None:
+    def test_missing_source_falls_through(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
         content = (
@@ -93,9 +99,11 @@ class TestTier0BounceMarkEligibility:
         raw = _raw_from_content(
             tmp_path / "raw" / "voltaire-bounce-relay", content, content_reader=content_reader
         )
-        assert tier0_bounce_mark(raw, as_store(wiki.parent), config=EXCLUDED_CONFIG) is None
+        assert tier0_bounce_mark(raw, open_test_store(wiki.parent), config=EXCLUDED_CONFIG) is None
 
-    def test_transient_4xx_falls_through(self, tmp_path: Path, content_reader) -> None:
+    def test_transient_4xx_falls_through(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         # A "potentially stale" case is out of scope — a 4.x
         # diagnostic must never be marked bounced.
         wiki = tmp_path / "wiki"
@@ -107,11 +115,13 @@ class TestTier0BounceMarkEligibility:
         raw = _raw_from_content(
             tmp_path / "raw" / "voltaire-bounce-relay", content, content_reader=content_reader
         )
-        assert tier0_bounce_mark(raw, as_store(wiki.parent), config=EXCLUDED_CONFIG) is None
+        assert tier0_bounce_mark(raw, open_test_store(wiki.parent), config=EXCLUDED_CONFIG) is None
         contacts_root = contacts_surface_root(wiki.parent, EXCLUDED_CONFIG)
         assert not contacts_root.exists() or list(contacts_root.glob("*.md")) == []
 
-    def test_ordinary_prose_note_falls_through(self, tmp_path: Path, content_reader) -> None:
+    def test_ordinary_prose_note_falls_through(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
         content = (
@@ -119,9 +129,11 @@ class TestTier0BounceMarkEligibility:
             "Acme just raised a Series B.\n"
         )
         raw = _raw_from_content(tmp_path / "raw" / "manual", content, content_reader=content_reader)
-        assert tier0_bounce_mark(raw, as_store(wiki.parent), config=EXCLUDED_CONFIG) is None
+        assert tier0_bounce_mark(raw, open_test_store(wiki.parent), config=EXCLUDED_CONFIG) is None
 
-    def test_dry_run_detects_but_does_not_write(self, tmp_path: Path, content_reader) -> None:
+    def test_dry_run_detects_but_does_not_write(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
         raw = _raw_from_content(
@@ -130,11 +142,15 @@ class TestTier0BounceMarkEligibility:
             content_reader=content_reader,
         )
 
-        fact = tier0_bounce_mark(raw, as_store(wiki.parent), config=EXCLUDED_CONFIG, dry_run=True)
+        fact = tier0_bounce_mark(
+            raw, open_test_store(wiki.parent), config=EXCLUDED_CONFIG, dry_run=True
+        )
 
         assert fact is not None
         contacts_root = contacts_surface_root(wiki.parent, EXCLUDED_CONFIG)
-        assert not contacts_root.exists()
+        # A real store creates the (empty) surface directory when it is opened;
+        # a dry run must leave it with no record in it.
+        assert not contacts_root.exists() or not any(contacts_root.rglob("*"))
 
 
 class TestNormalIntakePath:
@@ -168,7 +184,7 @@ class TestNormalIntakePath:
         assert "type" not in meta  # no dedicated schema/type field was needed
 
     def test_remember_written_note_is_recognized_and_marked(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         raw_root = tmp_path / "raw"
         raw_root.mkdir()
@@ -194,7 +210,7 @@ class TestNormalIntakePath:
             reader=content_reader,
         )
 
-        fact = tier0_bounce_mark(raw, as_store(wiki.parent), config=EXCLUDED_CONFIG)
+        fact = tier0_bounce_mark(raw, open_test_store(wiki.parent), config=EXCLUDED_CONFIG)
 
         assert fact is not None
         assert fact.identifier == "alex@example.org"

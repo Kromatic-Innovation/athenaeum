@@ -41,7 +41,8 @@ from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.delta import compute_affected_clusters
 from athenaeum.librarian import _compile_auto_memory, discover_auto_memory_files
 from athenaeum.merge import read_cluster_rows, resolve_cluster_output_path
-from athenaeum.storage import as_store, load_config
+from athenaeum.storage import load_config
+from tests.store_support import scratch_store
 
 # ---------------------------------------------------------------------------
 # Fixture corpus: 12 files / 4 scope dirs → 5 clusters (alpha×4, beta×3,
@@ -170,9 +171,10 @@ def _build_index(root: Path) -> Path:
 
     cache = _cache_of(root)
     cache.mkdir(parents=True, exist_ok=True)
-    VectorBackend().build_index(
-        as_store(root), cache, indexed_roots=[root / "raw" / "auto-memory"]
-    )
+    with scratch_store(root) as store:
+        VectorBackend().build_index(
+            store, cache, indexed_roots=[root / "raw" / "auto-memory"]
+        )
     return cache
 
 
@@ -184,15 +186,16 @@ def _compile(root: Path, *, changed: set[Path] | None, monkeypatch, content_read
     """
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache_of(root)))
     config = load_config(root)
-    files = discover_auto_memory_files(as_store(root), config=config, reader=content_reader)
-    _compile_auto_memory(
-        files,
-        as_store(root),
-        config=config,
-        dry_run=False,
-        client=None,
-        changed_paths=changed,
-    )
+    with scratch_store(root) as store:
+        files = discover_auto_memory_files(store, config=config, reader=content_reader)
+        _compile_auto_memory(
+            files,
+            store,
+            config=config,
+            dry_run=False,
+            client=None,
+            changed_paths=changed,
+        )
 
 
 def _read_wiki(root: Path) -> dict[str, bytes]:
@@ -206,7 +209,8 @@ def _wiki_mtimes(root: Path) -> dict[str, int]:
 
 
 def _cluster_membership(root: Path) -> dict[str, list[str]]:
-    path = resolve_cluster_output_path(as_store(root), config=load_config(root))
+    with scratch_store(root) as store:
+        path = resolve_cluster_output_path(store, config=load_config(root))
     return {
         str(r.get("cluster_id", "")): sorted(str(m) for m in r.get("member_paths", []))
         for r in read_cluster_rows(path)
@@ -240,9 +244,10 @@ def _reindex(root: Path) -> None:
     from athenaeum.search import VectorBackend
 
     # Incremental (athenaeum#348): re-embeds only the added/changed/removed file(s).
-    VectorBackend().build_index(
-        as_store(root), _cache_of(root), indexed_roots=[root / "raw" / "auto-memory"]
-    )
+    with scratch_store(root) as store:
+        VectorBackend().build_index(
+            store, _cache_of(root), indexed_roots=[root / "raw" / "auto-memory"]
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -560,8 +565,11 @@ def test_chain_transitive_repartition(
     _reindex(probe)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(_cache_of(probe)))
     config = load_config(probe)
-    files = discover_auto_memory_files(as_store(probe), config=config, reader=content_reader)
-    prior_rows = read_cluster_rows(resolve_cluster_output_path(as_store(probe), config=config))
+    with scratch_store(probe) as probe_store:
+        files = discover_auto_memory_files(probe_store, config=config, reader=content_reader)
+        prior_rows = read_cluster_rows(
+            resolve_cluster_output_path(probe_store, config=config)
+        )
     scope = compute_affected_clusters(
         changed,
         prior_rows,

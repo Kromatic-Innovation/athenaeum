@@ -18,14 +18,7 @@ from athenaeum.corrections import (
     process_batch_file,
     run_correction_phase,
 )
-from athenaeum.storage import as_store, load_entity_index
-
-
-def _rs(path, kind):
-    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
-    from athenaeum import storage
-
-    return storage.resolve_store_arg(path, kind).store
+from athenaeum.storage import load_entity_index
 
 SUBMITTER = "enrichment-service"
 BATCH_ID = "20260806T030000Z-1a2b3c4d"
@@ -80,11 +73,11 @@ def _config() -> dict[str, Any]:
     }
 
 
-def _phase(tmp_path: Path, wiki: Path, raw: Path, content_reader) -> None:
+def _phase(tmp_path: Path, wiki: Path, raw: Path, store: Any, content_reader) -> None:
     run_correction_phase(
-        raw_store=_rs(raw, "raw_root"),
-        wiki_store=_rs(wiki, "wiki_root"),
-        knowledge_store=_rs(tmp_path, "knowledge_root"),
+        raw_store=store,
+        wiki_store=store,
+        knowledge_store=store,
         index=load_entity_index(wiki, reader=content_reader),
         config=_config(),
         escalate_one=lambda r, o: True,
@@ -92,8 +85,10 @@ def _phase(tmp_path: Path, wiki: Path, raw: Path, content_reader) -> None:
     )
 
 
-def _computed_ids(tmp_path: Path, wiki: Path, raw: Path, content_reader) -> list[str]:
-    ((path, source, envelope),) = find_correction_batches(as_store(tmp_path))
+def _computed_ids(
+    tmp_path: Path, wiki: Path, raw: Path, store: Any, content_reader
+) -> list[str]:
+    ((path, source, envelope),) = find_correction_batches(store)
     outcome = process_batch_file(
         path,
         envelope,
@@ -111,11 +106,15 @@ def _notes(raw: Path) -> list[Path]:
     return sorted((raw / SUBMITTER).glob("*.md"))
 
 
-def test_new_line_carries_refs_not_values_or_ids(tmp_path: Path, content_reader) -> None:
+def test_new_line_carries_refs_not_values_or_ids(
+    tmp_path: Path, content_reader, open_test_store: Any
+) -> None:
     wiki, raw = _seed(tmp_path)
-    ids = _computed_ids(tmp_path, wiki, raw, content_reader=content_reader)
-    _phase(tmp_path, wiki, raw, content_reader=content_reader)
-    line = default_corrections_ledger_path(_rs(wiki, "wiki_root")).read_text()
+    ids = _computed_ids(
+        tmp_path, wiki, raw, open_test_store(tmp_path), content_reader=content_reader
+    )
+    _phase(tmp_path, wiki, raw, open_test_store(tmp_path), content_reader=content_reader)
+    line = default_corrections_ledger_path(open_test_store(tmp_path)).read_text()
     rec = json.loads(line)
     assert rec["raised_tier_refs"] == [0, 1, 2]
     assert rec["non_trivial_refs"] == [0, 1, 2]
@@ -136,10 +135,14 @@ def test_new_line_carries_refs_not_values_or_ids(tmp_path: Path, content_reader)
     assert not [t for t in re.findall(r"[0-9a-f]{16}", line) if t in ids]
 
 
-def test_note_carries_refs_and_withholds_target_and_value(tmp_path: Path, content_reader) -> None:
+def test_note_carries_refs_and_withholds_target_and_value(
+    tmp_path: Path, content_reader, open_test_store: Any
+) -> None:
     wiki, raw = _seed(tmp_path)
-    ids = _computed_ids(tmp_path, wiki, raw, content_reader=content_reader)
-    _phase(tmp_path, wiki, raw, content_reader=content_reader)
+    ids = _computed_ids(
+        tmp_path, wiki, raw, open_test_store(tmp_path), content_reader=content_reader
+    )
+    _phase(tmp_path, wiki, raw, open_test_store(tmp_path), content_reader=content_reader)
     (note,) = _notes(raw)
     text = note.read_text()
     assert "correction_id=" not in text
@@ -154,7 +157,7 @@ def test_note_carries_refs_and_withholds_target_and_value(tmp_path: Path, conten
 
 
 def test_duplicate_handoff_guard_works_on_refs(
-    tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch, open_test_store: Any
 ) -> None:
     wiki, raw = _seed(tmp_path)
 
@@ -164,15 +167,19 @@ def test_duplicate_handoff_guard_works_on_refs(
     # The undo copy cannot be written (athenaeum#3618), so retirement keeps the batch and
     # it is carried over to the next run.
     monkeypatch.setattr(corrections, "put_undo_for_path", no_undo)
-    _phase(tmp_path, wiki, raw, content_reader=content_reader)
+    _phase(tmp_path, wiki, raw, open_test_store(tmp_path), content_reader=content_reader)
     assert (raw / SUBMITTER / f"{BATCH_ID}.jsonl").exists()
-    _phase(tmp_path, wiki, raw, content_reader=content_reader)
+    _phase(tmp_path, wiki, raw, open_test_store(tmp_path), content_reader=content_reader)
     assert len(_notes(raw)) == 1
 
 
-def test_old_format_line_still_guards_the_batch(tmp_path: Path, content_reader) -> None:
+def test_old_format_line_still_guards_the_batch(
+    tmp_path: Path, content_reader, open_test_store: Any
+) -> None:
     wiki, raw = _seed(tmp_path)
-    ids = _computed_ids(tmp_path, wiki, raw, content_reader=content_reader)
+    ids = _computed_ids(
+        tmp_path, wiki, raw, open_test_store(tmp_path), content_reader=content_reader
+    )
     old = {
         "batch_id": BATCH_ID,
         "records_total": 3,
@@ -180,17 +187,19 @@ def test_old_format_line_still_guards_the_batch(tmp_path: Path, content_reader) 
         "raised_tier_correction_ids": ids,
         "redacted_correction_payloads": [],
     }
-    default_corrections_ledger_path(_rs(wiki, "wiki_root")).write_text(json.dumps(old) + "\n")
-    _phase(tmp_path, wiki, raw, content_reader=content_reader)
+    default_corrections_ledger_path(open_test_store(tmp_path)).write_text(json.dumps(old) + "\n")
+    _phase(tmp_path, wiki, raw, open_test_store(tmp_path), content_reader=content_reader)
     assert _notes(raw) == []  # every record was already handed off
     # The old line is not rewritten.
-    first = default_corrections_ledger_path(_rs(wiki, "wiki_root")).read_text().splitlines()[0]
+    first = default_corrections_ledger_path(open_test_store(tmp_path)).read_text().splitlines()[0]
     assert json.loads(first) == old
 
 
-def test_parked_row_keeps_the_original_ordinal(tmp_path: Path, content_reader) -> None:
+def test_parked_row_keeps_the_original_ordinal(
+    tmp_path: Path, content_reader, open_test_store: Any
+) -> None:
     wiki, raw = _seed(tmp_path)
-    ((path, source, envelope),) = find_correction_batches(as_store(tmp_path))
+    ((path, source, envelope),) = find_correction_batches(open_test_store(tmp_path))
     outcome = process_batch_file(
         path,
         envelope,
@@ -203,13 +212,19 @@ def test_parked_row_keeps_the_original_ordinal(tmp_path: Path, content_reader) -
     parked = outcome.results[1]
     parked.disposition = "parked"
     corrections._park_new_results(
-        _rs(wiki, "wiki_root"), [parked], envelope=envelope, outcome=outcome, today=date(2026, 8, 6)
+        open_test_store(tmp_path),
+        [parked],
+        envelope=envelope,
+        outcome=outcome,
+        today=date(2026, 8, 6),
     )
-    (row,) = corrections.load_parked_corrections(_rs(wiki, "wiki_root")).values()
+    (row,) = corrections.load_parked_corrections(open_test_store(tmp_path)).values()
     assert row["ordinal"] == 1
 
 
-def test_a_vaulted_value_is_named_in_the_note_by_reference(tmp_path: Path) -> None:
+def test_a_vaulted_value_is_named_in_the_note_by_reference(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     from athenaeum.corrections import BatchOutcome, CorrectionRecordResult
 
     result = CorrectionRecordResult(
@@ -233,8 +248,8 @@ def test_a_vaulted_value_is_named_in_the_note_by_reference(tmp_path: Path) -> No
     note = corrections.write_correction_handoff(
         outcome,
         [result],
-        raw_store=_rs(tmp_path / "raw", "raw_root"),
-        knowledge_store=_rs(tmp_path, "knowledge_root"),
+        raw_store=open_test_store(tmp_path),
+        knowledge_store=open_test_store(tmp_path),
     )
     text = note.read_text()
     assert f"value withheld; stored in the vault under reference {BATCH_ID}#4" in text

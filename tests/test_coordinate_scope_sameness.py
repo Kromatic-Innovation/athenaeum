@@ -40,7 +40,6 @@ from athenaeum.decision_answers import (
     write_decision_answer,
 )
 from athenaeum.models import parse_frontmatter, render_frontmatter
-from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
 from athenaeum.verdicts import get_verdict_status, make_pair_key
@@ -217,7 +216,7 @@ class TestClearSameJudgementWrites:
 
 class TestUnclearJudgementRaisesOnceOnly:
     def test_unclear_judgement_raises_scope_item_same_pass_and_next_tick_is_a_noop(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store: Any
     ) -> None:
         with RunLock(tmp_path) as lock:
             path_a, path_b, id_a, id_b, pair_key, pq = _seed_same_subject_scope_pending(
@@ -285,7 +284,7 @@ class TestUnclearJudgementRaisesOnceOnly:
 
         with RunLock(tmp_path) as lock2:
             next_tick = record_comparison(
-                resolve_store_arg(tmp_path, "wiki_root").store,
+                open_test_store.for_directory(tmp_path).store,
                 page_from_path(path_a),
                 page_from_path(path_b),
                 client=conflicting_client,

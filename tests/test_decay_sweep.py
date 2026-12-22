@@ -165,10 +165,8 @@ class TestDiscoverDailyBucketPages:
         found = {p.name for p in discover_daily_bucket_pages(_wiki_store(wiki))}
         assert found == {"status-monday.md", "status-open.md", "status-future.md"}
 
-    def test_missing_wiki_root_is_empty(self, tmp_path: Path) -> None:
-        from athenaeum.storage import as_store
-
-        assert discover_daily_bucket_pages(as_store(tmp_path / "nonexistent")) == []
+    def test_missing_wiki_root_is_empty(self, tmp_path: Path, open_test_store) -> None:
+        assert discover_daily_bucket_pages(open_test_store(tmp_path / "nonexistent")) == []
 
 
 class TestBuildSweepReport:
