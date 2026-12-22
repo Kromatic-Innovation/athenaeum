@@ -84,11 +84,9 @@ from athenaeum.storage import (
     BackendKeyError,
     RunLock,
     StorageFacade,
-    StoreArg,
     dir_view,
     local,
     read_file,
-    resolve_store_arg,
 )
 from athenaeum.transcript_verify import (
     BackfillClassification,
