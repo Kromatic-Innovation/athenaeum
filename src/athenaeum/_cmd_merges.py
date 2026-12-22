@@ -271,9 +271,9 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         (tombstones ignored). A tombstone named explicitly is refused — it
         is a redirect, never a fold participant.
         """
-        found = _resolve_wiki_page(storage.as_store(wiki_root.parent), ref)
+        found = _resolve_wiki_page(storage.facade_for(wiki_root.parent), ref)
         if found is None:
-            by_uid = _resolve_page_by_uid(storage.as_store(wiki_root.parent), ref)
+            by_uid = _resolve_page_by_uid(storage.facade_for(wiki_root.parent), ref)
             if len(by_uid) > 1:
                 return (
                     f"{flag} {ref!r} is ambiguous: uid matches "
@@ -624,9 +624,9 @@ def _cmd_revoke_merge_rejection(args: argparse.Namespace) -> int:
         return 2
 
     def _resolve(flag: str, ref: str) -> Path | str:
-        found = _resolve_wiki_page(storage.as_store(wiki_root.parent), ref)
+        found = _resolve_wiki_page(storage.facade_for(wiki_root.parent), ref)
         if found is None:
-            by_uid = _resolve_page_by_uid(storage.as_store(wiki_root.parent), ref)
+            by_uid = _resolve_page_by_uid(storage.facade_for(wiki_root.parent), ref)
             if len(by_uid) > 1:
                 return f"{flag} {ref!r} is ambiguous: uid matches " + ", ".join(
                     p.name for p in by_uid
@@ -1016,7 +1016,7 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
         # mutating command returns. `_acquire_or_exit` is that standard path:
         # it prints the holder to stderr and returns 75 on contention,
         # BEFORE any write is attempted.
-        lock = _acquire_or_exit(storage.as_store(knowledge_root), args, config)
+        lock = _acquire_or_exit(storage.facade_for(knowledge_root), args, config)
         if isinstance(lock, int):
             return lock
         try:
@@ -1159,7 +1159,7 @@ def _cmd_unfold(args: argparse.Namespace) -> int:
             print(text, file=sys.stderr if code else sys.stdout)
         return code
 
-    store = storage.as_store(wiki_root.parent)
+    store = storage.facade_for(wiki_root.parent)
     path = _resolve_wiki_page(store, args.page)
     if path is None:
         by_uid = _resolve_page_by_uid(store, args.page)

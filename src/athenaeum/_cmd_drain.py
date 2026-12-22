@@ -116,7 +116,6 @@ def cmd_drain(args: argparse.Namespace) -> int:
     )
     from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, discover_raw_files
     from athenaeum.storage import (
-        as_store,
         content_reader_for,
         facade_for,
         load_config,
@@ -226,7 +225,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
             )
             return 1
 
-    knowledge_store = as_store(knowledge_root)
+    knowledge_store = facade_for(knowledge_root)
     # athenaeum#3919: the raw intake and wiki are the knowledge store's own unless a
     # --raw-root / --wiki-root names another location; that is resolved once, here.
     if raw_is_default:

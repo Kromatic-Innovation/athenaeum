@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.storage import as_store, load_config
+from athenaeum.storage import facade_for, load_config
 
 if TYPE_CHECKING:
     from athenaeum.corrections import TrustDryRunReport
@@ -100,9 +100,9 @@ def cmd_corrections_trust_dryrun(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
 
-    # A read-only command opens no store (athenaeum#3919): ``as_store`` finds the live
-    # store over the root, or a detached one, without reading the storage config.
-    report = run_trust_dryrun(store=as_store(knowledge_root), config=config)
+    # The root's store (athenaeum#3919): an invalid storage configuration stops the
+    # command (ruling athenaeum#4109).
+    report = run_trust_dryrun(store=facade_for(knowledge_root), config=config)
 
     if args.json:
         sys.stdout.write(_render_json(report) + "\n")

@@ -515,7 +515,7 @@ def _cmd_repair_bounce_fold(args: argparse.Namespace) -> int:
     # athenaeum#3170: refuse undeclared vault data before writing a record.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    refused = refuse_if_undeclared(cfg, storage.as_store(knowledge_root))
+    refused = refuse_if_undeclared(cfg, storage.facade_for(knowledge_root))
     if refused is not None:
         return refused
     # An explicit --contacts-root is a path; the default is the place the store issues.
@@ -714,7 +714,7 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
     # athenaeum#3170: refuse undeclared vault data before writing a record.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    knowledge_store = storage.as_store(knowledge_root)
+    knowledge_store = storage.facade_for(knowledge_root)
     refused = refuse_if_undeclared(cfg, knowledge_store)
     if refused is not None:
         return refused
@@ -743,12 +743,10 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
     # --apply renames and rewrites records on the contacts surface and can
     # race a concurrent `run`, so it takes the run lock (issue athenaeum#309).
     # A dry-run reads only — no lock.
-    # athenaeum#3919: the lock and the plan take the root's store; a dry run opens
-    # no store, so it keeps the path.
+    # athenaeum#3919: the lock, the plan and the writes take the root's store.
     lock: RunLock | int | None = None
-    store: StorageFacade = storage.as_store(knowledge_root)
+    store: StorageFacade = facade_for(knowledge_root, cfg)
     if args.apply:
-        store = facade_for(knowledge_root, cfg)  # the writes below run under it
         lock = _acquire_or_exit(store, args, cfg)
         if isinstance(lock, int):
             return lock

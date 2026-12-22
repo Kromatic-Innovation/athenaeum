@@ -15,7 +15,7 @@ from pathlib import Path
 
 from athenaeum._cli_shared import _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_owner_asserter
-from athenaeum.storage import StorageConfigError, as_store, facade_for, load_config
+from athenaeum.storage import facade_for, load_config
 from athenaeum.store_access_check import AccessReport, check_access
 from athenaeum.store_access_evidence import load_evidence
 
@@ -45,12 +45,9 @@ def cmd_store_access_check(args: argparse.Namespace) -> int:
     """Dispatch the ``store access check`` subcommand."""
     root = _resolve_knowledge_root(args)
     config = load_config(root)
-    # Read-only: a storage configuration that does not open leaves the report to a
-    # detached store over the root, as before the command opened a store (athenaeum#3919).
-    try:
-        store = facade_for(root, config)
-    except StorageConfigError:
-        store = as_store(root)
+    # A storage configuration that does not open stops the check (athenaeum#3919,
+    # ruling athenaeum#4109).
+    store = facade_for(root, config)
     report = check_access(store, config, resolve_owner_asserter(config), load_evidence())
     if args.json:
         sys.stdout.write(json.dumps(report.to_dict()) + "\n")

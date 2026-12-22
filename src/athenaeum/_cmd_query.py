@@ -1003,7 +1003,7 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
     cache_dir = local.probe(resolve_cache_dir(args.cache_dir)).resolved
 
     preview = build_rename_preview(
-        storage.as_store(knowledge_root),
+        storage.facade_for(knowledge_root),
         args.uid,
         args.name,
         reslug=args.reslug,
@@ -1034,7 +1034,7 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
 
     cfg = load_config(knowledge_root)
 
-    lock = _acquire_or_exit(storage.as_store(knowledge_root), args, cfg)
+    lock = _acquire_or_exit(storage.facade_for(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
     # athenaeum#3855: the page rename and its provenance record run under the store.
@@ -1051,7 +1051,7 @@ def cmd_entity_rename(args: argparse.Namespace) -> int:
                   "inbound-wikilink file(s) rewritten")
         if not result.provenance_written:
             print("  WARN provenance record was not written (see debug log)", file=sys.stderr)
-        rebuild_recall_index(storage.as_store(knowledge_root), cfg, args)
+        rebuild_recall_index(storage.facade_for(knowledge_root), cfg, args)
         return 0
     finally:
         lock.release()
@@ -1075,13 +1075,13 @@ def _read_entity_to_stdout(
     presentation, never behaviour.
     """
     from athenaeum.pii import json_date_default, read_entity, surface_class_for_page_class
-    from athenaeum.storage import as_store, content_reader_for, facade_for, load_config
+    from athenaeum.storage import content_reader_for, facade_for, load_config
 
     knowledge_root = local.probe(path.expanduser()).resolved
     config = load_config(knowledge_root)
 
     result = read_entity(
-        as_store(knowledge_root),
+        facade_for(knowledge_root),
         config,
         uid,
         reader=content_reader_for(knowledge_root, config),

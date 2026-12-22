@@ -126,13 +126,12 @@ def cmd_audit(args: argparse.Namespace) -> int:
             )
             return 1
 
-    # Detached: the command's dry run opens no live store, and ``wiki_root`` is
-    # ``<knowledge_root>/wiki`` (athenaeum#3919).
-    audit_store = storage.as_store(knowledge_root)
+    # The root's store, for the dry run too (athenaeum#3919, ruling athenaeum#4109).
+    audit_store = storage.facade_for(knowledge_root)
 
     lock: "RunLock | None" = None
     if args.apply:
-        acquired = _acquire_or_exit(storage.as_store(knowledge_root), args, config)
+        acquired = _acquire_or_exit(storage.facade_for(knowledge_root), args, config)
         if isinstance(acquired, int):
             return acquired
         lock = acquired

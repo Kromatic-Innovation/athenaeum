@@ -577,11 +577,11 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # refuses to start without an access: policy and an explicit
     # contact_details choice. Before binding, like every refusal above.
     from athenaeum import access
-    from athenaeum.storage import as_store
+    from athenaeum.storage import facade_for
 
     startup_refusal = access.startup_refusal(
         cfg,
-        store=as_store(target),
+        store=facade_for(target),
         transport=transport,
         authenticated=serve_auth is not None,
     )

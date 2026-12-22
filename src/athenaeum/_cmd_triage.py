@@ -39,7 +39,7 @@ from athenaeum.calibration import (
     triage_confirmed_wrong_threshold_breached,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import as_store, facade_for, load_config
+from athenaeum.storage import facade_for, load_config
 from athenaeum.triage import run_triage
 
 
@@ -68,8 +68,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 def _cmd_report(args: argparse.Namespace) -> int:
     wiki_root = _resolve_wiki_root(args)
-    # A read-only report: a detached store over the root, no live store opened.
-    store = as_store(wiki_root.parent)
+    # A read-only report over the root's store (athenaeum#3919).
+    store = facade_for(wiki_root.parent)
     summary = calibration_summary(store)
     triage_bucket = summary.get(TRIAGE_TIER_NAME, {})
     confirmed_wrong = triage_confirmed_wrong_count(store)

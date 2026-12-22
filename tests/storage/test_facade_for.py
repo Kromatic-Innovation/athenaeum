@@ -131,3 +131,17 @@ def test_a_denied_read_stays_denied_after_the_retained_facade_is_evicted(tmp_pat
     gc.collect()
     assert str(root) not in kept_roots()
     check()  # evicted: the store is reopened, the view never becomes plain file access
+
+
+def test_a_configuration_whose_keys_mix_types_opens_and_is_kept(tmp_path: Path) -> None:
+    """YAML reads keys like ``yes`` or ``1`` as non-strings (athenaeum#3919).
+
+    The retained-table fingerprint sorted the keys and raised ``TypeError`` on such a
+    configuration; a non-string key must also stay distinct from its string spelling.
+    """
+    root = tmp_path / "knowledge"
+    mixed: dict[Any, Any] = {"storage": {"history": "none"}, "extra": {True: "a", "b": 1}}
+    spelled: dict[Any, Any] = {"storage": {"history": "none"}, "extra": {"True": "a", "b": 1}}
+    first = storage.facade_for(root, mixed)
+    assert storage.facade_for(root, mixed) is first
+    assert storage.facade_for(root, spelled) is not first

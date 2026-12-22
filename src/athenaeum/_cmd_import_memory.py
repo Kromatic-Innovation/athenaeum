@@ -1145,7 +1145,7 @@ def _cmd_import_memory(args: argparse.Namespace) -> int:
         # and is gated and screened (athenaeum#3848); held for the whole command.
         store = facade_for(knowledge_root, config)
     else:
-        store = storage.as_store(knowledge_root)
+        store = storage.facade_for(knowledge_root)
 
     discovered = discover_project_memories(args.projects_root)
 

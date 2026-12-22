@@ -375,7 +375,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     if getattr(args, "owner_name", None):
         from athenaeum._cmd_owner import apply_owner_set
 
-        rc = apply_owner_set(as_store(target), args.owner_name, None)
+        rc = apply_owner_set(facade_for(target), args.owner_name, None)
         if rc:
             return rc
 

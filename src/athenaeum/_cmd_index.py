@@ -441,7 +441,7 @@ def cmd_compile_as_of(args: argparse.Namespace) -> int:
     :func:`athenaeum.merge.compile_as_of`.
     """
     from athenaeum.merge import compile_as_of
-    from athenaeum.storage import as_store, load_config
+    from athenaeum.storage import facade_for, load_config
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
     wiki_root = knowledge_root / "wiki"
@@ -462,7 +462,7 @@ def cmd_compile_as_of(args: argparse.Namespace) -> int:
     cfg = load_config(knowledge_root)
     try:
         entries = compile_as_of(
-            as_store(knowledge_root), as_of, storage.dir_view(out_dir), config=cfg
+            facade_for(knowledge_root), as_of, storage.dir_view(out_dir), config=cfg
         )
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
@@ -646,7 +646,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
 
     # Rebuilding the index always writes — acquire the run lock so it can't
     # race a concurrent `run` rebuilding the same index (issue athenaeum#309).
-    lock = _acquire_or_exit(storage.as_store(knowledge_root), args, cfg)
+    lock = _acquire_or_exit(storage.facade_for(knowledge_root), args, cfg)
     if isinstance(lock, int):
         return lock
     # Issue athenaeum#3320: this command is one of the two owners of the full
@@ -710,7 +710,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     )
                     _rebuild_off_corpus_index_if_live(
                         cfg,
-                        store or storage.as_store(knowledge_root),
+                        store or storage.facade_for(knowledge_root),
                         cache_dir,
                         as_of,
                         incremental,
@@ -731,7 +731,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     config=cfg,
                 )
                 _rebuild_off_corpus_index_if_live(
-                    cfg, store or storage.as_store(knowledge_root), cache_dir, as_of, incremental
+                    cfg, store or storage.facade_for(knowledge_root), cache_dir, as_of, incremental
                 )
                 print(
                     f"FTS5 index rebuilt{as_of_note} ({mode}): {count} pages "
@@ -816,7 +816,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             return 1
 
     if getattr(args, "evaluate_only", False):
-        return _cmd_ingest_evaluate_only(args, storage.as_store(knowledge_root))
+        return _cmd_ingest_evaluate_only(args, storage.facade_for(knowledge_root))
 
     # Default incremental: neither flag → None → True; --full → False.
     incremental = True if args.incremental is None else args.incremental
@@ -928,7 +928,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     # nightly-run lock. A --dry-run reads only, so it does not take the lock.
     lock: RunLock | int | None = None
     if not args.dry_run:
-        lock = _acquire_or_exit(storage.as_store(knowledge_root), args, cfg)
+        lock = _acquire_or_exit(storage.facade_for(knowledge_root), args, cfg)
         if isinstance(lock, int):
             return lock
     try:
@@ -959,7 +959,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             # Issue athenaeum#3223: the same refresh `run` does, shared, so a page
             # this run wrote is recallable without another command. Inside the
             # lock, as `run` does it; a dry run writes no index.
-            refresh_index_after_run(storage.as_store(knowledge_root), args.cache_dir)
+            refresh_index_after_run(storage.facade_for(knowledge_root), args.cache_dir)
     except RawTargetError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -1350,7 +1350,7 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     # else entirely.
     references_only = getattr(args, "references_only", None)
     if references_only is not None:
-        return _run_references_only(args, storage.as_store(knowledge_root), references_only)
+        return _run_references_only(args, storage.facade_for(knowledge_root), references_only)
 
     # Kill switch (athenaeum#379): the compile/detect pass is the expensive, unattended
     # ``claude -p`` fan-out — honour the disabled flag BEFORE the lock or any
@@ -1415,7 +1415,7 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     # only, so it does not take the lock.
     lock: RunLock | int | None = None
     if not args.dry_run:
-        lock = _acquire_or_exit(storage.as_store(knowledge_root), args, cfg)
+        lock = _acquire_or_exit(storage.facade_for(knowledge_root), args, cfg)
         if isinstance(lock, int):
             return lock
     # Issue athenaeum#896: derive the INNER wall-clock deadline from the

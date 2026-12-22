@@ -512,6 +512,8 @@ def _cmd_storage_status(args: argparse.Namespace) -> int:
     from athenaeum.storage_status import build_status, format_status, format_suggest_routes
 
     knowledge_root = _resolve_knowledge_root(args)
+    # Read-only and pinned to change nothing: opening the store would write an access
+    # audit row (tests/test_3181_storage_status.py), so it keeps the path for now.
     status = build_status(load_config(knowledge_root), storage.as_store(knowledge_root))
     if getattr(args, "suggest_routes", False):
         if getattr(args, "json", False):
@@ -578,13 +580,13 @@ def _cmd_storage_migrate(args: argparse.Namespace) -> int:
         print(misplaced, file=sys.stderr)
         return layout_migrate.EXIT_CONFIG_ERROR
     try:
-        root_store = storage.as_store(knowledge_root)
+        root_store = storage.facade_for(knowledge_root)
         plan = layout_migrate.plan(layout_migrate.open_context(root_store))
         if not args.apply or not (plan.moves or plan.needs_stamp):
             # A dry run, or an apply with nothing to do: no lock, no write.
             _print_layout_plan(plan)
             return 0
-        lock = _acquire_or_exit(storage.as_store(knowledge_root), args, load_config(knowledge_root))
+        lock = _acquire_or_exit(root_store, args, load_config(knowledge_root))
         if isinstance(lock, int):
             return lock
         try:
@@ -665,7 +667,7 @@ def _cmd_storage_move_type(args: argparse.Namespace) -> int:
 
     try:
         if args.undo:
-            if _no_history_declared(storage.as_store(knowledge_root), "storage move-type --undo"):
+            if _no_history_declared(storage.facade_for(knowledge_root), "storage move-type --undo"):
                 return 0
             if args.entity_type or args.to_surface or args.apply:
                 print("error: --undo takes only a record (and --force).", file=sys.stderr)
@@ -1090,9 +1092,8 @@ def _cmd_storage_migrate_pii_single(args: argparse.Namespace) -> int:
 
     config = load_config(knowledge_root)
     wiki_root = knowledge_root / "wiki"
-    # A dry run opens no store (a detached one over the knowledge root); an apply opens
-    # its store below and passes it on (athenaeum#3919).
-    store: StorageFacade = storage.as_store(knowledge_root)
+    # The knowledge root's store, for a dry run too (athenaeum#3919).
+    store: StorageFacade = storage.facade_for(knowledge_root, config)
     # athenaeum#3170: an apply writes records and pages; refuse undeclared vault data.
     if args.apply:
         from athenaeum.vault_declaration import refuse_if_undeclared
@@ -1239,9 +1240,8 @@ def _cmd_storage_migrate_pii_bulk(args: argparse.Namespace) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
-    # A dry run opens no store (a detached one over the knowledge root); an apply opens
-    # its store below and passes it on (athenaeum#3919).
-    store: StorageFacade = storage.as_store(knowledge_root)
+    # The knowledge root's store, for a dry run too (athenaeum#3919).
+    store: StorageFacade = storage.facade_for(knowledge_root, config)
     # athenaeum#3170: an apply writes records and pages; refuse undeclared vault data.
     if args.apply:
         from athenaeum.vault_declaration import refuse_if_undeclared

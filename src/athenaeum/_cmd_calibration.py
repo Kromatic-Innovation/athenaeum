@@ -247,7 +247,7 @@ def _cmd_close_not_applicable(args: argparse.Namespace) -> int:
     wanted = set(getattr(args, "id", None) or [])
     pending = [
         r
-        for r in list_pending_audit(storage.as_store(wiki_root.parent))
+        for r in list_pending_audit(storage.facade_for(wiki_root.parent))
         if r.get("tier") == DEFAULT_ACCEPTANCE_TIER
         and (not wanted or str(r.get("id")) in wanted)
     ]
@@ -314,13 +314,13 @@ def cmd_calibration(args: argparse.Namespace) -> int:
         return 0 if sub == "summary" else 1
 
     if sub == "summary":
-        summary = calibration_summary(storage.as_store(wiki_root.parent))
+        summary = calibration_summary(storage.facade_for(wiki_root.parent))
         # Issue athenaeum#1487: layer the UNSAMPLED decision-log activity (count +
         # last-decision timestamp, per tier) on top of the sampled calibration
         # counts above — see `_reasoning_tier_activity`'s docstring for why
         # `sampled`/`reviewed` alone cannot tell "armed and quietly passing
         # everything up" apart from "armed but never actually invoked".
-        activity = _reasoning_tier_activity(storage.as_store(wiki_root.parent), config)
+        activity = _reasoning_tier_activity(storage.facade_for(wiki_root.parent), config)
         for _tier, _act in activity.items():
             if _act["armed_but_silent"] and _tier in _TIER_REACH_PROBES:
                 _act["armed_but_silent_check"] = _tier_reach_check(_tier, config)

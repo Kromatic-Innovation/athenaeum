@@ -19,6 +19,13 @@ def _run(argv: list[str]) -> tuple[int, str]:
     return rc, buf.getvalue()
 
 
+def _base(tmp_path: Path) -> list[str]:
+    """The command, its knowledge root (athenaeum#3919: it opens its store) and cache."""
+    root = tmp_path / "kb"
+    root.mkdir(exist_ok=True)
+    return ["usage-report", "--path", str(root), "--cache-dir", str(tmp_path)]
+
+
 def _seed(cache_dir: Path) -> None:
     push = push_metrics.build_push_record(
         session_id="s1",
@@ -39,14 +46,14 @@ def _seed(cache_dir: Path) -> None:
 
 
 def test_empty_ledger_json(tmp_path: Path) -> None:
-    rc, out = _run(["usage-report", "--cache-dir", str(tmp_path), "--json"])
+    rc, out = _run([*_base(tmp_path), "--json"])
     assert rc == 0
     assert json.loads(out) == []
 
 
 def test_json_output_shape(tmp_path: Path) -> None:
     _seed(tmp_path)
-    rc, out = _run(["usage-report", "--cache-dir", str(tmp_path), "--json"])
+    rc, out = _run([*_base(tmp_path), "--json"])
     assert rc == 0
     rows = json.loads(out)
     assert rows == [
@@ -63,7 +70,7 @@ def test_json_output_shape(tmp_path: Path) -> None:
 def test_claim_id_filter(tmp_path: Path) -> None:
     _seed(tmp_path)
     rc, out = _run(
-        ["usage-report", "--cache-dir", str(tmp_path), "--claim-id", "u1", "--json"]
+        [*_base(tmp_path), "--claim-id", "u1", "--json"]
     )
     assert rc == 0
     row = json.loads(out)
@@ -73,7 +80,7 @@ def test_claim_id_filter(tmp_path: Path) -> None:
 def test_claim_id_filter_unknown_id_returns_null(tmp_path: Path) -> None:
     _seed(tmp_path)
     rc, out = _run(
-        ["usage-report", "--cache-dir", str(tmp_path), "--claim-id", "nope", "--json"]
+        [*_base(tmp_path), "--claim-id", "nope", "--json"]
     )
     assert rc == 0
     assert json.loads(out) is None
@@ -81,7 +88,7 @@ def test_claim_id_filter_unknown_id_returns_null(tmp_path: Path) -> None:
 
 def test_text_output_is_ids_only(tmp_path: Path) -> None:
     _seed(tmp_path)
-    rc, out = _run(["usage-report", "--cache-dir", str(tmp_path)])
+    rc, out = _run([*_base(tmp_path)])
     assert rc == 0
     assert "u1" in out
     assert "pushed=1" in out

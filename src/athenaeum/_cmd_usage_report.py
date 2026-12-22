@@ -35,7 +35,7 @@ def cmd_usage_report(args: argparse.Namespace) -> int:
     report = usage_report.compute_usage_report(
         cache_dir=args.cache_dir,
         since=since,
-        store=storage.as_store(_resolve_knowledge_root(args)),
+        store=storage.facade_for(_resolve_knowledge_root(args)),
     )
 
     claim_id = getattr(args, "claim_id", None)
