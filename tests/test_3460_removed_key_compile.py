@@ -22,13 +22,6 @@ from athenaeum.config import parse_config
 from athenaeum.librarian import run
 from tests.test_session_end import _write_tier0_raw
 
-
-def _rs(path, kind):
-    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
-    from athenaeum import storage
-
-    return storage.resolve_store_arg(path, kind).store
-
 BATCH_NAME = "20260806T140211Z-9f3ac1d2.jsonl"
 
 
@@ -110,7 +103,9 @@ def test_compile_with_removed_sensitive_fields_key_exits_zero_and_skips_correcti
     assert "routes:" in text and "page_type: person" in text
 
 
-def test_correction_phase_summary_records_the_skip(tmp_path: Path, content_reader) -> None:
+def test_correction_phase_summary_records_the_skip(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     from athenaeum.corrections import run_correction_phase
     from athenaeum.storage import load_entity_index
 
@@ -118,10 +113,11 @@ def test_correction_phase_summary_records_the_skip(tmp_path: Path, content_reade
     _queue_correction_batch(root)
     from athenaeum.storage import load_config
 
+    store = open_test_store(root)
     summary = run_correction_phase(
-        raw_store=_rs(root / "raw", "raw_root"),
-        wiki_store=_rs(root / "wiki", "wiki_root"),
-        knowledge_store=_rs(root, "knowledge_root"),
+        raw_store=store,
+        wiki_store=store,
+        knowledge_store=store,
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=load_config(root),
         escalate_one=lambda _r, _o: False,
