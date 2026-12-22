@@ -606,7 +606,7 @@ def test_the_stuck_ledger_counts_a_rewritten_file_as_the_same_file(
         "hash": librarian._quarantine_content_hash(_raw(), bound="llm_calls"),
         "violations": 1,
     }}
-    librarian._write_quarantine_candidates(kb / "wiki", quarantine)
+    librarian._write_quarantine_candidates(as_store(kb), quarantine)
 
     report = raw_screening.screen_raw_intake(as_store(kb), cfg)
     assert len(report.rewritten) == 1
@@ -616,7 +616,7 @@ def test_the_stuck_ledger_counts_a_rewritten_file_as_the_same_file(
     entry = librarian._record_stuck_failure(ledger, _raw(), error="E", action="a", threshold=2)
     assert ledger["src/" + raw_path.name]["failures"] == 2
     assert entry is not None  # crossed the threshold: it was counted as the same file
-    q = librarian._load_quarantine_candidates(kb / "wiki")["src/" + raw_path.name]
+    q = librarian._load_quarantine_candidates(as_store(kb))["src/" + raw_path.name]
     assert q["hash"] == librarian._quarantine_content_hash(_raw(), bound="llm_calls")
 
 

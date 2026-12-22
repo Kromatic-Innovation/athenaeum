@@ -583,11 +583,6 @@ def _wiki_store(ctx: Any) -> Any:
     return _knowledge_store(ctx)
 
 
-def _raw_arg(ctx: Any) -> Any:
-    """What a phase hands a ``raw_root`` callee; see :func:`_wiki_arg` (athenaeum#3919)."""
-    return _same_store(ctx, getattr(ctx, "raw_res", None), ctx.raw_root)
-
-
 def _same_store(ctx: Any, res: Any, path: Path) -> Any:
     knowledge = getattr(ctx, "knowledge_res", None)
     if (
@@ -7292,7 +7287,7 @@ class RunContext:
     #: athenaeum#3919: what ``run()``'s three root arguments resolved to (store and
     #: location), kept so a phase hands a callee the store instead of the directory.
     #: ``None`` (a ``RunContext`` built without them) keeps every call on the path; see
-    #: :func:`_knowledge_arg`, :func:`_wiki_arg`, :func:`_raw_arg`, :func:`_one_store`.
+    #: :func:`_knowledge_arg`, :func:`_wiki_arg`, :func:`_raw_res`, :func:`_one_store`.
     knowledge_res: _storage.Resolved | None = None
     wiki_res: _storage.Resolved | None = None
     raw_res: _storage.Resolved | None = None
@@ -13342,28 +13337,42 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         # (no LLM call, no write) when the run has no client (dry-run/keyless)
         # — mirrors every other LLM-bearing step in this phase, which is
         # already skipped above for dry-run.
-        _stamp_unclassified_claim_kinds(
-            auto_memory_files,
-            ctx.classify_client,
-            ctx.config,
-            ctx.usage,
-            store=_wiki_res(ctx).store,
-            location=_wiki_res(ctx).location,
-        )
-        # Issue athenaeum#1837: then stamp the decay ``bucket`` on every
-        # not-yet-bucketed member, on the SAME classify-knob client. A second
-        # pass rather than a widened first one, because stamp_claim_kind
-        # skips files that already declare claim_kind: — which is most of
-        # them — and those are exactly the files that need a bucket. Also
-        # a no-op with no LLM call when the run has no client.
-        _stamp_unbucketed_auto_memory(
-            auto_memory_files,
-            ctx.classify_client,
-            ctx.config,
-            ctx.usage,
-            store=_wiki_res(ctx).store,
-            location=_wiki_res(ctx).location,
-        )
+        # The wiki is resolved here, so a wiki that names no usable store is reported as
+        # each pass reported a store it could not open: these passes never raise.
+        stamp_wiki: "_storage.Resolved | None" = None
+        try:
+            stamp_wiki = _wiki_res(ctx)
+        except Exception as exc:  # noqa: BLE001 - the stamp passes never raise
+            if ctx.classify_client is not None and auto_memory_files:
+                for stamp_pass in ("claim_kind", "decay_bucket"):
+                    log.warning(
+                        "%s: the store could not be opened (%s); nothing stamped",
+                        stamp_pass,
+                        exc,
+                    )
+        if stamp_wiki is not None:
+            _stamp_unclassified_claim_kinds(
+                auto_memory_files,
+                ctx.classify_client,
+                ctx.config,
+                ctx.usage,
+                store=stamp_wiki.store,
+                location=stamp_wiki.location,
+            )
+            # Issue athenaeum#1837: then stamp the decay ``bucket`` on every
+            # not-yet-bucketed member, on the SAME classify-knob client. A second
+            # pass rather than a widened first one, because stamp_claim_kind
+            # skips files that already declare claim_kind: — which is most of
+            # them — and those are exactly the files that need a bucket. Also
+            # a no-op with no LLM call when the run has no client.
+            _stamp_unbucketed_auto_memory(
+                auto_memory_files,
+                ctx.classify_client,
+                ctx.config,
+                ctx.usage,
+                store=stamp_wiki.store,
+                location=stamp_wiki.location,
+            )
         # Issue athenaeum#2690: bridge author-typed owner notes (default
         # ``owner.bridge_memory_types: ["user"]``, ``feedback`` excluded since
         # those are standing assistant instructions that would flood the owner

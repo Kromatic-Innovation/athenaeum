@@ -663,7 +663,7 @@ class TestLibrarianThreadsOneIndex:
 
         raw = _raw_bounce_note(tmp_path, content_reader=content_reader)
         fact = librarian.tier0_bounce_mark(
-            raw, wiki_root, config=EXCLUDED_CONFIG, excluded_index=index
+            raw, as_store(knowledge), config=EXCLUDED_CONFIG, excluded_index=index
         )
 
         assert fact is not None
@@ -688,7 +688,7 @@ class TestLibrarianThreadsOneIndex:
         monkeypatch.setattr(librarian, "mark_bounced", _spy)
 
         raw = _raw_bounce_note(tmp_path, content_reader=content_reader)
-        librarian.tier0_bounce_mark(raw, wiki_root, config=EXCLUDED_CONFIG)
+        librarian.tier0_bounce_mark(raw, as_store(knowledge), config=EXCLUDED_CONFIG)
 
         assert seen == [None]
 

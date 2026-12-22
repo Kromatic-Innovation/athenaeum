@@ -140,9 +140,10 @@ def _quarantine_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
     path = wiki / QUARANTINE_CANDIDATE_MANIFEST_NAME
 
     def run() -> None:
-        _write_quarantine_candidates(wiki, {"sessions/x.md": {"violations": 1}})  # _write_text
+        store = as_store(wiki.parent)
+        _write_quarantine_candidates(store, {"sessions/x.md": {"violations": 1}})  # _write_text
         assert path.is_file()
-        _write_quarantine_candidates(wiki, {})  # _remove_path
+        _write_quarantine_candidates(store, {})  # _remove_path
         assert not path.exists()
 
     return tmp_path / "knowledge", run
@@ -153,7 +154,7 @@ def _deferred_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
     wiki.mkdir(parents=True)
 
     def run() -> None:
-        path = _write_deferred_manifest(wiki, ["raw/a.md"], api_calls=3, budget=3)
+        path = _write_deferred_manifest(as_store(wiki.parent), ["raw/a.md"], api_calls=3, budget=3)
         assert path.is_file()
 
     return tmp_path / "knowledge", run
@@ -167,7 +168,7 @@ def _rebuild_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
     )
 
     def run() -> None:
-        rebuild_index(wiki)
+        rebuild_index(as_store(wiki.parent))
         assert "Alpha" in (wiki / "_index.md").read_text("utf-8")
 
     return tmp_path / "knowledge", run

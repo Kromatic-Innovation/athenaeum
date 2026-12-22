@@ -1090,7 +1090,7 @@ class TestTypeSpecificDiscardRule:
                 index=load_entity_index(wiki, reader=content_reader),
                 config=config,
                 excluded_index=None,
-                store=wiki,
+                store=as_store(knowledge),
             )
         assert result.correspondent_contacts_recorded == 0
         written = [p for p in knowledge.rglob("*.md") if p.name.startswith("contact-")]

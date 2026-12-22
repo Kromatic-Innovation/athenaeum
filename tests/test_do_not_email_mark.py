@@ -39,7 +39,7 @@ from unittest.mock import MagicMock
 from athenaeum.librarian import process_one, tier0_do_not_email_mark
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import detect_do_not_email_fact
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import as_store, load_entity_index
 
 
 def _raw(raw_dir: Path, content: str, filename: str = "note.md", *, content_reader) -> RawFile:
@@ -187,7 +187,9 @@ class TestTier0DoNotEmailMarkEligibility:
             "Do not email someone@example.com. Operator-directed opt-out.\n",
             content_reader=content_reader,
         )
-        out = tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+        out = tier0_do_not_email_mark(
+            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+        )
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -202,7 +204,9 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         assert (
-            tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+            tier0_do_not_email_mark(
+                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            )
             is None
         )
 
@@ -220,7 +224,9 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         assert (
-            tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+            tier0_do_not_email_mark(
+                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            )
             is None
         )
 
@@ -240,7 +246,9 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         assert (
-            tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+            tier0_do_not_email_mark(
+                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            )
             is None
         )
         assert page.read_text(encoding="utf-8") == before
@@ -264,7 +272,9 @@ class TestTier0DoNotEmailMarkEligibility:
             "Do not email someone@example.com. New re-report.\n",
             content_reader=content_reader,
         )
-        out = tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+        out = tier0_do_not_email_mark(
+            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+        )
         assert out is not None
         _, changed = out
         assert changed is False
@@ -287,7 +297,7 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), wiki, dry_run=True
+            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent), dry_run=True
         )
         assert out is not None
         assert out[1] is True
@@ -310,7 +320,9 @@ class TestTier0DoNotEmailMarkEligibility:
             "Do not email someone@example.com.\n",
             content_reader=content_reader,
         )
-        tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+        tier0_do_not_email_mark(
+            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+        )
         assert list(wiki.glob("*.md")) == [wiki / "aaaa1111-someone-example-com.md"]
         # No sibling contacts/excluded directory was created by this call.
         assert not (wiki.parent / "excluded").exists()
@@ -345,7 +357,9 @@ class TestUidPinning:
             "Do not email fixture@example.com; Fixture Person asked to stop receiving email.\n",
             content_reader=content_reader,
         )
-        out = tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+        out = tier0_do_not_email_mark(
+            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+        )
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -382,7 +396,9 @@ class TestUidPinning:
         import logging
 
         with caplog.at_level(logging.WARNING):
-            out = tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+            out = tier0_do_not_email_mark(
+                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            )
         assert out is None
         assert addr_page.read_text(encoding="utf-8") == before
         assert any("does-not-exist" in record.message for record in caplog.records)
@@ -438,7 +454,9 @@ class TestUpdatePathFixture:
             content_reader=content_reader,
         )
 
-        out = tier0_do_not_email_mark(raw, load_entity_index(wiki, reader=content_reader), wiki)
+        out = tier0_do_not_email_mark(
+            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+        )
         assert out is not None
         entity, changed = out
         assert changed is True

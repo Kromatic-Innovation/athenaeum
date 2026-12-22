@@ -392,7 +392,9 @@ class TestAC3TierZeroNoLLM:
             content_reader=content_reader,
         )
 
-        out = tier0_handle_upsert(raw, index, wiki, ["person"], person_registry=registry)
+        out = tier0_handle_upsert(
+            raw, index, storage.as_store(wiki.parent), ["person"], person_registry=registry
+        )
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -420,7 +422,9 @@ class TestAC3TierZeroNoLLM:
             "linkedin_url: https://linkedin.com/in/alicezhang\n---\n\n# seed\n",
             content_reader=content_reader,
         )
-        out = tier0_handle_upsert(raw, index, wiki, ["person"], person_registry=registry)
+        out = tier0_handle_upsert(
+            raw, index, storage.as_store(wiki.parent), ["person"], person_registry=registry
+        )
         assert out is not None
         entity, changed = out
         assert changed is True
