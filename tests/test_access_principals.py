@@ -10,6 +10,7 @@ import pytest
 
 from athenaeum.access import principals as P
 from athenaeum.config import resolve_principals_path
+from athenaeum.storage import as_store
 
 FP = "SHA256:Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA"
 
@@ -305,5 +306,5 @@ class TestResolver:
 
     def test_configured_loader_reads_legacy_file(self, tmp_path: Path) -> None:
         (tmp_path / "writer-registry.yaml").write_text(V1, encoding="utf-8")
-        reg = P.load_configured_principals(tmp_path)
+        reg = P.load_configured_principals(as_store(tmp_path))
         assert reg.resolve(("https://idp.example.org", "svc-release-bot")) is not None

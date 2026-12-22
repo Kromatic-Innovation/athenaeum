@@ -59,19 +59,22 @@ import yaml
 from athenaeum.access import acts, install_key
 from athenaeum.access.authorization import authorizer
 from athenaeum.access.policy import PolicyError, load_policy
-from athenaeum.access.principals import PrincipalsError, load_configured_principals
+from athenaeum.access.principals import (
+    PrincipalsError,
+    load_configured_principals,
+    load_principals,
+)
 from athenaeum.access.vocab import Right
+from athenaeum.config import resolve_principals_path
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import (
     ConflictError,
     DirView,
     StorageFacade,
-    StoreArg,
     dir_view,
     local,
     location_destination,
     repository,
-    resolve_store_arg,
 )
 
 log = logging.getLogger(__name__)
@@ -421,14 +424,22 @@ def store_location(store_id: str, config: Mapping[str, Any] | None) -> str:
     return location
 
 
-def store_root_for(store_id: str, config: Mapping[str, Any] | None, store: StoreArg) -> Path:
+def store_root_for(store_id: str, config: Mapping[str, Any] | None, store: StorageFacade) -> Path:
     """The directory that holds *store_id*'s ``_store/`` folder: the root of :func:`store_location`.
 
     Raises what :func:`store_location` raises, so a store the policy does not describe is
     refused before anything is read or written.
     """
+    return store_root_at(store_id, config, store.directory())
+
+
+def store_root_at(store_id: str, config: Mapping[str, Any] | None, root: Path) -> Path:
+    """:func:`store_root_for` for a caller that holds only the knowledge-root folder *root*.
+
+    The arrival check runs while a store is being opened, so it has the folder and no
+    store (athenaeum#3919).
+    """
     location = store_location(store_id, config)
-    root = resolve_store_arg(store, "knowledge_root").store.directory()
     try:
         return location_destination(
             root, dict(config) if config is not None else None, location=str(location)
@@ -437,15 +448,23 @@ def store_root_for(store_id: str, config: Mapping[str, Any] | None, store: Store
         raise WritersError(f"cannot find where store {store_id!r} is held: {exc}") from exc
 
 
-def registry_members(store: StoreArg, config: Mapping[str, Any] | None) -> dict[str, str]:
+def registry_members(store: StorageFacade, config: Mapping[str, Any] | None) -> dict[str, str]:
     """``{fingerprint: person id}`` of the installations the principals registry lists now.
 
     This installation's own accepted set, besides itself. An unreadable registry gives
     an empty set.
     """
-    root = resolve_store_arg(store, "knowledge_root").store.directory()
+    return registry_members_at(store.directory(), config)
+
+
+def registry_members_at(root: Path, config: Mapping[str, Any] | None) -> dict[str, str]:
+    """:func:`registry_members` for a caller that holds only the knowledge-root folder *root*.
+
+    The arrival check runs while a store is being opened, so it has the folder and no
+    store (athenaeum#3919).
+    """
     try:
-        registry = load_configured_principals(root, dict(config or {}))
+        registry = load_principals(resolve_principals_path(root, dict(config or {})))
     except (PrincipalsError, OSError):
         return {}
     out: dict[str, str] = {}
