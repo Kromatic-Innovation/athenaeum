@@ -42,6 +42,7 @@ from athenaeum.rules import (
     resolve_value_expr,
     run_shape_rule_phase,
 )
+from athenaeum.storage import as_store
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -1026,7 +1027,7 @@ class TestEmitDisposition:
         assert summary["dispositions"] == {"emit": 1}
         assert not raw_path.exists()  # compiled away
 
-        batches = find_correction_batches(tmp_path / "raw")
+        batches = find_correction_batches(as_store(tmp_path))
         assert len(batches) == 1
         path, source, envelope = batches[0]
         assert source == "delivery-monitor"
@@ -1058,7 +1059,7 @@ class TestEmitDisposition:
             knowledge_store=_store(tmp_path),
             config=None,
         )
-        path, _source, _env = find_correction_batches(tmp_path / "raw")[0]
+        path, _source, _env = find_correction_batches(as_store(tmp_path))[0]
         record = json.loads(path.read_text(encoding="utf-8").splitlines()[1])
         assert "test-rule@1" in record["note"]
 
@@ -1175,7 +1176,7 @@ class TestFallthroughDisposition:
         assert len(discovered) == 1
         assert discovered[0].path == raw_path
         # No correction batch was ever written.
-        assert find_correction_batches(tmp_path / "raw") == []
+        assert find_correction_batches(as_store(tmp_path)) == []
 
     def test_transform_error_degrades_to_fallthrough(self, tmp_path: Path, content_reader) -> None:
         rule = _rule_dict(
@@ -1259,7 +1260,7 @@ class TestObserveModeAndLedger:
         )
         assert summary["dispositions"] == {"observed-emit": 1}
         assert raw_path.exists()  # not retired
-        assert find_correction_batches(tmp_path / "raw") == []  # no batch written
+        assert find_correction_batches(as_store(tmp_path)) == []  # no batch written
 
     def test_observe_mode_still_ledgers(self, tmp_path: Path) -> None:
         rule = _rule_dict(mode="observe")
@@ -1310,7 +1311,7 @@ class TestObserveModeAndLedger:
         assert summary["dispositions"] == {"observed-emit": 1}
         assert raw_path.exists()
         assert not (tmp_path / "wiki" / "_shape_rules_applied.jsonl").exists()
-        assert find_correction_batches(tmp_path / "raw") == []
+        assert find_correction_batches(as_store(tmp_path)) == []
 
     def test_denominator_sums_across_multiple_matches(self, tmp_path: Path) -> None:
         rule = _rule_dict(mode="observe")
@@ -1403,7 +1404,7 @@ class TestPackagedExamples:
             knowledge_store=_store(tmp_path),
             config=None,
         )
-        assert find_correction_batches(tmp_path / "raw") == []
+        assert find_correction_batches(as_store(tmp_path)) == []
         assert summary["dispositions"].get("emit", 0) == 0
 
 
@@ -1517,7 +1518,7 @@ class TestPhaseWiring:
         ctx = _make_ctx(tmp_path)
 
         _run_shape_rule_phase(ctx)
-        assert len(find_correction_batches(tmp_path / "raw")) == 1
+        assert len(find_correction_batches(as_store(tmp_path))) == 1
 
         # Same ctx, same run -- the correction phase's own scan of raw_root
         # must pick up the batch the shape-rule phase just wrote.
@@ -1527,4 +1528,4 @@ class TestPhaseWiring:
         # The batch was consumed (terminal on this pass -- unresolvable
         # target with no allowlisted field raises a tier, which is still
         # "consumed", not "still sitting there unprocessed").
-        assert find_correction_batches(tmp_path / "raw") == []
+        assert find_correction_batches(as_store(tmp_path)) == []

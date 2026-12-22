@@ -714,14 +714,15 @@ def _cmd_repair_contact_records(args: argparse.Namespace) -> int:
     # athenaeum#3170: refuse undeclared vault data before writing a record.
     from athenaeum.vault_declaration import refuse_if_undeclared
 
-    refused = refuse_if_undeclared(cfg, storage.as_store(knowledge_root))
+    knowledge_store = storage.as_store(knowledge_root)
+    refused = refuse_if_undeclared(cfg, knowledge_store)
     if refused is not None:
         return refused
     # An explicit --contacts-root is a path; the default is the place the store issues.
     contacts_where = (
         local.probe(args.contacts_root.expanduser()).resolved
         if args.contacts_root
-        else resolve_contacts_destination(knowledge_root, cfg)
+        else resolve_contacts_destination(knowledge_store, cfg)
     )
     if contacts_where is None:
         print(

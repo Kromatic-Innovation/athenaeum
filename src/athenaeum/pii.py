@@ -2159,7 +2159,7 @@ def _placement_root(where: "storage.Destination | Path") -> Path:
 
 
 def entity_page_type(
-    store: storage.StoreArg | None,
+    store: storage.StorageFacade,
     config: dict[str, Any] | None,
     uid: str,
 ) -> str | None:
@@ -2168,8 +2168,7 @@ def entity_page_type(
     The question :func:`athenaeum.storage.field_destination` asks to pick the rules that
     apply to a uid. Reads through the store's own content reader.
     """
-    res = storage.resolve_store_arg(store, "knowledge_root")
-    return _entity_page_type(res.store, config, uid, reader=res.store.content_reader())
+    return _entity_page_type(store, config, uid, reader=store.content_reader())
 
 
 def build_observation_record(

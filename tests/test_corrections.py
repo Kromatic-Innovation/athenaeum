@@ -3193,7 +3193,7 @@ class TestFindCorrectionBatches:
         env2 = _envelope(batch_id="2", submitter="b")
         (raw / "a" / "20260806T030000Z-11111111.jsonl").write_text(json.dumps(env1) + "\n")
         (raw / "b" / "20260806T020000Z-22222222.jsonl").write_text(json.dumps(env2) + "\n")
-        found = find_correction_batches(raw)
+        found = find_correction_batches(as_store(tmp_path))
         assert len(found) == 2
         # FIFO by filename -- the earlier timestamp comes first.
         assert found[0][0].name == "20260806T020000Z-22222222.jsonl"
@@ -3202,7 +3202,7 @@ class TestFindCorrectionBatches:
         raw = tmp_path / "raw"
         (raw / "a").mkdir(parents=True)
         (raw / "a" / "20260806T030000Z-11111111.jsonl").write_text("not json\n")
-        found = find_correction_batches(raw)
+        found = find_correction_batches(as_store(tmp_path))
         assert found == []
 
 
@@ -5197,7 +5197,7 @@ class TestTrustDryRunReport:
         config = self._config(edges)
 
         report = run_trust_dryrun(
-            raw_store=raw_root, wiki_store=wiki, knowledge_store=tmp_path, config=config
+            store=as_store(tmp_path), config=config
         )
 
         assert len(report.flips) == 1
@@ -5220,7 +5220,7 @@ class TestTrustDryRunReport:
         raw_root = tmp_path / "raw"
         raw_root.mkdir()
         report = run_trust_dryrun(
-            raw_store=raw_root, wiki_store=wiki, knowledge_store=tmp_path, config={}
+            store=as_store(tmp_path), config={}
         )
         assert report.flips == ()
         assert report.edges == ()
@@ -5243,7 +5243,7 @@ class TestTrustDryRunReport:
         ]
         config = self._config(edges)
         report = run_trust_dryrun(
-            raw_store=raw_root, wiki_store=wiki, knowledge_store=tmp_path, config=config
+            store=as_store(tmp_path), config=config
         )
         assert report.has_evidence_kind_scoped_edge is True
         assert report.flips == ()
@@ -5777,7 +5777,7 @@ class TestSurfaceScanPerBatchNotPerRecord:
         batch.write_text(
             _corrections_batch(*records, submitter=self._W, batch_id="20261201T000000Z-3995aaaa")
         )
-        ((path, source, envelope),) = find_correction_batches(tmp_path / "raw")
+        ((path, source, envelope),) = find_correction_batches(as_store(tmp_path))
         return process_batch_file(
             path,
             envelope,

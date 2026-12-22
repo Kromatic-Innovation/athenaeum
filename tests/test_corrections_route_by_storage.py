@@ -274,8 +274,7 @@ def test_trust_dryrun_refuses_too(tmp_path: Path) -> None:
     root = _batch_root(tmp_path)
     with pytest.raises(RemovedCorrectionsConfigError):
         run_trust_dryrun(
-            raw_store=root / "raw", wiki_store=root / "wiki", knowledge_store=root,
-            config=_old_config(),
+            store=as_store(root), config=_old_config(),
         )
 
 

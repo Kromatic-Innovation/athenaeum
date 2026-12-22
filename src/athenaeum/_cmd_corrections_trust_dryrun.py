@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from athenaeum._cli_shared import _resolve_knowledge_root
-from athenaeum.storage import load_config
+from athenaeum.storage import as_store, load_config
 
 if TYPE_CHECKING:
     from athenaeum.corrections import TrustDryRunReport
@@ -98,16 +98,11 @@ def cmd_corrections_trust_dryrun(args: argparse.Namespace) -> int:
     from athenaeum.corrections import run_trust_dryrun
 
     knowledge_root = _resolve_knowledge_root(args)
-    raw_root = knowledge_root / "raw"
-    wiki_root = knowledge_root / "wiki"
     config = load_config(knowledge_root)
 
-    report = run_trust_dryrun(
-        raw_store=raw_root,
-        wiki_store=wiki_root,
-        knowledge_store=knowledge_root,
-        config=config,
-    )
+    # A read-only command opens no store (athenaeum#3919): ``as_store`` finds the live
+    # store over the root, or a detached one, without reading the storage config.
+    report = run_trust_dryrun(store=as_store(knowledge_root), config=config)
 
     if args.json:
         sys.stdout.write(_render_json(report) + "\n")
