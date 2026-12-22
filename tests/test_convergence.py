@@ -213,11 +213,11 @@ class TestReportShape:
 
 
 # ---------------------------------------------------------------------------
-# athenaeum#3919: read-only commands keep running on an invalid storage configuration.
-# Before the store was handed to their readers these commands never opened one, so a
-# storage configuration that does not open (``StorageConfigError``) did not stop them: a
-# dry run, a report and ``viewer --json`` exited 0. They still must, and must write
-# nothing. The writing form of the same commands opens the store and still fails loudly.
+# athenaeum#4109: read-only commands open their store through ``facade_for`` like every
+# other entry point, so a storage configuration that does not open stops them with
+# ``StorageConfigError``, as it stops their writing form. (Until athenaeum#4109 they fell
+# back to a detached store and exited 0.) They still write nothing on the way out, and
+# with the configuration removed the same command reads the same pages.
 # ---------------------------------------------------------------------------
 
 #: variant -> athenaeum.yaml text. ``malformed`` is not YAML; the other two parse and
@@ -281,41 +281,63 @@ def _cfg_argv(command: str, root: Path, tmp_path: Path) -> list[str]:
     }[command]
 
 
-@pytest.mark.parametrize("variant", _INVALID_CONFIGS)
-@pytest.mark.parametrize(
-    "command",
-    [
-        "description",
-        "recover-parked",
-        "convergence",
-        "coordinate-coverage",
-        "viewer",
-        "axiom-list",
-        "verdicts-count",
-    ],
-)
-def test_read_only_command_exits_zero_and_writes_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, command: str, variant: str
+_READ_ONLY_COMMANDS = [
+    "description",
+    "recover-parked",
+    "convergence",
+    "coordinate-coverage",
+    "viewer",
+    "axiom-list",
+    "verdicts-count",
+]
+
+
+@pytest.mark.parametrize("command", _READ_ONLY_COMMANDS)
+def test_read_only_command_reads_a_malformed_config_as_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, command: str
 ) -> None:
-    """Exit 0, nothing written, and the same output as with no storage config at all."""
+    """An ``athenaeum.yaml`` that is not YAML loads as no configuration: exit 0, the same
+    output as with no file, nothing written. Only a storage config that parses and cannot
+    be opened stops the command."""
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
-    root = _cfg_root(tmp_path, variant)
+    root = _cfg_root(tmp_path, "malformed")
     argv = _cfg_argv(command, root, tmp_path)
     before = _cfg_tree(root)
     capsys.readouterr()
     assert main(argv) == 0
-    invalid_out = capsys.readouterr().out
+    malformed_out = capsys.readouterr().out
     assert _cfg_tree(root) == before
-    # The same root without a storage config: the readers see the same pages.
     (root / "athenaeum.yaml").unlink()
     assert main(argv) == 0
-    assert invalid_out == capsys.readouterr().out
+    assert malformed_out == capsys.readouterr().out
+
+
+@pytest.mark.parametrize("variant", ["shadows-a-builtin", "unknown-backing-store"])
+@pytest.mark.parametrize("command", _READ_ONLY_COMMANDS)
+def test_read_only_command_fails_loudly_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, command: str, variant: str
+) -> None:
+    """``StorageConfigError``, nothing written; without the config it reads the pages."""
+    from athenaeum.storage import StorageConfigError
+
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    root = _cfg_root(tmp_path, variant)
+    argv = _cfg_argv(command, root, tmp_path)
+    before = _cfg_tree(root)
+    with pytest.raises(StorageConfigError):
+        main(argv)
+    assert _cfg_tree(root) == before
+    # The same root without a storage config: the command runs and reads the wiki.
+    (root / "athenaeum.yaml").unlink()
+    capsys.readouterr()
+    assert main(argv) == 0
+    out = capsys.readouterr().out
     # The page under wiki/ is read; the lookalike under raw/ is not (a root scanned as the
     # wiki would count it).
     if command == "description":
-        assert '"scanned": 1' in invalid_out
+        assert '"scanned": 1' in out
     if command == "coordinate-coverage":
-        assert "concept" in invalid_out and "person" not in invalid_out
+        assert "concept" in out and "person" not in out
 
 
 @pytest.mark.parametrize("variant", ["shadows-a-builtin", "unknown-backing-store"])

@@ -160,10 +160,11 @@ class TestRetirePages:
         assert "Forced past" not in _git(repo, "log", "-1", "--format=%B").stdout
         assert not (repo / "wiki" / "_relevance_policy_audit.jsonl").exists()
 
-    def test_dry_run_reports_on_an_invalid_storage_configuration(
+    def test_dry_run_stops_on_an_invalid_storage_configuration(
         self, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """The dry run reads through a detached store when none can be opened (athenaeum#3919)."""
+        """The dry run opens the store like ``--apply`` (athenaeum#4109): a storage
+        configuration that will not open stops it before any report."""
         from athenaeum.storage import StorageConfigError
 
         def refuse(*args: object, **kwargs: object) -> object:
@@ -171,8 +172,9 @@ class TestRetirePages:
 
         _policy(repo, ALWAYS)
         monkeypatch.setattr("athenaeum.storage.facade_for", refuse)
-        cli.main(["decay-sweep", "--path", str(repo)])
-        assert "protected by policy: 1" in capsys.readouterr().out
+        with pytest.raises(StorageConfigError):
+            cli.main(["decay-sweep", "--path", str(repo)])
+        assert "protected by policy" not in capsys.readouterr().out
 
     def test_no_policy_file_behaves_as_before(self, repo: Path) -> None:
         _policy(repo, None)

@@ -44,17 +44,6 @@ _READERS: dict[str, tuple[list[str], list[str]]] = {
 }
 
 
-#: readers that take a store only: an invalid storage configuration hands them a detached store
-_DETACHED_ON_INVALID_CONFIG = {
-    "athenaeum._cmd_audit._cmd_audit_stale",
-    "athenaeum.dedupe.find_duplicate_persons",
-    "athenaeum._cmd_fold_lint.scan_fold_graph",
-    "athenaeum._cmd_uid_collision_lint.scan_uid_collisions",
-    "athenaeum.recurring_claims.extract_claim_occurrences",
-    "athenaeum.registry.build_registry",
-    "athenaeum.registry.build_body_email_index",
-}
-
 
 def _root(tmp_path: Path) -> Path:
     root = tmp_path / "knowledge"
@@ -192,9 +181,11 @@ def test_a_wiki_root_that_is_not_the_stores_wiki_is_still_read_as_named(
         "dedupe persons --find",
     ],
 )
-def test_an_invalid_storage_configuration_still_reads_on_the_path(
+def test_an_invalid_storage_configuration_stops_the_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
+    """A read-only command opens its store like a writing one (athenaeum#4109): a storage
+    configuration that will not open raises before any reader runs."""
     from athenaeum.storage import StorageConfigError
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
@@ -207,19 +198,14 @@ def test_an_invalid_storage_configuration_still_reads_on_the_path(
     root = _root(tmp_path)
     if command == "dedupe persons --find":
         seen = _record(monkeypatch, ["athenaeum.dedupe.find_duplicate_persons"])
-        assert _persons(root, root / "wiki", ["--find"]) == 0
+        with pytest.raises(StorageConfigError):
+            _persons(root, root / "wiki", ["--find"])
     else:
         argv, readers = _READERS[command]
         seen = _record(monkeypatch, readers)
-        assert main([*argv, "--path", str(root)]) in (0, 2)
-    assert seen
-    for name, handed in seen:
-        if name in _DETACHED_ON_INVALID_CONFIG:
-            # a converted reader takes a store: a detached one over the root comes back
-            assert isinstance(handed, StorageFacade), (name, handed)
-            assert handed.directory() == root.resolve()
-        else:
-            assert isinstance(handed, Path), (name, handed)
+        with pytest.raises(StorageConfigError):
+            main([*argv, "--path", str(root)])
+    assert seen == []
 
 
 # --- recall, resolve-handles, entity rename, test-mcp (athenaeum#3919) ------------
@@ -272,13 +258,12 @@ def _record_args(monkeypatch: pytest.MonkeyPatch, dotted: str) -> list[tuple[Any
     return seen
 
 
-def test_recall_output_is_the_same_with_the_store_and_on_the_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_recall_output_matches_the_mcp_recall_search(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Parity: the store handoff prints what the invalid-config path fallback prints,
-    and what the MCP ``recall`` tool's search returns for the same root."""
+    """Parity: the store handoff prints what the MCP ``recall`` tool's search returns for
+    the same root."""
     from athenaeum.mcp_server import recall_search
-    from athenaeum.storage import StorageConfigError
 
     root = _root(tmp_path)
     cache = tmp_path / "cache"
@@ -293,28 +278,19 @@ def test_recall_output_is_the_same_with_the_store_and_on_the_path(
         str(cache),
     ]
     code_store, out_store = _recall_out(capsys, argv)
-    code_json, json_store = _recall_out(capsys, [*argv, "--json"])
-
-    def refuse(*args: Any, **kwargs: Any) -> Any:
-        raise StorageConfigError("invalid storage configuration (test)")
-
-    monkeypatch.setattr("athenaeum.storage.facade_for", refuse)
-    monkeypatch.setattr("athenaeum._cmd_query.facade_for", refuse)
-    code_path, out_path = _recall_out(capsys, argv)
-    _, json_path = _recall_out(capsys, [*argv, "--json"])
-    assert code_store == code_path == code_json == 0
-    assert out_store == out_path
-    assert json_store == json_path
+    code_json, _ = _recall_out(capsys, [*argv, "--json"])
+    assert code_store == code_json == 0
     assert "ada.md" in out_store and "grace.md" in out_store
-    monkeypatch.undo()
     mcp_text = recall_search(root, "compilers", top_k=5, cache_dir=cache)
     for line in out_store.splitlines():
         assert line.split("\t")[1] in mcp_text
 
 
-def test_recall_on_an_invalid_storage_configuration_reads_on_the_paths(
+def test_recall_on_an_invalid_storage_configuration_fails_loudly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """``recall`` opens its store like a writing command (athenaeum#4109): a storage
+    configuration that will not open raises before any reader runs."""
     from athenaeum.storage import StorageConfigError
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
@@ -323,27 +299,10 @@ def test_recall_on_an_invalid_storage_configuration_reads_on_the_paths(
     monkeypatch.setattr("athenaeum._cmd_query.facade_for", refuse)
     root = _root(tmp_path)
     seen = _record_args(monkeypatch, "athenaeum.mcp_server._drop_vanished_hits")
-    assert (
-        main(
-            [
-                "recall",
-                "compilers",
-                "--backend",
-                "keyword",
-                "--path",
-                str(root),
-                "--cache-dir",
-                str(tmp_path / "c"),
-            ]
-        )
-        == 0
-    )
-    # The reader takes a store, so the command hands one detached over the root
-    # (its wiki is the root's own), not the opened store (athenaeum#3919).
-    assert seen and all(
-        isinstance(a[1], StorageFacade) and a[1].directory("wiki") == root.resolve() / "wiki"
-        for a in seen
-    )
+    argv = ["recall", "compilers", "--backend", "keyword", "--path", str(root)]
+    with pytest.raises(StorageConfigError):
+        main([*argv, "--cache-dir", str(tmp_path / "c")])
+    assert seen == []
 
 
 def test_resolve_handles_hands_the_roots_store(

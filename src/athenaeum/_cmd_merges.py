@@ -67,7 +67,6 @@ from athenaeum._cli_shared import (
     _resolve_wiki_root,
     add_path_json_args,
     exit_when_compile_disabled,
-    read_store,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.pending_merges import (
@@ -247,14 +246,11 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         """The store and location the collision check reads the wiki through.
 
         Called only after the page references resolved (``tests/test_hubs_store_forwarding_3919``
-        pins that no store opens before). A read-only use, so an invalid storage
-        configuration falls back to the store of the path (it surfaces at :func:`_store`,
-        as before).
+        pins that no store opens before). An invalid storage configuration stops it, as it
+        stops :func:`_store` (athenaeum#4109).
         """
         knowledge_root = _resolve_knowledge_root(args)
-        opened = read_store(
-            lambda: facade_for(knowledge_root, load_config(knowledge_root)), wiki_root
-        )
+        opened = facade_for(knowledge_root, load_config(knowledge_root))
         # The store only when *wiki_root* is its own wiki: a ``--wiki-root`` naming
         # another directory keeps the collision check on the wiki the fold acts on.
         return _store_if_its_wiki(opened, wiki_root)

@@ -106,8 +106,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
-from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root, read_store
+from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
 from athenaeum.storage import AccessDenied, BackendKeyError, facade_for, local
 
@@ -950,7 +949,7 @@ def build_viewer_data(
     payload = shape_viewer_payload(session_id=session_id, records=records)
     # athenaeum#3919: the corpus join reads through the store of the knowledge root.
     if store is None:
-        store = read_store(lambda: facade_for(Path(path)), storage.as_store(Path(path)))
+        store = facade_for(Path(path))
     payload = enrich_payload(payload, store=store, cache_dir=cache_dir)
     # issue athenaeum#1593: whether the server serving this page is running
     # older code than what is currently installed on disk. Auxiliary
@@ -1089,11 +1088,8 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
         """The knowledge root's store, resolved once per server (not once per request)."""
         cls = type(self)
         if cls._knowledge_store is None:
-            opened = read_store(lambda: facade_for(self.knowledge_path), None)
-            # An invalid storage config stopped no viewer before: use the default layout.
-            cls._knowledge_store = (
-                facade_for(self.knowledge_path, {}) if opened is None else opened
-            )
+            # An invalid storage config stops the viewer like any reader (athenaeum#4109).
+            cls._knowledge_store = facade_for(self.knowledge_path)
         return cls._knowledge_store
 
     def _serve_data(self) -> None:

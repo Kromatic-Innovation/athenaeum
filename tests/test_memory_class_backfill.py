@@ -625,23 +625,22 @@ class TestCli:
         assert client.calls == []
         assert path.read_text(encoding="utf-8") == original
 
-    def test_dry_run_with_invalid_storage_config_reads_the_wiki_path(
+    def test_dry_run_with_invalid_storage_config_fails_loudly(
         self, wiki: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
-        """A report-only run falls back to the wiki path when the storage configuration
-        is invalid (``_cli_shared.read_store``), and still writes nothing."""
+        """A report-only run opens the store like a writing one (athenaeum#4109): an
+        invalid storage configuration raises, and nothing is written."""
+        from athenaeum.storage import StorageConfigError
+
         path = _page(wiki, "a.md", "uid: '1'\ntype: person\nname: A")
         original = path.read_text(encoding="utf-8")
         (wiki.parent / "athenaeum.yaml").write_text(
             "storage:\n  history: bogus-value\n", encoding="utf-8"
         )
 
-        rc = main(["memory-class", "backfill", "--path", str(wiki.parent), "--json"])
+        with pytest.raises(StorageConfigError):
+            main(["memory-class", "backfill", "--path", str(wiki.parent), "--json"])
 
-        assert rc == 0
-        payload = json.loads(capsys.readouterr().out)
-        assert payload["counts_by_class"] == {"entity": 1}
-        assert payload["files_changed"] == 0
         assert path.read_text(encoding="utf-8") == original
 
     def test_missing_subcommand_prints_usage(
