@@ -512,7 +512,9 @@ def _cmd_storage_status(args: argparse.Namespace) -> int:
     from athenaeum.storage_status import build_status, format_status, format_suggest_routes
 
     knowledge_root = _resolve_knowledge_root(args)
-    status = build_status(load_config(knowledge_root), storage.facade_for(knowledge_root))
+    # Read-only and pinned to change nothing: opening the store would write an access
+    # audit row (tests/test_3181_storage_status.py), so it keeps the path for now.
+    status = build_status(load_config(knowledge_root), storage.as_store(knowledge_root))
     if getattr(args, "suggest_routes", False):
         if getattr(args, "json", False):
             sys.stdout.write(json.dumps(status["undeclared"], indent=2, sort_keys=True) + "\n")

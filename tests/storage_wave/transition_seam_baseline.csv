@@ -2,6 +2,7 @@ module,function,item,count
 _cmd_access,_reindex_after_migrate,param:store,1
 _cmd_access,_reindex_after_migrate,resolve_store_arg,1
 _cmd_curate,_wiki_reader,resolve_store_arg,1
+_cmd_doctor,cmd_doctor,as_store,1
 _cmd_drain,cmd_drain,resolve_store_arg,2
 _cmd_index,_evaluate_ingest_trigger,param:raw_store,1
 _cmd_index,_evaluate_ingest_trigger,param:store,1
@@ -18,9 +19,11 @@ _cmd_quiesce,_read_on_disk_holder,param:store,1
 _cmd_quiesce,_read_on_disk_holder,resolve_store_arg,1
 _cmd_repair,_cmd_repair_backfill_sources,as_store,1
 _cmd_repair,_repair_wiki_store,resolve_store_arg,2
+_cmd_run,cmd_run,as_store,7
 _cmd_storage,_cmd_storage_lint_pii,as_store,1
 _cmd_storage,_cmd_storage_lint_pii,resolve_store_arg,2
 _cmd_storage,_cmd_storage_migrate,as_store,1
+_cmd_storage,_cmd_storage_status,as_store,1
 _cmd_surface_divergence,cmd_surface_divergence,resolve_store_arg,1
 access.predicate,can,param:store,1
 access.predicate,can,resolve_store_arg,1

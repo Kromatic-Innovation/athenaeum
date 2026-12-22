@@ -331,6 +331,11 @@ def test_fold_targets_negative_control_reaches_both_rows(
     assert ("fold_target_repair.py", "_rewrite_ledger_canonical_slugs") in sites, sites
 
 
+#: Modes whose dry run reads through the opened store too (athenaeum#3919, ruling
+#: athenaeum#4109); the others' dry runs still open none.
+_DRY_RUN_OPENS = {"contact-records"}
+
+
 @pytest.mark.parametrize("mode", sorted(_SCENARIOS))
 def test_apply_opens_the_store_and_a_dry_run_does_not(
     mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -347,9 +352,10 @@ def test_apply_opens_the_store_and_a_dry_run_does_not(
     # athenaeum#3919: the lock takes the store the handler opened, so the spy returns it.
     monkeypatch.setattr(_cmd_repair, "facade_for", spy)
     main([a for a in argv if a != "--apply"])
-    assert opened == []
+    dry_opens = len(opened)
+    assert dry_opens == (1 if mode in _DRY_RUN_OPENS else 0)
     main(argv)
-    assert len(opened) == 1
+    assert len(opened) == dry_opens + 1
 
 
 # ---------------------------------------------------------------------------

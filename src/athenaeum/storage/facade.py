@@ -1239,8 +1239,27 @@ def _audit_ledgers() -> list[Path]:
     return sorted(found)
 
 
+def _fingerprint_keys(value: Any) -> Any:
+    """*value* with every mapping key made a string that keeps its type apart.
+
+    YAML reads keys such as ``yes`` or ``1`` as non-strings, and ``json.dumps`` cannot
+    sort a mapping that mixes key types. A string key keeps its text; any other key
+    becomes its type name and ``repr``, so ``True`` and ``"True"`` stay distinct.
+    """
+    if isinstance(value, Mapping):
+        return {
+            (key if isinstance(key, str) else f"\x00{type(key).__name__}:{key!r}"): (
+                _fingerprint_keys(item)
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_fingerprint_keys(item) for item in value]
+    return value
+
+
 def _config_fingerprint(config: dict[str, Any] | None) -> str:
-    text = json.dumps(config, sort_keys=True, default=repr)
+    text = json.dumps(_fingerprint_keys(config), sort_keys=True, default=repr)
     return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
 
 
