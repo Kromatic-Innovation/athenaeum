@@ -45,7 +45,6 @@ from athenaeum.librarian import (
     run,
 )
 from athenaeum.models import RawFile
-from athenaeum.storage import as_store
 from athenaeum.stuck_ledger import (
     STUCK_MANIFEST_NAME,
     error_detail,
@@ -282,7 +281,9 @@ class TestHardInvariantUnchanged:
             "error_counts": {"BadRequestError": 1},
         }
 
-    def test_retired_last_error_still_dropped_when_detail_present(self, tmp_path: Path) -> None:
+    def test_retired_last_error_still_dropped_when_detail_present(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
         payload = {
@@ -298,7 +299,7 @@ class TestHardInvariantUnchanged:
             },
         }
         (wiki_root / STUCK_MANIFEST_NAME).write_text(json.dumps(payload), encoding="utf-8")
-        assert load_stuck_ledger(as_store(tmp_path)) == {}
+        assert load_stuck_ledger(open_test_store(tmp_path)) == {}
 
 
 # ---------------------------------------------------------------------------
@@ -309,8 +310,9 @@ class TestHardInvariantUnchanged:
 
 class TestPreChangeLedgerCompatibility:
     def test_old_ledger_without_detail_field_loads_and_summarises_identically(
-        self, tmp_path: Path, content_reader
-    ) -> None:
+        self, tmp_path: Path, content_reader,
+        open_test_store
+) -> None:
         raw = _make_raw("content", content_reader=content_reader)
         old_entry = {
             "hash": stuck_content_hash(raw),
@@ -327,7 +329,7 @@ class TestPreChangeLedgerCompatibility:
         payload = {"updated": "2026-09-10T00:00:00+00:00", "files": {raw.ref: old_entry}}
         (wiki_root / STUCK_MANIFEST_NAME).write_text(json.dumps(payload), encoding="utf-8")
 
-        loaded = load_stuck_ledger(as_store(tmp_path))
+        loaded = load_stuck_ledger(open_test_store(tmp_path))
         assert loaded[raw.ref] == old_entry  # untouched, no field injected
 
         summary = held_stuck_summary(loaded, [raw])
@@ -343,8 +345,9 @@ class TestPreChangeLedgerCompatibility:
 
 class TestRunHarnessCallSites:
     def test_non_transient_pre_action_failure_carries_detail_into_summary(
-        self, tmp_path: Path, monkeypatch, caplog
-    ) -> None:
+        self, tmp_path: Path, monkeypatch, caplog,
+        open_test_store
+) -> None:
         """The non-transient branch (librarian.py's bare ``except Exception``),
         pre-action path: process_one raises BEFORE any tier3_derive_actions
         action is annotated, mirroring the two real ``last_action: null``
@@ -396,15 +399,16 @@ class TestRunHarnessCallSites:
         assert STUCK_FILE_PREFIX in caplog.text
         assert "detail=" in caplog.text
 
-        ledger = _load_stuck_ledger(as_store(root))
+        ledger = _load_stuck_ledger(open_test_store(root))
         ref = next(iter(ledger))
         assert ledger[ref]["last_error"] == "_FakeProviderError"
         assert "last_action" not in ledger[ref]
         assert ledger[ref]["last_error_detail"] == detail
 
     def test_transient_branch_carries_unwrapped_detail(
-        self, tmp_path: Path, monkeypatch, caplog
-    ) -> None:
+        self, tmp_path: Path, monkeypatch, caplog,
+        open_test_store
+) -> None:
         """The transient branch (librarian.py's ``except TransientAPIError``):
         the ledger's ``last_error`` stays ``TransientAPIError:<inner class>``
         (unchanged shape) and the detail is unwrapped from ``.last_error``."""
@@ -446,7 +450,7 @@ class TestRunHarnessCallSites:
             assert expected in detail
         assert _SECRET_PAYLOAD_MARKER not in detail
 
-        ledger = _load_stuck_ledger(as_store(root))
+        ledger = _load_stuck_ledger(open_test_store(root))
         ref = next(iter(ledger))
         assert ledger[ref]["last_error"] == "TransientAPIError:_FakeProviderError"
         assert ledger[ref]["last_error_detail"] == detail

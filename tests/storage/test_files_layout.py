@@ -15,7 +15,6 @@ import re
 import stat
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
@@ -27,7 +26,6 @@ from athenaeum.quarantine import (
     quarantine_file,
     read_quarantine_ledger,
 )
-from athenaeum.storage import as_store
 from athenaeum.storage.backend import BackendKeyError, Key
 from athenaeum.storage.backends import files as files_mod
 from athenaeum.storage.backends.files import (
@@ -46,15 +44,6 @@ from athenaeum.storage.routing import (
     surface_root_for_class,
 )
 from athenaeum.stuck_ledger import STUCK_MANIFEST_NAME, write_stuck_ledger
-
-
-def _kstore(directory: Path) -> Any:
-    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
-    (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
-
 
 
 @pytest.fixture
@@ -158,7 +147,7 @@ def test_an_excluded_location_is_its_own_root_and_private(root: Path) -> None:
 
 
 def test_the_real_quarantine_writer_and_the_backend_agree(
-    backend: FilesBackend, root: Path
+    backend: FilesBackend, root: Path, open_test_store
 ) -> None:
     wiki, raw_root = root / "wiki", root / "raw"
     backend.put(Key("raw", "src/f.md"), b"raw intake")
@@ -166,8 +155,8 @@ def test_the_real_quarantine_writer_and_the_backend_agree(
 
     quarantine_file(
         raw_file,
-        wiki_store=_kstore(wiki),
-        raw_store=_kstore(raw_root),
+        wiki_store=open_test_store(root),
+        raw_store=open_test_store(root),
         bound="bytes",
         detail="d",
         violations=2,
@@ -186,7 +175,7 @@ def test_the_real_quarantine_writer_and_the_backend_agree(
         Key("ledgers", QUARANTINE_LEDGER_FILENAME),
         b'{"kind":"quarantine","id":"x","ref":"r"}\n',
     )
-    assert read_quarantine_ledger(_kstore(wiki))[-1]["id"] == "x"
+    assert read_quarantine_ledger(open_test_store(root))[-1]["id"] == "x"
 
 
 # -- queue ----------------------------------------------------------------------------------
@@ -213,8 +202,10 @@ def test_the_real_pending_merge_writer_writes_a_queue_object(
 # -- state ------------------------------------------------------------------------------------
 
 
-def test_the_real_state_writer_and_the_backend_agree(backend: FilesBackend, root: Path) -> None:
-    write_stuck_ledger(as_store(root), {"raw/a.md": {"attempts": 1}})
+def test_the_real_state_writer_and_the_backend_agree(
+    backend: FilesBackend, root: Path, open_test_store
+) -> None:
+    write_stuck_ledger(open_test_store(root), {"raw/a.md": {"attempts": 1}})
     data = backend.read(Key("state", STUCK_MANIFEST_NAME))
     assert json.loads(data)["files"] == {"raw/a.md": {"attempts": 1}}
 
