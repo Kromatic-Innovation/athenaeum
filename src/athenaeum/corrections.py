@@ -2726,7 +2726,7 @@ class BatchOutcome:
 
 
 def find_correction_batches(
-    store: storage.StoreArg, *, location: str | None = None
+    store: StorageFacade, *, location: str | None = None
 ) -> list[tuple[Path, str, dict[str, Any]]]:
     """Walk ``raw/<source>/`` for `.jsonl` files whose first line is a valid
     batch envelope (§3.1) — the mirror image of `intake.discover_raw_files`'s
@@ -2740,12 +2740,12 @@ def find_correction_batches(
     round-robin across sources (§10.2, athenaeum#3995).
 
     *store* is the store whose raw intake is walked, at *location* (a surface of
-    it; the location *store* names when omitted). Still accepts a path: the
-    trust dry-run command holds only paths (athenaeum#3919).
+    it; the store's default raw intake when omitted). A caller holding a raw folder
+    resolves it first with ``storage.resolve_store_arg(<folder>, "raw_root")``
+    (athenaeum#3919).
     """
     candidates: list[tuple[Path, str, dict[str, Any]]] = []
-    res = storage.resolve_store_arg(store, "raw_root")
-    raw_dir = res.store.directory("raw", location=res.location if location is None else location)
+    raw_dir = store.directory("raw", location=location)
     files = dir_view(raw_dir).files
     for source in sorted(files.dirs()):
         if source in _SKIPPED_SOURCES:
@@ -2983,26 +2983,23 @@ class TrustDryRunReport:
 
 def _dry_pass(
     *,
-    raw_store: storage.StoreArg,
-    wiki_store: storage.StoreArg,
-    knowledge_store: storage.StoreArg,
+    store: StorageFacade,
     config: dict[str, Any] | None,
 ) -> list[BatchOutcome]:
-    """Run every correction batch under *raw_store* once, ``dry_run=True``,
+    """Run every correction batch in *store*'s raw intake once, ``dry_run=True``,
     against a FRESH :class:`EntityIndex`/registry/overlay -- never shared
     with another pass, so two hypothetical passes over the same on-disk
     batches (e.g. :func:`run_trust_dryrun`'s baseline vs. candidate) cannot
     see each other's in-memory-only creates."""
-    wiki_res = storage.resolve_store_arg(wiki_store, "wiki_root")
-    knowledge = storage.as_store(knowledge_store)
+    knowledge = store
     index = load_entity_index(
-        wiki_res.store.directory("wiki", location=wiki_res.location),
+        store.directory("wiki"),
         reader=content_reader_for(knowledge.directory(), config),
     )
     registry_entities = load_registry(knowledge)
     dry_run_pages: DryRunPageOverlay = {}
     outcomes: list[BatchOutcome] = []
-    for path, source, envelope in find_correction_batches(raw_store):
+    for path, source, envelope in find_correction_batches(store):
         outcomes.append(
             process_batch_file(
                 path,
@@ -3021,9 +3018,7 @@ def _dry_pass(
 
 def run_trust_dryrun(
     *,
-    raw_store: storage.StoreArg,
-    wiki_store: storage.StoreArg,
-    knowledge_store: storage.StoreArg,
+    store: StorageFacade,
     config: dict[str, Any] | None,
 ) -> TrustDryRunReport:
     """The read-only trust-graph flip report (issue athenaeum#2331, TG3): every
@@ -3059,9 +3054,7 @@ def run_trust_dryrun(
     # athenaeum#3162: same refusal as `run_correction_phase`, before any batch is read.
     refuse_removed_sensitive_fields(config)
     baseline_outcomes = _dry_pass(
-        raw_store=raw_store,
-        wiki_store=wiki_store,
-        knowledge_store=knowledge_store,
+        store=store,
         config=config,
     )
 
@@ -3070,9 +3063,7 @@ def run_trust_dryrun(
     candidate_librarian["source_trust_enabled"] = True
     candidate_config["librarian"] = candidate_librarian
     candidate_outcomes = _dry_pass(
-        raw_store=raw_store,
-        wiki_store=wiki_store,
-        knowledge_store=knowledge_store,
+        store=store,
         config=candidate_config,
     )
 

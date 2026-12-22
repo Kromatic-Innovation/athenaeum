@@ -166,7 +166,7 @@ def off_corpus_cache_dir(cache_dir: Path) -> Path:
 
 def build_off_corpus_index(
     config: dict[str, Any] | None,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     cache_dir: Path,
     *,
     incremental: bool = True,
@@ -191,7 +191,7 @@ def build_off_corpus_index(
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    root = off_corpus_root(config, storage.resolve_store_arg(store, "knowledge_root").store)
+    root = off_corpus_root(config, store)
     if root is None:
         return None
 
@@ -214,7 +214,7 @@ def build_off_corpus_index(
 
 def query_off_corpus(
     config: dict[str, Any] | None,
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     cache_dir: Path,
     query: str,
     *,
@@ -235,7 +235,7 @@ def query_off_corpus(
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
-    root = off_corpus_root(config, storage.resolve_store_arg(store, "knowledge_root").store)
+    root = off_corpus_root(config, store)
     if root is None:
         return None
 

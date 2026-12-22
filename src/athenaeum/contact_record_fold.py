@@ -923,7 +923,7 @@ def contacts_directory(where: storage.Destination | Path) -> Path:
 
 
 def resolve_contacts_destination(
-    store: storage.StoreArg | None = None,
+    store: StorageFacade | None = None,
     config: dict[str, Any] | None = None,
 ) -> storage.Destination | None:
     """Where the contact records are kept, or ``None`` when ``pii`` is not excluded.

@@ -18,7 +18,7 @@ from athenaeum.corrections import (
     process_batch_file,
     run_correction_phase,
 )
-from athenaeum.storage import load_entity_index
+from athenaeum.storage import as_store, load_entity_index
 
 
 def _rs(path, kind):
@@ -93,7 +93,7 @@ def _phase(tmp_path: Path, wiki: Path, raw: Path, content_reader) -> None:
 
 
 def _computed_ids(tmp_path: Path, wiki: Path, raw: Path, content_reader) -> list[str]:
-    ((path, source, envelope),) = find_correction_batches(raw)
+    ((path, source, envelope),) = find_correction_batches(as_store(tmp_path))
     outcome = process_batch_file(
         path,
         envelope,
@@ -190,7 +190,7 @@ def test_old_format_line_still_guards_the_batch(tmp_path: Path, content_reader) 
 
 def test_parked_row_keeps_the_original_ordinal(tmp_path: Path, content_reader) -> None:
     wiki, raw = _seed(tmp_path)
-    ((path, source, envelope),) = find_correction_batches(raw)
+    ((path, source, envelope),) = find_correction_batches(as_store(tmp_path))
     outcome = process_batch_file(
         path,
         envelope,

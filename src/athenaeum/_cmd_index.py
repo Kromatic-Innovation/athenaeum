@@ -563,12 +563,11 @@ def _rebuild_off_corpus_index_if_live(
     default) or *as_of* is set (a historical rewind index has no
     off-corpus-shard counterpart in this issue's scope).
     """
-    knowledge_dir = store.directory()
     if as_of is not None:
         return
     from athenaeum import off_corpus
 
-    off_corpus.build_off_corpus_index(config, knowledge_dir, cache_dir, incremental=incremental)
+    off_corpus.build_off_corpus_index(config, store, cache_dir, incremental=incremental)
 
 
 def cmd_rebuild_index(args: argparse.Namespace) -> int:

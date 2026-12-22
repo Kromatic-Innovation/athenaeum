@@ -274,7 +274,7 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         # engine's shipped default in place, an explicit ``[]`` disables vendor
         # strong identifiers, and a configured list replaces them.
         sid_keys = resolve_strong_identifier_keys(cfg)
-        contacts_where = resolve_contacts_destination(wiki_root.parent, cfg)
+        contacts_where = resolve_contacts_destination(store, cfg)
         sid_kwargs: dict[str, Any] = (
             {} if sid_keys is None else {"strong_identifier_keys": sid_keys}
         )

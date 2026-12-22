@@ -284,7 +284,12 @@ def _page_type_of(store: StoreArg | None, config: dict[str, Any] | None, uid: st
     # The module that resolves a uid to its page imports this package, so it is reached
     # through the resolver in routing that already names it (the import graph is acyclic).
     entity = importlib.import_module("athenaeum.storage.routing")._field_policy()
-    return entity.entity_page_type(store, config, uid) or None
+    # athenaeum#3919: the reader takes a store; a path is resolved here, in storage. No
+    # store was always refused (resolving ``None`` raised the same ``TypeError``).
+    if store is None:
+        raise TypeError("a store is required to read a page type (athenaeum#3919)")
+    facade = resolve_store_arg(store, "knowledge_root").store
+    return entity.entity_page_type(facade, config, uid) or None
 
 
 def remove_record_entry(

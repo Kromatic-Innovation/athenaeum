@@ -512,7 +512,7 @@ class ContactSurfaceLintResult:
 
 
 def _contacts_root_for_read(
-    store: storage.StoreArg | None, config: dict[str, Any] | None
+    store: StorageFacade, config: dict[str, Any] | None
 ) -> Path | None:
     """Where the contact records are read from, ``None`` when ``pii`` is not excluded.
 

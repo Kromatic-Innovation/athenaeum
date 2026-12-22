@@ -12,7 +12,6 @@ _cmd_import_memory,_stage_file,1
 _cmd_import_memory,_staged_path,1
 _cmd_index,_cmd_ingest_evaluate_only,1
 _cmd_index,_evaluate_ingest_trigger,1
-_cmd_index,_rebuild_off_corpus_index_if_live,1
 _cmd_index,_run_references_only,1
 _cmd_merges,_resolve_page_by_uid,1
 _cmd_merges,_resolve_wiki_page,1

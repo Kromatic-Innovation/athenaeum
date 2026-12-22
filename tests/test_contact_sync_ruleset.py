@@ -262,7 +262,7 @@ class TestSkipRecordsAreDropped:
         assert summary["dispositions"] == {"drop": 1}
         assert not raw_path.exists()
         # A drop writes no correction — it is a discard, not a compile.
-        assert find_correction_batches(tmp_path / "raw") == []
+        assert find_correction_batches(as_store(tmp_path)) == []
 
     def test_every_skip_variant_matches_the_glob(self, tmp_path: Path) -> None:
         _copy_ruleset(tmp_path)
@@ -304,7 +304,7 @@ class TestEmailRemovalCorrection:
         )
         summary = _run(tmp_path)
         assert summary["dispositions"] == {"emit": 1}
-        batches = find_correction_batches(tmp_path / "raw")
+        batches = find_correction_batches(as_store(tmp_path))
         assert len(batches) == 1
         path, _source, _envelope = batches[0]
         return json.loads(path.read_text(encoding="utf-8").splitlines()[1])
@@ -620,4 +620,4 @@ class TestBothDispositionsAgainstFixtures:
 
         assert summary["dispositions"] == {"observed-drop": 1, "observed-emit": 1}
         assert skip_path.exists()
-        assert find_correction_batches(tmp_path / "raw") == []
+        assert find_correction_batches(as_store(tmp_path)) == []

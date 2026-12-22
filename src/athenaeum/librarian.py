@@ -16075,7 +16075,10 @@ def reindex(
         from athenaeum import off_corpus
 
         off_corpus.build_off_corpus_index(
-            config, _fwd(store, knowledge_root), resolved_cache, incremental=build_incremental
+            config,
+            _storage.as_store(_fwd(store, knowledge_root)),
+            resolved_cache,
+            incremental=build_incremental,
         )
 
     return backend_name, pages
