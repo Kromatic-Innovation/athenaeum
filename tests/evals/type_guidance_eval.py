@@ -47,7 +47,7 @@ from typing import Any
 
 from athenaeum import tiers, type_guidance
 from athenaeum.models import EntityAction, TokenUsage, _rates_for_model
-from athenaeum.storage import as_store
+from tests.store_support import scratch_store
 
 ENTITY_TYPE = "preference"
 
@@ -211,15 +211,14 @@ def merge_once(
     """
     action = _action("ingrid-valmar-working-preferences", observation)
     counting = CountingClient(client)
-    kwargs = dict(
-        usage=TokenUsage(), store=as_store(wiki.parent), target_type=ENTITY_TYPE
-    )
-    if mode == "patch":
-        out, esc = tiers.tier3_merge(action, body, source_ref, counting, **kwargs)
-    elif mode == "full":
-        out, esc = tiers.tier3_merge_full(action, body, source_ref, counting, **kwargs)
-    else:
-        raise ValueError(mode)
+    with scratch_store(wiki.parent) as store:
+        kwargs = dict(usage=TokenUsage(), store=store, target_type=ENTITY_TYPE)
+        if mode == "patch":
+            out, esc = tiers.tier3_merge(action, body, source_ref, counting, **kwargs)
+        elif mode == "full":
+            out, esc = tiers.tier3_merge_full(action, body, source_ref, counting, **kwargs)
+        else:
+            raise ValueError(mode)
     return out, esc, counting.calls > 1 if mode == "patch" else False
 
 

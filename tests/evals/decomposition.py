@@ -81,8 +81,8 @@ import yaml
 
 from athenaeum.models import EntityAction, EscalationItem, parse_frontmatter, render_frontmatter
 from athenaeum.name_structure import merged_body_within_page_size_threshold
-from athenaeum.storage import as_store
 from athenaeum.tiers import check_page_size_gate, resolve_page_size_threshold_chars
+from tests.store_support import scratch_store
 
 CASES_PATH = Path(__file__).parent / "data" / "decomposition" / "cases.yaml"
 
@@ -393,15 +393,16 @@ def observe_default_disposition(case: Case, root: Path) -> Outcome:
     before = path.read_text(encoding="utf-8")
     meta, body = parse_frontmatter(before)
 
-    escalation = check_page_size_gate(
-        _action(case),
-        body,
-        f"eval-decomposition/{case.id}",
-        {},
-        existing_path=path,
-        existing_meta=meta,
-        store=as_store(wiki.parent),
-    )
+    with scratch_store(wiki.parent) as store:
+        escalation = check_page_size_gate(
+            _action(case),
+            body,
+            f"eval-decomposition/{case.id}",
+            {},
+            existing_path=path,
+            existing_meta=meta,
+            store=store,
+        )
     after = path.read_text(encoding="utf-8")
     if after != before:
         raise AssertionError(f"{case.id}: the default disposition modified the page on disk")
@@ -439,15 +440,16 @@ def run_split_disposition(case: Case, root: Path) -> Outcome:
     meta, body = parse_frontmatter(path.read_text(encoding="utf-8"))
     before_uids = {p.stem for p in wiki.glob("*.md")}
 
-    escalation = check_page_size_gate(
-        _action(case),
-        body,
-        f"eval-decomposition/{case.id}",
-        {"librarian": {"oversize_page_action": "split"}},
-        existing_path=path,
-        existing_meta=meta,
-        store=as_store(wiki.parent),
-    )
+    with scratch_store(wiki.parent) as store:
+        escalation = check_page_size_gate(
+            _action(case),
+            body,
+            f"eval-decomposition/{case.id}",
+            {"librarian": {"oversize_page_action": "split"}},
+            existing_path=path,
+            existing_meta=meta,
+            store=store,
+        )
 
     hub_meta, hub_body = parse_frontmatter(path.read_text(encoding="utf-8"))
     children: dict[str, str] = {}

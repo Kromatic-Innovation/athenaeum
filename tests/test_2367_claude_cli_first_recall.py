@@ -46,7 +46,6 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main as cli_main
-from athenaeum.storage import resolve_store_arg
 from tests.test_budget_deferred import _fake_process_one_factory
 from tests.test_session_end import _seed_knowledge_root, _write_tier0_raw
 
@@ -511,7 +510,7 @@ class TestSessionEndUnderClaudeCliEndToEnd:
 
 class TestMissingCredentialCounterExample:
     def test_recall_still_surfaces_the_fact_as_uncompiled_not_empty(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         """Neither a key nor a usable `claude` binary: a compile cannot run,
         but `remember` + `recall` must still surface the raw fact (labelled
@@ -539,7 +538,7 @@ class TestMissingCredentialCounterExample:
         assert result.startswith("Saved to")
 
         _refresh_extra_root_index(
-            "fts5", store=resolve_store_arg(wiki, "wiki_root").store, cache_dir=cache, config=None
+            "fts5", store=open_test_store.for_directory(wiki).store, cache_dir=cache, config=None
         )
         indexed_roots = resolve_extra_intake_roots(knowledge)
         out = recall_search(

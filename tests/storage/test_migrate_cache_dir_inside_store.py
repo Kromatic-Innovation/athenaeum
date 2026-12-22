@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import cli, layout_migrate, storage
+from athenaeum import cli, layout_migrate
 from athenaeum.init import init_knowledge_dir
 
 
@@ -60,7 +60,7 @@ def test_run_refuses_and_does_not_start(
 
 
 def test_cache_dir_outside_is_not_flagged(
-    knowledge: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    knowledge: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
 ) -> None:
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "elsewhere"))
-    assert layout_migrate.cache_dir_inside_store_message(storage.as_store(knowledge)) is None
+    assert layout_migrate.cache_dir_inside_store_message(open_test_store(knowledge)) is None

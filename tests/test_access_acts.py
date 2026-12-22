@@ -30,7 +30,7 @@ from athenaeum.decision_answers import (
 )
 from athenaeum.remote_policy import ACT_TOOLS, REMOTE_PROFILE, build_remote_policy
 from athenaeum.request_context import RequestContext, acting_as
-from athenaeum.storage import as_store, local
+from athenaeum.storage import local
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
 from tests.test_decision_answers import _write_question_block
 
@@ -68,8 +68,10 @@ def _fresh_locations() -> Any:
     local._reset_store_locations()
 
 
-def _verdict(name: str, caller: RequestContext, config: dict[str, Any], root: Path) -> Any:
-    return acts.authorize(name, caller, config=config, store=as_store(root))
+def _verdict(
+    name: str, caller: RequestContext, config: dict[str, Any], root: Path, open_test_store: Any
+) -> Any:
+    return acts.authorize(name, caller, config=config, store=open_test_store(root))
 
 
 # -- the registry ------------------------------------------------------------------
@@ -110,28 +112,32 @@ def test_acts_is_a_module_not_a_facade_function() -> None:
     ],
 )
 def test_a_local_channel_is_accepted_for_the_operator(
-    tmp_path: Path, builder: Any, channel: Channel
+    tmp_path: Path, builder: Any, channel: Channel, open_test_store: Any
 ) -> None:
     for config in (SINGLE_USER, _policy()):
-        v = _verdict("resolve_question", builder(), config, tmp_path)
+        v = _verdict(
+            "resolve_question", builder(), config, tmp_path, open_test_store=open_test_store
+        )
         assert v.allowed, (config, v)
         assert v.channel == channel.value
 
 
-def test_the_scheduled_channel_is_accepted_for_a_recorded_actor(tmp_path: Path) -> None:
+def test_the_scheduled_channel_is_accepted_for_a_recorded_actor(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     # The scheduled route checks the recorded actor's right (the operator here).
     v = acts.authorize_recorded(
         "ingest-answers",
         {"id": "person:ada", "kind": "person", "proof": "local-account", "channel": "cli"},
         config=_policy(),
-        store=as_store(tmp_path),
+        store=open_test_store(tmp_path),
     )
     assert v.allowed and v.channel == Channel.SCHEDULED.value
 
 
 @pytest.mark.parametrize("channel", [Channel.HTTP, Channel.FILE_DROP, Channel.ARRIVAL])
 def test_a_non_local_channel_is_refused_even_for_the_operator(
-    tmp_path: Path, channel: Channel
+    tmp_path: Path, channel: Channel, open_test_store: Any
 ) -> None:
     caller = RequestContext(
         principal="system:cli",
@@ -141,22 +147,46 @@ def test_a_non_local_channel_is_refused_even_for_the_operator(
         proof=IdentityProof.LOCAL_ACCOUNT.value,
     )
     for config in (SINGLE_USER, _policy()):
-        v = _verdict("resolve_question", caller, config, tmp_path)
+        v = _verdict("resolve_question", caller, config, tmp_path, open_test_store=open_test_store)
         assert not v.allowed
         assert v.reason is Reason.ACT_CHANNEL
 
 
-def test_manage_policy_follows_the_same_rule(tmp_path: Path) -> None:
-    assert _verdict("set_capture_rule", access.context.cli(), _policy(), tmp_path).allowed
+def test_manage_policy_follows_the_same_rule(tmp_path: Path, open_test_store: Any) -> None:
+    assert _verdict(
+        "set_capture_rule",
+        access.context.cli(),
+        _policy(),
+        tmp_path,
+        open_test_store=open_test_store,
+    ).allowed
     no_policy_right = _policy(
         [{"to": "owner", "rights": ["read", "approve"], "on": "main"}],
     )
-    assert not _verdict("set_capture_rule", access.context.cli(), no_policy_right, tmp_path).allowed
-    assert _verdict("resolve_question", access.context.cli(), no_policy_right, tmp_path).allowed
+    assert not _verdict(
+        "set_capture_rule",
+        access.context.cli(),
+        no_policy_right,
+        tmp_path,
+        open_test_store=open_test_store,
+    ).allowed
+    assert _verdict(
+        "resolve_question",
+        access.context.cli(),
+        no_policy_right,
+        tmp_path,
+        open_test_store=open_test_store,
+    ).allowed
 
 
-def test_an_unregistered_act_is_refused(tmp_path: Path) -> None:
-    assert not _verdict("erase-everything", access.context.cli(), SINGLE_USER, tmp_path).allowed
+def test_an_unregistered_act_is_refused(tmp_path: Path, open_test_store: Any) -> None:
+    assert not _verdict(
+        "erase-everything",
+        access.context.cli(),
+        SINGLE_USER,
+        tmp_path,
+        open_test_store=open_test_store,
+    ).allowed
 
 
 # -- HTTP never lists or accepts an act ----------------------------------------------
@@ -282,18 +312,20 @@ def test_stdio_still_lists_every_act(kb: Path) -> None:
 
 @pytest.mark.parametrize("config", [SINGLE_USER, _policy()])
 def test_an_http_caller_is_never_accepted_for_an_act(
-    tmp_path: Path, config: dict[str, Any]
+    tmp_path: Path, config: dict[str, Any], open_test_store: Any
 ) -> None:
     for scopes in (None, ["approve", "manage-policy"]):
         for person in (None, ("owner",), ("person:ada",), ("idp", "ada")):
             for verified in (True, False):
                 caller = access.context.http(person, "client-1", scopes=scopes, verified=verified)
                 for name in acts.ACTS:
-                    v = _verdict(name, caller, config, tmp_path)
+                    v = _verdict(name, caller, config, tmp_path, open_test_store=open_test_store)
                     assert not v.allowed, (name, person, scopes, verified)
 
 
-def test_an_http_operator_with_every_grant_is_still_refused(tmp_path: Path) -> None:
+def test_an_http_operator_with_every_grant_is_still_refused(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     config = _policy([{"to": "everyone", "rights": [r.value for r in Right], "on": "main"}])
     principals = tmp_path / "principals.yaml"
     principals.write_text(
@@ -301,7 +333,7 @@ def test_an_http_operator_with_every_grant_is_still_refused(tmp_path: Path) -> N
         "      - {iss: https://idp.example.org, sub: u-1}\n"
     )
     caller = access.context.http(("https://idp.example.org", "u-1"), "client-1")
-    v = _verdict("resolve_question", caller, config, tmp_path)
+    v = _verdict("resolve_question", caller, config, tmp_path, open_test_store=open_test_store)
     assert not v.allowed
 
 
@@ -567,15 +599,23 @@ def test_a_single_user_ingestion_is_not_asked(kb: Path) -> None:
 
 
 @pytest.mark.parametrize("grantee", ["owner", "everyone", "anyone", "service:librarian"])
-def test_the_librarian_never_holds_approve(tmp_path: Path, grantee: str) -> None:
+def test_the_librarian_never_holds_approve(
+    tmp_path: Path, grantee: str, open_test_store: Any
+) -> None:
     config = _policy([{"to": grantee, "rights": ["read", "approve"], "on": "main"}])
     scheduled = access.context.scheduled()
-    v = _verdict("resolve_question", scheduled, config, tmp_path)
+    v = _verdict("resolve_question", scheduled, config, tmp_path, open_test_store=open_test_store)
     assert not v.allowed
     assert v.kind == "librarian"
     # the operator, under the same grants, does hold it (so it is the librarian that is refused)
     if grantee in ("owner", "everyone", "anyone"):
-        assert _verdict("resolve_question", access.context.cli(), config, tmp_path).allowed
+        assert _verdict(
+            "resolve_question",
+            access.context.cli(),
+            config,
+            tmp_path,
+            open_test_store=open_test_store,
+        ).allowed
 
 
 def test_a_librarian_grant_does_not_authorise_an_unknown_actors_answer(kb: Path) -> None:
@@ -592,13 +632,15 @@ def test_a_librarian_grant_does_not_authorise_an_unknown_actors_answer(kb: Path)
     assert [o.error_code for o in report.outcomes] == ["act_not_permitted"]
 
 
-def test_a_decision_is_logged_for_the_recorded_actor(tmp_path: Path) -> None:
-    cache = tmp_path / "cache"
+def test_a_decision_is_logged_for_the_recorded_actor(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, open_test_store: Any
+) -> None:
+    cache = tmp_path_factory.mktemp("cache")  # outside the store root
     ok = acts.authorize_recorded(
         "ingest-answers",
         {"id": "person:mallory", "kind": "person", "channel": "cli"},
         config=_policy(),
-        store=as_store(tmp_path),
+        store=open_test_store(tmp_path),
         cache_dir=cache,
     )
     assert not ok.allowed
@@ -688,7 +730,9 @@ def _registry_config(tmp_path: Path, fingerprint: str, person: str = "ada") -> d
     return config
 
 
-def test_a_signed_synced_edit_is_attributed_to_the_signing_installation(tmp_path: Path) -> None:
+def test_a_signed_synced_edit_is_attributed_to_the_signing_installation(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     payload = b"- [x] approve"
     fingerprint, pub, sig = _signed(tmp_path, payload)
     config = _registry_config(tmp_path, fingerprint)
@@ -698,7 +742,7 @@ def test_a_signed_synced_edit_is_attributed_to_the_signing_installation(tmp_path
         public_key=pub,
         signature=sig,
         config=config,
-        store=as_store(tmp_path),
+        store=open_test_store(tmp_path),
     )
     assert not edit.quarantined
     assert edit.actor == {
@@ -711,11 +755,13 @@ def test_a_signed_synced_edit_is_attributed_to_the_signing_installation(tmp_path
     config["access"]["grants"] = [{"to": "owner", "rights": ["read", "approve"], "on": "main"}]
     config["access"]["operator"] = "person:root"
     assert not acts.edit_permitted(
-        "ingest-answers", edit, config=config, store=as_store(tmp_path)
+        "ingest-answers", edit, config=config, store=open_test_store(tmp_path)
     ), "ada's right is checked, and ada holds no grant under this policy"
 
 
-def test_a_signed_synced_edit_by_a_person_with_approve_is_applied(tmp_path: Path) -> None:
+def test_a_signed_synced_edit_by_a_person_with_approve_is_applied(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     payload = b"- [x] approve"
     fingerprint, pub, sig = _signed(tmp_path, payload)
     config = _registry_config(tmp_path, fingerprint)
@@ -726,16 +772,20 @@ def test_a_signed_synced_edit_by_a_person_with_approve_is_applied(tmp_path: Path
         public_key=pub,
         signature=sig,
         config=config,
-        store=as_store(tmp_path),
+        store=open_test_store(tmp_path),
     )
     assert edit.actor is not None and edit.actor["id"] == "ada"
     # `operator` is someone else here; ada's own grant is what authorises her signed edit
     config["access"]["operator"] = "person:root"
-    assert acts.edit_permitted("ingest-answers", edit, config=config, store=as_store(tmp_path))
+    assert acts.edit_permitted(
+        "ingest-answers", edit, config=config, store=open_test_store(tmp_path)
+    )
 
 
 @pytest.mark.parametrize("case", ["unsigned", "tampered", "unknown-installation"])
-def test_an_unsigned_or_unverifiable_synced_edit_is_quarantined(tmp_path: Path, case: str) -> None:
+def test_an_unsigned_or_unverifiable_synced_edit_is_quarantined(
+    tmp_path: Path, case: str, open_test_store: Any
+) -> None:
     payload = b"- [x] approve"
     fingerprint, pub, sig = _signed(tmp_path, payload)
     config = _registry_config(tmp_path, fingerprint)
@@ -750,9 +800,13 @@ def test_an_unsigned_or_unverifiable_synced_edit_is_quarantined(tmp_path: Path, 
         payload = b"- [x] approve (changed)"
     else:
         config = _registry_config(tmp_path, "SHA256:someoneelse")
-    edit = acts.attribute_synced_edit(payload, config=config, store=as_store(tmp_path), **kwargs)
+    edit = acts.attribute_synced_edit(
+        payload, config=config, store=open_test_store(tmp_path), **kwargs
+    )
     assert edit.quarantined and edit.actor is None
-    assert not acts.edit_permitted("ingest-answers", edit, config=config, store=as_store(tmp_path))
+    assert not acts.edit_permitted(
+        "ingest-answers", edit, config=config, store=open_test_store(tmp_path)
+    )
 
 
 def test_a_quarantined_edit_is_never_ingested(kb: Path) -> None:
@@ -770,13 +824,17 @@ def test_a_quarantined_edit_is_never_ingested(kb: Path) -> None:
     assert path.read_text() == before
 
 
-def test_a_quarantined_edit_is_refused_on_a_single_user_install_too(tmp_path: Path) -> None:
+def test_a_quarantined_edit_is_refused_on_a_single_user_install_too(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     # A synced edit only exists in a separately held store: quarantine holds on every install.
     quarantined = acts.SyncedEdit(True, "unsigned")
     assert not acts.edit_permitted(
-        "ingest-answers", quarantined, config=SINGLE_USER, store=as_store(tmp_path)
+        "ingest-answers", quarantined, config=SINGLE_USER, store=open_test_store(tmp_path)
     )
-    assert acts.edit_permitted("ingest-answers", None, config=SINGLE_USER, store=as_store(tmp_path))
+    assert acts.edit_permitted(
+        "ingest-answers", None, config=SINGLE_USER, store=open_test_store(tmp_path)
+    )
 
 
 # -- the approval policy value ---------------------------------------------------------------
@@ -816,20 +874,26 @@ GOOD = {"id": "person:ada", "kind": "person", "proof": "local-account", "channel
         {k: v for k, v in GOOD.items() if k != "kind"},
     ],
 )
-def test_a_malformed_recorded_actor_is_refused(tmp_path: Path, bad: dict[str, str]) -> None:
+def test_a_malformed_recorded_actor_is_refused(
+    tmp_path: Path, bad: dict[str, str], open_test_store: Any
+) -> None:
     config = _policy()
     assert acts.authorize_recorded(
-        "ingest-answers", GOOD, config=config, store=as_store(tmp_path)
+        "ingest-answers", GOOD, config=config, store=open_test_store(tmp_path)
     ).allowed, "the well-formed block is accepted"
-    v = acts.authorize_recorded("ingest-answers", bad, config=config, store=as_store(tmp_path))
+    v = acts.authorize_recorded(
+        "ingest-answers", bad, config=config, store=open_test_store(tmp_path)
+    )
     assert not v.allowed
 
 
-def test_only_an_absent_block_is_the_operators_hand_edit(tmp_path: Path) -> None:
+def test_only_an_absent_block_is_the_operators_hand_edit(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     config = _policy()
     for absent in (None, {}):
         v = acts.authorize_recorded(
-            "ingest-answers", absent, config=config, store=as_store(tmp_path)
+            "ingest-answers", absent, config=config, store=open_test_store(tmp_path)
         )
         assert v.allowed and v.actor == "person:ada" and v.proof == "local-account"
 
@@ -1128,13 +1192,15 @@ def test_the_cli_records_a_policy_edit_answer_with_manage_policy(
     assert len(list((policy_kb / "raw" / "answers").glob("*.md"))) == 1
 
 
-def test_the_decision_log_records_manage_policy_for_a_policy_edit_answer(tmp_path: Path) -> None:
-    cache = tmp_path / "cache"
+def test_the_decision_log_records_manage_policy_for_a_policy_edit_answer(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, open_test_store: Any
+) -> None:
+    cache = tmp_path_factory.mktemp("cache")  # outside the store root
     verdict = acts.authorize_recorded(
         "ingest-answers",
         None,
         config=_policy(_APPROVE_ONLY),
-        store=as_store(tmp_path),
+        store=open_test_store(tmp_path),
         cache_dir=cache,
         decision_type="relevance-policy-edit",
     )
@@ -1172,12 +1238,12 @@ def _registry_people(tmp_path: Path) -> dict[str, Any]:
     ],
 )
 def test_a_recorded_person_resolves_only_through_the_person_prefix(
-    tmp_path: Path, ident: str, allowed: bool
+    tmp_path: Path, ident: str, allowed: bool, open_test_store: Any
 ) -> None:
     verdict = acts.authorize_recorded(
         "ingest-answers",
         {"id": ident, "kind": "person", "proof": "local-account", "channel": "cli"},
         config=_registry_people(tmp_path),
-        store=as_store(tmp_path),
+        store=open_test_store(tmp_path),
     )
     assert verdict.allowed is allowed, verdict

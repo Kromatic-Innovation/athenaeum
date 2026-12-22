@@ -27,7 +27,7 @@ from athenaeum.config import (
 )
 from athenaeum.models import TokenUsage
 from athenaeum.status import format_status, status
-from athenaeum.storage import as_store, load_config
+from athenaeum.storage import load_config
 
 _ENV = ("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "ATHENAEUM_SPEND_MAX_USD_PER_DAY")
 
@@ -378,7 +378,7 @@ class TestDrain:
         assert "$21.50" in note and "$20.00 (the shipped default)" in note
 
     def test_zero_progress_exit_message_names_the_per_day_limit(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, open_test_store, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         from athenaeum import drain
 
@@ -387,7 +387,7 @@ class TestDrain:
         # directory with the store the stop note looks the in-flight reservations up in.
         kr = tmp_path / "knowledge"
         with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
-            ks = as_store(kr)
+            ks = open_test_store(kr)
             rc = drain.run_drain(
                 store=ks,
                 raw_store=ks,
@@ -405,12 +405,12 @@ class TestDrain:
         assert "per-day dollar limit stopped it" in text
 
     def test_zero_progress_exit_keeps_the_old_hint_without_a_binding_limit(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, open_test_store, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         from athenaeum import drain
 
         with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
-            ks = as_store(tmp_path)
+            ks = open_test_store(tmp_path / "knowledge")
             rc = drain.run_drain(
                 store=ks,
                 raw_store=ks,
@@ -529,7 +529,7 @@ class TestHintFollowsTheSource:
         assert "drain's own budget" not in reason
 
     def test_drain_marks_its_windows_without_touching_the_environment(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, open_test_store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import os
 
@@ -546,7 +546,7 @@ class TestHintFollowsTheSource:
             )
             return 0
 
-        ks = as_store(tmp_path)
+        ks = open_test_store(tmp_path / "knowledge")
         drain.run_drain(
             store=ks,
             raw_store=ks,
@@ -623,7 +623,7 @@ class TestNonFiniteValues:
 
 class TestDrainStopNoteGuard:
     def test_garbage_ledger_cost_does_not_make_run_drain_raise(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, open_test_store, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         from datetime import datetime, timezone
 
@@ -636,7 +636,7 @@ class TestDrainStopNoteGuard:
             encoding="utf-8",
         )
         with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
-            ks = as_store(tmp_path)
+            ks = open_test_store(tmp_path / "knowledge")
             rc = drain.run_drain(
                 store=ks,
                 raw_store=ks,

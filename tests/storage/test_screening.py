@@ -566,7 +566,7 @@ def test_stamper_runs_once_per_raw_write_even_without_a_rule(tmp_path: Path, own
 
 
 def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
-    tmp_path: Path, owner: Any
+    tmp_path: Path, owner: Any, open_test_store: Any
 ) -> None:
     from athenaeum import off_corpus
 
@@ -589,8 +589,6 @@ def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
             },
         }
 
-    from athenaeum.storage import as_store
-
     entry = {"verdict": "same", "at": "2026-02-03"}
     seen: dict[str, dict[str, bytes]] = {}
     for mode in ("legacy", "facade"):
@@ -610,10 +608,10 @@ def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
             (archive / "notes" / "a.md").write_bytes(b"x\n")
             kb.mkdir()
         off_corpus.append_verdict_off_corpus(
-            c, store or as_store(kb), entry, at="2026-02-03", store=store
+            c, store or open_test_store(kb), entry, at="2026-02-03", store=store
         )
         assert off_corpus.erase_off_corpus_record(
-            c, store or as_store(kb), base / "cache", "notes/a.md", store=store
+            c, store or open_test_store(kb), base / "cache", "notes/a.md", store=store
         )
         seen[mode] = {
             str(p.relative_to(archive)): p.read_bytes() for p in archive.rglob("*") if p.is_file()
