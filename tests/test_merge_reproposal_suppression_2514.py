@@ -38,6 +38,7 @@ from athenaeum.pending_merges import (
     source_content_digest,
 )
 from athenaeum.prior_rulings import load_prior_rulings, match_rulings
+from athenaeum.storage import as_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -105,7 +106,7 @@ class TestNameCollisionScanHonoursPriorRulings:
         # The resolved block leaves the live sidecar on this tick, exactly
         # as it does nightly -- which is precisely what used to free the
         # scan to re-mint the same proposal.
-        ingest_resolved_merges(merges)
+        ingest_resolved_merges(merges, store=as_store(merges.parent.parent))
         assert _unresolved(wiki) == []
 
         counts = _scan(wiki)
@@ -127,7 +128,7 @@ class TestNameCollisionScanHonoursPriorRulings:
             store=_wiki_store(wiki),
             answered_at="2026-11-12T09:00:00Z",
         )["ok"]
-        ingest_resolved_merges(merges)
+        ingest_resolved_merges(merges, store=as_store(merges.parent.parent))
 
         counts = resolve_name_collisions(_wiki_store(wiki), auto_merge=False, dry_run=True)
         assert counts["ruled_out"] == 1
@@ -149,7 +150,7 @@ class TestNameCollisionScanHonoursPriorRulings:
             store=_wiki_store(wiki),
             answered_at="2020-01-01T00:00:00Z",
         )["ok"]
-        ingest_resolved_merges(merges)
+        ingest_resolved_merges(merges, store=as_store(merges.parent.parent))
 
         cfg = {"librarian": {"rejected_merge_cooldown_days": 7}}
         # Still binding inside the window...
@@ -188,7 +189,7 @@ class TestNameCollisionScanHonoursPriorRulings:
         merges.write_text(
             "# Pending Merges\n\n" + "\n\n---\n\n".join(blocks) + "\n", encoding="utf-8"
         )
-        ingest_resolved_merges(merges)
+        ingest_resolved_merges(merges, store=as_store(merges.parent.parent))
 
         # An approval does not decay, so even a generous cooldown leaves it
         # in force.
@@ -315,7 +316,7 @@ class TestArchivedProposalsAreNotReproposed:
 
         result = withdraw_pending_merges_for_retired_pages(
             wiki / "_pending_merges.md",
-            [wiki / "orca-2.md"],
+            [wiki / "orca-2.md"], store=as_store((wiki / "_pending_merges.md").parent.parent),
             reason="operator retirement",
             apply=True,
         )

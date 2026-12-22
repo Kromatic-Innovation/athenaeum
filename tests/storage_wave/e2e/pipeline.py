@@ -116,7 +116,7 @@ def merge(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
                 draft_merged_body="Riley.",
                 confidence=0.9,
             )
-            resolve_merge(merges, "unused", "reject")
+            resolve_merge(merges, "unused", "reject", store=_rs(root / WIKI, "wiki_root"))
 
     with _held(root, config), guard.active():
         return run_entry(go)

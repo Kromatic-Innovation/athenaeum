@@ -137,7 +137,7 @@ def test_close_as_already_merged_makes_no_ruling_and_no_fold(wiki: Path) -> None
     merges = _queue(wiki, [a, b])
     before = {p.name: p.read_text() for p in (a, b)}
     pid = parse_pending_merges(merges)[0].id
-    out = close_proposal_as_already_merged(merges, pid)
+    out = close_proposal_as_already_merged(merges, pid, store=as_store(merges.parent.parent))
     assert out["ok"], out
     assert {p.name: p.read_text() for p in (a, b)} == before  # no fold, no refines/rejected
     assert "merge_rejected_with" not in a.read_text()
@@ -155,7 +155,7 @@ def test_close_as_already_merged_refuses_when_a_source_is_live_or_targets_differ
     for srcs in ([a, live], [a, other]):
         merges = _queue(wiki, srcs)
         pid = parse_pending_merges(merges)[0].id
-        out = close_proposal_as_already_merged(merges, pid)
+        out = close_proposal_as_already_merged(merges, pid, store=as_store(merges.parent.parent))
         assert not out["ok"] and out["error_code"] == "not_already_merged"
         assert [p for p in parse_pending_merges(merges) if not p.resolved]
 

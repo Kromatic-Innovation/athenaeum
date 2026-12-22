@@ -2304,7 +2304,7 @@ class TestWidenQuestionReadBack:
         assert parse_pending_questions(pending)[0].answered is False
         resolve_merge(merges_path, pm_id, "reject", store=_wiki_store(wiki))
 
-        assert ingest_resolved_merges(merges_path) == 1
+        assert ingest_resolved_merges(merges_path, store=as_store(merges_path.parent.parent)) == 1
 
         assert parse_pending_questions(pending)[0].answered is True
 

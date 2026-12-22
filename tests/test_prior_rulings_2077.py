@@ -24,6 +24,7 @@ from athenaeum.pending_merges import (
     write_pending_merge,
 )
 from athenaeum.prior_rulings import load_prior_rulings, match_rulings
+from athenaeum.storage import as_store
 
 
 def _page(wiki: Path, filename: str, name: str, body: str = "Some facts.") -> Path:
@@ -87,7 +88,7 @@ def _rule(
         )
         assert result["ok"], result
     if archive:
-        ingest_resolved_merges(merges)
+        ingest_resolved_merges(merges, store=as_store(merges.parent.parent))
 
 
 @pytest.fixture
