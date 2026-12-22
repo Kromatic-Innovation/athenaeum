@@ -25,6 +25,7 @@ from athenaeum.quarantine import (
     read_quarantine_ledger,
     release_quarantine,
 )
+from athenaeum.storage import as_store
 
 
 def _kstore(directory: Path) -> Any:
@@ -380,7 +381,9 @@ class TestQuarantinedContentInvisibleToKeywordRecall:
             encoding="utf-8",
         )
 
-        hits = KeywordBackend().query("zebrafish", tmp_path / "cache", n=10, wiki_store=wiki_root)
+        hits = KeywordBackend().query(
+            "zebrafish", tmp_path / "cache", n=10, wiki_store=as_store(wiki_root.parent)
+        )
         names = [h[0] for h in hits]
         assert names == ["alice.md"], (
             "a quarantined file was returned as a recall hit — the exact "
@@ -398,7 +401,7 @@ class TestQuarantinedContentInvisibleToKeywordRecall:
             "---\ntype: person\n---\n\nPoison.\n", encoding="utf-8"
         )
 
-        count = KeywordBackend().build_index(wiki_root, tmp_path / "cache")
+        count = KeywordBackend().build_index(as_store(wiki_root.parent), tmp_path / "cache")
         assert count == 1
 
 

@@ -40,6 +40,7 @@ from athenaeum.pending_merges import (
     write_pending_merge,
 )
 from athenaeum.provenance import read_merge_provenance
+from athenaeum.storage import as_store
 from tests.conftest import init_git_repo
 
 
@@ -662,7 +663,7 @@ class TestVectorHygiene:
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = VectorBackend()
-        backend.build_index(wiki, cache)
+        backend.build_index(as_store(wiki.parent), cache)
 
         # Sanity: old-a.md is indexed before the fold.
         import chromadb
@@ -762,7 +763,7 @@ class TestVectorHygiene:
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = VectorBackend()
-        backend.build_index(wiki, cache)
+        backend.build_index(as_store(wiki.parent), cache)
 
         import chromadb
         from chromadb.api.client import SharedSystemClient

@@ -134,7 +134,6 @@ from athenaeum.models import parse_frontmatter, resolve_page_type
 from athenaeum.page_relations import is_hidden_split_child
 from athenaeum.search import FTS5Backend
 from athenaeum.storage import (
-    DEFAULT_ADAPTER_NAME,
     BackendKeyError,
     IndexedRoot,
     as_indexed_surface,
@@ -475,8 +474,6 @@ def enumerate_entities(
             ``True`` to include them.
     """
     wiki_dir = store.directory("wiki", location=location)
-    # The index build reads the store's default wiki; a surface's root stays a path.
-    wiki_arg: Any = store if location in (None, DEFAULT_ADAPTER_NAME) else wiki_dir
     indexed_roots_list = list(indexed_roots or [])
 
     all_predicate_fields = [f for p in predicates for f in p.fields]
@@ -507,8 +504,9 @@ def enumerate_entities(
     # FTS5 MATCH/ranking.
     backend = FTS5Backend()
     backend.build_index(
-        wiki_arg,
+        store,
         cache_dir,
+        location=location,
         indexed_roots=indexed_roots_list,
         config=config,
     )
@@ -523,9 +521,10 @@ def enumerate_entities(
     candidate_filenames = candidate_filenames + [
         name
         for name in backend.expired_candidates_by_type(
-            wiki_arg,
+            store,
             cache_dir,
             entity_type,
+            wiki_location=location,
             indexed_roots=indexed_roots_list,
             config=config,
         )

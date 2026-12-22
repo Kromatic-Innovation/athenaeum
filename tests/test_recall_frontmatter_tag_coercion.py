@@ -36,6 +36,7 @@ import pytest
 from athenaeum.mcp_server import recall_search
 from athenaeum.models import parse_frontmatter
 from athenaeum.search import build_fts5_index
+from athenaeum.storage import as_store
 
 
 def _write_standup(wiki_root: Path, *, tags_block: str) -> Path:
@@ -78,7 +79,7 @@ class TestTimeShapedTagDoesNotCrash:
     def test_fts5_path_does_not_crash(self, corpus: tuple[Path, Path]) -> None:
         wiki, cache = corpus
         _write_standup(wiki, tags_block=self.TAGS_BLOCK)
-        build_fts5_index(wiki, cache)
+        build_fts5_index(as_store(wiki.parent), cache)
 
         result = recall_search(
             wiki, "what time is standup?", search_backend="fts5", cache_dir=cache
@@ -134,7 +135,7 @@ class TestOtherYamlAmbiguousScalars:
         assert isinstance(meta["tags"][0], expected_type)
         assert not isinstance(meta["tags"][0], str)
 
-        build_fts5_index(wiki, cache)
+        build_fts5_index(as_store(wiki.parent), cache)
         result = recall_search(
             wiki, "what time is standup?", search_backend="fts5", cache_dir=cache
         )
@@ -150,7 +151,7 @@ class TestAllStringTagsUnaffected:
     def test_string_only_tags_render_unchanged(self, corpus: tuple[Path, Path]) -> None:
         wiki, cache = corpus
         _write_standup(wiki, tags_block="tags:\n  - standup\n  - meeting\n")
-        build_fts5_index(wiki, cache)
+        build_fts5_index(as_store(wiki.parent), cache)
 
         result = recall_search(
             wiki, "what time is standup?", search_backend="fts5", cache_dir=cache

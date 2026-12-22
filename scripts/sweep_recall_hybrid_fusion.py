@@ -65,6 +65,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from athenaeum.search import get_backend, reciprocal_rank_fusion  # noqa: E402
+from athenaeum.storage import resolve_store_arg  # noqa: E402
 from tests.evals.corpus import Corpus, Probe, build_corpus  # noqa: E402
 from tests.evals.test_recall_covers_grep import (  # noqa: E402
     _PERSON_REPO_PROBE_IDS,
@@ -359,8 +360,9 @@ def main(argv: list[str] | None = None) -> int:
         root = Path(tempfile.mkdtemp(prefix=f"athenaeum-1800-sweep-{scale}-"))
         wiki_root = corpus.materialize(root)
         cache_dir = root / "cache"
-        get_backend("fts5").build_index(wiki_root, cache_dir)
-        get_backend("vector").build_index(wiki_root, cache_dir)
+        wiki = resolve_store_arg(wiki_root, "wiki_root")
+        get_backend("fts5").build_index(wiki.store, cache_dir, location=wiki.location)
+        get_backend("vector").build_index(wiki.store, cache_dir, location=wiki.location)
         by_scale[scale] = _collect_candidates(scale, corpus, wiki_root, cache_dir)
 
     baseline = _score_combo(

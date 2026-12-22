@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from athenaeum.request_context import Caller, RequestContext, acting_as
-from athenaeum.storage import local
+from athenaeum.storage import as_store, local
 from athenaeum.storage.screen import ScreeningError
 from tests.storage.facade_support import _store_locations, facade  # noqa: F401
 from tests.storage.test_screening import NOTE, ROUTED, SentinelClassifier, config
@@ -194,7 +194,7 @@ def test_index_holds_no_revealed_value(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     with acting_as(ALICE):
         assert ROUTED in store.vault.resolve(text)  # a delivery edge that reveals
-        search.build_fts5_index(wiki, cache, incremental=False)
+        search.build_fts5_index(as_store(wiki.parent), cache, incremental=False)
     index_bytes = b"".join(p.read_bytes() for p in cache.rglob("*") if p.is_file())
     assert ROUTED.encode() not in index_bytes
     assert b"sensitive:pii:" in index_bytes
@@ -219,8 +219,8 @@ def test_index_and_embeddings_hold_no_revealed_value(
 
     with acting_as(ALICE):
         assert ROUTED in store.vault.resolve(text)  # a delivery edge that reveals
-        search.build_fts5_index(wiki, cache, incremental=False)
-        search.build_vector_index(wiki, cache, incremental=False)
+        search.build_fts5_index(as_store(wiki.parent), cache, incremental=False)
+        search.build_vector_index(as_store(wiki.parent), cache, incremental=False)
         assert ROUTED in store.vault.resolve(text)
 
     index_bytes = b"".join(p.read_bytes() for p in cache.rglob("*") if p.is_file())

@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.search import fts5_index_available, get_backend
+from athenaeum.storage import as_store
 from tests.evals.corpus import build_corpus
 from tests.evals.north_star_report import grade_correctness
 from tests.evals.rollout import (
@@ -333,9 +334,9 @@ def _prepare_corpus(scale: str, root: Path, search_backend: str) -> tuple[Any, P
     wiki_root = corpus.materialize(root)
     cache_dir = root / "cache"
     hook_home = root / "hook_home"
-    get_backend(search_backend).build_index(wiki_root, cache_dir)
+    get_backend(search_backend).build_index(as_store(wiki_root.parent), cache_dir)
     if search_backend == "vector":
-        get_backend("fts5").build_index(wiki_root, cache_dir)
+        get_backend("fts5").build_index(as_store(wiki_root.parent), cache_dir)
         if not fts5_index_available(cache_dir):
             raise RuntimeError("vector run built no FTS5 index for hybrid recall")
     return corpus, wiki_root, cache_dir, hook_home

@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.storage import StorageFacade
+from athenaeum.storage import StorageFacade, as_store
 
 #: command argv -> the readers it calls, by dotted name, and the wiki-or-root it hands
 _READERS: dict[str, tuple[list[str], list[str]]] = {
@@ -386,7 +386,7 @@ def test_recall_with_a_cache_dir_inside_the_root_keeps_the_paths(
     cache = root / ".cache"
     cfg = load_config(root)
     get_backend("fts5").build_index(
-        root / "wiki", cache, indexed_roots=resolve_indexed_surfaces(root, cfg), config=cfg
+        as_store(root), cache, indexed_roots=resolve_indexed_surfaces(root, cfg), config=cfg
     )
     seen = _record_args(monkeypatch, "athenaeum.mcp_server._drop_vanished_hits")
     argv = ["recall", "compilers", "--path", str(root), "--cache-dir", str(cache)]

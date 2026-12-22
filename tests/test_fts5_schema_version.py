@@ -17,6 +17,7 @@ import sqlite3
 from pathlib import Path
 
 from athenaeum.search import _DB_NAME, _FTS5_MANIFEST, FTS5Backend
+from athenaeum.storage import as_store
 
 # The pre-athenaeum#312 FTS5 shape: no ``audience`` column, no user_version stamp.
 _LEGACY_CREATE_SQL = (
@@ -69,7 +70,7 @@ def test_full_build_stamps_schema_version(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     _write_wiki_page(wiki, "alpha.md", "alphaunique marker", "some body text")
 
-    FTS5Backend().build_index(wiki, cache, incremental=False)
+    FTS5Backend().build_index(as_store(wiki.parent), cache, incremental=False)
 
     db_path = cache / _DB_NAME
     assert FTS5Backend._db_schema_version(db_path) == FTS5Backend._SCHEMA_VERSION
@@ -80,10 +81,10 @@ def test_incremental_build_keeps_schema_version(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     _write_wiki_page(wiki, "alpha.md", "alphaunique marker", "some body text")
     backend = FTS5Backend()
-    backend.build_index(wiki, cache, incremental=False)
+    backend.build_index(as_store(wiki.parent), cache, incremental=False)
     # Add a page and rebuild incrementally — the stamp must remain current.
     _write_wiki_page(wiki, "beta.md", "betaunique marker", "more body text")
-    backend.build_index(wiki, cache, incremental=True)
+    backend.build_index(as_store(wiki.parent), cache, incremental=True)
     assert (
         FTS5Backend._db_schema_version(cache / _DB_NAME)
         == FTS5Backend._SCHEMA_VERSION
@@ -107,7 +108,7 @@ def test_pre_audience_db_triggers_rebuild_not_empty_recall(tmp_path: Path) -> No
 
     _write_wiki_page(wiki, "alpha.md", "alphaunique marker", "searchable body text")
     backend = FTS5Backend()
-    backend.build_index(wiki, cache, incremental=True)
+    backend.build_index(as_store(wiki.parent), cache, incremental=True)
 
     # The mismatched schema forced a full rebuild → the DB is now audience-aware.
     assert FTS5Backend._db_schema_version(db_path) == FTS5Backend._SCHEMA_VERSION
@@ -152,7 +153,7 @@ def test_pre_type_db_triggers_rebuild_and_gains_type_column(tmp_path: Path) -> N
 
     _write_wiki_page(wiki, "alpha.md", "alphaunique marker", "searchable body text")
     backend = FTS5Backend()
-    backend.build_index(wiki, cache, incremental=True)
+    backend.build_index(as_store(wiki.parent), cache, incremental=True)
 
     assert FTS5Backend._db_schema_version(db_path) == FTS5Backend._SCHEMA_VERSION
     # The stale v2 row (with no `type` value) is gone -- a full rebuild

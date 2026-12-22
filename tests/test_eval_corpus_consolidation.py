@@ -57,7 +57,7 @@ from athenaeum.name_structure import (
 )
 from athenaeum.pending_merges import list_pending_merges, resolve_merge
 from athenaeum.search import get_backend
-from athenaeum.storage import resolve_store_arg
+from athenaeum.storage import as_store, resolve_store_arg
 from tests.conftest import init_git_repo
 from tests.evals.corpus import build_corpus, load_redundant_clusters
 
@@ -423,7 +423,7 @@ class TestRetrievalAfterTheVerdictIsEnacted:
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         cache = small_wiki.parent.with_name(small_wiki.parent.name + "-cache")
-        get_backend("fts5").build_index(small_wiki, cache)
+        get_backend("fts5").build_index(as_store(small_wiki.parent), cache)
 
         before = _retrieved(small_wiki, probe_query)
         assert BARE in before, "precondition: the bare page ranks"
@@ -454,7 +454,7 @@ class TestRetrievalAfterTheVerdictIsEnacted:
         # then surface as a confusing downstream assertion instead of here.
         assert result.get("ok") is True, f"fold refused: {result}"
 
-        get_backend("fts5").build_index(small_wiki, cache)
+        get_backend("fts5").build_index(as_store(small_wiki.parent), cache)
         after = _retrieved(small_wiki, probe_query)
         assert BARE in after, "the consolidated page must still rank"
         consolidated = (small_wiki / f"{BARE}.md").read_text(encoding="utf-8")

@@ -354,8 +354,7 @@ should be re-examined for tail behaviour before A2–A7 commits to a per-turn ho
 
 ```bash
 # 1. Build a realistic index (the harness refuses anything under 1000 pages).
-python -c "from athenaeum.search import build_fts5_index; \
-    build_fts5_index('~/knowledge/wiki', '~/.cache/athenaeum')"
+athenaeum reindex --path ~/knowledge --cache-dir ~/.cache/athenaeum --backend fts5
 
 # 2. Measure. Exit status is 0 for GO, 1 for NO-GO.
 python scripts/measure_retrieval_entry_point.py \

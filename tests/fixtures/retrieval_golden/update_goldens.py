@@ -31,6 +31,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from athenaeum.storage import as_store
+
 
 def _repo_root() -> Path:
     for base in (Path(__file__).resolve(), Path.cwd().resolve()):
@@ -81,14 +83,14 @@ def build_goldens() -> dict[str, object]:
         for name in ("fts5", "vector"):
             backend = get_backend(name)
             cache_dir = tmp_path / f"cache-{name}"
-            backend.build_index(wiki_root, cache_dir)
+            backend.build_index(as_store(wiki_root.parent), cache_dir)
             backends[name] = (backend, cache_dir)
 
         goldens: dict[str, object] = {"queries": {}}
         for backend_name, (backend, cache_dir) in backends.items():
             per_query: dict[str, list[dict[str, object]]] = {}
             for query in golden_corpus.QUERIES:
-                hits = backend.query(query, cache_dir, n=3, wiki_store=wiki_root)
+                hits = backend.query(query, cache_dir, n=3, wiki_store=as_store(wiki_root.parent))
                 per_query[query] = [
                     {"filename": fname, "name": name} for fname, name, _score in hits
                 ]

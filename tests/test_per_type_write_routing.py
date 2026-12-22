@@ -31,6 +31,7 @@ from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,
     SurfaceNotIndexedError,
+    as_store,
     load_entity_index,
     open_store,
     page_write_root_for_class,
@@ -169,7 +170,7 @@ class TestEntityCreation:
         # (athenaeum#3860).
         cache = tmp_path.parent / f"{tmp_path.name}-cache"
         get_backend("fts5").build_index(
-            tmp_path / "wiki", cache, indexed_roots=roots, config=RECIPES_CFG
+            as_store(tmp_path), cache, indexed_roots=roots, config=RECIPES_CFG
         )
         rendered = recall_search(
             tmp_path / "wiki",

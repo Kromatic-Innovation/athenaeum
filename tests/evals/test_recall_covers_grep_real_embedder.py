@@ -75,6 +75,7 @@ import pytest
 
 import tests.offline_embeddings as _offline_embeddings_module
 from athenaeum.search import get_backend
+from athenaeum.storage import as_store
 from tests.evals.corpus import Corpus, build_corpus
 from tests.evals.relevance_metrics import build_name_to_uid
 from tests.evals.test_recall_covers_grep import (
@@ -200,8 +201,8 @@ def real_scale_fixture(
     root = tmp_path_factory.mktemp(f"real-corpus-{scale}")
     wiki_root = corpus.materialize(root)
     cache_dir = root / "cache"
-    get_backend("fts5").build_index(wiki_root, cache_dir)
-    get_backend("vector").build_index(wiki_root, cache_dir)
+    get_backend("fts5").build_index(as_store(wiki_root.parent), cache_dir)
+    get_backend("vector").build_index(as_store(wiki_root.parent), cache_dir)
 
     hook_home = root / "hook-home"
     hook_ready = _hook_session_ready(root, hook_home)

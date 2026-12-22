@@ -338,7 +338,7 @@ class TestRecallHonorsMarkers:
         wiki = _recall_wiki(tmp_path)
         cache = tmp_path / "cache"
         backend = FTS5Backend()
-        count = backend.build_index(wiki, cache)
+        count = backend.build_index(as_store(wiki.parent), cache)
         # The active AND the superseded page are indexed; only deprecated is not.
         assert count == 2
         results = backend.query("widgets rule", cache, n=10)
@@ -351,7 +351,7 @@ class TestRecallHonorsMarkers:
         wiki = _recall_wiki(tmp_path)
         cache = tmp_path / "cache"
         backend = KeywordBackend()
-        results = backend.query("widgets rule", cache, n=10, wiki_store=wiki)
+        results = backend.query("widgets rule", cache, n=10, wiki_store=as_store(wiki.parent))
         filenames = [r[0] for r in results]
         assert any(f.endswith("active-topic.md") for f in filenames)
         assert any(f.endswith("superseded-topic.md") for f in filenames)

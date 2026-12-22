@@ -65,8 +65,7 @@ core is athenaeum#1357's explicit non-goal and belongs to the next issue.
 Usage::
 
     # Build a realistic index first (any wiki root with >=1000 pages):
-    python -c "from athenaeum.search import build_fts5_index; \\
-        build_fts5_index('~/knowledge/wiki', '~/.cache/athenaeum')"
+    athenaeum reindex --path ~/knowledge --cache-dir ~/.cache/athenaeum --backend fts5
 
     python scripts/measure_retrieval_entry_point.py \\
         --index ~/.cache/athenaeum/wiki-index.db

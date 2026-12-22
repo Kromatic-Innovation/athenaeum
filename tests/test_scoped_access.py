@@ -21,6 +21,7 @@ from athenaeum.models import (
     parse_audience,
     parse_audience_index_string,
 )
+from athenaeum.storage import as_store
 
 
 class TestAudienceHelpers:
@@ -138,7 +139,7 @@ def test_recall_does_not_filter_on_access_or_audience_tags(
     if backend_name != "keyword":
         from athenaeum.search import get_backend
 
-        get_backend(backend_name).build_index(wiki, cache)
+        get_backend(backend_name).build_index(as_store(wiki.parent), cache)
     out = recall_search(wiki, "project", 10, search_backend=backend_name, cache_dir=cache)
     for slug in ("Ops", "Secret", "Home", "Open", "Plain"):
         assert f"{slug} Project" in out

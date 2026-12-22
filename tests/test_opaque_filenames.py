@@ -200,7 +200,7 @@ class TestRoundTrip:
         # declares the root a store location, and a machine-local cache may not live in one
         # (athenaeum#3860).
         cache = tmp_path.parent / f"{tmp_path.name}-cache"
-        get_backend("fts5").build_index(tmp_path / "wiki", cache, indexed_roots=roots, config=cfg)
+        get_backend("fts5").build_index(as_store(tmp_path), cache, indexed_roots=roots, config=cfg)
         rendered = recall_search(
             tmp_path / "wiki", "quokkamarker", top_k=3, search_backend="fts5",
             cache_dir=cache, indexed_roots=roots, config=cfg,

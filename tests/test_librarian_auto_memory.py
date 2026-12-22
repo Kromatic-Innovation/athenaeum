@@ -1064,7 +1064,7 @@ class TestRetireNonContradictory:
         # kind may not live inside a store location (athenaeum#3486).
         cache_dir = retire_root.with_name(retire_root.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(wiki_root, cache_dir, indexed_roots=indexed_roots)
+        backend.build_index(as_store(wiki_root.parent), cache_dir, indexed_roots=indexed_roots)
 
         hits = backend.query("berlin", cache_dir, n=5)
         filenames = {h[0] for h in hits}

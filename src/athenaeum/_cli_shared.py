@@ -479,7 +479,6 @@ def rebuild_recall_index(
     from athenaeum.search import build_fts5_index, build_vector_index
 
     knowledge_dir = store.directory()
-    wiki_root = store.directory("wiki")
     # Issue athenaeum#2458: ONE resolution rule for `search_backend` —
     # `resolve_search_backend` (yaml > shipped default), never an inline
     # `.get(..., "fts5")` whose fallback fired on any config dict that did
@@ -493,11 +492,11 @@ def rebuild_recall_index(
     try:
         if backend == "vector":
             count = build_vector_index(
-                wiki_root, cache_dir, indexed_roots=indexed_roots, config=cfg
+                store, cache_dir, indexed_roots=indexed_roots, config=cfg
             )
         else:
             count = build_fts5_index(
-                wiki_root, cache_dir, indexed_roots=indexed_roots, config=cfg
+                store, cache_dir, indexed_roots=indexed_roots, config=cfg
             )
         print(f"  recall index rebuilt ({backend}): {count} page(s).")
     except Exception as exc:  # noqa: BLE001 - rebuild failure must not fail the caller

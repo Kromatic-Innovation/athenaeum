@@ -154,6 +154,7 @@ import pytest
 from athenaeum.mcp_server import recall_search
 from athenaeum.query_topics import DEFAULT_TOPIC_MODEL, extract_topics
 from athenaeum.search import get_backend
+from athenaeum.storage import as_store
 from tests.evals.corpus import Probe, build_corpus, load_probes
 from tests.evals.harness import (
     LAYER_RECALL,
@@ -288,8 +289,8 @@ def _recall_corpus(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path
     root = tmp_path_factory.mktemp("athenaeum-1572-corpus")
     wiki_root = corpus.materialize(root)
     cache_dir = root / "cache"
-    get_backend("fts5").build_index(wiki_root, cache_dir)
-    get_backend("vector").build_index(wiki_root, cache_dir)
+    get_backend("fts5").build_index(as_store(wiki_root.parent), cache_dir)
+    get_backend("vector").build_index(as_store(wiki_root.parent), cache_dir)
     return wiki_root, cache_dir
 
 

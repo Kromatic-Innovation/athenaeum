@@ -197,13 +197,20 @@ def build_off_corpus_index(
 
     from athenaeum.search import build_fts5_index, build_vector_index
 
+    # athenaeum#3919: the builds take a store and the location of its wiki; the
+    # off-corpus folder stands for one, as it did when the builds took the folder.
+    oc = storage.resolve_store_arg(root, "wiki_root")
     # The builds create the cache directory when they write their first file.
     oc_cache = off_corpus_cache_dir(cache_dir)
     counts: dict[str, int] = {
-        "fts5": build_fts5_index(root, oc_cache, incremental=incremental, config=None),
+        "fts5": build_fts5_index(
+            oc.store, oc_cache, location=oc.location, incremental=incremental, config=None
+        ),
     }
     try:
-        counts["vector"] = build_vector_index(root, oc_cache, incremental=incremental, config=None)
+        counts["vector"] = build_vector_index(
+            oc.store, oc_cache, location=oc.location, incremental=incremental, config=None
+        )
     except ImportError:
         log.info(
             "off_corpus: vector backend unavailable (install athenaeum[vector]) — "
@@ -246,12 +253,20 @@ def query_off_corpus(
         backend = get_backend(backend_name)
     except KeyError:
         return [], root
+    # athenaeum#3919: the off-corpus folder as a store and location (see the build). It
+    # lies outside the knowledge root, so no store location holds it; should one, the
+    # shard answers nothing, as an unreadable one does.
+    try:
+        oc = storage.resolve_store_arg(root, "wiki_root")
+    except TypeError:
+        return [], root
     try:
         hits = backend.query(
             query,
             oc_cache,
             n=top_k,
-            wiki_store=root,
+            wiki_store=oc.store,
+            wiki_location=oc.location,
             type_filter=type_filter,
         )
     except (DegradedIndexError, NotImplementedError):
