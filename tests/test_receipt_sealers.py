@@ -71,6 +71,7 @@ from athenaeum.storage.runlock import RunLock
 from athenaeum.transcript_receipts import (
     NoopSealer,
     ReceiptEntry,
+    ReceiptPartition,
     append_receipt,
     partition_path,
 )
@@ -579,7 +580,7 @@ def _sealed_fixture(tmp_path: Path, *, lines: int = 3) -> tuple[Any, SigningSeal
     sealer = SigningSealer(_LocalKeyProvider(Ed25519PrivateKey.generate()))
     partition = partition_path(store, MONTH)
     content = partition.read_text(encoding="utf-8").splitlines()
-    record = sealer.seal(partition, 1, lines, content)
+    record = sealer.seal(ReceiptPartition(store, MONTH), 1, lines, content)
     assert record is not None
     return store, sealer, partition
 
@@ -591,7 +592,8 @@ class TestSigningSealerRoundTrip:
         assert len(stored) == 1
         assert stored[0].algorithm == "ed25519"
         assert stored[0].key_id == sealer.provider.key_id()
-        assert sealer.verify(partition, 1, 3, stored[0].as_seal_record()) is True
+        part = ReceiptPartition(store, MONTH)
+        assert sealer.verify(part, 1, 3, stored[0].as_seal_record()) is True
 
     def test_verify_rejects_after_one_line_is_altered(self, tmp_path: Path) -> None:
         store, sealer, partition = _sealed_fixture(tmp_path)
@@ -601,28 +603,28 @@ class TestSigningSealerRoundTrip:
         tampered["memory_digest"] = "forged"
         lines[1] = json.dumps(tampered, separators=(",", ":"))
         partition.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        assert sealer.verify(partition, 1, 3, stored.as_seal_record()) is False
+        assert sealer.verify(ReceiptPartition(store, MONTH), 1, 3, stored.as_seal_record()) is False
 
     def test_verify_rejects_a_shifted_start_line(self, tmp_path: Path) -> None:
         store, sealer, partition = _sealed_fixture(tmp_path)
         stored = iter_stored_seals(store, MONTH)[0]
-        assert sealer.verify(partition, 2, 3, stored.as_seal_record()) is False
+        assert sealer.verify(ReceiptPartition(store, MONTH), 2, 3, stored.as_seal_record()) is False
 
     def test_verify_rejects_a_shifted_end_line(self, tmp_path: Path) -> None:
         store, sealer, partition = _sealed_fixture(tmp_path)
         stored = iter_stored_seals(store, MONTH)[0]
-        assert sealer.verify(partition, 1, 2, stored.as_seal_record()) is False
+        assert sealer.verify(ReceiptPartition(store, MONTH), 1, 2, stored.as_seal_record()) is False
 
     def test_verify_rejects_an_absent_seal(self, tmp_path: Path) -> None:
         """Unsealed is NOT vacuously verified — the whole point of a sealer."""
         store, sealer, partition = _sealed_fixture(tmp_path)
-        assert sealer.verify(partition, 1, 3, None) is False
+        assert sealer.verify(ReceiptPartition(store, MONTH), 1, 3, None) is False
 
     def test_verify_rejects_a_seal_from_a_different_key(self, tmp_path: Path) -> None:
         store, sealer, partition = _sealed_fixture(tmp_path)
         stored = iter_stored_seals(store, MONTH)[0]
         other = SigningSealer(_LocalKeyProvider(Ed25519PrivateKey.generate()))
-        assert other.verify(partition, 1, 3, stored.as_seal_record()) is False
+        assert other.verify(ReceiptPartition(store, MONTH), 1, 3, stored.as_seal_record()) is False
 
     def test_verify_rejects_a_range_past_the_end_of_the_partition(
         self, tmp_path: Path
@@ -632,7 +634,35 @@ class TestSigningSealerRoundTrip:
         stored = iter_stored_seals(store, MONTH)[0]
         lines = partition.read_text(encoding="utf-8").splitlines()[:2]
         partition.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        assert sealer.verify(partition, 1, 3, stored.as_seal_record()) is False
+        assert sealer.verify(ReceiptPartition(store, MONTH), 1, 3, stored.as_seal_record()) is False
+
+    def test_seal_and_verify_on_a_surface_stay_in_that_surface(self, tmp_path: Path) -> None:
+        """A partition at a non-default location seals into that surface's seal folder.
+
+        The default wiki gets no seal and no seal folder (athenaeum#3919).
+        """
+        knowledge_root = tmp_path / "knowledge"
+        store = _store(knowledge_root)
+        surface_ledger = knowledge_root / "excluded" / "_transcript_receipts"
+        surface_ledger.mkdir(parents=True)
+        lines = [
+            json.dumps({"origin_scope": "s", "memory_digest": f"d{n}"}, separators=(",", ":"))
+            for n in range(2)
+        ]
+        (surface_ledger / f"{MONTH}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        partition = ReceiptPartition(store, MONTH, "excluded")
+        sealer = SigningSealer(_LocalKeyProvider(Ed25519PrivateKey.generate()))
+
+        record = sealer.seal(partition, 1, 2, lines)
+
+        assert record is not None
+        assert (surface_ledger / "_seals" / f"{MONTH}.jsonl").is_file()
+        assert not (knowledge_root / "wiki" / "_transcript_receipts" / "_seals").exists()
+        assert iter_stored_seals(store, MONTH, location="excluded")
+        assert iter_stored_seals(store, MONTH) == []
+        assert sealer.verify(partition, 1, 2, record) is True
+        # The same range read from the default wiki is absent, so it cannot verify.
+        assert sealer.verify(ReceiptPartition(store, MONTH), 1, 2, record) is False
 
     def test_seal_all_unsealed_coalesces_and_is_idempotent(self, tmp_path: Path) -> None:
         knowledge_root = tmp_path / "knowledge"
@@ -755,11 +785,11 @@ class TestReceiptsVerifyCli:
 
         _ledger_line(store, knowledge_root, f"good-{secret}")
         lines = partition.read_text(encoding="utf-8").splitlines()
-        assert sealer.seal(partition, 1, 1, lines[0:1]) is not None
+        assert sealer.seal(ReceiptPartition(store, MONTH), 1, 1, lines[0:1]) is not None
 
         _ledger_line(store, knowledge_root, f"tampered-{secret}")
         lines = partition.read_text(encoding="utf-8").splitlines()
-        assert sealer.seal(partition, 2, 2, lines[1:2]) is not None
+        assert sealer.seal(ReceiptPartition(store, MONTH), 2, 2, lines[1:2]) is not None
         record = json.loads(lines[1])
         record["memory_digest"] = f"forged-{secret}"
         lines[1] = json.dumps(record, separators=(",", ":"))

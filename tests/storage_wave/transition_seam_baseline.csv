@@ -239,8 +239,6 @@ raise_retract,_remove,as_store,1
 raw_screening,install_raw_hold,param:store,1
 raw_screening,install_raw_hold,resolve_store_arg,1
 raw_screening,make_raw_hold.hold,as_store,1
-receipt_sealers,_append_stored_anchor_at,param:wiki,1
-receipt_sealers,_append_stored_seal_at,param:wiki,1
 resolutions,_parse_response,param:store,1
 resolutions,_propose_via_jev,param:store,1
 resolutions,_transcript_authorizes_correct,param:store,1
@@ -282,12 +280,6 @@ tiers,tier3_create_params,as_store,1
 tiers,tier4_escalate,as_store,1
 tiers,tier4_escalate,param:store,1
 tiers,validate_create_name,resolve_store_arg,1
-transcript_receipts,append_ledger_bytes,param:store,1
-transcript_receipts,append_ledger_bytes,resolve_store_arg,1
 transcript_receipts,classify_for_correct_gate,param:store,1
 transcript_receipts,classify_for_correct_gate,resolve_store_arg,1
-transcript_receipts,ledger_dir,param:store,1
-transcript_receipts,ledger_dir,resolve_store_arg,1
-transcript_receipts,read_ledger_bytes,param:store,1
-transcript_receipts,read_ledger_bytes,resolve_store_arg,1
 vault_grant,caller_vault_read_check,param:store,1

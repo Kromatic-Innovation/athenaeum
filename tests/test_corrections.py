@@ -5351,7 +5351,7 @@ def _write_receipt(wiki: Path, **overrides: object) -> ReceiptEntry:
     )
     defaults.update(overrides)
     entry = ReceiptEntry(**defaults)  # type: ignore[arg-type]
-    d = ledger_dir(wiki)
+    d = ledger_dir(as_store(wiki.parent))
     d.mkdir(parents=True, exist_ok=True)
     month = entry.recorded_at[:7]
     path = d / f"{month}.jsonl"

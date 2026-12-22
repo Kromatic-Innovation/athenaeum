@@ -80,7 +80,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from athenaeum import storage
 from athenaeum.config import (
     resolve_receipt_sealer,
     resolve_receipt_signing_key_provider,
@@ -93,13 +92,12 @@ from athenaeum.transcript_receipts import (
     DEFAULT_SEALER,
     RECEIPTS_DIRNAME,
     LockNotHeld,
+    ReceiptPartition,
     Sealer,
     SealRecord,
     append_ledger_bytes,
     ledger_dir,
-    ledger_wiki_arg,
     list_ledger_names,
-    partition_path,
     read_ledger_bytes,
 )
 
@@ -530,11 +528,8 @@ def seal_payload(partition_name: str, start_line: int, end_line: int, lines: lis
 # ---------------------------------------------------------------------------
 
 
-def seals_dir(
-    store: StorageFacade, *, location: str | None = None
-) -> Path:
-    wiki = store.directory("wiki", location=location)
-    return ledger_dir(ledger_wiki_arg(storage.Resolved(store, location), wiki)) / SEALS_DIRNAME
+def seals_dir(store: StorageFacade, *, location: str | None = None) -> Path:
+    return ledger_dir(store, location=location) / SEALS_DIRNAME
 
 
 def seals_partition_path(
@@ -608,12 +603,7 @@ def _read_jsonl_tolerant(
     (see :func:`athenaeum.storage.filestore.append_line_durable`'s docstring for why a
     torn TRAILING line is the only corruption shape possible).
     """
-    data = read_ledger_bytes(
-        ledger_wiki_arg(
-            storage.Resolved(store, location), store.directory("wiki", location=location)
-        ),
-        name,
-    )
+    data = read_ledger_bytes(store, name, location=location)
     if data is None:
         return []
     raw = data.decode("utf-8")
@@ -653,19 +643,9 @@ def iter_stored_seals(
 def append_stored_seal(
     store: StorageFacade, seal: StoredSeal, *, location: str | None = None
 ) -> Path:
-    return _append_stored_seal_at(
-        ledger_wiki_arg(
-            storage.Resolved(store, location), store.directory("wiki", location=location)
-        ),
-        seal,
-    )
-
-
-def _append_stored_seal_at(wiki: storage.StoreArg, seal: StoredSeal) -> Path:
-    """:func:`append_stored_seal` for a wiki already in hand (no store to resolve)."""
-    path = ledger_dir(wiki) / SEALS_DIRNAME / f"{seal.month}.jsonl"
+    path = seals_partition_path(store, seal.month, location=location)
     line = json.dumps(seal.to_dict(), separators=(",", ":")) + "\n"
-    append_ledger_bytes(wiki, _seals_name(seal.month), line.encode("utf-8"))
+    append_ledger_bytes(store, _seals_name(seal.month), line.encode("utf-8"), location=location)
     return path
 
 
@@ -724,11 +704,11 @@ class SigningSealer:
     # -- Sealer -------------------------------------------------------------
 
     def seal(
-        self, partition_path: Path, start_line: int, end_line: int, lines: list[str]
+        self, partition: ReceiptPartition, start_line: int, end_line: int, lines: list[str]
     ) -> SealRecord | None:
         if self._failure is not None:
             return None
-        payload = seal_payload(partition_path.name, start_line, end_line, lines)
+        payload = seal_payload(partition.name, start_line, end_line, lines)
         try:
             signature = self.provider.sign(payload)
             key_id = self.provider.key_id()
@@ -748,7 +728,7 @@ class SigningSealer:
                 "fix librarian.receipt_signing, then run `athenaeum receipts seal`",
             )
         stored = StoredSeal(
-            month=partition_path.stem,
+            month=partition.month,
             start_line=start_line,
             end_line=end_line,
             key_id=key_id,
@@ -756,11 +736,11 @@ class SigningSealer:
             signature=base64.b64encode(signature).decode("ascii"),
             payload_digest=hashlib.sha256(payload).hexdigest(),
         )
-        _append_stored_seal_at(_wiki_root_for(partition_path), stored)
+        append_stored_seal(partition.store, stored, location=partition.location)
         return stored.as_seal_record()
 
     def verify(
-        self, partition_path: Path, start_line: int, end_line: int, seal: SealRecord | None
+        self, partition: ReceiptPartition, start_line: int, end_line: int, seal: SealRecord | None
     ) -> bool:
         """``True`` only when *seal* is a signature over the range's LIVE content.
 
@@ -777,10 +757,10 @@ class SigningSealer:
             signature = base64.b64decode(encoded, validate=True)
         except (ValueError, TypeError):
             return False
-        lines = read_range(partition_path, start_line, end_line)
+        lines = read_range(partition, start_line, end_line)
         if lines is None:
             return False
-        payload = seal_payload(partition_path.name, start_line, end_line, lines)
+        payload = seal_payload(partition.name, start_line, end_line, lines)
         try:
             public_raw = (
                 self.verify_public_key
@@ -804,18 +784,7 @@ def verify_signature(public_key_raw: bytes, signature: bytes, payload: bytes) ->
     return True
 
 
-def _wiki_root_for(partition: Path) -> Path:
-    """``<wiki>/_transcript_receipts/<month>.jsonl`` -> ``<wiki>``.
-
-    The ``Sealer`` Protocol hands a sealer the PARTITION path and nothing
-    else, so the seal store is derived from it rather than configured
-    separately — one fewer knob that could point the two stores at
-    different roots.
-    """
-    return partition.parent.parent
-
-
-def read_range(partition: Path, start_line: int, end_line: int) -> list[str] | None:
+def read_range(partition: ReceiptPartition, start_line: int, end_line: int) -> list[str] | None:
     """Physical lines ``start_line..end_line`` (1-based, inclusive), or ``None``.
 
     ``None`` when the partition is missing or the range runs past its end —
@@ -823,7 +792,7 @@ def read_range(partition: Path, start_line: int, end_line: int) -> list[str] | N
     """
     if start_line < 1 or end_line < start_line:
         return None
-    data = read_ledger_bytes(_wiki_root_for(partition), f"{partition.parent.name}/{partition.name}")
+    data = read_ledger_bytes(partition.store, partition.ledger_name, location=partition.location)
     if data is None:
         return None
     lines = data.decode("utf-8").splitlines()
@@ -974,7 +943,7 @@ def seal_all_unsealed(
     already = 0
     for month in _months(store, location=location):
         already += len(iter_stored_seals(store, month, location=location))
-        partition = partition_path(store, month, location=location)
+        partition = ReceiptPartition(store, month, location)
         for ref in unsealed_ranges(store, month, location=location):
             lines = read_range(partition, ref.start_line, ref.end_line)
             if lines is None:
@@ -1008,7 +977,7 @@ def verify_all(
     failed: list[RangeRef] = []
     unsealed: list[RangeRef] = []
     for month in _months(store, location=location):
-        partition = partition_path(store, month, location=location)
+        partition = ReceiptPartition(store, month, location)
         for seal in iter_stored_seals(store, month, location=location):
             ref = RangeRef(month, seal.start_line, seal.end_line)
             if sealer.verify(partition, seal.start_line, seal.end_line, seal.as_seal_record()):
@@ -1158,19 +1127,16 @@ def append_stored_anchor(
 ) -> Path:
     """Append *record* under ``_seals/anchors/``. Requires an acquired *lock*."""
     require_lock(lock)
-    return _append_stored_anchor_at(
-        ledger_wiki_arg(
-            storage.Resolved(store, location), store.directory("wiki", location=location)
-        ),
-        record,
-    )
+    return _append_stored_anchor_at(store, record, location=location)
 
 
-def _append_stored_anchor_at(wiki: storage.StoreArg, record: StoredAnchor) -> Path:
-    """:func:`append_stored_anchor` for a wiki already in hand (lock checked)."""
-    path = ledger_dir(wiki) / SEALS_DIRNAME / ANCHORS_DIRNAME / f"{record.month}.jsonl"
+def _append_stored_anchor_at(
+    store: StorageFacade, record: StoredAnchor, *, location: str | None = None
+) -> Path:
+    """:func:`append_stored_anchor` once the lock is checked."""
+    path = anchors_partition_path(store, record.month, location=location)
     line = json.dumps(record.to_dict(), separators=(",", ":")) + "\n"
-    append_ledger_bytes(wiki, _anchors_name(record.month), line.encode("utf-8"))
+    append_ledger_bytes(store, _anchors_name(record.month), line.encode("utf-8"), location=location)
     return path
 
 
@@ -1353,7 +1319,6 @@ class AnchoringSealer:
 
     anchorers: list[AnchorMethod]
     lock: Any
-    wiki_root: Path
     timeout: float = 10.0
     name: str = field(default=ANCHOR_SEALER_NAME, init=False)
     #: Every verify result the last :meth:`verify` call produced, as dicts —
@@ -1365,13 +1330,13 @@ class AnchoringSealer:
     # -- Sealer -------------------------------------------------------------
 
     def seal(
-        self, partition_path: Path, start_line: int, end_line: int, lines: list[str]
+        self, partition: ReceiptPartition, start_line: int, end_line: int, lines: list[str]
     ) -> SealRecord | None:
-        return self.seal_with_op(partition_path, start_line, end_line, lines, op="anchor")
+        return self.seal_with_op(partition, start_line, end_line, lines, op="anchor")
 
     def seal_with_op(
         self,
-        partition_path: Path,
+        partition: ReceiptPartition,
         start_line: int,
         end_line: int,
         lines: list[str],
@@ -1402,10 +1367,10 @@ class AnchoringSealer:
             raise ValueError(
                 "AnchoringSealer anchors whole partitions only: got lines "
                 f"{start_line}-{end_line} of {len(lines)} given "
-                f"(partition {partition_path.name})"
+                f"(partition {partition.name})"
             )
         digest = partition_digest(lines)
-        subject = receipts_subject(partition_path.stem, end_line)
+        subject = receipts_subject(partition.month, end_line)
         if attestations is None:
             obtained = [
                 anchorer.anchor(digest, subject, timeout=self.timeout)
@@ -1414,7 +1379,7 @@ class AnchoringSealer:
         else:
             obtained = [dict(att) for att in attestations]
         record = StoredAnchor(
-            month=partition_path.stem,
+            month=partition.month,
             start_line=start_line,
             end_line=end_line,
             subject=subject,
@@ -1423,11 +1388,11 @@ class AnchoringSealer:
             attestations=obtained,
         )
         require_lock(self.lock)
-        _append_stored_anchor_at(self.wiki_root, record)
+        _append_stored_anchor_at(partition.store, record, location=partition.location)
         return record.as_seal_record()
 
     def verify(
-        self, partition_path: Path, start_line: int, end_line: int, seal: SealRecord | None
+        self, partition: ReceiptPartition, start_line: int, end_line: int, seal: SealRecord | None
     ) -> bool:
         """``True`` only when *seal* anchors the range's LIVE content.
 
@@ -1459,7 +1424,7 @@ class AnchoringSealer:
         raw_atts = detail.get("attestations")
         if not isinstance(raw_atts, list) or not raw_atts:
             return False
-        lines = read_range(partition_path, start_line, end_line)
+        lines = read_range(partition, start_line, end_line)
         if lines is None:
             return False
         if partition_digest(lines) != detail.get("digest"):
