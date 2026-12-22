@@ -21,7 +21,7 @@ from athenaeum.access.migrate import (
 )
 from athenaeum.access.policy import compile_policy, load_policy
 from athenaeum.cli import main
-from athenaeum.storage import as_store, load_config
+from athenaeum.storage import load_config
 
 ISS = "https://idp.example.org"
 
@@ -152,13 +152,13 @@ def test_dry_run_json_is_the_same_plan(tmp_path: Path, capsys: pytest.CaptureFix
 
 
 def test_nothing_to_migrate_on_a_single_user_install(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], open_test_store: Any
 ) -> None:
     root = tmp_path / "kb"
     _page(root, "one.md")
     _page(root, "two.md", access="confidential")
     config = _config(root, owner={"asserter": {"iss": ISS, "sub": "u-ada"}})
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert plan.nothing_to_do and not plan.moves and not plan.block
     before = _tree(root)
     assert main(["access", "migrate", "--path", str(root), "--apply"]) == 0
@@ -200,28 +200,36 @@ def test_apply_writes_the_block_and_moves_the_pages(
     assert len(kept) == 1 and "access" not in yaml.safe_load(kept[0].read_text(encoding="utf-8"))
 
 
-def test_apply_keeps_page_bytes(tmp_path: Path) -> None:
+def test_apply_keeps_page_bytes(tmp_path: Path, open_test_store: Any) -> None:
     root, config = _audience_root(tmp_path)
     before = {n: p.read_bytes() for n, p in ((p.name, p) for p in (root / "wiki").glob("*.md"))}
     apply_migration(
-        plan_migration(config, as_store(root)), config, as_store(root), cache_dir=tmp_path / "cache"
+        plan_migration(config, open_test_store(root)),
+        config,
+        open_test_store(root),
+        cache_dir=tmp_path / "cache",
     )
     after = {p.name: p.read_bytes() for p in root.rglob("*.md")}
     assert after == before
 
 
-def test_a_second_run_refuses_an_already_migrated_install(tmp_path: Path) -> None:
+def test_a_second_run_refuses_an_already_migrated_install(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _audience_root(tmp_path)
     apply_migration(
-        plan_migration(config, as_store(root)), config, as_store(root), cache_dir=tmp_path / "cache"
+        plan_migration(config, open_test_store(root)),
+        config,
+        open_test_store(root),
+        cache_dir=tmp_path / "cache",
     )
     with pytest.raises(MigrationRefused, match="already migrated"):
-        plan_migration(load_config(root), as_store(root))
+        plan_migration(load_config(root), open_test_store(root))
 
 
-def test_apply_refuses_a_plan_whose_check_failed(tmp_path: Path) -> None:
+def test_apply_refuses_a_plan_whose_check_failed(tmp_path: Path, open_test_store: Any) -> None:
     root, config = _audience_root(tmp_path)
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     bad = dataclasses.replace(
         plan,
         check=dataclasses.replace(
@@ -230,12 +238,12 @@ def test_apply_refuses_a_plan_whose_check_failed(tmp_path: Path) -> None:
     )
     before = _tree(root)
     with pytest.raises(MigrationRefused, match="read-set check"):
-        apply_migration(bad, config, as_store(root), cache_dir=tmp_path / "cache")
+        apply_migration(bad, config, open_test_store(root), cache_dir=tmp_path / "cache")
     assert _tree(root) == before
 
 
 def test_a_failed_move_puts_everything_back(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store: Any
 ) -> None:
     from athenaeum.storage.filestore import FilesystemStore
 
@@ -253,9 +261,9 @@ def test_a_failed_move_puts_everything_back(
     monkeypatch.setattr(FilesystemStore, "move", flaky)
     with pytest.raises(OSError, match="disk went away"):
         apply_migration(
-            plan_migration(config, as_store(root)),
+            plan_migration(config, open_test_store(root)),
             config,
-            as_store(root),
+            open_test_store(root),
             cache_dir=tmp_path / "cache",
         )
     monkeypatch.setattr(FilesystemStore, "move", real_move)
@@ -269,9 +277,9 @@ def test_a_failed_move_puts_everything_back(
 # -- AC: untagged pages land in unclassified --------------------------------------
 
 
-def test_untagged_pages_land_in_unclassified(tmp_path: Path) -> None:
+def test_untagged_pages_land_in_unclassified(tmp_path: Path, open_test_store: Any) -> None:
     root, config = _audience_root(tmp_path)
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     dst = {m.key: m.dst for m in plan.moves}
     assert dst["untagged-1.md"] == dst["untagged-2.md"] == "unclassified"
     # a tag the reader does not understand fails closed into the same place
@@ -279,7 +287,7 @@ def test_untagged_pages_land_in_unclassified(tmp_path: Path) -> None:
     # a deliberate restriction without an audience is owner-only, apart from the untagged
     assert dst["secret-1.md"] == "owner-only"
     assert dst["open-1.md"] == "shared"
-    apply_migration(plan, config, as_store(root), cache_dir=tmp_path / "cache")
+    apply_migration(plan, config, open_test_store(root), cache_dir=tmp_path / "cache")
     layout = _layout(root)
     assert layout["untagged-1.md"] == layout["untagged-2.md"] == "unclassified"
     # and nobody but the owner holds a grant on it
@@ -288,13 +296,13 @@ def test_untagged_pages_land_in_unclassified(tmp_path: Path) -> None:
     assert [g.to for g in on_unclassified] == ["owner"]
 
 
-def test_a_deployment_without_audience_moves_no_pages(tmp_path: Path) -> None:
+def test_a_deployment_without_audience_moves_no_pages(tmp_path: Path, open_test_store: Any) -> None:
     root = tmp_path / "kb"
     _page(root, "a.md")
     _page(root, "b.md", access="confidential")
     _principals(root)
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert not plan.audience_using and not plan.moves and not plan.adapters
     assert "unclassified" not in plan.block["stores"]
     assert plan.check.ok
@@ -303,19 +311,19 @@ def test_a_deployment_without_audience_moves_no_pages(tmp_path: Path) -> None:
 # -- AC: the read-set checker passes on fixture deployments ------------------------
 
 
-def _check_deployment(config: dict[str, Any], root: Path) -> Any:
-    plan = plan_migration(config, as_store(root))
+def _check_deployment(config: dict[str, Any], root: Path, open_test_store: Any) -> Any:
+    plan = plan_migration(config, open_test_store(root))
     assert plan.check.ok, [r for r in plan.check.rows if r.widened]
     assert plan.check.rows and plan.check.rows[0].subject == "owner"
     apply_migration(
-        plan, config, as_store(root), cache_dir=root.parent / "cache"
+        plan, config, open_test_store(root), cache_dir=root.parent / "cache"
     )  # re-checks the real layout
     return plan
 
 
-def test_checker_passes_on_an_audience_deployment(tmp_path: Path) -> None:
+def test_checker_passes_on_an_audience_deployment(tmp_path: Path, open_test_store: Any) -> None:
     root, config = _audience_root(tmp_path)
-    plan = _check_deployment(config, root)
+    plan = _check_deployment(config, root, open_test_store=open_test_store)
     rows = {r.subject: r for r in plan.check.rows}
     assert set(rows) == {
         "owner",
@@ -336,14 +344,14 @@ def test_checker_passes_on_an_audience_deployment(tmp_path: Path) -> None:
     assert not rows["person:ada"].widened and not rows["person:ada"].narrowed
 
 
-def test_checker_passes_when_the_audience_is_unset(tmp_path: Path) -> None:
+def test_checker_passes_when_the_audience_is_unset(tmp_path: Path, open_test_store: Any) -> None:
     root = tmp_path / "kb"
     _page(root, "open-1.md", access="open")
     _page(root, "ops-1.md", audience=["ops"])
     _page(root, "plain.md")
     _principals(root)
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
-    plan = _check_deployment(config, root)
+    plan = _check_deployment(config, root, open_test_store=open_test_store)
     ada = next(r for r in plan.check.rows if r.subject == "person:ada")
     # pages carry audience tags but the file pins nothing, so the served audience is
     # unknown: the proof is against the pages every audience reads, the open page
@@ -351,7 +359,7 @@ def test_checker_passes_when_the_audience_is_unset(tmp_path: Path) -> None:
     assert not ada.widened
 
 
-def test_checker_passes_for_a_service_identity(tmp_path: Path) -> None:
+def test_checker_passes_for_a_service_identity(tmp_path: Path, open_test_store: Any) -> None:
     root = tmp_path / "kb"
     _page(root, "open-1.md", access="open")
     _page(root, "ops-1.md", audience=["ops"])
@@ -375,13 +383,13 @@ def test_checker_passes_for_a_service_identity(tmp_path: Path) -> None:
         root,
         serve={"audience": ["ops"], "auth": {"issuer": ISS, "allowed_identities": ["svc-sync"]}},
     )
-    plan = _check_deployment(config, root)
+    plan = _check_deployment(config, root, open_test_store=open_test_store)
     assert "person:ada" not in {g["to"] for g in plan.block["grants"]}
 
 
-def test_checker_catches_a_widened_read(tmp_path: Path) -> None:
+def test_checker_catches_a_widened_read(tmp_path: Path, open_test_store: Any) -> None:
     root, config = _audience_root(tmp_path)
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     widened = json.loads(json.dumps(plan.block))
     widened["grants"].append({"to": "person:ada", "role": "reader", "on": ["unclassified"]})
     result = check_read_sets(widened, plan.pages, plan.layout, plan.subjects)
@@ -390,9 +398,9 @@ def test_checker_catches_a_widened_read(tmp_path: Path) -> None:
     assert set(row.widened) == {"untagged-1.md", "untagged-2.md", "typo-1.md"}
 
 
-def test_checker_counts_a_narrowed_read_as_safe(tmp_path: Path) -> None:
+def test_checker_counts_a_narrowed_read_as_safe(tmp_path: Path, open_test_store: Any) -> None:
     root, config = _audience_root(tmp_path)
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     narrowed = json.loads(json.dumps(plan.block))
     narrowed["grants"] = [g for g in narrowed["grants"] if g["to"] != "person:ada"]
     result = check_read_sets(narrowed, plan.pages, plan.layout, plan.subjects)
@@ -400,14 +408,14 @@ def test_checker_counts_a_narrowed_read_as_safe(tmp_path: Path) -> None:
     assert next(r for r in result.rows if r.subject == "person:ada").narrowed
 
 
-def test_checker_rejects_an_invalid_block(tmp_path: Path) -> None:
+def test_checker_rejects_an_invalid_block(tmp_path: Path, open_test_store: Any) -> None:
     root, config = _audience_root(tmp_path)
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     with pytest.raises(MigrationRefused, match="invalid"):
         check_read_sets({"version": 2, "bogus": 1}, plan.pages, plan.layout, plan.subjects)
 
 
-def test_checker_on_a_declared_store(tmp_path: Path) -> None:
+def test_checker_on_a_declared_store(tmp_path: Path, open_test_store: Any) -> None:
     root = tmp_path / "kb"
     _page(root, "wiki-1.md", access="open")
     team = root / "team"
@@ -456,7 +464,7 @@ def test_checker_on_a_declared_store(tmp_path: Path) -> None:
             }
         },
     )
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert plan.check.ok
     rows = {r.subject: r for r in plan.check.rows}
     assert rows["person:ada"].before == rows["person:ada"].after == 1  # through the group
@@ -513,9 +521,11 @@ def _declared_store_root(tmp_path: Path, rights: list[str]) -> tuple[Path, dict[
     return root, config
 
 
-def test_read_only_client_with_a_declared_propose_right_is_flagged(tmp_path: Path) -> None:
+def test_read_only_client_with_a_declared_propose_right_is_flagged(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _declared_store_root(tmp_path, ["read", "propose"])
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     grants = {(g["to"], tuple(g["rights"])) for g in plan.block["grants"] if g["on"] == ["team"]}
     assert ("person:ada", ("propose", "read")) in grants
     notes = [n for n in plan.notes if "client-b" in n]
@@ -524,9 +534,11 @@ def test_read_only_client_with_a_declared_propose_right_is_flagged(tmp_path: Pat
     assert not any("cap is kept" in n or "read right only" in n for n in plan.notes)
 
 
-def test_read_only_client_with_only_declared_reads_says_no_write_right(tmp_path: Path) -> None:
+def test_read_only_client_with_only_declared_reads_says_no_write_right(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _declared_store_root(tmp_path, ["read"])
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     notes = [n for n in plan.notes if "client-b" in n]
     assert len(notes) == 1
     assert (
@@ -537,9 +549,11 @@ def test_read_only_client_with_only_declared_reads_says_no_write_right(tmp_path:
 # -- mappings -----------------------------------------------------------------------
 
 
-def test_emails_map_through_the_registry_and_need_email_verified(tmp_path: Path) -> None:
+def test_emails_map_through_the_registry_and_need_email_verified(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _audience_root(tmp_path)
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     reasons = {u.entry: u.reason for u in plan.unmapped}
     # ada: a verified email maps; bram: the email is listed unverified, but his sub maps
     assert "ada@example.org" not in reasons
@@ -553,7 +567,7 @@ def test_emails_map_through_the_registry_and_need_email_verified(tmp_path: Path)
     assert not cora
 
 
-def test_an_unverified_email_alone_gets_no_grant(tmp_path: Path) -> None:
+def test_an_unverified_email_alone_gets_no_grant(tmp_path: Path, open_test_store: Any) -> None:
     root, _ = _audience_root(tmp_path)
     config = _config(
         root,
@@ -562,13 +576,13 @@ def test_an_unverified_email_alone_gets_no_grant(tmp_path: Path) -> None:
             "auth": {"issuer": ISS, "allowed_identities": ["bram@example.org"]},
         },
     )
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert [u.entry for u in plan.unmapped] == ["bram@example.org"]
     assert not any(g["to"].startswith("person:") for g in plan.block["grants"])
     assert plan.check.ok
 
 
-def test_an_email_two_people_list_is_ambiguous(tmp_path: Path) -> None:
+def test_an_email_two_people_list_is_ambiguous(tmp_path: Path, open_test_store: Any) -> None:
     root, _ = _audience_root(tmp_path)
     doc = yaml.safe_load((root / "principals.yaml").read_text(encoding="utf-8"))
     for person in doc["people"]:
@@ -582,20 +596,20 @@ def test_an_email_two_people_list_is_ambiguous(tmp_path: Path) -> None:
             "auth": {"issuer": ISS, "allowed_identities": ["shared@example.org"]},
         },
     )
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert "more than one" in plan.unmapped[0].reason
 
 
-def test_a_sub_without_an_issuer_is_reported(tmp_path: Path) -> None:
+def test_a_sub_without_an_issuer_is_reported(tmp_path: Path, open_test_store: Any) -> None:
     root, _ = _audience_root(tmp_path)
     config = _config(root, serve={"audience": ["ops"], "auth": {"allowed_identities": ["u-ada"]}})
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert "serve.auth.issuer" in plan.unmapped[0].reason
 
 
-def test_allowed_clients_become_hosts(tmp_path: Path) -> None:
+def test_allowed_clients_become_hosts(tmp_path: Path, open_test_store: Any) -> None:
     root, config = _audience_root(tmp_path)
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert plan.block["hosts"] == {
         "client-a": {"client": "client-a", "type": "public"},
         "client-b": {"client": "client-b", "type": "public"},
@@ -607,7 +621,9 @@ def test_allowed_clients_become_hosts(tmp_path: Path) -> None:
     assert compile_policy(plan.block).hosts
 
 
-def test_audience_roles_become_explicit_grants_never_group_grants(tmp_path: Path) -> None:
+def test_audience_roles_become_explicit_grants_never_group_grants(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root = tmp_path / "kb"
     _page(root, "a.md", audience=["ops", "finance"])
     _page(root, "b.md", audience=["ops"])
@@ -620,7 +636,7 @@ def test_audience_roles_become_explicit_grants_never_group_grants(tmp_path: Path
             "auth": {"issuer": ISS, "allowed_identities": ["u-ada"]},
         },
     )
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     on = {g["to"]: g["on"] for g in plan.block["grants"]}
     assert on["person:ada"] == ["shared", "aud-finance+ops", "aud-ops"]
     assert not any(
@@ -632,9 +648,11 @@ def test_audience_roles_become_explicit_grants_never_group_grants(tmp_path: Path
     assert plan.check.ok
 
 
-def test_a_group_grant_is_caught_by_the_directory_subjects(tmp_path: Path) -> None:
+def test_a_group_grant_is_caught_by_the_directory_subjects(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _audience_root(tmp_path)
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     risky = json.loads(json.dumps(plan.block))
     risky["grants"].append({"to": "group:ops", "role": "reader", "on": ["aud-ops"]})
     result = check_read_sets(risky, plan.pages, plan.layout, plan.subjects)
@@ -649,7 +667,9 @@ def test_a_group_grant_is_caught_by_the_directory_subjects(tmp_path: Path) -> No
     )
 
 
-def test_everyone_is_proved_harmless_where_a_declaration_opens_a_store(tmp_path: Path) -> None:
+def test_everyone_is_proved_harmless_where_a_declaration_opens_a_store(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root = tmp_path / "kb"
     _page(root, "wiki-1.md", access="open")
     team = root / "team"
@@ -686,7 +706,7 @@ def test_everyone_is_proved_harmless_where_a_declaration_opens_a_store(tmp_path:
             }
         },
     )
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert plan.check.ok
     rows = {r.subject: r for r in plan.check.rows}
     assert rows["any-other-principal"].before == rows["any-other-principal"].after == 1
@@ -695,7 +715,7 @@ def test_everyone_is_proved_harmless_where_a_declaration_opens_a_store(tmp_path:
 
 
 def test_unclassified_and_owner_only_stay_owner_only_when_the_audience_is_unset(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store: Any,
 ) -> None:
     root = tmp_path / "kb"
     _page(root, "open-1.md", access="open")
@@ -704,7 +724,7 @@ def test_unclassified_and_owner_only_stay_owner_only_when_the_audience_is_unset(
     _page(root, "plain.md")
     _principals(root)
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert plan.check.ok
     for store in ("unclassified", "owner-only"):
         assert [g["to"] for g in plan.block["grants"] if store in g["on"]] == ["owner"]
@@ -715,7 +735,7 @@ def test_unclassified_and_owner_only_stay_owner_only_when_the_audience_is_unset(
 
 
 def test_a_failing_reverse_move_still_restores_the_config_and_names_the_page(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store: Any
 ) -> None:
     from athenaeum.storage.filestore import FilesystemStore
 
@@ -735,9 +755,9 @@ def test_a_failing_reverse_move_still_restores_the_config_and_names_the_page(
     monkeypatch.setattr(FilesystemStore, "move", flaky)
     with pytest.raises(MigrationRefused, match="not restored") as caught:
         apply_migration(
-            plan_migration(config, as_store(root)),
+            plan_migration(config, open_test_store(root)),
             config,
-            as_store(root),
+            open_test_store(root),
             cache_dir=tmp_path / "cache",
         )
     monkeypatch.setattr(FilesystemStore, "move", real_move)
@@ -747,9 +767,11 @@ def test_a_failing_reverse_move_still_restores_the_config_and_names_the_page(
     assert sum(1 for p in (root / "locations").rglob("*.md")) == 1
 
 
-def test_the_written_block_round_trips_through_compile_policy(tmp_path: Path) -> None:
+def test_the_written_block_round_trips_through_compile_policy(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _audience_root(tmp_path)
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     text = yaml.safe_dump({"access": dict(plan.block)}, sort_keys=False)
     policy = compile_policy(yaml.safe_load(text)["access"])
     assert policy.version == 2
@@ -757,7 +779,7 @@ def test_the_written_block_round_trips_through_compile_policy(tmp_path: Path) ->
     assert all(store in policy.stores for g in policy.grants for store in g.on)
 
 
-def test_an_existing_storage_section_is_merged(tmp_path: Path) -> None:
+def test_an_existing_storage_section_is_merged(tmp_path: Path, open_test_store: Any) -> None:
     root, _ = _audience_root(tmp_path)
     config = _config(
         root,
@@ -765,7 +787,10 @@ def test_an_existing_storage_section_is_merged(tmp_path: Path) -> None:
         storage={"history": "none"},
     )
     apply_migration(
-        plan_migration(config, as_store(root)), config, as_store(root), cache_dir=tmp_path / "cache"
+        plan_migration(config, open_test_store(root)),
+        config,
+        open_test_store(root),
+        cache_dir=tmp_path / "cache",
     )
     written = load_config(root)
     assert written["storage"]["history"] == "none"
@@ -773,17 +798,22 @@ def test_an_existing_storage_section_is_merged(tmp_path: Path) -> None:
     load_policy(written)
 
 
-def test_an_access_section_holding_only_the_registry_path_is_kept(tmp_path: Path) -> None:
+def test_an_access_section_holding_only_the_registry_path_is_kept(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, _ = _audience_root(tmp_path)
     config = _config(root, serve={"audience": ["ops"]}, access={"principals": "principals.yaml"})
     apply_migration(
-        plan_migration(config, as_store(root)), config, as_store(root), cache_dir=tmp_path / "cache"
+        plan_migration(config, open_test_store(root)),
+        config,
+        open_test_store(root),
+        cache_dir=tmp_path / "cache",
     )
     assert load_config(root)["access"]["principals"] == "principals.yaml"
     assert load_policy(load_config(root)).version == 2
 
 
-def test_a_location_name_clash_is_refused(tmp_path: Path) -> None:
+def test_a_location_name_clash_is_refused(tmp_path: Path, open_test_store: Any) -> None:
     root, _ = _audience_root(tmp_path)
     config = _config(
         root,
@@ -791,12 +821,14 @@ def test_a_location_name_clash_is_refused(tmp_path: Path) -> None:
         storage={"adapters": {"unclassified": {"backing_store": "markdown", "surface_root": "u"}}},
     )
     with pytest.raises(MigrationRefused, match="unclassified"):
-        plan_migration(config, as_store(root))
+        plan_migration(config, open_test_store(root))
 
 
-def test_every_known_principal_is_checked_including_owner(tmp_path: Path) -> None:
+def test_every_known_principal_is_checked_including_owner(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _audience_root(tmp_path)
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     labels = [s.label for s in plan.subjects]
     assert labels[0] == "owner" and set(labels[1:]) == {
         "person:ada",
@@ -846,7 +878,7 @@ def test_apply_plans_under_the_lock_so_a_late_page_is_moved(
 
 
 def test_apply_rolls_back_when_the_produced_layout_widens_a_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store: Any
 ) -> None:
     from athenaeum.storage.filestore import FilesystemStore, StoreKey
 
@@ -866,9 +898,9 @@ def test_apply_rolls_back_when_the_produced_layout_widens_a_read(
         MigrationRefused, match="read-set check failed on what the migration produced"
     ):
         apply_migration(
-            plan_migration(config, as_store(root)),
+            plan_migration(config, open_test_store(root)),
             config,
-            as_store(root),
+            open_test_store(root),
             cache_dir=tmp_path / "cache",
         )
     monkeypatch.setattr(FilesystemStore, "move", real_move)
@@ -876,7 +908,7 @@ def test_apply_rolls_back_when_the_produced_layout_widens_a_read(
 
 
 def test_apply_rolls_back_when_the_written_config_widens_a_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store: Any
 ) -> None:
     from athenaeum.access import migrate as migrate_mod
 
@@ -896,22 +928,27 @@ def test_apply_rolls_back_when_the_written_config_widens_a_read(
     monkeypatch.setattr(migrate_mod.local, "write_config", widened)
     with pytest.raises(MigrationRefused, match="rolled back"):
         apply_migration(
-            plan_migration(config, as_store(root)),
+            plan_migration(config, open_test_store(root)),
             config,
-            as_store(root),
+            open_test_store(root),
             cache_dir=tmp_path / "cache",
         )
     monkeypatch.setattr(migrate_mod.local, "write_config", real_write)
     assert _tree(root) == before
 
 
-def test_a_new_untagged_page_in_main_is_readable_by_no_identity(tmp_path: Path) -> None:
+def test_a_new_untagged_page_in_main_is_readable_by_no_identity(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     from athenaeum.access.decision import AccessContext, decide
     from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Right
 
     root, config = _audience_root(tmp_path)
     apply_migration(
-        plan_migration(config, as_store(root)), config, as_store(root), cache_dir=tmp_path / "cache"
+        plan_migration(config, open_test_store(root)),
+        config,
+        open_test_store(root),
+        cache_dir=tmp_path / "cache",
     )
     _page(root, "new-1.md")  # compiled into the default wiki after the migration
     policy = load_policy(load_config(root))
@@ -938,12 +975,14 @@ def test_a_new_untagged_page_in_main_is_readable_by_no_identity(tmp_path: Path) 
     assert reads(None, "wiki-markdown-embedded", owner=True)
 
 
-def test_a_non_audience_install_keeps_identities_on_main(tmp_path: Path) -> None:
+def test_a_non_audience_install_keeps_identities_on_main(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root = tmp_path / "kb"
     _page(root, "a.md")
     _principals(root)
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     # audience unset and no tagged page: the whole corpus is served today, so main is not a widening
     ada = next(g for g in plan.block["grants"] if g["to"] == "person:ada")
     assert "main" in ada["on"]
@@ -957,7 +996,9 @@ def _ada_grants(plan: Any) -> list[str]:
     return [store for g in plan.block["grants"] if g["to"] == "person:ada" for store in g["on"]]
 
 
-def test_tagged_pages_without_a_file_pin_grant_no_audience_location(tmp_path: Path) -> None:
+def test_tagged_pages_without_a_file_pin_grant_no_audience_location(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     # A server pinned to `ops` by a flag would serve ops-1 but not finance-1. The file does
     # not say which pin is in use, so no identity may gain either audience location.
     root = tmp_path / "kb"
@@ -966,7 +1007,7 @@ def test_tagged_pages_without_a_file_pin_grant_no_audience_location(tmp_path: Pa
     _page(root, "finance-1.md", audience=["finance"])
     _principals(root)
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
-    plan = _check_deployment(config, root)
+    plan = _check_deployment(config, root, open_test_store=open_test_store)
     assert plan.audience_using
     assert _ada_grants(plan) == ["shared"]
     assert not any(s.startswith("aud-") for s in _ada_grants(plan))
@@ -975,13 +1016,15 @@ def test_tagged_pages_without_a_file_pin_grant_no_audience_location(tmp_path: Pa
     assert ada.before == ada.after == 1
 
 
-def test_an_audience_location_grant_is_caught_when_the_pin_is_unknown(tmp_path: Path) -> None:
+def test_an_audience_location_grant_is_caught_when_the_pin_is_unknown(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     # The checker, not only the planner, holds the bound: an aud-* grant widens a read.
     root = tmp_path / "kb"
     _page(root, "ops-1.md", audience=["ops"])
     _principals(root)
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     block = yaml.safe_load(yaml.safe_dump(plan.block))
     aud = next(s for s in block["stores"] if s.startswith("aud-"))
     block["grants"].append({"to": "person:ada", "role": "reader", "on": [aud]})
@@ -991,7 +1034,7 @@ def test_an_audience_location_grant_is_caught_when_the_pin_is_unknown(tmp_path: 
 
 
 def test_a_remote_profile_without_a_file_pin_is_treated_as_pinned_elsewhere(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store: Any,
 ) -> None:
     # No page is tagged, but a remote profile refuses to start without a pin, so one is
     # set outside the file: untagged pages are split off and identities keep only `shared`.
@@ -1003,7 +1046,7 @@ def test_a_remote_profile_without_a_file_pin_is_treated_as_pinned_elsewhere(
         root,
         serve={"profile": "remote", "auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}},
     )
-    plan = _check_deployment(config, root)
+    plan = _check_deployment(config, root, open_test_store=open_test_store)
     assert plan.audience_using
     assert {m.key: m.dst for m in plan.moves} == {
         "open-1.md": "shared",
@@ -1014,16 +1057,16 @@ def test_a_remote_profile_without_a_file_pin_is_treated_as_pinned_elsewhere(
 
 
 def test_an_environment_pin_that_differs_from_the_file_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store: Any
 ) -> None:
     root, config = _audience_root(tmp_path)
     monkeypatch.setenv("ATHENAEUM_AUDIENCE", "finance")
     with pytest.raises(MigrationRefused, match="ATHENAEUM_AUDIENCE pins this process to finance"):
-        plan_migration(config, as_store(root))
+        plan_migration(config, open_test_store(root))
 
 
 def test_an_environment_pin_with_no_file_pin_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store: Any
 ) -> None:
     root = tmp_path / "kb"
     _page(root, "plain.md")
@@ -1031,28 +1074,30 @@ def test_an_environment_pin_with_no_file_pin_is_refused(
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
     monkeypatch.setenv("ATHENAEUM_AUDIENCE", "ops")
     with pytest.raises(MigrationRefused, match="serve.audience in athenaeum.yaml says nothing"):
-        plan_migration(config, as_store(root))
+        plan_migration(config, open_test_store(root))
 
 
 def test_an_environment_pin_matching_the_file_is_accepted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store: Any
 ) -> None:
     root, config = _audience_root(tmp_path)
     monkeypatch.setenv("ATHENAEUM_AUDIENCE", " OPS ")
-    assert plan_migration(config, as_store(root)).check.ok
+    assert plan_migration(config, open_test_store(root)).check.ok
 
 
-def test_a_non_audience_install_notes_the_unseen_pin_assumption(tmp_path: Path) -> None:
+def test_a_non_audience_install_notes_the_unseen_pin_assumption(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root = tmp_path / "kb"
     _page(root, "plain.md")
     _principals(root)
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-ada"]}})
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert any("ATHENAEUM_AUDIENCE set only in its own environment" in n for n in plan.notes)
 
 
 def test_rollback_leaves_the_store_marker_where_the_migration_created_the_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store: Any
 ) -> None:
     """The migration's config is taken back, but the store's marker stays: a store root
     without its athenaeum.yaml would no longer refuse unbound writes (athenaeum#3646)."""
@@ -1072,9 +1117,9 @@ def test_rollback_leaves_the_store_marker_where_the_migration_created_the_config
     monkeypatch.setattr(FilesystemStore, "move", failing)
     with pytest.raises(OSError, match="disk went away"):
         apply_migration(
-            plan_migration(config, as_store(root)),
+            plan_migration(config, open_test_store(root)),
             config,
-            as_store(root),
+            open_test_store(root),
             cache_dir=tmp_path / "cache",
         )
     monkeypatch.setattr(FilesystemStore, "move", real_move)
@@ -1091,7 +1136,9 @@ def _principals_with_links(root: Path, people: list[dict[str, Any]]) -> None:
     )
 
 
-def test_a_sub_whose_link_is_not_yet_valid_gets_no_grant(tmp_path: Path) -> None:
+def test_a_sub_whose_link_is_not_yet_valid_gets_no_grant(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root = tmp_path / "kb"
     _page(root, "plain.md")
     _principals_with_links(
@@ -1107,12 +1154,14 @@ def test_a_sub_whose_link_is_not_yet_valid_gets_no_grant(tmp_path: Path) -> None
         ],
     )
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-later"]}})
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert not any(g["to"] == "person:ada" for g in plan.block["grants"])
     assert any(u.entry == "u-later" and "not in force" in u.reason for u in plan.unmapped)
 
 
-def test_a_rebound_sub_maps_only_to_the_principal_it_is_linked_to_now(tmp_path: Path) -> None:
+def test_a_rebound_sub_maps_only_to_the_principal_it_is_linked_to_now(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root = tmp_path / "kb"
     _page(root, "plain.md")
     _principals_with_links(
@@ -1131,14 +1180,17 @@ def test_a_rebound_sub_maps_only_to_the_principal_it_is_linked_to_now(tmp_path: 
         ],
     )
     config = _config(root, serve={"auth": {"issuer": ISS, "allowed_identities": ["u-desk"]}})
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     named = {g["to"] for g in plan.block["grants"]}
     assert "person:cora" in named and "person:ada" not in named
     assert plan.check.ok
 
 
 def _pinned_declared_store(
-    tmp_path: Path, *team_pages: tuple[str, list[str]], allow_list: bool = True
+    tmp_path: Path,
+    *team_pages: tuple[str, list[str]],
+    allow_list: bool = True,
+    open_test_store: Any,
 ) -> Any:
     """`serve.audience: [ops]`, ada allow-listed and a declared reader of the team store."""
     root = tmp_path / "kb"
@@ -1182,13 +1234,17 @@ def _pinned_declared_store(
             }
         },
     )
-    return plan_migration(config, as_store(root))
+    return plan_migration(config, open_test_store(root))
 
 
-def test_the_pin_still_bounds_an_identity_on_a_declared_store(tmp_path: Path) -> None:
+def test_the_pin_still_bounds_an_identity_on_a_declared_store(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     # The server pinned to `ops` hides t-fin from ada today, so a declared grant on the
     # whole store would show her a page she cannot read now: the check must fail.
-    plan = _pinned_declared_store(tmp_path, ("t-ops", ["ops"]), ("t-fin", ["finance"]))
+    plan = _pinned_declared_store(
+        tmp_path, ("t-ops", ["ops"]), ("t-fin", ["finance"]), open_test_store=open_test_store
+    )
     assert not plan.check.ok
     ada = next(r for r in plan.check.rows if r.subject == "person:ada")
     assert "t-fin.md" in " ".join(ada.widened)
@@ -1196,13 +1252,13 @@ def test_the_pin_still_bounds_an_identity_on_a_declared_store(tmp_path: Path) ->
 
 
 def test_a_pin_without_a_file_allow_list_bounds_every_declared_principal(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store: Any,
 ) -> None:
     # No allow-list in the file: it may come from the environment, so ada may be a served
     # identity. The pin hides t-fin from her today, so the declared grant must fail the check.
     plan = _pinned_declared_store(
         tmp_path, ("t-ops", ["ops"]), ("t-fin", ["finance"]), allow_list=False
-    )
+    , open_test_store=open_test_store)
     assert not plan.check.ok
     ada = next(r for r in plan.check.rows if r.subject == "person:ada")
     assert "t-fin.md" in " ".join(ada.widened)
@@ -1210,29 +1266,36 @@ def test_a_pin_without_a_file_allow_list_bounds_every_declared_principal(
 
 
 def test_a_pin_without_a_file_allow_list_still_migrates_when_the_pin_shows_the_store(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store: Any,
 ) -> None:
-    plan = _pinned_declared_store(tmp_path, ("t-ops", ["ops"]), allow_list=False)
+    plan = _pinned_declared_store(
+        tmp_path, ("t-ops", ["ops"]), allow_list=False, open_test_store=open_test_store
+    )
     assert plan.check.ok, [r for r in plan.check.rows if r.widened]
 
 
-def test_a_declared_store_the_pin_fully_shows_still_migrates(tmp_path: Path) -> None:
-    plan = _pinned_declared_store(tmp_path, ("t-ops", ["ops"]))
+def test_a_declared_store_the_pin_fully_shows_still_migrates(
+    tmp_path: Path, open_test_store: Any
+) -> None:
+    plan = _pinned_declared_store(tmp_path, ("t-ops", ["ops"]), open_test_store=open_test_store)
     assert plan.check.ok, [r for r in plan.check.rows if r.widened]
 
 
-def test_the_migration_record_is_json(tmp_path: Path) -> None:
+def test_the_migration_record_is_json(tmp_path: Path, open_test_store: Any) -> None:
     root, config = _audience_root(tmp_path)
     cache = tmp_path / "cache"
     result = apply_migration(
-        plan_migration(config, as_store(root)), config, as_store(root), cache_dir=cache
+        plan_migration(config, open_test_store(root)),
+        config,
+        open_test_store(root),
+        cache_dir=cache,
     )
     record = json.loads((cache / "storage_moves" / f"{result.record_id}.json").read_text())
     assert record["record_id"] == result.record_id and record["moved"]
 
 
 def _declared_store_with_unmapped_entry(
-    tmp_path: Path, members: list[Any], pages: list[tuple[str, list[str]]]
+    tmp_path: Path, members: list[Any], pages: list[tuple[str, list[str]]], open_test_store: Any
 ) -> Any:
     """`serve.audience: [ops]`; bram is allow-listed by an unverified email (unmapped)."""
     root = tmp_path / "kb"
@@ -1276,18 +1339,18 @@ def _declared_store_with_unmapped_entry(
             }
         },
     )
-    return plan_migration(config, as_store(root))
+    return plan_migration(config, open_test_store(root))
 
 
 def test_an_unmapped_allow_list_entry_puts_every_declared_principal_under_the_pin(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store: Any,
 ) -> None:
     # Bram is allow-listed by an email the registry does not verify, so the entry is
     # unmapped; the declaration names him by sub. The pinned server hides t-fin from him
     # today, so a declared grant on the whole store must fail the check.
     plan = _declared_store_with_unmapped_entry(
         tmp_path, [{"iss": ISS, "sub": "u-bram"}], [("t-ops", ["ops"]), ("t-fin", ["finance"])]
-    )
+    , open_test_store=open_test_store)
     assert any(u.entry == "bram@example.org" for u in plan.unmapped)
     assert not plan.check.ok
     bram = next(r for r in plan.check.rows if r.subject == "person:bram")
@@ -1298,22 +1361,22 @@ def test_an_unmapped_allow_list_entry_puts_every_declared_principal_under_the_pi
 
 
 def test_an_everyone_member_is_put_under_the_pin_when_an_entry_is_unmapped(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store: Any,
 ) -> None:
     plan = _declared_store_with_unmapped_entry(
         tmp_path, ["*"], [("t-ops", ["ops"]), ("t-fin", ["finance"])]
-    )
+    , open_test_store=open_test_store)
     assert not plan.check.ok
     other = next(r for r in plan.check.rows if r.subject == "any-other-principal")
     assert "t-fin.md" in " ".join(other.widened)
 
 
 def test_an_unmapped_entry_with_a_store_the_pin_fully_shows_still_migrates(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store: Any,
 ) -> None:
     plan = _declared_store_with_unmapped_entry(
         tmp_path, [{"iss": ISS, "sub": "u-bram"}], [("t-ops", ["ops"])]
-    )
+    , open_test_store=open_test_store)
     assert plan.check.ok, [r for r in plan.check.rows if r.widened]
 
 
@@ -1342,13 +1405,13 @@ def _surface_root(
 
 
 def test_a_non_recallable_surface_gets_no_read_grant_and_is_not_readable_before(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store: Any,
 ) -> None:
     all_true = {"embedded": True, "recallable": True, "merge_eligible": True}
     root, config = _surface_root(
         tmp_path, {"notes": all_true, "vault": {**all_true, "recallable": False}}
     )
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     granted = {g["to"]: g["on"] for g in plan.block["grants"] if g["to"] == "person:ada"}
     assert "notes" in granted["person:ada"] and "vault" not in granted["person:ada"]
     ada = next(r for r in plan.check.rows if r.subject == "person:ada")
@@ -1365,10 +1428,12 @@ def test_a_non_recallable_surface_gets_no_read_grant_and_is_not_readable_before(
     assert any("vault-1.md" in " ".join(r.widened) for r in bad.rows)
 
 
-def test_a_declared_read_on_a_non_recallable_surface_is_dropped(tmp_path: Path) -> None:
+def test_a_declared_read_on_a_non_recallable_surface_is_dropped(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _declared_store_root(tmp_path, ["read", "propose"])
     config["storage"]["adapters"]["team"]["corpus_policy"]["recallable"] = False
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     grants = {(g["to"], tuple(g["rights"])) for g in plan.block["grants"] if g["on"] == ["team"]}
     assert ("person:ada", ("propose",)) in grants
     assert not any("read" in rights for _, rights in grants)
@@ -1376,11 +1441,11 @@ def test_a_declared_read_on_a_non_recallable_surface_is_dropped(tmp_path: Path) 
     assert plan.check.ok
 
 
-def test_an_existing_location_named_main_is_refused(tmp_path: Path) -> None:
+def test_an_existing_location_named_main_is_refused(tmp_path: Path, open_test_store: Any) -> None:
     all_true = {"embedded": True, "recallable": True, "merge_eligible": True}
     root, config = _surface_root(tmp_path, {"main": all_true})
     with pytest.raises(MigrationRefused, match="'main' already exists"):
-        plan_migration(config, as_store(root))
+        plan_migration(config, open_test_store(root))
 
 
 # -- a vault holding classes with different read audiences (athenaeum#4013) ----------------
@@ -1437,45 +1502,55 @@ _OPS = {"access": "confidential", "audience": ["ops"]}
 _FINANCE = {"access": "confidential", "audience": ["finance"]}
 
 
-def test_a_vault_mixing_classes_with_different_audiences_is_refused(tmp_path: Path) -> None:
+def test_a_vault_mixing_classes_with_different_audiences_is_refused(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _vault_classes_root(tmp_path, {"ops-notes": _OPS, "budget": _FINANCE})
     with pytest.raises(MigrationRefused) as err:
-        plan_migration(config, as_store(root))
+        plan_migration(config, open_test_store(root))
     message = str(err.value)
     assert "'vault'" in message and "ops-notes" in message and "budget" in message
     assert "separate vault locations" in message
 
 
-def test_a_vault_whose_classes_share_an_audience_is_not_refused(tmp_path: Path) -> None:
+def test_a_vault_whose_classes_share_an_audience_is_not_refused(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _vault_classes_root(
         tmp_path, {"ops-notes": _OPS, "ops-tickets": {"access": "personal", "audience": ["OPS"]}}
     )
-    assert plan_migration(config, as_store(root)).audience_using is True
+    assert plan_migration(config, open_test_store(root)).audience_using is True
 
 
-def test_a_vault_mixing_an_open_class_with_an_audience_class_is_refused(tmp_path: Path) -> None:
+def test_a_vault_mixing_an_open_class_with_an_audience_class_is_refused(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _vault_classes_root(
         tmp_path, {"public-notes": {"access": "open"}, "budget": _FINANCE}
     )
     with pytest.raises(MigrationRefused, match="public-notes \\(open\\)"):
-        plan_migration(config, as_store(root))
+        plan_migration(config, open_test_store(root))
 
 
-def test_a_mixed_vault_is_not_refused_when_no_pin_or_audience_tags_exist(tmp_path: Path) -> None:
+def test_a_mixed_vault_is_not_refused_when_no_pin_or_audience_tags_exist(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _vault_classes_root(
         tmp_path, {"ops-notes": _OPS, "budget": _FINANCE}, pinned=False
     )
-    plan = plan_migration(config, as_store(root))
+    plan = plan_migration(config, open_test_store(root))
     assert plan.audience_using is False and not plan.nothing_to_do
     assert plan.check.ok
 
 
-def test_a_mixed_vault_is_refused_when_pages_carry_audience_tags(tmp_path: Path) -> None:
+def test_a_mixed_vault_is_refused_when_pages_carry_audience_tags(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     root, config = _vault_classes_root(
         tmp_path, {"ops-notes": _OPS, "budget": _FINANCE}, pinned=False, tagged=True
     )
     with pytest.raises(MigrationRefused, match="budget"):
-        plan_migration(config, as_store(root))
+        plan_migration(config, open_test_store(root))
 
 
 def test_the_cli_prints_the_vault_refusal_and_exits_non_zero(
@@ -1488,16 +1563,16 @@ def test_the_cli_prints_the_vault_refusal_and_exits_non_zero(
 
 
 def test_an_invalid_class_storage_rule_refuses_rather_than_skipping_the_check(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store: Any,
 ) -> None:
     root, config = _vault_classes_root(tmp_path, {"ops-notes": _OPS, "budget": _FINANCE})
     config["storage"]["routes"].append({"sensitivity_class": "budget", "to": ["nowhere"]})
     with pytest.raises(MigrationRefused, match="'budget' has an invalid storage rule"):
-        plan_migration(config, as_store(root))
+        plan_migration(config, open_test_store(root))
 
 
 def test_a_vault_mixing_a_class_with_no_read_policy_and_an_audience_class_is_refused(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store: Any,
 ) -> None:
     # The built-in ``pii`` class has no read policy, so every caller read its values
     # before; sharing a vault with an audience class would widen that class's read.
@@ -1510,4 +1585,4 @@ def test_a_vault_mixing_a_class_with_no_read_policy_and_an_audience_class_is_ref
     decision = route_for_sensitivity_class("pii", config)
     assert decision is not None and decision.targets == ("vault",)
     with pytest.raises(MigrationRefused, match="pii \\(no read policy"):
-        plan_migration(config, as_store(root))
+        plan_migration(config, open_test_store(root))
