@@ -27,6 +27,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.storage import as_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -261,7 +262,7 @@ class TestMaybePullBeforeRunGating:
 
         calls = _patch_git_pull(monkeypatch)
         _maybe_pull_before_run(
-            pull_root, config=None, pull_before_run=False, dry_run=False
+            as_store(pull_root), config=None, pull_before_run=False, dry_run=False
         )
         assert calls == []
 
@@ -272,7 +273,7 @@ class TestMaybePullBeforeRunGating:
 
         calls = _patch_git_pull(monkeypatch)
         _maybe_pull_before_run(
-            pull_root, config=None, pull_before_run=True, dry_run=True
+            as_store(pull_root), config=None, pull_before_run=True, dry_run=True
         )
         assert calls == []
 
@@ -295,7 +296,7 @@ class TestMaybePullBeforeRunGating:
         config = {"librarian": {"push_remote": "backup", "push_branch": "main"}}
         calls = _patch_git_pull(monkeypatch)
         _maybe_pull_before_run(
-            pull_root, config=config, pull_before_run=True, dry_run=False
+            as_store(pull_root), config=config, pull_before_run=True, dry_run=False
         )
         assert calls == [
             {"knowledge_root": pull_root, "remote": "backup", "branch": "main"}
@@ -308,7 +309,7 @@ class TestMaybePullBeforeRunGating:
 
         calls = _patch_git_pull(monkeypatch)
         _maybe_pull_before_run(
-            pull_root, config=None, pull_before_run=True, dry_run=False
+            as_store(pull_root), config=None, pull_before_run=True, dry_run=False
         )
         assert calls == [
             {"knowledge_root": pull_root, "remote": "origin", "branch": None}

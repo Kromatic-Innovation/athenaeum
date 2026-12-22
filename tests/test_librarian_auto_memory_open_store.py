@@ -263,7 +263,7 @@ def _compile_auto_memory_scenario(
     def run_() -> None:
         entries = _compile_auto_memory(  # merge._route_merged_entry_write + mkdir
             files,
-            root,
+            as_store(root),
             config=None,
             dry_run=False,
             client=None,
@@ -498,7 +498,9 @@ def test_a_dry_run_compile_opens_no_store(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setattr(store_decisions, "open_store_scope", _spy)
     root = tmp_path / "knowledge"
     (root / "wiki").mkdir(parents=True)
-    _compile_auto_memory([], root, config=None, dry_run=True, client=None, changed_paths=None)
+    _compile_auto_memory(
+        [], as_store(root), config=None, dry_run=True, client=None, changed_paths=None
+    )
     assert opened == []
 
 

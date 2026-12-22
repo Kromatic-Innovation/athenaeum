@@ -1171,7 +1171,7 @@ class SurfaceSyncState:
 
 
 def _surface_sync_repos(
-    knowledge_store: _storage.StoreArg,
+    knowledge_store: _storage.StorageFacade,
     config: dict | None,
     surface_sync: "SurfaceSyncState",
     *,
@@ -1191,19 +1191,18 @@ def _surface_sync_repos(
 
 
 def _capture_surface_heads(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
     config: dict | None,
     surface_sync: SurfaceSyncState,
 ) -> None:
     """Record each syncable surface repo's HEAD (call right after the pre-run pull)."""
-    knowledge_root = _root_arg(store, "knowledge_root")
-    for repo in _surface_sync_repos(_fwd(store, knowledge_root), config, surface_sync):
+    for repo in _surface_sync_repos(store, config, surface_sync):
         surface_sync.heads_at_start[repo] = _capture_head(repo)
 
 
 def pull_read_only_surfaces(
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade = _MISSING,
     config: dict | None = None,
 ) -> dict[str, bool]:
     """Pull every read-only mount that is its own git repository (athenaeum#2621).
@@ -1237,7 +1236,7 @@ def pull_read_only_surfaces(
 
 
 def _maybe_pull_before_run(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
     config: dict | None,
     pull_before_run: bool,
@@ -1265,7 +1264,7 @@ def _maybe_pull_before_run(
     # (and this install has not narrowed) is synced by the integrate sequence
     # instead of ``git pull --ff-only``; every other repository is unchanged.
     integrated = (
-        _integrate_before_compile(_fwd(store, knowledge_root), config, surface_sync)
+        _integrate_before_compile(store, config, surface_sync)
         if surface_sync is not None
         else set()
     )
@@ -1281,7 +1280,7 @@ def _maybe_pull_before_run(
     if surface_sync is None:
         return
     for repo, surfaces in _surface_sync_repos(
-        _fwd(store, knowledge_root), config, surface_sync
+        store, config, surface_sync
     ).items():
         if _resolved(repo) in integrated:
             continue
@@ -1305,7 +1304,7 @@ def _maybe_push_after_run(*args: Any, **kwargs: Any) -> None:
 
 
 def _push_after_run(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
     config: dict | None,
     push_after_run: bool,
@@ -1339,9 +1338,9 @@ def _push_after_run(
     # returns early), each with its outcome recorded per surface.
     integrated: set[Path] = set()
     if surface_sync is not None:
-        integrated = _integrate_push(_fwd(store, knowledge_root), config, surface_sync)
+        integrated = _integrate_push(store, config, surface_sync)
         _push_surface_repos(
-            _fwd(store, knowledge_root), config=config, surface_sync=surface_sync, skip=integrated
+            store, config=config, surface_sync=surface_sync, skip=integrated
         )
     if _resolved(knowledge_root) in integrated:
         return  # pushed (or reported) by the integrate sequence, athenaeum#2935
@@ -1367,16 +1366,15 @@ def _push_after_run(
 
 
 def _push_surface_repos(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
     config: dict | None,
     surface_sync: SurfaceSyncState,
     skip: set[Path] | None = None,
 ) -> None:
     """Push each own-repo surface whose HEAD moved this run; record every outcome."""
-    knowledge_root = _root_arg(store, "knowledge_root")
     for repo, surfaces in _surface_sync_repos(
-        _fwd(store, knowledge_root), config, surface_sync, for_push=True
+        store, config, surface_sync, for_push=True
     ).items():
         if skip and _resolved(repo) in skip:
             continue
@@ -1399,7 +1397,7 @@ def _push_surface_repos(
 
 
 def _integrate_plans(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     config: dict | None,
     surface_sync: SurfaceSyncState,
 ) -> list["sync_integrate.RepoSyncPlan"]:
@@ -1408,10 +1406,9 @@ def _integrate_plans(
     A discovery or declaration failure is logged and recorded, and means "no
     integrate": the repository then syncs exactly as it did before.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
     try:
         plans = sync_integrate.plan_repo_syncs(
-            _storage.as_store(_fwd(store, knowledge_root)), config
+            store, config
         )
     except Exception as exc:  # noqa: BLE001 — falls back to today's fast-forward sync
         log.warning("integrate sync: could not plan repositories: %s", exc)
@@ -1453,7 +1450,7 @@ def _resolved(path: Path) -> Path:
 
 
 def _integrate_before_compile(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     config: dict | None,
     surface_sync: SurfaceSyncState,
 ) -> set[Path]:
@@ -1462,11 +1459,10 @@ def _integrate_before_compile(
     Returns the resolved repository paths it handled. A local ``integrate`` on a
     store that does not declare it is ignored and reported, never acted on.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
     handled: set[Path] = set()
     try:
         every = sync_integrate.plan_repo_syncs(
-            _storage.as_store(_fwd(store, knowledge_root)), config
+            store, config
         )
     except Exception as exc:  # noqa: BLE001 — falls back to today's fast-forward sync
         log.warning("integrate sync: could not plan repositories: %s", exc)
@@ -1491,14 +1487,14 @@ def _integrate_before_compile(
         report = sync_integrate.sync_before_compile(
             plan.repo,
             plan.branch,
-            _settings_with_held_filing(_fwd(store, knowledge_root), config, plan),
+            _settings_with_held_filing(store, config, plan),
         )
         _report_sync(surface_sync, plan, report)
     return handled
 
 
 def _settings_with_held_filing(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     config: dict | None,
     plan: "sync_integrate.RepoSyncPlan",
 ) -> "sync_integrate.SyncSettings":
@@ -1524,7 +1520,7 @@ def _settings_with_held_filing(
                 break
         if not isinstance(declaration, StoreDeclaration):
             return plan.settings
-        held_store = _storage.as_store(_fwd(store, knowledge_root))
+        held_store = store
         filer = sync_integrate.make_held_filer(
             plan.repo,
             roots,
@@ -1546,7 +1542,7 @@ def _settings_with_held_filing(
 
 
 def _filing_checks_after_push(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     config: dict | None,
     plan: "sync_integrate.RepoSyncPlan",
     outcome: "sync_integrate.PushOutcome",
@@ -1576,7 +1572,7 @@ def _filing_checks_after_push(
             return
         # The filing writes are gated by the open store (athenaeum#3864).
         with open_store_scope(knowledge_root, config):
-            filing_store = _storage.as_store(_fwd(store, knowledge_root))
+            filing_store = store
             sync_filing_checks.run_after_push(
                 plan.repo,
                 outcome,
@@ -1593,7 +1589,7 @@ def _filing_checks_after_push(
 
 
 def _integrate_push(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     config: dict | None,
     surface_sync: SurfaceSyncState,
 ) -> set[Path]:
@@ -1605,7 +1601,7 @@ def _integrate_push(
     """
     knowledge_root = _root_arg(store, "knowledge_root")
     handled: set[Path] = set()
-    for plan in _integrate_plans(_fwd(store, knowledge_root), config, surface_sync):
+    for plan in _integrate_plans(store, config, surface_sync):
         handled.add(_resolved(plan.repo))
         if plan.branch is None:
             surface_sync.record((plan.label,), "push", "skipped", "detached-head")
@@ -1614,10 +1610,10 @@ def _integrate_push(
         outcome = sync_integrate.push_after_compile(
             plan.repo,
             plan.branch,
-            _settings_with_held_filing(_fwd(store, knowledge_root), config, plan),
+            _settings_with_held_filing(store, config, plan),
             report,
         )
-        _filing_checks_after_push(_fwd(store, knowledge_root), config, plan, outcome, report)
+        _filing_checks_after_push(store, config, plan, outcome, report)
         _report_sync(surface_sync, plan, report)
         if outcome.ok:
             log.info("Pushed %s to %s", plan.label, plan.settings.remote)
@@ -4558,7 +4554,7 @@ def process_one(
 def _write_cluster_report_and_prune(
     clusters: list,
     output_path: Path,
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     resolved_config: dict[str, object] | None,
 ) -> None:
     """Write *clusters* to the canonical report and prune old rotations (athenaeum#311)."""
@@ -4575,7 +4571,7 @@ def _write_cluster_report_and_prune(
         )
         if timestamped is not None:
             retention = resolve_rotation_retention(
-                _storage.as_store(_fwd(store, knowledge_root)), config=resolved_config
+                store, config=resolved_config
             )
             try:
                 pruned = prune_cluster_rotations(output_path, keep=retention)
@@ -4591,7 +4587,7 @@ def _write_cluster_report_and_prune(
 
 def _run_cluster_pass(
     auto_memory_files: list[AutoMemoryFile],
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
     config: dict[str, object] | None = None,
     dry_run: bool = False,
@@ -4636,7 +4632,7 @@ def _run_cluster_pass(
         return None
 
     threshold = resolve_cluster_threshold(
-        _storage.as_store(_fwd(store, knowledge_root)), config=resolved_config
+        store, config=resolved_config
     )
 
     # Issue athenaeum#370: a dry-run must not cluster at all — ``cluster_auto_memory_files``
@@ -4654,7 +4650,7 @@ def _run_cluster_pass(
 
     cache_dir = _resolve_cache_dir_config()
     output_path = resolve_cluster_output_path(
-        _storage.as_store(_fwd(store, knowledge_root)), config=resolved_config
+        store, config=resolved_config
     )
 
     # Issue athenaeum#370 PR2: delta-scoped cluster pass. Only reachable when a caller
@@ -4671,7 +4667,7 @@ def _run_cluster_pass(
             indexed_roots=indexed_roots,
             cache_dir=cache_dir,
             threshold=threshold,
-            store=_fwd(store, knowledge_root),
+            store=store,
             resolved_config=resolved_config,
             out_embedder_counts=out_embedder_counts,
         )
@@ -4696,7 +4692,7 @@ def _run_cluster_pass(
     )
 
     _write_cluster_report_and_prune(
-        clusters, output_path, _fwd(store, knowledge_root), resolved_config
+        clusters, output_path, store, resolved_config
     )
     return None
 
@@ -4709,7 +4705,7 @@ def _delta_cluster_pass(
     indexed_roots: list[Path],
     cache_dir: Path,
     threshold: float,
-    store: _storage.StoreArg | None = None,
+    store: _storage.StorageFacade | None = None,
     resolved_config: dict[str, object] | None,
     out_embedder_counts: dict[str, int] | None = None,
 ) -> set[str] | None:
@@ -4720,7 +4716,8 @@ def _delta_cluster_pass(
     the NEW cluster ids for the merge pass to recompile. Any fallback trigger
     (D1-D3/D2) returns ``None`` after logging its reason.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
+    if store is None:
+        raise TypeError("a store is required (athenaeum#3940)")
     prior_rows = read_cluster_rows(output_path)
     scope = compute_affected_clusters(
         changed_paths,
@@ -4774,13 +4771,13 @@ def _delta_cluster_pass(
         len(spliced),
     )
     _write_cluster_report_and_prune(
-        spliced, output_path, _fwd(store, knowledge_root), resolved_config
+        spliced, output_path, store, resolved_config
     )
     return recompile_ids
 
 
 def _delta_slug_collision(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     config: dict[str, object] | None,
     affected_ids: set[str],
 ) -> bool:
@@ -4796,9 +4793,8 @@ def _delta_slug_collision(
     ``derive_topic_slug`` is pure over ``member_paths`` + ``cluster_id``, so this
     reads the (already spliced) report and needs no re-clustering.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
     output_path = resolve_cluster_output_path(
-        _storage.as_store(_fwd(store, knowledge_root)), config=config
+        store, config=config
     )
     rows = read_cluster_rows(output_path)
     slug_to_ids: dict[str, set[str]] = {}
@@ -4815,7 +4811,7 @@ def _delta_slug_collision(
 
 def _compile_auto_memory(
     auto_memory_files: list[AutoMemoryFile],
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
     config: dict[str, object] | None,
     dry_run: bool,
@@ -4914,7 +4910,7 @@ def _compile_auto_memory(
 
     only_cluster_ids = _run_cluster_pass(
         auto_memory_files,
-        _fwd(store, knowledge_root),
+        store,
         config=config,
         dry_run=dry_run,
         changed_paths=changed_paths if delta_eligible else None,
@@ -4926,7 +4922,7 @@ def _compile_auto_memory(
     # final slug than the whole-corpus merge — fall back to a full compile, which
     # resolves the collision deterministically.
     if only_cluster_ids is not None and _delta_slug_collision(
-        _fwd(store, knowledge_root), config, only_cluster_ids
+        store, config, only_cluster_ids
     ):
         log.warning(
             "delta: affected slug collides run-globally (F6) — re-running "
@@ -4939,7 +4935,7 @@ def _compile_auto_memory(
             out_embedder_counts.clear()
         _run_cluster_pass(
             auto_memory_files,
-            _fwd(store, knowledge_root),
+            store,
             config=config,
             dry_run=dry_run,
             out_embedder_counts=out_embedder_counts,
@@ -4964,7 +4960,7 @@ def _compile_auto_memory(
     # nothing, so it opens nothing.
     with contextlib.nullcontext() if dry_run else open_store_scope(knowledge_root, config):
         return merge_clusters_to_wiki(
-            _storage.as_store(_fwd(store, knowledge_root)),
+            store,
             auto_memory_files=auto_memory_files,
             config=config,
             dry_run=dry_run,
@@ -4976,7 +4972,7 @@ def _compile_auto_memory(
 
 def _run_retire(
     merged_entries: list,
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
     config: dict[str, object] | None,
     dry_run: bool,
@@ -5026,7 +5022,7 @@ def _run_retire(
 
 
 def _run_reresolve_pass(
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
     config: dict[str, object] | None,
     client: LLMBackend | None,
@@ -7833,7 +7829,7 @@ class RunContext:
             # which runs before any deadline check can fire; bool(None) → False is a
             # defensive floor for a RunContext constructed directly in a test.
             _maybe_push_after_run(
-                self.knowledge_root,
+                _knowledge_store(self),
                 config=self.config,
                 push_after_run=bool(self.push_after_run),
                 dry_run=self.dry_run,
@@ -8517,7 +8513,7 @@ def _run_git_vcs_io(ctx: RunContext) -> None:
     # the existing post-run push (issue athenaeum#284) only pushes commits THIS run
     # produced, not commits picked up by the pull.
     _maybe_pull_before_run(
-        _knowledge_arg(ctx),
+        _knowledge_store(ctx),
         config=ctx.config,
         pull_before_run=ctx.pull_before_run,
         dry_run=ctx.dry_run,
@@ -8533,7 +8529,7 @@ def _run_git_vcs_io(ctx: RunContext) -> None:
     ctx.head_at_start = _capture_head(ctx.knowledge_root) if not ctx.dry_run else None
     if not ctx.dry_run:
         _capture_surface_heads(
-            _knowledge_arg(ctx), config=ctx.config, surface_sync=ctx.surface_sync
+            _knowledge_store(ctx), config=ctx.config, surface_sync=ctx.surface_sync
         )
 
 
@@ -10527,7 +10523,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         _retire_start = time.monotonic()
         _retire_report = _run_retire(
             ctx.merged_entries,
-            _knowledge_arg(ctx),
+            _knowledge_store(ctx),
             config=ctx.config,
             dry_run=ctx.dry_run,
             projects_root=ctx.projects_root,
@@ -10560,7 +10556,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         _reresolve_start = time.monotonic()
         _reresolve_calls_before = ctx.usage.api_calls
         _run_reresolve_pass(
-            _knowledge_arg(ctx),
+            _knowledge_store(ctx),
             config=ctx.config,
             client=ctx.resolve_client,
             usage=ctx.usage,
@@ -10581,7 +10577,7 @@ def _run_merge_only_phase(ctx: RunContext) -> int:
         _clear_stale_deferred_manifest(_wiki_arg(ctx))
         _sweep_pending_batch_leases()
     _maybe_push_after_run(
-        ctx.knowledge_root,
+        _knowledge_store(ctx),
         config=ctx.config,
         push_after_run=ctx.push_after_run,
         dry_run=ctx.dry_run,
@@ -13336,7 +13332,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     if not ctx.dry_run and not ctx.cluster_only and ctx.changed_paths is None:
         try:
             run_changed_paths = _auto_memory_changed_paths(
-                auto_memory_files, _knowledge_arg(ctx), auto_memory_manifest_path
+                auto_memory_files, _knowledge_store(ctx), auto_memory_manifest_path
             )
         except Exception as exc:  # noqa: BLE001 — stamp read must not break the run
             log.warning(
@@ -13379,7 +13375,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     try:
         ctx.merged_entries = _compile_auto_memory(
             auto_memory_files,
-            _knowledge_arg(ctx),
+            _knowledge_store(ctx),
             config=ctx.config,
             dry_run=ctx.dry_run,
             # Issue athenaeum#1256: C4 is retired, so only the ``classify``
@@ -13488,7 +13484,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     if not ctx.dry_run and not ctx.cluster_only and ctx.changed_paths is None:
         try:
             current_snapshot = _auto_memory_hash_snapshot(
-                auto_memory_files, _knowledge_arg(ctx)
+                auto_memory_files, _knowledge_store(ctx)
             )
             _write_auto_memory_manifest(auto_memory_manifest_path, current_snapshot)
         except Exception as exc:  # noqa: BLE001 — stamp write must not break the run
@@ -13520,7 +13516,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         _retire_start = time.monotonic()  # issue athenaeum#464
         _retire_report = _run_retire(
             ctx.merged_entries,
-            _knowledge_arg(ctx),
+            _knowledge_store(ctx),
             config=ctx.config,
             dry_run=ctx.dry_run,
             projects_root=ctx.projects_root,
@@ -13555,7 +13551,7 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         _reresolve_start = time.monotonic()  # issue athenaeum#464
         _reresolve_calls_before = ctx.usage.api_calls
         _run_reresolve_pass(
-            _knowledge_arg(ctx),
+            _knowledge_store(ctx),
             config=ctx.config,
             client=ctx.resolve_client,
             usage=ctx.usage,
@@ -14045,7 +14041,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     _maybe_run_nightly_anchor(ctx)
 
     _maybe_push_after_run(
-        ctx.knowledge_root,
+        _knowledge_store(ctx),
         config=ctx.config,
         push_after_run=ctx.push_after_run,
         dry_run=ctx.dry_run,
@@ -14901,7 +14897,7 @@ def _run_pipeline(
         # narrows ``bool | None`` — never fires for a valid run).
         assert ctx.push_after_run is not None
         _maybe_push_after_run(
-            knowledge_root,
+            _knowledge_store(ctx),
             config=ctx.config,
             push_after_run=ctx.push_after_run,
             dry_run=dry_run,
@@ -15485,7 +15481,7 @@ FULL_COMPILE_STAMP_NAME = "full-compile-stamp.json"
 
 def _auto_memory_hash_snapshot(
     auto_memory_files: list[AutoMemoryFile],
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
 ) -> dict[str, str]:
     """Map ``relpath -> sha256`` for the given auto-memory intake files.
 
@@ -15542,7 +15538,7 @@ def _write_auto_memory_manifest(path: Path, hashes: dict[str, str]) -> None:
 
 def _auto_memory_changed_paths(
     auto_memory_files: list[AutoMemoryFile],
-    store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     manifest_path: Path,
 ) -> set[Path] | None:
     """Compute the nightly run's auto-memory delta baseline (issue athenaeum#463).
@@ -15565,7 +15561,7 @@ def _auto_memory_changed_paths(
     stored = _load_auto_memory_manifest(manifest_path)
     if stored is None:
         return None
-    current = _auto_memory_hash_snapshot(auto_memory_files, _fwd(store, knowledge_root))
+    current = _auto_memory_hash_snapshot(auto_memory_files, store)
     changed: set[Path] = set()
     for rel, h in current.items():
         prior_h = stored.get(rel)
@@ -15996,7 +15992,7 @@ def reindex(
     backend_name = backend or resolve_search_backend(config)
     # Issue athenaeum#2621: refresh read-only mounts first; a failed pull is
     # logged and the last good copy is indexed.
-    pull_read_only_surfaces(_fwd(store, knowledge_root), config)
+    pull_read_only_surfaces(_storage.as_store(_fwd(store, knowledge_root)), config)
     indexed_roots = resolve_indexed_surfaces(knowledge_root, config)
     include_globs, exclude_globs = resolve_index_globs(config)
     full_rehash_max_age_days = resolve_reindex_full_rehash_max_age_days(

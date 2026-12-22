@@ -539,7 +539,7 @@ class TestPullAndPush:
     def test_failed_pull_keeps_last_good_copy_searchable(self, tmp_path: Path) -> None:
         kr, repo, bare, cfg = self._mount(tmp_path)
         _git(repo, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
-        outcome = librarian.pull_read_only_surfaces(kr, cfg)
+        outcome = librarian.pull_read_only_surfaces(as_store(kr), cfg)
         assert outcome == {"recipes": False}
         cache = tmp_path / "cache"
         _, pages = librarian.reindex(kr, config=cfg, cache_dir=cache, backend="fts5")
@@ -547,21 +547,22 @@ class TestPullAndPush:
 
     def test_no_read_only_surface_pulls_nothing(self, tmp_path: Path) -> None:
         kr, repo, bare, cfg = self._mount(tmp_path)
-        assert librarian.pull_read_only_surfaces(kr, _config(read_only=False, root=str(repo))) == {}
-        assert librarian.pull_read_only_surfaces(kr, {}) == {}
+        cfg_off = _config(read_only=False, root=str(repo))
+        assert librarian.pull_read_only_surfaces(as_store(kr), cfg_off) == {}
+        assert librarian.pull_read_only_surfaces(as_store(kr), {}) == {}
 
     def test_never_pushed_never_committed(self, tmp_path: Path) -> None:
         kr, repo, bare, cfg = self._mount(tmp_path)
         before = _git(bare, "rev-parse", "main")
         state = librarian.SurfaceSyncState()
-        librarian._capture_surface_heads(kr, config=cfg, surface_sync=state)
+        librarian._capture_surface_heads(as_store(kr), config=cfg, surface_sync=state)
         # A stray local edit and a local commit in the mount must still not be pushed.
         (repo / "stray.md").write_text("stray")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-q", "-m", "local")
         open_store(cfg, kr).snapshot("run")
         librarian._maybe_push_after_run(
-            kr,
+            as_store(kr),
             config=cfg,
             push_after_run=True,
             dry_run=False,
@@ -582,11 +583,11 @@ class TestPullAndPush:
         kr, repo, bare, cfg = self._mount(tmp_path)
         cfg = _config(read_only=False, root=str(repo))
         state = librarian.SurfaceSyncState()
-        librarian._capture_surface_heads(kr, config=cfg, surface_sync=state)
+        librarian._capture_surface_heads(as_store(kr), config=cfg, surface_sync=state)
         (repo / "mine.md").write_text("m")
         open_store(cfg, kr).snapshot("run")
         librarian._maybe_push_after_run(
-            kr,
+            as_store(kr),
             config=cfg,
             push_after_run=True,
             dry_run=False,

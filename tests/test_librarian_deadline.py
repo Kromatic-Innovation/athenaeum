@@ -735,7 +735,7 @@ def test_761_skipped_push_emits_log_line(
     head = _capture_head(root)
     with caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
         _maybe_push_after_run(
-            root,
+            as_store(root),
             config=None,
             push_after_run=True,
             dry_run=False,
