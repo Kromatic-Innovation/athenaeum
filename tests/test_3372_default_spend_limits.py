@@ -27,7 +27,7 @@ from athenaeum.config import (
 )
 from athenaeum.models import TokenUsage
 from athenaeum.status import format_status, status
-from athenaeum.storage import load_config
+from athenaeum.storage import as_store, load_config
 
 _ENV = ("ATHENAEUM_SPEND_MAX_USD_PER_RUN", "ATHENAEUM_SPEND_MAX_USD_PER_DAY")
 
@@ -387,10 +387,11 @@ class TestDrain:
         # directory with the store the stop note looks the in-flight reservations up in.
         kr = tmp_path / "knowledge"
         with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
+            ks = as_store(kr)
             rc = drain.run_drain(
-                store=kr,
-                raw_store=kr / "raw",
-                wiki_store=kr / "wiki",
+                store=ks,
+                raw_store=ks,
+                wiki_store=ks,
                 max_usd=1000.0,
                 max_files=None,
                 config={},
@@ -409,10 +410,11 @@ class TestDrain:
         from athenaeum import drain
 
         with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
+            ks = as_store(tmp_path)
             rc = drain.run_drain(
-                store=tmp_path,
-                raw_store=tmp_path / "raw",
-                wiki_store=tmp_path / "wiki",
+                store=ks,
+                raw_store=ks,
+                wiki_store=ks,
                 max_usd=1000.0,
                 max_files=None,
                 config={},
@@ -544,10 +546,11 @@ class TestHintFollowsTheSource:
             )
             return 0
 
+        ks = as_store(tmp_path)
         drain.run_drain(
-            store=tmp_path,
-            raw_store=tmp_path / "raw",
-            wiki_store=tmp_path / "wiki",
+            store=ks,
+            raw_store=ks,
+            wiki_store=ks,
             max_usd=7.0,
             max_files=None,
             config={},
@@ -633,10 +636,11 @@ class TestDrainStopNoteGuard:
             encoding="utf-8",
         )
         with caplog.at_level(logging.ERROR, logger="athenaeum.drain"):
+            ks = as_store(tmp_path)
             rc = drain.run_drain(
-                store=tmp_path,
-                raw_store=tmp_path / "raw",
-                wiki_store=tmp_path / "wiki",
+                store=ks,
+                raw_store=ks,
+                wiki_store=ks,
                 max_usd=1000.0,
                 max_files=None,
                 config={},

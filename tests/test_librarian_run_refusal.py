@@ -561,10 +561,11 @@ class TestDrainUnaffected:
 
         caplog.clear()
         caplog.set_level(logging.ERROR, logger="athenaeum.drain")
+        ks = as_store(root)
         rc = run_drain(
-            store=root,
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
+            store=ks,
+            raw_store=ks,
+            wiki_store=ks,
             max_usd=100.0,
             max_files=None,
             ledger_path=ledger,
