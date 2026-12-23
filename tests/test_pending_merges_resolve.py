@@ -20,7 +20,7 @@ from athenaeum.pending_merges import (
     resolve_merge,
     write_pending_merge,
 )
-from athenaeum.storage import StorageFacade, facade_for, resolve_store_arg
+from athenaeum.storage import StorageFacade, as_store, facade_for, resolve_store_arg
 
 
 def _wiki_store(wiki: Path) -> StorageFacade:
@@ -508,7 +508,7 @@ def test_ingest_resolved_merges_archives_and_is_idempotent(tmp_path: Path) -> No
         encoding="utf-8",
     )
 
-    count = ingest_resolved_merges(merges)
+    count = ingest_resolved_merges(merges, store=as_store(merges.parent.parent))
     assert count == 1
 
     primary = merges.read_text(encoding="utf-8")
@@ -520,7 +520,7 @@ def test_ingest_resolved_merges_archives_and_is_idempotent(tmp_path: Path) -> No
     assert "resolved-one" in archive.read_text(encoding="utf-8")
 
     # Idempotent: re-running with nothing newly resolved archives nothing.
-    count_again = ingest_resolved_merges(merges)
+    count_again = ingest_resolved_merges(merges, store=as_store(merges.parent.parent))
     assert count_again == 0
     assert "still-open" in merges.read_text(encoding="utf-8")
 
@@ -545,7 +545,7 @@ def test_ingest_resolved_merges_archives_rejected_block_with_note(
         encoding="utf-8",
     )
 
-    count = ingest_resolved_merges(merges)
+    count = ingest_resolved_merges(merges, store=as_store(merges.parent.parent))
     assert count == 1
     assert "rejected-one" not in merges.read_text(encoding="utf-8")
 
@@ -574,10 +574,10 @@ def test_ingest_resolved_merges_newest_archived_first(tmp_path: Path) -> None:
         )
 
     merges.write_text("# Pending Merges\n\n" + _resolved_block("first-round") + "\n")
-    assert ingest_resolved_merges(merges) == 1
+    assert ingest_resolved_merges(merges, store=as_store(merges.parent.parent)) == 1
 
     merges.write_text("# Pending Merges\n\n" + _resolved_block("second-round") + "\n")
-    assert ingest_resolved_merges(merges) == 1
+    assert ingest_resolved_merges(merges, store=as_store(merges.parent.parent)) == 1
 
     archived_text = archive.read_text(encoding="utf-8")
     assert archived_text.index("second-round") < archived_text.index("first-round")
@@ -611,7 +611,7 @@ def test_resolve_merge_then_ingest_end_to_end(tmp_path: Path) -> None:
 
     from athenaeum.pending_merges import ingest_resolved_merges
 
-    count = ingest_resolved_merges(merges)
+    count = ingest_resolved_merges(merges, store=as_store(merges.parent.parent))
     assert count == 1
     assert "e2e-merge" not in merges.read_text(encoding="utf-8")
     archive = tmp_path / "_pending_merges_archive.md"
@@ -840,7 +840,8 @@ def test_ingest_resolved_merges_drains_orphan_fragments_from_fixture(
     assert before_from >= 4  # valid subsections + accreted orphans
 
     with caplog.at_level(logging.WARNING, logger="athenaeum.pending_merges"):
-        archived = ingest_resolved_merges(merges)  # RUN 1 — compaction pass
+        # RUN 1 — compaction pass
+        archived = ingest_resolved_merges(merges, store=as_store(merges.parent.parent))
 
     assert archived == 0  # nothing was resolved this run
     after1 = merges.read_text(encoding="utf-8")
@@ -858,7 +859,7 @@ def test_ingest_resolved_merges_drains_orphan_fragments_from_fixture(
     ]
 
     # Idempotent: a second run makes no further change.
-    archived2 = ingest_resolved_merges(merges)  # RUN 2
+    archived2 = ingest_resolved_merges(merges, store=as_store(merges.parent.parent))  # RUN 2
     assert archived2 == 0
     assert merges.read_text(encoding="utf-8") == after1
 
@@ -1369,7 +1370,7 @@ def test_ingest_resolved_merges_keeps_a_block_added_meanwhile(
     resolve_merge(merges, pm.parse_pending_merges(merges)[0].id, "reject", store=_wiki_store(wiki))
     _race(monkeypatch, pm, merges, lambda: _queue(merges, wiki, "zeta"))
 
-    assert pm.ingest_resolved_merges(merges) == 1
+    assert pm.ingest_resolved_merges(merges, store=as_store(merges.parent.parent)) == 1
 
     assert _names(merges) == {"zeta-merged"}
     archive = (wiki / "_pending_merges_archive.md").read_text(encoding="utf-8")
@@ -1415,7 +1416,11 @@ def test_revalidate_and_withdraw_replan_when_the_queue_changed(
 
     _race(monkeypatch, pm, merges, lambda: _queue(merges, wiki, "omega"))
     withdrawn = pm.withdraw_pending_merges_for_retired_pages(
-        merges, [wiki / "alpha-a.md"], reason="retired", apply=True
+        merges,
+        [wiki / "alpha-a.md"],
+        store=as_store(merges.parent.parent),
+        reason="retired",
+        apply=True,
     )
 
     assert [w.merge_target_name for w in withdrawn.withdrawn] == ["alpha-merged"]

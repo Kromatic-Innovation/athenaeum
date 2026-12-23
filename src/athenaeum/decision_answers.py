@@ -1762,7 +1762,9 @@ def _apply_merge_answer(
         # Issue athenaeum#3541: no fold, no reject ruling -- just archive.
         from athenaeum.pending_merges import close_proposal_as_already_merged
 
-        closed = close_proposal_as_already_merged(merges_path, answer.decision_id, note=answer.note)
+        closed = close_proposal_as_already_merged(
+            merges_path, answer.decision_id, store=store, location=location, note=answer.note
+        )
         return DecisionAnswerOutcome(
             path=answer.path,
             decision_id=answer.decision_id,

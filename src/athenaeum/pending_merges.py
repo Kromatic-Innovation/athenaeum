@@ -1299,6 +1299,23 @@ def source_content_digest(
     return hashlib.sha256(b"\x00".join(parts)).hexdigest()
 
 
+def _refuse_foreign_store(
+    store: storage.StorageFacade, merges_path: os.PathLike[str] | str
+) -> None:
+    """Raise ``ValueError`` unless *store* is the store that holds *merges_path*.
+
+    The queue writers take the queue file by path and the store by argument
+    (athenaeum#3919). A store over another root would split the two: the file is
+    rewritten in one root while the gate, the fold targets or the archive digest
+    read another. The check is by the path's text against the store's roots.
+    """
+    if not storage.owns_path(store, os.path.abspath(os.fspath(merges_path))):
+        raise ValueError(
+            f"the store given does not hold {os.fspath(merges_path)!r}: pass the store "
+            "of the knowledge root the merge queue belongs to"
+        )
+
+
 def _archive_trailer(
     sources: Iterable[str],
     *,
@@ -3597,6 +3614,8 @@ def _archive_stale_merge_block(
     merges_path: Path,
     block_text: str,
     *,
+    store: storage.StorageFacade,
+    location: str | None = None,
     remaining_blocks: list[str],
     reason: str,
     now: datetime | None = None,
@@ -3617,6 +3636,10 @@ def _archive_stale_merge_block(
     exactly, for one block identified by its caller-computed replacement
     primary-file contents (*remaining_blocks* — every OTHER block,
     untouched) rather than re-deriving them here.
+
+    *store* (with *location*, when that is not the default wiki) is the store whose
+    wiki holds *merges_path* (athenaeum#3919). The archive trailer's source digest
+    reads the pages through it.
     """
     ts = now_iso(now)
     # Issue athenaeum#2514 review: this writer stamps the same source digest
@@ -3628,11 +3651,10 @@ def _archive_stale_merge_block(
     # the permanence in an unprovable archive instead would make it
     # irreversible, which is a stronger claim than the refusal supports.
     archived_pm = _parse_block(block_text)
-    _at = storage.resolve_store_arg(merges_path.parent, "wiki_root")
     archived_block = block_text + "\n\n" + _archive_trailer(
         archived_pm.sources if archived_pm is not None else [],
-        store=_at.store,
-        location=_at.location,
+        store=store,
+        location=location,
         disposition="Retired",
         ts=ts,
         detail=reason,
@@ -3673,7 +3695,7 @@ def resolve_merge(
     decision: Literal["approve", "reject", "attach-as-subpage"],
     note: str = "",
     *,
-    store: storage.StorageFacade | None = None,
+    store: storage.StorageFacade,
     location: str | None = None,
     cache_dir: Path | None = None,
     search_backend: str | None = None,
@@ -3802,9 +3824,10 @@ def resolve_merge(
             success, a provenance record is appended naming
             ``write_kind="attach-as-subpage"``.
         note: Optional human note attached to the decision block.
-        store: Optional store whose wiki holds *merges_path* (with *location*, the
-            location of it, when that is not the default wiki). Left out, the wiki
-            is the directory ``merges_path.parent``.
+        store: The store whose wiki holds *merges_path* (with *location*, the
+            location of it, when that is not the default wiki). Required
+            (athenaeum#3919): the store is no longer resolved from the directory
+            ``merges_path.parent``.
         cache_dir: Optional search-index cache dir. When supplied together
             with ``search_backend="vector"``, a ``fold-into-existing``
             approve purges the tombstoned sources' vectors from the store
@@ -3831,7 +3854,7 @@ def resolve_merge(
         and ``"links_rewritten"`` (the count of sibling wiki files whose
         inbound wikilinks were repointed).
     """
-    wiki_path = merges_path.parent if store is None else store.directory("wiki", location=location)
+    wiki_path = store.directory("wiki", location=location)
     if decision not in ("approve", "reject", "attach-as-subpage"):
         return {
             "ok": False,
@@ -3904,9 +3927,6 @@ def resolve_merge(
     # athenaeum#2619: a merge (or attach) never crosses a surface. Refused before
     # any write, checkbox unflipped, as a named error code.
     if decision in ("approve", "attach-as-subpage"):
-        if store is None:
-            # No store given: the one the directory holding the queue belongs to.
-            store, location = storage.resolve_store_arg(merges_path.parent, "wiki_root")
         _guard_root = wiki_path
         _guard_locator = locator_for(store, location=location)
         if _guard_locator.surfaces:
@@ -4112,6 +4132,8 @@ def resolve_merge(
                     _archive_stale_merge_block(
                         merges_path,
                         target_pm.raw_block,
+                        store=store,
+                        location=location,
                         remaining_blocks=remaining_blocks,
                         reason=archive_reason,
                     )
@@ -4494,7 +4516,11 @@ def resolve_merge(
 
 
 def ingest_resolved_merges(
-    merges_path: Path, *, config: dict | None = None, edit: Any = None
+    merges_path: Path,
+    *,
+    store: storage.StorageFacade,
+    config: dict | None = None,
+    edit: Any = None,
 ) -> int:
     """Move resolved (``[x]``) blocks from primary file to archive.
 
@@ -4518,13 +4544,15 @@ def ingest_resolved_merges(
     backlog has drained the file stops changing and no needless rewrite
     happens. This is what makes the 13 MB regressed sidecar shrink on the
     next run instead of only when a human happens to resolve a merge.
+
+    *store* is the store of the knowledge root that holds *merges_path*
+    (athenaeum#3919): the gate's config and recorded-actor check read the root
+    through it, not the wiki.
     """
     from athenaeum import access as _access
 
+    _refuse_foreign_store(store, merges_path)
     knowledge_root = merges_path.parent.parent
-    # The knowledge root's store (its live one, else a detached one over the root): the
-    # gate's config and recorded-actor check read the root, not the wiki (athenaeum#3919).
-    store = storage.as_store(knowledge_root)
     if config is None:
         # A caller that passes no config gets the one the knowledge root has; one that
         # exists but cannot be read or parsed fails closed rather than reading as single-user.
@@ -5048,6 +5076,8 @@ def close_proposal_as_already_merged(
     merges_path: os.PathLike[str] | str,
     merge_id: str,
     *,
+    store: storage.StorageFacade,
+    location: str | None = None,
     note: str = "",
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -5063,11 +5093,16 @@ def close_proposal_as_already_merged(
 
     Refuses (``ok: False``) unless EVERY source is a tombstone and they all
     resolve to the same page. Returns ``{"ok", "error_code", "message"}``.
+
+    *store* (with *location*, when that is not the default wiki) is the store whose
+    wiki holds *merges_path* (athenaeum#3919); the sources' fold targets and the
+    archive trailer's digest are read through it.
     """
     merges_path = Path(merges_path)
+    _refuse_foreign_store(store, merges_path)
     wiki_root = merges_path.parent
     knowledge_root = wiki_root.parent
-    wiki_at = storage.resolve_store_arg(wiki_root, "wiki_root")
+    wiki_at = storage.Resolved(store, location)
     # The note lands inside a block-structured archive: one line, no rule markers.
     note = " ".join(note.split()).replace("---", "- - -")
     for attempt in range(_CAS_ATTEMPTS):
@@ -5166,6 +5201,8 @@ def withdraw_pending_merges_for_retired_pages(
     merges_path: Path,
     retired_pages: list[Path],
     *,
+    store: storage.StorageFacade,
+    location: str | None = None,
     reason: str,
     apply: bool = False,
     now: datetime | None = None,
@@ -5194,7 +5231,12 @@ def withdraw_pending_merges_for_retired_pages(
     untouched, same as :func:`revalidate_pending_merges`. Dry-run by
     default (reports what WOULD be withdrawn, writes nothing); pass
     ``apply=True`` to write.
+
+    *store* (with *location*, when that is not the default wiki) is the store whose
+    wiki holds *merges_path* (athenaeum#3919). The archive trailer's source digest
+    reads the pages through it.
     """
+    _refuse_foreign_store(store, merges_path)
     result = WithdrawalResult(withdrawn=[], kept=0, applied=False)
     if not _file_present(merges_path):
         return result
@@ -5250,14 +5292,13 @@ def withdraw_pending_merges_for_retired_pages(
             # restored from the retirement is a genuine source change, and that
             # should make the proposal askable again rather than leave it
             # suppressed by an archive nobody can disprove.
-            wiki_at_withdraw = storage.resolve_store_arg(merges_path.parent, "wiki_root")
             withdrawn_blocks.append(
                 block_text
                 + "\n\n"
                 + _archive_trailer(
                     pm.sources,
-                    store=wiki_at_withdraw.store,
-                    location=wiki_at_withdraw.location,
+                    store=store,
+                    location=location,
                     disposition="Retired",
                     ts=ts,
                     detail=full_reason,

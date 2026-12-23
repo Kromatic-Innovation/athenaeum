@@ -2435,7 +2435,7 @@ class TestFailSoft:
             src_a=wiki_root / "feedback_g.md",
             src_b=wiki_root / "feedback_h.md",
         )
-        first = resolve_merge(merges_path, mid, "reject")
+        first = resolve_merge(merges_path, mid, "reject", store=_wiki_store(wiki_root))
         assert first["ok"] is True
 
         write_decision_answer(
@@ -2896,7 +2896,7 @@ class TestPreflightHelpers:
             src_a=wiki_root / "feedback_pf_c.md",
             src_b=wiki_root / "feedback_pf_d.md",
         )
-        resolve_merge(merges_path, mid, "reject")
+        resolve_merge(merges_path, mid, "reject", store=_wiki_store(wiki_root))
         ok, code, _ = preflight_merge(merges_path, mid, "approve")
         assert ok is False
         assert code == "already_resolved"

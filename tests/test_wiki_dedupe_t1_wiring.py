@@ -117,7 +117,7 @@ def test_t1_spends_nothing_on_a_pair_with_a_prior_ruling(tmp_path: Path) -> None
     root = _seed_identical_pages(tmp_path, n=2)
     wiki = root / "wiki"
     a, b = sorted(wiki.glob("dup-*.md"))
-    _rule(None, wiki, a, b, "reject", answered_at=RECENT, base_name="dup-0")
+    _rule(as_store(root), wiki, a, b, "reject", answered_at=RECENT, base_name="dup-0")
     client = _client("reject")
     assert _run_pass(root, config=_T1_ON, client=client) == []
     client.messages.create.assert_not_called()

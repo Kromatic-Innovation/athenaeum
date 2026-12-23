@@ -343,7 +343,7 @@ def plan_tombstone_retirement(
     if plan.entries and not plan.blocked:
         paths = [e.path for e in plan.entries]
         plan.withdrawn_merges = withdraw_pending_merges_for_retired_pages(
-            wiki_dir / "_pending_merges.md", paths, reason="", apply=False
+            wiki_dir / "_pending_merges.md", paths, store=store, reason="", apply=False
         ).withdrawn
         closable, plan.left_items = _pending_items(
             wiki_dir, [p for p in pages if p.path in set(paths)]
@@ -439,7 +439,7 @@ def apply_tombstone_retirement(
     merges_path = wiki_dir / "_pending_merges.md"
     try:
         withdrawal = withdraw_pending_merges_for_retired_pages(
-            merges_path, paths, reason=reason, apply=True
+            merges_path, paths, store=store, reason=reason, apply=True
         )
     except OSError as exc:
         report.errors.append(f"pending-merge withdrawal failed: {exc}")

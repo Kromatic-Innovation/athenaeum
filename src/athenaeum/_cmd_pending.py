@@ -219,7 +219,14 @@ def _resolve_fold_question(
     from athenaeum.prior_rulings import rejection_still_binds
     from athenaeum.verdicts import page_id_for_path
 
-    def _retire_refused_fold_proposal(merges_path: Path, merge_id: str, *, reason: str) -> None:
+    def _retire_refused_fold_proposal(
+        merges_path: Path,
+        merge_id: str,
+        *,
+        store: storage.StorageFacade,
+        location: str | None,
+        reason: str,
+    ) -> None:
         """Move *merge_id*'s still-OPEN block straight to the merges
         archive after a safety-check refusal (issue athenaeum#2518 review
         finding).
@@ -259,6 +266,8 @@ def _resolve_fold_question(
         _archive_stale_merge_block(
             merges_path,
             target_block,
+            store=store,
+            location=location,
             remaining_blocks=remaining,
             reason=f"fold question refused: {reason}",
         )
@@ -448,7 +457,9 @@ def _resolve_fold_question(
             # (`fold_source_already_tombstoned`) -- `_retire_refused_fold_proposal`
             # no-ops if the block is already gone (that one case), so this is
             # safe to call unconditionally.
-            _retire_refused_fold_proposal(merges_path, merge_id, reason=detail)
+            _retire_refused_fold_proposal(
+                merges_path, merge_id, store=res.store, location=res.location, reason=detail
+            )
             return "refused", detail
         if decision == "reject":
             return "rejected", f"merge {merge_id} recorded; no pages changed"
@@ -769,7 +780,7 @@ def cmd_ingest_merges(args: argparse.Namespace) -> int:
     if isinstance(lock, int):
         return lock
     try:
-        count = ingest_resolved_merges(merges_path, config=merges_config)
+        count = ingest_resolved_merges(merges_path, store=store, config=merges_config)
     except Exception as exc:  # noqa: BLE001 — surface a clean CLI error
         print(
             f"Fatal error ingesting merges ({type(exc).__name__}): {exc}",

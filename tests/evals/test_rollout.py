@@ -938,8 +938,92 @@ def test_run_probe_all_arms_vector_backend_builds_fts5_alongside_vector(
     cache_dir = tmp_path / "cache"
     assert (cache_dir / "wiki-index.db").is_file(), "FTS5 index missing alongside vector"
     assert (cache_dir / "wiki-vectors").is_dir(), "vector index missing"
+    # The shared cache is beside the knowledge root, not inside it: a store
+    # opened over the knowledge root refuses the vector write lock and the
+    # index inside its own root (athenaeum#4125).
+    assert not (tmp_path / "knowledge" / "cache").exists()
     for record in records.values():
         assert record.search_backend == "vector"
+        # The hit-score query against the built index ran: a query that raised
+        # would be swallowed into ``None`` (athenaeum#4125).
+        assert record.retrieval_hit_scores, record.retrieval_hit_scores
+
+
+def test_run_probe_all_arms_keeps_cache_and_hook_home_outside_the_store_root(
+    tmp_path: Path,
+) -> None:
+    """athenaeum#4125: the corpus is materialized into ``materialize_root /
+    "knowledge"``, the root a real store is opened over, and the machine-local
+    folders -- the search cache and the hook HOME -- sit BESIDE it. A store
+    refuses an index or a write lock inside its own root (``LocalRefusal``), so
+    the FTS5 build and the ``retrieval_hit_scores`` query run against a real
+    store only with this layout.
+
+    The hit-score query sits inside an ``except Exception`` that turns any
+    failure into ``None``, so the non-empty scores asserted here are what tells
+    a working query apart from a refused one.
+    """
+    session = EvalSession()
+    client = FakeLLMClient(
+        response=make_llm_response(
+            "stub answer", usage=make_llm_usage(input_tokens=10, output_tokens=5)
+        )
+    )
+    seen: dict[str, Path] = {}
+
+    def _record(arm: Arm, probe, corpus_scale) -> RolloutRecord:
+        return RolloutRecord(
+            arm=arm,
+            probe_id=probe.id,
+            probe_class=probe.probe_class,
+            corpus_scale=corpus_scale,
+            answer="stub answer",
+        )
+
+    def _stub_pull_runner(probe, knowledge_root, cache_dir, corpus_scale, **kwargs):
+        seen["cache_dir"] = cache_dir
+        return _record(Arm.PULL, probe, corpus_scale)
+
+    def _stub_breadcrumb_context_fn(knowledge_root, hook_home, query) -> str:
+        return "  - stub breadcrumb\n"
+
+    def _stub_breadcrumb_pull_runner(
+        probe, knowledge_root, hook_home, cache_dir, corpus_scale, **kwargs
+    ):
+        seen["hook_home"] = hook_home
+        return _record(Arm.PUSH_BREADCRUMB_PULL, probe, corpus_scale)
+
+    records = run_probe_all_arms(
+        "pto_allowance",
+        "core",
+        session=session,
+        materialize_root=tmp_path,
+        search_backend="fts5",
+        client=client,
+        mode="cli",
+        pull_runner=_stub_pull_runner,
+        breadcrumb_context_fn=_stub_breadcrumb_context_fn,
+        breadcrumb_pull_runner=_stub_breadcrumb_pull_runner,
+        native_index_runner=lambda probe, root, scale, **kw: _record(
+            Arm.NATIVE_INDEX, probe, scale
+        ),
+        native_grep_runner=lambda probe, root, scale, **kw: _record(
+            Arm.NATIVE_GREP, probe, scale
+        ),
+        push_sections_pull_runner=lambda probe, root, cache, scale, **kw: _record(
+            Arm.PUSH_SECTIONS_PULL, probe, scale
+        ),
+    )
+
+    knowledge_root = tmp_path / "knowledge"
+    assert any((knowledge_root / "wiki").glob("*.md"))
+    assert seen["cache_dir"] == tmp_path / "cache"
+    assert seen["hook_home"] == tmp_path / "hook_home"
+    assert (tmp_path / "cache" / "wiki-index.db").is_file()
+    for folder in (seen["cache_dir"], seen["hook_home"]):
+        assert not folder.is_relative_to(knowledge_root), folder
+    for record in records.values():
+        assert record.retrieval_hit_scores, record.retrieval_hit_scores
 
 
 def test_run_probe_all_arms_native_arms_get_dedicated_subdirectories(tmp_path: Path) -> None:
@@ -1134,13 +1218,16 @@ def test_pull_arm_receives_the_knowledge_root_not_the_wiki_root(tmp_path: Path) 
 
     # The knowledge root is the PARENT of the materialized wiki tree, and the
     # wiki tree really is where the corpus landed -- asserting both directions
-    # so this cannot pass by both sides being wrong in the same way.
-    assert seen["knowledge_root"] == tmp_path
-    assert seen["breadcrumb_knowledge_root"] == tmp_path
-    assert seen["breadcrumb_pull_knowledge_root"] == tmp_path
+    # so this cannot pass by both sides being wrong in the same way. It is its
+    # own ``knowledge`` subdirectory of *materialize_root*, so the cache and the
+    # hook HOME sit beside it rather than inside it (athenaeum#4125).
+    knowledge_root = tmp_path / "knowledge"
+    assert seen["knowledge_root"] == knowledge_root
+    assert seen["breadcrumb_knowledge_root"] == knowledge_root
+    assert seen["breadcrumb_pull_knowledge_root"] == knowledge_root
     # PUSH_SECTIONS_PULL matches PULL/PUSH_BREADCRUMB_PULL's own choice
     # (issue athenaeum#2310): the knowledge root, not the wiki root.
-    assert seen["push_sections_pull_knowledge_root"] == tmp_path
+    assert seen["push_sections_pull_knowledge_root"] == knowledge_root
     assert (seen["knowledge_root"] / "wiki").is_dir()
     assert any((seen["knowledge_root"] / "wiki").glob("*.md"))
     assert not (seen["knowledge_root"] / "wiki" / "wiki").exists()

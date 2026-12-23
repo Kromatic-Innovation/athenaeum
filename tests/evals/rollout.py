@@ -153,7 +153,7 @@ from athenaeum.provider import response_text as provider_response_text
 from athenaeum.push_metrics import estimate_tokens
 from athenaeum.search import _DB_NAME as _HOOK_FTS5_DB_NAME
 from athenaeum.search import fts5_index_available, get_backend
-from athenaeum.storage import as_store, load_config
+from athenaeum.storage import StorageFacade, load_config
 
 # Issue athenaeum#2310: the markdown-heading section splitter PUSH_SECTIONS_PULL
 # reuses rather than re-implementing (see build_push_sections_context) --
@@ -2285,10 +2285,12 @@ def build_push_sections_context(
     never raises.
     """
     backend = get_backend(search_backend)
-    # Path form on purpose: ``cache_dir`` is ``materialize_root / "cache"``, inside the
-    # store root, and a real store refuses a machine-local kind inside its own root
-    # (athenaeum#4117).
-    hits = backend.query(query, cache_dir, n=top_k, wiki_store=as_store(wiki_root.parent))
+    # A real store over the knowledge root *wiki_root* sits in. *cache_dir* must lie
+    # outside that root: a store refuses a machine-local kind (an index, the vector
+    # write lock) inside its own root (athenaeum#4125). :func:`run_probe_all_arms`
+    # keeps its cache beside the knowledge root for that reason.
+    with scratch_store(wiki_root.parent) as wiki_store:
+        hits = backend.query(query, cache_dir, n=top_k, wiki_store=wiki_store)
 
     blocks: list[str] = []
     used = 0
@@ -4817,6 +4819,66 @@ def _find_probe(corpus: Corpus, probe_id: str) -> Probe:
     raise KeyError(f"probe {probe_id!r} not found in corpus (scale={corpus.scale!r})")
 
 
+def _build_index_and_score_probe(
+    store: StorageFacade, cache_dir: Path, query: str, search_backend: str
+) -> list[float] | None:
+    """Build *search_backend*'s index of *store* into *cache_dir* and return the
+    backend's top-5 scores for *query* (``None`` if that query fails).
+
+    *cache_dir* must lie outside *store*'s root (athenaeum#4125): a store refuses
+    the index and the vector write lock inside its own root.
+    """
+    if search_backend != "keyword":
+        get_backend(search_backend).build_index(store, cache_dir)
+        # Issue athenaeum#1816: production keeps ONE cache dir backing BOTH
+        # backends (see tests/evals/test_recall_covers_grep.py's
+        # `scale_fixture` comment block for the same layout and rationale),
+        # so the RRF hybrid block in `mcp_server.recall_search`
+        # (``backend_name == "vector" and resolve_recall_hybrid(config)``,
+        # DEFAULT ON) has an FTS5 index to fuse against. A vector dispatch
+        # that built only the vector index measured a configuration nobody
+        # ships -- every ``recall_search`` call fell back to vector-only
+        # ranking and logged a warning naming this exact cache dir. Build
+        # FTS5 second (into the SAME cache_dir, cheap relative to the
+        # embedding pass just above) so a vector dispatch always has one.
+        if search_backend == "vector":
+            get_backend("fts5").build_index(store, cache_dir)
+            if not fts5_index_available(cache_dir):
+                # Should be unreachable -- build_index above either raises
+                # on a real failure or leaves a usable index -- but a
+                # silent no-op here would reproduce this exact issue with
+                # no warning at all, so fail loudly rather than let the
+                # grid run 720 cells of vector-only-ranking hybrid fusion
+                # a second time.
+                raise RuntimeError(
+                    f"vector dispatch built no FTS5 index alongside the vector "
+                    f"index at {cache_dir} -- hybrid fusion would silently "
+                    "fall back to vector-only ranking for every recall call "
+                    "in this group (issue athenaeum#1816)"
+                )
+
+    # Issue athenaeum#1761 item 4: the raw backend scores for THIS probe's
+    # query, against the SAME index just built above -- a same-backend/
+    # same-index approximation of what the shipped breadcrumb hook saw for
+    # the same query, not its own internal ranking (the hook prints no
+    # scores at all; see ``RolloutRecord.retrieval_hit_scores``'s
+    # docstring). Computed once per probe, not once per arm: the score
+    # landscape does not depend on which arm is about to run. Never raises
+    # -- a backend query failure degrades to ``None`` (no scores recorded),
+    # same fail-open shape the rest of this module already uses for a
+    # missing binary or an empty index.
+    try:
+        retrieval_hit_scores: list[float] | None = [
+            score
+            for (_filename, _name, score) in get_backend(search_backend).query(
+                query, cache_dir, n=5, wiki_store=store
+            )
+        ]
+    except Exception:  # noqa: BLE001 -- diagnostic-only, never fatal to a rollout
+        retrieval_hit_scores = None
+    return retrieval_hit_scores
+
+
 def run_probe_all_arms(
     probe_id: str,
     corpus_scale: str,
@@ -4888,61 +4950,20 @@ def run_probe_all_arms(
         raise ValueError(f"unknown mode {mode!r}; expected 'cli' or 'api'")
     corpus = build_corpus(corpus_scale)
     probe = _find_probe(corpus, probe_id)
-    wiki_root = corpus.materialize(materialize_root)
+    # The knowledge root (the corpus, and the root a store is opened over) is its own
+    # subdirectory, with the machine-local folders -- the search cache and the hook
+    # HOME -- BESIDE it, never inside it: a store refuses a machine-local kind (an
+    # index, the vector write lock) inside its own root with ``LocalRefusal``
+    # (athenaeum#4125). ``materialize_root / "cache"`` stays the path the grid runner
+    # reads back (``north_star_cli``'s hybrid check).
+    knowledge_root = materialize_root / "knowledge"
+    wiki_root = corpus.materialize(knowledge_root)
     cache_dir = materialize_root / "cache"
     hook_home = materialize_root / "hook_home"
-    if search_backend != "keyword":
-        # Not a real store: ``cache_dir`` is ``materialize_root / "cache"``, inside the
-        # store root, and a real store refuses a machine-local kind (the vector write
-        # lock) inside its own root (LocalRefusal). tests/evals/test_rollout.py asserts
-        # the ``tmp_path / "cache"`` layout, so it stays a path form here (athenaeum#4117).
-        get_backend(search_backend).build_index(as_store(wiki_root.parent), cache_dir)
-        # Issue athenaeum#1816: production keeps ONE cache dir backing BOTH
-        # backends (see tests/evals/test_recall_covers_grep.py's
-        # `scale_fixture` comment block for the same layout and rationale),
-        # so the RRF hybrid block in `mcp_server.recall_search`
-        # (``backend_name == "vector" and resolve_recall_hybrid(config)``,
-        # DEFAULT ON) has an FTS5 index to fuse against. A vector dispatch
-        # that built only the vector index measured a configuration nobody
-        # ships -- every ``recall_search`` call fell back to vector-only
-        # ranking and logged a warning naming this exact cache dir. Build
-        # FTS5 second (into the SAME cache_dir, cheap relative to the
-        # embedding pass just above) so a vector dispatch always has one.
-        if search_backend == "vector":
-            get_backend("fts5").build_index(as_store(wiki_root.parent), cache_dir)
-            if not fts5_index_available(cache_dir):
-                # Should be unreachable -- build_index above either raises
-                # on a real failure or leaves a usable index -- but a
-                # silent no-op here would reproduce this exact issue with
-                # no warning at all, so fail loudly rather than let the
-                # grid run 720 cells of vector-only-ranking hybrid fusion
-                # a second time.
-                raise RuntimeError(
-                    f"vector dispatch built no FTS5 index alongside the vector "
-                    f"index at {cache_dir} -- hybrid fusion would silently "
-                    "fall back to vector-only ranking for every recall call "
-                    "in this group (issue athenaeum#1816)"
-                )
-
-    # Issue athenaeum#1761 item 4: the raw backend scores for THIS probe's
-    # query, against the SAME index just built above -- a same-backend/
-    # same-index approximation of what the shipped breadcrumb hook saw for
-    # the same query, not its own internal ranking (the hook prints no
-    # scores at all; see ``RolloutRecord.retrieval_hit_scores``'s
-    # docstring). Computed once per probe, not once per arm: the score
-    # landscape does not depend on which arm is about to run. Never raises
-    # -- a backend query failure degrades to ``None`` (no scores recorded),
-    # same fail-open shape the rest of this module already uses for a
-    # missing binary or an empty index.
-    try:
-        retrieval_hit_scores: list[float] | None = [
-            score
-            for (_filename, _name, score) in get_backend(search_backend).query(
-                probe.query, cache_dir, n=5, wiki_store=as_store(wiki_root.parent)
-            )
-        ]
-    except Exception:  # noqa: BLE001 -- diagnostic-only, never fatal to a rollout
-        retrieval_hit_scores = None
+    with scratch_store(knowledge_root) as store:
+        retrieval_hit_scores = _build_index_and_score_probe(
+            store, cache_dir, probe.query, search_backend
+        )
 
     cells: list[GridCell] = build_grid(
         "full",
@@ -5013,7 +5034,7 @@ def run_probe_all_arms(
             record = run_push_breadcrumb(
                 probe,
                 corpus_scale,
-                knowledge_root=materialize_root,
+                knowledge_root=knowledge_root,
                 hook_home=hook_home,
                 client=resolved_client,
                 session=session,
@@ -5025,13 +5046,13 @@ def run_probe_all_arms(
                 probe, corpus, corpus_scale, client=resolved_client, session=session, model=model
             )
         elif arm is Arm.PUSH_BREADCRUMB_PULL:
-            # Takes ``materialize_root`` (the KNOWLEDGE root), same as PULL
+            # Takes ``knowledge_root`` (the KNOWLEDGE root), same as PULL
             # — see the PULL branch's own comment below for why that must
             # NOT be ``wiki_root``.
             if mode == "api":
                 record = resolved_breadcrumb_pull_runner(
                     probe,
-                    materialize_root,
+                    knowledge_root,
                     hook_home,
                     cache_dir,
                     corpus_scale,
@@ -5045,7 +5066,7 @@ def run_probe_all_arms(
             else:
                 record = resolved_breadcrumb_pull_runner(
                     probe,
-                    materialize_root,
+                    knowledge_root,
                     hook_home,
                     cache_dir,
                     corpus_scale,
@@ -5096,13 +5117,13 @@ def run_probe_all_arms(
                     model=model,
                 )
         elif arm is Arm.PUSH_SECTIONS_PULL:
-            # Takes ``materialize_root`` (the KNOWLEDGE root), same as PULL
+            # Takes ``knowledge_root`` (the KNOWLEDGE root), same as PULL
             # and PUSH_BREADCRUMB_PULL above -- see the PULL branch's own
             # comment below for why that must NOT be ``wiki_root``.
             if mode == "api":
                 record = resolved_push_sections_pull_runner(
                     probe,
-                    materialize_root,
+                    knowledge_root,
                     cache_dir,
                     corpus_scale,
                     client=resolved_client,
@@ -5114,7 +5135,7 @@ def run_probe_all_arms(
             else:
                 record = resolved_push_sections_pull_runner(
                     probe,
-                    materialize_root,
+                    knowledge_root,
                     cache_dir,
                     corpus_scale,
                     claude_binary=claude_binary,
@@ -5122,7 +5143,7 @@ def run_probe_all_arms(
                     search_backend=search_backend,
                 )
         else:
-            # PULL gets ``materialize_root``, NOT ``wiki_root``, and the two
+            # PULL gets ``knowledge_root``, NOT ``wiki_root``, and the two
             # arms differing here is deliberate rather than a slip:
             # PUSH_PAGES_UPPER_BOUND calls ``recall_search(wiki_root, ...)``,
             # which takes the WIKI root directly, while PULL drives
@@ -5130,7 +5151,7 @@ def run_probe_all_arms(
             # derives ``<path>/wiki`` and ``<path>/raw`` from it itself (see
             # ``_cmd_serve``'s ``--path`` help and ``_resolve_serve_roots``).
             # Handing ``serve`` the wiki root would make it look for
-            # ``<materialize_root>/wiki/wiki`` and serve an empty corpus.
+            # ``<knowledge_root>/wiki/wiki`` and serve an empty corpus.
             # Pinned by
             # ``test_rollout.py::test_pull_arm_receives_the_knowledge_root_not_the_wiki_root``.
             # This is the last remaining arm (PULL) by elimination — every
@@ -5150,7 +5171,7 @@ def run_probe_all_arms(
             else:
                 record = resolved_pull_runner(
                     probe,
-                    materialize_root,
+                    knowledge_root,
                     cache_dir,
                     corpus_scale,
                     claude_binary=claude_binary,

@@ -674,13 +674,15 @@ def _checked_merge_sidecar(kb: Path) -> Path:
     return path
 
 
-def test_a_hand_edited_merge_checkbox_is_the_operators_and_needs_approve(kb: Path) -> None:
+def test_a_hand_edited_merge_checkbox_is_the_operators_and_needs_approve(
+    kb: Path, store: Any
+) -> None:
     from athenaeum.pending_merges import ingest_resolved_merges
 
     path = _checked_merge_sidecar(kb)
     poor = _policy([{"to": "owner", "rights": ["read"], "on": "main"}])
     before = path.read_text()
-    assert ingest_resolved_merges(path, config=poor) == 0
+    assert ingest_resolved_merges(path, store=store, config=poor) == 0
     assert path.read_text() == before, "nothing is archived or compacted"
 
 
@@ -696,12 +698,12 @@ def test_a_hand_edited_question_checkbox_needs_the_operators_approve(kb: Path) -
     assert pending.read_text() == before
 
 
-def test_single_user_checkbox_approval_behaves_as_before(kb: Path) -> None:
+def test_single_user_checkbox_approval_behaves_as_before(kb: Path, store: Any) -> None:
     from athenaeum.pending_merges import ingest_resolved_merges
 
     path = _checked_merge_sidecar(kb)
-    assert ingest_resolved_merges(path, config=SINGLE_USER) == ingest_resolved_merges(
-        _checked_merge_sidecar(kb)
+    assert ingest_resolved_merges(path, store=store, config=SINGLE_USER) == ingest_resolved_merges(
+        _checked_merge_sidecar(kb), store=store
     )
 
 
@@ -809,13 +811,13 @@ def test_an_unsigned_or_unverifiable_synced_edit_is_quarantined(
     )
 
 
-def test_a_quarantined_edit_is_never_ingested(kb: Path) -> None:
+def test_a_quarantined_edit_is_never_ingested(kb: Path, store: Any) -> None:
     from athenaeum.pending_merges import ingest_resolved_merges
 
     path = _checked_merge_sidecar(kb)
     quarantined = acts.SyncedEdit(True, "unsigned")
     before = path.read_text()
-    assert ingest_resolved_merges(path, config=_policy(), edit=quarantined) == 0
+    assert ingest_resolved_merges(path, store=store, config=_policy(), edit=quarantined) == 0
     assert path.read_text() == before
 
 
@@ -912,7 +914,7 @@ def _write_config(root: Path, text: str) -> None:
     (root / "athenaeum.yaml").write_text(text)
 
 
-def test_ingest_resolved_merges_loads_the_config_when_none_is_given(kb: Path) -> None:
+def test_ingest_resolved_merges_loads_the_config_when_none_is_given(kb: Path, store: Any) -> None:
     from athenaeum.pending_merges import ingest_resolved_merges
 
     path = _checked_merge_sidecar(kb)
@@ -922,11 +924,11 @@ def test_ingest_resolved_merges_loads_the_config_when_none_is_given(kb: Path) ->
         f"      location: {MAIN}\n  grants:\n    - {{to: owner, rights: [read], 'on': main}}\n",
     )
     before = path.read_text()
-    assert ingest_resolved_merges(path) == 0
+    assert ingest_resolved_merges(path, store=store) == 0
     assert path.read_text() == before
 
 
-def test_a_config_that_fails_to_load_applies_nothing(kb: Path) -> None:
+def test_a_config_that_fails_to_load_applies_nothing(kb: Path, store: Any) -> None:
     from athenaeum.answers import ingest_answers
     from athenaeum.pending_merges import ingest_resolved_merges
 
@@ -936,16 +938,16 @@ def test_a_config_that_fails_to_load_applies_nothing(kb: Path) -> None:
     pending.write_text(pending.read_text().replace("- [ ]", "- [x]", 1) + "\n**Answer**: yes\n")
     _write_config(kb, "access: [this is: not valid yaml\n")
     before = (merges.read_text(), pending.read_text())
-    assert ingest_resolved_merges(merges) == 0
+    assert ingest_resolved_merges(merges, store=store) == 0
     assert ingest_answers(pending, _store_of(kb)) == 0
     assert (merges.read_text(), pending.read_text()) == before
 
 
-def test_a_single_user_ingest_with_no_config_is_unchanged(kb: Path) -> None:
+def test_a_single_user_ingest_with_no_config_is_unchanged(kb: Path, store: Any) -> None:
     from athenaeum.pending_merges import ingest_resolved_merges
 
     path = _checked_merge_sidecar(kb)
-    assert ingest_resolved_merges(path) == 1
+    assert ingest_resolved_merges(path, store=store) == 1
 
 
 # -- the commands: a corrupt athenaeum.yaml on an install that had an `access:` block ------
