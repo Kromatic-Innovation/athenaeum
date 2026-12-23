@@ -24,12 +24,6 @@ from athenaeum.tiers import (
 )
 
 
-def _kstore(directory: Path) -> Any:
-    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
-    (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
 def _desc_with_members(a: str, b: str, extra: str = "") -> str:
     """Build a description that mimics merge.py's contradictions output."""
     parts = []
@@ -236,7 +230,9 @@ class TestTier4Dedup:
         assert content.count("## [") == 1
         assert "**Also affects**: Beta" in content
 
-    def test_resolved_pair_is_suppressed_not_resurrected(self, tmp_path: Path) -> None:
+    def test_resolved_pair_is_suppressed_not_resurrected(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """Issue athenaeum#198 supersedes the pre-athenaeum#198 athenaeum#157 'resurrection' rule.
 
         Previously (``test_resurrection_creates_new_block``) an archived [x]
@@ -261,7 +257,7 @@ class TestTier4Dedup:
         # Add an answer body so the archive writer is happy.
         text = text.replace("- [x]", "- [x]\n\nresolved by hand\n", 1)
         pending.write_text(text)
-        ingested = ingest_answers(pending, _kstore(raw_root))
+        ingested = ingest_answers(pending, store)
         assert ingested == 1
         # Open file should now be just the header.
         assert "## [" not in pending.read_text()
@@ -438,7 +434,9 @@ class TestTier4DedupAutoApply:
         assert "FIRST rationale" in content
         assert "**Resolver confidence**: 0.93" in content
 
-    def test_also_affects_round_trips_through_ingest(self, tmp_path: Path) -> None:
+    def test_also_affects_round_trips_through_ingest(
+        self, tmp_path: Path, store: Any
+    ) -> None:
         """The **Also affects** line must survive ingest_answers into the
         ``_pending_questions_archive.md`` file (the durable audit trail).
         Raw answer files under ``raw/answers/`` only carry the user-facing
@@ -460,7 +458,7 @@ class TestTier4DedupAutoApply:
         high.proposal = _make_proposal(0.95)
         tier4_escalate([low, high], pending, config=cfg)
 
-        ingested = ingest_answers(pending, _kstore(raw_root))
+        ingested = ingest_answers(pending, store)
         assert ingested == 1
 
         # Archive carries the also-affects line verbatim.

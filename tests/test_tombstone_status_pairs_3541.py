@@ -19,7 +19,6 @@ from athenaeum.pending_merges import (
     revalidate_pending_merges,
     withdraw_pending_merges_for_retired_pages,
 )
-from athenaeum.storage import as_store
 from athenaeum.tombstone_repair import repair_tombstone_pairs, repair_tombstone_status
 from athenaeum.uid_collision_lint import scan_uid_collisions
 from athenaeum.verdict_effects import _rewrite_frontmatter
@@ -139,7 +138,7 @@ def test_close_as_already_merged_makes_no_ruling_and_no_fold(wiki: Path) -> None
     merges = _queue(wiki, [a, b])
     before = {p.name: p.read_text() for p in (a, b)}
     pid = parse_pending_merges(merges)[0].id
-    out = close_proposal_as_already_merged(merges, pid, store=as_store(merges.parent.parent))
+    out = close_proposal_as_already_merged(merges, pid, store=_wiki_store(merges.parent))
     assert out["ok"], out
     assert {p.name: p.read_text() for p in (a, b)} == before  # no fold, no refines/rejected
     assert "merge_rejected_with" not in a.read_text()
@@ -157,13 +156,13 @@ def test_close_as_already_merged_refuses_when_a_source_is_live_or_targets_differ
     for srcs in ([a, live], [a, other]):
         merges = _queue(wiki, srcs)
         pid = parse_pending_merges(merges)[0].id
-        out = close_proposal_as_already_merged(merges, pid, store=as_store(merges.parent.parent))
+        out = close_proposal_as_already_merged(merges, pid, store=_wiki_store(merges.parent))
         assert not out["ok"] and out["error_code"] == "not_already_merged"
         assert [p for p in parse_pending_merges(merges) if not p.resolved]
 
 
 def test_queue_writers_refuse_a_store_that_does_not_hold_the_queue(
-    wiki: Path, tmp_path_factory: pytest.TempPathFactory
+    wiki: Path, tmp_path_factory: pytest.TempPathFactory, open_test_store: Any
 ) -> None:
     """athenaeum#3919: the store must be the one that holds the queue file.
 
@@ -177,7 +176,7 @@ def test_queue_writers_refuse_a_store_that_does_not_hold_the_queue(
     pid = parse_pending_merges(merges)[0].id
     other = tmp_path_factory.mktemp("other-root")
     (other / "wiki").mkdir()
-    foreign = as_store(other)
+    foreign = open_test_store(other)
     with pytest.raises(ValueError, match="does not hold"):
         close_proposal_as_already_merged(merges, pid, store=foreign)
     with pytest.raises(ValueError, match="does not hold"):
@@ -215,7 +214,7 @@ def test_pair_repair_removes_unprefixed_tombstone_and_repoints(wiki: Path) -> No
     assert not res.errors
     assert not bar.exists() and not bar2.exists() and pfx.exists() and pfx2.exists()
     assert _meta(pointer)["folded_into"] == f"{UID_A}-debris"
-    assert scan_uid_collisions(as_store(wiki.parent)).ok
+    assert scan_uid_collisions(_wiki_store(wiki)).ok
 
 
 def test_pair_with_a_live_file_is_reported_not_removed(wiki: Path) -> None:
@@ -235,7 +234,7 @@ def test_genuine_collision_is_never_auto_resolved(wiki: Path) -> None:
     res = repair_tombstone_pairs(_wiki_store(wiki), apply=True)
     assert not res.removed and len(res.unresolved) == 2
     assert all(p.exists() for p in (a, b, c, d))
-    assert not scan_uid_collisions(as_store(wiki.parent)).ok
+    assert not scan_uid_collisions(_wiki_store(wiki)).ok
 
 
 def test_cli_dry_run_exit_codes_and_apply(wiki: Path, capsys: pytest.CaptureFixture[str]) -> None:

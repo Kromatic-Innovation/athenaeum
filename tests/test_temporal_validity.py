@@ -23,7 +23,6 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.models import (
     AutoMemoryFile,
     is_inactive_memory,
@@ -34,7 +33,6 @@ from athenaeum.models import (
     validity_windows_disjoint,
 )
 from athenaeum.search import FTS5Backend, KeywordBackend
-from athenaeum.storage import as_store
 
 PAST = date(2020, 1, 1)
 FUTURE = date(2999, 12, 31)
@@ -335,10 +333,12 @@ def temporal_root(tmp_path: Path) -> Path:
 
 
 class TestDiscoverRoundTripAndFilter:
-    def test_fields_round_trip_into_dataclass(self, temporal_root: Path, content_reader) -> None:
+    def test_fields_round_trip_into_dataclass(
+        self, temporal_root: Path, content_reader, open_test_store
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(storage.as_store(temporal_root), reader=content_reader)
+        files = discover_auto_memory_files(open_test_store(temporal_root), reader=content_reader)
         by_name = {f.path.name: f for f in files}
         valid = by_name["project_valid_target.md"]
         assert valid.valid_from == "2026-01-01"
@@ -349,7 +349,9 @@ class TestDiscoverRoundTripAndFilter:
         assert open_page.valid_from == ""
         assert open_page.valid_until == ""
 
-    def test_discovery_leaves_bytes_unchanged(self, temporal_root: Path, content_reader) -> None:
+    def test_discovery_leaves_bytes_unchanged(
+        self, temporal_root: Path, content_reader, open_test_store
+    ) -> None:
         # Tier0/C1 discovery is read-only: the raw member is byte-for-byte
         # preserved on disk (the round-trip contract).
         from athenaeum.librarian import discover_auto_memory_files
@@ -362,15 +364,17 @@ class TestDiscoverRoundTripAndFilter:
             / "project_valid_target.md"
         )
         before = member.read_bytes()
-        discover_auto_memory_files(storage.as_store(temporal_root), reader=content_reader)
+        discover_auto_memory_files(open_test_store(temporal_root), reader=content_reader)
         assert member.read_bytes() == before
 
-    def test_compile_filter_excludes_expired(self, temporal_root: Path, content_reader) -> None:
+    def test_compile_filter_excludes_expired(
+        self, temporal_root: Path, content_reader, open_test_store
+    ) -> None:
         # Drive the REAL compile filter: the same list comprehension C3 uses
         # in merge.py (``[am for am in files if not am.is_inactive()]``).
         from athenaeum.librarian import discover_auto_memory_files
 
-        files = discover_auto_memory_files(storage.as_store(temporal_root), reader=content_reader)
+        files = discover_auto_memory_files(open_test_store(temporal_root), reader=content_reader)
         active = [am for am in files if not am.is_inactive(as_of=ANCHOR)]
         active_names = {am.name for am in active}
         assert "expired-target" not in active_names
@@ -411,15 +415,17 @@ class TestRealRecallPath:
         return wiki
 
     def test_expired_excluded_from_recall(
-        self, recall_wiki: Path, tmp_path: Path
+        self, recall_wiki: Path, tmp_path: Path, open_test_store
     ) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
         # Only the two non-expired pages should be indexed.
-        count = backend.build_index(as_store(recall_wiki.parent), cache)
+        count = backend.build_index(open_test_store(recall_wiki.parent), cache)
         assert count == 2
 
-        results = backend.query("deployment", cache, n=10, wiki_store=as_store(recall_wiki.parent))
+        results = backend.query(
+            "deployment", cache, n=10, wiki_store=open_test_store(recall_wiki.parent)
+        )
         filenames = {r[0] for r in results}
         assert "expired-deploy.md" not in filenames
         assert "valid-deploy.md" in filenames
@@ -559,41 +565,49 @@ def asof_wiki(tmp_path: Path) -> Path:
 
 class TestFTS5AsOfIndex:
     def test_as_of_rewind_includes_then_live_pages(
-        self, asof_wiki: Path, tmp_path: Path
+        self, asof_wiki: Path, tmp_path: Path, open_test_store
     ) -> None:
         backend = FTS5Backend()
-        cache = tmp_path / "asof-feb"
+        cache = tmp_path.with_name(tmp_path.name + "-asof-feb")
         # As of 2026-02-01 everything is still within its window -> all 3.
-        count = backend.build_index(as_store(asof_wiki.parent), cache, as_of=date(2026, 2, 1))
+        count = backend.build_index(
+            open_test_store(asof_wiki.parent), cache, as_of=date(2026, 2, 1)
+        )
         assert count == 3
         names = {r[0] for r in backend.query("rollout", cache, n=10)}
         assert names == {"early.md", "mid.md", "always.md"}
 
     def test_as_of_between_closes_drops_the_earlier_page(
-        self, asof_wiki: Path, tmp_path: Path
+        self, asof_wiki: Path, tmp_path: Path, open_test_store
     ) -> None:
         backend = FTS5Backend()
-        cache = tmp_path / "asof-apr"
+        cache = tmp_path.with_name(tmp_path.name + "-asof-apr")
         # As of 2026-04-01: ``early`` has expired, ``mid`` is still live.
-        count = backend.build_index(as_store(asof_wiki.parent), cache, as_of=date(2026, 4, 1))
+        count = backend.build_index(
+            open_test_store(asof_wiki.parent), cache, as_of=date(2026, 4, 1)
+        )
         assert count == 2
         names = {r[0] for r in backend.query("rollout", cache, n=10)}
         assert names == {"mid.md", "always.md"}
 
     def test_as_of_after_both_closes_leaves_only_open_page(
-        self, asof_wiki: Path, tmp_path: Path
+        self, asof_wiki: Path, tmp_path: Path, open_test_store
     ) -> None:
         backend = FTS5Backend()
-        cache = tmp_path / "asof-jul"
+        cache = tmp_path.with_name(tmp_path.name + "-asof-jul")
         # As of 2026-07-01 both dated pages are expired — only ``always``.
-        count = backend.build_index(as_store(asof_wiki.parent), cache, as_of=date(2026, 7, 1))
+        count = backend.build_index(
+            open_test_store(asof_wiki.parent), cache, as_of=date(2026, 7, 1)
+        )
         assert count == 1
         names = {r[0] for r in backend.query("rollout", cache, n=10)}
         assert names == {"always.md"}
 
 
 class TestKeywordAsOfQuery:
-    def test_keyword_honors_as_of_at_query_time(self, asof_wiki: Path) -> None:
+    def test_keyword_honors_as_of_at_query_time(
+        self, asof_wiki: Path, open_test_store
+    ) -> None:
         # The keyword backend scans on query, so a single wiki serves every
         # as_of view with no index rebuild.
         backend = KeywordBackend()
@@ -605,7 +619,7 @@ class TestKeywordAsOfQuery:
                 "rollout",
                 cache,
                 n=10,
-                wiki_store=as_store(asof_wiki.parent),
+                wiki_store=open_test_store(asof_wiki.parent),
                 as_of=date(2026, 2, 1),
             )
         }
@@ -617,7 +631,7 @@ class TestKeywordAsOfQuery:
                 "rollout",
                 cache,
                 n=10,
-                wiki_store=as_store(asof_wiki.parent),
+                wiki_store=open_test_store(asof_wiki.parent),
                 as_of=date(2026, 4, 1),
             )
         }

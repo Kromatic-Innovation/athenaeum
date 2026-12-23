@@ -26,7 +26,7 @@ from athenaeum.librarian import (
 from athenaeum.models import RawFile
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import load_entity_index, resolve_store_arg
+from athenaeum.storage import load_entity_index
 from athenaeum.storage.facade import StorageFacade, open_store
 from athenaeum.storage.undo import read_undo, restore_undo
 from tests.storage.facade_support import _store_locations  # noqa: F401
@@ -160,11 +160,9 @@ def test_dedupe_files_canonical_and_absorbed_undo(tmp_path: Path) -> None:
     store, wiki = _open(tmp_path)
     p1, old1 = _person(wiki, "aaaa1111", "Jane Doe", "ap1")
     p2, old2 = _person(wiki, "bbbb2222", "Jane Doe", "ap1")
-    pairs = find_duplicate_persons(resolve_store_arg(wiki, "wiki_root").store)
+    pairs = find_duplicate_persons(store)
     assert len(pairs) == 1
-    report = merge_duplicate_persons(
-        pairs, apply=True, store=resolve_store_arg(wiki, "wiki_root").store
-    )
+    report = merge_duplicate_persons(pairs, apply=True, store=store)
     assert report.merged == 1
     survivors = [p for p in (p1, p2) if p.exists()]
     gone = [p for p in (p1, p2) if not p.exists()]
@@ -191,9 +189,7 @@ def test_resolve_merge_fold_without_git_files_undo(tmp_path: Path) -> None:
         write_kind="fold-into-existing",
     )
     pm_id = parse_pending_merges(merges)[0].id
-    result = resolve_merge(
-        merges, pm_id, "approve", store=resolve_store_arg(wiki, "wiki_root").store
-    )
+    result = resolve_merge(merges, pm_id, "approve", store=store)
     assert result.get("error_code") != "no_git_repo"
     assert result["ok"] is True, result
     assert b"MERGED BODY" in target.read_bytes()

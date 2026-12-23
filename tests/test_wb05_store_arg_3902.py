@@ -46,10 +46,12 @@ def test_build_backfill_report_store_matches_path(store: Any, tmp_path: Path) ->
     assert from_store["scanned"] == 2
 
 
-def test_drift_report_and_config_lines_store_match_path(store: Any, tmp_path: Path) -> None:
+def test_drift_report_and_config_lines_store_match_path(
+    store: Any, tmp_path: Path, open_test_store: Any
+) -> None:
     missing = tmp_path / "absent"
     assert drift_report(store) == drift_report(as_store(tmp_path))
-    assert drift_report(as_store(missing)) == ""
+    assert drift_report(open_test_store(missing)) == ""
     assert _config_lines(store) == _config_lines(as_store(tmp_path))
 
 
