@@ -26,7 +26,6 @@ from athenaeum.cluster_comparator import (
 )
 from athenaeum.comparator import ContentRelation
 from athenaeum.models import AutoMemoryFile, TokenUsage
-from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import page_id_for_path
 
@@ -262,7 +261,7 @@ class TestRunClusterComparatorFewMembers:
 
 class TestRunClusterComparator:
     def test_gate_on_runs_compare_pages_over_every_pair(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         members = [
             _write_am(tmp_path, f"m{i}.md", f"distinct body {i}", content_reader=content_reader)
@@ -276,7 +275,7 @@ class TestRunClusterComparator:
                 client,
                 config=_AUTO_ON,
                 cluster_id="c2",
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=open_test_store(tmp_path),
                 lock=lock,
             )
 
@@ -290,7 +289,9 @@ class TestRunClusterComparator:
             assert outcome.verdict is not None
         assert seen_ids == expected_ids
 
-    def test_outcomes_carry_the_adapter_ids_not_paths(self, tmp_path: Path, content_reader) -> None:
+    def test_outcomes_carry_the_adapter_ids_not_paths(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         a = _write_am(tmp_path, "alpha.md", "text a", content_reader=content_reader)
         b = _write_am(tmp_path, "beta.md", "text b", content_reader=content_reader)
         client = _fake_client(ContentRelation.COMPATIBLE)
@@ -298,7 +299,7 @@ class TestRunClusterComparator:
         with RunLock(tmp_path) as lock:
             result = run_cluster_comparator(
                 [a, b], client, config=_AUTO_ON,
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=open_test_store(tmp_path),
                 lock=lock,
             )
 
@@ -306,7 +307,9 @@ class TestRunClusterComparator:
         id_a, id_b, _outcome = result.outcomes[0]
         assert {id_a, id_b} == {page_id_for_path(a.path), page_id_for_path(b.path)}
 
-    def test_accepts_usage_accumulator_without_error(self, tmp_path: Path, content_reader) -> None:
+    def test_accepts_usage_accumulator_without_error(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         a = _write_am(tmp_path, "alpha.md", "text a", content_reader=content_reader)
         b = _write_am(tmp_path, "beta.md", "text b", content_reader=content_reader)
         client = _fake_client(ContentRelation.COMPATIBLE)
@@ -315,13 +318,15 @@ class TestRunClusterComparator:
         with RunLock(tmp_path) as lock:
             run_cluster_comparator(
                 [a, b], client, config=_AUTO_ON, usage=usage,
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=open_test_store(tmp_path),
                 lock=lock,
             )
         # No exception is the assertion; exact token counts are Gate 2's own
         # contract (tests/test_comparator.py), not this driver's.
 
-    def test_client_none_degrades_without_raising(self, tmp_path: Path, content_reader) -> None:
+    def test_client_none_degrades_without_raising(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         """``compare_pages`` never raises for an unavailable client --
         ``record_comparison`` reports it as ``ok=False`` (Gate 2
         unavailable) rather than a fabricated verdict, and this driver
@@ -333,7 +338,7 @@ class TestRunClusterComparator:
         with RunLock(tmp_path) as lock:
             result = run_cluster_comparator(
                 [a, b], None, config=_AUTO_ON,
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=open_test_store(tmp_path),
                 lock=lock,
             )
 
@@ -367,7 +372,7 @@ class TestClusterComparatorResultToRow:
             "unresolved": [],
         }
 
-    def test_to_row_gate_on_shape(self, tmp_path: Path, content_reader) -> None:
+    def test_to_row_gate_on_shape(self, tmp_path: Path, content_reader, open_test_store) -> None:
         a = _write_am(tmp_path, "alpha.md", "text a", content_reader=content_reader)
         b = _write_am(tmp_path, "beta.md", "text b", content_reader=content_reader)
         client = _fake_client(ContentRelation.COMPATIBLE)
@@ -375,7 +380,7 @@ class TestClusterComparatorResultToRow:
         with RunLock(tmp_path) as lock:
             result = run_cluster_comparator(
                 [a, b], client, config=_AUTO_ON, cluster_id="c4",
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=open_test_store(tmp_path),
                 lock=lock,
             )
         row = result.to_row()
@@ -396,7 +401,7 @@ class TestClusterComparatorResultToRow:
 
 class TestClusterComparatorMemoization:
     def test_same_pair_compared_twice_in_one_run_is_memoized(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """AC4: a cluster-domain pair compared twice in the SAME run (same
         ids, same content) must hit the ``skipped="fresh"`` path the
@@ -418,7 +423,7 @@ class TestClusterComparatorMemoization:
         with RunLock(tmp_path) as lock:
             first = run_cluster_comparator(
                 [a, b], client, config=_AUTO_ON,
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=open_test_store(tmp_path),
                 lock=lock,
             )
             assert len(first.outcomes) == 1
@@ -430,7 +435,7 @@ class TestClusterComparatorMemoization:
 
             second = run_cluster_comparator(
                 [a, b], client, config=_AUTO_ON,
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=open_test_store(tmp_path),
                 lock=lock,
             )
 

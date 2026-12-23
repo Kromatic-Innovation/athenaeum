@@ -35,7 +35,6 @@ from unittest.mock import MagicMock
 from athenaeum.cluster_comparator import planned_pair_count, run_cluster_comparator
 from athenaeum.comparator import ContentRelation
 from athenaeum.models import AutoMemoryFile
-from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 
 _AUTO_ON: dict[str, object] = {"librarian": {}}
@@ -84,6 +83,7 @@ def _fake_client() -> MagicMock:
 def test_run_cluster_comparator_issues_one_gate2_call_per_pair_not_one_per_cluster(
     tmp_path: Path,
     content_reader,
+    open_test_store,
 ) -> None:
     """A 3-member cluster forms C(3, 2) = 3 candidate pairs. If the driver
     batched the whole cluster into a single Gate-2 call (the shape C4's
@@ -111,7 +111,7 @@ def test_run_cluster_comparator_issues_one_gate2_call_per_pair_not_one_per_clust
             client,
             config=_AUTO_ON,
             cluster_id="cluster-1",
-            store=resolve_store_arg(tmp_path, "wiki_root").store,
+            store=open_test_store(tmp_path),
             lock=lock,
         )
 

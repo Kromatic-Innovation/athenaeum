@@ -25,7 +25,6 @@ from athenaeum.comparator import (
     page_from_text,
 )
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import resolve_store_arg
 from athenaeum.supersession import (
     SUPERSESSION_APPLIED,
     SUPERSESSION_QUEUE,
@@ -102,10 +101,6 @@ def _contradiction(passages: list[str] | None = None) -> CompareOutcome:
 NOW = datetime(2026, 7, 1, tzinfo=timezone.utc)
 
 
-def _ws(wiki: Path) -> Any:
-    """The store whose wiki is the folder *wiki* (a detached one over it)."""
-    return resolve_store_arg(wiki, "wiki_root").store
-
 
 def _write_pair(
     wiki: Path, winner: ComparatorPage, loser: ComparatorPage
@@ -121,14 +116,16 @@ def _write_pair(
 class TestVerdictEffectsReachesTheRealSupersession:
     """The seam the two unit suites both stub out."""
 
-    def test_an_auto_supersedable_contradiction_reports_superseded(self, tmp_path: Path) -> None:
+    def test_an_auto_supersedable_contradiction_reports_superseded(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         winner, loser = _pair()
         winner_path, loser_path = _write_pair(tmp_path, winner, loser)
         result = apply_verdict_effect(
             winner,
             loser,
             _contradiction(),
-            store=_ws(tmp_path),
+            store=open_test_store(tmp_path),
             path_a=winner_path,
             path_b=loser_path,
             config=_AUTO_ON,
@@ -140,13 +137,16 @@ class TestVerdictEffectsReachesTheRealSupersession:
         loser_meta, _ = parse_frontmatter(loser_path.read_text(encoding="utf-8"))
         assert loser_meta["superseded_by"] == "winner-page"
         assert winner_path.read_text(encoding="utf-8") == winner.text
-        assert [r["action"] for r in read_supersession_records(_ws(tmp_path))] == ["applied"]
+        records = read_supersession_records(open_test_store(tmp_path))
+        assert [r["action"] for r in records] == ["applied"]
         assert result.details["supersession_available"] is True
         assert result.details["winner_id"] == "winner-page"
         assert result.details["loser_id"] == "loser-page"
         assert result.details["located_passages"] == ["says Y", "says X"]
 
-    def test_the_same_pair_queues_when_auto_supersession_is_off(self, tmp_path: Path) -> None:
+    def test_the_same_pair_queues_when_auto_supersession_is_off(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         # The ONLY difference from the test above is the config switch --
         # which is the whole point of it being a separate switch.
         winner, loser = _pair()
@@ -154,7 +154,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
             winner,
             loser,
             _contradiction(),
-            store=_ws(tmp_path),
+            store=open_test_store(tmp_path),
             config={"librarian": {}},
             now=NOW,
         )
@@ -163,7 +163,7 @@ class TestVerdictEffectsReachesTheRealSupersession:
         assert "auto_supersession_enabled" in result.details["blocked_by"]
 
     def test_a_cross_asserter_peer_conflict_queues_rather_than_picking_a_winner(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         # Neither side declares grants, so authority is EQUAL and route (a)
         # is unavailable -- athenaeum#715: "Equal-authority, uncorroborated,
@@ -171,33 +171,50 @@ class TestVerdictEffectsReachesTheRealSupersession:
         # is never truth."
         winner, loser = _pair(winner_asserter=ALICE, loser_asserter=BOB)
         result = apply_verdict_effect(
-            winner, loser, _contradiction(), store=_ws(tmp_path), config=_AUTO_ON, now=NOW
+            winner,
+            loser,
+            _contradiction(),
+            store=open_test_store(tmp_path),
+            config=_AUTO_ON,
+            now=NOW,
         )
         assert result.action == "queued"
         assert result.details["blocked_by"]
 
     def test_an_unlocated_contradiction_queues_through_the_real_module(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         # The silent-no-op trap, end to end: no located passage means there
         # is no claim to retire, so nothing may be enacted.
         winner, loser = _pair()
         result = apply_verdict_effect(
-            winner, loser, _contradiction([]), store=_ws(tmp_path), config=_AUTO_ON, now=NOW
+            winner,
+            loser,
+            _contradiction([]),
+            store=open_test_store(tmp_path),
+            config=_AUTO_ON,
+            now=NOW,
         )
         assert result.action == "queued"
         assert "located" in result.details["blocked_by"]
 
-    def test_deciding_writes_nothing_to_the_supersession_ledger(self, tmp_path: Path) -> None:
+    def test_deciding_writes_nothing_to_the_supersession_ledger(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         # decide_supersession is read-only; only enact_supersession writes.
         # With no page paths given, apply_verdict_effect cannot enact (it
         # queues), so no "applied" row exists: such a row must always be proof
         # a retirement happened, never a projection of one.
         winner, loser = _pair()
         apply_verdict_effect(
-            winner, loser, _contradiction(), store=_ws(tmp_path), config=_AUTO_ON, now=NOW
+            winner,
+            loser,
+            _contradiction(),
+            store=open_test_store(tmp_path),
+            config=_AUTO_ON,
+            now=NOW,
         )
-        assert read_supersession_records(_ws(tmp_path)) == []
+        assert read_supersession_records(open_test_store(tmp_path)) == []
 
 
 class TestDecisionAgreesWithTheEffectLayer:
@@ -214,19 +231,20 @@ class TestDecisionAgreesWithTheEffectLayer:
         winner_asserter: dict[str, Any],
         loser_asserter: dict[str, Any],
         expected_action: str,
+        open_test_store,
     ) -> None:
         winner, loser = _pair(winner_asserter=winner_asserter, loser_asserter=loser_asserter)
         winner_path, loser_path = _write_pair(tmp_path, winner, loser)
         outcome = _contradiction()
         decision = decide_supersession(
-            winner, loser, outcome, store=_ws(tmp_path), config=_AUTO_ON, now=NOW
+            winner, loser, outcome, store=open_test_store(tmp_path), config=_AUTO_ON, now=NOW
         )
         assert decision.action == expected_action
         result = apply_verdict_effect(
             winner,
             loser,
             outcome,
-            store=_ws(tmp_path),
+            store=open_test_store(tmp_path),
             path_a=winner_path,
             path_b=loser_path,
             config=_AUTO_ON,

@@ -71,7 +71,7 @@ from athenaeum.resolutions import (
     enact_resolution,
     propose_resolution,
 )
-from athenaeum.storage import as_store, load_entity_index
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import tier3_create, tier3_derive_actions, tier3_merge
 
 # ---------------------------------------------------------------------------
@@ -312,6 +312,7 @@ class TestTier3WriteAtomicity:
         self,
         tmp_path: Path,
         content_reader,
+        open_test_store,
     ) -> None:
         """All LLM calls run before any disk write. ``tier3_derive_actions``
         (issue athenaeum#898) makes every call and writes NOTHING itself; the
@@ -392,7 +393,7 @@ class TestTier3WriteAtomicity:
             raw,
             actions,
             index,
-            as_store(wiki.parent),
+            open_test_store(wiki.parent),
             client,
         )
         assert new_entities == []

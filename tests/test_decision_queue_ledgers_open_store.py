@@ -32,8 +32,8 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.storage import as_store
 from athenaeum.storage import facade as facade_mod
+from tests.store_support import scratch_store
 from tests.test_decision_answers import _seed_audit_item, _write_merge, _write_question_block
 from tests.test_decisions_cli import _RAISE_ARGV
 from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
@@ -394,7 +394,8 @@ def test_mcp_review_audit_item_bound(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert result["ok"] is True
     from athenaeum.calibration import read_calibration_ledger
 
-    assert [r for r in read_calibration_ledger(as_store(root)) if r.get("kind") == "review"]
+    with scratch_store(root) as store:
+        assert [r for r in read_calibration_ledger(store) if r.get("kind") == "review"]
     _assert_bound(writes)
 
 
@@ -421,7 +422,10 @@ def test_mcp_negative_control_reaches_the_rows_unbound(
     root = _kb(tmp_path)
     wiki = root / "wiki"
     qid = _write_question_block(wiki / "_pending_questions.md")
-    audit_id = _seed_audit_item(wiki, pid="unbound-proposal")
+    # The seeding store is a real one, so with every owner hidden its own ledger write
+    # would be refused as unbound; seed with the refusal off, outside the recorder.
+    with refusal_off():
+        audit_id = _seed_audit_item(wiki, pid="unbound-proposal")
     server = _server(root)
     with refusal_off(), record_unbound_writes() as writes:
         _call_tool(server, "resolve_question", qid, "Series B.")

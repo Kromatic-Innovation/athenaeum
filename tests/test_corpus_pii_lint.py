@@ -31,6 +31,7 @@ from athenaeum.pii import (
     load_pii_allowlist,
     scan_corpus_pii,
 )
+from tests.store_support import scratch_store
 
 #: Exit code ``storage lint-pii`` returns when it finds inline PII (mirrors the
 #: outbound-lint convention; a "found something" signal distinct from 1).
@@ -838,12 +839,11 @@ class TestLintPiiAllowlistCLI:
         assert rc == EXIT_PII_FOUND
         assert synthetic_alias in capsys.readouterr().out
 
-        # Left on the path form (athenaeum#3919): a store opened over the root for this
-        # one write is still live when the second lint run below resolves its raw/
-        # directory, and the CLI then refuses that path.
-        with RunLock(root) as lock:
+        # The store is closed when the write ends: a store still live over the root
+        # would make the second lint run below refuse the path it resolves.
+        with scratch_store(root) as store, RunLock(root) as lock:
             record_not_pii(
-                storage.resolve_store_arg(wiki_root, "wiki_root").store,
+                store,
                 page_id="auto-example-queue",
                 value=synthetic_alias,
                 verdict_class=CLASS_NOT_PII_ALIAS,

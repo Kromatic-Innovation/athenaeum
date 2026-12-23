@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -40,7 +41,7 @@ from athenaeum.answers import (
 )
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, EntityAction, RawFile
-from athenaeum.storage import as_store, load_entity_index
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     MAX_CONFLICTING_CLAIMS_CHARS,
     attach_contradiction_writeback_copy,
@@ -79,7 +80,7 @@ def _write_page(wiki: Path, filename: str, *, uid: str, name: str, body: str) ->
 
 class TestAttachContradictionWritebackCopy:
     def test_stamps_relative_compiled_page_and_both_claim_sides(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store: Any
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -97,7 +98,7 @@ class TestAttachContradictionWritebackCopy:
         attach_contradiction_writeback_copy(
             esc,
             existing_path=page,
-            store=as_store(wiki.parent),
+            store=open_test_store(wiki.parent),
             observations="Acme pivoted away from fintech.",
             existing_body="Fintech.\n",
         )
@@ -108,7 +109,7 @@ class TestAttachContradictionWritebackCopy:
         # new claim came from even after that file is gone.
         assert "sessions/20260601T120000Z-aabb.md" in esc.conflicting_claims
 
-    def test_bounds_each_side_of_the_copy(self, tmp_path: Path) -> None:
+    def test_bounds_each_side_of_the_copy(self, tmp_path: Path, open_test_store: Any) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         page = _write_page(wiki, "p.md", uid="u1", name="P", body="x\n")
@@ -124,7 +125,7 @@ class TestAttachContradictionWritebackCopy:
         attach_contradiction_writeback_copy(
             esc,
             existing_path=page,
-            store=as_store(wiki.parent),
+            store=open_test_store(wiki.parent),
             observations=huge,
             existing_body=huge,
         )
@@ -135,7 +136,7 @@ class TestAttachContradictionWritebackCopy:
 
 class TestRaiseStoresCopyEndToEnd:
     def test_tier3_merge_escalation_round_trips_through_pending_questions(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store: Any
     ) -> None:
         """The exact shape athenaeum.librarian / athenaeum.batch build: a
         tier3_merge ESCALATE response produces an EscalationItem, the raise
@@ -168,7 +169,7 @@ class TestRaiseStoresCopyEndToEnd:
         attach_contradiction_writeback_copy(
             esc,
             existing_path=page,
-            store=as_store(wiki.parent),
+            store=open_test_store(wiki.parent),
             observations=action.observations,
             existing_body=existing_body,
         )

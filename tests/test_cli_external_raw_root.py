@@ -23,7 +23,6 @@ import pytest
 from athenaeum import claude_code_lifecycle as lc
 from athenaeum._cli_shared import RawRootOutsideStore, _refuse_external_raw_root, raw_root_refusal
 from athenaeum.cli import main
-from athenaeum.storage import as_store
 
 _MESSAGE = "A store owns its raw intake"
 _COMMANDS = ["run", "drain"]
@@ -220,6 +219,7 @@ def test_rebuild_refuses_a_knowledge_raw_path_not_under_raw(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
+    open_test_store,
 ) -> None:
     root, _raw, outside = _layout(tmp_path)
     given = _refused_places(root, outside)[where]
@@ -228,7 +228,7 @@ def test_rebuild_refuses_a_knowledge_raw_path_not_under_raw(
     opts: dict[str, Any] = {"force": False, "session": "", "references_session": ""}
 
     with pytest.raises(RawRootOutsideStore, match=_MESSAGE):
-        lc.Rebuild(store=as_store(root), cache_dir=_cache(tmp_path), **opts)
+        lc.Rebuild(store=open_test_store(root), cache_dir=_cache(tmp_path), **opts)
 
     assert lc.main(["rebuild"]) == 1
     err = capsys.readouterr().err
@@ -278,12 +278,12 @@ def test_session_start_without_the_variable_says_nothing_about_it(
 
 
 def test_rebuild_accepts_a_knowledge_raw_path_inside_raw(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
 ) -> None:
     root, raw, _outside = _layout(tmp_path)
     monkeypatch.setenv("KNOWLEDGE_RAW_PATH", str(raw / "sub"))
     opts: dict[str, Any] = {"force": False, "session": "", "references_session": ""}
 
-    run = lc.Rebuild(store=as_store(root), cache_dir=_cache(tmp_path), **opts)
+    run = lc.Rebuild(store=open_test_store(root), cache_dir=_cache(tmp_path), **opts)
 
     assert run.raw_root == raw / "sub"

@@ -15,16 +15,9 @@ from athenaeum.answers import ingest_answers, parse_pending_questions
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import _run_correction_phase
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import as_store, content_reader_for
+from athenaeum.storage import content_reader_for
 from tests.test_librarian_corrections import _batch, _make_ctx
 
-
-def _kstore(directory: Path) -> Any:
-    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
-    (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
 UID = "person-a"
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 VALUE = "zz-value-sentinel-zz"
@@ -124,13 +117,13 @@ def _tree_text(root: Path) -> str:
     return "\n".join(p.read_text(encoding="utf-8") for p in files if p.is_file())
 
 
-def _answer(tmp_path: Path, config: dict[str, Any], token: str) -> int:
+def _answer(tmp_path: Path, config: dict[str, Any], token: str, store: Any) -> int:
     pending = tmp_path / "wiki" / "_pending_questions.md"
     pending.write_text(
         pending.read_text(encoding="utf-8").replace("- [ ]", "- [x]", 1) + f"\n{token}\n",
         encoding="utf-8",
     )
-    return ingest_answers(pending, _kstore(tmp_path / "raw"), config=config)
+    return ingest_answers(pending, store, config=config)
 
 
 def test_block_carries_a_reference_and_the_value_is_on_the_vault_record(tmp_path: Path) -> None:
@@ -181,7 +174,7 @@ def test_no_rule_gives_the_block_it_always_did(tmp_path: Path) -> None:
 
 
 def test_sentinel_value_and_handle_leave_no_trace(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, open_test_store: Any
 ) -> None:
     caplog.set_level(logging.DEBUG)
     _seed(tmp_path)
@@ -195,14 +188,16 @@ def test_sentinel_value_and_handle_leave_no_trace(
         )
         for target in ({"type": "person", "handle": {"email": HANDLE}}, {"uid": UID})
     }
-    assert _answer(tmp_path, cfg, "reject") == 1
+    assert _answer(tmp_path, cfg, "reject", open_test_store(tmp_path)) == 1
     everything = _tree_text(tmp_path)
     for needle in (VALUE, HANDLE, *ids):
         assert needle not in everything
         assert needle not in caplog.text
 
 
-def test_listing_redacts_by_caller_and_shows_the_value_to_an_allowed_one(tmp_path: Path) -> None:
+def test_listing_redacts_by_caller_and_shows_the_value_to_an_allowed_one(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     _seed(tmp_path)
     _batch_file(tmp_path, {"uid": UID})
     _escalate(tmp_path, _config())
@@ -210,9 +205,9 @@ def test_listing_redacts_by_caller_and_shows_the_value_to_an_allowed_one(tmp_pat
         json.dumps(_config()), encoding="utf-8"
     )  # YAML is a superset of JSON
     wiki = tmp_path / "wiki"
-    hidden = json.dumps(list_pending_decisions(_kstore(wiki)))
+    hidden = json.dumps(list_pending_decisions(open_test_store(wiki.parent)))
     assert VALUE not in hidden and "redacted: current_title" in hidden
-    shown = json.dumps(list_pending_decisions(_kstore(wiki), include_sensitive=True))
+    shown = json.dumps(list_pending_decisions(open_test_store(wiki.parent), include_sensitive=True))
     assert VALUE in shown
     # The stored queue only ever holds the reference.
     assert VALUE not in _tree_text(tmp_path)
@@ -220,12 +215,13 @@ def test_listing_redacts_by_caller_and_shows_the_value_to_an_allowed_one(tmp_pat
 
 def test_ratify_applies_the_stored_value_like_a_clear_block_and_drops_the_entry(
     tmp_path: Path,
+    open_test_store: Any,
 ) -> None:
     _seed(tmp_path)
     _batch_file(tmp_path, {"uid": UID})
     cfg = _config()
     _escalate(tmp_path, cfg)
-    assert _answer(tmp_path, cfg, "ratify") == 1
+    assert _answer(tmp_path, cfg, "ratify", open_test_store(tmp_path)) == 1
     meta, _ = parse_frontmatter((tmp_path / "vault" / f"{UID}.md").read_text(encoding="utf-8"))
     assert meta["current_title"] == VALUE
     assert meta["field_sources"]["current_title"].startswith("user:pending-question:")
@@ -239,24 +235,26 @@ def test_ratify_applies_the_stored_value_like_a_clear_block_and_drops_the_entry(
     _batch_file(clear, {"uid": UID})
     plain = _config(routes=False)
     assert f"Value: {VALUE!r}" in _escalate(clear, plain)
-    assert _answer(clear, plain, "ratify") == 1
+    assert _answer(clear, plain, "ratify", open_test_store(clear)) == 1
     cmeta, _ = parse_frontmatter((clear / "wiki" / "a.md").read_text(encoding="utf-8"))
     assert cmeta["current_title"] == meta["current_title"] == VALUE
     assert cmeta["field_sources"]["current_title"].startswith("user:pending-question:")
 
 
-def test_reject_drops_the_pending_entry(tmp_path: Path) -> None:
+def test_reject_drops_the_pending_entry(tmp_path: Path, open_test_store: Any) -> None:
     _seed(tmp_path)
     _batch_file(tmp_path, {"uid": UID})
     cfg = _config()
     _escalate(tmp_path, cfg)
-    assert _answer(tmp_path, cfg, "reject") == 1
+    assert _answer(tmp_path, cfg, "reject", open_test_store(tmp_path)) == 1
     assert _entries(tmp_path) == {}
     meta, _ = parse_frontmatter((tmp_path / "vault" / f"{UID}.md").read_text(encoding="utf-8"))
     assert meta["current_title"] == "CTO"
 
 
-def test_reject_after_the_rules_moved_still_drops_the_pending_entry(tmp_path: Path) -> None:
+def test_reject_after_the_rules_moved_still_drops_the_pending_entry(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     """athenaeum#3919: with no route for the field any more, the store sweeps the entry
     from each location a rule still names; the caller makes one store call."""
     _seed(tmp_path)
@@ -266,7 +264,7 @@ def test_reject_after_the_rules_moved_still_drops_the_pending_entry(tmp_path: Pa
     assert _entries(tmp_path) != {}
     moved = _config()
     moved["storage"]["routes"] = [{"page_type": "person", "fields": ["emails"], "to": ["vault"]}]
-    assert _answer(tmp_path, moved, "reject") == 1
+    assert _answer(tmp_path, moved, "reject", open_test_store(tmp_path)) == 1
     assert _entries(tmp_path) == {}
 
 
@@ -287,7 +285,9 @@ def test_remove_record_entry_is_idempotent_and_reports_a_change(tmp_path: Path) 
     assert vault_file.read_text(encoding="utf-8") == after
 
 
-def test_an_unreadable_value_holds_the_answer_and_writes_nothing(tmp_path: Path) -> None:
+def test_an_unreadable_value_holds_the_answer_and_writes_nothing(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     _seed(tmp_path)
     _batch_file(tmp_path, {"uid": UID})
     cfg = _config()
@@ -297,16 +297,18 @@ def test_an_unreadable_value_holds_the_answer_and_writes_nothing(tmp_path: Path)
     # Drop the pending entry: the value can no longer be read.
     (ref,) = _entries(tmp_path)
     pii.delete_record_section(
-        as_store(tmp_path), cfg, UID, "pending_corrections", ref, targets=("vault",)
+        open_test_store(tmp_path), cfg, UID, "pending_corrections", ref, targets=("vault",)
     )
     kept = vault_file.read_text(encoding="utf-8")
     assert kept != before
-    _answer(tmp_path, cfg, "ratify")
+    _answer(tmp_path, cfg, "ratify", open_test_store(tmp_path))
     assert vault_file.read_text(encoding="utf-8") == kept
     assert "held" in (tmp_path / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
 
 
-def test_a_block_edited_to_point_at_another_reference_is_held(tmp_path: Path) -> None:
+def test_a_block_edited_to_point_at_another_reference_is_held(
+    tmp_path: Path, open_test_store: Any
+) -> None:
     _seed(tmp_path)
     _batch_file(tmp_path, {"uid": UID})
     cfg = _config()
@@ -331,7 +333,7 @@ def test_a_block_edited_to_point_at_another_reference_is_held(tmp_path: Path) ->
     )
     # Another record's reference on the same entity with a different field is held.
     pii.write_record_section(
-        as_store(tmp_path),
+        open_test_store(tmp_path),
         cfg,
         UID,
         "pending_corrections",

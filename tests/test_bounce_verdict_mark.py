@@ -45,7 +45,7 @@ from athenaeum.librarian import (
 )
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, detect_bounce_verdict_fact
-from athenaeum.storage import as_store, load_entity_index
+from athenaeum.storage import load_entity_index
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -308,7 +308,9 @@ class TestTier0BounceVerdictConformance:
 class TestTier0BounceVerdictMarkEligibility:
     """Every required signal must be present, else ``None`` — falls through."""
 
-    def test_bare_550_stamps_field_onto_existing_page(self, tmp_path: Path, content_reader) -> None:
+    def test_bare_550_stamps_field_onto_existing_page(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         _existing_page(
             wiki,
@@ -323,7 +325,7 @@ class TestTier0BounceVerdictMarkEligibility:
         )
 
         out = tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert out is not None
         entity, changed = out
@@ -335,7 +337,7 @@ class TestTier0BounceVerdictMarkEligibility:
         )
         assert "550" in after_meta.get("bounced", "")
 
-    def test_bare_552_stamps_field(self, tmp_path: Path, content_reader) -> None:
+    def test_bare_552_stamps_field(self, tmp_path: Path, content_reader, open_test_store) -> None:
         wiki = tmp_path / "wiki"
         _existing_page(
             wiki,
@@ -349,12 +351,14 @@ class TestTier0BounceVerdictMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert out is not None
         assert out[1] is True
 
-    def test_allowlisted_verdict_token_stamps_field(self, tmp_path: Path, content_reader) -> None:
+    def test_allowlisted_verdict_token_stamps_field(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         _existing_page(
             wiki,
@@ -368,7 +372,7 @@ class TestTier0BounceVerdictMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert out is not None
         entity, changed = out
@@ -379,7 +383,7 @@ class TestTier0BounceVerdictMarkEligibility:
         assert "MailboxDoesNotExist" in after_meta.get("bounced", "")
 
     def test_transient_smtp_connection_timeout_falls_through_untouched(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         # Transient signals must never get any bounce mark, on either surface.
         wiki = tmp_path / "wiki"
@@ -397,13 +401,15 @@ class TestTier0BounceVerdictMarkEligibility:
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note, content_reader=content_reader)
         assert (
             tier0_bounce_verdict_mark(
-                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+                raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
             )
             is None
         )
         assert page.read_text(encoding="utf-8") == before
 
-    def test_missing_observed_at_falls_through(self, tmp_path: Path, content_reader) -> None:
+    def test_missing_observed_at_falls_through(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         _existing_page(
             wiki,
@@ -418,12 +424,14 @@ class TestTier0BounceVerdictMarkEligibility:
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note, content_reader=content_reader)
         assert (
             tier0_bounce_verdict_mark(
-                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+                raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
             )
             is None
         )
 
-    def test_missing_source_falls_through(self, tmp_path: Path, content_reader) -> None:
+    def test_missing_source_falls_through(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         _existing_page(
             wiki,
@@ -438,25 +446,27 @@ class TestTier0BounceVerdictMarkEligibility:
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note, content_reader=content_reader)
         assert (
             tier0_bounce_verdict_mark(
-                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+                raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
             )
             is None
         )
 
-    def test_ordinary_prose_falls_through(self, tmp_path: Path, content_reader) -> None:
+    def test_ordinary_prose_falls_through(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
         note = "---\nobserved_at: 2026-08-25\nsource: test\n---\n\nAcme raised a Series B.\n"
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note, content_reader=content_reader)
         assert (
             tier0_bounce_verdict_mark(
-                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+                raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
             )
             is None
         )
 
     def test_unmatched_address_declines_and_falls_through(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         # No existing page for this address — this deterministic path only
         # upserts onto an EXISTING page; a brand-new address is left to the
@@ -470,12 +480,14 @@ class TestTier0BounceVerdictMarkEligibility:
         )
         assert (
             tier0_bounce_verdict_mark(
-                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+                raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
             )
             is None
         )
 
-    def test_reseed_already_verdicted_is_noop(self, tmp_path: Path, content_reader) -> None:
+    def test_reseed_already_verdicted_is_noop(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         page = _existing_page(
             wiki,
@@ -491,7 +503,7 @@ class TestTier0BounceVerdictMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert out is not None
         _, changed = out
@@ -500,7 +512,7 @@ class TestTier0BounceVerdictMarkEligibility:
         # never overwritten.
         assert page.read_text(encoding="utf-8") == before
 
-    def test_dry_run_does_not_write(self, tmp_path: Path, content_reader) -> None:
+    def test_dry_run_does_not_write(self, tmp_path: Path, content_reader, open_test_store) -> None:
         wiki = tmp_path / "wiki"
         page = _existing_page(
             wiki,
@@ -515,7 +527,10 @@ class TestTier0BounceVerdictMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent), dry_run=True
+            raw,
+            load_entity_index(wiki, reader=content_reader),
+            open_test_store(wiki.parent),
+            dry_run=True,
         )
         assert out is not None
         assert out[1] is True
@@ -528,7 +543,7 @@ class TestDispatchOrder:
     directly) and end-to-end (``process_one`` dispatches bounce_mark first)."""
 
     def test_standalone_check_declines_an_rfc_conforming_note(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         wiki = tmp_path / "wiki"
         _existing_page(
@@ -544,14 +559,14 @@ class TestDispatchOrder:
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note, content_reader=content_reader)
 
         # tier0_bounce_mark claims it (writes to the PII surface)...
-        pii_fact = tier0_bounce_mark(raw, as_store(wiki.parent), config=EXCLUDED_CONFIG)
+        pii_fact = tier0_bounce_mark(raw, open_test_store(wiki.parent), config=EXCLUDED_CONFIG)
         assert pii_fact is not None
 
         # ...and this branch, called directly on the SAME note, declines it
         # rather than also claiming it — correct in isolation, not merely by
         # dispatch order.
         wiki_upsert = tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert wiki_upsert is None
 
@@ -597,7 +612,9 @@ class TestPiiSurfaceUntouched:
     """Hard constraint: the wiki page is the sole authoring surface for this
     branch — never the PII/excluded contacts surface."""
 
-    def test_never_writes_to_a_non_wiki_path(self, tmp_path: Path, content_reader) -> None:
+    def test_never_writes_to_a_non_wiki_path(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         _existing_page(
             wiki,
@@ -611,12 +628,15 @@ class TestPiiSurfaceUntouched:
             content_reader=content_reader,
         )
         tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert list(wiki.glob("*.md")) == [wiki / "aaaa1111-someone-example-com.md"]
-        assert not (wiki.parent / "excluded").exists()
+        # A real store creates the (empty) surface directory when it is opened;
+        # the mark must leave it with no record in it.
+        excluded = wiki.parent / "excluded"
+        assert not excluded.exists() or not any(excluded.rglob("*"))
         contacts_root = contacts_surface_root(wiki.parent, EXCLUDED_CONFIG)
-        assert not contacts_root.exists()
+        assert not contacts_root.exists() or not any(contacts_root.rglob("*"))
 
 
 class TestProcessOneShortCircuits:

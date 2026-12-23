@@ -14,7 +14,6 @@ import inspect
 from dataclasses import fields
 from datetime import date
 from pathlib import Path
-from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -43,15 +42,8 @@ from athenaeum.comparator import (
     record_comparison,
 )
 from athenaeum.dimensions import DEFAULT_REGISTRY, VALID_TIME, DimensionRegistry
-from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import get_verdict_status, lookup_pair, make_pair_key
-
-
-def _ws(wiki: Path) -> Any:
-    """The store whose wiki is the folder *wiki* (a detached one over it)."""
-
-    return resolve_store_arg(wiki, "wiki_root").store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -368,26 +360,32 @@ class TestAC4CompatibleIsDistinctCoexist:
 
 
 class TestAC5Memoization:
-    def test_fresh_pair_is_not_recompared(self, tmp_path: Path) -> None:
+    def test_fresh_pair_is_not_recompared(self, tmp_path: Path, open_test_store) -> None:
         page_a = _page("alpha", claimed_scope="org-a")
         page_b = _page("beta", claimed_scope="org-b")
         client = _fake_client(_content_payload(ContentRelation.EQUIVALENT))
         lock = RunLock(tmp_path)
         with lock:
-            first = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
+            first = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
             assert first["ok"] is True
             assert first["skipped"] is None
-            second = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
+            second = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
             assert second["skipped"] == "fresh"
             assert second["verdict"] == first["verdict"]
         # Gate 1 settled this pair (disjoint scope) so the client was never
         # called either time — but the key assertion is the SECOND call
         # never re-decides; confirm via the ledger status directly too.
-        status = get_verdict_status(_ws(tmp_path), first["pair"])
+        status = get_verdict_status(open_test_store(tmp_path), first["pair"])
         assert status["decided"] is True
         assert status["fresh"] is True
 
-    def test_outcome_populated_only_on_fresh_decision(self, tmp_path: Path) -> None:
+    def test_outcome_populated_only_on_fresh_decision(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         """Issue athenaeum#715 cut-over: a caller (``athenaeum.wiki_dedupe``) needs the
         full :class:`CompareOutcome` to enact ``apply_verdict_effect`` without a
         second, redundant Gate 2 call. ``outcome`` carries it on a genuine
@@ -399,22 +397,26 @@ class TestAC5Memoization:
         client = MagicMock()
         lock = RunLock(tmp_path)
         with lock:
-            first = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
+            first = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
             assert first["outcome"] is not None
             assert first["outcome"].verdict == first["verdict"]
-            second = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
+            second = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
             assert second["skipped"] == "fresh"
             assert second["outcome"] is None
 
-    def test_fresh_pair_gate2_path_not_recalled(self, tmp_path: Path) -> None:
+    def test_fresh_pair_gate2_path_not_recalled(self, tmp_path: Path, open_test_store) -> None:
         page_a = _page("alpha", body="claim one")
         page_b = _page("beta", body="claim one restated")
         client = _fake_client(_content_payload(ContentRelation.EQUIVALENT))
         lock = RunLock(tmp_path)
         with lock:
-            record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
+            record_comparison(open_test_store(tmp_path), page_a, page_b, client=client, lock=lock)
             assert client.messages.create.call_count == 1
-            record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
+            record_comparison(open_test_store(tmp_path), page_a, page_b, client=client, lock=lock)
             # Memoized — no second LLM call.
             assert client.messages.create.call_count == 1
 
@@ -431,14 +433,16 @@ class TestAC5Memoization:
         outcome = compare_pages(page_a, page_b, client=client)
         assert outcome.comparator_version == COMPARATOR_VERSION_GATE2
 
-    def test_full_basis_written_to_ledger(self, tmp_path: Path) -> None:
+    def test_full_basis_written_to_ledger(self, tmp_path: Path, open_test_store) -> None:
         page_a = _page("alpha", claimed_scope="org-a")
         page_b = _page("beta", claimed_scope="org-b")
         client = MagicMock()
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
-        entry = lookup_pair(_ws(tmp_path), result["pair"])
+            result = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
+        entry = lookup_pair(open_test_store(tmp_path), result["pair"])
         assert entry is not None
         assert entry.basis.content_hashes[0] is not None
         assert entry.basis.content_hashes[1] is not None
@@ -755,7 +759,7 @@ class TestAC10Underdetermined:
         assert "subject" in outcome.missing
 
     def test_underdetermined_creates_no_merge_proposal_or_conflict_flag(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         page_a = _page("alpha", subject="person:alice", body="claim A")
         page_b = _page("beta", body="claim B")
@@ -764,12 +768,18 @@ class TestAC10Underdetermined:
         )
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
+            result = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
         assert result["verdict"] == VERDICT_UNDERDETERMINED
         # Nothing under wiki_root except the ledger directory — no page
         # written, no separate "conflict"/"pending-merge" artifact.
-        created = {p.name for p in tmp_path.iterdir() if not p.name.startswith(".")}
+        # A real store keeps its wiki in ``<root>/wiki`` and creates its (empty)
+        # ``excluded`` surface and ``athenaeum.yaml`` when opened.
+        created = {p.name for p in (tmp_path / "wiki").iterdir() if not p.name.startswith(".")}
         assert created == {"_verdicts"}
+        at_root = {p.name for p in tmp_path.iterdir() if not p.name.startswith(".")}
+        assert at_root <= {"wiki", "excluded", "athenaeum.yaml"}
 
 
 # ---------------------------------------------------------------------------
@@ -778,14 +788,16 @@ class TestAC10Underdetermined:
 
 
 class TestAC11DistinctRecordsSeparator:
-    def test_gate1_disjoint_scope_records_separator(self, tmp_path: Path) -> None:
+    def test_gate1_disjoint_scope_records_separator(self, tmp_path: Path, open_test_store) -> None:
         page_a = _page("alpha", claimed_scope="org-a")
         page_b = _page("beta", claimed_scope="org-b")
         client = MagicMock()
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
-        entry = lookup_pair(_ws(tmp_path), result["pair"])
+            result = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
+        entry = lookup_pair(open_test_store(tmp_path), result["pair"])
         assert entry is not None
         assert entry.verdict == VERDICT_DISTINCT
         assert "scope" in entry.separator
@@ -803,7 +815,7 @@ class TestAC11DistinctRecordsSeparator:
 
 class TestDeclaredRelationshipGate1:
     def test_declared_supersession_records_separator_zero_llm_calls(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         page_a = _declared_page("alpha", name="alpha-memory")
         page_b = _declared_page(
@@ -812,8 +824,10 @@ class TestDeclaredRelationshipGate1:
         client = MagicMock()
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
-        entry = lookup_pair(_ws(tmp_path), result["pair"])
+            result = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
+        entry = lookup_pair(open_test_store(tmp_path), result["pair"])
         assert entry is not None
         assert entry.verdict == VERDICT_DISTINCT
         assert entry.separator == ["declared-supersession"]
@@ -888,7 +902,7 @@ class TestAC12Specialization:
         assert outcome.separator == ["scope"]
         assert outcome.specific_side == "b"  # engineering/backend is the specific side
 
-    def test_specialization_does_not_write_to_pages(self, tmp_path: Path) -> None:
+    def test_specialization_does_not_write_to_pages(self, tmp_path: Path, open_test_store) -> None:
         path_a = tmp_path / "alpha.md"
         path_b = tmp_path / "beta.md"
         path_a.write_text(
@@ -913,7 +927,8 @@ class TestAC12Specialization:
         wiki_root.mkdir()
         lock = RunLock(wiki_root)
         with lock:
-            result = record_comparison(_ws(wiki_root), page_a, page_b, client=client, lock=lock)
+            wiki_store = open_test_store.for_directory(wiki_root).store
+            result = record_comparison(wiki_store, page_a, page_b, client=client, lock=lock)
         assert result["verdict"] == VERDICT_SPECIALIZATION
         assert path_a.read_text(encoding="utf-8") == original_a
         assert path_b.read_text(encoding="utf-8") == original_b
@@ -948,16 +963,24 @@ class TestAC13DuplicateAssumedAndWidened:
         assert not any("body" in n.lower() for n in field_names)
         assert not any("merged" in n.lower() for n in field_names)
 
-    def test_duplicate_does_not_synthesize_or_write_a_merged_page(self, tmp_path: Path) -> None:
+    def test_duplicate_does_not_synthesize_or_write_a_merged_page(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         page_a = _page("alpha", claimed_scope="engineering", body="claim")
         page_b = _page("beta", claimed_scope="engineering", body="claim restated")
         client = _fake_client(_content_payload(ContentRelation.EQUIVALENT))
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
+            result = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
         assert result["verdict"] == VERDICT_DUPLICATE
-        created = {p.name for p in tmp_path.iterdir() if not p.name.startswith(".")}
+        # A real store keeps its wiki in ``<root>/wiki`` and creates its (empty)
+        # ``excluded`` surface and ``athenaeum.yaml`` when opened.
+        created = {p.name for p in (tmp_path / "wiki").iterdir() if not p.name.startswith(".")}
         assert created == {"_verdicts"}
+        at_root = {p.name for p in tmp_path.iterdir() if not p.name.startswith(".")}
+        assert at_root <= {"wiki", "excluded", "athenaeum.yaml"}
 
 
 # ---------------------------------------------------------------------------
@@ -989,7 +1012,9 @@ class TestAC14PredicateInstrumentLoggedOnly:
         assert outcome_coherent.separator == outcome_garbage.separator
         assert outcome_coherent.widened_coords == outcome_garbage.widened_coords
 
-    def test_predicate_instrument_is_stored_in_ledger_basis_verbatim(self, tmp_path: Path) -> None:
+    def test_predicate_instrument_is_stored_in_ledger_basis_verbatim(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         page_a = _page("alpha", claimed_scope="engineering", body="claim")
         page_b = _page("beta", claimed_scope="engineering", body="claim restated")
         client = _fake_client(
@@ -999,8 +1024,10 @@ class TestAC14PredicateInstrumentLoggedOnly:
         )
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
-        entry = lookup_pair(_ws(tmp_path), result["pair"])
+            result = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
+        entry = lookup_pair(open_test_store(tmp_path), result["pair"])
         assert entry is not None
         assert entry.basis.predicate_instrument == ["predicate-A", "predicate-B"]
 
@@ -1031,15 +1058,17 @@ class TestOfflineGate2NeverFabricatesAVerdict:
         assert outcome.verdict is None
         assert outcome.reason == "llm-unavailable"
 
-    def test_no_client_writes_nothing_to_ledger(self, tmp_path: Path) -> None:
+    def test_no_client_writes_nothing_to_ledger(self, tmp_path: Path, open_test_store) -> None:
         page_a = _page("alpha", body="x")
         page_b = _page("beta", body="y")
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(_ws(tmp_path), page_a, page_b, client=None, lock=lock)
+            result = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=None, lock=lock
+            )
         assert result["ok"] is False
         assert result["verdict"] is None
-        assert not (tmp_path / "_verdicts").exists()
+        assert not (tmp_path / "wiki" / "_verdicts").exists()
 
     def test_malformed_json_response_yields_no_verdict_not_a_guess(self) -> None:
         client = _fake_client("not json at all")
@@ -1296,14 +1325,16 @@ class TestGeneralAlgorithmCoverage:
 
 
 class TestErasureClassRefusal:
-    def test_pii_flagged_page_refuses_ledger_write(self, tmp_path: Path) -> None:
+    def test_pii_flagged_page_refuses_ledger_write(self, tmp_path: Path, open_test_store) -> None:
         page_a = _page("alpha", claimed_scope="org-a", body="x")
         page_a.meta["pii"] = True
         page_b = _page("beta", claimed_scope="org-b", body="y")
         client = MagicMock()
         lock = RunLock(tmp_path)
         with lock:
-            result = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
+            result = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
         assert result["ok"] is False
         assert result["reason"] == "erasure_class_refused"
 
@@ -1367,7 +1398,9 @@ class TestAthenaeum2080ProseScope:
         assert outcome.separator == ["scope"]
         assert outcome.comparator_version == COMPARATOR_VERSION_GATE1
 
-    def test_legacy_prose_scope_distinct_is_reopened_not_memoized(self, tmp_path: Path) -> None:
+    def test_legacy_prose_scope_distinct_is_reopened_not_memoized(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         from athenaeum.comparator import LEGACY_COMPARATOR_VERSION_GATE1
         from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry
 
@@ -1376,7 +1409,7 @@ class TestAthenaeum2080ProseScope:
         lock = RunLock(tmp_path)
         with lock:
             append_verdict(
-                _ws(tmp_path),
+                open_test_store(tmp_path),
                 build_verdict_entry(
                     "alpha",
                     "beta",
@@ -1389,23 +1422,27 @@ class TestAthenaeum2080ProseScope:
                 lock=lock,
             )
             client = _fake_client(_content_payload(ContentRelation.EQUIVALENT))
-            rec = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
+            rec = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
             assert rec["skipped"] is None
             assert rec["reopened"] == "legacy-gate1-scope"
             assert rec["verdict"] == VERDICT_DUPLICATE
             # The re-decided verdict is now the live one and memoizes normally.
-            again = record_comparison(_ws(tmp_path), page_a, page_b, client=client, lock=lock)
+            again = record_comparison(
+                open_test_store(tmp_path), page_a, page_b, client=client, lock=lock
+            )
             assert again["skipped"] == "fresh"
             assert client.messages.create.call_count == 1
 
-    def test_other_legacy_gate1_distinct_stays_fresh(self, tmp_path: Path) -> None:
+    def test_other_legacy_gate1_distinct_stays_fresh(self, tmp_path: Path, open_test_store) -> None:
         from athenaeum.comparator import LEGACY_COMPARATOR_VERSION_GATE1
         from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry
 
         lock = RunLock(tmp_path)
         with lock:
             append_verdict(
-                _ws(tmp_path),
+                open_test_store(tmp_path),
                 build_verdict_entry(
                     "alpha",
                     "beta",
@@ -1417,6 +1454,6 @@ class TestAthenaeum2080ProseScope:
                 lock=lock,
             )
             rec = record_comparison(
-                _ws(tmp_path), _page("alpha"), _page("beta"), client=None, lock=lock
+                open_test_store(tmp_path), _page("alpha"), _page("beta"), client=None, lock=lock
             )
             assert rec["skipped"] == "fresh"

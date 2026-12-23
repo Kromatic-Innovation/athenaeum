@@ -20,14 +20,7 @@ from athenaeum.corrections import (
     run_trust_dryrun,
 )
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import as_store, load_entity_index
-
-
-def _rs(path, kind):
-    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
-    from athenaeum import storage
-
-    return storage.resolve_store_arg(path, kind).store
+from athenaeum.storage import load_entity_index
 
 # athenaeum#3170: nothing is private unless declared; these tests declare the contact fields.
 _CF = ["emails", "phones", "former_emails", "alt_emails"]
@@ -68,7 +61,9 @@ def _record(field: str, op: str, value: str) -> dict[str, Any]:
     }
 
 
-def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any], content_reader) -> Any:
+def _apply(
+    root: Path, store: Any, cfg: dict[str, Any], record: dict[str, Any], content_reader
+) -> Any:
     envelope = {
         "record": "batch",
         "schema_version": 1,
@@ -82,7 +77,7 @@ def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any], content_read
         record,
         envelope,
         index=load_entity_index(root / "wiki", reader=content_reader),
-        store=as_store(root),
+        store=store,
         registry_entities=registry,
         config=cfg,
     )
@@ -132,7 +127,7 @@ def test_printed_replacement_includes_builtin_contact_fields() -> None:
 
 
 def test_printed_replacement_reproduces_the_old_routing_byte_for_byte(
-    tmp_path: Path, content_reader
+    tmp_path: Path, content_reader, open_test_store: Any
 ) -> None:
     # The old key's behaviour, spelled out: a routed field lands on the
     # surface record and leaves the page untouched.
@@ -155,8 +150,10 @@ def test_printed_replacement_reproduces_the_old_routing_byte_for_byte(
     }
     pasted = _root(tmp_path / "pasted")
     rec = _record("bounced", "set", "2026-08-06")
-    r_hand = _apply(hand, hand_cfg, rec, content_reader=content_reader)
-    r_pasted = _apply(pasted, _pasted_config(), rec, content_reader=content_reader)
+    r_hand = _apply(hand, open_test_store(hand), hand_cfg, rec, content_reader=content_reader)
+    r_pasted = _apply(
+        pasted, open_test_store(pasted), _pasted_config(), rec, content_reader=content_reader
+    )
     assert r_hand.disposition == r_pasted.disposition == "routed-elsewhere"
     # Same bytes in both trees, and the page is untouched, as under the old key.
     assert _snapshot(hand) == _snapshot(pasted)
@@ -165,7 +162,9 @@ def test_printed_replacement_reproduces_the_old_routing_byte_for_byte(
     assert record["bounced"] == "2026-08-06"
 
 
-def test_default_routes_emails_to_the_separate_location(tmp_path: Path, content_reader) -> None:
+def test_default_routes_emails_to_the_separate_location(
+    tmp_path: Path, content_reader, open_test_store: Any
+) -> None:
     # No corrections table at all: contact fields are kept on the excluded
     # location for every writer, so a correction to `emails` goes there.
     root = _root(tmp_path)
@@ -181,7 +180,11 @@ def test_default_routes_emails_to_the_separate_location(tmp_path: Path, content_
         },
     }
     result = _apply(
-        root, cfg, _record("emails", "add", "alex2@example.org"), content_reader=content_reader
+        root,
+        open_test_store(root),
+        cfg,
+        _record("emails", "add", "alex2@example.org"),
+        content_reader=content_reader,
     )
     assert result.disposition == "routed-elsewhere"
     assert page.read_bytes() == before
@@ -189,11 +192,17 @@ def test_default_routes_emails_to_the_separate_location(tmp_path: Path, content_
     assert "alex2@example.org" in record["emails"]
 
 
-def test_no_separate_location_writes_in_place(tmp_path: Path, content_reader) -> None:
+def test_no_separate_location_writes_in_place(
+    tmp_path: Path, content_reader, open_test_store: Any
+) -> None:
     root = _root(tmp_path)
     cfg = {"librarian": {"corrections": {"fields": _fields()}}}
     result = _apply(
-        root, cfg, _record("emails", "add", "alex2@example.org"), content_reader=content_reader
+        root,
+        open_test_store(root),
+        cfg,
+        _record("emails", "add", "alex2@example.org"),
+        content_reader=content_reader,
     )
     assert result.disposition == "applied"
     meta, _ = parse_frontmatter((root / "wiki" / "alex.md").read_text(encoding="utf-8"))
@@ -229,7 +238,9 @@ def _batch_root(tmp_path: Path) -> Path:
     return root
 
 
-def test_run_skips_the_phase_instead_of_refusing(tmp_path: Path, content_reader) -> None:
+def test_run_skips_the_phase_instead_of_refusing(
+    tmp_path: Path, content_reader, open_test_store: Any
+) -> None:
     # athenaeum#3460: the unattended compile path must not raise (that failed every
     # scheduled compile); it skips the phase, reads nothing, writes nothing, and
     # records why. The interactive surfaces below still refuse.
@@ -238,9 +249,9 @@ def test_run_skips_the_phase_instead_of_refusing(tmp_path: Path, content_reader)
     batch = root / "raw" / "delivery-monitor" / "20260806T140211Z-9f3ac1d2.jsonl"
     batch_before = batch.read_bytes()
     summary = run_correction_phase(
-        raw_store=_rs(root / "raw", "raw_root"),
-        wiki_store=_rs(root / "wiki", "wiki_root"),
-        knowledge_store=_rs(root, "knowledge_root"),
+        raw_store=open_test_store.for_directory(root / "raw").store,
+        wiki_store=open_test_store.for_directory(root / "wiki").store,
+        knowledge_store=open_test_store(root),
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=_old_config(),
         escalate_one=lambda _r, _o: False,
@@ -253,14 +264,14 @@ def test_run_skips_the_phase_instead_of_refusing(tmp_path: Path, content_reader)
 
 
 def test_run_skip_logs_one_warning_with_the_replacement(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader, open_test_store: Any
 ) -> None:
     root = _batch_root(tmp_path)
     with caplog.at_level("WARNING", logger="athenaeum.corrections"):
         run_correction_phase(
-            raw_store=_rs(root / "raw", "raw_root"),
-            wiki_store=_rs(root / "wiki", "wiki_root"),
-            knowledge_store=_rs(root, "knowledge_root"),
+            raw_store=open_test_store.for_directory(root / "raw").store,
+            wiki_store=open_test_store.for_directory(root / "wiki").store,
+            knowledge_store=open_test_store(root),
             index=load_entity_index(root / "wiki", reader=content_reader),
             config=_old_config(),
             escalate_one=lambda _r, _o: False,
@@ -270,20 +281,23 @@ def test_run_skip_logs_one_warning_with_the_replacement(
     assert "emails" in text and "alt_emails" in text and "bounced" in text
 
 
-def test_trust_dryrun_refuses_too(tmp_path: Path) -> None:
+def test_trust_dryrun_refuses_too(tmp_path: Path, open_test_store: Any) -> None:
     root = _batch_root(tmp_path)
     with pytest.raises(RemovedCorrectionsConfigError):
         run_trust_dryrun(
-            store=as_store(root), config=_old_config(),
+            store=open_test_store(root),
+            config=_old_config(),
         )
 
 
-def test_run_with_replacement_config_applies(tmp_path: Path, content_reader) -> None:
+def test_run_with_replacement_config_applies(
+    tmp_path: Path, content_reader, open_test_store: Any
+) -> None:
     root = _batch_root(tmp_path)
     summary = run_correction_phase(
-        raw_store=_rs(root / "raw", "raw_root"),
-        wiki_store=_rs(root / "wiki", "wiki_root"),
-        knowledge_store=_rs(root, "knowledge_root"),
+        raw_store=open_test_store.for_directory(root / "raw").store,
+        wiki_store=open_test_store.for_directory(root / "wiki").store,
+        knowledge_store=open_test_store(root),
         index=load_entity_index(root / "wiki", reader=content_reader),
         config=_pasted_config(),
         escalate_one=lambda _r, _o: False,

@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -32,13 +31,6 @@ from tests.test_decision_answers import _write_short_name_escalated_block
 from tests.test_relevance_classify import _close_stores, _store_at  # noqa: F401  (autouse fixture)
 from tests.test_relevance_gate import _seed
 
-
-def _kstore(directory: Path) -> Any:
-    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
-    (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
 TYPES = {"person", "company"}
 TAGS = {"active", "personal", "personal/travel"}
 
@@ -305,7 +297,7 @@ def test_dismiss_archives_the_parked_observation_without_attaching(
     assert page.read_text() == before  # nothing attached anywhere
     text = pending.read_text()
     assert "- [x]" in text and "dismissed (out of scope)" in text and "agent governance" in text
-    assert ingest_answers(pending, _kstore(raw), client=None, config=None) == 1
+    assert ingest_answers(pending, store, client=None, config=None) == 1
     archive = (wiki / "_pending_questions_archive.md").read_text()
     assert "repo foo is in family bar." in archive
     assert "short_name_escalated" not in pending.read_text()

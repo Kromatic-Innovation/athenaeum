@@ -26,10 +26,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.storage import as_store
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage.runlock import RunLock
 from tests import unbound_writes
+from tests.store_support import scratch_store
 from tests.unbound_writes import record_unbound_writes
 
 _GROUP = (
@@ -338,7 +338,6 @@ def test_librarian_phase_flags_a_queued_contradiction_bound(tmp_path: Path) -> N
 
 
 def test_cli_wiki_pages_enacts_a_supersession_bound(tmp_path: Path) -> None:
-    from athenaeum.storage import resolve_store_arg
     from athenaeum.supersession import read_supersession_records
 
     root = _knowledge(tmp_path)
@@ -349,9 +348,8 @@ def test_cli_wiki_pages_enacts_a_supersession_bound(tmp_path: Path) -> None:
         assert _cli_wiki_pages(root, _client("conflicting", _CONTRADICTION)) == 0
     _assert_opened_by(opened, ("_cmd_curate.py", "_cmd_dedupe_wiki_pages"))
     assert "superseded_by" in loser.read_text("utf-8")  # enact_supersession: put
-    assert [r["action"] for r in read_supersession_records(
-            resolve_store_arg(root / "wiki", "wiki_root").store
-        )] == ["applied"]
+    with scratch_store(root) as store:
+        assert [r["action"] for r in read_supersession_records(store)] == ["applied"]
     _assert_bound(writes)
 
 
@@ -376,7 +374,8 @@ def test_cli_wiki_pages_logs_the_reasoning_tier_decision_bound(tmp_path: Path) -
     with record_unbound_writes() as writes, _store_openings() as opened:
         assert _cli_wiki_pages(root, _client("equivalent")) == 0
     _assert_opened_by(opened, ("_cmd_curate.py", "_cmd_dedupe_wiki_pages"))
-    log = default_reasoning_tier_log_path(as_store(root))
+    with scratch_store(root) as store:
+        log = default_reasoning_tier_log_path(store)
     assert log.is_file() and log.read_text("utf-8").strip()  # _append_jsonl_line: append
     _assert_bound(writes)
 
@@ -390,6 +389,7 @@ def test_librarian_phase_logs_the_reasoning_tier_decision_bound(tmp_path: Path) 
     with record_unbound_writes() as writes, _store_openings() as opened:
         _librarian_phase(root, _client("equivalent"), _T1_ON)
     _assert_opened_by(opened, ("librarian.py", "_run_wiki_dedup_phase"))
-    log = default_reasoning_tier_log_path(as_store(root))
+    with scratch_store(root) as store:
+        log = default_reasoning_tier_log_path(store)
     assert log.is_file() and log.read_text("utf-8").strip()  # _append_jsonl_line: append
     _assert_bound(writes)

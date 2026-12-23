@@ -48,7 +48,6 @@ from athenaeum.bounce_contract import (
 from athenaeum.cli import main as cli_main
 from athenaeum.librarian import tier0_bounce_mark
 from athenaeum.models import RawFile
-from athenaeum.storage import as_store
 
 CONTRACT_DOC = (
     Path(__file__).resolve().parents[1]
@@ -244,7 +243,7 @@ class TestGateAgreement:
 
     @pytest.mark.parametrize("name", sorted(ALL_FIXTURES))
     def test_check_verdict_matches_the_gate(
-        self, name: str, tmp_path: Path, content_reader
+        self, name: str, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         note = ALL_FIXTURES[name]
         wiki = tmp_path / "wiki"
@@ -253,7 +252,7 @@ class TestGateAgreement:
         check = check_tier0_bounce_conformance(note)
         fact = tier0_bounce_mark(
             self._raw(tmp_path, name, note, content_reader=content_reader),
-            as_store(wiki.parent),
+            open_test_store(wiki.parent),
             dry_run=True,
         )
 
@@ -265,7 +264,7 @@ class TestGateAgreement:
             assert check.diagnostic == fact.diagnostic
 
     def test_the_gate_still_writes_the_mark_for_a_conforming_note(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         # Guards the other half of the refactor: the check decides, the gate
         # still marks. A check that agreed with a gate that had stopped
@@ -278,7 +277,7 @@ class TestGateAgreement:
 
         fact = tier0_bounce_mark(
             self._raw(tmp_path, "conforming", CONFORMING, content_reader=content_reader),
-            as_store(wiki.parent),
+            open_test_store(wiki.parent),
             config=config,
         )
 

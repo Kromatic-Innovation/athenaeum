@@ -41,7 +41,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.contradictions import ContradictionResult
 from athenaeum.librarian import (
     _stamp_unclassified_claim_kinds,
@@ -222,7 +221,7 @@ class TestAC2NeverOverwritesAuthorSupplied:
 
 class TestAC3RoundTripIntegration:
     def test_entity_schema_stamp_round_trips_through_tier0(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """Entity-schema sibling path: raw file -> stamp -> tier0_passthrough
         -> compiled wiki page frontmatter -> parse_claim_kind reads it back.
@@ -263,7 +262,7 @@ class TestAC3RoundTripIntegration:
             reader=content_reader,
         )
         index = load_entity_index(wiki_root, reader=content_reader)
-        wiki_res = storage.resolve_store_arg(wiki_root, "wiki_root")
+        wiki_res = open_test_store.for_directory(wiki_root)
         entity = tier0_passthrough(
             rf_after_stamp,
             index,

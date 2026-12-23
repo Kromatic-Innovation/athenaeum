@@ -45,7 +45,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.config import _DEFAULT_EPHEMERAL_SCOPES
 from athenaeum.decay_bucket import (
     DECAY_BUCKET_SYSTEM,
@@ -417,7 +416,7 @@ class TestAC4OutOfVocabularyLabel:
 
 class TestAC5LibrarianCallSite:
     def test_stamps_unbucketed_auto_memory_file_and_sets_am_bucket(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         auto = _seed_auto_memory_root(knowledge_root)
@@ -429,7 +428,7 @@ class TestAC5LibrarianCallSite:
             body="The staging deploy is waiting on CI.",
         )
 
-        files = discover_auto_memory_files(storage.as_store(knowledge_root), reader=content_reader)
+        files = discover_auto_memory_files(open_test_store(knowledge_root), reader=content_reader)
         assert files[0].bucket == ""  # nothing written it yet — that is the bug
 
         client = _client('{"bucket": "daily"}')
@@ -444,11 +443,13 @@ class TestAC5LibrarianCallSite:
 
         # A fresh discovery pass (the NEXT run) reads the stamp back.
         rediscovered = discover_auto_memory_files(
-            storage.as_store(knowledge_root), reader=content_reader
+            open_test_store(knowledge_root), reader=content_reader
         )
         assert rediscovered[0].bucket == "daily"
 
-    def test_noop_when_client_is_none(self, tmp_path: Path, content_reader) -> None:
+    def test_noop_when_client_is_none(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         knowledge_root = tmp_path / "knowledge"
         auto = _seed_auto_memory_root(knowledge_root)
         scope = _scope_dir(auto, tmp_path)
@@ -457,7 +458,7 @@ class TestAC5LibrarianCallSite:
         )
         before = path.read_bytes()
 
-        files = discover_auto_memory_files(storage.as_store(knowledge_root), reader=content_reader)
+        files = discover_auto_memory_files(open_test_store(knowledge_root), reader=content_reader)
         _stamp_unbucketed_auto_memory(files, None, None, None)
 
         assert files[0].bucket == ""
@@ -469,7 +470,7 @@ class TestAC5LibrarianCallSite:
         client.messages.create.assert_not_called()
 
     def test_author_supplied_bucket_is_never_overwritten(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         auto = _seed_auto_memory_root(knowledge_root)
@@ -482,7 +483,7 @@ class TestAC5LibrarianCallSite:
             bucket="durable",
         )
 
-        files = discover_auto_memory_files(storage.as_store(knowledge_root), reader=content_reader)
+        files = discover_auto_memory_files(open_test_store(knowledge_root), reader=content_reader)
         assert files[0].bucket == "durable"
 
         client = _client('{"bucket": "daily"}')

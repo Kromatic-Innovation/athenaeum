@@ -19,7 +19,6 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock
 
-from athenaeum import storage
 from athenaeum.claim_kind import classify_claim_kind, stamp_claim_kind
 from athenaeum.librarian import tier0_passthrough
 from athenaeum.models import (
@@ -193,7 +192,9 @@ class TestStampClaimKindConflict:
 
 
 class TestClaimKindRoundTrip:
-    def test_tier0_passthrough_preserves_claim_kind(self, tmp_path: Path, content_reader) -> None:
+    def test_tier0_passthrough_preserves_claim_kind(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
         raw = tmp_path / "raw.md"
@@ -218,7 +219,7 @@ class TestClaimKindRoundTrip:
             reader=content_reader,
         )
         index = load_entity_index(wiki_root, reader=content_reader)
-        wiki_res = storage.resolve_store_arg(wiki_root, "wiki_root")
+        wiki_res = open_test_store.for_directory(wiki_root)
         entity = tier0_passthrough(
             rf,
             index,

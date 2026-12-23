@@ -32,7 +32,6 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
-from athenaeum import storage
 from athenaeum.config import resolve_decay_horizon_days
 from athenaeum.intake import discover_auto_memory_files
 from athenaeum.mcp_server import (
@@ -57,7 +56,6 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.rules import CorrectionSpec, build_correction_record
-from athenaeum.storage import as_store, resolve_store_arg
 
 # ---------------------------------------------------------------------------
 # AC1 (boundary primitives): coerce_bucket / parse_bucket
@@ -112,22 +110,28 @@ class TestAutoMemoryFileBucket:
             "\n".join(lines), encoding="utf-8"
         )
 
-    def test_bucket_propagates_from_frontmatter(self, tmp_path: Path, content_reader) -> None:
+    def test_bucket_propagates_from_frontmatter(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         self._write_member(tmp_path, bucket="daily")
-        files = discover_auto_memory_files(storage.as_store(tmp_path), reader=content_reader)
+        files = discover_auto_memory_files(open_test_store(tmp_path), reader=content_reader)
         assert len(files) == 1
         assert files[0].bucket == "daily"
 
-    def test_unset_bucket_is_empty_string(self, tmp_path: Path, content_reader) -> None:
+    def test_unset_bucket_is_empty_string(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         self._write_member(tmp_path, bucket=None)
-        files = discover_auto_memory_files(storage.as_store(tmp_path), reader=content_reader)
+        files = discover_auto_memory_files(open_test_store(tmp_path), reader=content_reader)
         assert len(files) == 1
         assert files[0].bucket == ""
 
-    def test_invalid_on_disk_bucket_fails_open(self, tmp_path: Path, content_reader) -> None:
+    def test_invalid_on_disk_bucket_fails_open(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         # A hand-edited/corrupted bucket must not crash discovery.
         self._write_member(tmp_path, bucket="monthly")
-        files = discover_auto_memory_files(storage.as_store(tmp_path), reader=content_reader)
+        files = discover_auto_memory_files(open_test_store(tmp_path), reader=content_reader)
         assert len(files) == 1
         assert files[0].bucket == ""
 
@@ -277,7 +281,9 @@ class TestCorrectionsBucketApply:
         rec.update(overrides)
         return rec
 
-    def test_bucket_applied_on_correction(self, tmp_path: Path, content_reader) -> None:
+    def test_bucket_applied_on_correction(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         from athenaeum.corrections import process_correction_record
         from athenaeum.storage import load_entity_index
 
@@ -290,14 +296,16 @@ class TestCorrectionsBucketApply:
             self._record(bucket="daily"),
             _correction_envelope(),
             index=index,
-            store=as_store(tmp_path),
+            store=open_test_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )
         assert result.disposition == "applied"
         assert "bucket: daily" in page.read_text()
 
-    def test_invalid_bucket_raises_tier(self, tmp_path: Path, content_reader) -> None:
+    def test_invalid_bucket_raises_tier(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         from athenaeum.corrections import process_correction_record
         from athenaeum.storage import load_entity_index
 
@@ -308,7 +316,7 @@ class TestCorrectionsBucketApply:
             self._record(bucket="monthly"),
             _correction_envelope(),
             index=index,
-            store=as_store(tmp_path),
+            store=open_test_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )
@@ -316,7 +324,7 @@ class TestCorrectionsBucketApply:
         assert "bucket" in result.reason
 
     def test_valid_until_suggestion_fills_absent_bound(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         from athenaeum.corrections import process_correction_record
         from athenaeum.storage import load_entity_index
@@ -330,7 +338,7 @@ class TestCorrectionsBucketApply:
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),
             index=index,
-            store=as_store(tmp_path),
+            store=open_test_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )
@@ -338,7 +346,7 @@ class TestCorrectionsBucketApply:
         assert "valid_until: '2026-08-20'" in page.read_text()
 
     def test_valid_until_suggestion_never_overrides_explicit(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         from athenaeum.corrections import process_correction_record
         from athenaeum.storage import load_entity_index
@@ -359,7 +367,7 @@ class TestCorrectionsBucketApply:
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),
             index=index,
-            store=as_store(tmp_path),
+            store=open_test_store(tmp_path),
             registry_entities={},
             config=self._fields_config(),
         )
@@ -507,18 +515,18 @@ class TestReorderHitsByCurrency:
         lines += ["---", "", f"Body for {name}."]
         (wiki / f"{name}.md").write_text("\n".join(lines), encoding="utf-8")
 
-    def test_reorders_expired_daily_to_the_end(self, tmp_path: Path) -> None:
+    def test_reorders_expired_daily_to_the_end(self, tmp_path: Path, open_test_store) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         self._write(wiki, "stale", bucket="daily", valid_until="2020-01-01")
         self._write(wiki, "fresh", bucket=None, valid_until=None)
         hits = [("stale.md", "stale", 5.0), ("fresh.md", "fresh", 1.0)]
         reordered = _reorder_hits_by_currency(
-            hits, store=resolve_store_arg(wiki, "wiki_root").store, indexed_roots=[]
+            hits, store=open_test_store.for_directory(wiki).store, indexed_roots=[]
         )
         assert [h[0] for h in reordered] == ["fresh.md", "stale.md"]
 
-    def test_no_bucket_anywhere_is_a_no_op(self, tmp_path: Path) -> None:
+    def test_no_bucket_anywhere_is_a_no_op(self, tmp_path: Path, open_test_store) -> None:
         # Compatibility constraint: a corpus with no buckets anywhere must
         # be completely unaffected by the reorder.
         wiki = tmp_path / "wiki"
@@ -527,7 +535,7 @@ class TestReorderHitsByCurrency:
         self._write(wiki, "b", bucket=None, valid_until=None)
         hits = [("a.md", "a", 5.0), ("b.md", "b", 1.0)]
         reordered = _reorder_hits_by_currency(
-            hits, store=resolve_store_arg(wiki, "wiki_root").store, indexed_roots=[]
+            hits, store=open_test_store.for_directory(wiki).store, indexed_roots=[]
         )
         assert reordered == hits
 
@@ -1108,66 +1116,62 @@ class TestDownstreamSwitchOn:
         return wiki_root, page
 
     def test_expired_compiled_page_is_on_the_sweep_kill_list(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         from athenaeum.decay_sweep import build_sweep_report
-        from athenaeum.storage import as_store
-
         wiki_root, page = self._compile_into_wiki(
             tmp_path,
             bucket="daily",
             filename="20260510T120000Z-deadbeef.md",
             content_reader=content_reader,
         )
-        report = build_sweep_report(as_store(wiki_root.parent), as_of=date(2026, 6, 1))
+        report = build_sweep_report(open_test_store(wiki_root.parent), as_of=date(2026, 6, 1))
         assert report.scanned == 1
         assert [c.path for c in report.kill] == [page]
         assert report.kill[0].valid_until == "2026-05-11"
         assert report.retained == []
 
-    def test_unexpired_compiled_page_is_retained(self, tmp_path: Path, content_reader) -> None:
+    def test_unexpired_compiled_page_is_retained(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         from athenaeum.decay_sweep import build_sweep_report
-        from athenaeum.storage import as_store
-
         wiki_root, page = self._compile_into_wiki(
             tmp_path,
             bucket="daily",
             filename="20260510T120000Z-deadbeef.md",
             content_reader=content_reader,
         )
-        report = build_sweep_report(as_store(wiki_root.parent), as_of=date(2026, 5, 11))
+        report = build_sweep_report(open_test_store(wiki_root.parent), as_of=date(2026, 5, 11))
         assert report.kill == []
         assert [p for p, _reason in report.retained] == [page]
 
     def test_durable_compiled_page_is_never_even_scanned(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """Out of scope, asserted: this issue does not widen the sweep's
         daily-only retirement scope."""
         from athenaeum.decay_sweep import build_sweep_report
-        from athenaeum.storage import as_store
-
         wiki_root, _page = self._compile_into_wiki(
             tmp_path,
             bucket="durable",
             filename="20260510T120000Z-deadbeef.md",
             content_reader=content_reader,
         )
-        report = build_sweep_report(as_store(wiki_root.parent), as_of=date(2027, 1, 1))
+        report = build_sweep_report(open_test_store(wiki_root.parent), as_of=date(2027, 1, 1))
         assert report.scanned == 0
         assert report.kill == []
 
-    def test_weekly_compiled_page_is_not_swept(self, tmp_path: Path, content_reader) -> None:
+    def test_weekly_compiled_page_is_not_swept(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         from athenaeum.decay_sweep import build_sweep_report
-        from athenaeum.storage import as_store
-
         wiki_root, _page = self._compile_into_wiki(
             tmp_path,
             bucket="weekly",
             filename="20260510T120000Z-deadbeef.md",
             content_reader=content_reader,
         )
-        report = build_sweep_report(as_store(wiki_root.parent), as_of=date(2027, 1, 1))
+        report = build_sweep_report(open_test_store(wiki_root.parent), as_of=date(2027, 1, 1))
         assert report.scanned == 0
 
     def test_expired_compiled_page_is_deprioritized_for_currency(

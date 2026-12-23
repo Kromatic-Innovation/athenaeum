@@ -47,7 +47,6 @@ from athenaeum.decision_framing import (
     validate_coordinate_payload,
 )
 from athenaeum.decisions import list_pending_decisions
-from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdict_effects import (
     apply_verdict_effect,
@@ -91,13 +90,10 @@ def _seed_underdetermined_coordinate_item(store: Any, lock: RunLock) -> tuple:
     """Build two pages with no ``subject``, ledger an ``underdetermined``
     verdict for them, and queue it as a ``coordinate`` item.
 
-    *store* is an open store, or (as other test files still call it, athenaeum#3919) the
-    wiki directory itself.
+    *store* is an open store.
 
     Returns ``(path_a, path_b, id_a, id_b, pair_key, pq)``.
     """
-    if not hasattr(store, "directory"):
-        store = resolve_store_arg(Path(store), "wiki_root").store
     wiki_root = store.directory("wiki")
     wiki_root.mkdir(parents=True, exist_ok=True)
     path_a = wiki_root / "page-a.md"
@@ -149,8 +145,6 @@ def _seed_two_pair_coordinate_batch(store: Any, lock: RunLock) -> tuple:
     id_c, id_d, pair_key2)], pq)`` -- one ``pq`` covering both pairs. *store* is as in
     :func:`_seed_underdetermined_coordinate_item`.
     """
-    if not hasattr(store, "directory"):
-        store = resolve_store_arg(Path(store), "wiki_root").store
     wiki_root = store.directory("wiki")
     wiki_root.mkdir(parents=True, exist_ok=True)
     sink: list[dict] = []
@@ -173,9 +167,7 @@ def _seed_two_pair_coordinate_batch(store: Any, lock: RunLock) -> tuple:
         assert outcome.verdict == VERDICT_UNDERDETERMINED
         assert outcome.missing == ["subject"]
 
-        record_comparison(
-        resolve_store_arg(store, "wiki_root").store, page_a, page_b, client=client, lock=lock
-    )
+        record_comparison(store, page_a, page_b, client=client, lock=lock)
         effect = apply_verdict_effect(
             page_a,
             page_b,

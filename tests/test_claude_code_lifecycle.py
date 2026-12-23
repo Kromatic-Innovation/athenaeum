@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from athenaeum import claude_code_lifecycle as lc
-from athenaeum.storage import as_store, local, repository
+from athenaeum.storage import local, repository
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -188,8 +188,10 @@ def test_drift_is_silent_outside_a_repository(kroot: Path) -> None:
     assert lc.drift_report(_store(kroot)) == ""
 
 
-def test_drift_is_silent_for_a_missing_store(tmp_path: Path) -> None:
-    assert lc.drift_report(as_store(tmp_path / "absent")) == ""
+def test_drift_is_silent_for_a_store_over_a_new_directory(tmp_path: Path, open_test_store) -> None:
+    # A real store makes its directory when it opens (a detached one over a missing
+    # directory used to stand for "no store"); a store with nothing in it is silent.
+    assert lc.drift_report(open_test_store(tmp_path / "absent")) == ""
 
 
 def test_live_lock_suppresses_the_report(drift_root: Path) -> None:
@@ -343,9 +345,9 @@ def test_sidecar_summary_starts_after_the_third_dash_line(kroot: Path) -> None:
 
 
 def test_sidecar_is_silent_without_a_wiki_or_keywords_or_matches(
-    kroot: Path, tmp_path: Path
+    kroot: Path, tmp_path: Path, open_test_store
 ) -> None:
-    assert lc.sidecar_context("/x/widget", as_store(tmp_path / "no-wiki")) == ""
+    assert lc.sidecar_context("/x/widget", open_test_store(tmp_path / "no-wiki")) == ""
     _page(kroot / "wiki", "a.md", "---\nname: A\n---\nwidget\n")
     assert lc.sidecar_context("/src/lib", _wiki_store(kroot / "wiki")) == ""
     assert lc.sidecar_context("/x/unrelated", _wiki_store(kroot / "wiki")) == ""
@@ -956,12 +958,14 @@ def test_oversized_log_is_rotated_before_the_run_writes(
     assert "rotated rebuild.log (was 22 bytes, max 10)" in _log(cache)
 
 
-def test_athenaeum_entrypoint_resolution(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_athenaeum_entrypoint_resolution(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, open_test_store
+) -> None:
     run = lc.Rebuild(
         force=False,
         session="",
         references_session="",
-        store=as_store(tmp_path),
+        store=open_test_store(tmp_path / "knowledge"),
         cache_dir=tmp_path,
     )
     assert run.athenaeum_argv() == ["athenaeum"]

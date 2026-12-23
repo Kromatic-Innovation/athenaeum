@@ -35,13 +35,6 @@ from athenaeum.intake_audit import (
     find_unclaimed_raw_files,
 )
 
-
-def _rs(path, kind):
-    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
-    from athenaeum import storage
-
-    return storage.resolve_store_arg(path, kind).store
-
 #: The exact shape Claude Code's memory writer emits.
 MEMORY_DOC = """\
 ---
@@ -129,19 +122,12 @@ class TestFrontmatterTypeFallback:
     def test_audit_no_longer_flags_a_now_claimed_file(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/absence-is-not-success.md", MEMORY_DOC)
-        assert (
-            find_unclaimed_raw_files(
-                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
-            )
-            == []
-        )
+        assert find_unclaimed_raw_files(store, store, store=store) == []
 
     def test_audit_still_flags_an_untyped_file(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "auto-memory/repo-a/mystery.md", "no frontmatter here\n")
-        found = find_unclaimed_raw_files(
-            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
-        )
+        found = find_unclaimed_raw_files(store, store, store=store)
         assert [f.reason for f in found] == [REASON_MISSING_NAMING_CONVENTION]
         assert found[0].group_key == "auto-memory/repo-a"
 
@@ -151,29 +137,17 @@ class TestOneLevelDescentNotFlagged:
         # The live-store shape: raw/drive/kromatic-intake/<uid>-<slug>.md
         raw = tmp_path / "raw"
         _write(raw, "drive/kromatic-intake/8d69fdc7-afce.md", "---\n---\nbody\n")
-        assert (
-            find_unclaimed_raw_files(
-                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
-            )
-            == []
-        )
+        assert find_unclaimed_raw_files(store, store, store=store) == []
 
     def test_jsonl_in_source_subdir_is_claimed(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "drive/oep-intake/rows.jsonl", '{"a": 1}\n')
-        assert (
-            find_unclaimed_raw_files(
-                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
-            )
-            == []
-        )
+        assert find_unclaimed_raw_files(store, store, store=store) == []
 
     def test_wrong_extension_in_source_subdir_still_flagged(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, "drive/oep-intake/export.csv", "a,b\n")
-        found = find_unclaimed_raw_files(
-            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
-        )
+        found = find_unclaimed_raw_files(store, store, store=store)
         assert [f.reason for f in found] == [REASON_UNMATCHED_EXTENSION]
         assert found[0].group_key == "drive/oep-intake"
 
@@ -181,9 +155,7 @@ class TestOneLevelDescentNotFlagged:
         # discover_raw_files descends EXACTLY one level, never deeper.
         raw = tmp_path / "raw"
         _write(raw, "drive/oep-intake/nested/deep.md", "---\n---\nbody\n")
-        found = find_unclaimed_raw_files(
-            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
-        )
+        found = find_unclaimed_raw_files(store, store, store=store)
         assert [f.reason for f in found] == [REASON_UNRECOGNISED_SHAPE]
 
 
@@ -192,31 +164,19 @@ class TestLibrarianOwnFilesNotFlagged:
         raw = tmp_path / "raw"
         _write(raw, "_librarian-clusters-20260825T162443Z.jsonl", '{"c": 1}\n')
         _write(raw, "_librarian-clusters.jsonl", '{"c": 1}\n')
-        assert (
-            find_unclaimed_raw_files(
-                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
-            )
-            == []
-        )
+        assert find_unclaimed_raw_files(store, store, store=store) == []
 
     def test_ds_store_ignored_anywhere(self, tmp_path: Path, store) -> None:
         raw = tmp_path / "raw"
         _write(raw, ".DS_Store", "\x00")
         _write(raw, "mural/.DS_Store", "\x00")
-        assert (
-            find_unclaimed_raw_files(
-                _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
-            )
-            == []
-        )
+        assert find_unclaimed_raw_files(store, store, store=store) == []
 
     def test_ordinary_loose_file_at_raw_root_still_flagged(self, tmp_path: Path, store) -> None:
         # Only leading-underscore names are the librarian's own; a genuine
         # stray must still raise.
         raw = tmp_path / "raw"
         _write(raw, "stray-note.md", "body\n")
-        found = find_unclaimed_raw_files(
-            _rs(raw, "raw_root"), _rs(tmp_path, "knowledge_root"), store=store
-        )
+        found = find_unclaimed_raw_files(store, store, store=store)
         assert [f.reason for f in found] == [REASON_UNRECOGNISED_SHAPE]
         assert found[0].group_key == "(raw root)"

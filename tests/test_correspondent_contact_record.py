@@ -55,7 +55,7 @@ from athenaeum.compile_routing import CORRESPONDENT_EMAIL_KEY
 from athenaeum.corrections import resolve_target
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
-from athenaeum.storage import as_store, load_entity_index
+from athenaeum.storage import load_entity_index
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 VALID_TYPES = ["person", "company", "concept", "reference"]
@@ -109,10 +109,8 @@ def _write_page(wiki_root: Path, uid: str, *, name: str) -> Path:
     return path
 
 
-def _write_record(
-    knowledge: Path, filename: str, *, uid: str | None, emails: list[str]
-) -> Path:
-    root = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+def _write_record(store: object, filename: str, *, uid: str | None, emails: list[str]) -> Path:
+    root = pii.contacts_surface_root(store, EXCLUDED_CONFIG)
     root.mkdir(parents=True, exist_ok=True)
     listed = "".join(f"  - {address}\n" for address in emails)
     uid_line = f"uid: {uid}\n" if uid is not None else ""
@@ -177,9 +175,11 @@ class TestMaskContactAddress:
 
 class TestWritePrimitive:
     def test_mints_a_record_carrying_the_uid_and_the_address(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
-        contacts = pii.contacts_surface_root(as_store(tmp_path / "knowledge"), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(
+            open_test_store(tmp_path / "knowledge"), EXCLUDED_CONFIG
+        )
         written = pii.record_observed_contact_value(
             contacts,
             _ADDRESS,
@@ -199,8 +199,10 @@ class TestWritePrimitive:
         assert entry["source"] == "voltaire/summary.md"
         assert entry["observed_at"] == _OBSERVED_AT
 
-    def test_re_observation_is_byte_identical(self, tmp_path: Path) -> None:
-        contacts = pii.contacts_surface_root(as_store(tmp_path / "knowledge"), EXCLUDED_CONFIG)
+    def test_re_observation_is_byte_identical(self, tmp_path: Path, open_test_store) -> None:
+        contacts = pii.contacts_surface_root(
+            open_test_store(tmp_path / "knowledge"), EXCLUDED_CONFIG
+        )
         kwargs: dict[str, object] = {
             "uid": "uid-dana",
             "name": _DISPLAY,
@@ -215,13 +217,13 @@ class TestWritePrimitive:
         assert again.path.read_text(encoding="utf-8") == before
 
     def test_classifies_onto_the_existing_record_of_the_same_uid(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         knowledge = tmp_path / "knowledge"
         existing = _write_record(
-            knowledge, "dana-contact.md", uid="uid-dana", emails=[_ADDRESS]
+            open_test_store(knowledge), "dana-contact.md", uid="uid-dana", emails=[_ADDRESS]
         )
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         written = pii.record_observed_contact_value(
             contacts,
             _ADDRESS,
@@ -236,13 +238,18 @@ class TestWritePrimitive:
         assert pii.resolve_contact_records(contacts, _ADDRESS) == [existing]
         assert _classification_for(existing, _ADDRESS) is not None
 
-    def test_declines_an_address_owned_by_another_entity(self, tmp_path: Path) -> None:
+    def test_declines_an_address_owned_by_another_entity(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         knowledge = tmp_path / "knowledge"
         other = _write_record(
-            knowledge, "other-contact.md", uid="uid-someone-else", emails=[_ADDRESS]
+            open_test_store(knowledge),
+            "other-contact.md",
+            uid="uid-someone-else",
+            emails=[_ADDRESS],
         )
         before = other.read_text(encoding="utf-8")
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         written = pii.record_observed_contact_value(
             contacts,
             _ADDRESS,
@@ -257,13 +264,13 @@ class TestWritePrimitive:
         assert pii.resolve_contact_records(contacts, _ADDRESS) == [other]
         assert other.read_text(encoding="utf-8") == before
 
-    def test_declines_a_record_that_names_no_entity(self, tmp_path: Path) -> None:
+    def test_declines_a_record_that_names_no_entity(self, tmp_path: Path, open_test_store) -> None:
         knowledge = tmp_path / "knowledge"
         unowned = _write_record(
-            knowledge, "unowned-contact.md", uid=None, emails=[_ADDRESS]
+            open_test_store(knowledge), "unowned-contact.md", uid=None, emails=[_ADDRESS]
         )
         before = unowned.read_text(encoding="utf-8")
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         written = pii.record_observed_contact_value(
             contacts,
             _ADDRESS,
@@ -281,9 +288,11 @@ class TestWritePrimitive:
         [("", "uid-dana"), ("   ", "uid-dana"), (_ADDRESS, ""), (_ADDRESS, "  ")],
     )
     def test_blank_input_is_a_no_op(
-        self, tmp_path: Path, address: str, uid: str
+        self, tmp_path: Path, address: str, uid: str, open_test_store
     ) -> None:
-        contacts = pii.contacts_surface_root(as_store(tmp_path / "knowledge"), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(
+            open_test_store(tmp_path / "knowledge"), EXCLUDED_CONFIG
+        )
         written = pii.record_observed_contact_value(
             contacts,
             address,
@@ -386,7 +395,7 @@ class TestAttributionSeamWiring:
     mode."""
 
     def test_observe_mode_is_unchanged_and_logs_a_pass(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
@@ -398,7 +407,7 @@ class TestAttributionSeamWiring:
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
         created = result.created[0]  # type: ignore[attr-defined]
 
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         records = pii.resolve_contact_records(contacts, _ADDRESS)
         assert len(records) == 1  # exactly the same shape TestProseCompileRecordsTheAddress asserts
         assert pii.uid_on_record(records[0]) == created.uid
@@ -415,7 +424,7 @@ class TestAttributionSeamWiring:
         assert all(_ADDRESS not in json.dumps(r) for r in rows)  # no value in the log
 
     def test_d1_narrow_is_enforced_and_parked_non_shadow(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
@@ -426,7 +435,7 @@ class TestAttributionSeamWiring:
         )
         # The write primitive was never even called: no mint, no classify.
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         assert pii.resolve_contact_records(contacts, "noreply@example.org") == []
 
         suspects = list((contacts / "_attribution" / "suspects").glob("*.md"))
@@ -459,7 +468,7 @@ class TestEnforceModeWithholdsASuspectValue:
     pre-athenaeum#2220 (``TestAttributionSeamWiring``) behaviour."""
 
     def test_enforce_mode_withholds_and_parks_non_shadow(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
@@ -471,7 +480,7 @@ class TestEnforceModeWithholdsASuspectValue:
         )
         # The write primitive was never called under enforce: no mint.
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(as_store(knowledge), _ENFORCE_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), _ENFORCE_CONFIG)
         assert pii.resolve_contact_records(contacts, _ROLE_ADDRESS) == []
 
         suspects = list((contacts / "_attribution" / "suspects").glob("*.md"))
@@ -482,7 +491,7 @@ class TestEnforceModeWithholdsASuspectValue:
         assert "D1-role" in meta["checks"]
 
     def test_observe_mode_is_byte_identical_to_pre_2220_behaviour(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
@@ -496,7 +505,7 @@ class TestEnforceModeWithholdsASuspectValue:
         # D1-narrow) never blocked the write before this issue.
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
         created = result.created[0]  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(as_store(knowledge), _OBSERVE_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), _OBSERVE_CONFIG)
         records = pii.resolve_contact_records(contacts, _ROLE_ADDRESS)
         assert len(records) == 1
         assert pii.uid_on_record(records[0]) == created.uid
@@ -510,7 +519,7 @@ class TestEnforceModeWithholdsASuspectValue:
 
 class TestProseCompileRecordsTheAddress:
     def test_address_lands_on_the_excluded_record_with_provenance(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
@@ -523,7 +532,7 @@ class TestProseCompileRecordsTheAddress:
         created = result.created[0]  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
 
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         records = pii.resolve_contact_records(contacts, _ADDRESS)
         assert len(records) == 1, "exactly one contact record for the address"
         record = records[0]
@@ -555,7 +564,7 @@ class TestProseCompileRecordsTheAddress:
             assert _ADDRESS not in other.read_text(encoding="utf-8")
 
     def test_a_note_naming_no_correspondent_records_nothing(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         plain = "---\nobserved_at: 2026-09-30\n---\n\nA note about tiered pricing.\n"
         knowledge, result = _compile(
@@ -566,11 +575,11 @@ class TestProseCompileRecordsTheAddress:
             content_reader=content_reader,
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         assert not contacts.exists() or list(contacts.rglob("*.md")) == []
 
     def test_a_created_company_page_never_gets_the_address(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         """An email address identifies a person; a company page must not carry one."""
         company = ClassifiedEntity(
@@ -590,13 +599,13 @@ class TestProseCompileRecordsTheAddress:
             content_reader=content_reader,
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         assert not contacts.exists() or list(contacts.rglob("*.md")) == []
 
 
 class TestLaterCorrectionResolves:
     def test_email_keyed_correction_resolves_at_tier_0_to_the_created_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         """AC2 — the defect this issue exists to close, asserted end to end.
 
@@ -618,13 +627,13 @@ class TestLaterCorrectionResolves:
             {"type": "person", "handle": {"email": _ADDRESS}},
             index=load_entity_index(knowledge / "wiki", reader=content_reader),
             registry_entities={},
-            store=as_store(knowledge),
+            store=open_test_store(knowledge),
             config=dict(EXCLUDED_CONFIG),
         )
         assert resolved == page_path
 
     def test_resolution_is_case_insensitive_on_the_address(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
@@ -638,7 +647,7 @@ class TestLaterCorrectionResolves:
             {"type": "person", "handle": {"email": _ADDRESS.upper()}},
             index=load_entity_index(knowledge / "wiki", reader=content_reader),
             registry_entities={},
-            store=as_store(knowledge),
+            store=open_test_store(knowledge),
             config=dict(EXCLUDED_CONFIG),
         )
         assert resolved == page_path
@@ -660,12 +669,15 @@ class TestResolvedCorrespondentRecordsNothing:
     """
 
     def test_writes_nothing_and_does_not_escalate(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         knowledge = tmp_path / "knowledge"
         _write_page(knowledge / "wiki", "uid-incumbent", name="Robin Vance")
         other = _write_record(
-            knowledge, "incumbent-contact.md", uid="uid-incumbent", emails=[_ADDRESS]
+            open_test_store(knowledge),
+            "incumbent-contact.md",
+            uid="uid-incumbent",
+            emails=[_ADDRESS],
         )
         before = other.read_text(encoding="utf-8")
 
@@ -680,7 +692,7 @@ class TestResolvedCorrespondentRecordsNothing:
 
         # Nothing new was recorded, and the incumbent's own record is
         # byte-identical to before the compile ran.
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         assert pii.resolve_contact_records(contacts, _ADDRESS) == [other]
         assert other.read_text(encoding="utf-8") == before
 
@@ -692,7 +704,7 @@ class TestResolvedCorrespondentRecordsNothing:
 
 class TestAmbiguityIsPreserved:
     def test_address_tied_to_an_orphan_uid_writes_nothing_and_escalates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         """AC3 — the OBSERVED_CONTACT_OTHER_ENTITY decline still escalates.
 
@@ -711,7 +723,7 @@ class TestAmbiguityIsPreserved:
         """
         knowledge = tmp_path / "knowledge"
         other = _write_record(
-            knowledge, "orphan-contact.md", uid="uid-ghost", emails=[_ADDRESS]
+            open_test_store(knowledge), "orphan-contact.md", uid="uid-ghost", emails=[_ADDRESS]
         )
         before = other.read_text(encoding="utf-8")
 
@@ -724,7 +736,7 @@ class TestAmbiguityIsPreserved:
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
 
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         assert pii.resolve_contact_records(contacts, _ADDRESS) == [other]
         assert other.read_text(encoding="utf-8") == before
 
@@ -737,7 +749,7 @@ class TestAmbiguityIsPreserved:
             assert _ADDRESS not in item.entity_name
 
     def test_several_created_people_and_no_name_match_declines(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
@@ -748,7 +760,7 @@ class TestAmbiguityIsPreserved:
         )
         assert len(result.created) == 2  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         assert not contacts.exists() or list(contacts.rglob("*.md")) == []
         assert any(
             "cannot tell which one" in item.description
@@ -756,7 +768,7 @@ class TestAmbiguityIsPreserved:
         )
 
     def test_several_created_people_with_a_name_match_picks_the_correspondent(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
@@ -768,13 +780,13 @@ class TestAmbiguityIsPreserved:
         assert len(result.created) == 2  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
         dana = next(e for e in result.created if e.name == _DISPLAY)  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         records = pii.resolve_contact_records(contacts, _ADDRESS)
         assert len(records) == 1
         assert pii.uid_on_record(records[0]) == dana.uid
 
     def test_address_on_a_record_naming_no_entity_declines_and_escalates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         """The address is known, but nothing on the surface says whose it is.
 
@@ -784,7 +796,7 @@ class TestAmbiguityIsPreserved:
         """
         knowledge = tmp_path / "knowledge"
         unowned = _write_record(
-            knowledge, "unowned-contact.md", uid=None, emails=[_ADDRESS]
+            open_test_store(knowledge), "unowned-contact.md", uid=None, emails=[_ADDRESS]
         )
         before = unowned.read_text(encoding="utf-8")
 
@@ -797,7 +809,7 @@ class TestAmbiguityIsPreserved:
         )
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
         assert unowned.read_text(encoding="utf-8") == before
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         assert pii.resolve_contact_records(contacts, _ADDRESS) == [unowned]
         assert any(
             "no record says whose it is" in item.description
@@ -843,7 +855,7 @@ class TestNameRequiredWhenPresent:
     """
 
     def test_one_created_page_that_matches_is_recorded(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         knowledge, result = _compile(
             tmp_path,
@@ -854,13 +866,13 @@ class TestNameRequiredWhenPresent:
         )
         assert len(result.created) == 1  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         records = pii.resolve_contact_records(contacts, _ADDRESS)
         assert len(records) == 1
         assert pii.uid_on_record(records[0]) == result.created[0].uid  # type: ignore[attr-defined]
 
     def test_one_created_page_that_does_not_match_declines_and_escalates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         """The note names ``Dana Quill``; the only created page is someone else."""
         knowledge, result = _compile(
@@ -872,7 +884,7 @@ class TestNameRequiredWhenPresent:
         )
         assert len(result.created) == 1  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         assert not contacts.exists() or list(contacts.rglob("*.md")) == []
         escalated = result.escalated  # type: ignore[attr-defined]
         assert any(
@@ -904,7 +916,7 @@ class TestNoNameLocalPartMatchEndToEnd:
         assert result.correspondent_contacts_recorded == 1  # type: ignore[attr-defined]
 
     def test_non_matching_local_part_declines_and_escalates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         """No correspondent_name; the one created page is someone else
         entirely, so the local part cannot name-match it."""
@@ -917,7 +929,7 @@ class TestNoNameLocalPartMatchEndToEnd:
         )
         assert len(result.created) == 1  # type: ignore[attr-defined]
         assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-        contacts = pii.contacts_surface_root(as_store(knowledge), EXCLUDED_CONFIG)
+        contacts = pii.contacts_surface_root(open_test_store(knowledge), EXCLUDED_CONFIG)
         assert not contacts.exists() or list(contacts.rglob("*.md")) == []
         escalated = result.escalated  # type: ignore[attr-defined]
         assert any(
@@ -1022,10 +1034,12 @@ class TestMaskedEscalationsNeverLeakTheAddress:
         assert _ADDRESS not in rendered
 
     def test_other_entity_decline_masks_the_address(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         knowledge = tmp_path / "knowledge"
-        _write_record(knowledge, "orphan-contact.md", uid="uid-ghost", emails=[_ADDRESS])
+        _write_record(
+            open_test_store(knowledge), "orphan-contact.md", uid="uid-ghost", emails=[_ADDRESS]
+        )
 
         _, result = _compile(
             tmp_path,
@@ -1060,7 +1074,7 @@ class TestTypeSpecificDiscardRule:
 
     @pytest.mark.parametrize("page_exists", [False, True])
     def test_discard_rule_writes_no_record(
-        self, tmp_path: Path, content_reader, page_exists: bool
+        self, tmp_path: Path, content_reader, page_exists: bool, open_test_store
     ) -> None:
         from athenaeum.librarian import _record_correspondent_contact
         from athenaeum.models import ProcessingResult, WikiEntity
@@ -1090,7 +1104,7 @@ class TestTypeSpecificDiscardRule:
                 index=load_entity_index(wiki, reader=content_reader),
                 config=config,
                 excluded_index=None,
-                store=as_store(knowledge),
+                store=open_test_store(knowledge),
             )
         assert result.correspondent_contacts_recorded == 0
         written = [p for p in knowledge.rglob("*.md") if p.name.startswith("contact-")]

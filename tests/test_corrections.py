@@ -44,7 +44,6 @@ from athenaeum.corrections import (
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.rules import CorrectionSpec, build_correction_record
 from athenaeum.storage import (
-    as_store,
     content_reader_for,
     facade_for,
     has_raw_hold,
@@ -53,13 +52,6 @@ from athenaeum.storage import (
 from athenaeum.transcript_receipts import ReceiptEntry, ledger_dir
 from athenaeum.trust_graph import TrustGraphConfigError, parse_edge
 from tests.reader_support import reader_over
-
-
-def _rs(path, kind):
-    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
-    from athenaeum import storage
-
-    return storage.resolve_store_arg(path, kind).store
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -2312,7 +2304,7 @@ class TestSensitivityRoutingUsageClass:
         return load_entity_index(wiki, reader=content_reader), {}, tmp_path / "excluded"
 
     def test_correction_carries_a_class_agrees_with_classify_contact_value(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         index, registry, excluded_root = self._setup(tmp_path, content_reader=content_reader)
         result = process_correction_record(
@@ -2351,7 +2343,7 @@ class TestSensitivityRoutingUsageClass:
         # And readable through `read_entity`, filterable by usage_classes,
         # exactly as a directly-classified value is.
         read = pii.read_entity(
-            as_store(tmp_path),
+            open_test_store(tmp_path),
             self._config(),
             "person-alex",
             surface_class=pii.surface_class_for_page_class("person", self._config()),
@@ -2364,7 +2356,7 @@ class TestSensitivityRoutingUsageClass:
         assert read.classifications["alt_emails"][0].usage_class == pii.USAGE_CLASS_OBSERVED
 
     def test_correction_without_a_class_stays_unclassified(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         index, registry, excluded_root = self._setup(tmp_path, content_reader=content_reader)
         result = process_correction_record(
@@ -2390,7 +2382,7 @@ class TestSensitivityRoutingUsageClass:
         assert classification.outreach_eligible is False
 
         read = pii.read_entity(
-            as_store(tmp_path),
+            open_test_store(tmp_path),
             self._config(),
             "person-alex",
             surface_class=pii.surface_class_for_page_class("person", self._config()),
@@ -2731,7 +2723,7 @@ class TestStorageConflicts:
         assert "some-value" not in page.read_text()
 
     def test_parked_store_edit_merges_a_row_parked_meanwhile(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store: Any
     ) -> None:
         from athenaeum import corrections
         from athenaeum.corrections import PARKED_CORRECTIONS_FILENAME, _update_parked_corrections
@@ -2754,14 +2746,14 @@ class TestStorageConflicts:
             rows["kept"]["attempts"] = 1
 
         _race_on_put(monkeypatch, corrections, other_writer)
-        _update_parked_corrections(_rs(wiki, "wiki_root"), edit)
+        _update_parked_corrections(open_test_store.for_directory(wiki).store, edit)
         assert json.loads(store_path.read_text()) == {
             "kept": {"attempts": 1},
             "parked-meanwhile": {"attempts": 0},
         }
 
     def test_parked_store_that_never_settles_raises(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store: Any
     ) -> None:
         from athenaeum import corrections
         from athenaeum.corrections import PARKED_CORRECTIONS_FILENAME, _update_parked_corrections
@@ -2780,7 +2772,7 @@ class TestStorageConflicts:
         _race_on_put(monkeypatch, corrections, other_writer)
         with pytest.raises(ConflictError):
             _update_parked_corrections(
-                _rs(wiki, "wiki_root"), lambda rows: rows.setdefault("added", {})
+                open_test_store.for_directory(wiki).store, lambda rows: rows.setdefault("added", {})
             )
         assert len(count) == 5
         assert "added" not in json.loads(store_path.read_text())
@@ -2866,7 +2858,7 @@ class TestLedgerDenominator:
 
 class TestFallthroughHandoff:
     def test_malformed_records_reach_ordinary_intake_via_handoff(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         wiki = tmp_path / "wiki"
         raw = tmp_path / "raw" / "graph-writer"
@@ -2904,8 +2896,8 @@ class TestFallthroughHandoff:
         handoff_path = write_correction_handoff(
             outcome,
             raised,
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            knowledge_store=open_test_store(tmp_path),
         )
         assert handoff_path.exists()
         text = handoff_path.read_text()
@@ -3047,7 +3039,12 @@ class TestRetireHeldBatch:
     def _assert_undone_never_committed(self, root: Path, batch_bytes: bytes) -> None:
         """The batch is gone, its undo copy holds its bytes, and no commit names it."""
         entries = self._undo_entries()
-        assert len(entries) == 1 and entries[0].read_bytes().endswith(batch_bytes)
+        copies = [e for e in entries if e.read_bytes().endswith(batch_bytes)]
+        assert len(copies) == 1
+        # A real store also files an undo copy of every page the correction replaced;
+        # a detached store filed none. Those are the only other entries.
+        for other in (e for e in entries if e not in copies):
+            assert b"/wiki/" in other.read_bytes().split(b"\n", 1)[0]
         history = self._history(root)
         assert "retired" not in history and "provenance" not in history
 
@@ -3122,7 +3119,7 @@ class TestRetireHeldBatch:
         assert "retired" in self._history(root)
 
     def test_run_correction_phase_removes_an_unscreenable_held_batch_with_an_undo_copy(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store: Any
     ) -> None:
         """With the raw hold on in the run's config, a batch that cannot be screened
         without being processed is applied, then copied to the undo area and removed:
@@ -3167,9 +3164,9 @@ class TestRetireHeldBatch:
         raw_screening.install_raw_hold(config, root)
         assert has_raw_hold(root)
         summary = run_correction_phase(
-            raw_store=_rs(root / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(root, "knowledge_root"),
+            raw_store=open_test_store.for_directory(root / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(root),
             index=load_entity_index(wiki, reader=reader_over(root)),
             config=config,
             escalate_one=lambda result, outcome: False,
@@ -3185,7 +3182,7 @@ class TestRetireHeldBatch:
 
 
 class TestFindCorrectionBatches:
-    def test_finds_valid_batches_fifo(self, tmp_path: Path) -> None:
+    def test_finds_valid_batches_fifo(self, tmp_path: Path, open_test_store: Any) -> None:
         raw = tmp_path / "raw"
         (raw / "a").mkdir(parents=True)
         (raw / "b").mkdir(parents=True)
@@ -3193,16 +3190,16 @@ class TestFindCorrectionBatches:
         env2 = _envelope(batch_id="2", submitter="b")
         (raw / "a" / "20260806T030000Z-11111111.jsonl").write_text(json.dumps(env1) + "\n")
         (raw / "b" / "20260806T020000Z-22222222.jsonl").write_text(json.dumps(env2) + "\n")
-        found = find_correction_batches(as_store(tmp_path))
+        found = find_correction_batches(open_test_store(tmp_path))
         assert len(found) == 2
         # FIFO by filename -- the earlier timestamp comes first.
         assert found[0][0].name == "20260806T020000Z-22222222.jsonl"
 
-    def test_malformed_batch_not_returned(self, tmp_path: Path) -> None:
+    def test_malformed_batch_not_returned(self, tmp_path: Path, open_test_store: Any) -> None:
         raw = tmp_path / "raw"
         (raw / "a").mkdir(parents=True)
         (raw / "a" / "20260806T030000Z-11111111.jsonl").write_text("not json\n")
-        found = find_correction_batches(as_store(tmp_path))
+        found = find_correction_batches(open_test_store(tmp_path))
         assert found == []
 
 
@@ -3244,7 +3241,7 @@ class TestVolumeBounds:
         return True
 
     def test_over_max_records_per_batch_deferred_whole(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
@@ -3281,9 +3278,9 @@ class TestVolumeBounds:
             }
         }
         summary = run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
@@ -3293,7 +3290,9 @@ class TestVolumeBounds:
         assert batch.exists()  # untouched, not deferred/mangled
         assert not (wiki / "_corrections_applied.jsonl").exists()
 
-    def test_over_max_batch_bytes_deferred_whole(self, tmp_path: Path, content_reader) -> None:
+    def test_over_max_batch_bytes_deferred_whole(
+        self, tmp_path: Path, content_reader, open_test_store: Any
+    ) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
         raw = tmp_path / "raw" / "graph-writer"
@@ -3324,9 +3323,9 @@ class TestVolumeBounds:
             }
         }
         summary = run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
@@ -3336,7 +3335,7 @@ class TestVolumeBounds:
         assert batch.exists()
 
     def test_over_max_records_per_run_carries_second_batch(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         # issue athenaeum#978 (S3): retirement now refuses against a store
         # that is not versioned rather than falling back to a silent
@@ -3386,9 +3385,9 @@ class TestVolumeBounds:
             }
         }
         summary = run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
@@ -3416,9 +3415,9 @@ class TestVolumeBounds:
 
 
 def _write_contact_record(
-    knowledge_root: Path, config: dict, filename: str, *, uid: str, emails: list[str]
+    store: Any, config: dict, filename: str, *, uid: str, emails: list[str]
 ) -> Path:
-    root = pii.contacts_surface_root(as_store(knowledge_root), config)
+    root = pii.contacts_surface_root(store, config)
     root.mkdir(parents=True, exist_ok=True)
     listed = "".join(f"  - {address}\n" for address in emails)
     path = root / filename
@@ -3457,7 +3456,7 @@ class TestEmailKeyedApply:
         }
 
     def test_email_keyed_correction_applies_with_no_handoff(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         _git_init(tmp_path)
         wiki = tmp_path / "wiki"
@@ -3466,7 +3465,7 @@ class TestEmailKeyedApply:
         )
         config = self._config()
         _write_contact_record(
-            tmp_path,
+            open_test_store(tmp_path),
             config,
             "corr-1-contact.md",
             uid="corr-1",
@@ -3499,9 +3498,9 @@ class TestEmailKeyedApply:
             raise AssertionError("no record in this batch should escalate/raise a tier")
 
         summary = run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=_fail_escalate,
@@ -3542,7 +3541,7 @@ class TestEmailHandleRaisedReasonInHandoff:
         }
 
     def test_orphan_uid_reason_is_specific_not_generic(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -3553,7 +3552,7 @@ class TestEmailHandleRaisedReasonInHandoff:
         # problem its own comment says must be named, not folded into the
         # generic zero-match wording.
         _write_contact_record(
-            tmp_path,
+            open_test_store(tmp_path),
             config,
             "orphan-contact.md",
             uid="ghost-uid",
@@ -3655,7 +3654,7 @@ class TestParkedEmailNoMatchCorrections:
         }
 
     def test_no_match_correction_is_parked_not_handed_off(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         _git_init(tmp_path)
         wiki = tmp_path / "wiki"
@@ -3676,9 +3675,9 @@ class TestParkedEmailNoMatchCorrections:
         )
 
         summary = run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3691,7 +3690,7 @@ class TestParkedEmailNoMatchCorrections:
         # The batch is terminal once the parked store owns the record.
         assert not batch.exists()
 
-        store = load_parked_corrections(_rs(wiki, "wiki_root"))
+        store = load_parked_corrections(open_test_store.for_directory(wiki).store)
         assert len(store) == 1
         row = next(iter(store.values()))
         assert row["source"] == "email:msg-1"
@@ -3705,7 +3704,7 @@ class TestParkedEmailNoMatchCorrections:
         assert "path" not in row
 
     def test_parked_resolves_on_later_run_once_handle_exists(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         _git_init(tmp_path)
         wiki = tmp_path / "wiki"
@@ -3725,15 +3724,15 @@ class TestParkedEmailNoMatchCorrections:
             )
         )
         run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
         )
-        assert len(load_parked_corrections(_rs(wiki, "wiki_root"))) == 1
+        assert len(load_parked_corrections(open_test_store.for_directory(wiki).store)) == 1
 
         # The sibling writer creates BOTH a person page and a contact
         # record for this correspondent between runs -- with only the
@@ -3743,13 +3742,17 @@ class TestParkedEmailNoMatchCorrections:
             wiki, "corr-7.md", {"uid": "corr-7", "type": "person", "name": "Correspondent"}
         )
         _write_contact_record(
-            tmp_path, config, "corr-7-contact.md", uid="corr-7", emails=["later@example.net"]
+            open_test_store(tmp_path),
+            config,
+            "corr-7-contact.md",
+            uid="corr-7",
+            emails=["later@example.net"],
         )
 
         summary = run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3763,10 +3766,10 @@ class TestParkedEmailNoMatchCorrections:
         # something re-derived on the retry pass.
         assert "2026-08-06T03:00:00Z" in written
         assert "email:msg-7" in written
-        assert load_parked_corrections(_rs(wiki, "wiki_root")) == {}
+        assert load_parked_corrections(open_test_store.for_directory(wiki).store) == {}
 
     def test_parked_expires_after_retry_days_and_hands_off(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         _git_init(tmp_path)
         wiki = tmp_path / "wiki"
@@ -3786,20 +3789,20 @@ class TestParkedEmailNoMatchCorrections:
             )
         )
         run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
         )
-        assert len(load_parked_corrections(_rs(wiki, "wiki_root"))) == 1
+        assert len(load_parked_corrections(open_test_store.for_directory(wiki).store)) == 1
 
         summary = run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -3807,7 +3810,7 @@ class TestParkedEmailNoMatchCorrections:
         )
 
         assert summary["dispositions"].get("raised-tier") == 1
-        assert load_parked_corrections(_rs(wiki, "wiki_root")) == {}
+        assert load_parked_corrections(open_test_store.for_directory(wiki).store) == {}
         handoffs = list(raw.glob("*.md"))
         assert len(handoffs) == 1
         text = handoffs[0].read_text()
@@ -3816,7 +3819,7 @@ class TestParkedEmailNoMatchCorrections:
         assert "email:msg-9" in text  # original source preserved, unredacted
 
     def test_resubmitting_while_parked_does_not_duplicate(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         _git_init(tmp_path)
         wiki = tmp_path / "wiki"
@@ -3833,15 +3836,15 @@ class TestParkedEmailNoMatchCorrections:
         batch1 = raw / "20260806T030000Z-1a2b3c4d.jsonl"
         batch1.write_text(_corrections_batch(record, submitter="voltaire"))
         run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
         )
-        store_after_first = load_parked_corrections(_rs(wiki, "wiki_root"))
+        store_after_first = load_parked_corrections(open_test_store.for_directory(wiki).store)
         assert len(store_after_first) == 1
         row_id = next(iter(store_after_first))
         first_seen = store_after_first[row_id]["first_seen"]
@@ -3857,21 +3860,21 @@ class TestParkedEmailNoMatchCorrections:
             )
         )
         run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 7),
         )
 
-        store_after_second = load_parked_corrections(_rs(wiki, "wiki_root"))
+        store_after_second = load_parked_corrections(open_test_store.for_directory(wiki).store)
         assert len(store_after_second) == 1  # not duplicated
         assert store_after_second[row_id]["first_seen"] == first_seen  # not reset
 
     def test_expired_handoff_is_recorded_raised_tier_and_not_duplicated(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         """Regression for a Sentry finding on PR#1989 (athenaeum#1988): the
         expiry-handoff branch of `retry_parked_corrections` wrote the
@@ -3900,31 +3903,31 @@ class TestParkedEmailNoMatchCorrections:
             )
         )
         run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 8, 6),
         )
-        store = load_parked_corrections(_rs(wiki, "wiki_root"))
+        store = load_parked_corrections(open_test_store.for_directory(wiki).store)
         assert len(store) == 1
         correction_id = next(iter(store))
         batch_id = store[correction_id]["batch_id"]
 
         # First phase run past the retry window -- expires and hands off.
         summary = run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
             now=date(2026, 9, 6),
         )
         assert summary["dispositions"].get("raised-tier") == 1
-        assert load_parked_corrections(_rs(wiki, "wiki_root")) == {}
+        assert load_parked_corrections(open_test_store.for_directory(wiki).store) == {}
         assert len(list(raw.glob("*.md"))) == 1
 
         # The bug's exact signature: the handoff must be recorded under
@@ -3933,14 +3936,14 @@ class TestParkedEmailNoMatchCorrections:
         # said "parked".
         # The parked row keeps the record's original ordinal (0).
         assert store[correction_id]["ordinal"] == 0
-        assert 0 in previously_handed_off_refs(_rs(wiki, "wiki_root"), batch_id)
+        assert 0 in previously_handed_off_refs(open_test_store.for_directory(wiki).store, batch_id)
 
         # Second phase run (the parked row is already gone, exactly as it
         # would be after a clean run) -- must not re-emit a handoff.
         run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda result, outcome: True,
@@ -4243,17 +4246,19 @@ class TestAttributionSeamWiring:
             dry_run=dry_run,
         )
 
-    def test_observe_mode_is_byte_identical_and_logs(self, tmp_path: Path, content_reader) -> None:
+    def test_observe_mode_is_byte_identical_and_logs(
+        self, tmp_path: Path, content_reader, open_test_store: Any
+    ) -> None:
         without_context = self._add(tmp_path, "quinn@example.org")
         assert without_context.disposition == "routed-elsewhere", without_context.reason
         excluded_root = tmp_path / "excluded"
         before = (excluded_root / "person-alex.md").read_text(encoding="utf-8")
 
         tmp_path_2 = tmp_path.parent / (tmp_path.name + "-with-context")
-        context = pii_attribution.build_attribution_context(as_store(tmp_path_2), self._config())
-        with_context = self._add(
-            tmp_path_2, "quinn@example.org", attribution_context=context
+        context = pii_attribution.build_attribution_context(
+            open_test_store(tmp_path_2), self._config()
         )
+        with_context = self._add(tmp_path_2, "quinn@example.org", attribution_context=context)
         assert with_context.disposition == "routed-elsewhere", with_context.reason
         after = (tmp_path_2 / "excluded" / "person-alex.md").read_text(encoding="utf-8")
         assert before == after
@@ -4269,11 +4274,13 @@ class TestAttributionSeamWiring:
             for r in rows
         )
 
-    def test_d1_narrow_is_enforced_as_noop(self, tmp_path: Path, content_reader) -> None:
-        context = pii_attribution.build_attribution_context(as_store(tmp_path), self._config())
-        result = self._add(
-            tmp_path, "noreply@example.org", attribution_context=context
+    def test_d1_narrow_is_enforced_as_noop(
+        self, tmp_path: Path, content_reader, open_test_store: Any
+    ) -> None:
+        context = pii_attribution.build_attribution_context(
+            open_test_store(tmp_path), self._config()
         )
+        result = self._add(tmp_path, "noreply@example.org", attribution_context=context)
         assert result.disposition == "noop"
         assert result.reason == "attribution-non-personal"
         excluded_record = tmp_path / "excluded" / "person-alex.md"
@@ -4288,12 +4295,14 @@ class TestAttributionSeamWiring:
         assert meta["disposition"] == "non-personal"
 
     def test_dry_run_never_writes_a_log_row_or_suspect_file(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         """Seer PR review finding (athenaeum#2210): calling the seam at all
         appends a log row as its own side effect, so a dry-run correction
         must never call it — even to preview a D1-narrow enforcement."""
-        context = pii_attribution.build_attribution_context(as_store(tmp_path), self._config())
+        context = pii_attribution.build_attribution_context(
+            open_test_store(tmp_path), self._config()
+        )
         result = self._add(
             tmp_path, "noreply@example.org", attribution_context=context, dry_run=True
         )
@@ -4361,13 +4370,11 @@ class TestEnforceModeEscalatesASuspectValue:
         )
 
     def test_enforce_mode_escalates_and_parks_non_shadow(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         config = self._config("enforce")
-        context = pii_attribution.build_attribution_context(as_store(tmp_path), config)
-        result = self._add(
-            tmp_path, self._ROLE_ADDRESS, config=config, attribution_context=context
-        )
+        context = pii_attribution.build_attribution_context(open_test_store(tmp_path), config)
+        result = self._add(tmp_path, self._ROLE_ADDRESS, config=config, attribution_context=context)
         assert result.disposition == "escalated"
         assert result.reason == "attribution-suspect"
         excluded_record = tmp_path / "excluded" / "person-alex.md"
@@ -4382,13 +4389,11 @@ class TestEnforceModeEscalatesASuspectValue:
         assert meta["disposition"] == "suspect"
 
     def test_observe_mode_still_files_the_suspect_value(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         config = self._config("observe")
-        context = pii_attribution.build_attribution_context(as_store(tmp_path), config)
-        result = self._add(
-            tmp_path, self._ROLE_ADDRESS, config=config, attribution_context=context
-        )
+        context = pii_attribution.build_attribution_context(open_test_store(tmp_path), config)
+        result = self._add(tmp_path, self._ROLE_ADDRESS, config=config, attribution_context=context)
         assert result.disposition == "routed-elsewhere", result.reason
         excluded_record = tmp_path / "excluded" / "person-alex.md"
         meta = pii.read_bounce_record(excluded_record)
@@ -5031,7 +5036,9 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
     # rejects this at validation time (`api` is in `_REF_REQUIRED_TYPES`).
     _MALFORMED_EDGES = [{"domain": {"entity_type": "person"}, "over": "api", "under": "user"}]
 
-    def test_raises_and_writes_nothing(self, tmp_path: Path, content_reader) -> None:
+    def test_raises_and_writes_nothing(
+        self, tmp_path: Path, content_reader, open_test_store: Any
+    ) -> None:
         wiki = tmp_path / "wiki"
         page = _write_page(
             wiki,
@@ -5069,9 +5076,9 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
 
         with pytest.raises(TrustGraphConfigError):
             run_correction_phase(
-                raw_store=_rs(tmp_path / "raw", "raw_root"),
-                wiki_store=_rs(wiki, "wiki_root"),
-                knowledge_store=_rs(tmp_path, "knowledge_root"),
+                raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+                wiki_store=open_test_store.for_directory(wiki).store,
+                knowledge_store=open_test_store(tmp_path),
                 index=load_entity_index(wiki, reader=content_reader),
                 config=config,
                 escalate_one=self._noop_escalate,
@@ -5087,7 +5094,7 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
         assert not (tmp_path / "registry.json").exists()
 
     def test_flag_off_does_not_even_look_at_the_malformed_edges(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         """AC1: with the flag off, the SAME malformed edges list must not
         be resolved at all -- not raise, not warn, not read -- exactly
@@ -5125,9 +5132,9 @@ class TestTrustGraphMalformedEdgesFailFastBeforeAnyWrite:
         config = _with_trust(cfg, enabled=False, edges=self._MALFORMED_EDGES)
 
         summary = run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=self._noop_escalate,
@@ -5179,7 +5186,7 @@ class TestTrustDryRunReport:
         return tmp_path / "raw", wiki, batch
 
     def test_lists_the_flip_with_its_edge_and_never_mutates_the_store(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store: Any
     ) -> None:
         raw_root, wiki, batch = self._store(tmp_path)
         page = wiki / "p.md"
@@ -5196,9 +5203,7 @@ class TestTrustDryRunReport:
         ]
         config = self._config(edges)
 
-        report = run_trust_dryrun(
-            store=as_store(tmp_path), config=config
-        )
+        report = run_trust_dryrun(store=open_test_store(tmp_path), config=config)
 
         assert len(report.flips) == 1
         flip = report.flips[0]
@@ -5214,20 +5219,18 @@ class TestTrustDryRunReport:
         assert not (wiki / "_corrections_applied.jsonl").exists()
         assert not (tmp_path / "registry.json").exists()
 
-    def test_no_edges_configured_zero_flips(self, tmp_path: Path) -> None:
+    def test_no_edges_configured_zero_flips(self, tmp_path: Path, open_test_store: Any) -> None:
         wiki = tmp_path / "wiki"
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
         raw_root = tmp_path / "raw"
         raw_root.mkdir()
-        report = run_trust_dryrun(
-            store=as_store(tmp_path), config={}
-        )
+        report = run_trust_dryrun(store=open_test_store(tmp_path), config={})
         assert report.flips == ()
         assert report.edges == ()
         assert report.has_evidence_kind_scoped_edge is False
 
     def test_evidence_kind_scoped_edge_flagged_and_produces_no_flip(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store: Any
     ) -> None:
         raw_root, wiki, _batch = self._store(tmp_path)
         edges = [
@@ -5242,9 +5245,7 @@ class TestTrustDryRunReport:
             }
         ]
         config = self._config(edges)
-        report = run_trust_dryrun(
-            store=as_store(tmp_path), config=config
-        )
+        report = run_trust_dryrun(store=open_test_store(tmp_path), config=config)
         assert report.has_evidence_kind_scoped_edge is True
         assert report.flips == ()
 
@@ -5341,7 +5342,7 @@ def _tamper_witness_line(d: Path, position: int) -> None:
     partition.write_bytes(b"".join(canon.canonical_json(o) + b"\n" for o in objs))
 
 
-def _write_receipt(wiki: Path, **overrides: object) -> ReceiptEntry:
+def _write_receipt(store: Any, **overrides: object) -> ReceiptEntry:
     defaults: dict[str, object] = dict(
         origin_scope="wiki",
         memory_digest="unused-for-this-join",
@@ -5351,7 +5352,7 @@ def _write_receipt(wiki: Path, **overrides: object) -> ReceiptEntry:
     )
     defaults.update(overrides)
     entry = ReceiptEntry(**defaults)  # type: ignore[arg-type]
-    d = ledger_dir(as_store(wiki.parent))
+    d = ledger_dir(store)
     d.mkdir(parents=True, exist_ok=True)
     month = entry.recorded_at[:7]
     path = d / f"{month}.jsonl"
@@ -5386,7 +5387,7 @@ class TestAttestationEndToEnd:
         return record
 
     def test_verified_anchored_intact_attestation_loses_to_a_newer_incoming_date(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store: Any
     ) -> None:
         """The EXISTING claim is `witnessed:`, strongly attested and
         chain-intact. An incoming claim of the SAME rank with a NEWER
@@ -5412,7 +5413,7 @@ class TestAttestationEndToEnd:
             },
         )
         _write_receipt(
-            wiki,
+            open_test_store(wiki.parent),
             witness_ref=witness_ref,
             witness_strength_verified="hardware",
             witness_anchor_source="sentry",
@@ -5430,7 +5431,7 @@ class TestAttestationEndToEnd:
         assert result.reason == "equal rank, newer observed_at wins"
 
     def test_unverified_attestation_has_no_effect_observed_at_decides(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store: Any
     ) -> None:
         """The SAME setup, but the receipt's strength is `"none"`
         (unverified) -- the newer incoming date wins."""
@@ -5455,7 +5456,7 @@ class TestAttestationEndToEnd:
             },
         )
         _write_receipt(
-            wiki,
+            open_test_store(wiki.parent),
             witness_ref=witness_ref,
             witness_strength_verified="none",
             witness_anchor_source="sentry",
@@ -5473,7 +5474,7 @@ class TestAttestationEndToEnd:
         assert "newer observed_at wins" in result.reason
 
     def test_broken_chain_incumbent_loses_to_a_newer_incoming_date(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store: Any
     ) -> None:
         """Same strong receipt as the first test, but the ledger's chain
         has since broken -- observed_at decides, as it does for every
@@ -5502,7 +5503,7 @@ class TestAttestationEndToEnd:
             },
         )
         _write_receipt(
-            wiki,
+            open_test_store(wiki.parent),
             witness_ref=witness_ref,
             witness_strength_verified="hardware",
             witness_anchor_source="sentry",
@@ -5552,7 +5553,7 @@ class TestAttestationEndToEnd:
         assert result.reason == "incoming rank 3 outranked by existing rank 1"
 
     def test_witness_ref_with_no_live_ledger_is_byte_identical_to_flag_off(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store: Any
     ) -> None:
         """A claim carries a `witness_ref` and a receipt exists for it, but
         the LOCAL ledger directory has no partitions at all. The newer
@@ -5576,7 +5577,7 @@ class TestAttestationEndToEnd:
             },
         )
         _write_receipt(
-            wiki,
+            open_test_store(wiki.parent),
             witness_ref=witness_ref,
             witness_strength_verified="hardware",
             witness_anchor_source="sentry",
@@ -5595,7 +5596,7 @@ class TestAttestationEndToEnd:
         assert "attestation" not in result.reason
 
     def test_witness_ref_naming_a_foreign_ledger_is_byte_identical_to_flag_off(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store: Any
     ) -> None:
         """The LOCAL ledger is present and intact, but the claim's
         `witness_ref` names a DIFFERENT ledger_id. The newer incoming date
@@ -5624,7 +5625,7 @@ class TestAttestationEndToEnd:
             },
         )
         _write_receipt(
-            wiki,
+            open_test_store(wiki.parent),
             witness_ref=witness_ref,
             witness_strength_verified="hardware",
             witness_anchor_source="sentry",
@@ -5643,7 +5644,7 @@ class TestAttestationEndToEnd:
         assert "attestation" not in result.reason
 
     def _attested_incumbent(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, updated: str
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch, *, updated: str
     ) -> Path:
         """A `witnessed:` incumbent page with the strongest attestation the
         fixtures can give it: verified `hardware` strength, a third-party
@@ -5669,7 +5670,7 @@ class TestAttestationEndToEnd:
             },
         )
         _write_receipt(
-            wiki,
+            store,
             witness_ref=witness_ref,
             witness_strength_verified="hardware",
             witness_anchor_source="sentry",
@@ -5677,12 +5678,14 @@ class TestAttestationEndToEnd:
         return wiki
 
     def test_newer_equal_rank_claim_applies_over_attested_incumbent_with_both_flags_on(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store: Any
     ) -> None:
         """Regression: with source trust AND witness attestation both on, a
         newer claim of the same rank replaces a strongly attested incumbent,
         and the page is written."""
-        wiki = self._attested_incumbent(tmp_path, monkeypatch, updated="2026-08-01")
+        wiki = self._attested_incumbent(
+            tmp_path, open_test_store(tmp_path), monkeypatch, updated="2026-08-01"
+        )
 
         result = process_correction_record(
             self._record(source="user:self-report", observed_at="2026-09-01T00:00:00Z"),
@@ -5699,12 +5702,14 @@ class TestAttestationEndToEnd:
         assert str(meta["payout_amount"]) == "999"
 
     def test_older_equal_rank_claim_defers_on_date_not_attestation(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store: Any
     ) -> None:
         """The mirror case: an OLDER claim of the same rank defers to the
         attested incumbent because the incumbent is newer -- the reason
         names the date, never attestation."""
-        wiki = self._attested_incumbent(tmp_path, monkeypatch, updated="2026-10-01")
+        wiki = self._attested_incumbent(
+            tmp_path, open_test_store(tmp_path), monkeypatch, updated="2026-10-01"
+        )
 
         result = process_correction_record(
             self._record(source="user:self-report", observed_at="2026-09-01T00:00:00Z"),
@@ -5746,7 +5751,7 @@ class TestSurfaceScanPerBatchNotPerRecord:
             },
         }
 
-    def _seed(self, tmp_path: Path, n_people: int) -> dict:
+    def _seed(self, tmp_path: Path, store: Any, n_people: int) -> dict:
         _git_init(tmp_path)
         config = self._config()
         for i in range(n_people):
@@ -5754,7 +5759,11 @@ class TestSurfaceScanPerBatchNotPerRecord:
                 tmp_path / "wiki", f"p{i}.md", {"uid": f"p{i}", "type": "person", "name": f"P {i}"}
             )
             _write_contact_record(
-                tmp_path, config, f"p{i}-contact.md", uid=f"p{i}", emails=[f"p{i}@example.org"]
+                store,
+                config,
+                f"p{i}-contact.md",
+                uid=f"p{i}",
+                emails=[f"p{i}@example.org"],
             )
         return config
 
@@ -5770,14 +5779,16 @@ class TestSurfaceScanPerBatchNotPerRecord:
             "observed_at": "2026-12-01T00:00:00Z",
         }
 
-    def _run_batch(self, tmp_path: Path, config: dict, records: list[dict], content_reader):
+    def _run_batch(
+        self, tmp_path: Path, store: Any, config: dict, records: list[dict], content_reader
+    ):
         raw = tmp_path / "raw" / self._W
         raw.mkdir(parents=True, exist_ok=True)
         batch = raw / "20261201T000000Z-3995aaaa.jsonl"
         batch.write_text(
             _corrections_batch(*records, submitter=self._W, batch_id="20261201T000000Z-3995aaaa")
         )
-        ((path, source, envelope),) = find_correction_batches(as_store(tmp_path))
+        ((path, source, envelope),) = find_correction_batches(store)
         return process_batch_file(
             path,
             envelope,
@@ -5809,14 +5820,20 @@ class TestSurfaceScanPerBatchNotPerRecord:
         ids=["email-handle", "routed-field-by-uid"],
     )
     def test_scans_do_not_grow_with_the_number_of_records(
-        self, tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch, make_target, field
+        self,
+        tmp_path: Path,
+        content_reader,
+        monkeypatch: pytest.MonkeyPatch,
+        make_target,
+        field,
+        open_test_store: Any,
     ) -> None:
         scans = self._count_scans(monkeypatch)
         counts = []
         for n in (2, 12):
             root = tmp_path / f"n{n}"
             root.mkdir()
-            config = self._seed(root, 12)
+            config = self._seed(root, open_test_store(root), 12)
             records = [
                 self._record(make_target(i), field, f"new-{i}@example.org", op="add")
                 if field == "emails"
@@ -5824,7 +5841,7 @@ class TestSurfaceScanPerBatchNotPerRecord:
                 for i in range(n)
             ]
             scans[0] = 0
-            outcome = self._run_batch(root, config, records, content_reader)
+            outcome = self._run_batch(root, open_test_store(root), config, records, content_reader)
             assert all(
                 r.disposition in ("applied", "routed-elsewhere") for r in outcome.results
             ), [(r.disposition, r.reason) for r in outcome.results]
@@ -5835,11 +5852,12 @@ class TestSurfaceScanPerBatchNotPerRecord:
         assert counts[1] <= 2, counts
 
     def test_an_address_added_earlier_in_the_batch_resolves_later_in_it(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
-        config = self._seed(tmp_path, 3)
+        config = self._seed(tmp_path, open_test_store(tmp_path), 3)
         outcome = self._run_batch(
             tmp_path,
+            open_test_store(tmp_path),
             config,
             [
                 # Warm the index before the write, so a stale index would miss it.
@@ -5865,11 +5883,12 @@ class TestSurfaceScanPerBatchNotPerRecord:
         assert "2026-12-02T00:00:00Z" in (tmp_path / "wiki" / "p1.md").read_text()
 
     def test_an_address_removed_earlier_in_the_batch_no_longer_resolves(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
-        config = self._seed(tmp_path, 3)
+        config = self._seed(tmp_path, open_test_store(tmp_path), 3)
         outcome = self._run_batch(
             tmp_path,
+            open_test_store(tmp_path),
             config,
             [
                 self._record(
@@ -5892,16 +5911,19 @@ class TestSurfaceScanPerBatchNotPerRecord:
         assert "2026-12-02T00:00:00Z" not in (tmp_path / "wiki" / "p2.md").read_text()
 
     def test_a_minted_record_is_found_by_a_later_record_for_the_same_uid(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         # p0 has a page but no contact record: the first routed write mints one,
         # and the second must merge onto it rather than mint over it.
         config = self._config()
         _git_init(tmp_path)
         _write_page(tmp_path / "wiki", "p0.md", {"uid": "p0", "type": "person", "name": "P 0"})
-        _write_contact_record(tmp_path, config, "other.md", uid="other", emails=["o@example.org"])
+        _write_contact_record(
+            open_test_store(tmp_path), config, "other.md", uid="other", emails=["o@example.org"]
+        )
         outcome = self._run_batch(
             tmp_path,
+            open_test_store(tmp_path),
             config,
             [
                 self._record({"uid": "p0"}, "emails", "a@example.org", op="add"),
@@ -5910,7 +5932,7 @@ class TestSurfaceScanPerBatchNotPerRecord:
             content_reader,
         )
         assert [r.disposition for r in outcome.results] == ["routed-elsewhere"] * 2
-        surface = pii.contacts_surface_root(as_store(tmp_path), config)
+        surface = pii.contacts_surface_root(open_test_store(tmp_path), config)
         records = [p for p in pii.iter_contact_records(surface) if p.name != "other.md"]
         assert len(records) == 1, records
         listed = pii.read_bounce_record(records[0]).get("emails")
@@ -5956,7 +5978,7 @@ class TestOrderBatchesBySource:
         ]
 
     def test_a_single_batch_source_is_processed_in_one_pass_behind_a_deep_backlog(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store: Any
     ) -> None:
         _git_init(tmp_path)
         wiki = tmp_path / "wiki"
@@ -6000,9 +6022,9 @@ class TestOrderBatchesBySource:
         lone = _write("lone", "20261215T000000Z", "lone-1")
 
         summary = run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=open_test_store.for_directory(tmp_path / "raw").store,
+            wiki_store=open_test_store.for_directory(wiki).store,
+            knowledge_store=open_test_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda r, o: True,

@@ -56,7 +56,7 @@ from athenaeum.models import (
     render_frontmatter,
     stamp_tombstone,
 )
-from athenaeum.storage import as_store, load_entity_index, resolve_store_arg
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS,
     CreateNameCollisionError,
@@ -523,7 +523,7 @@ class TestValidateCreateNameShortNameAliasAware:
         assert exc_info.value.existing_uid == "u1"
 
     def test_alias_from_the_real_athenaeum_2488_rename_command_matches(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """AC4: the alias must come from the REAL rename primitive
         (:mod:`athenaeum.entity_rename`, issue athenaeum#2488's rename
@@ -531,13 +531,12 @@ class TestValidateCreateNameShortNameAliasAware:
         resolves the actual shape that command produces, not an assumed
         one."""
         from athenaeum.entity_rename import apply_rename, build_rename_preview
-        from athenaeum.storage import as_store
-
         wiki = tmp_path / "wiki"
         _write_page(wiki, "develop.md", uid="u1", name="develop", type_="concept")
-        preview = build_rename_preview(as_store(tmp_path), "u1", "Development Branch Policy")
+        store = open_test_store(tmp_path)
+        preview = build_rename_preview(store, "u1", "Development Branch Policy")
         assert preview.error is None
-        apply_rename(as_store(tmp_path), preview, by="tristan", reason="athenaeum#2527 fixture")
+        apply_rename(store, preview, by="tristan", reason="athenaeum#2527 fixture")
 
         # The rename primitive appended the old short name to aliases: —
         # confirm the fixture actually exercises that shape before relying
@@ -962,7 +961,7 @@ class TestSyncTransportWiring:
 
 class TestBatchTransportWiring:
     def test_colliding_create_disambiguates_to_an_update_no_new_page(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
     ) -> None:
         from athenaeum.batch import process_batch_run
 
@@ -1007,7 +1006,7 @@ class TestBatchTransportWiring:
         result = process_batch_run(
             [raw],
             load_entity_index(wiki, reader=content_reader),
-            resolve_store_arg(wiki, "wiki_root").store,
+            open_test_store.for_directory(wiki).store,
             classify_client,
             valid_types=VALID_TYPES,
             valid_tags=[],
@@ -1077,7 +1076,7 @@ class TestResolveCreateNameEscalateMaxChars:
 
 class TestFullRunDisambiguatesAcrossRuns:
     def test_second_run_over_already_created_entity_disambiguates(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         import json
         import subprocess
@@ -1099,6 +1098,7 @@ class TestFullRunDisambiguatesAcrossRuns:
         subprocess.run(["git", "config", "user.name", "Test Runner"], cwd=root, check=True)
         subprocess.run(["git", "add", "-A"], cwd=root, check=True)
         subprocess.run(["git", "commit", "-q", "-m", "seed"], cwd=root, check=True)
+        store = open_test_store(root)
 
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
@@ -1157,9 +1157,9 @@ class TestFullRunDisambiguatesAcrossRuns:
             "A note about widgets.\n", encoding="utf-8"
         )
         run(
-            raw_store=root / "raw",
-            wiki_store=wiki,
-            store=root,
+            raw_store=store,
+            wiki_store=store,
+            store=store,
             max_api_calls=100,
             max_runtime=0,
         )
@@ -1180,9 +1180,9 @@ class TestFullRunDisambiguatesAcrossRuns:
             "Another note about widgets.\n", encoding="utf-8"
         )
         run(
-            raw_store=root / "raw",
-            wiki_store=wiki,
-            store=root,
+            raw_store=store,
+            wiki_store=store,
+            store=store,
             max_api_calls=100,
             max_runtime=0,
         )
@@ -1210,6 +1210,7 @@ class TestFullRunDisambiguatesAcrossRuns:
 
 def _demoted_wiki(
     tmp_path: Path,
+    store: object,
     *,
     uid: str = "aaaa1111",
     name: str = "dijkstra",
@@ -1218,14 +1219,14 @@ def _demoted_wiki(
     wiki = tmp_path / "wiki"
     target = _write_page(wiki, f"{uid}.md", uid=uid, name=name, type_="person", aliases=aliases)
     config = {"librarian": {"preserved_log_dir": "logs"}}
-    dest = _perform_oversize_log_demote(target, as_store(wiki.parent), config)
+    dest = _perform_oversize_log_demote(target, store, config)
     assert dest is not None
     return wiki
 
 
 class TestValidateCreateNameRetiredGuard:
-    def test_demoted_name_is_refused(self, tmp_path: Path, content_reader) -> None:
-        wiki = _demoted_wiki(tmp_path)
+    def test_demoted_name_is_refused(self, tmp_path: Path, content_reader, open_test_store) -> None:
+        wiki = _demoted_wiki(tmp_path, open_test_store(tmp_path))
         index = load_entity_index(wiki, reader=content_reader)
 
         with pytest.raises(CreateNameDemotedError) as exc_info:
@@ -1234,8 +1235,12 @@ class TestValidateCreateNameRetiredGuard:
         assert exc_info.value.existing_uid == "aaaa1111"
         assert "logs" in exc_info.value.demoted_to
 
-    def test_demoted_alias_is_also_refused(self, tmp_path: Path, content_reader) -> None:
-        wiki = _demoted_wiki(tmp_path, aliases=["Dijkstra the Developer"])
+    def test_demoted_alias_is_also_refused(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
+        wiki = _demoted_wiki(
+            tmp_path, open_test_store(tmp_path), aliases=["Dijkstra the Developer"]
+        )
         index = load_entity_index(wiki, reader=content_reader)
 
         with pytest.raises(CreateNameDemotedError):
@@ -1259,46 +1264,50 @@ class TestValidateCreateNameRetiredGuard:
         index.lookup.assert_called_once_with("Someone Else Entirely")
 
     def test_a_name_that_was_never_demoted_still_passes(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """Counter-example (issue athenaeum#1406 AC1): a guard that refuses
         every create passes a naive assertion and is wrong -- an unrelated
         name in the SAME wiki (with its own retired-name sidecar present)
         must still be approved."""
-        wiki = _demoted_wiki(tmp_path)
+        wiki = _demoted_wiki(tmp_path, open_test_store(tmp_path))
 
         index = load_entity_index(wiki, reader=content_reader)
         validate_create_name("Someone Else Entirely", index=index, entity_type="person")
 
-    def test_rolled_back_demotion_is_approved_again(self, tmp_path: Path, content_reader) -> None:
+    def test_rolled_back_demotion_is_approved_again(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         """Counter-example (issue athenaeum#1406 AC1): a name whose
         demotion was rolled back (the sidecar record removed) must be
         approved again, not refused forever."""
-        wiki = _demoted_wiki(tmp_path)
+        wiki = _demoted_wiki(tmp_path, open_test_store(tmp_path))
         (wiki / "_retired_names.yaml").unlink()
 
         index = load_entity_index(wiki, reader=content_reader)
         validate_create_name("dijkstra", index=index, entity_type="person")
 
-    def test_no_index_supplied_skips_the_retired_check(self, tmp_path: Path) -> None:
+    def test_no_index_supplied_skips_the_retired_check(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         """Byte-identical-behavior guard, same shape as the uniqueness
         check's own: with index=None every pre-athenaeum#1406 caller is
         unaffected."""
-        _demoted_wiki(tmp_path)
+        _demoted_wiki(tmp_path, open_test_store(tmp_path))
 
         validate_create_name("dijkstra")  # must not raise -- no index given
 
 
 class TestGateCreateNameClassificationsDemoted:
     def test_demoted_name_is_escalated_not_disambiguated(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """The load-bearing distinction from an ordinary collision: a
         demoted name must NEVER disambiguate into a merge dispatch (there
         is no page left in the wiki to safely fold into) -- it always
         escalates, unlike :class:`CreateNameCollisionError`'s
         known-existing-type branch."""
-        wiki = _demoted_wiki(tmp_path)
+        wiki = _demoted_wiki(tmp_path, open_test_store(tmp_path))
         index = load_entity_index(wiki, reader=content_reader)
         c = _classified("dijkstra", entity_type="person", observations="A note about dijkstra.")
 
@@ -1317,7 +1326,7 @@ class TestGateCreateNameClassificationsDemoted:
         assert "A note about dijkstra." in item.description
 
     def test_demoted_name_produces_zero_additional_index_entries(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """issue athenaeum#1406 AC3, asserted directly: a corpus fixture
         containing a demoted record plus a raw file mentioning that name
@@ -1327,7 +1336,7 @@ class TestGateCreateNameClassificationsDemoted:
         the same fixture with the record absent -- not inferred from index
         size, but from the escalate-not-disambiguate outcome above plus the
         index staying empty here."""
-        wiki = _demoted_wiki(tmp_path)
+        wiki = _demoted_wiki(tmp_path, open_test_store(tmp_path))
 
         index_with_record = load_entity_index(wiki, reader=content_reader)
         assert list(index_with_record.items()) == []
