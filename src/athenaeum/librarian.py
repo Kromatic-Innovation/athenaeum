@@ -886,6 +886,18 @@ SESSION_END_MAX_API_CALLS = 100
 # whole window) — the explicit opt-out that restores pre-athenaeum#440 behaviour.
 DEFAULT_ENTITY_RUNTIME_SHARE = 0.6
 
+# Fraction of ``max_runtime`` the wiki-dedup pass may spend, measured from the
+# START of that phase (its own budget, not the run's). The pass is diagnostic
+# and its pair backlog can be far larger than one night, so without its own
+# limit it consumed the whole run deadline and starved the entity and
+# auto-memory phases. 0.25 keeps it well inside the entity phase's own share
+# (``DEFAULT_ENTITY_RUNTIME_SHARE``, 0.6 of ``max_runtime`` from run start), so
+# those phases still start. Precedence: ``ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE``
+# (env) > ``librarian.wiki_dedup_runtime_share`` (yaml) > this default. A
+# numeric value outside ``0 < share < 1`` means no phase limit (dedup is
+# bounded only by the run deadline, the behaviour before athenaeum#4135).
+DEFAULT_WIKI_DEDUP_RUNTIME_SHARE = 0.25
+
 # Manifest written next to _pending_questions.md when a budget-tripped run
 # defers intake (issue athenaeum#220). Overwritten on every tripped run; removed by
 # the next clean run.
@@ -10282,6 +10294,41 @@ def _run_qualified_name_phase(ctx: RunContext) -> None:
         ctx.run_profile.append(("qualified-names", time.monotonic() - _start, _fields))
 
 
+def librarian_wiki_dedup_runtime_share(config: dict[str, object] | None = None) -> float:
+    """Resolve the wiki-dedup phase's share of ``max_runtime`` from env > config > default.
+
+    Issue athenaeum#4135. Mirrors :func:`librarian_entity_runtime_share` exactly:
+    only ``0 < share < 1`` sets a phase limit. A numeric value outside that
+    range (``0``, ``1``, negative, above 1) returns ``0.0``, meaning the pass
+    has no limit of its own and is bounded only by the run deadline. An
+    unusable value (non-numeric string, a bool such as ``yes``, ``None``) is
+    ignored and the next source applies, ending at the default.
+    """
+
+    def _coerce(value: object) -> float | None:
+        # bool is an int subclass — reject it before the numeric check.
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            return None
+        try:
+            share = float(value)
+        except (TypeError, ValueError):
+            return None
+        return share if 0.0 < share < 1.0 else 0.0
+
+    env = os.environ.get("ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE")
+    if env is not None:
+        resolved = _coerce(env)
+        if resolved is not None:
+            return resolved
+    if config is not None:
+        cfg = config.get("librarian") if isinstance(config, dict) else None
+        if isinstance(cfg, dict) and "wiki_dedup_runtime_share" in cfg:
+            resolved = _coerce(cfg.get("wiki_dedup_runtime_share"))
+            if resolved is not None:
+                return resolved
+    return DEFAULT_WIKI_DEDUP_RUNTIME_SHARE
+
+
 def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
     """Issue athenaeum#290/athenaeum#715 wiki-page dedup pass, then the post-phase deadline check.
 
@@ -10301,6 +10348,14 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
     human-reviewed evidence/queue items), not load-bearing for the rest of
     the pipeline.
 
+    Issue athenaeum#4135: the pass has its own time limit,
+    ``librarian_wiki_dedup_runtime_share`` of ``max_runtime`` counted from this
+    phase's start, so a large pair backlog cannot spend the whole run deadline
+    and starve the entity and auto-memory phases. The pass receives the
+    earlier of that limit and the run deadline; when the phase limit is what
+    stopped it, the run profile reports ``reason=phase-limit`` (and
+    ``reason=deadline`` only when the run deadline did).
+
     Returns EXIT_GRACEFUL_PARTIAL (75, via ``ctx.stop_on_deadline``) to
     short-circuit ``run()`` when the deadline trips immediately after this
     phase, or ``None`` to continue.
@@ -10313,6 +10368,15 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
         # (no candidate pairs), which is what keeps an
         # ordinary run's rendered summary segment byte-unchanged.
         _wiki_dedup_stop: dict[str, Any] = {}
+        # Issue athenaeum#4135: the phase's own limit, below the run deadline.
+        _dedup_deadline = ctx.run_deadline
+        _phase_limit_binds = False
+        _dedup_share = librarian_wiki_dedup_runtime_share(ctx.config)
+        if ctx.max_runtime is not None and ctx.max_runtime > 0 and _dedup_share > 0:
+            _phase_limit = _wiki_dedup_start + _dedup_share * ctx.max_runtime
+            if _dedup_deadline is None or _phase_limit < _dedup_deadline:
+                _dedup_deadline = _phase_limit
+                _phase_limit_binds = True
         try:
             from athenaeum.wiki_dedupe import propose_wiki_page_merges
 
@@ -10386,7 +10450,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     usage=ctx.usage,
                     lock=ctx.lock,
                     max_api_calls=ctx.max_api_calls,
-                    deadline=ctx.run_deadline,
+                    deadline=_dedup_deadline,
                     out_stop=_wiki_dedup_stop,
                     cache_dir=_resolve_cache_dir(ctx.cache_dir),
                 )
@@ -10410,9 +10474,12 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             # ``pairs_remaining`` when either stopped it early. A pass that
             # never entered the loop publishes nothing and still renders the
             # bare ``reason=completed`` this phase has always rendered.
-            _fields: dict[str, Any] = {
-                "reason": _wiki_dedup_stop.get("reason", "completed")
-            }
+            # Issue athenaeum#4135: a ``deadline`` stop caused by the phase's
+            # own limit (not the run deadline) renders as ``phase-limit``.
+            _dedup_reason = _wiki_dedup_stop.get("reason", "completed")
+            if _dedup_reason == "deadline" and _phase_limit_binds:
+                _dedup_reason = "phase-limit"
+            _fields: dict[str, Any] = {"reason": _dedup_reason}
             for _key in ("pairs_examined", "pairs_remaining"):
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]

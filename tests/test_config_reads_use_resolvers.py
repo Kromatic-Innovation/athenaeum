@@ -184,6 +184,11 @@ ALLOWED: dict[tuple[str, str, str], str] = {
     ): _BYPASS,
     ("librarian.py", "_librarian_batch_section", "librarian.batch"): _GAP,
     ("librarian.py", "librarian_entity_runtime_share", "librarian.entity_runtime_share"): _GAP,
+    (
+        "librarian.py",
+        "librarian_wiki_dedup_runtime_share",
+        "librarian.wiki_dedup_runtime_share",
+    ): _GAP,
     ("librarian.py", "librarian_max_runtime", "librarian.max_runtime"): _GAP,
     ("librarian.py", "librarian_quarantine_threshold", "librarian.quarantine_threshold"): _GAP,
     (

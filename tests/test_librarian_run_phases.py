@@ -47,6 +47,7 @@ from athenaeum.librarian import (
     _arm_run_deadline,
     _comparator_dual_source,
     _degraded_phases_without_key,
+    _render_run_summary,
     _resolve_run_config,
     _run_git_vcs_io,
     _run_intake_audit_phase,
@@ -2071,3 +2072,113 @@ class TestRootRouting:
         res = _given_store_res(store, "wiki_root")
         assert res == storage.Resolved(store, storage.DEFAULT_ADAPTER_NAME)
         assert _given_store_res(store, "knowledge_root") == storage.Resolved(store, None)
+
+
+# ---------------------------------------------------------------------------
+# _run_wiki_dedup_phase: its own time limit (athenaeum#4135)
+# ---------------------------------------------------------------------------
+
+
+class TestWikiDedupPhaseLimit:
+    """The pass gets ``share * max_runtime`` from its own start, never more than
+    the run deadline, and the summary says which of the two stopped it."""
+
+    @staticmethod
+    def _ctx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **overrides) -> RunContext:
+        monkeypatch.delenv("ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE", raising=False)
+        wiki_root = tmp_path / "wiki"
+        wiki_root.mkdir()
+        ctx = _make_ctx(tmp_path, wiki_root=wiki_root, **overrides)
+        ctx.max_runtime = 1000
+        ctx.run_deadline = time.monotonic() + 1000
+        return ctx
+
+    @staticmethod
+    def _fake_pass(seen: dict, *, reason: str = "deadline"):
+        def _fake(*_a, deadline=None, out_stop=None, **_k):
+            seen["deadline"] = deadline
+            out_stop.update(reason=reason, pairs_examined=7, pairs_remaining=19000)
+            return []
+
+        return _fake
+
+    def test_pass_gets_a_deadline_below_the_run_deadline(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ctx = self._ctx(tmp_path, monkeypatch)
+        seen: dict = {}
+        monkeypatch.setattr(
+            "athenaeum.wiki_dedupe.propose_wiki_page_merges", self._fake_pass(seen)
+        )
+        before = time.monotonic()
+        assert _run_wiki_dedup_phase(ctx) is None
+        after = time.monotonic()
+        assert seen["deadline"] < ctx.run_deadline
+        # Default share 0.25 of max_runtime 1000, counted from the phase start.
+        assert before + 250 <= seen["deadline"] <= after + 250
+
+    def test_backlog_over_the_limit_lets_the_run_continue(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ctx = self._ctx(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            "athenaeum.wiki_dedupe.propose_wiki_page_merges", self._fake_pass({})
+        )
+        assert _run_wiki_dedup_phase(ctx) is None
+        assert ctx.summary_emitted is False
+
+    def test_phase_limit_reason_when_the_phase_limit_bound(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ctx = self._ctx(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            "athenaeum.wiki_dedupe.propose_wiki_page_merges", self._fake_pass({})
+        )
+        _run_wiki_dedup_phase(ctx)
+        name, _secs, fields = ctx.run_profile[0]
+        assert name == "wiki-dedup"
+        assert fields == {
+            "reason": "phase-limit",
+            "pairs_examined": 7,
+            "pairs_remaining": 19000,
+        }
+        assert "reason=phase-limit" in _render_run_summary(ctx.run_profile)
+
+    def test_deadline_reason_when_the_run_deadline_bound(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ctx = self._ctx(tmp_path, monkeypatch)
+        # Run deadline is nearer than the 250s phase limit.
+        ctx.run_deadline = time.monotonic() + 10
+        seen: dict = {}
+        monkeypatch.setattr(
+            "athenaeum.wiki_dedupe.propose_wiki_page_merges", self._fake_pass(seen)
+        )
+        _run_wiki_dedup_phase(ctx)
+        assert seen["deadline"] == ctx.run_deadline
+        assert ctx.run_profile[0][2]["reason"] == "deadline"
+        assert "reason=deadline" in _render_run_summary(ctx.run_profile)
+
+    def test_disabled_share_keeps_the_run_deadline(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ctx = self._ctx(tmp_path, monkeypatch)
+        ctx.config = {"librarian": {"wiki_dedup_runtime_share": 0}}
+        seen: dict = {}
+        monkeypatch.setattr(
+            "athenaeum.wiki_dedupe.propose_wiki_page_merges", self._fake_pass(seen)
+        )
+        _run_wiki_dedup_phase(ctx)
+        assert seen["deadline"] == ctx.run_deadline
+        assert ctx.run_profile[0][2]["reason"] == "deadline"
+
+    def test_other_reasons_are_untouched(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ctx = self._ctx(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            "athenaeum.wiki_dedupe.propose_wiki_page_merges",
+            self._fake_pass({}, reason="budget"),
+        )
+        _run_wiki_dedup_phase(ctx)
+        assert ctx.run_profile[0][2]["reason"] == "budget"
