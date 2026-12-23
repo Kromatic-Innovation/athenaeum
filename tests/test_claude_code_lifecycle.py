@@ -367,6 +367,25 @@ def test_sidecar_command_emits_session_start_json(
     assert "  - Gizmo" in payload["hookSpecificOutput"]["additionalContext"]
 
 
+def test_sidecar_command_reads_the_wiki_knowledge_wiki_path_names(
+    kroot: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The hook opens its store, yet ``KNOWLEDGE_WIKI_PATH`` names its wiki (athenaeum#3919)."""
+    _page(kroot / "wiki", "a.md", "---\nname: StoreWiki\n---\ngizmotron\n")
+    elsewhere = tmp_path / "elsewhere" / "wiki"
+    elsewhere.mkdir(parents=True)
+    _page(elsewhere, "b.md", "---\nname: OverrideWiki\n---\ngizmotron\n")
+    monkeypatch.setenv("KNOWLEDGE_WIKI_PATH", str(elsewhere))
+    work = tmp_path / "gizmotron"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    rc, out, err = _run(["sidecar"], capsys)
+    assert rc == 0 and err == ""
+    context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert "  - OverrideWiki" in context
+    assert "StoreWiki" not in context
+
+
 def test_sidecar_command_prints_nothing_when_nothing_matches(
     kroot: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1069,3 +1088,20 @@ def test_rebuild_with_an_invalid_config_is_refused_in_the_log(
     rc, _out, _err = _run(["rebuild"], capsys)
     assert rc == 1
     assert "rebuild: REFUSED: storage.backend must be one of" in _log(cache)
+
+
+def test_rebuild_with_a_store_that_cannot_be_opened_is_refused_in_the_log(
+    kroot: Path, cache: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An open failure other than an invalid config is refused the same way."""
+
+    def cannot_open() -> Any:
+        raise RuntimeError("no repository here")
+
+    monkeypatch.setattr(lc, "_open_store", cannot_open)
+    rc, _out, err = _run(["rebuild"], capsys)
+    assert rc == 1
+    assert "error: knowledge store could not be opened: no repository here" in err
+    assert "rebuild: REFUSED: knowledge store could not be opened: no repository here" in _log(
+        cache
+    )

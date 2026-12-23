@@ -407,14 +407,20 @@ def sidecar_context(
     """The wiki-context block for the working directory, or ``""``.
 
     With a *store* the wiki is its wiki folder (or that of its surface *location*);
-    with none it is the wiki of the configured knowledge root's store, opened from its
-    settings (raises when they cannot be opened), or the folder ``KNOWLEDGE_WIKI_PATH``
-    names.
+    ``KNOWLEDGE_WIKI_PATH`` is not consulted. With none it is the folder
+    ``KNOWLEDGE_WIKI_PATH`` names, or else the wiki of the configured knowledge root's
+    store, opened from its settings (raises when they cannot be opened). The
+    ``sidecar`` hook honours ``KNOWLEDGE_WIKI_PATH`` too (:func:`cmd_sidecar`).
     """
     if store is None:
         wiki = _wiki_root(_open_store())
     else:
         wiki = store.directory("wiki", location=location)
+    return _sidecar_context_at(wiki, cwd)
+
+
+def _sidecar_context_at(wiki: Path, cwd: str | None = None) -> str:
+    """:func:`sidecar_context` over the wiki folder *wiki*."""
     if not local.probe(wiki).is_dir:
         return ""
     where = cwd if cwd is not None else os.getcwd()
@@ -460,7 +466,9 @@ def cmd_sidecar(_args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 -- skip, say why on stdout, exit 0
         print(_store_failure("wiki context", exc, warning))
         return 0
-    parts = [warning, sidecar_context(store=store)]
+    # The KNOWLEDGE_WIKI_PATH override wins over the store's wiki folder, as it did
+    # before the hook opened its own store.
+    parts = [warning, _sidecar_context_at(_wiki_root(store))]
     text = "\n".join(part for part in parts if part)
     if text:
         print(_session_start_output(text))
@@ -1171,24 +1179,36 @@ def cmd_rebuild(args: argparse.Namespace) -> int:
     from athenaeum._cli_shared import RawRootOutsideStore
 
     try:
+        store = _open_store()
+    except (RawRootOutsideStore, storage.StorageConfigError) as exc:
+        return _refuse_rebuild(str(exc))
+    except Exception as exc:  # noqa: BLE001 -- any open failure is refused in the log
+        reason = " ".join(str(exc).split()) or type(exc).__name__
+        return _refuse_rebuild(f"knowledge store could not be opened: {reason}")
+    try:
         run = Rebuild(
             force=args.force,
             session=session,
             references_session=references,
-            store=_open_store(),
+            store=store,
             cache_dir=_cache_dir(),
         )
     except (RawRootOutsideStore, storage.StorageConfigError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        # The worker is spawned detached with its output discarded: the log is the
-        # only place this refusal can be read afterwards.
-        cache_dir = _cache_dir()
-        local.ensure_cache_root(cache_dir)
-        local.text("rebuild_log", cache_dir=cache_dir).append_line(
-            f"[{_utc()}] rebuild: REFUSED: {exc}"
-        )
-        return 1
+        return _refuse_rebuild(str(exc))
     return run.execute()
+
+
+def _refuse_rebuild(reason: str) -> int:
+    """Refuse the rebuild worker's run: *reason* on stderr and in the rebuild log, exit 1."""
+    print(f"error: {reason}", file=sys.stderr)
+    # The worker is spawned detached with its output discarded: the log is the
+    # only place this refusal can be read afterwards.
+    cache_dir = _cache_dir()
+    local.ensure_cache_root(cache_dir)
+    local.text("rebuild_log", cache_dir=cache_dir).append_line(
+        f"[{_utc()}] rebuild: REFUSED: {reason}"
+    )
+    return 1
 
 
 # ---------------------------------------------------------------------------
