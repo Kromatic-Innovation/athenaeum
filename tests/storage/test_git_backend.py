@@ -725,6 +725,47 @@ def test_push_refuses_a_merge_commit_that_carries_a_held_path(clones) -> None:  
     assert HELD_REL in result.detail
 
 
+def test_push_refuses_a_merge_commit_that_adds_a_held_path(clones) -> None:  # type: ignore[no-untyped-def]
+    one, two, _ = clones
+    two.put(HELD, b"held on the remote")
+    two.history.snapshot("two commits the path")
+    assert two.sync.push().ok
+    one.put(Key("pages", "one.md"), b"1")
+    one.history.snapshot("one edits")
+    tip = one.sync.fetch()
+    git(one.history._repo, "merge", "-q", "--no-ff", "-m", "merge", tip)
+    # Against its first parent the merge adds the path (-m checks each parent).
+    result = one.sync.push(exclude={HELD_REL})
+    assert not result.ok and result.reason is PushFailureReason.OTHER
+    assert HELD_REL in result.detail
+
+
+def test_push_ignores_a_commit_that_only_deletes_a_held_path(clones) -> None:  # type: ignore[no-untyped-def]
+    one, _, remote = clones
+    one.put(HELD, b"already on the remote")
+    one.history.snapshot("adds the path")
+    assert one.sync.push().ok
+    git(one.history._repo, "rm", "-q", HELD_REL)
+    git(one.history._repo, "commit", "-q", "-m", "retires the path")
+    assert HELD_REL not in git(one.history._repo, "ls-tree", "-r", "--name-only", "HEAD")
+
+    assert one.sync.push(exclude={HELD_REL}).ok
+    assert git(remote, "rev-parse", "main") == one.history.head()
+
+
+def test_push_refuses_a_held_path_added_then_deleted_in_later_unpushed_commits(clones) -> None:  # type: ignore[no-untyped-def]
+    one, _, remote = clones
+    one.put(HELD, b"leaks through the earlier blob")
+    one.history.snapshot("adds the path")
+    git(one.history._repo, "rm", "-q", HELD_REL)
+    git(one.history._repo, "commit", "-q", "-m", "deletes it again")
+
+    result = one.sync.push(exclude={HELD_REL})
+    assert not result.ok and result.reason is PushFailureReason.OTHER
+    assert HELD_REL in result.detail
+    assert git(remote, "rev-parse", "main") != one.history.head()
+
+
 def test_integrate_refuses_when_the_branch_moves_between_check_and_merge(
     clones, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]

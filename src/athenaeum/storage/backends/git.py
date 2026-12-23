@@ -768,9 +768,12 @@ def _push_guarded(
     """Push after checking that there is something to push and that no held path leaves.
 
     *branch* is the branch to push; ``None`` (only with *upstream*) is whatever ``HEAD``
-    is on. A branch with no commits, and an unpushed commit that touches a path in
-    *exclude* (a merge commit counts when it differs from either parent there), are
-    refused as ``PushFailureReason.OTHER`` before git is asked to push anything.
+    is on. A branch with no commits, and an unpushed commit that adds or changes a path
+    in *exclude* (a merge commit counts when it differs from either parent there), are
+    refused as ``PushFailureReason.OTHER`` before git is asked to push anything. A commit
+    that only deletes such a path is not counted: a deletion sends no content to the
+    remote. An earlier unpushed commit that added the path is still refused, even if a
+    later one deletes it, because its blob would still reach the remote.
     """
     rev = "HEAD" if branch is None else f"refs/heads/{branch}"
     tip = run_git(repo, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}", check=False)
@@ -784,7 +787,7 @@ def _push_guarded(
         leaked = _git_z(
             repo,
             "log", "--format=", "--name-only", "-z", "--no-renames", "-m",
-            rev, "--not", f"--remotes={remote}",
+            "--diff-filter=d", rev, "--not", f"--remotes={remote}",
             "--", *(f":(literal){p}" for p in held),
         )
         if leaked:
