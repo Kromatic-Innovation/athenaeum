@@ -595,15 +595,48 @@ def _safe_previous_turn(transcript_path: str, prompt: str) -> Any:
         return None
 
 
-def _wiki_store(root: Path) -> storage.StorageFacade | None:
-    """The detached store over the knowledge root *root* the per-turn recall reads parent and
-    neighbour pages through (athenaeum#3919): nothing is opened or written. The hook must
-    never fail on it, so a store that cannot be built is ``None`` -- no parent names and no
-    neighbours this turn, the same as a caller that passes none."""
-    try:
-        return storage.as_store(root.expanduser())
-    except Exception:  # noqa: BLE001 -- fail-safe axis: never block the prompt
-        return None
+def open_hook_store(root: Path) -> storage.StorageFacade:
+    """The store of the knowledge root *root*, opened from its settings (athenaeum#3919).
+
+    A hook opens its store like every other command: there is no settings-free store
+    (the athenaeum#4109 ruling, applied to hooks on 2026-12-23). A storage config that
+    cannot be opened raises; the caller skips its own work, says why on stdout with
+    :func:`store_failure_output`, and still exits 0.
+    """
+    return storage.facade_for(root.expanduser())
+
+
+def store_failure_message(skipped: str, exc: BaseException) -> str:
+    """The one line a hook prints when its store cannot be opened (athenaeum#3919).
+
+    *skipped* names the work the hook skipped (``recall``, ``capture``, ...), e.g.
+    ``athenaeum: storage config invalid, recall skipped: <reason>``.
+    """
+    if isinstance(exc, storage.StorageConfigError):
+        cause = "storage config invalid"
+    else:
+        cause = "knowledge store could not be opened"
+    reason = " ".join(str(exc).split()) or type(exc).__name__
+    return f"athenaeum: {cause}, {skipped} skipped: {reason}"
+
+
+def store_failure_output(
+    message: str, additional_context: str | None = None, event: str = "UserPromptSubmit"
+) -> str:
+    """Hook JSON that shows *message* to the user as ``systemMessage`` (athenaeum#3919).
+
+    It goes to stdout because a deployment may run the hook as ``<command> 2>/dev/null
+    || true``: stderr and the exit code are discarded there, so only stdout reaches the
+    session. *additional_context* (a notice the turn would have shown anyway) rides
+    along in the same object, since Claude Code reads one JSON object per hook run.
+    """
+    payload: dict[str, Any] = {"systemMessage": message}
+    if additional_context:
+        payload["hookSpecificOutput"] = {
+            "hookEventName": event,
+            "additionalContext": additional_context,
+        }
+    return json.dumps(payload)
 
 
 def _recall_for_turn(
@@ -972,8 +1005,8 @@ def _run_hook(argv: list[str] | None = None) -> int:
     try:
         cache_dir = resolve_cache_dir(None)
         _load_config_env(cache_dir)
-        # Issue athenaeum#2538 (AC8): the store over the knowledge root (see
-        # `_wiki_store`); the actual read (if any) happens lazily, inside
+        # Issue athenaeum#2538 (AC8): the store of the knowledge root (see
+        # `open_hook_store`); the actual read (if any) happens lazily, inside
         # `context._resolve_parent_names`, only for a final candidate that
         # carries a `parent:` key. Threading this through is what lets the
         # per-turn bullet name a child's parent at all; omitting it would
@@ -1009,7 +1042,12 @@ def _run_hook(argv: list[str] | None = None) -> int:
         # queue's headline and does nothing else -- no witness line, no
         # recall, no notice -- so it is routed before any per-turn work.
         if _is_session_start(argv, raw):
-            _run_session_start(cache_dir, storage.as_store(knowledge_root.expanduser()))
+            try:
+                session_store = open_hook_store(knowledge_root)
+            except Exception as exc:  # noqa: BLE001 -- skip, say why, never block
+                print(store_failure_output(store_failure_message("session-start digest", exc)))
+                return 0
+            _run_session_start(cache_dir, session_store)
             return 0
 
         _witness_turn(cache_dir, raw)
@@ -1043,6 +1081,14 @@ def _run_hook(argv: list[str] | None = None) -> int:
         # budget `session-start-recall.sh` reads, via the same resolver —
         # see `_run_within_timeout`'s docstring for why this is an
         # OS-level alarm rather than a Python-side deadline computation.
+        # athenaeum#3919: the store is opened from its settings; when it cannot be,
+        # this turn's recall is skipped and the user is told on stdout.
+        try:
+            store = open_hook_store(knowledge_root)
+        except Exception as exc:  # noqa: BLE001 -- skip, say why, never block
+            print(store_failure_output(store_failure_message("recall", exc), notice))
+            return 0
+
         timeout_seconds = resolve_hook_budget_seconds(None)
         text = ""
         preamble = ""
@@ -1065,7 +1111,7 @@ def _run_hook(argv: list[str] | None = None) -> int:
                     os.environ.get("SEARCH_BACKEND") or resolve_search_backend(None)
                 ),
                 n=_resolve_recall_cap_ceiling(),
-                store=_wiki_store(knowledge_root),
+                store=store,
                 injected_patterns=_INJECTED_TEXT_PATTERNS,
             )
             if envelope is not None:

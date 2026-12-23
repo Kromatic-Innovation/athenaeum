@@ -2011,7 +2011,12 @@ def _apply_field_correction(
         if isinstance(resolved, str):
             return "held", resolved
         parsed = resolved
-    index = load_entity_index(wiki_root, reader=content_reader_for(knowledge_root, config))
+    index = load_entity_index(
+        wiki_root,
+        reader=content_reader_for(knowledge_root, config),
+        store=store,
+        location=location,
+    )
     registry_entities = corrections.load_registry(knowledge_arg)
     # Issue athenaeum#1850: the ratified write is attributed to the OPERATOR,
     # never to the original proposer's `Source:` text (kept only as

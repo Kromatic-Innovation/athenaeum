@@ -10082,7 +10082,13 @@ def _run_correction_phase(ctx: RunContext) -> None:
                 and time.monotonic() >= corrections_deadline
             )
 
-        index = load_entity_index(ctx.wiki_root, reader=ctx.content_reader())
+        _idx_wiki = _wiki_res(ctx)
+        index = load_entity_index(
+            ctx.wiki_root,
+            reader=ctx.content_reader(),
+            store=_idx_wiki.store,
+            location=_idx_wiki.location,
+        )
         _corrections_calls_before = ctx.usage.api_calls
         _corr_raw = _raw_res(ctx)
         _corr_wiki = _wiki_res(ctx)
@@ -10873,6 +10879,8 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
         ctx.wiki_root,
         resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
         reader=ctx.content_reader(),
+        store=_wres.store,
+        location=_wres.location,
     )
     assert ctx.max_api_calls is not None
     # The collected batches' page writes and raw moves are gated by the open store
@@ -11216,10 +11224,13 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # athenaeum#2617: the index also covers the indexed surfaces outside
             # wiki/, so a uid/name that lives there resolves (and a structured
             # upsert finds its target page there). No extra surface: wiki only.
+            _index_wiki = _wiki_res(ctx)
             index = load_entity_index(
                 ctx.wiki_root,
                 resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
                 reader=ctx.content_reader(),
+                store=_index_wiki.store,
+                location=_index_wiki.location,
             )
             log.info("Loaded %d wiki entries into index", len(index))
 
@@ -13139,6 +13150,7 @@ def _bridge_owner_memories(
         if Path(ctx.raw_root) != Path(ctx.knowledge_root) / "raw":
             raise ValueError("the raw folder is not <knowledge root>/raw; no store names it")
         raw_store = _knowledge_store(ctx)
+        _bridge_wiki = _wiki_res(ctx)
         return bridge_owner_memories(
             auto_memory_files,
             config=ctx.config,
@@ -13147,6 +13159,8 @@ def _bridge_owner_memories(
                 ctx.wiki_root,
                 resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
                 reader=ctx.content_reader(),
+                store=_bridge_wiki.store,
+                location=_bridge_wiki.location,
             ),
             person_registry=PersonRegistry(
                 resolve_person_registry_root(ctx.knowledge_root, ctx.config)

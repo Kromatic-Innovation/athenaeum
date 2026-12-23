@@ -34,8 +34,13 @@ _BASE_ENV = {"PYTHONPATH": SRC, "PATH": "/usr/bin:/bin"}
 @pytest.fixture(autouse=True)
 def _hermetic_witness_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """In-process hook runs sign through ``athenaeum_witness``, which keeps its
-    device key under the user config dir; point that at ``tmp_path``."""
+    device key under the user config dir; point that at ``tmp_path``.
+
+    The hook opens the configured knowledge root's store from its settings
+    (athenaeum#3919), so the root is a fresh ``tmp_path`` one unless a test
+    sets its own."""
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("KNOWLEDGE_ROOT", str(tmp_path / "knowledge"))
 
 
 def _build_index(
@@ -936,24 +941,27 @@ class TestParentNameWiringPassthrough:
         assert forwarded is not None
         assert str(forwarded.directory("wiki")).endswith("wiki")
 
-    def test_a_store_that_cannot_be_built_still_lets_the_turn_run(
+    def test_a_store_that_cannot_be_opened_skips_recall_and_says_so(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
         imported_adapter: tuple[object, object],
     ) -> None:
+        """athenaeum#3919: no settings-free store. A store that cannot be opened
+        skips this turn's recall, exits 0 and names the reason on stdout."""
         adapter, context_mod = imported_adapter
-        captured: dict[str, object] = {}
+        calls: list[object] = []
 
         def _fake_build_context_for_turn(prompt, session_id, *, cache_dir, **kwargs):
-            captured.update(kwargs)
+            calls.append(kwargs)
             return {"render": {"text": "", "preamble": "x"}, "candidates": []}
 
         def _refuse(*args, **kwargs):
             raise RuntimeError("no store")
 
         monkeypatch.setattr(context_mod, "build_context_for_turn", _fake_build_context_for_turn)
-        monkeypatch.setattr("athenaeum.storage.as_store", _refuse)
+        monkeypatch.setattr("athenaeum.storage.facade_for", _refuse)
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path))
         monkeypatch.setattr(
             sys,
@@ -964,8 +972,76 @@ class TestParentNameWiringPassthrough:
         )
 
         assert adapter.main() == 0
-        assert "store" in captured
-        assert captured["store"] is None
+        assert calls == []
+        out = json.loads(capsys.readouterr().out)
+        assert out == {
+            "systemMessage": (
+                "athenaeum: knowledge store could not be opened, recall skipped: no store"
+            )
+        }
+
+
+class TestInvalidStorageConfig:
+    """athenaeum#3919 (operator ruling 2026-12-23): with an invalid storage config
+    the hook skips its work, exits 0 and tells the user in one line on STDOUT,
+    because a deployment may run it as ``<command> 2>/dev/null || true``."""
+
+    @staticmethod
+    def _bad_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+        root = tmp_path / "bad-root"
+        root.mkdir()
+        (root / "athenaeum.yaml").write_text("storage:\n  backend: bogus\n", encoding="utf-8")
+        monkeypatch.setenv("KNOWLEDGE_ROOT", str(root))
+        monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+        return root
+
+    def test_prompt_turn_skips_recall_and_prints_a_system_message(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        imported_adapter: tuple[object, object],
+    ) -> None:
+        adapter, context_mod = imported_adapter
+        self._bad_root(tmp_path, monkeypatch)
+        calls: list[object] = []
+        monkeypatch.setattr(
+            context_mod, "build_context_for_turn", lambda *a, **k: calls.append(k)
+        )
+        monkeypatch.setattr(
+            sys,
+            "stdin",
+            io.StringIO(
+                json.dumps({"prompt": "a sufficiently long test prompt", "session_id": "s"})
+            ),
+        )
+
+        assert adapter.main() == 0
+        captured = capsys.readouterr()
+        assert calls == []
+        message = json.loads(captured.out)["systemMessage"]
+        assert message.startswith("athenaeum: storage config invalid, recall skipped: ")
+        assert "bogus" in message
+        assert "\n" not in message
+
+    def test_session_start_skips_the_digest_and_prints_a_system_message(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        imported_adapter: tuple[object, object],
+    ) -> None:
+        adapter, _context_mod = imported_adapter
+        self._bad_root(tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            sys, "stdin", io.StringIO(json.dumps({"hook_event_name": "SessionStart"}))
+        )
+
+        assert adapter.main(["--session-start"]) == 0
+        message = json.loads(capsys.readouterr().out)["systemMessage"]
+        assert message.startswith(
+            "athenaeum: storage config invalid, session-start digest skipped: "
+        )
 
 
 # ---------------------------------------------------------------------------

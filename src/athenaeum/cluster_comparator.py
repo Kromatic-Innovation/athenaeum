@@ -222,7 +222,7 @@ class ClusterScreenContext:
 
     The caller resolves these ONCE per run, exactly as
     :func:`athenaeum.merge.merge_clusters_to_wiki` already resolves them for
-    the C4 lane: ``wiki_root``/``knowledge_root`` from the run's roots,
+    the C4 lane: ``store``/``location`` from the run's store and wiki location,
     ``provider`` from :func:`athenaeum.provider.resolve_provider`, ``client``
     from the ``reasoning_t1`` knob (issue athenaeum#841), and ``dry_run``
     from the run mode. ``merge_target_name`` is the name the cluster would
@@ -237,8 +237,8 @@ class ClusterScreenContext:
     comparator does not arm the screen.
     """
 
-    wiki_root: Path
-    knowledge_root: Path
+    store: storage.StorageFacade
+    location: str | None = None
     provider: str = ""
     client: "LLMBackend | None" = None
     merge_target_name: str = ""
@@ -425,7 +425,7 @@ def run_cluster_comparator(
     # on the live-source-duplicate check by accident).
     t1_enabled = screen is not None and resolve_reasoning_tier_auditing_enabled(config)
     authority_manifest = (
-        load_authority_manifest_for_pipeline(storage.as_store(screen.knowledge_root))
+        load_authority_manifest_for_pipeline(screen.store)
         if (t1_enabled and screen is not None)
         else None
     )
@@ -583,15 +583,14 @@ def t1_rejects_pair_paths(
     not ``AutoMemoryFile`` members) is the live caller, via a
     :class:`ClusterScreenContext` it builds once per run.
     """
-    wiki_res = storage.resolve_store_arg(screen.wiki_root, "wiki_root")
     return t1_screen_rejects_merge_proposal(
         member_paths=member_paths,
         merge_target_name=screen.merge_target_name,
         cluster_id=cluster_id,
         client=screen.client if screen.client is not None else fallback_client,
         usage=usage,
-        store=wiki_res.store,
-        location=wiki_res.location,
+        store=screen.store,
+        location=screen.location,
         config=config,
         provider=screen.provider,
         authority_manifest=authority_manifest,

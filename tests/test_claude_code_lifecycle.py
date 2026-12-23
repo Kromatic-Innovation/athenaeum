@@ -367,6 +367,25 @@ def test_sidecar_command_emits_session_start_json(
     assert "  - Gizmo" in payload["hookSpecificOutput"]["additionalContext"]
 
 
+def test_sidecar_command_reads_the_wiki_knowledge_wiki_path_names(
+    kroot: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The hook opens its store, yet ``KNOWLEDGE_WIKI_PATH`` names its wiki (athenaeum#3919)."""
+    _page(kroot / "wiki", "a.md", "---\nname: StoreWiki\n---\ngizmotron\n")
+    elsewhere = tmp_path / "elsewhere" / "wiki"
+    elsewhere.mkdir(parents=True)
+    _page(elsewhere, "b.md", "---\nname: OverrideWiki\n---\ngizmotron\n")
+    monkeypatch.setenv("KNOWLEDGE_WIKI_PATH", str(elsewhere))
+    work = tmp_path / "gizmotron"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    rc, out, err = _run(["sidecar"], capsys)
+    assert rc == 0 and err == ""
+    context = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert "  - OverrideWiki" in context
+    assert "StoreWiki" not in context
+
+
 def test_sidecar_command_prints_nothing_when_nothing_matches(
     kroot: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1005,3 +1024,84 @@ def test_console_script_is_registered() -> None:
 
     scripts = {ep.name: ep.value for ep in importlib.metadata.entry_points(group="console_scripts")}
     assert scripts["athenaeum-claude-lifecycle"] == "athenaeum.claude_code_lifecycle:main"
+
+
+# ---------------------------------------------------------------------------
+# invalid storage config (athenaeum#3919, operator ruling 2026-12-23)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def bad_root(kroot: Path) -> Path:
+    """A knowledge root whose storage config cannot be opened."""
+    kroot.joinpath("athenaeum.yaml").write_text("storage:\n  backend: bogus\n", encoding="utf-8")
+    return kroot
+
+
+def _system_message(out: str) -> str:
+    """The one ``systemMessage`` line a hook printed on stdout."""
+    message = json.loads(out)["systemMessage"]
+    assert "\n" not in message
+    assert "bogus" in message
+    return message
+
+
+def test_sidecar_with_an_invalid_config_skips_and_says_so_on_stdout(
+    bad_root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _page(bad_root / "wiki", "proj.md", "---\nname: x\n---\nbody\n")
+    rc, out, err = _run(["sidecar"], capsys)
+    assert rc == 0
+    assert _system_message(out).startswith(
+        "athenaeum: storage config invalid, wiki context skipped: "
+    )
+    assert "hookSpecificOutput" not in json.loads(out)
+
+
+def test_index_check_with_an_invalid_config_skips_and_says_so_on_stdout(
+    bad_root: Path, cache: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: pytest.fail("rebuilt"))
+    rc, out, err = _run(["index-check"], capsys)
+    assert rc == 0
+    assert _system_message(out).startswith(
+        "athenaeum: storage config invalid, index check skipped: "
+    )
+    assert not (cache / "config.env").exists()
+
+
+def test_session_end_with_an_invalid_config_does_not_spawn_and_says_so(
+    bad_root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: pytest.fail("rebuilt"))
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"session_id": "s1"}'))
+    rc, out, err = _run(["session-end"], capsys)
+    assert rc == 0
+    assert _system_message(out).startswith(
+        "athenaeum: storage config invalid, session-end processing skipped: "
+    )
+
+
+def test_rebuild_with_an_invalid_config_is_refused_in_the_log(
+    bad_root: Path, cache: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rc, _out, _err = _run(["rebuild"], capsys)
+    assert rc == 1
+    assert "rebuild: REFUSED: storage.backend must be one of" in _log(cache)
+
+
+def test_rebuild_with_a_store_that_cannot_be_opened_is_refused_in_the_log(
+    kroot: Path, cache: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An open failure other than an invalid config is refused the same way."""
+
+    def cannot_open() -> Any:
+        raise RuntimeError("no repository here")
+
+    monkeypatch.setattr(lc, "_open_store", cannot_open)
+    rc, _out, err = _run(["rebuild"], capsys)
+    assert rc == 1
+    assert "error: knowledge store could not be opened: no repository here" in err
+    assert "rebuild: REFUSED: knowledge store could not be opened: no repository here" in _log(
+        cache
+    )

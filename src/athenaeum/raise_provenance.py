@@ -295,6 +295,7 @@ def scan_raised_from(
         wiki_root,
         resolve_locator_surfaces(root, config),
         reader=content_reader_for(root, config),
+        store=store,
     )
     scanned = 0
     found: list[RaisedFromFinding] = []

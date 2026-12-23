@@ -1153,12 +1153,11 @@ def entity_read(
         include_excluded = False
         usage_classes = None
 
-    wiki_root = knowledge_path / "wiki"
     # athenaeum#2617: the page may live on any indexed surface, not only wiki/.
     # The same uid on two surfaces is refused by name rather than first-matched.
     try:
         entity_index = entity_index_for_uid(
-            wiki_root,
+            res.store,
             uid,
             cache_dir=cache_dir,
             surfaces=resolve_locator_surfaces(knowledge_path, config),

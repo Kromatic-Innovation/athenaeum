@@ -746,7 +746,9 @@ def build_report(
         idx = index
     else:
         wiki_path = store.directory("wiki")
-        idx = load_entity_index(wiki_path, reader=content_reader_for(wiki_path.parent))
+        idx = load_entity_index(
+            wiki_path, reader=content_reader_for(wiki_path.parent), store=store
+        )
     source_path = idx.get_by_uid(source_uid)
     if source_path is None:
         raise DecomposeError(f"{source_uid}: no wiki page carries this uid")
@@ -1098,7 +1100,7 @@ def validate_rewrite(
         if index.lookup(name.strip()) is None:
             problems.append(f"rewrite body links to [[{name.strip()}]], which is not a wiki page")
     for rel in MD_LINK_RE.findall(rewrite_body):
-        if not local.probe(index.wiki_root / rel).exists:
+        if not local.probe(index.wiki_directory() / rel).exists:
             problems.append(f"rewrite body links to {rel}, which is not a file in the wiki")
 
     haystack = f"{description}\n{rewrite_body}".casefold()
@@ -1130,7 +1132,9 @@ def apply_report(
         idx = index
     else:
         wiki_path = store.directory("wiki")
-        idx = load_entity_index(wiki_path, reader=content_reader_for(wiki_path.parent))
+        idx = load_entity_index(
+            wiki_path, reader=content_reader_for(wiki_path.parent), store=store
+        )
     stamp = today if today is not None else date.today().isoformat()
 
     # A page with no bullets left is already decomposed: there is nothing to

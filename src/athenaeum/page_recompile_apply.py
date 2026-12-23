@@ -2599,6 +2599,8 @@ def write_apply(
             wiki_path,
             resolve_locator_surfaces(knowledge_root, config),
             reader=content_reader_for(knowledge_root, reader_config),
+            store=store,
+            location=location,
         )
         page_path = index.get_by_uid(plan.uid)
         if page_path is None:

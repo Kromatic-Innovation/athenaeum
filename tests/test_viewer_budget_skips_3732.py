@@ -91,6 +91,8 @@ def test_skipped_turn_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 
     cache_dir = tmp_path / "cache"
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
+    # The hook opens the configured knowledge root's store (athenaeum#3919).
+    monkeypatch.setenv("KNOWLEDGE_ROOT", str(tmp_path / "knowledge"))
     monkeypatch.setenv("ATHENAEUM_HOOK_BUDGET_SECONDS", "1")
     monkeypatch.setattr(context_mod, "build_context_for_turn", lambda *a, **k: time.sleep(5))
     payload_in = json.dumps(

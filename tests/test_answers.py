@@ -2920,7 +2920,7 @@ class TestFieldCorrectionOneSide:
 
         seen: dict[str, Path] = {}
 
-        def fake_index(wiki: Path, reader: object = None) -> None:
+        def fake_index(wiki: Path, reader: object = None, **_store: object) -> None:
             seen["wiki"] = Path(wiki)
             raise _Stop
 

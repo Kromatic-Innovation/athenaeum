@@ -1469,8 +1469,7 @@ def propose_wiki_page_merges(
         except ProviderConfigError:
             t1_provider = ""
         t1_screen = ClusterScreenContext(
-            wiki_root=wiki_root,
-            knowledge_root=knowledge_path,
+            store=store,
             provider=t1_provider,
             client=None,
             dry_run=dry_run,

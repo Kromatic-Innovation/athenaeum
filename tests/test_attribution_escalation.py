@@ -233,10 +233,8 @@ def _store_over(root: Path, config: dict[str, Any] | None = None) -> Any:
 
 def _wiki_store(context: pii_attribution.AttributionContext) -> Any:
     """The store ``_context`` opened over *context*'s knowledge root."""
-    from athenaeum import storage
-
-    assert context.wiki_root is not None
-    return storage.facade_for(context.wiki_root.parent)
+    assert context.store is not None
+    return context.store
 
 
 def _context(
@@ -3361,7 +3359,7 @@ class TestAttributionCalibrationAuditSampling:
 
         # The raw value never lands in the calibration ledger -- the wiki
         # file design §8.1 bars it from.
-        ledger_text = (context.wiki_root / "_calibration.jsonl").read_text(
+        ledger_text = (_wiki_store(context).directory("wiki") / "_calibration.jsonl").read_text(
             encoding="utf-8"
         )
         assert _VALUE not in ledger_text
@@ -3625,11 +3623,10 @@ def test_audit_review_on_a_surface_wiki_reads_and_writes_that_wikis_ledger(
     from athenaeum.calibration import AUDIT_KIND, REVIEW_KIND, sample_tier_decision
 
     context = _context(tmp_path, pages=False)
-    assert context.wiki_root is not None
-    surface = context.wiki_root.parent / "excluded"
-    surface.mkdir(exist_ok=True)
-    surface_context = dataclasses.replace(context, wiki_root=surface)
     store = _wiki_store(context)
+    surface = store.directory() / "excluded"
+    surface.mkdir(exist_ok=True)
+    surface_context = dataclasses.replace(context, location="excluded")
 
     audit = sample_tier_decision(
         store,
@@ -3649,4 +3646,4 @@ def test_audit_review_on_a_surface_wiki_reads_and_writes_that_wikis_ledger(
     assert outcome.overturned is False
     surface_records = read_calibration_ledger(store, location="excluded")
     assert [r.get("kind") for r in surface_records] == [AUDIT_KIND, REVIEW_KIND]
-    assert not (context.wiki_root / "_calibration.jsonl").exists()
+    assert not (store.directory("wiki") / "_calibration.jsonl").exists()

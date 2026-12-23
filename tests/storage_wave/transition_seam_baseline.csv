@@ -21,13 +21,6 @@ answers,ingest_answers,as_store,1
 answers,ingest_answers,resolve_store_arg,1
 batch,collect_pending_batches,as_store,1
 batch,process_batch_run,as_store,3
-claude_code_adapter,_run_hook,as_store,1
-claude_code_adapter,_wiki_store,as_store,1
-claude_code_lifecycle,cmd_index_check,as_store,1
-claude_code_lifecycle,cmd_rebuild,as_store,1
-claude_code_lifecycle,sidecar_context,as_store,1
-cluster_comparator,run_cluster_comparator,as_store,1
-cluster_comparator,t1_rejects_pair_paths,resolve_store_arg,1
 compile_routing,resolved_correspondent_uid,as_store,1
 contact_record_repair,_WikiFacts.uid_for_slug,resolve_store_arg,1
 decision_answers,_apply_proposed_rule_answer,as_store,1
@@ -36,11 +29,6 @@ decision_answers,_recorded_actor_refusal,as_store,1
 decisions,_resolve_value_refs,as_store,1
 decisions,collect_unframed_decisions,as_store,1
 dedupe,merge_duplicate_persons,as_store,1
-entity_index_cache,entity_index_for_uid,param:store,1
-entity_index_cache,load_entity_index,param:store,1
-entity_index_cache,load_with_stats,param:store,1
-entity_index_cache,locate_entity_page,param:store,1
-entity_index_cache,page_by_uid_filename,param:store,1
 intake,discover_raw_files,as_store,1
 intake,discover_shape_rule_extra_intake_files,as_store,1
 librarian,_apply_tier3_results,as_store,1
@@ -96,8 +84,6 @@ pending_merges,_apply_fold_into_existing,as_store,1
 pending_merges,_store_if_its_wiki,resolve_store_arg,1
 pending_merges,resolve_merge,as_store,1
 pending_merges,write_pending_merge,resolve_store_arg,1
-pii_attribution,_escalate_suspect_inner,resolve_store_arg,2
-pii_attribution,record_attribution_audit_review,resolve_store_arg,1
 raise_acceptance,_pages_at_uid,param:store,1
 raise_acceptance,_pages_at_uid,resolve_store_arg,1
 raise_retract,_remove,as_store,1

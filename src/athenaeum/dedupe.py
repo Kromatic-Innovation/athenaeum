@@ -1123,7 +1123,12 @@ def merge_duplicate_persons(
         from athenaeum.storage import content_reader_for, load_entity_index
 
         entity_index = (
-            load_entity_index(wiki_path, reader=content_reader_for(wiki_path.parent))
+            load_entity_index(
+                wiki_path,
+                reader=content_reader_for(wiki_path.parent),
+                store=store,
+                location=location,
+            )
             if wiki_path is not None
             else None
         )

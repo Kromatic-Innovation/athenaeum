@@ -59,12 +59,11 @@ Layering: L2. Imports :mod:`athenaeum.models` (L1) and the storage package (name
 resolve lazily to :mod:`athenaeum.storage.loading` and ``storage.local``); the
 caller resolves the cache dir.
 
-**Store arguments** (athenaeum#3919): the entry points take a store, or during the
-transition the wiki folder of one. A store gives its wiki folder through
-``directory("wiki")``; a path is taken as it is, which is the folder
-:func:`athenaeum.storage.resolve_store_arg` would hand back for it. That function is not
-called here, because the module that defines it sits in the ``pii`` import cycle and
-this module is kept out of it.
+**Store arguments** (athenaeum#3919): the entry points take a store and an optional
+*location* name. A store gives its wiki folder through ``directory("wiki", location=...)``.
+The store is typed by the :class:`WikiStore` protocol, not by naming the facade, because
+the module that defines the facade sits in the ``pii`` import cycle and this module is
+kept out of it.
 """
 
 from __future__ import annotations
@@ -72,7 +71,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -91,11 +89,10 @@ class WikiStore(Protocol):
     the ``pii`` cycle (see the module docstring).
     """
 
-    def directory(self, namespace: Literal["wiki", "raw"] | None = None) -> Path: ...
+    def directory(
+        self, namespace: Literal["wiki", "raw"] | None = None, *, location: str | None = None
+    ) -> Path: ...
 
-
-#: What the entry points take: a store, or (during the transition) the wiki folder of one.
-StoreArg = WikiStore | str | os.PathLike[str]
 
 log = logging.getLogger(__name__)
 
@@ -214,22 +211,23 @@ def _write_cache(
 
 
 def load_with_stats(
-    store: StoreArg,
+    store: WikiStore,
     cache_dir: Path,
     surfaces: "Sequence[Any]" = (),
     *,
     reader: ContentReader,
+    location: str | None = None,
 ) -> tuple[EntityIndex, LoadStats]:
     """Build an :class:`EntityIndex` for *store*'s wiki, re-parsing only changed pages.
 
-    *store* is a store, or (during the transition) the wiki folder of one.
+    *store* is a store and *location* names which of its wiki locations to index.
 
     *surfaces* (athenaeum#2617) are extra indexed surfaces, walked through the
     same :class:`~athenaeum.storage.PageLocator` as the full scan; their pages
     are cached under ``<prefix>/<relpath>`` so a wiki-only cache stays valid.
     Re-parsed pages are read through *reader* (athenaeum#3486).
     """
-    wiki_root = Path(store) if isinstance(store, (str, os.PathLike)) else store.directory("wiki")
+    wiki_root = store.directory("wiki", location=location)
     locator = PageLocator(wiki_root, surfaces, reader=reader)
     cached = _read_cache(cache_dir, wiki_root)
     cache_was_valid = cached is not None
@@ -267,7 +265,7 @@ def load_with_stats(
     if not cache_was_valid or reparsed or removed:
         wrote = _write_cache(cache_dir, wiki_root, fresh)
 
-    index = EntityIndex.from_page_records(wiki_root, ordered, locator)
+    index = EntityIndex.from_page_records(store, ordered, locator, location=location)
     return index, LoadStats(
         pages=len(fresh),
         reparsed=reparsed,
@@ -278,14 +276,15 @@ def load_with_stats(
 
 
 def load_entity_index(
-    store: StoreArg,
+    store: WikiStore,
     cache_dir: Path,
     surfaces: "Sequence[Any]" = (),
     *,
     reader: ContentReader,
+    location: str | None = None,
 ) -> EntityIndex:
     """:func:`load_with_stats` without the stats."""
-    return load_with_stats(store, cache_dir, surfaces, reader=reader)[0]
+    return load_with_stats(store, cache_dir, surfaces, reader=reader, location=location)[0]
 
 
 #: A uid safe to splice into a filename glob: no path separator, no glob
@@ -293,7 +292,9 @@ def load_entity_index(
 _FILENAME_SAFE_UID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
-def page_by_uid_filename(store: StoreArg, uid: str, *, reader: ContentReader) -> Path | None:
+def page_by_uid_filename(
+    store: WikiStore, uid: str, *, reader: ContentReader, location: str | None = None
+) -> Path | None:
     """The one page named ``<uid>-*.md`` / ``<uid>.md`` whose frontmatter carries *uid*.
 
     Returns a path only when EXACTLY one such page exists and it indexes as an
@@ -303,7 +304,7 @@ def page_by_uid_filename(store: StoreArg, uid: str, *, reader: ContentReader) ->
     ``None`` so the caller falls back to a full index. Reads only the
     candidate pages.
     """
-    wiki_root = Path(store) if isinstance(store, (str, os.PathLike)) else store.directory("wiki")
+    wiki_root = store.directory("wiki", location=location)
     if not _FILENAME_SAFE_UID.fullmatch(uid):
         return None
     view = dir_view(wiki_root).files
@@ -322,13 +323,14 @@ def page_by_uid_filename(store: StoreArg, uid: str, *, reader: ContentReader) ->
 
 
 def locate_entity_page(
-    store: StoreArg,
+    store: WikiStore,
     uid: str,
     *,
     entity_index: EntityIndex | None = None,
     cache_dir: Path | None = None,
     surfaces: "Sequence[Any]" = (),
     reader: ContentReader,
+    location: str | None = None,
 ) -> Path | None:
     """Resolve a known *uid* to its entity page, or ``None`` (orphan).
 
@@ -343,16 +345,24 @@ def locate_entity_page(
       fast path is not conclusive.
     - neither: a fresh full :class:`EntityIndex`, the pre-cache behaviour.
     """
-    wiki_root = Path(store) if isinstance(store, (str, os.PathLike)) else store.directory("wiki")
+    wiki_root = store.directory("wiki", location=location)
     if entity_index is None and cache_dir is not None:
-        fast = page_by_uid_filename(wiki_root, uid, reader=reader) if not surfaces else None
+        fast = (
+            None
+            if surfaces
+            else page_by_uid_filename(store, uid, reader=reader, location=location)
+        )
         if fast is not None:
             return fast
-        entity_index = load_entity_index(wiki_root, cache_dir, surfaces, reader=reader)
+        entity_index = load_entity_index(
+            store, cache_dir, surfaces, reader=reader, location=location
+        )
     index = (
         entity_index
         if entity_index is not None
-        else _scan_entity_index(wiki_root, surfaces, reader=reader)
+        else _scan_entity_index(
+            wiki_root, surfaces, reader=reader, store=store, location=location
+        )
     )
     page_path = index.get_by_uid(uid)
     if (
@@ -365,12 +375,13 @@ def locate_entity_page(
 
 
 def entity_index_for_uid(
-    store: StoreArg,
+    store: WikiStore,
     uid: str,
     *,
     cache_dir: Path | None = None,
     surfaces: "Sequence[Any]" = (),
     reader: ContentReader,
+    location: str | None = None,
 ) -> EntityIndex:
     """An :class:`EntityIndex` whose ``get_by_uid(uid)`` answers correctly,
     built as cheaply as the fast-path/cache mechanism allows (issue athenaeum#2181).
@@ -391,16 +402,23 @@ def entity_index_for_uid(
     - *cache_dir* ``None``: a fresh full :class:`EntityIndex`, the pre-cache
       behaviour, byte-identical to callers that have not opted in.
     """
-    wiki_root = Path(store) if isinstance(store, (str, os.PathLike)) else store.directory("wiki")
+    wiki_root = store.directory("wiki", location=location)
     if cache_dir is not None:
         # With extra surfaces the fast path is skipped: it cannot see a second
         # page carrying the same uid, and that must be a loud error (athenaeum#2617).
-        fast = page_by_uid_filename(wiki_root, uid, reader=reader) if not surfaces else None
+        fast = (
+            None
+            if surfaces
+            else page_by_uid_filename(store, uid, reader=reader, location=location)
+        )
         if fast is not None:
             parsed = EntityIndex.read_page_record(fast, reader=reader)
             if parsed is not None:
                 return EntityIndex.from_page_records(
-                    wiki_root, [(fast, parsed[0])], PageLocator(wiki_root, reader=reader)
+                    store,
+                    [(fast, parsed[0])],
+                    PageLocator(wiki_root, reader=reader),
+                    location=location,
                 )
-        return load_entity_index(wiki_root, cache_dir, surfaces, reader=reader)
-    return _scan_entity_index(wiki_root, surfaces, reader=reader)
+        return load_entity_index(store, cache_dir, surfaces, reader=reader, location=location)
+    return _scan_entity_index(wiki_root, surfaces, reader=reader, store=store, location=location)

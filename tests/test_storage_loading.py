@@ -96,17 +96,23 @@ class TestLoadEntityIndex:
         index = storage.load_entity_index(tmp_path / "absent", reader=content_reader)
         assert len(index) == 0
 
-    def test_same_result_as_from_page_records(self, wiki: Path, content_reader) -> None:
+    def test_same_result_as_from_page_records(
+        self, wiki: Path, content_reader, open_test_store
+    ) -> None:
         loaded = storage.load_entity_index(wiki, reader=content_reader)
         records = []
         for fpath in sorted(wiki.glob("*.md")):
             parsed = EntityIndex.read_page_record(fpath, reader=content_reader)
             if parsed is not None and not fpath.name.startswith("_"):
                 records.append((fpath, parsed[0]))
+        wiki_store = open_test_store.for_directory(wiki).store
         built = EntityIndex.from_page_records(
-            wiki, records, storage.PageLocator(wiki, reader=content_reader)
+            wiki_store, records, storage.PageLocator(wiki, reader=content_reader)
         )
         assert dict(loaded.items()) == dict(built.items())
+        assert built.store is wiki_store
+        assert built.location is None
+        assert not hasattr(built, "wiki_root")
 
     def test_index_carries_its_locator(self, wiki: Path, content_reader) -> None:
         index = storage.load_entity_index(wiki, reader=content_reader)
@@ -119,13 +125,16 @@ class TestLoadEntityIndex:
         assert locator.locate_name("al") == wiki / "alex.md"
 
     def test_empty_index_is_constructible_from_a_locator_and_registers(
-        self, wiki: Path, content_reader
+        self, wiki: Path, content_reader, open_test_store
     ) -> None:
-        index = EntityIndex(wiki, storage.PageLocator(wiki, reader=content_reader))
+        wiki_store = open_test_store.for_directory(wiki).store
+        index = EntityIndex(wiki_store, storage.PageLocator(wiki, reader=content_reader))
         assert len(index) == 0
         record = PageIndexRecord("u-1", "One", "", ())
         built = EntityIndex.from_page_records(
-            wiki, [(wiki / "one.md", record)], storage.PageLocator(wiki, reader=content_reader)
+            wiki_store,
+            [(wiki / "one.md", record)],
+            storage.PageLocator(wiki, reader=content_reader),
         )
         assert built.get_by_uid("u-1") == wiki / "one.md"
 
@@ -303,6 +312,8 @@ class TestLoadConfigParity:
 
 class TestEntityIndexRejectsNonLocator:
     @pytest.mark.parametrize("bad", [(), [], None, "wiki"])
-    def test_positional_non_locator_raises(self, wiki: Path, bad: object) -> None:
+    def test_positional_non_locator_raises(
+        self, wiki: Path, bad: object, open_test_store
+    ) -> None:
         with pytest.raises(TypeError, match="load_entity_index"):
-            EntityIndex(wiki, bad)  # type: ignore[arg-type]
+            EntityIndex(open_test_store.for_directory(wiki).store, bad)  # type: ignore[arg-type]

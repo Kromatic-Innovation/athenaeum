@@ -408,7 +408,9 @@ def admit_page_write(
     if surface_visibility(surface_name_of(locator, page_path), cfg) <= 0:
         return True
     if surfaces is None:
-        index = load_entity_index(wiki_dir, specs, reader=reader)
+        index = load_entity_index(
+            wiki_dir, specs, reader=reader, store=store, location=location
+        )
     assert index is not None
     previous = _page_text(page_path)
     meta, _ = parse_frontmatter(content)
@@ -448,6 +450,7 @@ def _scan(
         wiki_root,
         resolve_locator_surfaces(knowledge_dir, config),
         reader=content_reader_for(knowledge_dir, config),
+        store=store,
     )
     resolver = _TargetResolver(index)
     override = {_resolved(p): s for p, s in (surface_override or {}).items()}

@@ -119,7 +119,9 @@ class TestLocator:
             is None
         )
 
-    def test_same_uid_on_two_surfaces_is_a_named_error(self, kb: Path, content_reader) -> None:
+    def test_same_uid_on_two_surfaces_is_a_named_error(
+        self, kb: Path, store: StorageFacade, content_reader
+    ) -> None:
         _write(kb / "wiki" / "a.md", "recipe-dup", "Dup One")
         _write(kb / "recipes" / "b.md", "recipe-dup", "Dup Two")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
@@ -132,14 +134,16 @@ class TestLocator:
             PageLocator(kb / "wiki", surfaces, reader=content_reader).locate_uid("recipe-dup")
         with pytest.raises(AmbiguousPageUidError):
             locate_entity_page(
-                kb / "wiki",
+                store,
                 "recipe-dup",
                 cache_dir=kb.with_name(kb.name + "-cache"),
                 surfaces=surfaces,
                 reader=content_reader,
             )
 
-    def test_surface_page_never_displaces_a_wiki_name(self, kb: Path, content_reader) -> None:
+    def test_surface_page_never_displaces_a_wiki_name(
+        self, kb: Path, store: StorageFacade, content_reader
+    ) -> None:
         # Seer review on PR athenaeum#2678: a surface page that shares a name or
         # alias with an existing wiki page must not re-route that lookup.
         wiki = _write(kb / "wiki" / "w.md", "concept-w", "Shared Name", typ="concept")
@@ -150,7 +154,7 @@ class TestLocator:
         assert hit is not None and hit.path == wiki
         assert idx.get_by_uid("recipe-r") is not None  # still reachable by uid
         cached = load_cached_entity_index(
-            kb / "wiki",
+            store,
             cache_dir=kb.with_name(kb.name + "-cache"),
             surfaces=surfaces,
             reader=content_reader,
@@ -167,19 +171,21 @@ class TestLocator:
         assert idx.get_by_uid("recipe-b") is None
         assert len(idx) == 1
 
-    def test_cached_index_covers_surfaces(self, kb: Path, content_reader) -> None:
+    def test_cached_index_covers_surfaces(
+        self, kb: Path, store: StorageFacade, content_reader
+    ) -> None:
         page = _write(kb / "recipes" / "loaf.md", "recipe-loaf", "Pistachio Loaf")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
         cache = kb.with_name(kb.name + "-cache")
         for _ in range(2):  # cold, then warm
-            idx = load_cached_entity_index(kb / "wiki", cache, surfaces, reader=content_reader)
+            idx = load_cached_entity_index(store, cache, surfaces, reader=content_reader)
             assert idx.get_by_uid("recipe-loaf") == page.resolve()
         by_uid = entity_index_for_uid(
-            kb / "wiki", "recipe-loaf", cache_dir=cache, surfaces=surfaces, reader=content_reader
+            store, "recipe-loaf", cache_dir=cache, surfaces=surfaces, reader=content_reader
         )
         assert by_uid.get_by_uid("recipe-loaf") == page.resolve()
         found = locate_entity_page(
-            kb / "wiki", "recipe-loaf", cache_dir=cache, surfaces=surfaces, reader=content_reader
+            store, "recipe-loaf", cache_dir=cache, surfaces=surfaces, reader=content_reader
         )
         assert found == page.resolve()
 

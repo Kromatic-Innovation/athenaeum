@@ -1560,12 +1560,16 @@ def _load_retired_names(
 def _load_index_retired_names(index: "EntityIndex") -> dict[str, RetiredNameRecord]:
     """:func:`_load_retired_names` for the wiki *index* was built over.
 
-    Fail-open like that function: a wiki the store seam refuses (a ``TypeError`` from
-    resolving ``index.wiki_root``) degrades to no retired names, as it did while
-    :func:`_load_retired_names` resolved the path itself inside its own ``try``.
+    An index carries the store and location it was built over
+    (:attr:`EntityIndex.store`). One built from a bare folder (``load_entity_index``
+    called without ``store=``) carries none, and its folder is resolved as before.
+    Fail-open like that function: a wiki the store seam refuses (a ``TypeError``)
+    degrades to no retired names.
     """
+    if index.store is not None:
+        return _load_retired_names(index.store, location=index.location)
     try:
-        res = storage.resolve_store_arg(index.wiki_root, "wiki_root")
+        res = storage.resolve_store_arg(index.wiki_directory(), "wiki_root")
     except TypeError:
         return {}
     return _load_retired_names(res.store, location=res.location)
@@ -1974,9 +1978,13 @@ def validate_create_name(
             # Issue athenaeum#2527: resolve the token against existing
             # pages/aliases BEFORE escalating — see this function's
             # docstring, step 2.
-            _wres = storage.resolve_store_arg(index.wiki_root, "wiki_root")
+            if index.store is not None:
+                _wstore, _wloc = index.store, index.location
+            else:
+                _wres = storage.resolve_store_arg(index.wiki_directory(), "wiki_root")
+                _wstore, _wloc = _wres.store, _wres.location
             matches = _find_short_name_matches(
-                _wres.store, name, entity_type=entity_type, location=_wres.location
+                _wstore, name, entity_type=entity_type, location=_wloc
             )
             if len(matches) == 1:
                 match = matches[0]

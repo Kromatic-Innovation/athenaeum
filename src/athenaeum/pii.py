@@ -6396,9 +6396,7 @@ def record_placement(
     from athenaeum.entity_index_cache import entity_index_for_uid
 
     try:
-        index = entity_index_for_uid(
-            store.directory("wiki"), subject, reader=reader
-        )
+        index = entity_index_for_uid(store, subject, reader=reader)
         page_path = index.get_by_uid(subject)
         if page_path is None:
             # A page of a type routed whole to a vault is in no index
@@ -6592,9 +6590,7 @@ def _entity_page_type(
     """The ``type:`` of *uid*'s page, or ``None`` when no page of that uid exists."""
     from athenaeum.entity_index_cache import entity_index_for_uid
 
-    page = entity_index_for_uid(
-        store.directory("wiki"), uid, reader=reader
-    ).get_by_uid(uid)
+    page = entity_index_for_uid(store, uid, reader=reader).get_by_uid(uid)
     if page is None:
         page = vault_page_path(store, config, uid)
     if page is None:
@@ -6823,9 +6819,7 @@ def entity_read_by_uid(
     if not subject:
         return None
     try:
-        index = entity_index_for_uid(
-            store.directory("wiki"), subject, reader=reader
-        )
+        index = entity_index_for_uid(store, subject, reader=reader)
         page_path = index.get_by_uid(subject) or vault_page_path(store, config, subject)
         if page_path is None:
             return None
@@ -6987,7 +6981,7 @@ def read_entity(
         from athenaeum.entity_index_cache import entity_index_for_uid
 
         entity_index = entity_index_for_uid(
-            store.directory("wiki"),
+            store,
             uid,
             cache_dir=cache_dir,
             reader=reader,
@@ -7195,7 +7189,8 @@ class _UidPageLocator:
         *,
         location: str | None = None,
     ) -> None:
-        self._wiki_root = store.directory("wiki", location=location)
+        self._store = store
+        self._location = location
         self._cache_dir = cache_dir
         self._reader = reader
         self._entity_index: EntityIndex | None = None
@@ -7207,14 +7202,21 @@ class _UidPageLocator:
         from athenaeum.entity_index_cache import page_by_uid_filename
 
         if self._cache_dir is not None:
-            fast = page_by_uid_filename(self._wiki_root, uid, reader=self._reader)
+            fast = page_by_uid_filename(
+                self._store, uid, reader=self._reader, location=self._location
+            )
             if fast is not None:
                 return fast
             self._entity_index = load_cached_entity_index(
-                self._wiki_root, self._cache_dir, reader=self._reader
+                self._store, self._cache_dir, reader=self._reader, location=self._location
             )
         else:
-            self._entity_index = load_entity_index(self._wiki_root, reader=self._reader)
+            self._entity_index = load_entity_index(
+                self._store.directory("wiki", location=self._location),
+                reader=self._reader,
+                store=self._store,
+                location=self._location,
+            )
         return self._entity_index.get_by_uid(uid)
 
 
@@ -7325,9 +7327,7 @@ def read_identifier_facts(
             # above, and the same index `read_entities` builds once per
             # batch — never rebuilt per identifier).
             if entity_index is None:
-                entity_index = load_entity_index(
-                    wiki_root, reader=reader
-                )
+                entity_index = load_entity_index(wiki_root, reader=reader, store=store)
             locate = entity_index.get_by_uid
         else:
             # Opted in: per-uid filename fast path first, falling back to at
@@ -7477,7 +7477,7 @@ def read_entities(
             # enrichment job) then pays nothing at all rather than a full
             # O(corpus) pass to read zero entities.
             entity_index = load_entity_index(
-                store.directory("wiki"), reader=reader
+                store.directory("wiki"), reader=reader, store=store
             )
             contact_records = build_contact_record_uid_index(
                 storage.records_root_for_read(store, config, surface_class=surface_class)
