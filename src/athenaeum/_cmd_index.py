@@ -42,8 +42,6 @@ if TYPE_CHECKING:
     from athenaeum.reasoning_triggers import TriggerDecision
     from athenaeum.storage import RunLock, StorageFacade
 
-#: Default of a parameter that has no default of its own; an explicit ``None`` is a value.
-_MISSING: Any = object()
 
 
 def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
@@ -863,9 +861,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     if getattr(args, "if_triggered", False):
         # athenaeum#3919: the store (the root's own raw intake) is what the evaluation reads.
         trigger_store = facade_for(knowledge_root, cfg)
-        decision, quiesce_state = _evaluate_ingest_trigger(
-            trigger_store, None, cfg, args.cache_dir
-        )
+        decision, quiesce_state = _evaluate_ingest_trigger(trigger_store, cfg, args.cache_dir)
         trigger_reason = decision.reason
         # Issue athenaeum#3406: a trigger that fired cannot compile anything once
         # today's spend already meets a per-day limit -- the run would take the
@@ -1012,10 +1008,9 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 
 
 def _evaluate_ingest_trigger(
-    store: storage.StoreArg | None = None,
-    raw_store: storage.StoreArg | None = None,
-    config: dict[str, Any] = _MISSING,
-    cache_dir: Path | None = _MISSING,
+    store: StorageFacade,
+    config: dict[str, Any],
+    cache_dir: Path | None,
 ) -> "tuple[TriggerDecision, QuiesceState | None]":
     """Gather live state and evaluate the reasoning-tier triggers (issue athenaeum#909).
 
@@ -1045,23 +1040,15 @@ def _evaluate_ingest_trigger(
     from athenaeum.reasoning_triggers import evaluate_triggers
     from athenaeum.storage import content_reader_for
 
-    for name, value in (("config", config), ("cache_dir", cache_dir)):
-        if value is _MISSING:
-            raise TypeError(f"_evaluate_ingest_trigger() missing required argument: '{name}'")
-    if store is None:
-        raise TypeError("a store is required (athenaeum#3940)")
-    res = storage.resolve_store_arg(store, "knowledge_root")
-    # athenaeum#3919: with no raw store given, the raw intake is the store's own; the
+    # athenaeum#3919: the raw intake is the store's own (its default location); the
     # store, not a path, is what the backlog scan reads.
-    raw_res = storage.resolve_store_arg(res.store if raw_store is None else raw_store, "raw_root")
-    knowledge_dir = res.store.directory()
+    raw_location = storage.DEFAULT_ADAPTER_NAME
+    knowledge_dir = store.directory()
     quiesce_state = read_quiesce_state(knowledge_dir)
     reader = content_reader_for(knowledge_dir, config)
-    backlog_files = len(
-        discover_raw_files(raw_res.store, config, reader=reader, location=raw_res.location)
-    )
+    backlog_files = len(discover_raw_files(store, config, reader=reader, location=raw_location))
     backlog_bytes = discover_raw_backlog_bytes(
-        raw_res.store, config, reader=reader, location=raw_res.location
+        store, config, reader=reader, location=raw_location
     )
     stamp_path = resolve_cache_dir(cache_dir) / REASONING_TRIGGER_STAMP_NAME
     last_run = _load_timestamp_stamp(stamp_path)
@@ -1125,7 +1112,7 @@ def _cmd_ingest_evaluate_only(args: argparse.Namespace, store: StorageFacade) ->
         # "quiesced" when applicable, issue athenaeum#1898), never
         # holder/expiry detail — see this function's own docstring.
         # athenaeum#3919: the store's own raw intake, not a path.
-        decision, _quiesce_state = _evaluate_ingest_trigger(store, None, cfg, args.cache_dir)
+        decision, _quiesce_state = _evaluate_ingest_trigger(store, cfg, args.cache_dir)
     except Exception as exc:  # noqa: BLE001 — surface a clean JSON error line
         print(
             json.dumps(

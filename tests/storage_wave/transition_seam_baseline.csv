@@ -2,9 +2,6 @@ module,function,item,count
 _cmd_curate,_wiki_reader,resolve_store_arg,1
 _cmd_doctor,cmd_doctor,as_store,1
 _cmd_drain,cmd_drain,resolve_store_arg,2
-_cmd_index,_evaluate_ingest_trigger,param:raw_store,1
-_cmd_index,_evaluate_ingest_trigger,param:store,1
-_cmd_index,_evaluate_ingest_trigger,resolve_store_arg,2
 _cmd_index,cmd_rebuild_index,resolve_store_arg,1
 _cmd_lifecycle,cmd_init,as_store,1
 _cmd_lifecycle,cmd_spend,as_store,1
