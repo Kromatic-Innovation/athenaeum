@@ -16,7 +16,6 @@ import pytest
 from athenaeum.cli import main
 from athenaeum.drops import DROP_STAGE_CLASSIFY, record_drop
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import as_store
 from tests.test_authority_manifest import _VALID_MANIFEST_YAML
 from tests.test_note_corrections import (
     _SOURCE_BODY,
@@ -110,9 +109,9 @@ def test_calibration_review_and_close_not_applicable_are_bound(
         assert main(
             ["calibration", "review", "--path", str(root), "--id", audit_id, "--verdict", "reject"]
         ) == 0
-        reviewed = len(read_calibration_ledger(as_store(root)))
+        reviewed = len(read_calibration_ledger(seeded))
         assert main(["calibration", "close-not-applicable", "--path", str(root), "--apply"]) == 0
-    assert da_id in {r["id"] for r in read_calibration_ledger(as_store(root))}
+    assert da_id in {r["id"] for r in read_calibration_ledger(seeded)}
     assert reviewed >= 2  # the sampled record plus the review record
     assert not writes.from_modules("calibration.py"), writes.describe()
 

@@ -29,7 +29,7 @@ from athenaeum.pii_verdicts import (
     record_is_pii,
     record_not_pii,
 )
-from athenaeum.storage import as_store, load_entity_index, resolve_store_arg
+from athenaeum.storage import load_entity_index
 from athenaeum.storage.runlock import RunLock
 
 VALUE = "user@example-ssh-host.test"
@@ -88,10 +88,12 @@ def test_pii_restore_reads_take_a_store(store: Any, wiki: Path, tmp_path: Path) 
     assert via_store and via_store[0].page_relpath == "wiki/marked.md"
 
 
-def test_pii_scans_and_roots_take_a_store(store: Any, wiki: Path, tmp_path: Path) -> None:
+def test_pii_scans_and_roots_take_a_store(
+    store: Any, wiki: Path, tmp_path: Path, open_test_store: Any
+) -> None:
     # The store a command resolves a bare directory to, and the store of its root.
-    wiki_at = resolve_store_arg(wiki, "wiki_root")
-    detached = as_store(tmp_path)
+    wiki_at = open_test_store.for_directory(wiki)
+    detached = open_test_store(tmp_path)
     assert pii.iter_corpus_files(store) == pii.iter_corpus_files(
         wiki_at.store, location=wiki_at.location
     )
@@ -112,13 +114,15 @@ def test_pii_scans_and_roots_take_a_store(store: Any, wiki: Path, tmp_path: Path
     )
 
 
-def test_pii_entity_reads_take_a_store(store: Any, wiki: Path, tmp_path: Path) -> None:
+def test_pii_entity_reads_take_a_store(
+    store: Any, wiki: Path, tmp_path: Path, open_test_store: Any
+) -> None:
     reader = store.content_reader()
     by_store = pii.read_entity(
         store, None, "alice001", reader=reader, surface_class="pii", include_excluded=False
     )
     by_path = pii.read_entity(
-        as_store(tmp_path),
+        open_test_store(tmp_path),
         None, "alice001", reader=reader, surface_class="pii", include_excluded=False
     )
     assert by_store is not None and by_path is not None
@@ -136,7 +140,9 @@ def test_pii_entity_reads_take_a_store(store: Any, wiki: Path, tmp_path: Path) -
     assert pii.record_placement(store, None, None, reader=reader).kind == "ordinary"
 
 
-def test_person_hints_take_a_store(store: Any, wiki: Path, tmp_path: Path) -> None:
+def test_person_hints_take_a_store(
+    store: Any, wiki: Path, tmp_path: Path, open_test_store: Any
+) -> None:
     reader = store.content_reader()
     raw_path = tmp_path / "raw" / "s" / "a.md"
     raw_path.parent.mkdir(parents=True)
@@ -148,20 +154,20 @@ def test_person_hints_take_a_store(store: Any, wiki: Path, tmp_path: Path) -> No
     people = PersonRegistry(wiki)
     config = {"owner": {"uid": OWNER_UID}}
     by_store = build_person_hints(raw, store, index, people, config)
-    wiki_store = resolve_store_arg(wiki, "wiki_root").store
+    wiki_store = open_test_store.for_directory(wiki).store
     by_path = build_person_hints(raw, wiki_store, index, people, config)
     assert [c["uid"] for c in by_store.candidates] == ["alice001"]
     assert by_store.candidates == by_path.candidates
 
 
 def test_attribution_context_and_threshold_take_a_store(
-    store: Any, wiki: Path, tmp_path: Path
+    store: Any, wiki: Path, tmp_path: Path, open_test_store: Any
 ) -> None:
     by_store = pii_attribution.build_attribution_context(store, None)
-    by_path = pii_attribution.build_attribution_context(as_store(tmp_path), None)
+    by_path = pii_attribution.build_attribution_context(open_test_store(tmp_path), None)
     assert by_store.contacts_root == by_path.contacts_root
     assert by_store.wiki_root == by_path.wiki_root == wiki
-    wiki_at = resolve_store_arg(wiki, "wiki_root")
+    wiki_at = open_test_store.for_directory(wiki)
     assert pii_attribution.threshold_for_class("x", None, store=store) == (
         pii_attribution.threshold_for_class(
             "x", None, store=wiki_at.store, location=wiki_at.location

@@ -18,7 +18,6 @@ from pathlib import Path
 import pytest
 
 from athenaeum import librarian
-from athenaeum.storage import as_store
 from athenaeum.storage.backends.git import git_dir
 from athenaeum.storage.sync_lease import (
     LEASE_FILE,
@@ -153,11 +152,11 @@ def test_integrate_run_without_push_still_releases_the_lease(tmp_path: Path) -> 
     _diverge(h)
     state = librarian.SurfaceSyncState()
     librarian._maybe_pull_before_run(
-        as_store(kr), config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
+        kr, config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
     )
     assert any(r["op"] == "lease" for r in state.results)
     librarian._maybe_push_after_run(
-        as_store(kr),
+        kr,
         config=cfg,
         push_after_run=False,
         dry_run=False,

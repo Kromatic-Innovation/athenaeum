@@ -21,7 +21,7 @@ from athenaeum import pending_merges as pm
 from athenaeum._cmd_merges import _resolve_page_by_uid, _resolve_wiki_page
 from athenaeum.cluster_comparator import run_cluster_comparator
 from athenaeum.models import AutoMemoryFile
-from athenaeum.storage import as_store, dir_view, resolve_store_arg
+from athenaeum.storage import dir_view, resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from tests.test_cluster_comparator_no_batching import _fake_client
 
@@ -70,13 +70,13 @@ def test_cmd_merges_page_lookups(store: Any, wiki: Path) -> None:
     assert _resolve_page_by_uid(store, "aaaa1111") == [page]
 
 
-def test_cluster_resolvers(store: Any, tmp_path: Path) -> None:
+def test_cluster_resolvers(store: Any) -> None:
     for fn in (
         clusters.resolve_cluster_output_path,
         clusters.resolve_cluster_threshold,
         clusters.resolve_rotation_retention,
     ):
-        assert fn(store) == fn(as_store(tmp_path))
+        assert fn(store) == fn(store, {})
 
 
 def test_dedupe_find_and_merge_dry_run(store: Any, wiki: Path) -> None:

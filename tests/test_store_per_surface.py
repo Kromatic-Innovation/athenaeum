@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import librarian
-from athenaeum.storage import as_store, open_store
+from athenaeum.storage import open_store
 from athenaeum.storage.filestore import (
     FilesystemStore,
     Store,
@@ -183,16 +183,20 @@ class TestNoExtraSurfacesUnchanged:
         sha = store.snapshot("dirty")
         assert sha == _git(kr, "rev-parse", "HEAD")
 
-    def test_sync_state_stays_empty(self, tmp_path: Path) -> None:
+    def test_sync_state_stays_empty(self, tmp_path: Path, open_test_store) -> None:
         kr = _init_repo(tmp_path / "kr")
         _with_remote(kr, tmp_path, "kr")
         state = librarian.SurfaceSyncState()
         librarian._maybe_pull_before_run(
-            as_store(kr), config=None, pull_before_run=True, dry_run=False, surface_sync=state
+            open_test_store(kr),
+            config=None,
+            pull_before_run=True,
+            dry_run=False,
+            surface_sync=state,
         )
-        librarian._capture_surface_heads(as_store(kr), config=None, surface_sync=state)
+        librarian._capture_surface_heads(open_test_store(kr), config=None, surface_sync=state)
         librarian._maybe_push_after_run(
-            as_store(kr),
+            open_test_store(kr),
             config=None,
             push_after_run=True,
             dry_run=False,
@@ -217,7 +221,7 @@ class TestSurfaceSync:
         }
         return kr, repo, bare, cfg
 
-    def test_pull_then_push_per_surface(self, tmp_path: Path) -> None:
+    def test_pull_then_push_per_surface(self, tmp_path: Path, open_test_store) -> None:
         kr, repo, bare, cfg = self._setup(tmp_path)
         # Someone else advances the remote.
         other = tmp_path / "other"
@@ -231,16 +235,16 @@ class TestSurfaceSync:
 
         state = librarian.SurfaceSyncState()
         librarian._maybe_pull_before_run(
-            as_store(kr), config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
+            open_test_store(kr), config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
         )
         assert (repo / "remote.txt").exists()
-        librarian._capture_surface_heads(as_store(kr), config=cfg, surface_sync=state)
+        librarian._capture_surface_heads(open_test_store(kr), config=cfg, surface_sync=state)
 
         # The run snapshots (through the store) and pushes.
         (repo / "mine.md").write_text("m")
         open_store(cfg, kr).snapshot("run")
         librarian._maybe_push_after_run(
-            as_store(kr),
+            open_test_store(kr),
             config=cfg,
             push_after_run=True,
             dry_run=False,
@@ -253,7 +257,7 @@ class TestSurfaceSync:
         assert state.as_profile_fields()["reason"] == "completed"
 
     def test_knowledge_repo_push_branch_is_not_forced_onto_a_surface_repo(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         # librarian.push_branch names the KNOWLEDGE repo's branch; a surface
         # repo with its own branch layout syncs its own current branch.
@@ -261,13 +265,13 @@ class TestSurfaceSync:
         cfg["librarian"] = {"push_branch": "kb-only-branch"}
         state = librarian.SurfaceSyncState()
         librarian._maybe_pull_before_run(
-            as_store(kr), config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
+            open_test_store(kr), config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
         )
-        librarian._capture_surface_heads(as_store(kr), config=cfg, surface_sync=state)
+        librarian._capture_surface_heads(open_test_store(kr), config=cfg, surface_sync=state)
         (repo / "mine.md").write_text("m")
         open_store(cfg, kr).snapshot("run")
         librarian._maybe_push_after_run(
-            as_store(kr),
+            open_test_store(kr),
             config=cfg,
             push_after_run=True,
             dry_run=False,
@@ -278,12 +282,14 @@ class TestSurfaceSync:
         outcomes = {(r["surface"], r["op"]): r["outcome"] for r in state.results}
         assert outcomes == {("recipes", "pull"): "ok", ("recipes", "push"): "ok"}
 
-    def test_unchanged_head_is_reported_skipped_not_silent(self, tmp_path: Path) -> None:
+    def test_unchanged_head_is_reported_skipped_not_silent(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         kr, repo, _bare, cfg = self._setup(tmp_path)
         state = librarian.SurfaceSyncState()
-        librarian._capture_surface_heads(as_store(kr), config=cfg, surface_sync=state)
+        librarian._capture_surface_heads(open_test_store(kr), config=cfg, surface_sync=state)
         librarian._maybe_push_after_run(
-            as_store(kr),
+            open_test_store(kr),
             config=cfg,
             push_after_run=True,
             dry_run=False,
@@ -294,15 +300,15 @@ class TestSurfaceSync:
             {"surface": "recipes", "op": "push", "outcome": "skipped", "reason": "no-new-commits"}
         ]
 
-    def test_failures_are_reported_per_surface(self, tmp_path: Path) -> None:
+    def test_failures_are_reported_per_surface(self, tmp_path: Path, open_test_store) -> None:
         kr, repo, bare, cfg = self._setup(tmp_path)
         state = librarian.SurfaceSyncState()
-        librarian._capture_surface_heads(as_store(kr), config=cfg, surface_sync=state)
+        librarian._capture_surface_heads(open_test_store(kr), config=cfg, surface_sync=state)
         (repo / "mine.md").write_text("m")
         open_store(cfg, kr).snapshot("run")
         _git(repo, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
         librarian._maybe_push_after_run(
-            as_store(kr),
+            open_test_store(kr),
             config=cfg,
             push_after_run=True,
             dry_run=False,
@@ -315,12 +321,12 @@ class TestSurfaceSync:
         fields = state.as_profile_fields()
         assert fields["failed"] == "recipes:push" and fields["reason"] == "failed"
 
-    def test_pull_failure_is_reported(self, tmp_path: Path) -> None:
+    def test_pull_failure_is_reported(self, tmp_path: Path, open_test_store) -> None:
         kr, repo, _bare, cfg = self._setup(tmp_path)
         _git(repo, "remote", "set-url", "origin", str(tmp_path / "missing.git"))
         state = librarian.SurfaceSyncState()
         librarian._maybe_pull_before_run(
-            as_store(kr), config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
+            open_test_store(kr), config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
         )
         assert [(r["surface"], r["op"], r["outcome"]) for r in state.results] == [
             ("recipes", "pull", "failed")
