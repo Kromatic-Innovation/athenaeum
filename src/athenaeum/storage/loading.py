@@ -99,9 +99,10 @@ def load_entity_index(
     *wiki_root* is (``None``: the default wiki); the index carries them
     (:attr:`~athenaeum.models.EntityIndex.store`, athenaeum#3919). A caller that
     holds the store passes it. This module cannot turn a folder into a store (the
-    import would close a cycle), so an index built without one carries ``None``,
-    and the callers that need a store from an index (the create-name gate's retired
-    name and short-name checks) refuse it.
+    import would close a cycle), so an index built without one carries ``None``.
+    The callers that need a store from an index (the create-name gate's retired name
+    and short-name checks in :mod:`athenaeum.tiers`) then resolve the index's wiki
+    folder to a store as before; that fallback goes with the final step of the rename.
     """
     locator = PageLocator(wiki_root, surfaces, reader=reader)
     return EntityIndex.from_page_records(
