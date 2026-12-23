@@ -135,22 +135,6 @@ from tests.evals.rollout import (
 )
 from tests.store_support import scratch_store
 
-_OPENER = None
-
-
-@pytest.fixture(autouse=True)
-def _real_store_opener(open_test_store):
-    """Expose the ``open_test_store`` opener to the module-level helper below."""
-    global _OPENER
-    _OPENER = open_test_store
-    yield
-    _OPENER = None
-
-
-def _real_store(root):
-    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
-    return _OPENER(root)
-
 try:
     import chromadb  # noqa: F401
 
@@ -265,9 +249,11 @@ def _recall_scored_hits(
     instead. The coverage assertion itself also uses
     :func:`_recall_ranked_uids`, the real public entry point.
     """
-    hits = get_backend(search_backend).query(
-        query, cache_dir, n=_TOP_K, wiki_store=_real_store(wiki_root.parent)
-    )
+    # A scratch store, not a fixture: the real-embedder module imports this helper.
+    with scratch_store(wiki_root.parent) as wiki_store:
+        hits = get_backend(search_backend).query(
+            query, cache_dir, n=_TOP_K, wiki_store=wiki_store
+        )
     scored: list[tuple[str, float]] = []
     for filename, _name, score in hits:
         uid = filename[:-3] if filename.endswith(".md") else filename
@@ -380,9 +366,10 @@ def _hook_ranked_uids(
         uids = [name_to_uid[name] for name in names if name in name_to_uid]
         result = (uids, True)
     else:
-        hits = get_backend("fts5").query(
-            query, fts5_cache_dir, n=_HOOK_TOP_K, wiki_store=_real_store(wiki_root.parent)
-        )
+        with scratch_store(wiki_root.parent) as wiki_store:
+            hits = get_backend("fts5").query(
+                query, fts5_cache_dir, n=_HOOK_TOP_K, wiki_store=wiki_store
+            )
         uids = [fname[:-3] if fname.endswith(".md") else fname for fname, _n, _s in hits]
         result = (uids, False)
     if cache is not None:
