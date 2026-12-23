@@ -26,14 +26,17 @@ from athenaeum.models import (
 from athenaeum.page_relations import resolve_page_meta_by_uid
 from athenaeum.pii import read_entity
 from athenaeum.push_metrics import opaque_push_id_from_filename
+from athenaeum.request_context import RequestContext
 from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,
+    acting_as,
     available_adapters,
+    close_facade,
     content_reader_for,
     load_entity_index,
+    open_facade,
     resolve_indexed_surfaces,
-    resolve_store_arg,
     store_opaque_filenames,
 )
 from athenaeum.uid_collision_lint import scan_uid_collisions
@@ -214,8 +217,14 @@ class TestRoundTrip:
 
     def test_link_target_resolves_by_uid(self, tmp_path: Path, content_reader) -> None:
         _compile(tmp_path, [_entity()], _cfg(True), content_reader=content_reader)
-        hr = resolve_store_arg(tmp_path / "hr", "wiki_root")
-        meta = resolve_page_meta_by_uid(hr.store, UID, location=hr.location)
+        # A real store whose config declares the ``hr`` surface the page was routed to.
+        config = {"storage": {**_cfg(True)["storage"], "history": "none"}}
+        with acting_as(RequestContext.system("cli")):
+            hr_store = open_facade(config, tmp_path, create=True)
+        try:
+            meta = resolve_page_meta_by_uid(hr_store, UID, location="hr")
+        finally:
+            close_facade(hr_store)
         assert meta is not None and meta["name"] == NAME
 
     def test_read_entity_resolves_an_opaque_page(
