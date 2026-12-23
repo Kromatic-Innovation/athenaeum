@@ -48,6 +48,7 @@ from athenaeum.decision_answers import (
 )
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 from tests.conftest import init_git_repo
+from tests.store_support import scratch_store
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -196,19 +197,20 @@ def _seed_audit_item(wiki_root: Path, *, pid: str) -> str:
     """Sample one T2-approve audit item deterministically; return its id."""
     from athenaeum.calibration import sample_tier_decision
 
-    rec = sample_tier_decision(
-        _wiki_store(wiki_root),
-        tier="T2",
-        verdict="approve",
-        proposal_id=pid,
-        reason="calibration check",
-        config={
-            "librarian": {
-                "audit_sample_rate_t1_rejects": 1.0,
-                "audit_sample_rate_t2_approvals": 1.0,
-            }
-        },
-    )
+    with scratch_store(wiki_root.parent) as store:
+        rec = sample_tier_decision(
+            store,
+            tier="T2",
+            verdict="approve",
+            proposal_id=pid,
+            reason="calibration check",
+            config={
+                "librarian": {
+                    "audit_sample_rate_t1_rejects": 1.0,
+                    "audit_sample_rate_t2_approvals": 1.0,
+                }
+            },
+        )
     assert rec is not None
     return rec["id"]
 
