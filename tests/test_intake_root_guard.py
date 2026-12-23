@@ -92,8 +92,9 @@ class TestDiscoverAutoMemoryFilesWrongRoot:
 
         # The wrong-but-plausible call: raw_root has the same Path type as
         # knowledge_root, and prior to this issue this call returned [].
+        wrong = store_at(raw_root)
         with pytest.raises(ValueError, match="knowledge_root"):
-            discover_auto_memory_files(store_at(raw_root), reader=content_reader)
+            discover_auto_memory_files(wrong, reader=content_reader)
 
     def test_error_names_the_offending_path(
         self, tmp_path: Path, content_reader, store_at
@@ -102,8 +103,9 @@ class TestDiscoverAutoMemoryFilesWrongRoot:
         _build_real_auto_memory_tree(knowledge_root)
         raw_root = knowledge_root / "raw"
 
+        wrong = store_at(raw_root)
         with pytest.raises(ValueError) as exc_info:
-            discover_auto_memory_files(store_at(raw_root), reader=content_reader)
+            discover_auto_memory_files(wrong, reader=content_reader)
         assert str(raw_root) in str(exc_info.value)
 
     def test_correct_call_still_finds_the_files(
