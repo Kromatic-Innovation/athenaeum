@@ -1068,7 +1068,7 @@ class TestOfflineGate2NeverFabricatesAVerdict:
             )
         assert result["ok"] is False
         assert result["verdict"] is None
-        assert not (tmp_path / "_verdicts").exists()
+        assert not (tmp_path / "wiki" / "_verdicts").exists()
 
     def test_malformed_json_response_yields_no_verdict_not_a_guess(self) -> None:
         client = _fake_client("not json at all")

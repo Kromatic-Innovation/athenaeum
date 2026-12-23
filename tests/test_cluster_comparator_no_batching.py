@@ -83,8 +83,8 @@ def _fake_client() -> MagicMock:
 def test_run_cluster_comparator_issues_one_gate2_call_per_pair_not_one_per_cluster(
     tmp_path: Path,
     content_reader,
-        open_test_store,
-    ) -> None:
+    open_test_store,
+) -> None:
     """A 3-member cluster forms C(3, 2) = 3 candidate pairs. If the driver
     batched the whole cluster into a single Gate-2 call (the shape C4's
     now-deleted ``_filter_declared_pairs``/``has_undeclared_partner`` prune

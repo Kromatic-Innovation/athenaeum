@@ -219,8 +219,8 @@ def test_rebuild_refuses_a_knowledge_raw_path_not_under_raw(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-        open_test_store,
-    ) -> None:
+    open_test_store,
+) -> None:
     root, _raw, outside = _layout(tmp_path)
     given = _refused_places(root, outside)[where]
     monkeypatch.setenv("KNOWLEDGE_RAW_PATH", str(given))

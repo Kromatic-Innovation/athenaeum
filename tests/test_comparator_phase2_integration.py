@@ -171,9 +171,12 @@ class TestVerdictEffectsReachesTheRealSupersession:
         # is never truth."
         winner, loser = _pair(winner_asserter=ALICE, loser_asserter=BOB)
         result = apply_verdict_effect(
-            winner, loser, _contradiction(
-
-            ), store=open_test_store(tmp_path), config=_AUTO_ON, now=NOW
+            winner,
+            loser,
+            _contradiction(),
+            store=open_test_store(tmp_path),
+            config=_AUTO_ON,
+            now=NOW,
         )
         assert result.action == "queued"
         assert result.details["blocked_by"]
@@ -201,9 +204,12 @@ class TestVerdictEffectsReachesTheRealSupersession:
         # a retirement happened, never a projection of one.
         winner, loser = _pair()
         apply_verdict_effect(
-            winner, loser, _contradiction(
-
-            ), store=open_test_store(tmp_path), config=_AUTO_ON, now=NOW
+            winner,
+            loser,
+            _contradiction(),
+            store=open_test_store(tmp_path),
+            config=_AUTO_ON,
+            now=NOW,
         )
         assert read_supersession_records(open_test_store(tmp_path)) == []
 
