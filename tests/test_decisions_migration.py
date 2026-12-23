@@ -508,7 +508,9 @@ class TestListPendingDecisionsIsAuthoritative:
         before_ids = {d["id"] for d in list_pending_decisions(store)}
         assert legacy_store["merge_pending_id"] in before_ids
 
-        result = resolve_merge(merges_path, legacy_store["merge_pending_id"], "reject")
+        result = resolve_merge(
+            merges_path, legacy_store["merge_pending_id"], "reject", store=store
+        )
         assert result["ok"]
 
         after_ids = {d["id"] for d in list_pending_decisions(store)}

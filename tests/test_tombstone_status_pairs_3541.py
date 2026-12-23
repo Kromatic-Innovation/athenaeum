@@ -13,9 +13,11 @@ from athenaeum._cmd_repair import _cmd_repair_tombstones
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 from athenaeum.pending_merges import (
     close_proposal_as_already_merged,
+    ingest_resolved_merges,
     parse_pending_merges,
     render_block,
     revalidate_pending_merges,
+    withdraw_pending_merges_for_retired_pages,
 )
 from athenaeum.storage import as_store
 from athenaeum.tombstone_repair import repair_tombstone_pairs, repair_tombstone_status
@@ -137,7 +139,7 @@ def test_close_as_already_merged_makes_no_ruling_and_no_fold(wiki: Path) -> None
     merges = _queue(wiki, [a, b])
     before = {p.name: p.read_text() for p in (a, b)}
     pid = parse_pending_merges(merges)[0].id
-    out = close_proposal_as_already_merged(merges, pid)
+    out = close_proposal_as_already_merged(merges, pid, store=as_store(merges.parent.parent))
     assert out["ok"], out
     assert {p.name: p.read_text() for p in (a, b)} == before  # no fold, no refines/rejected
     assert "merge_rejected_with" not in a.read_text()
@@ -155,9 +157,36 @@ def test_close_as_already_merged_refuses_when_a_source_is_live_or_targets_differ
     for srcs in ([a, live], [a, other]):
         merges = _queue(wiki, srcs)
         pid = parse_pending_merges(merges)[0].id
-        out = close_proposal_as_already_merged(merges, pid)
+        out = close_proposal_as_already_merged(merges, pid, store=as_store(merges.parent.parent))
         assert not out["ok"] and out["error_code"] == "not_already_merged"
         assert [p for p in parse_pending_merges(merges) if not p.resolved]
+
+
+def test_queue_writers_refuse_a_store_that_does_not_hold_the_queue(
+    wiki: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """athenaeum#3919: the store must be the one that holds the queue file.
+
+    With a store over another root the file would be rewritten in one root while
+    the fold targets and the archive digest were read in another.
+    """
+    a = _clobbered(wiki / f"{UID_A}-commit-debris-rule.md", UID_A, "Rule")
+    b = _folded(wiki / "commit-debris-rule.md", UID_A, "Rule")
+    merges = _queue(wiki, [a, b])
+    before = merges.read_text()
+    pid = parse_pending_merges(merges)[0].id
+    other = tmp_path_factory.mktemp("other-root")
+    (other / "wiki").mkdir()
+    foreign = as_store(other)
+    with pytest.raises(ValueError, match="does not hold"):
+        close_proposal_as_already_merged(merges, pid, store=foreign)
+    with pytest.raises(ValueError, match="does not hold"):
+        withdraw_pending_merges_for_retired_pages(
+            merges, [a], store=foreign, reason="retired", apply=True
+        )
+    with pytest.raises(ValueError, match="does not hold"):
+        ingest_resolved_merges(merges, store=foreign)
+    assert merges.read_text() == before
 
 
 def _pair(wiki: Path, uid: str, slug: str, *, prefixed: str, bare: str) -> tuple[Path, Path]:

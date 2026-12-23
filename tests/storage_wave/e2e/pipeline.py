@@ -98,7 +98,7 @@ def merge(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     from athenaeum.pending_merges import resolve_merge, write_pending_merge
     from athenaeum.request_context import acting_as
 
-    def go() -> None:
+    def go(store: Any) -> None:
         merges = root / WIKI / "_pending_merges.md"
         with acting_as(_caller()):
             write_pending_merge(
@@ -109,10 +109,10 @@ def merge(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
                 draft_merged_body="Riley.",
                 confidence=0.9,
             )
-            resolve_merge(merges, "unused", "reject")
+            resolve_merge(merges, "unused", "reject", store=store)
 
-    with _held(root, config), guard.active():
-        return run_entry(go)
+    with _held(root, config) as store, guard.active():
+        return run_entry(lambda: go(store))
 
 
 def corrections(root: Path, config: dict[str, Any], guard: Guard) -> str | None:

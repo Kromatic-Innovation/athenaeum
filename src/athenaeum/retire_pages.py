@@ -228,7 +228,7 @@ def build_retire_report(
     retired_paths = [local.probe(c.path).resolved for c in candidates]
     merges_path = wiki_root / "_pending_merges.md"
     withdrawal = withdraw_pending_merges_for_retired_pages(
-        merges_path, retired_paths, reason="(dry run preview)", apply=False
+        merges_path, retired_paths, store=store, reason="(dry run preview)", apply=False
     )
     report.withdrawn_merges = withdrawal.withdrawn
     report.index_lines_removed = [c.path.name for c in candidates]
@@ -304,6 +304,7 @@ def apply_retirement(
             withdrawal = withdraw_pending_merges_for_retired_pages(
                 merges_path,
                 retired_paths,
+                store=store,
                 reason=reason,
                 apply=True,
             )
