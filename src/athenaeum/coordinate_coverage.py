@@ -250,7 +250,9 @@ def subject_relation_counts_from_report(
     from athenaeum.subject_population import read_decision_report
 
     decisions = read_decision_report(report_path)
-    index = load_entity_index(wiki_dir, reader=content_reader_for(wiki_dir.parent))
+    index = load_entity_index(
+        wiki_dir, reader=content_reader_for(wiki_dir.parent), store=store
+    )
     counts = _zero_relation_counts()
 
     for decision in decisions:

@@ -82,16 +82,31 @@ def load_config(
 
 
 def load_entity_index(
-    wiki_root: Path, surfaces: "Iterable[Any]" = (), *, reader: ContentReader
+    wiki_root: Path,
+    surfaces: "Iterable[Any]" = (),
+    *,
+    reader: ContentReader,
+    store: Any = None,
+    location: str | None = None,
 ) -> EntityIndex:
     """Index every page under *wiki_root* (and any extra *surfaces*) for name/alias lookup.
 
     By default it covers ``wiki/`` only. Given *surfaces* (see
     :class:`PageLocator`) it also registers their pages, and a uid held on two
     different surfaces raises :class:`~athenaeum.models.AmbiguousPageUidError`.
+
+    *store* and *location* are the store the pages live in and the wiki location
+    *wiki_root* is (``None``: the default wiki); the index carries them
+    (:attr:`~athenaeum.models.EntityIndex.store`, athenaeum#3919). A caller that
+    holds the store passes it. This module cannot turn a folder into a store (the
+    import would close a cycle), so an index built without one carries ``None``,
+    and the callers that need a store from an index (the create-name gate's retired
+    name and short-name checks) refuse it.
     """
     locator = PageLocator(wiki_root, surfaces, reader=reader)
-    return EntityIndex.from_page_records(wiki_root, _read_page_records(locator, reader), locator)
+    return EntityIndex.from_page_records(
+        store, _read_page_records(locator, reader), locator, location=location
+    )
 
 
 def _read_page_records(

@@ -2102,7 +2102,7 @@ def _process_correction_record(
         # "not eligible here", per the module docstring's "every failure to
         # conform is a fallthrough to a higher tier, never a rejection") is
         # the matching semantics, not a fourth variant.
-        schema_path = index.wiki_root / "_schema"
+        schema_path = index.wiki_directory() / "_schema"
         valid_types = load_schema_list(
             store.content_reader(), schema_path, "types.md"
         ) or sorted(KNOWN_TYPES)
@@ -2135,7 +2135,7 @@ def _process_correction_record(
 
         uid = str(created_meta["uid"])
         entity_name0 = str(created_meta["name"])
-        entity_path = index.wiki_root / f"{uid}-{slugify(entity_name0)}.md"
+        entity_path = index.wiki_directory() / f"{uid}-{slugify(entity_name0)}.md"
         if _exists(entity_path) or index.get_by_uid(uid) is not None:
             # A freshly-minted uid colliding with something already on
             # disk/in the index — vanishingly unlikely (uuid4), but never
@@ -2654,7 +2654,7 @@ def _process_correction_record(
         merged_read,
         declared_types=load_schema_list(
             store.content_reader(),
-            index.wiki_root / "_schema",
+            index.wiki_directory() / "_schema",
             "types.md",
         )
         or sorted(KNOWN_TYPES),
@@ -2995,6 +2995,7 @@ def _dry_pass(
     index = load_entity_index(
         store.directory("wiki"),
         reader=content_reader_for(knowledge.directory(), config),
+        store=store,
     )
     registry_entities = load_registry(knowledge)
     dry_run_pages: DryRunPageOverlay = {}

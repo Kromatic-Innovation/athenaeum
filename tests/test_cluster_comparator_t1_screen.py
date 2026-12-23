@@ -120,12 +120,9 @@ def _t1_passup_client() -> MagicMock:
     return client
 
 
-def _screen_ctx(tmp_path: Path, **overrides: object) -> ClusterScreenContext:
-    wiki = tmp_path / "wiki"
-    wiki.mkdir(exist_ok=True)
+def _screen_ctx(store: object, **overrides: object) -> ClusterScreenContext:
     kwargs: dict[str, object] = {
-        "wiki_root": wiki,
-        "knowledge_root": tmp_path,
+        "store": store,
         "provider": "claude-cli",
         "client": None,
         "merge_target_name": "Alpha",
@@ -246,7 +243,7 @@ class TestT1NotArmed:
                 _comparator_client(),
                 config=_COMPARATOR_ON,  # comparator on, T1 knob absent -> off
                 cluster_id="c1",
-                screen=_screen_ctx(tmp_path),
+                screen=_screen_ctx(open_test_store(tmp_path)),
                 store=open_test_store(tmp_path),
                 lock=lock,
             )
@@ -258,7 +255,7 @@ class TestT1NotArmed:
 
 class TestT1Armed:
     def test_confident_reject_drops_the_pair_before_any_comparison(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """The cluster-domain analogue of C4's "drop before the human queue":
         a confident T1 reject means the pair is never compared."""
@@ -270,7 +267,7 @@ class TestT1Armed:
             client,
             config=_COMPARATOR_ON_T1_ON,
             cluster_id="c1",
-            screen=_screen_ctx(tmp_path, client=MagicMock()),
+            screen=_screen_ctx(open_test_store(tmp_path), client=MagicMock()),
         )
 
         assert result.pair_count == 1
@@ -284,7 +281,9 @@ class TestT1Armed:
         # The comparator's own client was never asked to compare anything.
         client.messages.create.assert_not_called()
 
-    def test_reject_costs_no_member_content_read(self, tmp_path: Path, content_reader) -> None:
+    def test_reject_costs_no_member_content_read(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         """T1 screens on PATHS, before ``page_from_auto_memory_file`` reads
         either member's body. A member whose file T1 itself never needs to
         parse in full would still be read by the adapter — proving the screen
@@ -304,7 +303,7 @@ class TestT1Armed:
                 _comparator_client(),
                 config=_COMPARATOR_ON_T1_ON,
                 cluster_id="c1",
-                screen=_screen_ctx(tmp_path, client=MagicMock()),
+                screen=_screen_ctx(open_test_store(tmp_path), client=MagicMock()),
             )
         finally:
             cc_mod.page_from_auto_memory_file = original  # type: ignore[assignment]
@@ -327,7 +326,7 @@ class TestT1Armed:
                 _comparator_client(),
                 config=_COMPARATOR_ON_T1_ON,
                 cluster_id="c1",
-                screen=_screen_ctx(tmp_path, client=t1_client),
+                screen=_screen_ctx(open_test_store(tmp_path), client=t1_client),
                 store=open_test_store(tmp_path),
                 lock=lock,
             )
@@ -355,7 +354,7 @@ class TestT1Armed:
                 config=_COMPARATOR_ON_T1_ON,
                 usage=TokenUsage(),
                 cluster_id="c1",
-                screen=_screen_ctx(tmp_path, client=MagicMock()),
+                screen=_screen_ctx(open_test_store(tmp_path), client=MagicMock()),
                 store=open_test_store(tmp_path),
                 lock=lock,
             )
@@ -364,7 +363,7 @@ class TestT1Armed:
         assert len(result.outcomes) == 1
 
     def test_screen_client_falls_back_to_the_comparator_client(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """``ClusterScreenContext.client`` is the ``reasoning_t1`` knob's own
         client (issue athenaeum#841). ``None`` falls back to the run-level
@@ -377,7 +376,7 @@ class TestT1Armed:
             _comparator_client(),
             config=_COMPARATOR_ON_T1_ON,
             cluster_id="c1",
-            screen=_screen_ctx(tmp_path, client=None),
+            screen=_screen_ctx(open_test_store(tmp_path), client=None),
         )
 
         # A deterministic cross-class reject still fires on the fallback
@@ -414,7 +413,7 @@ class TestT1Armed:
                 _comparator_client(),
                 config=_COMPARATOR_ON_T1_ON,
                 cluster_id="c1",
-                screen=_screen_ctx(tmp_path, client=_t1_passup_client()),
+                screen=_screen_ctx(open_test_store(tmp_path), client=_t1_passup_client()),
                 store=open_test_store.for_directory(scope.parent).store,
                 lock=lock,
             )
@@ -435,7 +434,9 @@ class TestT1Armed:
 
 
 class TestScreenedOutRow:
-    def test_to_row_carries_screened_out(self, tmp_path: Path, content_reader) -> None:
+    def test_to_row_carries_screened_out(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         members = _cross_class_pair(tmp_path, content_reader=content_reader)
 
         row = run_cluster_comparator(
@@ -443,7 +444,7 @@ class TestScreenedOutRow:
             _comparator_client(),
             config=_COMPARATOR_ON_T1_ON,
             cluster_id="c9",
-            screen=_screen_ctx(tmp_path, client=MagicMock()),
+            screen=_screen_ctx(open_test_store(tmp_path), client=MagicMock()),
         ).to_row()
 
         assert row["cluster_id"] == "c9"

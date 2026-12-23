@@ -183,6 +183,8 @@ fold_migrate,restore_migration,1
 fold_target_repair,_repair_one,1
 fold_target_repair,_rewrite_ledger_canonical_slugs,1
 fold_target_repair,repair_dangling_fold_targets,1
+identity_resolution,_batch_entity_index,1
+identity_resolution,_locate_page,1
 identity_resolution,_wiki_of,1
 identity_resolution,resolve_person_mention,1
 init,check_copy_destination,1
@@ -224,6 +226,7 @@ merge,_off_corpus_erasure_class_slugs,1
 merge,_route_merged_entry_write,1
 merge,compile_as_of,1
 merge,merge_clusters_to_wiki,1
+models,EntityIndex.wiki_directory,1
 name_collisions,_fold_target_matches_canonical,1
 name_collisions,resolve_name_collisions,1
 name_collisions,scan_name_collisions,1
@@ -274,17 +277,15 @@ pending_merges,find_identity_pages,1
 pending_merges,resolve_merge,1
 pending_merges,resolve_source_path,1
 pending_merges,resolve_target_page,1
-pii,_UidPageLocator.__init__,1
+pii,_UidPageLocator.locate,1
 pii,_apply_retention_action,1
-pii,_entity_page_type,1
-pii,entity_read_by_uid,2
+pii,entity_read_by_uid,1
 pii,iter_corpus_files,1
 pii,read_entities,1
-pii,read_entity,1
 pii,read_identifier_facts,1
-pii,record_placement,1
 pii,scan_excluded_by_name,1
 pii,vault_page_path,1
+pii_attribution,_escalate_suspect_inner,1
 pii_attribution,build_attribution_context,1
 pii_restore,_rewrite_page,1
 pii_restore,apply_restore_plan,1

@@ -3663,24 +3663,54 @@ class EntityIndex:
     function that reads the pages. It covers ``wiki/`` and any extra indexed
     surfaces the locator carries, and a uid held on two different surfaces
     raises :class:`AmbiguousPageUidError`.
+
+    The index belongs to a store: :attr:`store` is the ``StorageFacade`` its pages live
+    in and :attr:`location` names which of its wiki locations it indexes (``None``: the
+    default wiki). ``store`` is typed ``Any`` because this module may not import the
+    storage package, even for type checking (``tests/test_storage_loading.py``), and it
+    is ``None`` for an index built from a bare folder, which cannot name its store
+    (see ``athenaeum.storage.load_entity_index``). :meth:`wiki_directory` is the folder
+    of the wiki for the callers that need one.
     """
 
-    def __init__(self, wiki_dir: Path, locator: EntityIndexLocator) -> None:
+    store: Any
+    location: str | None
+
+    def __init__(
+        self,
+        store: Any,
+        locator: EntityIndexLocator,
+        *,
+        location: str | None = None,
+    ) -> None:
         if not all(
             callable(getattr(locator, name, None))
             for name in ("iter_pages", "surface_of", "check_uid_unique")
         ):
             raise TypeError(
-                "EntityIndex(wiki_dir, locator) takes a page locator, not "
+                "EntityIndex(store, locator) takes a page locator, not "
                 f"{type(locator).__name__}; to index a wiki directory call "
                 "athenaeum.storage.load_entity_index(wiki_root, surfaces, reader=...)"
             )
-        self.wiki_root = wiki_dir
+        self.store = store
+        self.location = location
         self.locator = locator
         self._by_name: dict[str, IndexEntry] = {}
         self._entities: dict[str, dict] = {}
         self._by_uid: dict[str, Path] = {}
         self._entity_format_paths: set[Path] = set()
+
+    def wiki_directory(self) -> Path:
+        """The folder of the wiki this index covers, for a caller that needs a path.
+
+        The store's wiki folder at :attr:`location`; for an index built from a bare
+        folder (no store, see :func:`athenaeum.storage.load_entity_index`) the folder
+        its locator walks.
+        """
+        if self.store is None:
+            return self.locator.wiki_root
+        folder: Path = self.store.directory("wiki", location=self.location)
+        return folder
 
     #: The frontmatter keys THIS CLASS's own consumers of ``meta`` look at
     #: (:meth:`pages_of_type`, the sole reader of ``_entities``, plus
@@ -3821,9 +3851,11 @@ class EntityIndex:
     @classmethod
     def from_page_records(
         cls,
-        wiki_dir: Path,
+        store: Any,
         records: "Iterable[tuple[Path, PageIndexRecord]]",
         locator: EntityIndexLocator,
+        *,
+        location: str | None = None,
     ) -> "EntityIndex":
         """Build an index from already-extracted page records, without a scan.
 
@@ -3834,7 +3866,7 @@ class EntityIndex:
         enough for every reader of it (:meth:`pages_of_type`), and the same
         reduced shape :meth:`register` already stores.
         """
-        index = cls(wiki_dir, locator)
+        index = cls(store, locator, location=location)
         for fpath, record in records:
             index._apply_record(fpath, record, record.meta())
         return index
@@ -3863,7 +3895,7 @@ class EntityIndex:
         wiki (a per-type surface, athenaeum#2618).
         """
         key = entity.name.lower()
-        path = (root or self.wiki_root) / entity.filename
+        path = (root or self.wiki_directory()) / entity.filename
         self._by_name[key] = IndexEntry(entity.uid, path, entity.type or None)
         self._entities[entity.uid] = {
             "uid": entity.uid,

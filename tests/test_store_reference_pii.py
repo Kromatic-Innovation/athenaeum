@@ -166,7 +166,10 @@ def test_attribution_context_and_threshold_take_a_store(
     by_store = pii_attribution.build_attribution_context(store, None)
     by_path = pii_attribution.build_attribution_context(open_test_store(tmp_path), None)
     assert by_store.contacts_root == by_path.contacts_root
-    assert by_store.wiki_root == by_path.wiki_root == wiki
+    assert by_store.store is store
+    assert by_path.store is not None
+    assert by_store.store.directory("wiki") == by_path.store.directory("wiki") == wiki
+    assert by_store.location is None
     wiki_at = open_test_store.for_directory(wiki)
     assert pii_attribution.threshold_for_class("x", None, store=store) == (
         pii_attribution.threshold_for_class(

@@ -1251,12 +1251,13 @@ class TestValidateCreateNameRetiredGuard:
     def test_an_index_whose_wiki_the_seam_refuses_degrades_to_no_retired_names(
         self,
     ) -> None:
-        """Fail-open (athenaeum#3919): a ``wiki_root`` the store seam cannot resolve
-        (a ``TypeError``) means no retired names, as it did while
+        """Fail-open (athenaeum#3919): an index with no store whose wiki folder the store
+        seam cannot resolve (a ``TypeError``) means no retired names, as it did while
         ``_load_retired_names`` resolved the path inside its own ``try``. It must not
         raise out of the create gate."""
         index = MagicMock()
-        index.wiki_root = object()  # not a path: resolve_store_arg raises TypeError
+        index.store = None  # built from a bare folder
+        index.wiki_directory.return_value = object()  # not a path: resolve_store_arg raises
         index.lookup.return_value = None
 
         validate_create_name("Someone Else Entirely", index=index, entity_type=None)

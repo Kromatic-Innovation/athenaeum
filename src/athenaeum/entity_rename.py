@@ -147,11 +147,10 @@ def resolve_rename_target(
     ``pii.read_entity``, the MCP ``entity_read`` tool) already uses, rather
     than a second uid->path lookup.
     """
-    wiki_root = store.directory("wiki")
     from athenaeum.storage import content_reader_for
 
     return locate_entity_page(
-        wiki_root, uid, cache_dir=cache_dir, reader=content_reader_for(wiki_root.parent)
+        store, uid, cache_dir=cache_dir, reader=content_reader_for(store.directory("wiki").parent)
     )
 
 

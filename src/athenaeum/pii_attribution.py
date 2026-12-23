@@ -457,18 +457,23 @@ class AttributionContext:
     #: or alias produces that form. Built once per context by
     #: :func:`_build_child_c_indexes`.
     person_name_index: dict[str, frozenset[str]] = field(default_factory=dict)
-    #: Issue athenaeum#2219 (design §8.3): ``knowledge_root / "wiki"``,
+    #: Issue athenaeum#2219 (design §8.3): the store's wiki at :attr:`location`
+    #: (its default wiki unless a caller names another),
     #: unconditionally (unlike :attr:`entity_index`, which is only built
     #: when that directory already exists) -- the calibration ledger and
     #: the attribution-threshold LEDGER OVERRIDE both live there, and both
     #: tolerate a not-yet-existing path (the sampler call site below checks
     #: ``.is_dir()`` itself; the ledger-override reader already returns
     #: ``None`` for a missing file). ``None`` only when a caller builds an
-    #: :class:`AttributionContext` with no ``knowledge_root`` at all, which
+    #: :class:`AttributionContext` with no store at all, which
     #: no current constructor path does -- kept optional for forward
     #: compatibility rather than widening :func:`build_attribution_context`'s
-    #: own required arguments.
-    wiki_root: Path | None = None
+    #: own required arguments. Carried as a store plus a location, never as a
+    #: folder (athenaeum#3919).
+    store: storage.StorageFacade | None = None
+    #: The wiki location of :attr:`store` the calibration ledger belongs to;
+    #: ``None`` is the default wiki.
+    location: str | None = None
     #: Issue athenaeum#2220 (design §9.1/§9.3): the question classes that
     #: ENFORCE under this run's resolved ``librarian.attribution.mode`` --
     #: computed here by :func:`attribution_enforced_classes`, so every
@@ -687,7 +692,7 @@ def build_attribution_context(
     if ent_idx is None:
         if local.probe(resolved_wiki_root).is_dir:
             ent_idx = load_entity_index(
-                resolved_wiki_root, reader=store.content_reader()
+                resolved_wiki_root, reader=store.content_reader(), store=store
             )
     resolved_owner = owner if owner is not None else config_module.resolve_owner(config)
     owner_uid = str((resolved_owner or {}).get("uid") or "")
@@ -717,7 +722,7 @@ def build_attribution_context(
         context_window_chars=config_module.resolve_attribution_context_window_chars(config),
         inline_elsewhere_index=inline_elsewhere_index,
         person_name_index=person_name_index,
-        wiki_root=resolved_wiki_root,
+        store=store,
         enforced_classes=attribution_enforced_classes(
             config, resolved_contacts_root, excluded_index=idx
         ),
@@ -3833,16 +3838,11 @@ def _escalate_suspect_inner(
             )
 
     calibrated_p = calibrated_probability_for_class(question_class, judgement.score)
-    ledger_res = (
-        storage.resolve_store_arg(context.wiki_root, "wiki_root")
-        if context.wiki_root is not None
-        else None
-    )
     threshold = threshold_for_class(
         question_class,
         config,
-        store=ledger_res.store if ledger_res is not None else None,
-        location=ledger_res.location if ledger_res is not None else None,
+        store=context.store,
+        location=context.location,
     )
     above_threshold = threshold is not None and calibrated_p >= threshold
 
@@ -3944,7 +3944,11 @@ def _escalate_suspect_inner(
                 "the design §7.2 re-check returned 'suspect', so the placement "
                 "would itself create a fresh conflict; it never goes back to a model"
             )
-        elif apply and context.wiki_root is not None and local.probe(context.wiki_root).is_dir:
+        elif (
+            apply
+            and context.store is not None
+            and local.probe(context.store.directory("wiki", location=context.location)).is_dir
+        ):
             # Issue athenaeum#2219, design §8.3: audit-sample this
             # above-threshold placement into the calibration ledger. Called
             # unconditionally on every verdict that reached the executor
@@ -3967,10 +3971,9 @@ def _escalate_suspect_inner(
             # value (design §8.1's masking discipline, extended to this
             # ledger too) -- only the masked address and the measured
             # numbers a human reviewing the item needs.
-            calibration_res = storage.resolve_store_arg(context.wiki_root, "wiki_root")
             sample_tier_decision(
-                calibration_res.store,
-                location=calibration_res.location,
+                context.store,
+                location=context.location,
                 tier=ATTRIBUTION_TIER_NAME,
                 verdict=judgement.verdict,
                 proposal_id=suspect_id,
@@ -4123,17 +4126,14 @@ def record_attribution_audit_review(
             *audit_id* whose review already landed -- by design, never a
             duplicate write.
     """
-    if context.wiki_root is None:
+    if context.store is None:
         raise AttributionAuditReviewError(
-            "this AttributionContext has no wiki_root; there is no calibration "
+            "this AttributionContext has no store; there is no calibration "
             "ledger to read or write"
         )
-    # The context's wiki may be a surface: keep its location so the calibration
-    # ledger read and written is that wiki's, not the default one's (athenaeum#3919).
-    calibration_res = storage.resolve_store_arg(context.wiki_root, "wiki_root")
-    records = read_calibration_ledger(
-        calibration_res.store, location=calibration_res.location
-    )
+    # The context's wiki may be a surface: its location picks the calibration
+    # ledger read and written, not the default one's (athenaeum#3919).
+    records = read_calibration_ledger(context.store, location=context.location)
     audit = next(
         (
             r
@@ -4149,8 +4149,8 @@ def record_attribution_audit_review(
     suspect_id = str(audit.get("proposal_id") or "")
 
     review = record_audit_review(
-        calibration_res.store,
-        location=calibration_res.location,
+        context.store,
+        location=context.location,
         audit_id=audit_id,
         human_verdict=human_verdict,
         note=note,

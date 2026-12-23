@@ -690,7 +690,7 @@ def build_subject_population_report(
 
     wiki = store.directory() / "wiki"
     reader = content_reader_for(store.directory(), config)
-    index = load_entity_index(wiki, reader=reader)
+    index = load_entity_index(wiki, reader=reader, store=store)
     eligible_paths = {
         c.path
         for c in discover_wiki_dedupe_candidates(store, config=config, reader=reader)

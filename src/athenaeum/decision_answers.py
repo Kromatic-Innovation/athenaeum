@@ -2545,7 +2545,9 @@ def _page_recompile_live_hash(
 
     if not uid:
         return "", "the queued page-recompile item names no page uid"
-    path = load_entity_index(wiki_dir, reader=store.content_reader()).get_by_uid(uid)
+    path = load_entity_index(
+        wiki_dir, reader=store.content_reader(), store=store, location=location
+    ).get_by_uid(uid)
     if path is None:
         return "", f"no page with uid {uid}"
     try:

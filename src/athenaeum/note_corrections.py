@@ -853,7 +853,12 @@ def dry_run_report(
     idx = (
         index
         if index is not None
-        else load_entity_index(wiki, reader=content_reader_for(wiki.parent))
+        else load_entity_index(
+            wiki,
+            reader=content_reader_for(wiki.parent),
+            store=store,
+            location=location,
+        )
     )
     source_path = idx.get_by_uid(envelope.source_uid)
     if source_path is None:
@@ -958,7 +963,12 @@ def apply_batch(
     idx = (
         index
         if index is not None
-        else load_entity_index(wiki, reader=content_reader_for(wiki.parent))
+        else load_entity_index(
+            wiki,
+            reader=content_reader_for(wiki.parent),
+            store=store,
+            location=location,
+        )
     )
     stamp = today if today is not None else date.today().isoformat()
 
