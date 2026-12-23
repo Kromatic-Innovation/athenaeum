@@ -54,7 +54,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.identity_resolution import resolve_person_mention
 from athenaeum.intake import tier0_passthrough
 from athenaeum.librarian import process_one, tier0_handle_upsert
@@ -68,11 +67,22 @@ from athenaeum.tiers import tier1_programmatic_match
 # ---------------------------------------------------------------------------
 
 
-def _store_of(root: Path) -> Any:
-    """The detached store over *root*, as a caller holding only a path builds it."""
-    from athenaeum.storage import as_store
+_OPENER: list = []
 
-    return as_store(root)
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    """Make the fixture's opener reachable from ``_store_of`` (and close its stores at teardown)."""
+    _OPENER[:] = [open_test_store]
+    try:
+        yield
+    finally:
+        _OPENER.clear()
+
+
+def _store_of(root: Path) -> Any:
+    """A real store over *root*, opened once per root and closed at teardown."""
+    return _OPENER[0](root)
 
 
 def _write_person(
@@ -293,7 +303,7 @@ class TestAC3TierZeroNoLLM:
             content_reader=content_reader,
         )
 
-        wiki_res = storage.resolve_store_arg(wiki, "wiki_root")
+        wiki_res = _OPENER[0].for_directory(wiki)
         entity = tier0_passthrough(
             raw,
             index,
@@ -333,7 +343,7 @@ class TestAC3TierZeroNoLLM:
             "aliases:\n  - AZ\n  - Ali\n---\n\n# Alice Zhang\n\nProduct lead.\n",
             content_reader=content_reader,
         )
-        wiki_res = storage.resolve_store_arg(wiki, "wiki_root")
+        wiki_res = _OPENER[0].for_directory(wiki)
         entity = tier0_passthrough(
             raw,
             index,
@@ -363,7 +373,7 @@ class TestAC3TierZeroNoLLM:
             "# Alice Zhang\n\nProduct lead.\n",
             content_reader=content_reader,
         )
-        wiki_res = storage.resolve_store_arg(wiki, "wiki_root")
+        wiki_res = _OPENER[0].for_directory(wiki)
         entity = tier0_passthrough(
             raw,
             index,
@@ -393,7 +403,7 @@ class TestAC3TierZeroNoLLM:
         )
 
         out = tier0_handle_upsert(
-            raw, index, storage.as_store(wiki.parent), ["person"], person_registry=registry
+            raw, index, _store_of(wiki.parent), ["person"], person_registry=registry
         )
         assert out is not None
         entity, changed = out
@@ -423,7 +433,7 @@ class TestAC3TierZeroNoLLM:
             content_reader=content_reader,
         )
         out = tier0_handle_upsert(
-            raw, index, storage.as_store(wiki.parent), ["person"], person_registry=registry
+            raw, index, _store_of(wiki.parent), ["person"], person_registry=registry
         )
         assert out is not None
         entity, changed = out

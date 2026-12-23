@@ -158,10 +158,9 @@ def test_missing_file_is_a_noop(tmp_path):
     )
     # no wiki/_schema dir at all
     assert not load_relevance_policy(_store(tmp_path)).present
-    # no such directory at all (outside the store's root: a detached store over it)
-    assert not load_relevance_policy(
-        storage.as_store(tmp_path.parent / f"{tmp_path.name}-nowhere")
-    ).present
+    # a store over a directory that holds nothing at all (outside the store's root)
+    with _store_over(tmp_path.parent / f"{tmp_path.name}-nowhere") as nowhere:
+        assert not load_relevance_policy(nowhere).present
 
 
 def test_vocabulary_falls_back_when_schema_files_absent(tmp_path):

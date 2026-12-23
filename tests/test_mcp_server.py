@@ -16,7 +16,22 @@ from athenaeum.mcp_server import (
     remember_write,
 )
 from athenaeum.search import score_keyword_page, tokenize_keyword_query
-from athenaeum.storage import as_store, resolve_store_arg
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _store_over(root: Path):
+    """A real store over *root*, opened once per test."""
+    return _OPENER(root)
+
 
 # ---------------------------------------------------------------------------
 # Tokenizer
@@ -1537,7 +1552,7 @@ class TestRecallSearchExtraRoots:
         )
 
         cache = tmp_path / "cache"
-        FTS5Backend().build_index(as_store(wiki.parent), cache, indexed_roots=[auto_memory])
+        FTS5Backend().build_index(_store_over(wiki.parent), cache, indexed_roots=[auto_memory])
 
         result = recall_search(
             wiki,
@@ -1603,7 +1618,7 @@ class TestRecallUncompiledClaudeSessionNotes:
 
         _refresh_extra_root_index(
             search_backend,
-            store=resolve_store_arg(wiki, "wiki_root").store,
+            store=_store_over(wiki.parent),
             cache_dir=cache,
             config=None,
         )
@@ -1725,14 +1740,14 @@ class TestRecallUncompiledClaudeSessionNotes:
             sources="user-stated:test",
         )
         _refresh_extra_root_index(
-            "fts5", store=resolve_store_arg(wiki, "wiki_root").store, cache_dir=cache, config=None
+            "fts5", store=_store_over(wiki.parent), cache_dir=cache, config=None
         )
         indexed_roots = resolve_extra_intake_roots(knowledge)
 
         # Confirm the raw note really does outscore the wiki page on pure
         # relevance, so the demotion asserted below is proven, not vacuous.
         raw_hits = FTS5Backend().query(
-            "zephyr launch code", cache, n=5, wiki_store=as_store(wiki.parent)
+            "zephyr launch code", cache, n=5, wiki_store=_store_over(wiki.parent)
         )
         assert raw_hits[0][1] != "Project Overview"
 
@@ -1766,7 +1781,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         raw_path = Path(result.split("Saved to ")[1])
 
         _refresh_extra_root_index(
-            "fts5", store=resolve_store_arg(wiki, "wiki_root").store, cache_dir=cache, config=None
+            "fts5", store=_store_over(wiki.parent), cache_dir=cache, config=None
         )
         indexed_roots = resolve_extra_intake_roots(knowledge)
         before = recall_search(
@@ -1785,7 +1800,7 @@ class TestRecallUncompiledClaudeSessionNotes:
             "---\nname: Zilch Widget\n---\n\nZilch widget approved for launch.\n"
         )
         FTS5Backend().build_index(
-            as_store(wiki.parent), cache, indexed_roots=indexed_roots, incremental=True
+            _store_over(wiki.parent), cache, indexed_roots=indexed_roots, incremental=True
         )
 
         after = recall_search(
@@ -1810,7 +1825,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         (wiki / "page.md").write_text("---\nname: Page\n---\n\nzephyr content\n")
         remember_write(raw, "zephyr raw note", sources="user-stated:test")
 
-        FTS5Backend().build_index(as_store(wiki.parent), cache, indexed_roots=[])
+        FTS5Backend().build_index(_store_over(wiki.parent), cache, indexed_roots=[])
         out = recall_search(
             wiki,
             "zephyr",
@@ -1851,7 +1866,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         knowledge, wiki, raw, cache = self._init_knowledge(tmp_path)
         (wiki / "page.md").write_text("---\nname: Page\n---\n\nsome content\n")
         FTS5Backend().build_index(
-            as_store(wiki.parent), cache, indexed_roots=[raw / "claude-session"]
+            _store_over(wiki.parent), cache, indexed_roots=[raw / "claude-session"]
         )
 
         manifest_path = cache / "fts5-manifest.json"
@@ -1862,7 +1877,7 @@ class TestRecallUncompiledClaudeSessionNotes:
 
         remember_write(raw, "A new note.", sources="user-stated:test")
         _refresh_extra_root_index(
-            "fts5", store=resolve_store_arg(wiki, "wiki_root").store, cache_dir=cache, config=None
+            "fts5", store=_store_over(wiki.parent), cache_dir=cache, config=None
         )
 
         after = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -2749,8 +2764,8 @@ class TestRecallSearchFts5ByteIdentical:
         from athenaeum.search import FTS5Backend
 
         wiki = _hybrid_test_wiki(tmp_path)
-        cache = tmp_path / "cache"
-        FTS5Backend().build_index(as_store(wiki.parent), cache)
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
+        FTS5Backend().build_index(_store_over(wiki.parent), cache)
 
         hybrid_on = recall_search(
             wiki, "Acme", top_k=5, search_backend="fts5", cache_dir=cache, config=None
@@ -2775,8 +2790,8 @@ class TestRecallSearchFts5ByteIdentical:
         from athenaeum.search import FTS5Backend
 
         wiki = _hybrid_test_wiki(tmp_path)
-        cache = tmp_path / "cache"
-        FTS5Backend().build_index(as_store(wiki.parent), cache)
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
+        FTS5Backend().build_index(_store_over(wiki.parent), cache)
 
         before = recall_search(wiki, "Acme", top_k=5, search_backend="fts5", cache_dir=cache)
         after = recall_search(
@@ -2808,9 +2823,9 @@ class TestRecallSearchHybridFloorBeforeFusion:
         (wiki / "page-a.md").write_text("---\nname: Page A\n---\n\nbody\n")
         (wiki / "page-b.md").write_text("---\nname: Page B\n---\n\nbody\n")
 
-        cache = tmp_path / "cache"
-        FTS5Backend().build_index(as_store(wiki.parent), cache)
-        VectorBackend().build_index(as_store(wiki.parent), cache)
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
+        FTS5Backend().build_index(_store_over(wiki.parent), cache)
+        VectorBackend().build_index(_store_over(wiki.parent), cache)
 
         # page-a: raw vector score 1.0 PASSES a vector floor of 1.7 (lower
         # is better: 1.0 <= 1.7); raw fts5 score -1.0 FAILS an fts5 floor
@@ -2891,9 +2906,9 @@ class TestRecallSearchHybridFloorBeforeFusion:
         (wiki / "page-a.md").write_text("---\nname: Page A\n---\n\nbody\n")
         (wiki / "page-b.md").write_text("---\nname: Page B\n---\n\nbody\n")
 
-        cache = tmp_path / "cache"
-        FTS5Backend().build_index(as_store(wiki.parent), cache)
-        VectorBackend().build_index(as_store(wiki.parent), cache)
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
+        FTS5Backend().build_index(_store_over(wiki.parent), cache)
+        VectorBackend().build_index(_store_over(wiki.parent), cache)
 
         def fake_vector_query(self, query, cache_dir, *, n=5, **kwargs):
             del query, cache_dir, n, kwargs
@@ -2973,9 +2988,9 @@ class TestRecallSearchHybridOffCorpusInteraction:
         }
         cache_dir = tmp_path / "cache"
 
-        build_fts5_index(as_store(wiki_root.parent), cache_dir, config=config)
-        VectorBackend().build_index(as_store(wiki_root.parent), cache_dir)
-        counts = off_corpus.build_off_corpus_index(config, as_store(knowledge_root), cache_dir)
+        build_fts5_index(_store_over(wiki_root.parent), cache_dir, config=config)
+        VectorBackend().build_index(_store_over(wiki_root.parent), cache_dir)
+        counts = off_corpus.build_off_corpus_index(config, _store_over(knowledge_root), cache_dir)
         assert counts is not None and counts["fts5"] == 1
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):
@@ -3013,8 +3028,8 @@ class TestRecallSearchVectorHybridDispatch:
         from athenaeum.search import VectorBackend
 
         wiki = _hybrid_test_wiki(tmp_path)
-        cache = tmp_path / "vector-only-cache"
-        VectorBackend().build_index(as_store(wiki.parent), cache)
+        cache = tmp_path.with_name(tmp_path.name + "-vector-only-cache")
+        VectorBackend().build_index(_store_over(wiki.parent), cache)
         assert not (cache / "wiki-index.db").is_file()  # no FTS5 index here
 
         result = recall_search(
@@ -3040,8 +3055,8 @@ class TestRecallSearchVectorHybridDispatch:
         from athenaeum.search import VectorBackend
 
         wiki = _hybrid_test_wiki(tmp_path)
-        cache = tmp_path / "vector-only-cache"
-        VectorBackend().build_index(as_store(wiki.parent), cache)
+        cache = tmp_path.with_name(tmp_path.name + "-vector-only-cache")
+        VectorBackend().build_index(_store_over(wiki.parent), cache)
         assert not (cache / "wiki-index.db").is_file()
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):
@@ -3095,9 +3110,9 @@ class TestRecallSearchVectorHybridDispatch:
             "review.\n---\n\nShort target body.\n"
         )
 
-        cache = tmp_path / "cache"
-        FTS5Backend().build_index(as_store(wiki.parent), cache)
-        VectorBackend().build_index(as_store(wiki.parent), cache)
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
+        FTS5Backend().build_index(_store_over(wiki.parent), cache)
+        VectorBackend().build_index(_store_over(wiki.parent), cache)
 
         vector_only = recall_search(
             wiki,
@@ -3150,10 +3165,10 @@ class TestRecallSearchChromadbMissing:
         from athenaeum.search import FTS5Backend
 
         wiki = _hybrid_test_wiki(tmp_path)
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         # FTS5 is built unconditionally by session-start-recall.sh in every
         # real deployment regardless of search_backend -- reproduce that.
-        FTS5Backend().build_index(as_store(wiki.parent), cache)
+        FTS5Backend().build_index(_store_over(wiki.parent), cache)
         assert not (cache / "wiki-vectors").is_dir()  # no vector index either
 
         monkeypatch.setitem(sys.modules, "chromadb", None)

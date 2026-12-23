@@ -65,11 +65,22 @@ def _wiki_store(wiki: Path) -> Any:
     return facade_for(wiki.parent)
 
 
-def _detached(root: Path) -> Any:
-    """A store over the knowledge root *root* that opens nothing (athenaeum#3919)."""
-    from athenaeum.storage import as_store
+_OPENER: list = []
 
-    return as_store(root)
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    """Make the fixture's opener reachable from ``_opened`` (and close its stores at teardown)."""
+    _OPENER[:] = [open_test_store]
+    try:
+        yield
+    finally:
+        _OPENER.clear()
+
+
+def _opened(root: Path) -> Any:
+    """A real store over the knowledge root *root*, opened once per root."""
+    return _OPENER[0](root)
 
 
 def _store(root: Path) -> Any:
@@ -523,7 +534,7 @@ def test_find_markers_finds_every_scanned_page(fixture_repo: Path) -> None:
 def test_renamed_page_restored_via_anchored_rename_follow(fixture_repo: Path) -> None:
     """AC5 case 1: rename-following recovers a pre-image one rename back."""
     wiki_root, contacts_root = _roots(fixture_repo)
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root)
     matches = [
         r for r in plan.restorations if r.hit.page_relpath == "wiki/renamed-page-new-name.md"
     ]
@@ -538,7 +549,7 @@ def test_reshaped_page_reported_as_honest_residue(fixture_repo: Path) -> None:
     """AC5 case 2: a page created after the corruption existed (no pre-image
     of its own) is named residue, never guessed at via cross-page tracing."""
     wiki_root, contacts_root = _roots(fixture_repo)
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root)
     matches = [e for e in plan.residue if e.hit.page_relpath == "wiki/reshaped-page.md"]
     assert len(matches) == 1
     assert matches[0].reason == "no-pre-image:page-created-after-migration"
@@ -581,7 +592,7 @@ def test_build_restore_plan_reports_git_history_unavailable_not_false_residue(
     # Deliberately no `git init` -- root is not a repository at all, mirroring
     # a lane container's /knowledge mount (wiki/ + raw/, no .git).
 
-    plan = build_restore_plan(_detached(root), contacts)
+    plan = build_restore_plan(_opened(root), contacts)
 
     assert plan.git_history_unavailable_count() == 2
     assert plan.restorations == []
@@ -600,7 +611,7 @@ def test_reshaped_page_still_lands_in_legit_bucket_with_real_git_history(
     repo with a genuine post-migration page must still land there, with
     zero git-history-unavailable residue anywhere in the plan."""
     wiki_root, contacts_root = _roots(fixture_repo)
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root)
     assert plan.git_history_unavailable_count() == 0
     matches = [e for e in plan.residue if e.hit.page_relpath == "wiki/reshaped-page.md"]
     assert len(matches) == 1
@@ -612,7 +623,7 @@ def test_retro_filename_resolved_by_history_lookup_after_rotation(fixture_repo: 
     has rotated out of the working tree (commit 5), because the lookup is
     keyed on git-add history, not the current tree."""
     wiki_root, contacts_root = _roots(fixture_repo)
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root)
     matches = [
         r for r in plan.restorations if r.hit.page_relpath == "wiki/retro-citing-page.md"
     ]
@@ -678,7 +689,7 @@ def test_retro_filename_resolved_when_marker_is_embedded_not_full_span(
     _commit(root, "storage: migrate contact data to the excluded surface")
 
     contacts_root = root / "excluded"
-    plan = build_restore_plan(_detached(root), contacts_root)
+    plan = build_restore_plan(_opened(root), contacts_root)
 
     matches = [r for r in plan.restorations if r.hit.page_relpath == "wiki/citing-page.md"]
     assert len(matches) == 1, (
@@ -705,7 +716,7 @@ def test_genuine_pii_pre_image_stays_residue_never_restored(
     """PII safety pin: a discoverable pre-image that classifies as real
     person contact data (email OR phone axis) is never a restoration."""
     wiki_root, contacts_root = _roots(fixture_repo)
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root)
     assert not any(r.hit.page_relpath == page_relpath for r in plan.restorations)
     matches = [e for e in plan.residue if e.hit.page_relpath == page_relpath]
     assert len(matches) == 1
@@ -737,7 +748,7 @@ def test_build_restore_plan_honours_configured_safe_email_exact(fixture_repo: Pa
         "pii:\n  restore:\n    safe_email_exact:\n      - jane.doe@example.com\n"
     )
 
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root)
 
     matches = [r for r in plan.restorations if r.hit.page_relpath == "wiki/person-a.md"]
     assert len(matches) == 1
@@ -761,9 +772,9 @@ def test_apply_restore_plan_honours_configured_safe_email_exact(fixture_repo: Pa
         "pii:\n  restore:\n    safe_email_exact:\n      - jane.doe@example.com\n"
     )
 
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root)
     with open_store_scope(fixture_repo):  # the command holds the store (athenaeum#3646)
-        apply_restore_plan(plan, store=_detached(wiki_root.parent), contacts_root=contacts_root)
+        apply_restore_plan(plan, store=_opened(wiki_root.parent), contacts_root=contacts_root)
 
     restored = (wiki_root / "person-a.md").read_text()
     assert MARKER not in restored
@@ -776,7 +787,7 @@ def test_full_plan_shape(fixture_repo: Path) -> None:
     """Every marker :func:`find_markers` finds lands in exactly one of
     restorations/residue -- no third, unreported bucket."""
     wiki_root, contacts_root = _roots(fixture_repo)
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root)
     assert plan.pages_scanned == 5
     assert len(plan.restorations) == 2
     assert len(plan.residue) == 3
@@ -787,7 +798,7 @@ def test_full_plan_shape(fixture_repo: Path) -> None:
 
 def test_limit_caps_hits_scanned(fixture_repo: Path) -> None:
     wiki_root, contacts_root = _roots(fixture_repo)
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root, limit=1)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root, limit=1)
     assert len(plan.restorations) + len(plan.residue) == 1
 
 
@@ -798,10 +809,10 @@ def test_limit_caps_hits_scanned(fixture_repo: Path) -> None:
 
 def test_apply_restores_text_and_leaves_residue_pages_untouched(fixture_repo: Path) -> None:
     wiki_root, contacts_root = _roots(fixture_repo)
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root)
     with open_store_scope(fixture_repo):  # the command holds the store (athenaeum#3646)
         result = apply_restore_plan(
-            plan, store=_detached(fixture_repo), contacts_root=contacts_root
+            plan, store=_opened(fixture_repo), contacts_root=contacts_root
         )
 
     assert isinstance(result, ApplyResult)
@@ -826,7 +837,7 @@ def test_apply_dry_run_never_writes(fixture_repo: Path) -> None:
     """Dry-run default: build_restore_plan alone must never touch disk."""
     wiki_root, contacts_root = _roots(fixture_repo)
     before = (wiki_root / "renamed-page-new-name.md").read_text()
-    build_restore_plan(_detached(fixture_repo), contacts_root)
+    build_restore_plan(_opened(fixture_repo), contacts_root)
     after = (wiki_root / "renamed-page-new-name.md").read_text()
     assert before == after
     assert MARKER in after
@@ -837,10 +848,10 @@ def test_apply_pins_migrated_address_population_before_and_after(fixture_repo: P
     untouched before and after apply -- checked here against the ACTUAL
     :class:`ApplyResult`, not just re-derived independently by the test."""
     wiki_root, contacts_root = _roots(fixture_repo)
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root)
     with open_store_scope(fixture_repo):  # the command holds the store (athenaeum#3646)
         result = apply_restore_plan(
-            plan, store=_detached(fixture_repo), contacts_root=contacts_root
+            plan, store=_opened(fixture_repo), contacts_root=contacts_root
         )
     assert result.pre_count == 2
     assert result.post_count == 2
@@ -870,7 +881,7 @@ def test_apply_raises_if_population_count_drifts_mid_run(
     import athenaeum.pii_restore as pii_restore_mod
 
     wiki_root, contacts_root = _roots(fixture_repo)
-    plan = build_restore_plan(_detached(fixture_repo), contacts_root)
+    plan = build_restore_plan(_opened(fixture_repo), contacts_root)
 
     real_iter = pii_restore_mod.iter_contact_records
     calls = {"n": 0}
@@ -885,7 +896,7 @@ def test_apply_raises_if_population_count_drifts_mid_run(
     monkeypatch.setattr(pii_restore_mod, "iter_contact_records", _flaky)
     with pytest.raises(PiiRestoreSafetyError):
         with open_store_scope(fixture_repo):  # the command holds the store (athenaeum#3646)
-            apply_restore_plan(plan, store=_detached(wiki_root.parent), contacts_root=contacts_root)
+            apply_restore_plan(plan, store=_opened(wiki_root.parent), contacts_root=contacts_root)
 
 
 def test_apply_over_restore_attempt_is_refused_regardless_of_stored_class(
@@ -908,7 +919,7 @@ def test_apply_over_restore_attempt_is_refused_regardless_of_stored_class(
     )
     plan = RestorePlan(pages_scanned=1, restorations=[forged], residue=[])
     with pytest.raises(PiiRestoreSafetyError):
-        apply_restore_plan(plan, store=_detached(wiki_root.parent), contacts_root=contacts_root)
+        apply_restore_plan(plan, store=_opened(wiki_root.parent), contacts_root=contacts_root)
     # And nothing was written -- the refusal fires before any page touches disk.
     assert MARKER in (wiki_root / "person-a.md").read_text()
 
@@ -934,7 +945,7 @@ def test_apply_refuses_to_write_under_excluded_surface(fixture_repo: Path) -> No
     )
     plan = RestorePlan(pages_scanned=1, restorations=[forged], residue=[])
     with pytest.raises(PiiRestoreSafetyError, match="excluded surface"):
-        apply_restore_plan(plan, store=_detached(wiki_root.parent), contacts_root=contacts_root)
+        apply_restore_plan(plan, store=_opened(wiki_root.parent), contacts_root=contacts_root)
 
 
 def test_is_excluded_path_matches_contacts_root_and_path_component(
@@ -1000,7 +1011,7 @@ def test_rewrite_page_replans_against_the_fresh_page_after_a_conflict(
     root, restorations = _conflict_page(tmp_path)
     puts = _compete(monkeypatch, lambda text: text + "added by another writer\n")
 
-    _rewrite_page(_detached(root), "wiki/p.md", restorations)
+    _rewrite_page(_opened(root), "wiki/p.md", restorations)
 
     assert len(puts) == 2
     text = (root / "wiki" / "p.md").read_text(encoding="utf-8")
@@ -1016,7 +1027,7 @@ def test_rewrite_page_refuses_a_stale_position_after_a_conflict(
     _compete(monkeypatch, lambda text: "inserted above\n" + text)
 
     with pytest.raises(PiiRestoreSafetyError, match="changed under the restore"):
-        _rewrite_page(_detached(root), "wiki/p.md", restorations)
+        _rewrite_page(_opened(root), "wiki/p.md", restorations)
 
     # Nothing stale was written: the page is exactly what the other writer left.
     assert (root / "wiki" / "p.md").read_text(encoding="utf-8").startswith("inserted above\n")
@@ -1033,5 +1044,5 @@ def test_rewrite_page_gives_up_after_bounded_retries(
     puts = _compete(monkeypatch, lambda text: text + "x\n", always=True)
 
     with pytest.raises(ConflictError):
-        _rewrite_page(_detached(root), "wiki/p.md", restorations)
+        _rewrite_page(_opened(root), "wiki/p.md", restorations)
     assert len(puts) == _MAX_WRITE_ATTEMPTS

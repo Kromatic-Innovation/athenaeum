@@ -42,7 +42,6 @@ from athenaeum.librarian import (
     session_end_runtime_margin,
 )
 from athenaeum.merge import RunDeadlineExceeded, merge_clusters_to_wiki
-from athenaeum.storage import as_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -288,7 +287,7 @@ def test_merge_pass_raises_on_past_deadline(
 
     with pytest.raises(RunDeadlineExceeded) as excinfo:
         merge_clusters_to_wiki(
-            as_store(root),
+            _store_over(root),
             auto_memory_files=[],
             dry_run=True,
             deadline=0.0,  # monotonic 0 is always in the past → immediate trip
@@ -735,7 +734,7 @@ def test_761_skipped_push_emits_log_line(
     head = _capture_head(root)
     with caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
         _maybe_push_after_run(
-            as_store(root),
+            _store_over(root),
             config=None,
             push_after_run=True,
             dry_run=False,

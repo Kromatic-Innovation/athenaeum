@@ -41,7 +41,6 @@ from athenaeum.librarian import (
     librarian_stuck_file_backoff_base_seconds,
     run,
 )
-from athenaeum.storage import as_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -238,7 +237,7 @@ class TestBackoffEndToEnd:
         )
         assert calls["n"] == 1, "still in backoff -- process_one must NOT be called again"
         assert stats2["backoff_skipped_files"] != []
-        ref = next(iter(_load_stuck_ledger(as_store(root))))
+        ref = next(iter(_load_stuck_ledger(_store_over(root))))
         assert stats2["backoff_skipped_files"] == [ref]
         # Not yet "stuck" -- only 1 real failure recorded so far.
         assert stats2["stuck_files"] == []

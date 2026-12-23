@@ -464,11 +464,10 @@ class TestUncitedSentenceGuardrail:
         self._page(wiki, "stub", "# Stub\n")
         assert scan_unmarked_sentences(_wiki_store(wiki), 0.0) == []
 
-    def test_missing_wiki_root_returns_empty(self, tmp_path: Path) -> None:
+    def test_missing_wiki_root_returns_empty(self, tmp_path: Path, open_test_store) -> None:
         from athenaeum.status import scan_unmarked_sentences
-        from athenaeum.storage import as_store
 
-        assert scan_unmarked_sentences(as_store(tmp_path / "absent"), 0.5) == []
+        assert scan_unmarked_sentences(open_test_store(tmp_path / "absent"), 0.5) == []
 
     def test_worst_ratio_sorts_first(self, tmp_path: Path) -> None:
         from athenaeum.status import scan_unmarked_sentences

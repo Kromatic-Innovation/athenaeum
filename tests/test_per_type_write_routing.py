@@ -31,12 +31,10 @@ from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,
     SurfaceNotIndexedError,
-    as_store,
     load_entity_index,
     open_store,
     page_write_root_for_class,
     resolve_indexed_surfaces,
-    resolve_store_arg,
 )
 
 
@@ -170,7 +168,7 @@ class TestEntityCreation:
         # (athenaeum#3860).
         cache = tmp_path.parent / f"{tmp_path.name}-cache"
         get_backend("fts5").build_index(
-            as_store(tmp_path), cache, indexed_roots=roots, config=RECIPES_CFG
+            _wiki_store(tmp_path / "wiki"), cache, indexed_roots=roots, config=RECIPES_CFG
         )
         rendered = recall_search(
             tmp_path / "wiki",
@@ -218,7 +216,9 @@ class TestEntityCreation:
 
 
 class TestStructuredUpsertStaysWhereLocated:
-    def test_upsert_rewrites_the_page_on_its_surface(self, tmp_path: Path, content_reader) -> None:
+    def test_upsert_rewrites_the_page_on_its_surface(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         cfg: dict[str, Any] = {
             **RECIPES_CFG,
             "librarian": {
@@ -259,7 +259,7 @@ class TestStructuredUpsertStaysWhereLocated:
             [s for s in resolve_indexed_surfaces(tmp_path, cfg, indexed_roots=[])],
             reader=content_reader,
         )
-        wiki_store = resolve_store_arg(tmp_path / "wiki", "wiki_root").store
+        wiki_store = open_test_store.for_directory(tmp_path / "wiki").store
         outcome = tier0_structured_upsert(raw, index, wiki_store, {"recipe"}, config=cfg)
         assert outcome is not None
         meta, body = parse_frontmatter(page.read_text(encoding="utf-8"))

@@ -44,7 +44,6 @@ from athenaeum.librarian import (
     run,
 )
 from athenaeum.models import EntityAction, RawFile
-from athenaeum.storage import as_store
 from athenaeum.stuck_ledger import STUCK_MANIFEST_NAME
 from athenaeum.tiers import tier3_derive_actions
 from tests.test_batch_mode import (
@@ -165,7 +164,7 @@ def test_tier3_derive_actions_mid_file_failure_applies_no_writes_and_names_actio
 
     raw = _make_raw("Notes about Alice and Bob.", content_reader=content_reader)
     with pytest.raises(RuntimeError) as excinfo:
-        tier3_derive_actions(raw, actions, index, as_store(wiki.parent), MagicMock())
+        tier3_derive_actions(raw, actions, index, _store_over(wiki.parent), MagicMock())
 
     # The failing action is named on the exception.
     assert getattr(excinfo.value, "athenaeum_failing_action", None) == "update:Bob"
@@ -184,7 +183,7 @@ def test_tier3_derive_actions_mid_file_failure_applies_no_writes_and_names_actio
 
 def test_ledger_roundtrip_and_empty_removes_file(tmp_path: Path) -> None:
     entry = {"hash": "abc123", "failures": 2, "escalated": True, "last_action": "update:X"}
-    store = as_store(tmp_path)
+    store = _store_over(tmp_path)
     _write_stuck_ledger(store, {"sessions/x.md": entry})
     assert (tmp_path / "wiki" / STUCK_MANIFEST_NAME).exists()
     assert _load_stuck_ledger(store) == {"sessions/x.md": entry}
@@ -198,7 +197,7 @@ def test_corrupt_ledger_reads_as_empty(tmp_path: Path) -> None:
     (tmp_path / "wiki").mkdir()
     (tmp_path / "wiki" / STUCK_MANIFEST_NAME).write_text("{ not valid json", encoding="utf-8")
     # A corrupt ledger must never wedge a run — fail-open to "nothing stuck".
-    assert _load_stuck_ledger(as_store(tmp_path)) == {}
+    assert _load_stuck_ledger(_store_over(tmp_path)) == {}
 
 
 def test_a_wiki_that_names_no_usable_store_holds_nothing_out(
@@ -315,7 +314,7 @@ def test_reliably_failing_file_becomes_stuck_and_is_then_skipped(
     stats1 = _run()
     assert stats1["stuck_files"] == []
     assert calls["n"] == 1
-    ledger = _load_stuck_ledger(as_store(root))
+    ledger = _load_stuck_ledger(_store_over(root))
     ref = next(iter(ledger))
     assert ledger[ref]["failures"] == 1
 

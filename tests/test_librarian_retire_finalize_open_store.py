@@ -31,6 +31,7 @@ from athenaeum.librarian import (
 )
 from athenaeum.storage import as_store, wiki_dir
 from athenaeum.storage import facade as facade_mod
+from tests.store_support import scratch_store
 from tests.test_audit_queue import _FakeBatchClient
 from tests.test_librarian_audit_nightly_drain_phase import _make_ctx as _drain_ctx
 from tests.test_librarian_audit_nightly_drain_phase import _page
@@ -73,9 +74,10 @@ def _retire_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
     entry = _landed_entry(scope_name)
 
     def run() -> None:
-        report = _run_retire(
-            [entry], as_store(kr), config=_config(), dry_run=False, projects_root=None
-        )
+        with scratch_store(kr) as store:
+            report = _run_retire(
+                [entry], store, config=_config(), dry_run=False, projects_root=None
+            )
         assert report is not None and report.committed is True
         assert not member.exists()  # the raw delete
         index = (kr / "raw" / "auto-memory" / scope_name / "MEMORY.md").read_text("utf-8")
@@ -124,9 +126,10 @@ def _stuck_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
     ledger: dict[str, Any] = {"sessions/x.md": {"hash": "h", "failures": 3}}
 
     def run() -> None:
-        _write_stuck_ledger(as_store(tmp_path / "knowledge"), ledger)  # put
-        assert (wiki / "_stuck_files.json").is_file()
-        _write_stuck_ledger(as_store(tmp_path / "knowledge"), {})  # delete
+        with scratch_store(tmp_path / "knowledge") as store:
+            _write_stuck_ledger(store, ledger)  # put
+            assert (wiki / "_stuck_files.json").is_file()
+            _write_stuck_ledger(store, {})  # delete
         assert not (wiki / "_stuck_files.json").exists()
 
     return tmp_path / "knowledge", run
@@ -140,10 +143,10 @@ def _quarantine_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
     path = wiki / QUARANTINE_CANDIDATE_MANIFEST_NAME
 
     def run() -> None:
-        store = as_store(wiki.parent)
-        _write_quarantine_candidates(store, {"sessions/x.md": {"violations": 1}})  # _write_text
-        assert path.is_file()
-        _write_quarantine_candidates(store, {})  # _remove_path
+        with scratch_store(wiki.parent) as store:
+            _write_quarantine_candidates(store, {"sessions/x.md": {"violations": 1}})  # _write_text
+            assert path.is_file()
+            _write_quarantine_candidates(store, {})  # _remove_path
         assert not path.exists()
 
     return tmp_path / "knowledge", run
@@ -154,7 +157,8 @@ def _deferred_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
     wiki.mkdir(parents=True)
 
     def run() -> None:
-        path = _write_deferred_manifest(as_store(wiki.parent), ["raw/a.md"], api_calls=3, budget=3)
+        with scratch_store(wiki.parent) as store:
+            path = _write_deferred_manifest(store, ["raw/a.md"], api_calls=3, budget=3)
         assert path.is_file()
 
     return tmp_path / "knowledge", run
@@ -168,7 +172,8 @@ def _rebuild_scenario(tmp_path: Path) -> tuple[Path, Callable[[], None]]:
     )
 
     def run() -> None:
-        rebuild_index(as_store(wiki.parent))
+        with scratch_store(wiki.parent) as store:
+            rebuild_index(store)
         assert "Alpha" in (wiki / "_index.md").read_text("utf-8")
 
     return tmp_path / "knowledge", run
@@ -232,13 +237,15 @@ def test_run_retire_outcome_pinned_live_and_dry_run(tmp_path: Path) -> None:
     index = kr / "raw" / "auto-memory" / scope_name / "MEMORY.md"
     head = _git_head(kr)
 
-    dry = _run_retire([entry], as_store(kr), config=_config(), dry_run=True, projects_root=None)
+    with scratch_store(kr) as store:
+        dry = _run_retire([entry], store, config=_config(), dry_run=True, projects_root=None)
     assert dry is not None and dry.dry_run is True and dry.committed is False
     assert member.exists()
     assert "project_repo_owned_skills_contract.md" in index.read_text("utf-8")
     assert _git_head(kr) == head
 
-    live = _run_retire([entry], as_store(kr), config=_config(), dry_run=False, projects_root=None)
+    with scratch_store(kr) as store:
+        live = _run_retire([entry], store, config=_config(), dry_run=False, projects_root=None)
     assert live is not None and live.committed is True
     assert not member.exists()
     assert (member.parent / "feedback_kept.md").exists()

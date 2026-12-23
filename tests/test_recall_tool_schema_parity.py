@@ -51,17 +51,18 @@ def _recall_tool(server):
     return _tool(server, "recall")
 
 
-def test_api_mode_recall_description_matches_the_real_served_tool(tmp_path: Path) -> None:
+def test_api_mode_recall_description_matches_the_real_served_tool(
+    tmp_path: Path, open_test_store
+) -> None:
     from athenaeum.entity_schema import declared_entity_classes
     from athenaeum.mcp_server import recall_tool_docstring
-    from athenaeum.storage import as_store
     from tests.evals.rollout import _recall_tool_schema
 
     server = _build_server(tmp_path)
     real_tool = _recall_tool(server)
 
     wiki_root = tmp_path / "wiki"
-    declared = declared_entity_classes(as_store(tmp_path))
+    declared = declared_entity_classes(open_test_store(tmp_path))
     entity_classes_str = ", ".join(sorted(declared)) or "(none yet)"
     # FastMCP renders a tool's `.description` via the SAME dedent Python's
     # own `inspect.getdoc`/`cleandoc` apply to a docstring (stripping the

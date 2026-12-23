@@ -54,7 +54,8 @@ from pathlib import Path
 import pytest
 
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import as_store, resolve_store_arg
+
+_OPENER = None
 
 #: Session-id variables ``push_metrics.resolve_session_id`` reads. Cleared or
 #: set explicitly by :func:`_claude_session_env` — never inherited, or a
@@ -89,6 +90,14 @@ def _claude_session_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     for name in SESSION_ENV_VARS:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
 
 
 @pytest.fixture
@@ -161,7 +170,7 @@ def _build_fts5_index(corpus_root: Path, *indexed_roots: Path) -> None:
     from athenaeum.search import FTS5Backend
 
     FTS5Backend().build_index(
-        as_store(corpus_root),
+        _OPENER(corpus_root),
         corpus_root.parent / "cache",
         indexed_roots=list(indexed_roots),
     )
@@ -637,7 +646,7 @@ class TestConcurrentRememberAndRecall:
             at_the_door.wait(timeout=JOIN_TIMEOUT_S)
             mcp_server._refresh_extra_root_index(
                 "fts5",
-                store=resolve_store_arg(corpus / "wiki", "wiki_root").store,
+                store=_OPENER(corpus),
                 cache_dir=corpus.parent / "cache",
                 config=_config("raw/remote-session"),
             )

@@ -21,7 +21,7 @@ from unittest.mock import MagicMock
 from athenaeum.answers import parse_pending_questions
 from athenaeum.config import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
 from athenaeum.models import EntityAction, EscalationItem, RawFile, parse_frontmatter
-from athenaeum.storage import as_store, load_entity_index
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     _MAX_EXISTING_BODY_CHARS,
     check_page_size_gate,
@@ -79,7 +79,7 @@ class TestAC1GateFlagsInsteadOfRefusing:
         assert "needs_split" not in meta
 
     def test_real_dispatch_merges_into_oversized_page_and_persists_flag(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -102,7 +102,7 @@ class TestAC1GateFlagsInsteadOfRefusing:
             raw,
             [_action()],
             load_entity_index(wiki, reader=content_reader),
-            as_store(wiki.parent),
+            open_test_store(wiki.parent),
             client,
         )
         assert escalations == []

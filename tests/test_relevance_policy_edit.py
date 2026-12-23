@@ -485,7 +485,7 @@ class TestSurfaceRootAsTheWikiSide:
         )
 
         surface = self._surface(store, tmp_path)
-        res = storage.resolve_store_arg(surface, "wiki_root")
+        res = storage.Resolved(store, "excluded")
         loc = res.location
         assert audit_path(res.store, location=loc) == surface / "_relevance_policy_audit.jsonl"
         assert (
@@ -509,7 +509,7 @@ class TestSurfaceRootAsTheWikiSide:
 
     def test_policy_edit_round_trips_on_the_surface_only(self, store, tmp_path: Path) -> None:
         surface = self._surface(store, tmp_path)
-        res = storage.resolve_store_arg(surface, "wiki_root")
+        res = storage.Resolved(store, "excluded")
         (surface / "_schema").mkdir()
         (surface / "_schema" / "tags.md").write_text(TAGS)
         (surface / "_schema" / "types.md").write_text(TYPES)

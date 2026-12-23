@@ -26,15 +26,17 @@ from athenaeum.models import (
 from athenaeum.page_relations import resolve_page_meta_by_uid
 from athenaeum.pii import read_entity
 from athenaeum.push_metrics import opaque_push_id_from_filename
+from athenaeum.request_context import RequestContext
 from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,
-    as_store,
+    acting_as,
     available_adapters,
+    close_facade,
     content_reader_for,
     load_entity_index,
+    open_facade,
     resolve_indexed_surfaces,
-    resolve_store_arg,
     store_opaque_filenames,
 )
 from athenaeum.uid_collision_lint import scan_uid_collisions
@@ -128,8 +130,8 @@ class TestFilenameProperty:
         assert e.filename == f"{UID}.md"
         assert "jane" not in e.filename
 
-    def test_destination_carries_the_flag(self, tmp_path: Path) -> None:
-        kb = as_store(tmp_path)
+    def test_destination_carries_the_flag(self, tmp_path: Path, open_test_store) -> None:
+        kb = open_test_store(tmp_path)
         assert destination_for_entity("person", _cfg(True), kb).opaque_filenames is True
         assert destination_for_entity("person", _cfg(None), kb).opaque_filenames is False
         assert destination_for_entity("company", _cfg(True), kb).opaque_filenames is False
@@ -187,7 +189,9 @@ class TestWrite:
 
 
 class TestRoundTrip:
-    def test_recall_finds_an_opaque_page(self, tmp_path: Path, content_reader) -> None:
+    def test_recall_finds_an_opaque_page(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         cfg = _cfg(True)
         _compile(tmp_path, [_entity()], cfg, content_reader=content_reader)
         for i in range(5):
@@ -200,7 +204,9 @@ class TestRoundTrip:
         # declares the root a store location, and a machine-local cache may not live in one
         # (athenaeum#3860).
         cache = tmp_path.parent / f"{tmp_path.name}-cache"
-        get_backend("fts5").build_index(as_store(tmp_path), cache, indexed_roots=roots, config=cfg)
+        get_backend("fts5").build_index(
+            open_test_store(tmp_path), cache, indexed_roots=roots, config=cfg
+        )
         rendered = recall_search(
             tmp_path / "wiki", "quokkamarker", top_k=3, search_backend="fts5",
             cache_dir=cache, indexed_roots=roots, config=cfg,
@@ -211,14 +217,22 @@ class TestRoundTrip:
 
     def test_link_target_resolves_by_uid(self, tmp_path: Path, content_reader) -> None:
         _compile(tmp_path, [_entity()], _cfg(True), content_reader=content_reader)
-        hr = resolve_store_arg(tmp_path / "hr", "wiki_root")
-        meta = resolve_page_meta_by_uid(hr.store, UID, location=hr.location)
+        # A real store whose config declares the ``hr`` surface the page was routed to.
+        config = {"storage": {**_cfg(True)["storage"], "history": "none"}}
+        with acting_as(RequestContext.system("cli")):
+            hr_store = open_facade(config, tmp_path, create=True)
+        try:
+            meta = resolve_page_meta_by_uid(hr_store, UID, location="hr")
+        finally:
+            close_facade(hr_store)
         assert meta is not None and meta["name"] == NAME
 
-    def test_read_entity_resolves_an_opaque_page(self, tmp_path: Path, content_reader) -> None:
+    def test_read_entity_resolves_an_opaque_page(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         index = _compile(tmp_path, [_entity()], _cfg(True), content_reader=content_reader)
         got = read_entity(
-            as_store(tmp_path), _cfg(True), UID, surface_class="person", entity_index=index,
+            open_test_store(tmp_path), _cfg(True), UID, surface_class="person", entity_index=index,
         reader=content_reader_for(tmp_path, _cfg(True)))
         assert got is not None
         assert got.uid == UID
@@ -230,24 +244,26 @@ class TestRoundTrip:
 
 class TestUidCollisionLint:
     def test_lint_reports_a_collision_between_opaque_and_slugged_pages(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         hr = tmp_path / "hr"
         hr.mkdir()
         (tmp_path / "wiki").mkdir()
         (hr / f"{UID}.md").write_text(_entity().render(), encoding="utf-8")
         (hr / f"{UID}-jane-example.md").write_text(_entity().render(), encoding="utf-8")
-        report = scan_uid_collisions(as_store(tmp_path), config=_cfg(True))
+        report = scan_uid_collisions(open_test_store(tmp_path), config=_cfg(True))
         (c,) = report.collisions
         assert c.uid == UID and len(c.pages) == 2
 
-    def test_lint_is_clean_on_opaque_pages(self, tmp_path: Path, content_reader) -> None:
+    def test_lint_is_clean_on_opaque_pages(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         _compile(
             tmp_path,
             [_entity(), _entity("c3d4e5f6", "John Sample")],
             _cfg(True),
             content_reader=content_reader,
         )
-        assert scan_uid_collisions(as_store(tmp_path), config=_cfg(True)).collisions == ()
+        assert scan_uid_collisions(open_test_store(tmp_path), config=_cfg(True)).collisions == ()
         text = (tmp_path / "hr" / f"{UID}.md").read_text(encoding="utf-8")
         assert parse_frontmatter(text)[0]["uid"] == UID

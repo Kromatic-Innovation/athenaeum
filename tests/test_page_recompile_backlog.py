@@ -47,7 +47,6 @@ from athenaeum.status import (
     scan_page_backlog,
     status,
 )
-from athenaeum.storage import as_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -71,6 +70,17 @@ def _write_page(wiki: Path, filename: str, *, body: str, **meta: object) -> Path
     path = wiki / filename
     path.write_text(render_frontmatter(dict(meta)) + body, encoding="utf-8")
     return path
+
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
 
 
 def _seed(tmp_path: Path) -> Path:
@@ -137,7 +147,7 @@ def _seed(tmp_path: Path) -> Path:
 
 
 def _backlog(tmp_path: Path) -> dict[str, object]:
-    return dict(status(as_store(_seed(tmp_path)))["page_recompile"])
+    return dict(status(_OPENER(_seed(tmp_path)))["page_recompile"])
 
 
 # ---------------------------------------------------------------------------
@@ -179,7 +189,7 @@ class TestBacklogCounts:
 
 class TestBacklogBlockInStatus:
     def test_status_prints_one_block_with_the_counts(self, tmp_path: Path) -> None:
-        info = status(as_store(_seed(tmp_path)))
+        info = status(_OPENER(_seed(tmp_path)))
         out = format_status(info)
 
         assert out.count("Page recompile backlog") == 1
@@ -195,7 +205,7 @@ class TestBacklogBlockInStatus:
         """AC1's "in the chars vocabulary of..." -- the block names both
         config knobs and reports the RESOLVED values, so an operator never
         has to guess which thresholds produced the counts."""
-        info = status(as_store(_seed(tmp_path)))
+        info = status(_OPENER(_seed(tmp_path)))
         block = dict(info["page_recompile"])
 
         assert block["threshold_chars"] == _THRESHOLD_CHARS
@@ -217,7 +227,7 @@ class TestBacklogBlockInStatus:
 
         root = _seed(tmp_path)
         scan = find_recompile_candidates(_wiki_store(root / "wiki"), load_config(root))
-        block = dict(status(as_store(root))["page_recompile"])
+        block = dict(status(_OPENER(root))["page_recompile"])
 
         assert [p["name"] for p in block["pages"]] == [
             c.path.name for c in scan.candidates
@@ -261,7 +271,7 @@ class TestOneWalkNotTwo:
         monkeypatch.setattr(Path, "read_text", counting_read_text)
         monkeypatch.setattr(_Pages, "read", counting_pages_read)
         scan = scan_page_backlog(
-            as_store(root),
+            _OPENER(root),
             warn_bytes=8192,
             flag_bytes=16384,
             threshold_chars=_THRESHOLD_CHARS,
@@ -295,7 +305,7 @@ class TestOneWalkNotTwo:
 
         monkeypatch.setattr(status_mod, "scan_page_backlog", counting_walk)
 
-        status_mod.status(as_store(_seed(tmp_path)))
+        status_mod.status(_OPENER(_seed(tmp_path)))
 
         assert calls == {"walk": 1}
 
@@ -303,7 +313,7 @@ class TestOneWalkNotTwo:
         """The byte-based ``Oversized pages (warn/flag)`` line was marked for
         removal in 0.25.0; status no longer prints it or carries its keys
         (athenaeum#3378)."""
-        info = status(as_store(_seed(tmp_path)))
+        info = status(_OPENER(_seed(tmp_path)))
         out = format_status(info)
 
         assert "pages_warn" not in info and "pages_flag" not in info
@@ -341,7 +351,7 @@ class TestNotAvailableNeverZero:
             assert block[field] != 0, field
 
     def test_they_render_as_not_available(self, tmp_path: Path) -> None:
-        out = format_status(status(as_store(_seed(tmp_path))))
+        out = format_status(status(_OPENER(_seed(tmp_path))))
         block = out.split("Page recompile backlog")[1].split(
             "Pages over the uncited-sentence ratio"
         )[0]
@@ -388,7 +398,7 @@ class TestStatusJson:
         main(["status", "--path", str(root), "--json"])
         payload = json.loads(capsys.readouterr().out)
 
-        text = format_status(status(as_store(root)))
+        text = format_status(status(_OPENER(root)))
         block = text.split("Page recompile backlog")[1]
         json_block = payload["page_recompile"]
         assert (
@@ -487,7 +497,7 @@ class TestPageNamesAreVerboseOnly:
     )
 
     def test_default_block_prints_no_page_name(self, tmp_path: Path) -> None:
-        info = status(as_store(_seed(tmp_path)))
+        info = status(_OPENER(_seed(tmp_path)))
         block = format_status(info).split("Page recompile backlog")[1].split(
             "Pages over the uncited-sentence ratio"
         )[0]
@@ -496,7 +506,7 @@ class TestPageNamesAreVerboseOnly:
             assert name not in block, name
 
     def test_verbose_lists_them(self, tmp_path: Path) -> None:
-        info = status(as_store(_seed(tmp_path)))
+        info = status(_OPENER(_seed(tmp_path)))
         block = format_status(info, verbose=True).split("Page recompile backlog")[
             1
         ].split("Pages over the uncited-sentence ratio")[0]

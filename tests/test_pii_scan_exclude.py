@@ -28,7 +28,7 @@ from athenaeum.pii import (
     scan_corpus_pii,
     scan_excluded_by_name,
 )
-from athenaeum.storage import as_store, load_config
+from athenaeum.storage import load_config
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -165,8 +165,8 @@ class TestScanExcludedByName:
 
         assert excluded == [target]
 
-    def test_missing_root_is_empty(self, tmp_path: Path) -> None:
-        assert scan_excluded_by_name(as_store(tmp_path / "nope"), {"x.jsonl"}) == []
+    def test_missing_root_is_empty(self, tmp_path: Path, open_test_store) -> None:
+        assert scan_excluded_by_name(open_test_store(tmp_path / "nope"), {"x.jsonl"}) == []
 
     def test_no_names_is_empty(self, tmp_path: Path) -> None:
         root = _wiki(tmp_path)

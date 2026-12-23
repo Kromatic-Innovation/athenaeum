@@ -35,7 +35,6 @@ from athenaeum.storage import (
     ReadOnlySurfaceError,
     StorageAdapter,
     StorageConfigError,
-    as_store,
     available_adapters,
     facade_for,
     is_read_only_path,
@@ -43,7 +42,6 @@ from athenaeum.storage import (
     open_store,
     require_writable_path,
     resolve_locator_surfaces,
-    resolve_store_arg,
 )
 from athenaeum.storage.filestore import StoreKey
 from athenaeum.storage_migrate import NameEmailRenamePlan, apply_name_email_rename
@@ -338,7 +336,7 @@ class TestEveryWritePathRefuses:
             kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
         )
         out = librarian.tier0_structured_upsert(
-            raw, index, resolve_store_arg(kb / "wiki", "wiki_root").store,
+            raw, index, facade_for(kb),
             ["recipe", "concept"], config=cfg,
         )
         assert out is not None and out.status == "refused"
@@ -359,7 +357,7 @@ class TestEveryWritePathRefuses:
         )
         (kb / "athenaeum.yaml").write_text(json.dumps(cfg), encoding="utf-8")
         report = merge_duplicate_persons(
-            [pair], apply=True, store=resolve_store_arg(kb / "wiki", "wiki_root").store
+            [pair], apply=True, store=facade_for(kb)
         )
         assert any("ReadOnlySurfaceError" in e for e in report.errors), report.errors
         assert report.merged == 0
@@ -378,7 +376,7 @@ class TestEveryWritePathRefuses:
             pm,  # type: ignore[arg-type]
             target_path=ro_page,
             target_slug="loaf",
-            store=resolve_store_arg(kb / "wiki", "wiki_root").store,
+            store=facade_for(kb),
             repo_root=kb,
             cache_dir=None,
             search_backend=None,
@@ -434,7 +432,7 @@ class TestEveryWritePathRefuses:
         _git(kb, "add", "-A")
         _git(kb, "commit", "-q", "-m", "init")
         cand = RetireCandidate(uid="recipe-loaf", path=ro_page)
-        report = apply_retirement(as_store(kb), [cand], reason="test", config=cfg)
+        report = apply_retirement(facade_for(kb), [cand], reason="test", config=cfg)
         assert any("ReadOnlySurfaceError" in e for e in report.errors), report.errors
         assert ro_page.exists() and not report.committed
 
@@ -443,12 +441,12 @@ class TestEveryWritePathRefuses:
         (kb / "athenaeum.yaml").write_text(json.dumps(cfg), encoding="utf-8")
         before = ro_page.read_bytes()
         # schema migration
-        report = build_migrate_report(as_store(kb))
+        report = build_migrate_report(facade_for(kb))
         report.outcomes.append(
             PageOutcome(path=ro_page, to_version=1, fields={"x": "y"}, reason="migrated")
         )
         with pytest.raises(ReadOnlySurfaceError):
-            apply_migrations(report, as_store(kb))
+            apply_migrations(report, facade_for(kb))
         # entity rename
         preview = RenamePreview(
             page_path=ro_page,
@@ -462,7 +460,7 @@ class TestEveryWritePathRefuses:
             reslug=False,
         )
         with pytest.raises(ReadOnlySurfaceError):
-            apply_rename(as_store(kb), preview, by="t")
+            apply_rename(facade_for(kb), preview, by="t")
         # storage migration
         plan = NameEmailRenamePlan(
             page_path=ro_page,
@@ -475,7 +473,7 @@ class TestEveryWritePathRefuses:
             excluded_page_text="x",
         )
         with pytest.raises(ReadOnlySurfaceError):
-            apply_name_email_rename(plan, as_store(kb))
+            apply_name_email_rename(plan, facade_for(kb))
         assert ro_page.read_bytes() == before
         assert not (kb / "recipes" / "renamed.md").exists()
         assert not (kb / "excluded" / "x.md").exists()
@@ -532,14 +530,14 @@ class TestPullAndPush:
         hits = get_backend("fts5").query(
             "quokkabread",
             cache,
-            wiki_store=as_store(kr),
+            wiki_store=facade_for(kr),
         )
         assert hits
 
     def test_failed_pull_keeps_last_good_copy_searchable(self, tmp_path: Path) -> None:
         kr, repo, bare, cfg = self._mount(tmp_path)
         _git(repo, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
-        outcome = librarian.pull_read_only_surfaces(as_store(kr), cfg)
+        outcome = librarian.pull_read_only_surfaces(facade_for(kr), cfg)
         assert outcome == {"recipes": False}
         cache = tmp_path / "cache"
         _, pages = librarian.reindex(kr, config=cfg, cache_dir=cache, backend="fts5")
@@ -548,21 +546,21 @@ class TestPullAndPush:
     def test_no_read_only_surface_pulls_nothing(self, tmp_path: Path) -> None:
         kr, repo, bare, cfg = self._mount(tmp_path)
         cfg_off = _config(read_only=False, root=str(repo))
-        assert librarian.pull_read_only_surfaces(as_store(kr), cfg_off) == {}
-        assert librarian.pull_read_only_surfaces(as_store(kr), {}) == {}
+        assert librarian.pull_read_only_surfaces(facade_for(kr), cfg_off) == {}
+        assert librarian.pull_read_only_surfaces(facade_for(kr), {}) == {}
 
     def test_never_pushed_never_committed(self, tmp_path: Path) -> None:
         kr, repo, bare, cfg = self._mount(tmp_path)
         before = _git(bare, "rev-parse", "main")
         state = librarian.SurfaceSyncState()
-        librarian._capture_surface_heads(as_store(kr), config=cfg, surface_sync=state)
+        librarian._capture_surface_heads(facade_for(kr), config=cfg, surface_sync=state)
         # A stray local edit and a local commit in the mount must still not be pushed.
         (repo / "stray.md").write_text("stray")
         _git(repo, "add", "-A")
         _git(repo, "commit", "-q", "-m", "local")
         open_store(cfg, kr).snapshot("run")
         librarian._maybe_push_after_run(
-            as_store(kr),
+            facade_for(kr),
             config=cfg,
             push_after_run=True,
             dry_run=False,
@@ -583,11 +581,11 @@ class TestPullAndPush:
         kr, repo, bare, cfg = self._mount(tmp_path)
         cfg = _config(read_only=False, root=str(repo))
         state = librarian.SurfaceSyncState()
-        librarian._capture_surface_heads(as_store(kr), config=cfg, surface_sync=state)
+        librarian._capture_surface_heads(facade_for(kr), config=cfg, surface_sync=state)
         (repo / "mine.md").write_text("m")
         open_store(cfg, kr).snapshot("run")
         librarian._maybe_push_after_run(
-            as_store(kr),
+            facade_for(kr),
             config=cfg,
             push_after_run=True,
             dry_run=False,
@@ -608,7 +606,7 @@ class TestReadOnlyMountIsServed:
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         cache = kb.with_name(kb.name + "-cache")
-        get_backend("fts5").build_index(as_store(kb), cache, indexed_roots=surfaces, config=cfg)
+        get_backend("fts5").build_index(facade_for(kb), cache, indexed_roots=surfaces, config=cfg)
         rendered = recall_search(
             kb / "wiki",
             "zephyrloaf",
@@ -799,7 +797,7 @@ class TestCrossSurfaceWritePathsRespectReadOnly:
         text = merges.read_text()
         res = resolve_merge(
             merges, parse_pending_merges(merges)[0].id, "approve",
-            store=resolve_store_arg(kb / "wiki", "wiki_root").store,
+            store=facade_for(kb),
         )
         assert res["ok"] is False and res["error_code"] == "read_only_surface"
         assert "ReadOnlySurfaceError" in res["message"]
