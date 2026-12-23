@@ -34,8 +34,10 @@ from athenaeum.librarian import (
     DEFAULT_MAX_RUNTIME,
     DEFAULT_SESSION_END_OUTER_TIMEOUT,
     DEFAULT_SESSION_END_RUNTIME_MARGIN,
+    DEFAULT_WIKI_DEDUP_RUNTIME_SHARE,
     EXIT_GRACEFUL_PARTIAL,
     librarian_max_runtime,
+    librarian_wiki_dedup_runtime_share,
     run,
     session_end_max_runtime,
     session_end_outer_timeout,
@@ -293,6 +295,115 @@ def test_merge_pass_raises_on_past_deadline(
             deadline=0.0,  # monotonic 0 is always in the past → immediate trip
         )
     assert excinfo.value.phase == "C3 cluster merge"
+
+
+class TestWikiDedupRuntimeShare:
+    """Issue athenaeum#4135: the wiki-dedup phase's own share of max_runtime."""
+
+    ENV = "ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE"
+
+    def test_default_when_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(self.ENV, raising=False)
+        assert DEFAULT_WIKI_DEDUP_RUNTIME_SHARE == 0.25
+        assert librarian_wiki_dedup_runtime_share({}) == 0.25
+        assert librarian_wiki_dedup_runtime_share(None) == 0.25
+
+    def test_yaml_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv(self.ENV, raising=False)
+        cfg = {"librarian": {"wiki_dedup_runtime_share": 0.1}}
+        assert librarian_wiki_dedup_runtime_share(cfg) == 0.1
+
+    def test_env_wins_over_yaml(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv(self.ENV, "0.4")
+        cfg = {"librarian": {"wiki_dedup_runtime_share": 0.1}}
+        assert librarian_wiki_dedup_runtime_share(cfg) == 0.4
+
+    @pytest.mark.parametrize("bad", [0, 1, 1.5, -0.2])
+    def test_out_of_range_yaml_means_no_limit(
+        self, monkeypatch: pytest.MonkeyPatch, bad: object
+    ) -> None:
+        monkeypatch.delenv(self.ENV, raising=False)
+        cfg = {"librarian": {"wiki_dedup_runtime_share": bad}}
+        assert librarian_wiki_dedup_runtime_share(cfg) == 0.0
+
+    @pytest.mark.parametrize("bad", [True, "junk", None])
+    def test_unusable_yaml_value_falls_through_to_default(
+        self, monkeypatch: pytest.MonkeyPatch, bad: object
+    ) -> None:
+        monkeypatch.delenv(self.ENV, raising=False)
+        cfg = {"librarian": {"wiki_dedup_runtime_share": bad}}
+        assert librarian_wiki_dedup_runtime_share(cfg) == DEFAULT_WIKI_DEDUP_RUNTIME_SHARE
+
+    def test_unusable_env_value_falls_through_to_yaml(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(self.ENV, "junk")
+        cfg = {"librarian": {"wiki_dedup_runtime_share": 0.1}}
+        assert librarian_wiki_dedup_runtime_share(cfg) == 0.1
+
+    @pytest.mark.parametrize("bad", ["0", "1", "2"])
+    def test_out_of_range_env_means_no_limit(
+        self, monkeypatch: pytest.MonkeyPatch, bad: str
+    ) -> None:
+        monkeypatch.setenv(self.ENV, bad)
+        assert librarian_wiki_dedup_runtime_share({}) == 0.0
+
+
+def test_dedup_backlog_over_its_limit_does_not_starve_entity_or_auto_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue athenaeum#4135 AC2: a dedup backlog bigger than the phase limit
+    used to spend the whole run deadline, so the post-phase deadline check
+    stopped the run before the entity and auto-memory phases. With its own
+    limit the pass stops at ``share * max_runtime`` and both phases start."""
+    root = _seed_knowledge_root(tmp_path, n_files=2)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
+    monkeypatch.delenv("ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE", raising=False)
+
+    clock = _FakeClock(start=0.0)
+    monkeypatch.setattr("athenaeum.librarian.time.monotonic", clock.monotonic)
+
+    seen: dict = {}
+
+    def _endless_backlog(*_a, deadline=None, out_stop=None, **_k):
+        # A backlog that never runs out: loop "until the given deadline".
+        seen["deadline"] = deadline
+        clock.now = deadline if deadline is not None else 10_000_000.0
+        out_stop.update(reason="deadline", pairs_examined=10, pairs_remaining=20000)
+        return []
+
+    monkeypatch.setattr("athenaeum.wiki_dedupe.propose_wiki_page_merges", _endless_backlog)
+    monkeypatch.setattr(
+        "athenaeum.librarian.process_one",
+        _writing_process_one_factory(root / "wiki"),
+    )
+    compile_calls: list[object] = []
+    monkeypatch.setattr(
+        "athenaeum.librarian._compile_auto_memory",
+        lambda *a, **k: compile_calls.append(1) or [],
+    )
+    monkeypatch.setattr(
+        "athenaeum.librarian.discover_auto_memory_files",
+        lambda *_a, **_k: [SimpleNamespace(origin_scope="scope-a")],
+    )
+    stats: dict = {}
+    rc = run(
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
+        max_api_calls=100,
+        max_runtime=1000,
+        out_run_stats=stats,
+    )
+
+    # The pass was stopped by its own limit, well below the run deadline (1000).
+    assert seen["deadline"] == pytest.approx(250.0)
+    assert rc != EXIT_GRACEFUL_PARTIAL
+    # Entity intake ran, and the auto-memory phase started.
+    assert (root / "wiki" / "entity-1.md").exists()
+    assert (root / "wiki" / "entity-2.md").exists()
+    assert compile_calls, "auto-memory phase must start in the same run"
 
 
 def test_wiki_dedup_phase_boundary_deadline_exits_75(

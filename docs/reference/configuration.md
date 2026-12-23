@@ -6622,6 +6622,7 @@ auto-applying tier from the one loop meant to catch it being wrong.
 | `ATHENAEUM_TOPIC_MODEL` | `src/athenaeum/config.py`, `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_TOPIC_THINKING` | `src/athenaeum/query_topics.py` |
 | `ATHENAEUM_VERIFY_MODEL` | `src/athenaeum/page_recompile_plan.py` |
+| `ATHENAEUM_WIKI_DEDUP_RUNTIME_SHARE` | `src/athenaeum/librarian.py` |
 | `ATHENAEUM_WITNESS_ANCHOR_INTERVAL_MINUTES` | `src/athenaeum/claude_code_adapter.py` |
 | `ATHENAEUM_WRITER_IDENTITY_ENFORCED` | `src/athenaeum/config.py` |
 | `ATHENAEUM_WRITER_REGISTRY` | `src/athenaeum/config.py` |
