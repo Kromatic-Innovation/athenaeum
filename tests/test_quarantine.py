@@ -25,15 +25,24 @@ from athenaeum.quarantine import (
     read_quarantine_ledger,
     release_quarantine,
 )
-from athenaeum.storage import as_store
+
+_OPENER: list = []
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    """Make the fixture's opener reachable from ``_kstore`` (and close its stores at teardown)."""
+    _OPENER[:] = [open_test_store]
+    try:
+        yield
+    finally:
+        _OPENER.clear()
 
 
 def _kstore(directory: Path) -> Any:
-    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    """The real store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
     (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
+    return _OPENER[0](directory.parent)
 
 
 
@@ -382,7 +391,7 @@ class TestQuarantinedContentInvisibleToKeywordRecall:
         )
 
         hits = KeywordBackend().query(
-            "zebrafish", tmp_path / "cache", n=10, wiki_store=as_store(wiki_root.parent)
+            "zebrafish", tmp_path / "cache", n=10, wiki_store=_kstore(wiki_root)
         )
         names = [h[0] for h in hits]
         assert names == ["alice.md"], (
@@ -401,7 +410,7 @@ class TestQuarantinedContentInvisibleToKeywordRecall:
             "---\ntype: person\n---\n\nPoison.\n", encoding="utf-8"
         )
 
-        count = KeywordBackend().build_index(as_store(wiki_root.parent), tmp_path / "cache")
+        count = KeywordBackend().build_index(_kstore(wiki_root), tmp_path / "cache")
         assert count == 1
 
 

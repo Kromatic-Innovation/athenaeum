@@ -45,13 +45,23 @@ from athenaeum import quarantine
 from athenaeum.storage.filestore import FilesystemStore, Store, StoreKey
 from tests.store_fakes import InMemoryStore
 
+_OPENER: list = []
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    """Make the fixture's opener reachable from ``_kstore`` (and close its stores at teardown)."""
+    _OPENER[:] = [open_test_store]
+    try:
+        yield
+    finally:
+        _OPENER.clear()
+
 
 def _kstore(directory: Path) -> Any:
-    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    """The real store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
     (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
+    return _OPENER[0](directory.parent)
 
 
 

@@ -18,13 +18,23 @@ from athenaeum.decision_answers import (
 from athenaeum.quarantine import list_pending_quarantine, read_quarantine_ledger
 from tests.test_quarantine_retry_2075 import _legacy_park
 
+_OPENER: list = []
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    """Make the fixture's opener reachable from ``_kstore`` (and close its stores at teardown)."""
+    _OPENER[:] = [open_test_store]
+    try:
+        yield
+    finally:
+        _OPENER.clear()
+
 
 def _kstore(directory: Path) -> Any:
-    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
+    """The real store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
     (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
+    return _OPENER[0](directory.parent)
 
 
 

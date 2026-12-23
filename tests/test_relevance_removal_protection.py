@@ -25,7 +25,7 @@ from athenaeum.retire_pages import (
     find_policy_protected,
     resolve_uids,
 )
-from athenaeum.storage import as_store
+from athenaeum.storage import facade_for
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 
 HEADER = "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n"
@@ -103,20 +103,20 @@ def _protect_all(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 class TestSharedHelper:
     def test_always_protects_with_rule(self, repo: Path) -> None:
         _policy(repo, ALWAYS)
-        policy = load_relevance_policy(as_store(repo))
+        policy = load_relevance_policy(facade_for(repo))
         rule = protecting_rule(policy, {"uid": "u", "type": "person", "tags": ["x/y/z"]})
         assert rule is not None and rule.number == 1
         assert protecting_rule(policy, {"type": "person", "tags": ["other"]}) is None
 
     def test_later_never_unprotects(self, repo: Path) -> None:
         _policy(repo, ALWAYS_THEN_NEVER)
-        policy = load_relevance_policy(as_store(repo))
+        policy = load_relevance_policy(facade_for(repo))
         meta = {"uid": "zzzz9999", "type": "person", "tags": ["x/y"]}
         assert protecting_rule(policy, meta) is None
 
-    def test_no_policy_protects_nothing(self) -> None:
+    def test_no_policy_protects_nothing(self, tmp_path: Path, open_test_store) -> None:
         assert protecting_rule(None, {"type": "person"}) is None
-        empty = load_relevance_policy(as_store(Path("/nonexistent")))
+        empty = load_relevance_policy(open_test_store(tmp_path / "empty"))
         assert protecting_rule(empty, {"type": "person"}) is None
 
 
@@ -198,25 +198,25 @@ class TestRetirePages:
 
     def test_find_policy_protected_direct(self, repo: Path) -> None:
         _policy(repo, ALWAYS)
-        cands, _ = resolve_uids(as_store(repo), ["aaaa1111", "bbbb2222"])
-        found = find_policy_protected(as_store(repo), cands)
+        cands, _ = resolve_uids(facade_for(repo), ["aaaa1111", "bbbb2222"])
+        found = find_policy_protected(facade_for(repo), cands)
         assert [c.uid for c, _ in found] == ["aaaa1111"]
         _policy(repo, None)
-        assert find_policy_protected(as_store(repo), cands) == []
+        assert find_policy_protected(facade_for(repo), cands) == []
 
     def test_apply_retirement_unforced_has_no_override_note(self, repo: Path) -> None:
-        cands, _ = resolve_uids(as_store(repo), ["bbbb2222"])
-        apply_retirement(as_store(repo), cands, reason="r")
+        cands, _ = resolve_uids(facade_for(repo), ["bbbb2222"])
+        apply_retirement(facade_for(repo), cands, reason="r")
         assert "Forced past" not in _git(repo, "log", "-1", "--format=%B").stdout
 
 
 class TestDecaySweep:
     def test_protected_page_is_skipped_and_counted(self, repo: Path) -> None:
         _policy(repo, ALWAYS)
-        report = build_sweep_report(as_store(repo), as_of=None)
+        report = build_sweep_report(facade_for(repo), as_of=None)
         assert [p.name for c in report.kill for p in [c.path]] == ["bbbb2222-bob.md"]
         assert [p.name for p, _ in report.protected] == ["aaaa1111-ann.md"]
-        apply_sweep(as_store(repo), report)
+        apply_sweep(facade_for(repo), report)
         assert (repo / "wiki" / "aaaa1111-ann.md").exists()
         assert not (repo / "wiki" / "bbbb2222-bob.md").exists()
 
@@ -227,7 +227,7 @@ class TestDecaySweep:
 
     def test_no_policy_file_behaves_as_before(self, repo: Path) -> None:
         _policy(repo, None)
-        report = build_sweep_report(as_store(repo))
+        report = build_sweep_report(facade_for(repo))
         assert len(report.kill) == 2 and report.protected == []
 
     def test_sweep_consults_the_shared_helper(
@@ -235,12 +235,12 @@ class TestDecaySweep:
     ) -> None:
         _policy(repo, ALWAYS)
         seen = _protect_all(monkeypatch)
-        report = build_sweep_report(as_store(repo))
+        report = build_sweep_report(facade_for(repo))
         assert seen and report.kill == [] and len(report.protected) == 2
 
     def test_invalid_policy_fails_closed(self, repo: Path) -> None:
         _policy(repo, HEADER + "| bogus | person | | |\n")
-        report = build_sweep_report(as_store(repo))
+        report = build_sweep_report(facade_for(repo))
         assert report.kill == [] and report.errors
 
 
@@ -252,8 +252,6 @@ def _audit(repo: Path):
     client = FakeLLMClient(
         responder=lambda **p: make_llm_response(_flag_everything(p), usage=make_llm_usage(1, 1))
     )
-    from athenaeum.storage import facade_for
-
     return build_audit_report(facade_for(repo), client=client, model="m")
 
 
@@ -285,7 +283,7 @@ class TestAuditCandidates:
 class TestReadBack:
     def test_always_counterpart_report(self, repo: Path) -> None:
         _policy(repo, ALWAYS)
-        matches = report_always_matches(load_relevance_policy(as_store(repo)), as_store(repo))
+        matches = report_always_matches(load_relevance_policy(facade_for(repo)), facade_for(repo))
         assert [(m.uid, m.rule.number) for m in matches] == [("aaaa1111", 1)]
 
     def test_cli_report_json_counts_per_rule(
@@ -304,7 +302,7 @@ class TestReadBack:
 
     def test_render_and_to_dict_state_removal_protection(self, repo: Path) -> None:
         _policy(repo, ALWAYS)
-        policy = load_relevance_policy(as_store(repo))
+        policy = load_relevance_policy(facade_for(repo))
         assert "protects every page it resolves to from retirement" in render_policy(policy)
         assert "protects every page" in policy.to_dict()["removal_protection"]
 

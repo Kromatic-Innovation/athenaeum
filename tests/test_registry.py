@@ -22,7 +22,6 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import storage
 from athenaeum.cli import main
 from athenaeum.registry import (
     LIST_HANDLE_KEYS,
@@ -95,7 +94,9 @@ def test_template_empty_handles_yield_no_registry_entry(template: str) -> None:
     assert collect_handles(meta) == {}
 
 
-def test_handles_roundtrip_through_tier0_passthrough(tmp_path: Path, content_reader) -> None:
+def test_handles_roundtrip_through_tier0_passthrough(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     """The keys must survive tier0 passthrough (the reason they live on the
     entity page). Regression guard for the Tier 2/3 allowlist dropping them."""
     from athenaeum.librarian import tier0_passthrough
@@ -124,7 +125,7 @@ def test_handles_roundtrip_through_tier0_passthrough(tmp_path: Path, content_rea
     )
     index = load_entity_index(wiki, reader=content_reader)
 
-    wiki_res = storage.resolve_store_arg(wiki, "wiki_root")
+    wiki_res = open_test_store.for_directory(wiki)
     entity = tier0_passthrough(raw, index, wiki_res.store, ["company"], location=wiki_res.location)
     assert entity is not None
 

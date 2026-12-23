@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from athenaeum.cluster_comparator import auto_memory_root, run_cluster_comparator
 from athenaeum.comparator import ContentRelation, compare_pages, page_from_text
 from athenaeum.content_hashing import SYSTEM_METADATA_KEYS
@@ -21,7 +23,6 @@ from athenaeum.coordinate_coverage import raw_member_subject_coverage_from_clust
 from athenaeum.entity_resolution import Match
 from athenaeum.models import AutoMemoryFile, parse_frontmatter
 from athenaeum.retire import _move_eligibility
-from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.subject_population import (
     RAW_MEMBER_DOMAIN_PREFIX,
@@ -429,7 +430,7 @@ class TestHashRecomputeOnSubjectStamp:
                 [am_a, am_b],
                 client,
                 config={"librarian": {}},
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=_wiki_store(tmp_path),
                 lock=lock,
             )
             assert len(first.outcomes) == 1
@@ -439,7 +440,7 @@ class TestHashRecomputeOnSubjectStamp:
                 [am_a, am_b],
                 client,
                 config={"librarian": {}},
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=_wiki_store(tmp_path),
                 lock=lock,
             )
             assert len(second.memoised) == 1
@@ -462,8 +463,9 @@ class TestHashRecomputeOnSubjectStamp:
             # own "no live caller yet" docstring) would. Invoking it
             # directly is this test's end-to-end exercise of that
             # mechanism, not a new mechanism this issue adds.
-            id_a = page_id_for_path(a, root=tmp_path)
-            id_b = page_id_for_path(b, root=tmp_path)
+            wiki_dir = _wiki_store(tmp_path).directory("wiki")
+            id_a = page_id_for_path(a, root=wiki_dir)
+            id_b = page_id_for_path(b, root=wiki_dir)
             pair_key = make_pair_key(id_a, id_b)
             entry = lookup_pair(_wiki_store(tmp_path), pair_key)
             assert entry is not None
@@ -484,7 +486,7 @@ class TestHashRecomputeOnSubjectStamp:
                 [fresh_a, fresh_b],
                 client,
                 config={"librarian": {}},
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=_wiki_store(tmp_path),
                 lock=lock,
             )
 
@@ -534,7 +536,7 @@ class TestReleaseAndHoldPaths:
                 [am_a, am_b],
                 client,
                 config=config,
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=_wiki_store(tmp_path),
                 lock=lock,
             )
             assert len(before.outcomes) == 1
@@ -564,7 +566,7 @@ class TestReleaseAndHoldPaths:
                 [fresh_a, fresh_b],
                 client,
                 config=config,
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=_wiki_store(tmp_path),
                 lock=lock,
             )
 
@@ -602,7 +604,7 @@ class TestReleaseAndHoldPaths:
                 [am_a, am_b],
                 client,
                 config=config,
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=_wiki_store(tmp_path),
                 lock=lock,
             )
             assert before.outcomes[0][2].verdict == "underdetermined"
@@ -626,7 +628,7 @@ class TestReleaseAndHoldPaths:
                 [fresh_a, fresh_b],
                 client,
                 config=config,
-                store=resolve_store_arg(tmp_path, "wiki_root").store,
+                store=_wiki_store(tmp_path),
                 lock=lock,
             )
 
@@ -642,8 +644,9 @@ def _mark_pair_stale_for_changed_hash(wiki_root: Path, a: Path, b: Path, *, lock
     record_comparison call actually recomputes rather than reusing the
     memoized verdict (see verdicts.select_stale_for_changed_page).
     """
-    id_a = page_id_for_path(a, root=wiki_root)
-    id_b = page_id_for_path(b, root=wiki_root)
+    wiki_dir = _wiki_store(wiki_root).directory("wiki")
+    id_a = page_id_for_path(a, root=wiki_dir)
+    id_b = page_id_for_path(b, root=wiki_dir)
     pair_key = make_pair_key(id_a, id_b)
     entry = lookup_pair(_wiki_store(wiki_root), pair_key)
     assert entry is not None
@@ -653,9 +656,22 @@ def _mark_pair_stale_for_changed_hash(wiki_root: Path, a: Path, b: Path, *, lock
     mark_pairs_stale(_wiki_store(wiki_root), reasons, lock=lock)
 
 
-def _wiki_store(wiki: Path):
-    """A store whose wiki is the folder *wiki* itself (athenaeum#3919)."""
-    return resolve_store_arg(wiki, "wiki_root").store
+_OPENER: list = []
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    """Make the fixture's opener reachable from ``_wiki_store`` (closing its stores at teardown)."""
+    _OPENER[:] = [open_test_store]
+    try:
+        yield
+    finally:
+        _OPENER.clear()
+
+
+def _wiki_store(root: Path):
+    """A real store over *root*, opened once per root and closed at teardown."""
+    return _OPENER[0](root)
 
 
 def _entry_stub():

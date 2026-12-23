@@ -404,11 +404,14 @@ class TestHandBuiltConfigGetsResolverDefault:
         assert backend_name == SHIPPED_BACKEND
 
     def test_cli_shared_rebuild_resolves_from_a_hand_built_config(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        open_test_store,
     ) -> None:
         import athenaeum.search as search_mod
         from athenaeum._cli_shared import rebuild_recall_index
-        from athenaeum.storage import as_store
 
         root = tmp_path / "kb"
         _write_wiki(root)
@@ -416,7 +419,7 @@ class TestHandBuiltConfigGetsResolverDefault:
         monkeypatch.setattr(search_mod, "build_fts5_index", lambda *a, **k: 1)
 
         rebuild_recall_index(
-            as_store(root),
+            open_test_store(root),
             {"auto_recall": True},
             argparse.Namespace(backend=None, cache_dir=str(tmp_path / "cache3")),
         )

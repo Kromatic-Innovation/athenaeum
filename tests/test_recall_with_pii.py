@@ -37,7 +37,7 @@ import pytest
 
 from athenaeum import mcp_server, pii
 from athenaeum.mcp_server import recall_search
-from athenaeum.storage import content_reader_for, resolve_store_arg
+from athenaeum.storage import content_reader_for
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -227,7 +227,7 @@ class TestJoinReusesTheAssemblySeam:
         assert "redacted" not in result
 
     def test_withheld_fields_render_as_markers_not_as_absence(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         """Withheld and absent must never collapse to the same shape."""
         page = _write_page(tmp_path / "wiki", "alex", name="Alex Widget")
@@ -235,7 +235,7 @@ class TestJoinReusesTheAssemblySeam:
         block = mcp_server._excluded_block_for_hit(
             page,
             {"uid": "alex", "type": "person"},
-            store=resolve_store_arg(tmp_path / "wiki", "wiki_root").store,
+            store=open_test_store.for_directory(tmp_path / "wiki").store,
             config=EXCLUDED_CONFIG,
             indexes={},
             usage_classes=None,
@@ -279,7 +279,7 @@ class TestPageClassToSurfaceClassMapping:
         assert pii.surface_class_for_page_class(None, None) == ""
 
     def test_gate_refuses_a_class_whose_surface_is_not_excluded(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         """The load-bearing gate: never scan the WIKI ROOT as an excluded surface.
 
@@ -300,7 +300,7 @@ class TestPageClassToSurfaceClassMapping:
         block = mcp_server._excluded_block_for_hit(
             page,
             {"uid": "atlas", "type": "project"},
-            store=resolve_store_arg(knowledge / "wiki", "wiki_root").store,
+            store=open_test_store.for_directory(knowledge / "wiki").store,
             config=EXCLUDED_CONFIG,
             indexes={},
             usage_classes=None,

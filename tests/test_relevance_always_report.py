@@ -11,7 +11,6 @@ import pytest
 from athenaeum.cli import main
 from athenaeum.models import RawFile
 from athenaeum.relevance_policy import load_relevance_policy, report_never_matches
-from athenaeum.storage import as_store
 from athenaeum.tiers import (
     RELEVANCE_ALWAYS_PROMPT,
     render_relevance_always_section,
@@ -22,15 +21,33 @@ from tests.test_relevance_gate import POLICY, _seed
 NEVER_ONLY = "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | | personal | |\n"
 
 
+_OPENER: list = []
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    """Make the fixture's opener reachable from ``_store`` (and close its stores at teardown)."""
+    _OPENER[:] = [open_test_store]
+    try:
+        yield
+    finally:
+        _OPENER.clear()
+
+
+def _store(root: Path):
+    """A real store over *root*, opened once per root and closed at teardown."""
+    return _OPENER[0](root)
+
+
 def _prompt(root: Path, policy_text: str | None, content_reader) -> str:
     if policy_text is not None:
         (root / "wiki" / "_schema" / "relevance-policy.md").write_text(policy_text)
-    policy = load_relevance_policy(as_store(root))
+    policy = load_relevance_policy(_store(root))
     raw_path = root / "raw" / "sessions" / "20260101T000000Z-aaaaaaaa.md"
     raw_path.write_text("Some note.\n")
     raw = RawFile(raw_path, "sessions", "20260101T000000Z", "aaaaaaaa", reader=content_reader)
     params = tier2_request_params(
-        raw, [], ["person"], ["personal"], ["internal"], as_store(root),
+        raw, [], ["person"], ["personal"], ["internal"], _store(root),
         relevance_policy=policy,
     )
     return str(params["messages"][0]["content"])
@@ -39,7 +56,7 @@ def _prompt(root: Path, policy_text: str | None, content_reader) -> str:
 def test_no_always_rule_renders_nothing(tmp_path):
     assert render_relevance_always_section(None) == ""
     root = _seed(tmp_path, NEVER_ONLY)
-    assert render_relevance_always_section(load_relevance_policy(as_store(root))) == ""
+    assert render_relevance_always_section(load_relevance_policy(_store(root))) == ""
 
 
 def test_prompt_without_always_rule_is_byte_identical_to_no_policy(tmp_path, content_reader):
@@ -92,7 +109,7 @@ def _snapshot(root: Path) -> dict[str, bytes]:
 def test_report_lists_only_pages_a_never_rule_still_decides(tmp_path):
     root = _seed(tmp_path)
     _wiki_pages(root)
-    matches = report_never_matches(load_relevance_policy(as_store(root)), as_store(root))
+    matches = report_never_matches(load_relevance_policy(_store(root)), _store(root))
     assert [m.path for m in matches] == ["ada.md"]
     assert matches[0].rule.number == 1
 
@@ -144,5 +161,5 @@ def test_report_skips_a_page_whose_frontmatter_is_not_a_mapping(tmp_path):
     root = _seed(tmp_path)
     _wiki_pages(root)
     (root / "wiki" / "odd.md").write_text("---\n- a\n- b\n---\nBody.\n")
-    matches = report_never_matches(load_relevance_policy(as_store(root)), as_store(root))
+    matches = report_never_matches(load_relevance_policy(_store(root)), _store(root))
     assert [m.path for m in matches] == ["ada.md"]
