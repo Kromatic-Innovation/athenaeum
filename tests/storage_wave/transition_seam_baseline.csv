@@ -21,11 +21,6 @@ answers,ingest_answers,as_store,1
 answers,ingest_answers,resolve_store_arg,1
 batch,collect_pending_batches,as_store,1
 batch,process_batch_run,as_store,3
-claude_code_adapter,_run_hook,as_store,1
-claude_code_adapter,_wiki_store,as_store,1
-claude_code_lifecycle,cmd_index_check,as_store,1
-claude_code_lifecycle,cmd_rebuild,as_store,1
-claude_code_lifecycle,sidecar_context,as_store,1
 cluster_comparator,run_cluster_comparator,as_store,1
 cluster_comparator,t1_rejects_pair_paths,resolve_store_arg,1
 compile_routing,resolved_correspondent_uid,as_store,1

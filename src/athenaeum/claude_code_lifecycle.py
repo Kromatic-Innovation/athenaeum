@@ -114,6 +114,26 @@ def _knowledge_root() -> Path:
     return Path(os.environ.get("KNOWLEDGE_ROOT") or DEFAULT_KNOWLEDGE_ROOT).expanduser()
 
 
+def _open_store() -> storage.StorageFacade:
+    """The configured knowledge root's store, opened from its settings (athenaeum#3919).
+
+    Raises when the storage config cannot be opened; each hook then skips its own work
+    and says why on stdout (:func:`_store_failure`), never blocking the session.
+    """
+    from athenaeum.claude_code_adapter import open_hook_store
+
+    return open_hook_store(_knowledge_root())
+
+
+def _store_failure(skipped: str, exc: BaseException, additional_context: str = "") -> str:
+    """The hook JSON naming why *skipped* did not run: ``systemMessage`` on stdout."""
+    from athenaeum.claude_code_adapter import store_failure_message, store_failure_output
+
+    return store_failure_output(
+        store_failure_message(skipped, exc), additional_context or None, "SessionStart"
+    )
+
+
 def _wiki_root(store: storage.StorageFacade) -> Path:
     override = os.environ.get("KNOWLEDGE_WIKI_PATH")
     if override:
@@ -387,11 +407,12 @@ def sidecar_context(
     """The wiki-context block for the working directory, or ``""``.
 
     With a *store* the wiki is its wiki folder (or that of its surface *location*);
-    with none it is the configured knowledge root's wiki, or the folder
-    ``KNOWLEDGE_WIKI_PATH`` names.
+    with none it is the wiki of the configured knowledge root's store, opened from its
+    settings (raises when they cannot be opened), or the folder ``KNOWLEDGE_WIKI_PATH``
+    names.
     """
     if store is None:
-        wiki = _wiki_root(storage.as_store(_knowledge_root()))
+        wiki = _wiki_root(_open_store())
     else:
         wiki = store.directory("wiki", location=location)
     if not local.probe(wiki).is_dir:
@@ -433,7 +454,13 @@ def sidecar_context(
 
 
 def cmd_sidecar(_args: argparse.Namespace) -> int:
-    parts = [memory_link_warning(), sidecar_context()]
+    warning = memory_link_warning()
+    try:
+        store = _open_store()
+    except Exception as exc:  # noqa: BLE001 -- skip, say why on stdout, exit 0
+        print(_store_failure("wiki context", exc, warning))
+        return 0
+    parts = [warning, sidecar_context(store=store)]
     text = "\n".join(part for part in parts if part)
     if text:
         print(_session_start_output(text))
@@ -698,9 +725,13 @@ def raw_path_refusal() -> str | None:
 
 def cmd_index_check(_args: argparse.Namespace) -> int:
     warning = memory_link_warning()
+    try:
+        store = _open_store()
+    except Exception as exc:  # noqa: BLE001 -- skip, say why on stdout, exit 0
+        print(_store_failure("index check", exc, warning))
+        return 0
     if warning:
         print(_session_start_output(warning))
-    store = storage.as_store(_knowledge_root())
     report = drift_report(store)
     if report:
         _err(report)
@@ -729,6 +760,15 @@ def cmd_session_end(_args: argparse.Namespace) -> int:
     narrow the ingest, which still compiles every raw file new since the last one.
     """
     payload = _read_stdin_json()
+    try:
+        # athenaeum#3919: the worker opens the same store with its output discarded,
+        # so a config that cannot be opened is reported here, where it is seen.
+        _open_store()
+    except Exception as exc:  # noqa: BLE001 -- skip, say why on stdout, exit 0
+        from athenaeum.claude_code_adapter import store_failure_message
+
+        print(json.dumps({"systemMessage": store_failure_message("session-end processing", exc)}))
+        return 0
     session = payload.get("session_id")
     extra = ["--references-session", session] if isinstance(session, str) and session else []
     spawn_rebuild(*extra)
@@ -1135,10 +1175,10 @@ def cmd_rebuild(args: argparse.Namespace) -> int:
             force=args.force,
             session=session,
             references_session=references,
-            store=storage.as_store(_knowledge_root()),
+            store=_open_store(),
             cache_dir=_cache_dir(),
         )
-    except RawRootOutsideStore as exc:
+    except (RawRootOutsideStore, storage.StorageConfigError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         # The worker is spawned detached with its output discarded: the log is the
         # only place this refusal can be read afterwards.
