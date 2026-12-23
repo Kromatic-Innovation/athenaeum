@@ -406,21 +406,17 @@ def sidecar_context(
 ) -> str:
     """The wiki-context block for the working directory, or ``""``.
 
-    With a *store* the wiki is its wiki folder (or that of its surface *location*);
-    ``KNOWLEDGE_WIKI_PATH`` is not consulted. With none it is the folder
-    ``KNOWLEDGE_WIKI_PATH`` names, or else the wiki of the configured knowledge root's
-    store, opened from its settings (raises when they cannot be opened). The
-    ``sidecar`` hook honours ``KNOWLEDGE_WIKI_PATH`` too (:func:`cmd_sidecar`).
+    The store is *store*, or with none the configured knowledge root's store, opened
+    from its settings (raises when they cannot be opened). The wiki is the folder
+    ``KNOWLEDGE_WIKI_PATH`` names, or else the store's wiki folder; with a surface
+    *location* it is that location's wiki folder.
     """
     if store is None:
-        wiki = _wiki_root(_open_store())
+        store = _open_store()
+    if location is None:
+        wiki = _wiki_root(store)
     else:
         wiki = store.directory("wiki", location=location)
-    return _sidecar_context_at(wiki, cwd)
-
-
-def _sidecar_context_at(wiki: Path, cwd: str | None = None) -> str:
-    """:func:`sidecar_context` over the wiki folder *wiki*."""
     if not local.probe(wiki).is_dir:
         return ""
     where = cwd if cwd is not None else os.getcwd()
@@ -466,9 +462,7 @@ def cmd_sidecar(_args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 -- skip, say why on stdout, exit 0
         print(_store_failure("wiki context", exc, warning))
         return 0
-    # The KNOWLEDGE_WIKI_PATH override wins over the store's wiki folder, as it did
-    # before the hook opened its own store.
-    parts = [warning, _sidecar_context_at(_wiki_root(store))]
+    parts = [warning, sidecar_context(store=store)]
     text = "\n".join(part for part in parts if part)
     if text:
         print(_session_start_output(text))
