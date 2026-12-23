@@ -172,9 +172,7 @@ def _build_index(root: Path) -> Path:
     cache = _cache_of(root)
     cache.mkdir(parents=True, exist_ok=True)
     with scratch_store(root) as store:
-        VectorBackend().build_index(
-            store, cache, indexed_roots=[root / "raw" / "auto-memory"]
-        )
+        VectorBackend().build_index(store, cache, indexed_roots=[root / "raw" / "auto-memory"])
     return cache
 
 
@@ -567,9 +565,7 @@ def test_chain_transitive_repartition(
     config = load_config(probe)
     with scratch_store(probe) as probe_store:
         files = discover_auto_memory_files(probe_store, config=config, reader=content_reader)
-        prior_rows = read_cluster_rows(
-            resolve_cluster_output_path(probe_store, config=config)
-        )
+        prior_rows = read_cluster_rows(resolve_cluster_output_path(probe_store, config=config))
     scope = compute_affected_clusters(
         changed,
         prior_rows,

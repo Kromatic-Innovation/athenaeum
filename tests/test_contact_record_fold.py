@@ -388,9 +388,7 @@ class TestAttributionSeamWiring:
         assert without_context.values_added == with_context.values_added
         assert canon2.read_bytes() == after_no_context
 
-    def _enforce_context(
-        self, store: Any, root: Path
-    ) -> "pii_attribution.AttributionContext":
+    def _enforce_context(self, store: Any, root: Path) -> "pii_attribution.AttributionContext":
         return pii_attribution.build_attribution_context(
             store,
             {
@@ -813,9 +811,7 @@ class TestMergePathsCallTheHook:
     def test_fold_into_existing_approve_folds_the_absorbed_record(
         self, tmp_path: Path, open_test_store: Any
     ) -> None:
-        (tmp_path / "athenaeum.yaml").write_text(
-            _PERSON_ROUTE_YAML, encoding="utf-8"
-        )
+        (tmp_path / "athenaeum.yaml").write_text(_PERSON_ROUTE_YAML, encoding="utf-8")
         wiki = tmp_path / "wiki"
         root = pii.contacts_surface_root(
             open_test_store(tmp_path), {"storage": {"mapping": {"pii": "excluded"}}}
@@ -837,9 +833,7 @@ class TestMergePathsCallTheHook:
         self, tmp_path: Path, open_test_store: Any
     ) -> None:
         """The real corpus shape: the canonical lives at ``<uid>-<slug>.md``."""
-        (tmp_path / "athenaeum.yaml").write_text(
-            _PERSON_ROUTE_YAML, encoding="utf-8"
-        )
+        (tmp_path / "athenaeum.yaml").write_text(_PERSON_ROUTE_YAML, encoding="utf-8")
         wiki = tmp_path / "wiki"
         root = pii.contacts_surface_root(
             open_test_store(tmp_path), {"storage": {"mapping": {"pii": "excluded"}}}
@@ -1246,7 +1240,8 @@ class TestRepairDuplicates:
         keep_at: str,
         copy_cls: str,
         copy_at: str,
-        expected: tuple[str, str], open_test_store: Any,
+        expected: tuple[str, str],
+        open_test_store: Any,
     ) -> None:
         def cls(usage: str, at: str) -> list[str]:
             return [

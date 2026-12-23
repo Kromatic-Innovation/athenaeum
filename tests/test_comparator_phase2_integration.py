@@ -188,9 +188,12 @@ class TestVerdictEffectsReachesTheRealSupersession:
         # is no claim to retire, so nothing may be enacted.
         winner, loser = _pair()
         result = apply_verdict_effect(
-            winner, loser, _contradiction(
-                []
-            ), store=open_test_store(tmp_path), config=_AUTO_ON, now=NOW
+            winner,
+            loser,
+            _contradiction([]),
+            store=open_test_store(tmp_path),
+            config=_AUTO_ON,
+            now=NOW,
         )
         assert result.action == "queued"
         assert "located" in result.details["blocked_by"]

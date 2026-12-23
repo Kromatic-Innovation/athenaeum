@@ -4258,9 +4258,7 @@ class TestAttributionSeamWiring:
         context = pii_attribution.build_attribution_context(
             open_test_store(tmp_path_2), self._config()
         )
-        with_context = self._add(
-            tmp_path_2, "quinn@example.org", attribution_context=context
-        )
+        with_context = self._add(tmp_path_2, "quinn@example.org", attribution_context=context)
         assert with_context.disposition == "routed-elsewhere", with_context.reason
         after = (tmp_path_2 / "excluded" / "person-alex.md").read_text(encoding="utf-8")
         assert before == after
@@ -4282,9 +4280,7 @@ class TestAttributionSeamWiring:
         context = pii_attribution.build_attribution_context(
             open_test_store(tmp_path), self._config()
         )
-        result = self._add(
-            tmp_path, "noreply@example.org", attribution_context=context
-        )
+        result = self._add(tmp_path, "noreply@example.org", attribution_context=context)
         assert result.disposition == "noop"
         assert result.reason == "attribution-non-personal"
         excluded_record = tmp_path / "excluded" / "person-alex.md"
@@ -4378,9 +4374,7 @@ class TestEnforceModeEscalatesASuspectValue:
     ) -> None:
         config = self._config("enforce")
         context = pii_attribution.build_attribution_context(open_test_store(tmp_path), config)
-        result = self._add(
-            tmp_path, self._ROLE_ADDRESS, config=config, attribution_context=context
-        )
+        result = self._add(tmp_path, self._ROLE_ADDRESS, config=config, attribution_context=context)
         assert result.disposition == "escalated"
         assert result.reason == "attribution-suspect"
         excluded_record = tmp_path / "excluded" / "person-alex.md"
@@ -4399,9 +4393,7 @@ class TestEnforceModeEscalatesASuspectValue:
     ) -> None:
         config = self._config("observe")
         context = pii_attribution.build_attribution_context(open_test_store(tmp_path), config)
-        result = self._add(
-            tmp_path, self._ROLE_ADDRESS, config=config, attribution_context=context
-        )
+        result = self._add(tmp_path, self._ROLE_ADDRESS, config=config, attribution_context=context)
         assert result.disposition == "routed-elsewhere", result.reason
         excluded_record = tmp_path / "excluded" / "person-alex.md"
         meta = pii.read_bounce_record(excluded_record)
@@ -5211,9 +5203,7 @@ class TestTrustDryRunReport:
         ]
         config = self._config(edges)
 
-        report = run_trust_dryrun(
-            store=open_test_store(tmp_path), config=config
-        )
+        report = run_trust_dryrun(store=open_test_store(tmp_path), config=config)
 
         assert len(report.flips) == 1
         flip = report.flips[0]
@@ -5234,9 +5224,7 @@ class TestTrustDryRunReport:
         _write_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
         raw_root = tmp_path / "raw"
         raw_root.mkdir()
-        report = run_trust_dryrun(
-            store=open_test_store(tmp_path), config={}
-        )
+        report = run_trust_dryrun(store=open_test_store(tmp_path), config={})
         assert report.flips == ()
         assert report.edges == ()
         assert report.has_evidence_kind_scoped_edge is False
@@ -5257,9 +5245,7 @@ class TestTrustDryRunReport:
             }
         ]
         config = self._config(edges)
-        report = run_trust_dryrun(
-            store=open_test_store(tmp_path), config=config
-        )
+        report = run_trust_dryrun(store=open_test_store(tmp_path), config=config)
         assert report.has_evidence_kind_scoped_edge is True
         assert report.flips == ()
 
@@ -5870,7 +5856,8 @@ class TestSurfaceScanPerBatchNotPerRecord:
     ) -> None:
         config = self._seed(tmp_path, open_test_store(tmp_path), 3)
         outcome = self._run_batch(
-            tmp_path, open_test_store(tmp_path),
+            tmp_path,
+            open_test_store(tmp_path),
             config,
             [
                 # Warm the index before the write, so a stale index would miss it.
@@ -5900,7 +5887,8 @@ class TestSurfaceScanPerBatchNotPerRecord:
     ) -> None:
         config = self._seed(tmp_path, open_test_store(tmp_path), 3)
         outcome = self._run_batch(
-            tmp_path, open_test_store(tmp_path),
+            tmp_path,
+            open_test_store(tmp_path),
             config,
             [
                 self._record(
@@ -5934,7 +5922,8 @@ class TestSurfaceScanPerBatchNotPerRecord:
             open_test_store(tmp_path), config, "other.md", uid="other", emails=["o@example.org"]
         )
         outcome = self._run_batch(
-            tmp_path, open_test_store(tmp_path),
+            tmp_path,
+            open_test_store(tmp_path),
             config,
             [
                 self._record({"uid": "p0"}, "emails", "a@example.org", op="add"),

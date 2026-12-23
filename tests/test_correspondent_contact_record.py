@@ -109,9 +109,7 @@ def _write_page(wiki_root: Path, uid: str, *, name: str) -> Path:
     return path
 
 
-def _write_record(
-    store: object, filename: str, *, uid: str | None, emails: list[str]
-) -> Path:
+def _write_record(store: object, filename: str, *, uid: str | None, emails: list[str]) -> Path:
     root = pii.contacts_surface_root(store, EXCLUDED_CONFIG)
     root.mkdir(parents=True, exist_ok=True)
     listed = "".join(f"  - {address}\n" for address in emails)

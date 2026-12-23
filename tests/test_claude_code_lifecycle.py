@@ -188,9 +188,7 @@ def test_drift_is_silent_outside_a_repository(kroot: Path) -> None:
     assert lc.drift_report(_store(kroot)) == ""
 
 
-def test_drift_is_silent_for_a_store_over_a_new_directory(
-    tmp_path: Path, open_test_store
-) -> None:
+def test_drift_is_silent_for_a_store_over_a_new_directory(tmp_path: Path, open_test_store) -> None:
     # A real store makes its directory when it opens (a detached one over a missing
     # directory used to stand for "no store"); a store with nothing in it is silent.
     assert lc.drift_report(open_test_store(tmp_path / "absent")) == ""

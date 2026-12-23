@@ -214,7 +214,8 @@ def test_listing_redacts_by_caller_and_shows_the_value_to_an_allowed_one(
 
 
 def test_ratify_applies_the_stored_value_like_a_clear_block_and_drops_the_entry(
-    tmp_path: Path, open_test_store: Any,
+    tmp_path: Path,
+    open_test_store: Any,
 ) -> None:
     _seed(tmp_path)
     _batch_file(tmp_path, {"uid": UID})

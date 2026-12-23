@@ -85,9 +85,7 @@ def _phase(tmp_path: Path, wiki: Path, raw: Path, store: Any, content_reader) ->
     )
 
 
-def _computed_ids(
-    tmp_path: Path, wiki: Path, raw: Path, store: Any, content_reader
-) -> list[str]:
+def _computed_ids(tmp_path: Path, wiki: Path, raw: Path, store: Any, content_reader) -> list[str]:
     ((path, source, envelope),) = find_correction_batches(store)
     outcome = process_batch_file(
         path,
