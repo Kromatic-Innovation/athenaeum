@@ -22,7 +22,6 @@ from athenaeum.models import (
     RawFileOverBudgetError,
     TokenUsage,
 )
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     _MERGE_MAX_TOKENS,
     _MERGE_PATCH_MAX_TOKENS,
@@ -70,6 +69,7 @@ from athenaeum.tiers import (
     tier3_merge_full,
     tier4_escalate,
 )
+from tests.store_support import wiki_index
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -267,7 +267,7 @@ class TestTier2PlaceholderLabelFilter:
 
 class TestTier1:
     def test_matches_known_entity(self, wiki_dir: Path, content_reader) -> None:
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         raw = _make_raw(
             "Met with the team at Acme Corp about their product.", content_reader=content_reader
         )
@@ -276,13 +276,13 @@ class TestTier1:
         assert any("acme" in n for n in names)
 
     def test_matches_alias(self, wiki_dir: Path, content_reader) -> None:
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         raw = _make_raw("Got an email from Acme Corporation today.", content_reader=content_reader)
         matched = tier1_programmatic_match(raw, index)
         assert len(matched) > 0
 
     def test_no_match(self, wiki_dir: Path, content_reader) -> None:
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         raw = _make_raw(
             "Nothing relevant here about any known entities.", content_reader=content_reader
         )
@@ -290,7 +290,7 @@ class TestTier1:
         assert len(matched) == 0
 
     def test_word_boundary(self, wiki_dir: Path, content_reader) -> None:
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         # "acme" appears as substring in "pharmacme" -- should NOT match
         raw = _make_raw("The pharmacme product line is interesting.", content_reader=content_reader)
         matched = tier1_programmatic_match(raw, index)
@@ -299,7 +299,7 @@ class TestTier1:
 
     def test_short_names_skipped(self, wiki_dir: Path, content_reader) -> None:
         """Names shorter than 3 chars should be skipped to avoid false positives."""
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         # Register a short-name entity
         index._by_name["ai"] = ("short-uid", wiki_dir / "short.md")
         raw = _make_raw("AI is transforming the industry.", content_reader=content_reader)
@@ -342,7 +342,7 @@ class TestTier1TypeGate:
         """No allowed_types/excluded_keys and no config: byte-identical to
         pre-athenaeum#1169 behavior -- every key that would have matched still
         matches, typed or untyped."""
-        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        index = wiki_index(_type_gate_wiki(tmp_path), reader=content_reader)
         raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {n for n, _, _ in tier1_programmatic_match(raw, index)}
         assert names == {"widget traders", "rocket launcher", "silent harbor"}
@@ -350,7 +350,7 @@ class TestTier1TypeGate:
     def test_allowed_types_suppresses_other_types(self, tmp_path: Path, content_reader) -> None:
         """Explicit allowed_types={'company'} drops the project match but
         keeps the company match."""
-        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        index = wiki_index(_type_gate_wiki(tmp_path), reader=content_reader)
         raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {
             n
@@ -362,7 +362,7 @@ class TestTier1TypeGate:
     def test_allowed_types_admits_configured_type(self, tmp_path: Path, content_reader) -> None:
         """The flip side of the suppression test: a key whose type IS in the
         allow-list is not dropped."""
-        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        index = wiki_index(_type_gate_wiki(tmp_path), reader=content_reader)
         raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {
             n
@@ -376,7 +376,7 @@ class TestTier1TypeGate:
         """Binding decision (issue athenaeum#1169): an untyped page is always
         matchable, even when an allow-list is configured and the page's type
         (there isn't one) is not in it."""
-        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        index = wiki_index(_type_gate_wiki(tmp_path), reader=content_reader)
         raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {
             n
@@ -388,7 +388,7 @@ class TestTier1TypeGate:
         """excluded_keys drops one specific key regardless of type -- the
         mechanism the issue's CORRECTION needs to express "exclude this
         particular inert key" rather than a whole type."""
-        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        index = wiki_index(_type_gate_wiki(tmp_path), reader=content_reader)
         raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {
             n
@@ -404,7 +404,7 @@ class TestTier1TypeGate:
     def test_excluded_keys_wins_over_allowed_types(self, tmp_path: Path, content_reader) -> None:
         """A key can be excluded even when its own type IS in the allow-list --
         excluded_keys is a strictly stronger veto."""
-        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        index = wiki_index(_type_gate_wiki(tmp_path), reader=content_reader)
         raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         names = {
             n
@@ -423,7 +423,7 @@ class TestTier1TypeGate:
         """The optional `suppressed` accumulator lets a caller (e.g. a
         host-side measurement run against the live corpus, issue athenaeum#1169 AC4)
         see how many candidate matches each half of the gate removed."""
-        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        index = wiki_index(_type_gate_wiki(tmp_path), reader=content_reader)
         raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         suppressed: dict[str, int] = {}
         tier1_programmatic_match(
@@ -445,7 +445,7 @@ class TestTier1TypeGate:
         """librarian.type_gate_allowed_types / type_gate_excluded_keys in
         config, mirroring the librarian.junk_match_* / mention_density_*
         knob idiom, take effect with no explicit kwargs passed."""
-        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        index = wiki_index(_type_gate_wiki(tmp_path), reader=content_reader)
         raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         cfg = {
             "librarian": {
@@ -459,7 +459,7 @@ class TestTier1TypeGate:
     def test_explicit_kwarg_takes_precedence_over_config(
         self, tmp_path: Path, content_reader
     ) -> None:
-        index = load_entity_index(_type_gate_wiki(tmp_path), reader=content_reader)
+        index = wiki_index(_type_gate_wiki(tmp_path), reader=content_reader)
         raw = _make_raw(_TYPE_GATE_CONTENT, content_reader=content_reader)
         cfg = {"librarian": {"type_gate_allowed_types": ["project"]}}
         names = {
@@ -1254,7 +1254,7 @@ class TestTier3DeriveActionsPreambleRejectionIsPerAction:
         raw = _make_raw(
             "WidgetPreambleOnly and WidgetGood both mentioned.", content_reader=content_reader
         )
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="create",
@@ -4677,7 +4677,7 @@ class TestTier3Write:
 
     def test_create_and_update_actions(self, wiki_dir: Path, content_reader, store: Any) -> None:
         raw = _make_raw("New info about Alice and Acme.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
 
         actions = [
             EntityAction(
@@ -4761,7 +4761,7 @@ class TestTier3Write:
         import anthropic as anthropic_mod
 
         raw = _make_raw("Info about a new person.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="create",
@@ -4797,7 +4797,7 @@ class TestTier3Write:
         import anthropic as anthropic_mod
 
         raw = _make_raw("Info about Acme and a new person.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
 
         actions = [
             EntityAction(
@@ -4842,7 +4842,7 @@ class TestTier3Write:
     def test_uid_lookup_instead_of_glob(self, wiki_dir: Path, content_reader, store: Any) -> None:
         """tier3_derive_actions uses EntityIndex UID lookup, not filesystem glob."""
         raw = _make_raw("Update info about Acme.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
 
         actions = [
             EntityAction(
@@ -4900,7 +4900,7 @@ class TestTier3DeriveActionsBudget:
         proved by the mock's side_effect queue holding only two responses,
         so a third call would raise StopIteration and fail this test."""
         raw = _make_raw("Three new people mentioned.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="create",
@@ -4952,7 +4952,7 @@ class TestTier3DeriveActionsBudget:
         action and discarding the 2nd, unattempted (StopIteration-guarded
         by a single-response queue)."""
         raw = _make_raw("Two new people mentioned.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="create",
@@ -5013,7 +5013,7 @@ class TestTier3DeriveActionsBudget:
         both ride along on the raised exception, proving the partial
         payload isn't limited to ``new_entities``."""
         raw = _make_raw("Acme update plus a new person.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="update",
@@ -5090,7 +5090,7 @@ class TestTier3DeriveActionsBudget:
         flush, and every pre-athenaeum#994 test) must see byte-identical
         behaviour."""
         raw = _make_raw("New info about Alice.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         actions = [
             EntityAction(
                 kind="create",
@@ -5208,7 +5208,7 @@ class TestTier3DeriveActionsAuditOnTouch:
 
         _seed_acme_page(wiki_dir)
         raw = _make_raw("New info about Acme.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         client = FakeLLMClient(responder=_audit_or_merge_responder)
         counters = AuditOnTouchCounters()
 
@@ -5261,7 +5261,7 @@ class TestTier3DeriveActionsAuditOnTouch:
         recent = (now - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         _seed_acme_page(wiki_dir, last_audited=recent)
         raw = _make_raw("New info about Acme.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         client = FakeLLMClient(responder=_audit_or_merge_responder)
         counters = AuditOnTouchCounters()
 
@@ -5289,7 +5289,7 @@ class TestTier3DeriveActionsAuditOnTouch:
 
         _seed_acme_page(wiki_dir)
         raw = _make_raw("New info about Acme.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         write_client = _mock_client("# Acme Corp\n\nFintech startup. Expanded ops.")
         counters = AuditOnTouchCounters()
 
@@ -5316,7 +5316,7 @@ class TestTier3DeriveActionsAuditOnTouch:
         all — must be byte-identical to before this issue."""
         _seed_acme_page(wiki_dir)
         raw = _make_raw("New info about Acme.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
         client = _mock_client("# Acme Corp\n\nFintech startup. Expanded ops.")
 
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
@@ -5405,7 +5405,7 @@ class TestTier3Provenance:
             )
         )
         raw = _make_raw("New info about Acme.", content_reader=content_reader)
-        index = load_entity_index(wiki_dir, reader=content_reader)
+        index = wiki_index(wiki_dir, reader=content_reader)
 
         actions = [
             EntityAction(

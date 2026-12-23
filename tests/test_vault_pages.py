@@ -20,7 +20,6 @@ from athenaeum.search import FTS5Backend, query_fts5_index
 from athenaeum.storage import (
     SurfaceNotIndexedError,
     content_reader_for,
-    load_entity_index,
     note_vault_page,
     page_write_root_for_class,
     reset_vault_page_counts,
@@ -30,6 +29,7 @@ from athenaeum.storage import (
 )
 from athenaeum.store_links import admit_page_write
 from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
+from tests.store_support import wiki_index
 
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 MARKER = "zzvaultmarkerzz"
@@ -105,7 +105,7 @@ def _compile(
 ):
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    index = load_entity_index(wiki, reader=content_reader)
+    index = wiki_index(wiki, reader=content_reader)
     result = ProcessingResult(raw_file=_raw(tmp_path, content_reader=content_reader))
     _apply_tier3_results(
         result,
@@ -221,7 +221,7 @@ class TestCompileWrite:
         _compile(tmp_path, [_entity(name="Vault Only")], _cfg(), content_reader=content_reader)
         assert vault_page_exists(dest, "Vault Only", reader=content_reader) is True
         assert (
-            load_entity_index(tmp_path / "wiki", reader=content_reader).lookup("Vault Only") is None
+            wiki_index(tmp_path / "wiki", reader=content_reader).lookup("Vault Only") is None
         )
         plain = destination_for_entity("concept", _cfg(), _store(tmp_path))
         assert vault_page_exists(plain, "Vault Only", reader=content_reader) is False
@@ -284,7 +284,7 @@ class TestNotInAnyIndex:
         FTS5Backend().build_index(_store(tmp_path), cache, indexed_roots=roots, config=cfg)
         assert query_fts5_index(MARKER, cache) == []
         assert (
-            load_entity_index(tmp_path / "wiki", reader=content_reader).get_by_uid("ref-0001")
+            wiki_index(tmp_path / "wiki", reader=content_reader).get_by_uid("ref-0001")
             is None
         )
         found = discover_wiki_dedupe_candidates(

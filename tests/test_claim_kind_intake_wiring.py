@@ -49,7 +49,7 @@ from athenaeum.librarian import (
 )
 from athenaeum.models import RawFile, TokenUsage, parse_claim_kind, parse_frontmatter
 from athenaeum.resolutions import propose_resolution
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 
 def _store(root: Path) -> Any:
@@ -261,7 +261,7 @@ class TestAC3RoundTripIntegration:
             uuid8="deadbeef",
             reader=content_reader,
         )
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         wiki_res = open_test_store.for_directory(wiki_root)
         entity = tier0_passthrough(
             rf_after_stamp,

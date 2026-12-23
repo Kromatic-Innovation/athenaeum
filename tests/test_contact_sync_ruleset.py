@@ -38,7 +38,7 @@ from athenaeum.registry import (
     collect_handles,
 )
 from athenaeum.rules import load_rules, run_shape_rule_phase
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 _RULESET = ("contact-sync-skip.yaml", "contact-sync-email-removal.yaml")
 
@@ -509,7 +509,7 @@ class TestUnresolvedTargetIsADefinedNoop:
             f"---\nuid: {_WIKI_UID}\ntype: person\nname: Alex\n---\n\nBody.\n",
             encoding="utf-8",
         )
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         envelope = {
             "record": "batch",
             "schema_version": 1,

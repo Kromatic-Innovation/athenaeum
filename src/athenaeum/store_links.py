@@ -326,7 +326,8 @@ def _vault_link_violations(
     for name, root in vault_roots.items():
         if not refs or not local.probe(root).is_dir:
             continue
-        index = load_entity_index(root, reader=reader)
+        # A vault is walked as a folder: the lookup needs its pages, not its store.
+        index = PageLocator(root, reader=reader).index()
         for kind, ref in refs:
             target = index.get_by_uid(ref)
             if target is None:
@@ -409,7 +410,7 @@ def admit_page_write(
         return True
     if surfaces is None:
         index = load_entity_index(
-            wiki_dir, specs, reader=reader, store=store, location=location
+            store, specs, reader=reader, location=location
         )
     assert index is not None
     previous = _page_text(page_path)
@@ -445,12 +446,10 @@ def _scan(
     involving: set[Path] | None = None,
 ) -> StoreLinkReport:
     knowledge_dir = store.directory()
-    wiki_root = store.directory("wiki")
     index = load_entity_index(
-        wiki_root,
+        store,
         resolve_locator_surfaces(knowledge_dir, config),
         reader=content_reader_for(knowledge_dir, config),
-        store=store,
     )
     resolver = _TargetResolver(index)
     override = {_resolved(p): s for p, s in (surface_override or {}).items()}

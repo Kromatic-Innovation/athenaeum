@@ -25,7 +25,8 @@ import yaml
 from athenaeum import pii
 from athenaeum.config import _REMOVED_CONFIG_KEYS, find_removed_config_keys
 from athenaeum.corrections import process_correction_record
-from athenaeum.storage import content_reader_for, facade_for, load_entity_index
+from athenaeum.storage import content_reader_for, facade_for
+from tests.store_support import wiki_index
 
 GOLDEN = Path(__file__).parent / "fixtures" / "removed_routing_keys_golden.json"
 UID = "person-alex"
@@ -114,7 +115,7 @@ def _correct(root: Path, cfg: dict[str, Any], field: str, content_reader) -> str
     result = process_correction_record(
         record,
         envelope,
-        index=load_entity_index(root / "wiki", reader=content_reader),
+        index=wiki_index(root / "wiki", reader=content_reader),
         store=facade_for(root, cfg),
         registry_entities={UID: {"type": "person", "handles": {"emails": ["alex@example.org"]}}},
         config=cfg,

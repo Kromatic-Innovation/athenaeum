@@ -203,10 +203,9 @@ def plan_reconcile(
     """
     knowledge_dir = store.directory()
     report = ReconcileReport()
-    wiki_root = knowledge_dir / "wiki"
     resolved_config = config if config is not None else load_config(knowledge_dir)
     reader = content_reader_for(knowledge_dir, resolved_config)
-    index = load_entity_index(wiki_root, reader=reader, store=store)
+    index = load_entity_index(store, reader=reader)
     # Checked ONCE, upfront — never inferred from a git command's exit code.
     # A knowledge_root that is not a repository's own top level could still sit
     # inside a PARENT git repo, which would make the byte-identity checks below

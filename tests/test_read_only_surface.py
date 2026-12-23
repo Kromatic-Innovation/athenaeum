@@ -38,13 +38,13 @@ from athenaeum.storage import (
     available_adapters,
     facade_for,
     is_read_only_path,
-    load_entity_index,
     open_store,
     require_writable_path,
     resolve_locator_surfaces,
 )
 from athenaeum.storage.filestore import StoreKey
 from athenaeum.storage_migrate import NameEmailRenamePlan, apply_name_email_rename
+from tests.store_support import wiki_index
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -201,7 +201,7 @@ class TestEveryWritePathRefuses:
                 path=kb / "raw" / "r.md", source="r", timestamp="", uuid8="", reader=content_reader
             )
         )
-        index = load_entity_index(
+        index = wiki_index(
             kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
         )
         with caplog.at_level("WARNING"):
@@ -253,7 +253,7 @@ class TestEveryWritePathRefuses:
             updated_uids=[],
             escalations=[],
             store=kb / "wiki",
-            index=load_entity_index(kb / "wiki", reader=content_reader),
+            index=wiki_index(kb / "wiki", reader=content_reader),
             config=cfg,
         )
         assert not (kb / "wiki" / entity.filename).exists()
@@ -276,7 +276,7 @@ class TestEveryWritePathRefuses:
         raw = RawFile(path=raw_path, source="seed", timestamp="", uuid8="", reader=content_reader)
         result = librarian.process_one(
             raw,
-            load_entity_index(
+            wiki_index(
                 kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
             ),
             kb / "wiki",
@@ -332,7 +332,7 @@ class TestEveryWritePathRefuses:
             encoding="utf-8",
         )
         raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="", reader=content_reader)
-        index = load_entity_index(
+        index = wiki_index(
             kb / "wiki", resolve_locator_surfaces(kb, cfg), reader=content_reader
         )
         out = librarian.tier0_structured_upsert(
@@ -679,7 +679,7 @@ class TestRoutedCreateRefusesAReadOnlySurface:
             updated_uids=[],
             escalations=[],
             store=kb / "wiki",
-            index=load_entity_index(kb / "wiki", reader=content_reader),
+            index=wiki_index(kb / "wiki", reader=content_reader),
             config=_config(),
         )
         assert not (kb / "recipes").exists()

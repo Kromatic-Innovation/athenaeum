@@ -32,9 +32,10 @@ from athenaeum.drops import (
 )
 from athenaeum.librarian import process_one
 from athenaeum.models import RawFile
-from athenaeum.storage import facade_for, load_entity_index, purge_undo, read_undo
+from athenaeum.storage import facade_for, purge_undo, read_undo
 from athenaeum.storage.facade import StorageFacade, open_store
 from tests.storage.facade_support import facade
+from tests.store_support import wiki_index
 from tests.test_relevance_classify import _close_stores, _store_at  # noqa: F401  (autouse fixture)
 
 
@@ -474,7 +475,7 @@ class TestHandledNoOpIsNotADrop:
 
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             store,
             client,
             valid_types=["company"],
@@ -512,7 +513,7 @@ class TestHandledNoOpIsNotADrop:
 
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             store,
             client,
             valid_types=["person", "company"],
@@ -557,7 +558,7 @@ class TestHandledNoOpIsNotADrop:
 
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             store,
             client,
             valid_types=["person", "company"],
@@ -601,7 +602,7 @@ class TestHandledNoOpIsNotADrop:
 
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             store,
             client,
             valid_types=["person", "company"],

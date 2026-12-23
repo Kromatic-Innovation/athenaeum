@@ -28,7 +28,6 @@ from athenaeum.person_hints import (
     cap_hint_claims,
 )
 from athenaeum.person_registry import PersonRegistry
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     PERSON_HINT_CLASSIFY_PROMPT,
     PERSON_HINT_OWNER_CLASSIFY_PROMPT,
@@ -38,6 +37,7 @@ from athenaeum.tiers import (
     tier3_merge_params,
 )
 from tests.reader_support import reader_over
+from tests.store_support import wiki_index
 
 OWNER_UID = "own00001"
 VALID_TYPES = ["person", "company"]
@@ -85,7 +85,7 @@ def _corpus(tmp_path: Path, content_reader) -> tuple[Path, Path, EntityIndex, Pe
     # names that directory as its wiki, which a converted function resolves a path by.
     wiki = tmp_path / "wiki"
     owner_page = _write_person(wiki, OWNER_UID, "Riley Quill", "The owner.\n")
-    return wiki, owner_page, load_entity_index(wiki, reader=content_reader), PersonRegistry(wiki)
+    return wiki, owner_page, wiki_index(wiki, reader=content_reader), PersonRegistry(wiki)
 
 
 _OPENER = None
@@ -126,7 +126,7 @@ class TestCandidateHelper:
         names = [f"Person Number{chr(97 + i)}x" for i in range(PERSON_HINT_MAX_CANDIDATES + 3)]
         for i, n in enumerate(names):
             _write_person(wiki, f"p{i:07d}", n)
-        index, registry = load_entity_index(wiki, reader=content_reader), PersonRegistry(wiki)
+        index, registry = wiki_index(wiki, reader=content_reader), PersonRegistry(wiki)
         raw = _raw(
             tmp_path / "raw" / "s" / "a.md",
             "Met " + ", ".join(names) + ".",
@@ -171,7 +171,7 @@ class TestCandidateHelper:
         hs = build_person_hints(
             raw,
             _wiki_store(wiki),
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             PersonRegistry(wiki),
             CONFIG,
         )
@@ -274,7 +274,7 @@ def _run_sync(
 ):
     return process_one(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         wiki,
         client,
         VALID_TYPES,
@@ -291,7 +291,7 @@ def _run_batch(
 ):
     return process_batch_run(
         [raw],
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         _wiki_store(wiki),
         client,
         VALID_TYPES,

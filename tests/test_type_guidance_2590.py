@@ -23,7 +23,6 @@ from athenaeum import audit, page_description
 from athenaeum.batch import process_batch_run
 from athenaeum.librarian import _render_run_summary, process_one
 from athenaeum.models import EntityAction, RawFile, TokenUsage
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     TYPE_GUIDANCE_PROMPT,
     resolve_type_guidance,
@@ -35,6 +34,7 @@ from athenaeum.tiers import (
     tier3_merge_params,
     type_guidance_state,
 )
+from tests.store_support import wiki_index
 
 _DATA = Path(__file__).resolve().parent / "data" / "type_guidance_2590"
 _GUIDANCE = "Keep each stated rule word for word. Keep oven and stovetop methods apart.\n"
@@ -291,7 +291,7 @@ class TestNotPages:
             names = [p.name for p in walker(_store(tmp_path))]
             assert "lemon-tart.md" in names
             assert not [n for n in names if n.startswith(("_type-guidance-", "_entity-template-"))]
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         assert index.get_by_uid("zz999999") is None
         assert index.get_by_uid("abc12345") is not None
 
@@ -388,7 +388,7 @@ class TestFallbackAndParity:
         sync_client = _Queued([classify, ops])
         process_one(
             raw_s,
-            load_entity_index(wiki_s, reader=content_reader),
+            wiki_index(wiki_s, reader=content_reader),
             wiki_s,
             sync_client,
             types,
@@ -438,7 +438,7 @@ class TestFallbackAndParity:
         )
         process_batch_run(
             [raw_b],
-            load_entity_index(wiki_b, reader=content_reader),
+            wiki_index(wiki_b, reader=content_reader),
             open_test_store.for_directory(wiki_b).store,
             _Queued([classify]),
             types,

@@ -31,6 +31,7 @@ from athenaeum.registry import (
     collect_handles,
     render_registry,
 )
+from tests.store_support import wiki_index
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -101,7 +102,6 @@ def test_handles_roundtrip_through_tier0_passthrough(
     entity page). Regression guard for the Tier 2/3 allowlist dropping them."""
     from athenaeum.librarian import tier0_passthrough
     from athenaeum.models import RawFile
-    from athenaeum.storage import load_entity_index
 
     wiki = tmp_path / "wiki"
     wiki.mkdir()
@@ -123,7 +123,7 @@ def test_handles_roundtrip_through_tier0_passthrough(
     raw = RawFile(
         path=raw_path, source="contact-wiki", timestamp="", uuid8="", reader=content_reader
     )
-    index = load_entity_index(wiki, reader=content_reader)
+    index = wiki_index(wiki, reader=content_reader)
 
     wiki_res = open_test_store.for_directory(wiki)
     entity = tier0_passthrough(raw, index, wiki_res.store, ["company"], location=wiki_res.location)
@@ -200,7 +200,6 @@ def _run_seed(wiki: Path, raw: "RawFile", content_reader):  # noqa: F821
     from unittest.mock import MagicMock
 
     from athenaeum.librarian import process_one
-    from athenaeum.storage import load_entity_index
 
     client = MagicMock()
     client.messages.create.side_effect = AssertionError(
@@ -208,7 +207,7 @@ def _run_seed(wiki: Path, raw: "RawFile", content_reader):  # noqa: F821
     )
     result = process_one(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         wiki,
         client,
         valid_types=["company", "person"],

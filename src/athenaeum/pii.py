@@ -7212,9 +7212,8 @@ class _UidPageLocator:
             )
         else:
             self._entity_index = load_entity_index(
-                self._store.directory("wiki", location=self._location),
+                self._store,
                 reader=self._reader,
-                store=self._store,
                 location=self._location,
             )
         return self._entity_index.get_by_uid(uid)
@@ -7305,7 +7304,6 @@ def read_identifier_facts(
             swallowed, never downgraded to an empty answer.
     """
     resolved_index = index
-    wiki_root = store.directory("wiki")
     entity_index: EntityIndex | None = None
     locator: _UidPageLocator | None = None
     for identifier in identifiers:
@@ -7327,7 +7325,7 @@ def read_identifier_facts(
             # above, and the same index `read_entities` builds once per
             # batch — never rebuilt per identifier).
             if entity_index is None:
-                entity_index = load_entity_index(wiki_root, reader=reader, store=store)
+                entity_index = load_entity_index(store, reader=reader)
             locate = entity_index.get_by_uid
         else:
             # Opted in: per-uid filename fast path first, falling back to at
@@ -7477,7 +7475,7 @@ def read_entities(
             # enrichment job) then pays nothing at all rather than a full
             # O(corpus) pass to read zero entities.
             entity_index = load_entity_index(
-                store.directory("wiki"), reader=reader, store=store
+                store, reader=reader
             )
             contact_records = build_contact_record_uid_index(
                 storage.records_root_for_read(store, config, surface_class=surface_class)

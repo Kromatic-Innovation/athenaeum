@@ -16,6 +16,7 @@ from athenaeum.access import effective_token, source
 from athenaeum.access.policy import compile_policy
 from athenaeum.precedence import source_rank
 from athenaeum.storage import Ref, facade_for
+from tests.store_support import wiki_index
 
 FIXTURES = Path(__file__).parent / "fixtures" / "access"
 PRECEDENCE = Path(__file__).resolve().parents[1] / "src" / "athenaeum" / "precedence.py"
@@ -200,7 +201,6 @@ def _run(
     shape: str = "scalar",
 ) -> tuple[str, str]:
     """Drive one correction through the applier; return (disposition, page text)."""
-    from athenaeum.storage import load_entity_index
     from tests.test_corrections import _envelope, _fields_config, _write_page
 
     wiki = tmp_path / "wiki"
@@ -239,7 +239,7 @@ def _run(
     envelope = _envelope(submitter="w")
     if label is not None:
         envelope["athenaeum_source"] = label
-    index = load_entity_index(wiki, reader=content_reader)
+    index = wiki_index(wiki, reader=content_reader)
     result = corrections.process_correction_record(
         record,
         envelope,
@@ -327,7 +327,6 @@ def test_remote_user_write_is_stored_as_claude_and_never_becomes_tier_one(
     tmp_path, content_reader, multi
 ) -> None:
     """Write then incumbent: a demoted remote ``user:`` write must not outrank later claims."""
-    from athenaeum.storage import load_entity_index
     from tests.test_corrections import _envelope, _fields_config, _write_page
 
     wiki = tmp_path / "wiki"
@@ -350,7 +349,7 @@ def test_remote_user_write_is_stored_as_claude_and_never_becomes_tier_one(
         result = corrections.process_correction_record(
             record,
             envelope,
-            index=load_entity_index(wiki, reader=content_reader),
+            index=wiki_index(wiki, reader=content_reader),
             store=facade_for(tmp_path, {"storage": {"history": "none"}}),
             registry_entities={},
             config=cfg,
@@ -369,7 +368,6 @@ def test_remote_user_write_is_stored_as_claude_and_never_becomes_tier_one(
 def test_local_operator_user_write_stores_and_ranks_tier_one(
     tmp_path, content_reader, multi
 ) -> None:
-    from athenaeum.storage import load_entity_index
     from tests.test_corrections import _envelope, _fields_config, _write_page
 
     wiki = tmp_path / "wiki"
@@ -391,7 +389,7 @@ def test_local_operator_user_write_stores_and_ranks_tier_one(
         return corrections.process_correction_record(
             record,
             envelope,
-            index=load_entity_index(wiki, reader=content_reader),
+            index=wiki_index(wiki, reader=content_reader),
             store=facade_for(tmp_path, {"storage": {"history": "none"}}),
             registry_entities={},
             config=cfg,

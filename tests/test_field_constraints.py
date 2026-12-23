@@ -33,7 +33,7 @@ from athenaeum.field_constraints import (
 )
 from athenaeum.librarian import _apply_tier3_results
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -445,7 +445,7 @@ class TestWritePathIntegrationEmptySchema:
         self, tmp_path: Path, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         result = ProcessingResult(raw_file=_raw(content_reader=content_reader))
         entity = WikiEntity(
             uid="abc12345",
@@ -473,7 +473,7 @@ class TestWritePathIntegrationEmptySchema:
         self, tmp_path: Path, content_reader
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         existing = _write_page(
             wiki_root,
             "abc12345-acme-corp.md",
@@ -517,7 +517,7 @@ class TestWritePathIntegrationPopulatedSchema:
             wiki_root,
             "| company | body | deny-pattern | [\\w.+-]+@[\\w-]+\\.[\\w.-]+ |\n",
         )
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         result = ProcessingResult(raw_file=_raw(content_reader=content_reader))
         entity = WikiEntity(
             uid="abc12345",
@@ -554,7 +554,7 @@ class TestWritePathIntegrationPopulatedSchema:
             wiki_root,
             "| company | body | deny-pattern | [\\w.+-]+@[\\w-]+\\.[\\w.-]+ |\n",
         )
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         existing = _write_page(
             wiki_root,
             "abc12345-acme-corp.md",

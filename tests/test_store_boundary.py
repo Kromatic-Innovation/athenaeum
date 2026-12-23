@@ -26,7 +26,6 @@ from athenaeum.pending_merges import (
 from athenaeum.storage import (
     StorageConfigError,
     available_adapters,
-    load_entity_index,
     resolve_locator_surfaces,
     surface_visibility,
 )
@@ -37,6 +36,7 @@ from athenaeum.store_boundary import (
     locator_for,
 )
 from athenaeum.store_links import guard_entity_store_links, scan_store_links
+from tests.store_support import wiki_index
 
 PRIVATE_UID = "aaaa1111"
 SHARED_UID = "bbbb2222"
@@ -85,7 +85,7 @@ def kroot(tmp_path: Path) -> Path:
 
 
 def _index(kroot: Path, cfg: dict[str, Any], content_reader) -> EntityIndex:
-    return load_entity_index(
+    return wiki_index(
         kroot / "wiki", resolve_locator_surfaces(kroot, cfg), reader=content_reader
     )
 
@@ -422,7 +422,7 @@ class TestOtherWritePaths:
         raws = discover_raw_files(storage.facade_for(root), reader=content_reader)
         result = process_batch_run(
             raws,
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             storage.facade_for(root),
             _FakeClient(_scripted_responder, allow_sync=False),
             ["concept", "reference"],
@@ -449,7 +449,7 @@ class TestOtherWritePaths:
                 _ws(kroot),
                 page,
                 bad,
-                index=load_entity_index(kroot / "wiki", reader=content_reader),
+                index=wiki_index(kroot / "wiki", reader=content_reader),
                 config=cfg,
             )
             is False

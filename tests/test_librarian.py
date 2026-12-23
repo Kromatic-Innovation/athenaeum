@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum.models import RawFile, RawFileTooLargeError
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -636,7 +636,7 @@ class TestTier0Passthrough:
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
 
         entity = tier0_passthrough(raw, index, store, ["person"])
 
@@ -665,7 +665,7 @@ class TestTier0Passthrough:
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
 
         tier0_passthrough(raw, index, store, ["person"])
 
@@ -686,7 +686,7 @@ class TestTier0Passthrough:
             encoding="utf-8",
         )
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
 
         result = tier0_passthrough(raw, index, store, ["person"])
 
@@ -704,7 +704,7 @@ class TestTier0Passthrough:
             "Met with someone about something. No frontmatter at all.\n",
             content_reader=content_reader,
         )
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
 
         assert tier0_passthrough(raw, index, store, ["person"]) is None
         # No wiki file written.
@@ -721,7 +721,7 @@ class TestTier0Passthrough:
             "---\nuid: deadbeef\ntype: alien\nname: E.T.\n---\n\nbody\n",
             content_reader=content_reader,
         )
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
 
         assert tier0_passthrough(raw, index, store, ["person"]) is None
 
@@ -730,7 +730,7 @@ class TestTier0Passthrough:
 
         wiki = self._make_wiki_root(tmp_path)
         raw = self._make_raw(tmp_path, PASSTHROUGH_RAW, content_reader=content_reader)
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
 
         entity = tier0_passthrough(
             raw,
@@ -768,7 +768,7 @@ class TestTier0Passthrough:
             "# Sourced Sam\n"
         )
         raw = self._make_raw(tmp_path, sourced, content_reader=content_reader)
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
 
         entity = tier0_passthrough(raw, index, store, ["person"])
         assert entity is not None
@@ -810,7 +810,7 @@ class TestTier0Passthrough:
             "# Per Value Pat\n"
         )
         raw = self._make_raw(tmp_path, sourced, content_reader=content_reader)
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
 
         entity = tier0_passthrough(raw, index, store, ["person"])
         assert entity is not None
@@ -880,7 +880,7 @@ class TestTier0HandleUpsert:
             "domains:\n  - x.example\n---\n\n# X\n\nseed\n",
             content_reader=content_reader,
         )
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
 
         out = tier0_handle_upsert(raw, index, open_test_store(wiki.parent), ["company"])
         assert out is not None
@@ -908,7 +908,7 @@ class TestTier0HandleUpsert:
         )
         out = tier0_handle_upsert(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             open_test_store(wiki.parent),
             ["company"],
         )
@@ -931,7 +931,7 @@ class TestTier0HandleUpsert:
         )
         out = tier0_handle_upsert(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             open_test_store(wiki.parent),
             ["company"],
             dry_run=True,
@@ -956,7 +956,7 @@ class TestTier0HandleUpsert:
         assert (
             tier0_handle_upsert(
                 raw,
-                load_entity_index(wiki, reader=content_reader),
+                wiki_index(wiki, reader=content_reader),
                 open_test_store(wiki.parent),
                 ["company"],
             )
@@ -979,7 +979,7 @@ class TestTier0HandleUpsert:
         assert (
             tier0_handle_upsert(
                 raw,
-                load_entity_index(wiki, reader=content_reader),
+                wiki_index(wiki, reader=content_reader),
                 open_test_store(wiki.parent),
                 ["company"],
             )
@@ -993,7 +993,7 @@ class TestTier0HandleUpsert:
 
         wiki = tmp_path / "wiki"
         self._existing(wiki)
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         # No frontmatter at all.
         raw_none = self._make_raw(
             tmp_path, "just prose, no frontmatter\n", content_reader=content_reader
@@ -1048,7 +1048,7 @@ class TestTier0HandleUpsert:
         )
         out = tier0_handle_upsert(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             open_test_store(wiki.parent),
             ["company"],
         )
@@ -1074,7 +1074,7 @@ class TestTier0HandleUpsert:
         )
         out = tier0_handle_upsert(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             open_test_store(wiki.parent),
             ["company"],
         )
@@ -1096,7 +1096,7 @@ class TestTier0HandleUpsert:
         )
         out = tier0_handle_upsert(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             open_test_store(wiki.parent),
             ["company"],
         )
@@ -1119,7 +1119,7 @@ class TestTier0HandleUpsert:
         assert (
             tier0_handle_upsert(
                 raw,
-                load_entity_index(wiki, reader=content_reader),
+                wiki_index(wiki, reader=content_reader),
                 open_test_store(wiki.parent),
                 ["company"],
             )
@@ -1146,7 +1146,7 @@ class TestTier0HandleUpsert:
             assert (
                 tier0_handle_upsert(
                     raw,
-                    load_entity_index(wiki, reader=content_reader),
+                    wiki_index(wiki, reader=content_reader),
                     open_test_store(wiki.parent),
                     ["company"],
                 )
@@ -1176,7 +1176,7 @@ class TestTier0HandleUpsert:
         assert (
             tier0_handle_upsert(
                 raw,
-                load_entity_index(wiki, reader=content_reader),
+                wiki_index(wiki, reader=content_reader),
                 open_test_store(wiki.parent),
                 ["company", "person"],
             )
@@ -1235,7 +1235,7 @@ class TestTier0HandleUpsert:
         wiki = tmp_path / "wiki"
         _company, person = self._two_same_named(wiki)
 
-        resolved = load_entity_index(wiki, reader=content_reader).lookup("X")
+        resolved = wiki_index(wiki, reader=content_reader).lookup("X")
         assert resolved is not None
         resolved_uid, resolved_path = resolved.uid, resolved.path
         assert (resolved_uid, resolved_path) == ("person-x", person)
@@ -1270,7 +1270,7 @@ class TestTier0HandleUpsert:
         with caplog.at_level(logging.WARNING):
             out = tier0_handle_upsert(
                 raw,
-                load_entity_index(wiki, reader=content_reader),
+                wiki_index(wiki, reader=content_reader),
                 open_test_store(wiki.parent),
                 ["company", "person"],
             )
@@ -1312,7 +1312,7 @@ class TestTier0HandleUpsert:
         )
         out = tier0_handle_upsert(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             open_test_store(wiki.parent),
             ["company", "person"],
         )
@@ -1349,7 +1349,7 @@ class TestTier0HandleUpsert:
         wiki = tmp_path / "wiki"
         page = self._existing(wiki)  # uid: company-x, type: company, name: X
         before = page.read_text(encoding="utf-8")
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
 
         handles = "domains:\n  - x.example\n"
         cases = {
@@ -1414,7 +1414,7 @@ class TestTier0HandleUpsert:
         assert (
             tier0_handle_upsert(
                 raw,
-                load_entity_index(wiki, reader=content_reader),
+                wiki_index(wiki, reader=content_reader),
                 open_test_store(wiki.parent),
                 ["person"],
             )
@@ -1427,7 +1427,7 @@ class TestTier0HandleUpsert:
         # other unmet condition.
         out = tier0_handle_upsert(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             open_test_store(wiki.parent),
             ["company"],
         )
@@ -1467,7 +1467,7 @@ class TestTier0HandleUpsert:
             assert (
                 tier0_handle_upsert(
                     raw,
-                    load_entity_index(wiki, reader=content_reader),
+                    wiki_index(wiki, reader=content_reader),
                     open_test_store(wiki.parent),
                     ["company"],
                 )
@@ -1551,7 +1551,7 @@ class TestUnplaceableSourceHandleFailsLoudly:
         with pytest.raises(UnplaceableSourceHandleError) as excinfo:
             process_one(
                 raw,
-                load_entity_index(wiki_root, reader=content_reader),
+                wiki_index(wiki_root, reader=content_reader),
                 wiki_root,
                 classify_client,
                 valid_types=["company"],
@@ -1592,7 +1592,7 @@ class TestUnplaceableSourceHandleFailsLoudly:
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root, reader=content_reader),
+            wiki_index(wiki_root, reader=content_reader),
             wiki_root,
             client=MagicMock(),  # never called — tier0_handle_upsert handles it
             valid_types=["company"],
@@ -1712,7 +1712,7 @@ class TestProcessOnePerKnobClientRouting:
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root, reader=content_reader),
+            wiki_index(wiki_root, reader=content_reader),
             wiki_root,
             classify_client,
             valid_types=["reference", "person"],
@@ -1760,7 +1760,7 @@ class TestProcessOnePerKnobClientRouting:
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root, reader=content_reader),
+            wiki_index(wiki_root, reader=content_reader),
             wiki_root,
             client,
             valid_types=["reference", "person"],
@@ -1837,7 +1837,7 @@ class TestProcessOneProseCompileScrub:
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root, reader=content_reader),
+            wiki_index(wiki_root, reader=content_reader),
             wiki_root,
             classify_client,
             valid_types=["reference", "person"],

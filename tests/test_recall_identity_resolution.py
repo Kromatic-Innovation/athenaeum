@@ -41,7 +41,8 @@ import pytest
 from athenaeum import identity_resolution, pii
 from athenaeum._cmd_query import cmd_recall
 from athenaeum.mcp_server import recall_search
-from athenaeum.storage import load_entity_index, loading
+from athenaeum.storage import loading
+from tests.store_support import wiki_index
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -1002,7 +1003,7 @@ class TestPreparedIndexGatingParity:
         excluded_index = pii.ExcludedRecordIndex(
             pii.contacts_surface_root(_store(knowledge), UNRECALLABLE_CONFIG)
         )
-        entity_index = load_entity_index(knowledge / "wiki", reader=content_reader)
+        entity_index = wiki_index(knowledge / "wiki", reader=content_reader)
 
         result = identity_resolution.resolve_handle_query(
             _store(knowledge),
@@ -1028,7 +1029,7 @@ class TestPreparedIndexGatingParity:
         excluded_index = pii.ExcludedRecordIndex(
             pii.contacts_surface_root(_store(corpus), EXCLUDED_CONFIG)
         )
-        entity_index = load_entity_index(corpus / "wiki", reader=content_reader)
+        entity_index = wiki_index(corpus / "wiki", reader=content_reader)
 
         unprepared = identity_resolution.resolve_handle_query(
             _store(corpus),
@@ -1097,7 +1098,7 @@ class TestPreparedIndexCounterGuard:
         # The one-time, process-lifetime build a caller like maecenas'
         # `default_resolver`/`default_uid_reader` closures perform once.
         excluded_index = pii.ExcludedRecordIndex(contacts_root)
-        entity_index = load_entity_index(knowledge / "wiki", reader=content_reader)
+        entity_index = wiki_index(knowledge / "wiki", reader=content_reader)
         assert entity_index_builds == 1
         assert iter_contact_records_calls == 0  # ExcludedRecordIndex is lazy
 

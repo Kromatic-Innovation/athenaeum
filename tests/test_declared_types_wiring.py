@@ -15,7 +15,7 @@ import pytest
 
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity
 from athenaeum.schemas import KNOWN_TYPES
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 TYPE = "dishware"  # declared by the deployment, not built in
 assert TYPE not in KNOWN_TYPES
@@ -74,7 +74,7 @@ def test_structured_upsert_passes_declared_types(
     }
     out = tier0_structured_upsert(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         open_test_store.for_directory(wiki).store,
         [TYPE],
         config=config,
@@ -96,7 +96,7 @@ def test_handle_upsert_passes_declared_types(
         content_reader=content_reader,
     )
     out = tier0_handle_upsert(
-        raw, load_entity_index(wiki, reader=content_reader), open_test_store(tmp_path), [TYPE]
+        raw, wiki_index(wiki, reader=content_reader), open_test_store(tmp_path), [TYPE]
     )
     assert out is not None and out[1] is True
     assert "x.example" in page.read_text(encoding="utf-8")
@@ -127,7 +127,7 @@ def test_tier3_create_passes_declared_types(
         updated_uids=[],
         escalations=[],
         store=open_test_store.for_directory(wiki).store,
-        index=load_entity_index(wiki, reader=content_reader),
+        index=wiki_index(wiki, reader=content_reader),
         config=None,
     )
     assert [e.uid for e in result.created] == ["dish0001"]
@@ -177,7 +177,7 @@ def test_corrections_create_passes_declared_types(
     result = process_correction_record(
         _corrections_record(type=TYPE, handle={"domains": "plates.example"}),
         _corrections_envelope(),
-        index=load_entity_index(wiki, reader=content_reader),
+        index=wiki_index(wiki, reader=content_reader),
         store=open_test_store(tmp_path),
         registry_entities={},
         config=_corrections_cfg(),
@@ -196,7 +196,7 @@ def test_corrections_update_passes_declared_types(
     result = process_correction_record(
         _corrections_record(uid=f"{TYPE}-x"),
         _corrections_envelope(),
-        index=load_entity_index(wiki, reader=content_reader),
+        index=wiki_index(wiki, reader=content_reader),
         store=open_test_store(tmp_path),
         registry_entities={},
         config=_corrections_cfg(),
@@ -231,7 +231,7 @@ def test_batch_create_passes_declared_types(
     store = open_test_store(root)
     result = process_batch_run(
         discover_raw_files(store, reader=content_reader),
-        load_entity_index(root / "wiki", reader=content_reader),
+        wiki_index(root / "wiki", reader=content_reader),
         open_test_store.for_directory(root / "wiki").store,
         _FakeClient(responder, allow_sync=False),
         [TYPE, "concept"],

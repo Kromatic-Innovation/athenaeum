@@ -52,9 +52,10 @@ from athenaeum.models import (
     TokenUsage,
     WikiEntity,
 )
-from athenaeum.storage import facade_for, load_entity_index, loading, resolve_store_arg
+from athenaeum.storage import facade_for, loading, resolve_store_arg
 from athenaeum.tiers import resolve_address_named_classifications, tier4_escalate
 from tests.conftest import FakeLLMClient
+from tests.store_support import wiki_index
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -424,7 +425,7 @@ class TestSyncTransportWiring:
 
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             _store(knowledge),
             classify_client,
             valid_types=VALID_TYPES,
@@ -478,7 +479,7 @@ class TestSyncTransportWiring:
 
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             _store(knowledge),
             classify_client,
             valid_types=VALID_TYPES,
@@ -556,7 +557,7 @@ class TestOverBudgetInterleave:
         with pytest.raises(RawFileOverBudgetError):
             process_one(
                 raw,
-                load_entity_index(wiki, reader=content_reader),
+                wiki_index(wiki, reader=content_reader),
                 _store(knowledge),
                 classify_client,
                 valid_types=VALID_TYPES,
@@ -689,7 +690,7 @@ class TestBatchTransportParity:
         client = _fake_client(_classify_or_merge_responder("alex@example.org"))
         result = process_batch_run(
             [raw],
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             _store(knowledge),
             client,
             VALID_TYPES,
@@ -728,7 +729,7 @@ class TestBatchTransportParity:
         client = _fake_client(_classify_or_merge_responder("ghost@example.com"))
         result = process_batch_run(
             [raw],
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             _store(knowledge),
             client,
             VALID_TYPES,
@@ -789,7 +790,7 @@ class TestBatchTransportParity:
         )
         result = process_batch_run(
             [raw],
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             _store(knowledge),
             client,
             VALID_TYPES,
@@ -845,7 +846,7 @@ class TestBatchEscalationStore3919:
     def _run(raw: RawFile, wiki: Path, store: Any, client: Any, content_reader) -> Any:
         return process_batch_run(
             [raw],
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             store,
             client,
             VALID_TYPES,
@@ -988,7 +989,7 @@ class TestEntityIndexCoherence2180:
 
         # The run's own starting index: exactly what `librarian.process_one`
         # / `batch.process_batch_run` hold as `index` at compile start.
-        run_index = load_entity_index(wiki, reader=content_reader)
+        run_index = wiki_index(wiki, reader=content_reader)
         excluded_index = pii.ExcludedRecordIndex(contacts_root)
 
         def _answer(address: str, *, entity_index: EntityIndex | None) -> tuple[str, str]:
@@ -1079,7 +1080,7 @@ class TestEntityIndexCoherence2180:
         monkeypatch.setattr(loading, "_read_page_records", _counting_read)
 
         # The one full index build a compile run pays for, at compile start.
-        run_index = load_entity_index(wiki, reader=content_reader)
+        run_index = wiki_index(wiki, reader=content_reader)
         excluded_index = pii.ExcludedRecordIndex(contacts_root)
         assert len(build_calls) == 1
 

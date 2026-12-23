@@ -48,7 +48,7 @@ from athenaeum.page_recompile_plan import (
     validate_plan,
     verify_summary,
 )
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -1212,7 +1212,7 @@ class TestShortlist:
             "aliases:\n  - Beta Limited\n---\nBeta.\n",
             encoding="utf-8",
         )
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         labels = [
             UnitLabel(
                 unit_id="0000-aaaa",
@@ -1232,7 +1232,7 @@ class TestShortlist:
         from athenaeum.page_recompile_plan import UnitLabel
 
         _write_page(wiki_root, uid="c-acme", name="Acme", body="Acme.\n")
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         labels = [
             UnitLabel(
                 unit_id="0000-aaaa",
@@ -1361,7 +1361,7 @@ class TestPlanPageEligibility:
         page has no uid for EntityIndex to key on."""
         path = wiki_root / "weird.md"
         path.write_text("---\n- a\n- b\n---\nBody.[^src-1]\n", encoding="utf-8")
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         index._by_uid["c-weird"] = path
         client = _StubClient([])
         result = plan_page(

@@ -2993,9 +2993,8 @@ def _dry_pass(
     see each other's in-memory-only creates."""
     knowledge = store
     index = load_entity_index(
-        store.directory("wiki"),
+        store,
         reader=content_reader_for(knowledge.directory(), config),
-        store=store,
     )
     registry_entities = load_registry(knowledge)
     dry_run_pages: DryRunPageOverlay = {}

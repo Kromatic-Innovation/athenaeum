@@ -31,11 +31,11 @@ from athenaeum.search import get_backend
 from athenaeum.storage import (
     StorageConfigError,
     SurfaceNotIndexedError,
-    load_entity_index,
     open_store,
     page_write_root_for_class,
     resolve_indexed_surfaces,
 )
+from tests.store_support import wiki_index
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -100,7 +100,7 @@ def _compile(
 ) -> EntityIndex:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    index = load_entity_index(wiki, reader=content_reader)
+    index = wiki_index(wiki, reader=content_reader)
     _apply_tier3_results(
         ProcessingResult(raw_file=_raw(tmp_path, content_reader=content_reader)),
         new_entities=[entity],
@@ -254,7 +254,7 @@ class TestStructuredUpsertStaysWhereLocated:
             _content=content,
             reader=content_reader,
         )
-        index = load_entity_index(
+        index = wiki_index(
             tmp_path / "wiki",
             [s for s in resolve_indexed_surfaces(tmp_path, cfg, indexed_roots=[])],
             reader=content_reader,

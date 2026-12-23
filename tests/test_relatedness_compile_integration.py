@@ -25,7 +25,7 @@ from pathlib import Path
 from athenaeum.librarian import _apply_tier3_results
 from athenaeum.models import ProcessingResult, RawFile, WikiEntity, parse_frontmatter
 from athenaeum.relatedness import DEFAULT_MIN_INDEX_PAGES, ROLE_TERM_OVERLAP, reset_run_index
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 # Two distinctive vocabularies. Pages built from the first should be mutual
 # neighbours of the entity compiled below; pages built from the second share
@@ -81,7 +81,7 @@ def _compile_one(
         updated_uids=[],
         escalations=[],
         store=store,
-        index=load_entity_index(wiki, reader=content_reader),
+        index=wiki_index(wiki, reader=content_reader),
         config=config,
         raw=raw,
     )

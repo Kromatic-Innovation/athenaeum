@@ -419,9 +419,8 @@ def run_nightly_page_recompile(
     max_auto_applies = resolve_page_recompile_max_auto_applies_per_run(config)
     never_auto_types = resolve_page_recompile_never_auto_types(config)
     index = load_entity_index(
-        wiki_path,
+        store,
         reader=content_reader_for(wiki_path.parent, reader_config),
-        store=store,
         location=location,
     )
     calls_at_start = _api_calls(usage)

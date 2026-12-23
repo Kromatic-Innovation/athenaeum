@@ -30,7 +30,7 @@ import pytest
 
 from athenaeum.librarian import process_one
 from athenaeum.models import RawFile, parse_frontmatter
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 SYNTHETIC_EMAIL = "test.user.demo@example.invalid"
 ROUTING_ON = {
@@ -97,7 +97,7 @@ class TestTier0PassthroughRouting:
         )
         result = process_one(
             raw,
-            load_entity_index(wiki_root, reader=content_reader),
+            wiki_index(wiki_root, reader=content_reader),
             wiki_root,
             client,
             valid_types=["reference"],
@@ -176,7 +176,7 @@ class TestTier23UnstructuredRouting:
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root, reader=content_reader),
+            wiki_index(wiki_root, reader=content_reader),
             wiki_root,
             mock_client,
             valid_types=["reference"],
@@ -243,7 +243,7 @@ class TestFailClosed:
         with pytest.raises(SensitivityRoutingError) as excinfo:
             process_one(
                 raw,
-                load_entity_index(wiki_root, reader=content_reader),
+                wiki_index(wiki_root, reader=content_reader),
                 wiki_root,
                 client,
                 valid_types=["reference"],
@@ -296,7 +296,7 @@ class TestDisabledByDefault:
         # config=None is the default every legacy caller passes.
         result = process_one(
             raw,
-            load_entity_index(wiki_root, reader=content_reader),
+            wiki_index(wiki_root, reader=content_reader),
             wiki_root,
             client,
             valid_types=["reference"],
@@ -350,7 +350,7 @@ class TestIdempotentReentrancy:
             )
             process_one(
                 raw,
-                load_entity_index(wiki_root, reader=content_reader),
+                wiki_index(wiki_root, reader=content_reader),
                 wiki_root,
                 mock_client,
                 valid_types=["reference"],

@@ -20,8 +20,7 @@ import pytest
 from athenaeum.config import resolve_page_type_field_groups, resolve_structured_upsert
 from athenaeum.librarian import process_one, tier0_structured_upsert
 from athenaeum.models import RawFile, parse_frontmatter
-from athenaeum.storage import load_entity_index
-from tests.store_support import scratch_store
+from tests.store_support import scratch_store, wiki_index
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -186,7 +185,7 @@ def _page(wiki: Path) -> tuple[dict, str]:
 def _upsert(raw: RawFile, wiki: Path, content_reader, **kw):
     return tier0_structured_upsert(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         _store_of(wiki),
         TYPES,
         config=CONFIG,
@@ -329,7 +328,7 @@ def test_unconfigured_type_and_no_config_are_inert(
     assert (
         tier0_structured_upsert(
             _raw(tmp_path, FULL_RAW, "r3.md", content_reader=content_reader),
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             _store_of(wiki),
             TYPES,
             config=None,
@@ -409,7 +408,7 @@ def _no_llm() -> MagicMock:
 def _run(raw: RawFile, wiki: Path, client: MagicMock, content_reader):
     return process_one(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         _store_of(wiki),
         client,
         TYPES,
@@ -467,7 +466,7 @@ def test_process_one_unconfigured_falls_through_to_the_next_tier_untouched(
     with pytest.raises(_ReachedNextTier):
         process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             _store_of(wiki),
             MagicMock(),
             TYPES,
@@ -507,7 +506,7 @@ def test_process_one_unresolved_uid_refuses(tmp_path: Path, wiki: Path, content_
 
     A uid the index has never seen is a NEW page and is created by passthrough, so
     this stale-index shape is how a configured raw reaches the unresolved refusal."""
-    index = load_entity_index(wiki, reader=content_reader)
+    index = wiki_index(wiki, reader=content_reader)
     (wiki / f"{UID}.md").unlink()
     client = _no_llm()
     raw = _raw(tmp_path, FULL_RAW, content_reader=content_reader)
@@ -605,7 +604,7 @@ def _batch(root: Path, raw: RawFile, wiki: Path, content_reader):
     client.messages.batches.create.side_effect = AssertionError("batch client reached")
     result = process_batch_run(
         [raw],
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         _store_of(wiki),
         client,
         TYPES,
@@ -1061,7 +1060,7 @@ def test_declared_field_group_misfit_is_refused_and_keeps_both_values(
     with caplog.at_level(logging.WARNING):
         out = tier0_structured_upsert(
             raw,
-            load_entity_index(person_wiki, reader=content_reader),
+            wiki_index(person_wiki, reader=content_reader),
             _store_of(person_wiki),
             PERSON_TYPES,
             config=FIELD_GROUP_CONFIG,
@@ -1093,7 +1092,7 @@ def test_matching_value_is_not_a_misfit(tmp_path: Path, person_wiki: Path, conte
     )
     out = tier0_structured_upsert(
         raw,
-        load_entity_index(person_wiki, reader=content_reader),
+        wiki_index(person_wiki, reader=content_reader),
         _store_of(person_wiki),
         PERSON_TYPES,
         config=FIELD_GROUP_CONFIG,
@@ -1135,7 +1134,7 @@ def test_same_record_update_applies_and_raises_no_misfit(
     raw = _raw(tmp_path, _stage_update_raw(), "stage_update.md", content_reader=content_reader)
     out = tier0_structured_upsert(
         raw,
-        load_entity_index(person_wiki, reader=content_reader),
+        wiki_index(person_wiki, reader=content_reader),
         _store_of(person_wiki),
         PERSON_TYPES,
         config=FIELD_GROUP_CONFIG,
@@ -1160,7 +1159,7 @@ def test_no_declared_groups_means_the_misfit_path_never_fires(
     }
     out = tier0_structured_upsert(
         raw,
-        load_entity_index(person_wiki, reader=content_reader),
+        wiki_index(person_wiki, reader=content_reader),
         _store_of(person_wiki),
         PERSON_TYPES,
         config=config_without_groups,
@@ -1187,7 +1186,7 @@ def test_declared_group_for_a_different_page_type_does_not_apply_here(
     }
     out = tier0_structured_upsert(
         raw,
-        load_entity_index(person_wiki, reader=content_reader),
+        wiki_index(person_wiki, reader=content_reader),
         _store_of(person_wiki),
         PERSON_TYPES,
         config=config_other_type_group,
@@ -1210,7 +1209,7 @@ def test_dry_run_misfit_writes_no_proposal_ledger_entry(
     raw = _raw(tmp_path, _second_deal_raw(), "deal2_dry_run.md", content_reader=content_reader)
     result = process_one(
         raw,
-        load_entity_index(person_wiki, reader=content_reader),
+        wiki_index(person_wiki, reader=content_reader),
         _store_of(person_wiki),
         MagicMock(name="llm"),
         PERSON_TYPES,
@@ -1234,7 +1233,7 @@ def test_live_run_misfit_does_write_a_proposal_ledger_entry(
     raw = _raw(tmp_path, _second_deal_raw(), "deal2_live_run.md", content_reader=content_reader)
     result = process_one(
         raw,
-        load_entity_index(person_wiki, reader=content_reader),
+        wiki_index(person_wiki, reader=content_reader),
         _store_of(person_wiki),
         MagicMock(name="llm"),
         PERSON_TYPES,
@@ -1447,14 +1446,14 @@ def test_kitchen_format_raw_drops_old_sections_and_accepts_remember_provenance(
     sections entirely rather than leaving them stale next to the new ones,
     sets the format marker, and still appends to Notes/Source as before --
     using a config-only type, so the engine itself stays type-agnostic."""
-    wiki = tmp_path / "kitchen-wiki"
+    wiki = tmp_path / "wiki"
     wiki.mkdir()
     (wiki / f"{KITCHEN_UID}.md").write_text(KITCHEN_OLD_PAGE, encoding="utf-8")
     raw = _raw(tmp_path, KITCHEN_RAW, "kitchen.md", content_reader=content_reader)
 
     out = tier0_structured_upsert(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         _store_of(wiki),
         TYPES,
         config=KITCHEN_CONFIG,
@@ -1512,7 +1511,7 @@ def test_drop_sections_skipped_when_raw_ranks_below_the_page(
             }
         }
     }
-    wiki = tmp_path / "kitchen-wiki"
+    wiki = tmp_path / "wiki"
     wiki.mkdir()
     page = KITCHEN_OLD_PAGE.replace(
         "created: '2026-10-01'\n", "created: '2026-10-01'\nfetch_status: final\n"
@@ -1524,7 +1523,7 @@ def test_drop_sections_skipped_when_raw_ranks_below_the_page(
 
     out = tier0_structured_upsert(
         _raw(tmp_path, raw, "kitchen.md", content_reader=content_reader),
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         _store_of(wiki),
         TYPES,
         config=ranked_config,

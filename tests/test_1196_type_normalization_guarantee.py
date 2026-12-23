@@ -54,7 +54,6 @@ from athenaeum.models import (
     parse_frontmatter,
 )
 from athenaeum.schemas import KNOWN_TYPES
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import tier3_derive_actions
 from athenaeum.wiki_write_guard import (
     TYPE_REJECTED_DIR_NAME,
@@ -62,6 +61,7 @@ from athenaeum.wiki_write_guard import (
     resolve_admitted_wiki_types,
 )
 from tests.conftest import FakeLLMClient
+from tests.store_support import wiki_index
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -152,7 +152,7 @@ class TestAC1ForeignShapedIntakeNormalizes:
         typed, properly shaped entity page."""
         wiki_root = _wiki_root(tmp_path)
         raw = _raw(CLAUDE_CODE_MEMORY_SHAPE, content_reader=content_reader)
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
 
         # The classify (Tier 2) response deliberately proposes the SAME
         # foreign type the raw file itself declared ("feedback") -- feedback
@@ -221,7 +221,7 @@ class TestAC1ForeignShapedIntakeNormalizes:
             name="20260808T090000Z-ccdd2222.md",
             content_reader=content_reader,
         )
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
 
         classify_client = FakeLLMClient(
             text=_tier2_response(
@@ -288,7 +288,7 @@ class TestAC1MergeAlsoNormalizesAndCarriesFieldSources:
             ),
             encoding="utf-8",
         )
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
 
         # Foreign-shaped raw (Claude Code memory shape) that happens to
         # mention an existing entity by name -- Tier 1's programmatic match
@@ -402,7 +402,7 @@ class TestAC2MergeCannotIntroduceForeignType:
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
         wiki_root.mkdir(exist_ok=True)
-        index = load_entity_index(
+        index = wiki_index(
             wiki_root, reader=content_reader
         )  # empty -- no existing pages at all
         raw = _raw(
@@ -456,7 +456,7 @@ class TestAC2MergeCannotIntroduceForeignType:
             "---\nuid: a1b2c3d4\ntype: company\nname: Acme Corp\n---\n\nbody\n",
             encoding="utf-8",
         )
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         raw = _raw("Acme Corp note.", content_reader=content_reader)
         result = ProcessingResult(raw_file=raw)
 
@@ -499,7 +499,7 @@ class TestAC3BoundaryGuardWiredIntoTheRealWriteSites:
     ) -> None:
         wiki_root = _wiki_root(tmp_path)
         wiki_root.mkdir(exist_ok=True)
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         raw = _raw("irrelevant", content_reader=content_reader)
         result = ProcessingResult(raw_file=raw)
 
@@ -541,7 +541,7 @@ class TestAC3BoundaryGuardWiredIntoTheRealWriteSites:
         through the guard untouched."""
         wiki_root = _wiki_root(tmp_path)
         wiki_root.mkdir(exist_ok=True)
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         raw = _raw("irrelevant", content_reader=content_reader)
         result = ProcessingResult(raw_file=raw)
 

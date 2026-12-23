@@ -18,6 +18,7 @@ import pytest
 from athenaeum import config as config_module
 from athenaeum import storage
 from athenaeum.models import EntityIndex, PageIndexRecord, parse_frontmatter, resolve_page_type
+from tests.store_support import wiki_index
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "athenaeum"
 
@@ -75,7 +76,7 @@ class TestLoadEntityIndex:
     def test_returns_the_same_entries_as_the_old_constructor(
         self, wiki: Path, content_reader
     ) -> None:
-        index = storage.load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
 
         expected = _reference_entries(wiki)
         assert {k: tuple(v) for k, v in index.items()} == expected
@@ -93,13 +94,13 @@ class TestLoadEntityIndex:
         ]
 
     def test_missing_wiki_is_an_empty_index(self, tmp_path: Path, content_reader) -> None:
-        index = storage.load_entity_index(tmp_path / "absent", reader=content_reader)
+        index = wiki_index(tmp_path / "wiki", reader=content_reader)
         assert len(index) == 0
 
     def test_same_result_as_from_page_records(
         self, wiki: Path, content_reader, open_test_store
     ) -> None:
-        loaded = storage.load_entity_index(wiki, reader=content_reader)
+        loaded = wiki_index(wiki, reader=content_reader)
         records = []
         for fpath in sorted(wiki.glob("*.md")):
             parsed = EntityIndex.read_page_record(fpath, reader=content_reader)
@@ -115,7 +116,7 @@ class TestLoadEntityIndex:
         assert not hasattr(built, "wiki_root")
 
     def test_index_carries_its_locator(self, wiki: Path, content_reader) -> None:
-        index = storage.load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         assert isinstance(index.locator, storage.PageLocator)
         assert index.locator.wiki_root == wiki
 

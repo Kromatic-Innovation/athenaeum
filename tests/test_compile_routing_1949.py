@@ -51,7 +51,8 @@ from athenaeum.compile_routing import (
 )
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
-from athenaeum.storage import facade_for, load_entity_index
+from athenaeum.storage import facade_for
+from tests.store_support import wiki_index
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 VALID_TYPES = ["person", "company", "concept", "reference"]
@@ -316,7 +317,7 @@ def _compile(
 
     result = process_one(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         facade_for(knowledge, EXCLUDED_CONFIG),
         classify_client,
         valid_types=VALID_TYPES,
@@ -548,7 +549,7 @@ class TestFailOpen:
         assert (
             resolved_correspondent_uid(
                 raw,
-                index=load_entity_index(wiki, reader=content_reader),
+                index=wiki_index(wiki, reader=content_reader),
                 store=facade_for(wiki.parent, EXCLUDED_CONFIG),
                 config=dict(EXCLUDED_CONFIG),
             )

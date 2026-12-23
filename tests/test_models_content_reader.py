@@ -18,13 +18,14 @@ from athenaeum.models import (
     RawFileTooLargeError,
 )
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import local
-from athenaeum.storage.authz import Decision
-from athenaeum.storage.facade import UnclassifiedPathError, open_store
-from athenaeum.storage.loading import (
+from athenaeum.storage import (
     load_entity_index,
     load_schema_list,
+    local,
 )
+from athenaeum.storage.authz import Decision
+from athenaeum.storage.facade import UnclassifiedPathError, open_store
+from tests.store_support import wiki_index
 
 
 @pytest.fixture(autouse=True)
@@ -102,7 +103,7 @@ def test_open_store_then_index_and_raw_reads_never_touch_export(
 
         monkeypatch.setattr(local.Export, name, spy)
     reader = store.content_reader()
-    index = load_entity_index(root / "wiki", reader=reader)
+    index = wiki_index(root / "wiki", reader=reader)
     assert index.lookup("Alice") is not None
     raw = RawFile(
         path=raw_path, source="src", timestamp="", uuid8="", reader=reader, max_content_bytes=1000
@@ -273,7 +274,7 @@ def test_denied_page_read_during_index_build_raises_and_names_the_page(tmp_path:
     reader = store.content_reader()
 
     with pytest.raises(PageReadRefusedError) as excinfo:
-        load_entity_index(root / "wiki", surfaces, reader=reader)
+        wiki_index(root / "wiki", surfaces, reader=reader)
     assert str(page) in str(excinfo.value)
     assert "recipes are not readable here" in str(excinfo.value)
     assert ("read", "recipes") in asked
@@ -281,7 +282,7 @@ def test_denied_page_read_during_index_build_raises_and_names_the_page(tmp_path:
     # Counter-example: a missing file in the same tree is still skipped, no error.
     page.unlink()
     (root / "wiki" / "ghost.md").symlink_to(root / "wiki" / "nowhere.md")
-    index = load_entity_index(root / "wiki", surfaces, reader=reader)
+    index = wiki_index(root / "wiki", surfaces, reader=reader)
     assert index.lookup("Alice") is not None
 
 
@@ -293,7 +294,7 @@ def test_a_dot_prefixed_file_at_the_top_of_wiki_is_not_a_page(tmp_path: Path) ->
     store.pages.put("a.md", PAGE.encode())
     (root / "wiki" / "._a.md").write_bytes(b"\x00\x05\x16\x07 not utf-8, not a page")
     (root / "wiki" / ".#a.md").symlink_to(root / "wiki" / "nowhere")
-    index = load_entity_index(root / "wiki", reader=store.content_reader())
+    index = wiki_index(root / "wiki", reader=store.content_reader())
     assert index.lookup("Alice") is not None
 
 

@@ -1980,7 +1980,6 @@ def _apply_field_correction(
     # The knowledge root is the store's; the wiki is its wiki at *location*, so a wiki
     # that is a surface of the store still works.
     knowledge_root = store.directory()
-    wiki_root = store.directory("wiki", location=location)
     knowledge_arg = store
     answer_token = _parse_correction_answer(pq)
     if answer_token is None:
@@ -2012,9 +2011,8 @@ def _apply_field_correction(
             return "held", resolved
         parsed = resolved
     index = load_entity_index(
-        wiki_root,
+        store,
         reader=content_reader_for(knowledge_root, config),
-        store=store,
         location=location,
     )
     registry_entities = corrections.load_registry(knowledge_arg)

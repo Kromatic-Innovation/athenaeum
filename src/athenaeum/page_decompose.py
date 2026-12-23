@@ -747,7 +747,7 @@ def build_report(
     else:
         wiki_path = store.directory("wiki")
         idx = load_entity_index(
-            wiki_path, reader=content_reader_for(wiki_path.parent), store=store
+            store, reader=content_reader_for(wiki_path.parent)
         )
     source_path = idx.get_by_uid(source_uid)
     if source_path is None:
@@ -1133,7 +1133,7 @@ def apply_report(
     else:
         wiki_path = store.directory("wiki")
         idx = load_entity_index(
-            wiki_path, reader=content_reader_for(wiki_path.parent), store=store
+            store, reader=content_reader_for(wiki_path.parent)
         )
     stamp = today if today is not None else date.today().isoformat()
 

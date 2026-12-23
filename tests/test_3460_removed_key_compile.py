@@ -20,6 +20,7 @@ import pytest
 from athenaeum.cli import main as cli_main
 from athenaeum.config import parse_config
 from athenaeum.librarian import run
+from tests.store_support import wiki_index
 from tests.test_session_end import _write_tier0_raw
 
 BATCH_NAME = "20260806T140211Z-9f3ac1d2.jsonl"
@@ -107,7 +108,6 @@ def test_correction_phase_summary_records_the_skip(
     tmp_path: Path, content_reader, open_test_store
 ) -> None:
     from athenaeum.corrections import run_correction_phase
-    from athenaeum.storage import load_entity_index
 
     root = _root(tmp_path, _REMOVED_KEY_YAML)
     _queue_correction_batch(root)
@@ -118,7 +118,7 @@ def test_correction_phase_summary_records_the_skip(
         raw_store=store,
         wiki_store=store,
         knowledge_store=store,
-        index=load_entity_index(root / "wiki", reader=content_reader),
+        index=wiki_index(root / "wiki", reader=content_reader),
         config=load_config(root),
         escalate_one=lambda _r, _o: False,
     )

@@ -834,6 +834,9 @@ def _reset_run_scoped_storage_counters() -> Iterator[None]:
     local._reset_store_locations()
     _forget_described_stores()
     yield
+    from tests.store_support import close_index_stores
+
+    close_index_stores()
     reset_vault_page_counts()
     reset_discard_counts()
     local._reset_store_locations()

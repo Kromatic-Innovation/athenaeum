@@ -24,9 +24,9 @@ from athenaeum.storage import (
     EXCLUDED,
     StorageConfigError,
     content_reader_for,
-    load_entity_index,
 )
 from athenaeum.storage.value_routing import _vault_root_for_class
+from tests.store_support import wiki_index
 
 UID = "person-alex"
 
@@ -203,7 +203,7 @@ def _apply(root: Path, cfg: dict[str, Any], content_reader, open_test_store) -> 
     return process_correction_record(
         record,
         envelope,
-        index=load_entity_index(root / "wiki", reader=content_reader),
+        index=wiki_index(root / "wiki", reader=content_reader),
         store=open_test_store(root),
         registry_entities=registry,
         config=cfg,

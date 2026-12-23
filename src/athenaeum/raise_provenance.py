@@ -290,12 +290,10 @@ def scan_raised_from(
     root = store.directory()
     if config is None:
         config = load_config(root)
-    wiki_root = root / "wiki"
     index = load_entity_index(
-        wiki_root,
+        store,
         resolve_locator_surfaces(root, config),
         reader=content_reader_for(root, config),
-        store=store,
     )
     scanned = 0
     found: list[RaisedFromFinding] = []

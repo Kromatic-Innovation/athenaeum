@@ -26,11 +26,11 @@ from athenaeum.storage import (
     dir_view,
     facade_for,
     load_config,
-    load_entity_index,
     resolve_indexed_surfaces,
     resolve_locator_surfaces,
 )
 from tests.conftest import disable_git_background_work
+from tests.store_support import wiki_index
 
 CONFIG: dict[str, Any] = {
     "search_backend": "fts5",
@@ -385,7 +385,7 @@ class TestAfterTheMove:
 
     def test_links_from_private_pages_still_resolve(self, moved: Path, content_reader) -> None:
         cfg = _cfg(moved)
-        index = load_entity_index(
+        index = wiki_index(
             moved / "wiki", resolve_locator_surfaces(moved, cfg), reader=content_reader
         )
         assert index.get_by_uid("recipe-soup") == (_recipes(moved) / "soup.md").resolve()
@@ -411,7 +411,7 @@ class TestAfterTheMove:
         )
         cfg = _cfg(moved)
         raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="", reader=content_reader)
-        index = load_entity_index(
+        index = wiki_index(
             moved / "wiki", resolve_locator_surfaces(moved, cfg), reader=content_reader
         )
         out = tier0_structured_upsert(

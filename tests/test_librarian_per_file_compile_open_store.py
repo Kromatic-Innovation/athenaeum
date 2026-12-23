@@ -38,8 +38,9 @@ from athenaeum.models import (
     WikiEntity,
 )
 from athenaeum.storage import facade as facade_mod
-from athenaeum.storage import load_entity_index, wiki_dir
+from athenaeum.storage import wiki_dir
 from tests.reader_support import facade_over
+from tests.store_support import wiki_index
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
@@ -155,7 +156,7 @@ def _process(raw: RawFile, wiki: Path, reader: Any, **kw: Any) -> ProcessingResu
     kw.setdefault("usage", TokenUsage())
     return process_one(
         raw,
-        load_entity_index(wiki, reader=reader),
+        wiki_index(wiki, reader=reader),
         wiki,
         kw.pop("client", MagicMock()),
         valid_types=kw.pop("valid_types", ["person", "company", "concept", "session"]),
@@ -314,7 +315,7 @@ def _apply(wiki: Path, reader: Any, **kw: Any) -> ProcessingResult:
         updated_uids=kw.pop("updated_uids", []),
         escalations=[],
         store=wiki,
-        index=load_entity_index(wiki, reader=reader),
+        index=wiki_index(wiki, reader=reader),
         config=None,
     )
     return result

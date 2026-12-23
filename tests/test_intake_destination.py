@@ -31,9 +31,9 @@ from athenaeum.request_context import RequestContext
 from athenaeum.storage import (
     ReadOnlySurfaceError,
     StorageConfigError,
-    load_entity_index,
     page_write_root_for_class,
 )
+from tests.store_support import wiki_index
 
 
 @pytest.fixture
@@ -189,7 +189,7 @@ def _sync_paths(
         updated_uids=[],
         escalations=[],
         store=store_at(root),
-        index=load_entity_index(wiki, reader=content_reader),
+        index=wiki_index(wiki, reader=content_reader),
         config=cfg,
         raw=_raw(root, content_reader=content_reader),
     )

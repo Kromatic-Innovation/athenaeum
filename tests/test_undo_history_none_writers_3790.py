@@ -26,10 +26,10 @@ from athenaeum.librarian import (
 from athenaeum.models import RawFile
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import load_entity_index
 from athenaeum.storage.facade import StorageFacade, open_store
 from athenaeum.storage.undo import read_undo, restore_undo
 from tests.storage.facade_support import _store_locations  # noqa: F401
+from tests.store_support import wiki_index
 
 CONFIG: dict[str, Any] = {"storage": {"history": "none"}}
 
@@ -106,7 +106,7 @@ def test_tier0_update_files_restorable_undo(tmp_path: Path) -> None:
         store.content_reader(),
     )
     out = tier0_do_not_email_mark(
-        raw, load_entity_index(wiki, reader=store.content_reader()), store
+        raw, wiki_index(wiki, reader=store.content_reader()), store
     )
     assert out is not None and out[1] is True
     assert page.read_bytes() != old  # the writer really replaced the page
@@ -120,7 +120,7 @@ def test_tier3_merge_update_files_restorable_undo(tmp_path: Path) -> None:
         "a1b2c3d4-acme-corp.md",
         "---\nuid: a1b2c3d4\ntype: company\nname: Acme Corp\n---\n\nbody\n",
     )
-    index = load_entity_index(wiki, reader=store.content_reader())
+    index = wiki_index(wiki, reader=store.content_reader())
     raw = _raw(tmp_path, "Acme Corp note.", store.content_reader())
     _apply_tier3_results(
         ProcessingResult(raw_file=raw),

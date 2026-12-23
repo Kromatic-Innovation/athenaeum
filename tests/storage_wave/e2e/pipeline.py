@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.storage_wave.support import Guard, run_entry
+from tests.store_support import wiki_index
 
 RAW = "raw"
 WIKI = "wiki"
@@ -120,7 +121,7 @@ def corrections(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
     _import_pipeline()
     from athenaeum.corrections import run_correction_phase
     from athenaeum.request_context import acting_as
-    from athenaeum.storage import content_reader_for, load_entity_index
+    from athenaeum.storage import content_reader_for
 
     def go(store: Any) -> None:
         with acting_as(_caller()):
@@ -128,7 +129,7 @@ def corrections(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
                 raw_store=store,
                 wiki_store=store,
                 knowledge_store=store,
-                index=load_entity_index(root / WIKI, reader=content_reader_for(root, config)),
+                index=wiki_index(root / WIKI, reader=content_reader_for(root, config)),
                 config=config,
                 escalate_one=lambda *_: False,
             )

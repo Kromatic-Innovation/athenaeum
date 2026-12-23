@@ -116,3 +116,49 @@ class StoreOpener:
         for facade in self._opened.values():
             storage.close_facade(facade)
         self._opened.clear()
+
+
+#: Stores :func:`wiki_index` opened, closed after each test by ``tests/conftest.py``.
+_INDEX_STORES: list[StorageFacade] = []
+
+
+def _live_store_over(root: Path) -> StorageFacade | None:
+    """The store a test already holds open over *root* (the ``store`` fixture's), if any."""
+    from athenaeum.storage import facade as facade_module
+
+    text = os.path.abspath(os.fspath(root))
+    with facade_module._RETAINED_LOCK:
+        live = sorted(facade_module._OPEN_FACADES, key=lambda f: f._serial, reverse=True)
+    for candidate in live:
+        if facade_module._is_root_of(candidate, text):
+            return candidate
+    return None
+
+
+def wiki_index(
+    wiki: Path,
+    surfaces: object = (),
+    *,
+    reader: object,
+) -> object:
+    """``storage.load_entity_index`` over the ``wiki/`` folder a test built (athenaeum#3919).
+
+    ``load_entity_index`` takes the store the pages live in, never a folder. A test that
+    lays pages out under ``<root>/wiki`` indexes them through the store over ``<root>``:
+    the one the test already holds open there (the ``store`` fixture, or a store the
+    code under test opened), else a real test store opened with :func:`open_test_store`
+    and closed when the test ends. The index carries that store, as one built by
+    production code does.
+    """
+    root = location_root(Path(wiki))
+    store = _live_store_over(root)
+    if store is None:
+        store = open_test_store(root)
+        _INDEX_STORES.append(store)
+    return storage.load_entity_index(store, surfaces, reader=reader)  # type: ignore[arg-type]
+
+
+def close_index_stores() -> None:
+    """Close every store :func:`wiki_index` opened (``tests/conftest.py`` runs it per test)."""
+    while _INDEX_STORES:
+        storage.close_facade(_INDEX_STORES.pop())

@@ -82,29 +82,27 @@ def load_config(
 
 
 def load_entity_index(
-    wiki_root: Path,
+    store: Any,
     surfaces: "Iterable[Any]" = (),
     *,
     reader: ContentReader,
-    store: Any = None,
     location: str | None = None,
 ) -> EntityIndex:
-    """Index every page under *wiki_root* (and any extra *surfaces*) for name/alias lookup.
+    """Index every page of *store*'s wiki (and any extra *surfaces*) for name/alias lookup.
 
-    By default it covers ``wiki/`` only. Given *surfaces* (see
-    :class:`PageLocator`) it also registers their pages, and a uid held on two
-    different surfaces raises :class:`~athenaeum.models.AmbiguousPageUidError`.
+    *store* is the :class:`~athenaeum.storage.facade.StorageFacade` the pages live in
+    and *location* the wiki location within it (``None``: the default wiki); the
+    folder walked is ``store.directory("wiki", location=location)``. The index
+    carries both (:attr:`~athenaeum.models.EntityIndex.store`, athenaeum#3919), so a
+    caller that later needs the store from an index (the create-name gate's retired
+    name and short-name checks in :mod:`athenaeum.tiers`) never turns a folder into
+    one. There is no folder form: pass the store you hold.
 
-    *store* and *location* are the store the pages live in and the wiki location
-    *wiki_root* is (``None``: the default wiki); the index carries them
-    (:attr:`~athenaeum.models.EntityIndex.store`, athenaeum#3919). A caller that
-    holds the store passes it. This module cannot turn a folder into a store (the
-    import would close a cycle), so an index built without one carries ``None``.
-    The callers that need a store from an index (the create-name gate's retired name
-    and short-name checks in :mod:`athenaeum.tiers`) then resolve the index's wiki
-    folder to a store as before; that fallback goes with the final step of the rename.
+    By default it covers the wiki only. Given *surfaces* (see :class:`PageLocator`)
+    it also registers their pages, and a uid held on two different surfaces raises
+    :class:`~athenaeum.models.AmbiguousPageUidError`.
     """
-    locator = PageLocator(wiki_root, surfaces, reader=reader)
+    locator = PageLocator(store.directory("wiki", location=location), surfaces, reader=reader)
     return EntityIndex.from_page_records(
         store, _read_page_records(locator, reader), locator, location=location
     )
@@ -214,7 +212,13 @@ class PageLocator:
                 "this PageLocator was built without a reader, so it cannot read pages; "
                 "pass PageLocator(..., reader=store.content_reader())"
             )
-        return load_entity_index(self.wiki_root, self._specs, reader=self._reader)
+        # A locator holds folders, not a store, so its index carries none
+        # (:attr:`EntityIndex.store` is ``None``). It serves :meth:`locate_uid` and
+        # :meth:`locate_name`; code that needs the store from an index builds it with
+        # :func:`load_entity_index` instead.
+        return EntityIndex.from_page_records(
+            None, _read_page_records(self, self._reader), self
+        )
 
     def locate_uid(self, uid: str) -> Path | None:
         """The page whose frontmatter ``uid`` is *uid* on any indexed surface, else ``None``."""

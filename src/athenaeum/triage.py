@@ -359,7 +359,7 @@ def coordinate_request_researcher(
     registry = resolve_dimensions(config)
     wiki_root = store.directory("wiki")
     index = load_entity_index(
-        wiki_root, reader=content_reader_for(wiki_root.parent, config), store=store
+        store, reader=content_reader_for(wiki_root.parent, config)
     )
     answers: list[dict[str, Any]] = []
 

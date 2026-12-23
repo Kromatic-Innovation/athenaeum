@@ -39,7 +39,7 @@ from unittest.mock import MagicMock
 from athenaeum.librarian import process_one, tier0_do_not_email_mark
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import detect_do_not_email_fact
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 
 def _raw(raw_dir: Path, content: str, filename: str = "note.md", *, content_reader) -> RawFile:
@@ -188,7 +188,7 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), store
+            raw, wiki_index(wiki, reader=content_reader), store
         )
         assert out is not None
         entity, changed = out
@@ -205,7 +205,7 @@ class TestTier0DoNotEmailMarkEligibility:
         )
         assert (
             tier0_do_not_email_mark(
-                raw, load_entity_index(wiki, reader=content_reader), store
+                raw, wiki_index(wiki, reader=content_reader), store
             )
             is None
         )
@@ -225,7 +225,7 @@ class TestTier0DoNotEmailMarkEligibility:
         )
         assert (
             tier0_do_not_email_mark(
-                raw, load_entity_index(wiki, reader=content_reader), store
+                raw, wiki_index(wiki, reader=content_reader), store
             )
             is None
         )
@@ -249,7 +249,7 @@ class TestTier0DoNotEmailMarkEligibility:
         )
         assert (
             tier0_do_not_email_mark(
-                raw, load_entity_index(wiki, reader=content_reader), store
+                raw, wiki_index(wiki, reader=content_reader), store
             )
             is None
         )
@@ -275,7 +275,7 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), store
+            raw, wiki_index(wiki, reader=content_reader), store
         )
         assert out is not None
         _, changed = out
@@ -299,7 +299,7 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), store, dry_run=True
+            raw, wiki_index(wiki, reader=content_reader), store, dry_run=True
         )
         assert out is not None
         assert out[1] is True
@@ -323,7 +323,7 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), store
+            raw, wiki_index(wiki, reader=content_reader), store
         )
         assert list(wiki.glob("*.md")) == [wiki / "aaaa1111-someone-example-com.md"]
         # A real store makes its (empty) surface directory when it opens; this call
@@ -362,7 +362,7 @@ class TestUidPinning:
             content_reader=content_reader,
         )
         out = tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), store
+            raw, wiki_index(wiki, reader=content_reader), store
         )
         assert out is not None
         entity, changed = out
@@ -401,7 +401,7 @@ class TestUidPinning:
 
         with caplog.at_level(logging.WARNING):
             out = tier0_do_not_email_mark(
-                raw, load_entity_index(wiki, reader=content_reader), store
+                raw, wiki_index(wiki, reader=content_reader), store
             )
         assert out is None
         assert addr_page.read_text(encoding="utf-8") == before
@@ -459,7 +459,7 @@ class TestUpdatePathFixture:
         )
 
         out = tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), store
+            raw, wiki_index(wiki, reader=content_reader), store
         )
         assert out is not None
         entity, changed = out
@@ -502,7 +502,7 @@ class TestProcessOneShortCircuits:
         )
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             wiki,
             client,
             valid_types=["person", "company"],

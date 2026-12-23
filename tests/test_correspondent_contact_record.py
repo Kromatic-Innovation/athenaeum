@@ -55,7 +55,7 @@ from athenaeum.compile_routing import CORRESPONDENT_EMAIL_KEY
 from athenaeum.corrections import resolve_target
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 VALID_TYPES = ["person", "company", "concept", "reference"]
@@ -361,7 +361,7 @@ def _compile(
 
     result = process_one(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         wiki,
         classify_client,
         valid_types=VALID_TYPES,
@@ -625,7 +625,7 @@ class TestLaterCorrectionResolves:
 
         resolved = resolve_target(
             {"type": "person", "handle": {"email": _ADDRESS}},
-            index=load_entity_index(knowledge / "wiki", reader=content_reader),
+            index=wiki_index(knowledge / "wiki", reader=content_reader),
             registry_entities={},
             store=open_test_store(knowledge),
             config=dict(EXCLUDED_CONFIG),
@@ -645,7 +645,7 @@ class TestLaterCorrectionResolves:
         page_path = knowledge / "wiki" / result.created[0].filename  # type: ignore[attr-defined]
         resolved = resolve_target(
             {"type": "person", "handle": {"email": _ADDRESS.upper()}},
-            index=load_entity_index(knowledge / "wiki", reader=content_reader),
+            index=wiki_index(knowledge / "wiki", reader=content_reader),
             registry_entities={},
             store=open_test_store(knowledge),
             config=dict(EXCLUDED_CONFIG),
@@ -1101,7 +1101,7 @@ class TestTypeSpecificDiscardRule:
                 raw=raw,
                 created_people=[entity],
                 escalations=escalations,
-                index=load_entity_index(wiki, reader=content_reader),
+                index=wiki_index(wiki, reader=content_reader),
                 config=config,
                 excluded_index=None,
                 store=open_test_store(knowledge),

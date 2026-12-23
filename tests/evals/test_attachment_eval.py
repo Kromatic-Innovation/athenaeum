@@ -128,7 +128,6 @@ import yaml
 from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.librarian import process_one
 from athenaeum.models import RawFile, TokenUsage
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import DEFAULT_WRITE_MODEL
 from tests.evals.attachment import (
     attribute_tier,
@@ -144,6 +143,7 @@ from tests.evals.harness import (
     build_live_client,
     live_ready,
 )
+from tests.store_support import wiki_index
 
 pytestmark = pytest.mark.eval
 
@@ -348,7 +348,7 @@ def test_attachment_case(
     usage = TokenUsage()
     result = process_one(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         wiki,
         classify_client,
         valid_types=valid_types,

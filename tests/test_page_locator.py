@@ -25,7 +25,8 @@ from athenaeum.librarian import tier0_structured_upsert
 from athenaeum.mcp_server import _LinkNameIndex, entity_read, recall_search
 from athenaeum.models import AmbiguousPageUidError, RawFile, parse_frontmatter
 from athenaeum.search import get_backend
-from athenaeum.storage import PageLocator, load_entity_index, resolve_locator_surfaces
+from athenaeum.storage import PageLocator, resolve_locator_surfaces
+from tests.store_support import wiki_index
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -113,7 +114,7 @@ class TestLocator:
         assert loc.locate_uid("recipe-secret") is None
         assert loc.locate_name("Secret Sauce") is None
         assert (
-            load_entity_index(kb / "wiki", surfaces, reader=content_reader).get_by_uid(
+            wiki_index(kb / "wiki", surfaces, reader=content_reader).get_by_uid(
                 "recipe-secret"
             )
             is None
@@ -126,7 +127,7 @@ class TestLocator:
         _write(kb / "recipes" / "b.md", "recipe-dup", "Dup Two")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
         with pytest.raises(AmbiguousPageUidError) as exc:
-            load_entity_index(kb / "wiki", surfaces, reader=content_reader)
+            wiki_index(kb / "wiki", surfaces, reader=content_reader)
         assert exc.value.uid == "recipe-dup"
         assert set(exc.value.locations) == {"wiki", "recipes"}
         assert "recipe-dup" in str(exc.value)
@@ -149,7 +150,7 @@ class TestLocator:
         wiki = _write(kb / "wiki" / "w.md", "concept-w", "Shared Name", typ="concept")
         _write(kb / "recipes" / "r.md", "recipe-r", "Shared Name")
         surfaces = resolve_locator_surfaces(kb, CONFIG)
-        idx = load_entity_index(kb / "wiki", surfaces, reader=content_reader)
+        idx = wiki_index(kb / "wiki", surfaces, reader=content_reader)
         hit = idx.lookup("shared name")
         assert hit is not None and hit.path == wiki
         assert idx.get_by_uid("recipe-r") is not None  # still reachable by uid
@@ -166,7 +167,7 @@ class TestLocator:
         _write(kb / "wiki" / "a.md", "recipe-a", "A")
         _write(kb / "recipes" / "b.md", "recipe-b", "B")  # not configured
         assert resolve_locator_surfaces(kb, {}) == []
-        idx = load_entity_index(kb / "wiki", reader=content_reader)
+        idx = wiki_index(kb / "wiki", reader=content_reader)
         assert idx.get_by_uid("recipe-a") == kb / "wiki" / "a.md"
         assert idx.get_by_uid("recipe-b") is None
         assert len(idx) == 1
@@ -260,7 +261,7 @@ class TestStructuredUpsert:
             encoding="utf-8",
         )
         raw = RawFile(path=raw_path, source="r", timestamp="", uuid8="", reader=content_reader)
-        index = load_entity_index(
+        index = wiki_index(
             kb / "wiki", resolve_locator_surfaces(kb, CONFIG), reader=content_reader
         )
         out = tier0_structured_upsert(raw, index, store, ["recipe", "concept"], config=CONFIG)

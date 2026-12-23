@@ -854,9 +854,8 @@ def dry_run_report(
         index
         if index is not None
         else load_entity_index(
-            wiki,
+            store,
             reader=content_reader_for(wiki.parent),
-            store=store,
             location=location,
         )
     )
@@ -964,9 +963,8 @@ def apply_batch(
         index
         if index is not None
         else load_entity_index(
-            wiki,
+            store,
             reader=content_reader_for(wiki.parent),
-            store=store,
             location=location,
         )
     )

@@ -25,7 +25,7 @@ from athenaeum.models import (
     parse_claim_kind,
     parse_frontmatter,
 )
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 
 def _client(payload_text: str) -> MagicMock:
@@ -218,7 +218,7 @@ class TestClaimKindRoundTrip:
             _content=raw.read_text(encoding="utf-8"),
             reader=content_reader,
         )
-        index = load_entity_index(wiki_root, reader=content_reader)
+        index = wiki_index(wiki_root, reader=content_reader)
         wiki_res = open_test_store.for_directory(wiki_root)
         entity = tier0_passthrough(
             rf,

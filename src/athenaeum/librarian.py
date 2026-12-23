@@ -10084,9 +10084,8 @@ def _run_correction_phase(ctx: RunContext) -> None:
 
         _idx_wiki = _wiki_res(ctx)
         index = load_entity_index(
-            ctx.wiki_root,
+            _idx_wiki.store,
             reader=ctx.content_reader(),
-            store=_idx_wiki.store,
             location=_idx_wiki.location,
         )
         _corrections_calls_before = ctx.usage.api_calls
@@ -10876,10 +10875,9 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
         _wres.store, ctx.content_reader(), location=_wres.location
     )
     index = load_entity_index(
-        ctx.wiki_root,
+        _wres.store,
         resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
         reader=ctx.content_reader(),
-        store=_wres.store,
         location=_wres.location,
     )
     assert ctx.max_api_calls is not None
@@ -11226,10 +11224,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # upsert finds its target page there). No extra surface: wiki only.
             _index_wiki = _wiki_res(ctx)
             index = load_entity_index(
-                ctx.wiki_root,
+                _index_wiki.store,
                 resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
                 reader=ctx.content_reader(),
-                store=_index_wiki.store,
                 location=_index_wiki.location,
             )
             log.info("Loaded %d wiki entries into index", len(index))
@@ -13156,10 +13153,9 @@ def _bridge_owner_memories(
             config=ctx.config,
             store=raw_store,
             index=load_entity_index(
-                ctx.wiki_root,
+                _bridge_wiki.store,
                 resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
                 reader=ctx.content_reader(),
-                store=_bridge_wiki.store,
                 location=_bridge_wiki.location,
             ),
             person_registry=PersonRegistry(

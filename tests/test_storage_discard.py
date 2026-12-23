@@ -36,7 +36,6 @@ from athenaeum.storage import (
     configured_routes,
     discard_counts,
     discarded_page_types,
-    load_entity_index,
     reset_discard_counts,
     route_for,
     route_for_sensitivity_class,
@@ -46,7 +45,7 @@ from athenaeum.storage.markers import render_vault_record
 from athenaeum.storage.value_routing import _route_values
 from tests.reader_support import reader_over
 from tests.storage.facade_support import resolve_record
-from tests.store_support import scratch_store
+from tests.store_support import scratch_store, wiki_index
 from tests.test_correspondent_contact_record import (
     EXCLUDED_CONFIG,
     _compile,
@@ -145,7 +144,7 @@ def _compile_field_raw(tmp_path: Path, cfg: dict[str, Any], content_reader) -> t
     client.messages.create.side_effect = AssertionError("tier 0 must not call the model")
     result = process_one(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         wiki,
         client,
         valid_types=["reference"],
@@ -199,7 +198,7 @@ def _batch_compile(tmp_path: Path, cfg: dict[str, Any], raw_text: str, content_r
     with scratch_store(knowledge) as opened:
         process_batch_run(
             discover_raw_files(opened, reader=content_reader),
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             opened,
             _FakeClient(lambda params: "[]", allow_sync=False),
             ["reference"],
@@ -347,7 +346,7 @@ def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any], content_read
         return process_correction_record(
             record,
             ENVELOPE,
-            index=load_entity_index(root / "wiki", reader=content_reader),
+            index=wiki_index(root / "wiki", reader=content_reader),
             store=opened,
             registry_entities={UID: {"type": "person", "handles": {}}},
             config=cfg,
@@ -400,7 +399,7 @@ def test_discarded_correction_never_escalates_and_leaves_no_trace(
             raw_store=opened,
             wiki_store=opened,
             knowledge_store=opened,
-            index=load_entity_index(root / "wiki", reader=content_reader),
+            index=wiki_index(root / "wiki", reader=content_reader),
             config=_corr_cfg(DISCARD_SSN),
             escalate_one=lambda r, o: escalated.append(r) or True,
         )
@@ -460,7 +459,7 @@ def test_ledger_denominator_counts_a_discarded_record(tmp_path: Path, content_re
             batch,
             ENVELOPE,
             "intake-bot",
-            index=load_entity_index(root / "wiki", reader=content_reader),
+            index=wiki_index(root / "wiki", reader=content_reader),
             store=opened,
             config=_corr_cfg(DISCARD_SSN),
             registry_entities={UID: {"type": "person", "handles": {}}},
@@ -592,7 +591,7 @@ def test_process_one_does_not_capture_a_discarded_page_type(tmp_path: Path, cont
     client.messages.create.side_effect = AssertionError("not captured: no model call")
     result = process_one(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         wiki,
         client,
         valid_types=["reference"],
@@ -706,7 +705,7 @@ def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
             raw_store=opened,
             wiki_store=opened,
             knowledge_store=opened,
-            index=load_entity_index(root / "wiki", reader=content_reader),
+            index=wiki_index(root / "wiki", reader=content_reader),
             config=_corr_cfg(DISCARD_SSN),
             escalate_one=lambda r, o: True,
         )

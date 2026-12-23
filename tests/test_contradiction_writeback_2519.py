@@ -41,13 +41,13 @@ from athenaeum.answers import (
 )
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, EntityAction, RawFile
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     MAX_CONFLICTING_CLAIMS_CHARS,
     attach_contradiction_writeback_copy,
     tier3_merge,
     tier4_escalate,
 )
+from tests.store_support import wiki_index
 
 VALID_TYPES = ["person", "company", "concept", "reference"]
 VALID_ACCESS = ["open", "internal", "confidential", "personal"]
@@ -355,7 +355,7 @@ class TestRawConsumptionUnchanged:
 
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             wiki,
             classify_client,
             valid_types=VALID_TYPES,

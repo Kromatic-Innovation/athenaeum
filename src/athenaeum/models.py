@@ -3689,8 +3689,8 @@ class EntityIndex:
         ):
             raise TypeError(
                 "EntityIndex(store, locator) takes a page locator, not "
-                f"{type(locator).__name__}; to index a wiki directory call "
-                "athenaeum.storage.load_entity_index(wiki_root, surfaces, reader=...)"
+                f"{type(locator).__name__}; to index a store's wiki call "
+                "athenaeum.storage.load_entity_index(store, surfaces, reader=...)"
             )
         self.store = store
         self.location = location

@@ -19,13 +19,13 @@ from athenaeum.page_recompile_generic import (
     find_generic_heading_pages,
     flag_generic_heading_pages,
 )
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     CreateNameRejectedError,
     gate_create_name_classifications,
     tier1_programmatic_match,
     validate_create_name,
 )
+from tests.store_support import wiki_index
 
 
 def _c(name: str, *, is_new: bool = True, entity_type: str = "concept") -> ClassifiedEntity:
@@ -112,7 +112,7 @@ def test_gate_drops_match_to_existing_heading_page() -> None:
 def test_tier1_skips_generic_heading_page(tmp_path: Path, content_reader) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
-    idx = load_entity_index(wiki, reader=content_reader)
+    idx = wiki_index(wiki, reader=content_reader)
     idx._by_name["open questions"] = ("uid-1", wiki / "a.md")
     idx._by_name["ada lovelace"] = ("uid-2", wiki / "b.md")
     p = tmp_path / "raw" / "note.md"

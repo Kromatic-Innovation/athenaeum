@@ -14,7 +14,8 @@ import pytest
 from athenaeum import corrections, pii
 from athenaeum.corrections import BatchOutcome, load_registry
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import content_reader_for, load_entity_index
+from athenaeum.storage import content_reader_for
+from tests.store_support import wiki_index
 
 UID = "person-a"
 OTHER_UID = "person-b"
@@ -99,7 +100,7 @@ def _outcome(
     result = corrections.process_correction_record(
         raw,
         envelope,
-        index=load_entity_index(tmp_path / "wiki", reader=content_reader),
+        index=wiki_index(tmp_path / "wiki", reader=content_reader),
         store=_open_store(tmp_path, config),
         registry_entities=load_registry(_open_store(tmp_path, config)),
         config=config,
@@ -124,7 +125,7 @@ def _store(
         outcome,
         store=_open_store(tmp_path, config),
         config=config,
-        index=load_entity_index(tmp_path / "wiki", reader=content_reader),
+        index=wiki_index(tmp_path / "wiki", reader=content_reader),
         registry_entities=load_registry(_open_store(tmp_path, config)),
     )
 

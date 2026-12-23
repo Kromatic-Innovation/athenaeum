@@ -43,11 +43,11 @@ from athenaeum.models import ContentReader
 from athenaeum.relevance_policy import RelevancePolicy
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
+    PageLocator,
     ReadOnlySurfaceError,
     StorageConfigError,
     SurfaceNotIndexedError,
     available_adapters,
-    load_entity_index,
     page_write_root_for_store,
     resolve_adapter_for_class,
     store_opaque_filenames,
@@ -199,5 +199,5 @@ def vault_page_exists(dest: Destination, name: str, *, reader: ContentReader) ->
     """
     return (
         dest.vault is not None
-        and load_entity_index(dest.root, reader=reader).lookup(name) is not None
+        and PageLocator(dest.root, reader=reader).locate_name(name) is not None
     )

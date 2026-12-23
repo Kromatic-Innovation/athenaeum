@@ -10,7 +10,7 @@ import pytest
 
 from athenaeum.models import RawFile
 from athenaeum.schemas import KNOWN_TYPES, validate_wiki_meta
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 META = {"uid": "thing-1", "type": "recipe", "name": "A Thing"}
 
@@ -59,7 +59,7 @@ def test_tier0_passthrough_with_declared_type_is_warning_free(
         wiki_res = open_test_store.for_directory(wiki)
         out = tier0_passthrough(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             wiki_res.store,
             ["recipe"],
             location=wiki_res.location,
