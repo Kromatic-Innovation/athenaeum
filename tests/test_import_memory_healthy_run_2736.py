@@ -18,7 +18,6 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.config import resolve_extra_intake_roots
 from athenaeum.librarian import (
     ZERO_YIELD_PREFIX,
@@ -176,7 +175,7 @@ class TestIntakeRootSurvivesRetire:
 
 
 class TestD3Message:
-    def _d3(self, tmp_path: Path, content_reader) -> object:
+    def _d3(self, tmp_path: Path, content_reader, open_test_store) -> object:
         from athenaeum.delta import compute_affected_clusters
         from athenaeum.librarian import discover_auto_memory_files
 
@@ -188,7 +187,7 @@ class TestD3Message:
         (root / "athenaeum.yaml").write_text(
             "recall:\n  extra_intake_roots:\n    - raw/auto-memory\n"
         )
-        files = discover_auto_memory_files(storage.as_store(root), reader=content_reader)
+        files = discover_auto_memory_files(open_test_store(root), reader=content_reader)
         prior = [
             {"cluster_id": "a", "member_paths": ["alpha/project_x.md"], "centroid_score": 1.0}
         ]
@@ -197,7 +196,7 @@ class TestD3Message:
             prior,
             files,
             indexed_roots=resolve_extra_intake_roots(root),
-            cache_dir=root / ".cache-none",
+            cache_dir=tmp_path / "cache-none",
             threshold=0.55,
             max_affected_clusters=8,
             max_affected_members=200,
@@ -209,6 +208,7 @@ class TestD3Message:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
         content_reader,
+        open_test_store,
     ) -> None:
         real = importlib.util.find_spec
         monkeypatch.setattr(
@@ -217,9 +217,8 @@ class TestD3Message:
             lambda name, *a, **k: None if name == "chromadb" else real(name, *a, **k),
         )
         caplog.set_level(logging.WARNING)
-        assert (
-            self._d3(tmp_path, content_reader=content_reader) is None
-        )  # still falls back to a full compile
+        d3 = self._d3(tmp_path, content_reader=content_reader, open_test_store=open_test_store)
+        assert d3 is None  # still falls back to a full compile
         assert not any("(D3)" in m for m in _messages(caplog))
 
     def test_still_warns_with_vector_backend(
@@ -228,6 +227,7 @@ class TestD3Message:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
         content_reader,
+        open_test_store,
     ) -> None:
         real = importlib.util.find_spec
         monkeypatch.setattr(
@@ -236,5 +236,6 @@ class TestD3Message:
             lambda name, *a, **k: object() if name == "chromadb" else real(name, *a, **k),
         )
         caplog.set_level(logging.WARNING)
-        assert self._d3(tmp_path, content_reader=content_reader) is None
+        d3 = self._d3(tmp_path, content_reader=content_reader, open_test_store=open_test_store)
+        assert d3 is None
         assert any("(D3)" in m for m in _messages(caplog))

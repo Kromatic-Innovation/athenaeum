@@ -32,7 +32,6 @@ from athenaeum.clusters import (
     PairReuse,
     cluster_auto_memory_files,
 )
-from athenaeum.storage import as_store, resolve_store_arg
 from athenaeum.wiki_dedupe import (
     WIKI_EMBED_CACHE_NAME,
     _page_embed_key,
@@ -88,11 +87,11 @@ def _embed(files, provider, cache_dir, **kw):
 
 class TestWikiEmbeddingCache:
     def test_uncached_pass_embeds_every_page_every_run(
-        self, big_wiki: Path, content_reader
+        self, big_wiki: Path, content_reader, open_test_store
     ) -> None:
         """Lead 1 (verified): with no cache, two runs each embed all pages."""
         files = discover_wiki_dedupe_candidates(
-            resolve_store_arg(big_wiki, "wiki_root").store, reader=content_reader
+            open_test_store.for_directory(big_wiki).store, reader=content_reader
         )
         assert len(files) == N_PAGES
         provider = CountingProvider()
@@ -101,11 +100,11 @@ class TestWikiEmbeddingCache:
         assert len(provider.texts) == 2 * N_PAGES
 
     def test_second_run_embeds_nothing_and_five_changes_embed_five(
-        self, big_wiki: Path, tmp_path: Path, content_reader
+        self, big_wiki: Path, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         cache = tmp_path / "cache"
         files = discover_wiki_dedupe_candidates(
-            resolve_store_arg(big_wiki, "wiki_root").store, reader=content_reader
+            open_test_store.for_directory(big_wiki).store, reader=content_reader
         )
         provider = CountingProvider()
 
@@ -127,7 +126,7 @@ class TestWikiEmbeddingCache:
             _write_page(big_wiki, i, body=f"Rewritten body {i} with new content.")
         try:
             files = discover_wiki_dedupe_candidates(
-                resolve_store_arg(big_wiki, "wiki_root").store, reader=content_reader
+                open_test_store.for_directory(big_wiki).store, reader=content_reader
             )
             third, _ = _embed(files, provider, cache)
         finally:
@@ -146,16 +145,18 @@ class TestWikiEmbeddingCache:
         assert base != _page_embed_key("text", "emb-a", 450)
         assert base != _page_embed_key("text!", "emb-a", 900)
 
-    def test_embedder_change_re_embeds(self, tmp_path: Path, content_reader) -> None:
+    def test_embedder_change_re_embeds(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(5):
             _write_page(wiki, i)
         files = discover_wiki_dedupe_candidates(
-            resolve_store_arg(wiki, "wiki_root").store, reader=content_reader
+            open_test_store.for_directory(wiki).store, reader=content_reader
         )
         provider = CountingProvider()
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store root
         _resolve_wiki_embeddings(
             files, embedding_provider=provider, cache_dir=cache, embedder_id="m1"
         )
@@ -165,16 +166,18 @@ class TestWikiEmbeddingCache:
         )
         assert len(provider.texts) == 5
 
-    def test_pages_that_no_longer_exist_are_evicted(self, tmp_path: Path, content_reader) -> None:
+    def test_pages_that_no_longer_exist_are_evicted(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(6):
             _write_page(wiki, i)
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store root
         provider = CountingProvider()
         _embed(
             discover_wiki_dedupe_candidates(
-                resolve_store_arg(wiki, "wiki_root").store, reader=content_reader
+                open_test_store.for_directory(wiki).store, reader=content_reader
             ),
             provider,
             cache,
@@ -183,7 +186,7 @@ class TestWikiEmbeddingCache:
         (wiki / "page-00004.md").unlink()
         _embed(
             discover_wiki_dedupe_candidates(
-                resolve_store_arg(wiki, "wiki_root").store, reader=content_reader
+                open_test_store.for_directory(wiki).store, reader=content_reader
             ),
             provider,
             cache,
@@ -192,15 +195,17 @@ class TestWikiEmbeddingCache:
             paths = sorted(Path(r[0]).name for r in conn.execute("SELECT path FROM page_vec_v2"))
         assert paths == ["page-00000.md", "page-00001.md", "page-00003.md", "page-00005.md"]
 
-    def test_fallback_vectors_are_never_cached(self, tmp_path: Path, content_reader) -> None:
+    def test_fallback_vectors_are_never_cached(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(4):
             _write_page(wiki, i)
         files = discover_wiki_dedupe_candidates(
-            resolve_store_arg(wiki, "wiki_root").store, reader=content_reader
+            open_test_store.for_directory(wiki).store, reader=content_reader
         )
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store root
 
         def down(_texts: list[str]) -> None:
             return None
@@ -217,32 +222,34 @@ class TestWikiEmbeddingCache:
         assert set(sources.values()) == {EMBEDDER_CHROMADB_DEFAULT}
         assert len(provider.texts) == 4
 
-    def test_no_cache_dir_means_no_cache_file(self, tmp_path: Path, content_reader) -> None:
+    def test_no_cache_dir_means_no_cache_file(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         _write_page(wiki, 0)
         _resolve_wiki_embeddings(
             discover_wiki_dedupe_candidates(
-                resolve_store_arg(wiki, "wiki_root").store, reader=content_reader
+                open_test_store.for_directory(wiki).store, reader=content_reader
             ),
             embedding_provider=CountingProvider(),
         )
         assert not list(tmp_path.rglob(WIKI_EMBED_CACHE_NAME))
 
     def test_corrupt_cache_degrades_to_embedding_everything(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(3):
             _write_page(wiki, i)
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store root
         cache.mkdir()
         (cache / WIKI_EMBED_CACHE_NAME).write_bytes(b"not a sqlite database at all")
         provider = CountingProvider()
         vectors, sources = _embed(
             discover_wiki_dedupe_candidates(
-                resolve_store_arg(wiki, "wiki_root").store, reader=content_reader
+                open_test_store.for_directory(wiki).store, reader=content_reader
             ),
             provider,
             cache,
@@ -250,16 +257,18 @@ class TestWikiEmbeddingCache:
         assert len(vectors) == 3 and len(provider.texts) == 3
         assert set(sources.values()) == {EMBEDDER_CHROMADB_DEFAULT}
 
-    def test_corrupt_cache_is_moved_aside_and_rebuilt(self, tmp_path: Path, content_reader) -> None:
+    def test_corrupt_cache_is_moved_aside_and_rebuilt(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(3):
             _write_page(wiki, i)
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store root
         cache.mkdir()
         (cache / WIKI_EMBED_CACHE_NAME).write_bytes(b"not a sqlite database at all")
         files = discover_wiki_dedupe_candidates(
-            resolve_store_arg(wiki, "wiki_root").store, reader=content_reader
+            open_test_store.for_directory(wiki).store, reader=content_reader
         )
         provider = CountingProvider()
         _embed(files, provider, cache)
@@ -271,7 +280,7 @@ class TestWikiEmbeddingCache:
         assert provider.texts == []
 
     def test_two_roots_sharing_a_cache_dir_do_not_evict_each_other(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         cache = tmp_path / "cache"
         roots = []
@@ -285,7 +294,7 @@ class TestWikiEmbeddingCache:
         for wiki in roots:
             _embed(
                 discover_wiki_dedupe_candidates(
-                    resolve_store_arg(wiki, "wiki_root").store, reader=content_reader
+                    open_test_store.for_directory(wiki).store, reader=content_reader
                 ),
                 provider,
                 cache,
@@ -296,7 +305,7 @@ class TestWikiEmbeddingCache:
         for wiki in (*roots, *roots):
             _embed(
                 discover_wiki_dedupe_candidates(
-                    resolve_store_arg(wiki, "wiki_root").store, reader=content_reader
+                    open_test_store.for_directory(wiki).store, reader=content_reader
                 ),
                 provider,
                 cache,
@@ -306,7 +315,7 @@ class TestWikiEmbeddingCache:
         (roots[0] / "page-00000.md").unlink()
         _embed(
             discover_wiki_dedupe_candidates(
-                resolve_store_arg(roots[0], "wiki_root").store, reader=content_reader
+                open_test_store.for_directory(roots[0]).store, reader=content_reader
             ),
             provider,
             cache,
@@ -315,7 +324,7 @@ class TestWikiEmbeddingCache:
             counts = dict(conn.execute("SELECT root, COUNT(*) FROM page_vec_v2 GROUP BY root"))
         assert sorted(counts.values()) == [3, 4]
 
-    def test_dry_run_does_not_create_the_cache(self, tmp_path: Path) -> None:
+    def test_dry_run_does_not_create_the_cache(self, tmp_path: Path, open_test_store) -> None:
         root = tmp_path / "knowledge"
         wiki = root / "wiki"
         wiki.mkdir(parents=True)
@@ -325,16 +334,26 @@ class TestWikiEmbeddingCache:
         provider = CountingProvider()
         cfg = {"librarian": {}}
         wiki_dedupe.propose_wiki_page_merges(
-            as_store(root), config=cfg, embedding_provider=provider, dry_run=True, cache_dir=cache
+            open_test_store(root),
+            config=cfg,
+            embedding_provider=provider,
+            dry_run=True,
+            cache_dir=cache,
         )
         assert provider.texts, "the pass must have run and embedded"
         assert not cache.exists()
         wiki_dedupe.propose_wiki_page_merges(
-            as_store(root), config=cfg, embedding_provider=provider, dry_run=False, cache_dir=cache
+            open_test_store(root),
+            config=cfg,
+            embedding_provider=provider,
+            dry_run=False,
+            cache_dir=cache,
         )
         assert (cache / WIKI_EMBED_CACHE_NAME).is_file()
 
-    def test_chunking_change_re_embeds(self, tmp_path: Path, monkeypatch, content_reader) -> None:
+    def test_chunking_change_re_embeds(
+        self, tmp_path: Path, monkeypatch, content_reader, open_test_store
+    ) -> None:
         """A change to the chunking parameter invalidates every entry, end to end
         (the key test above pins the hash; this pins that the resolver uses it)."""
         wiki = tmp_path / "wiki"
@@ -342,10 +361,10 @@ class TestWikiEmbeddingCache:
         for i in range(5):
             _write_page(wiki, i)
         files = discover_wiki_dedupe_candidates(
-            resolve_store_arg(wiki, "wiki_root").store, reader=content_reader
+            open_test_store.for_directory(wiki).store, reader=content_reader
         )
         provider = CountingProvider()
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store root
         _embed(files, provider, cache)
         assert len(provider.texts) == 5
         provider.texts.clear()
@@ -355,7 +374,9 @@ class TestWikiEmbeddingCache:
         _embed(files, provider, cache)
         assert len(provider.texts) == 5
 
-    def test_dry_run_leaves_an_existing_cache_untouched(self, tmp_path: Path) -> None:
+    def test_dry_run_leaves_an_existing_cache_untouched(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         """A dry run neither reads, writes nor evicts an already-populated cache,
         even when pages were edited or removed since it was filled."""
         root = tmp_path / "knowledge"
@@ -367,7 +388,11 @@ class TestWikiEmbeddingCache:
         provider = CountingProvider()
         cfg = {"librarian": {}}
         wiki_dedupe.propose_wiki_page_merges(
-            as_store(root), config=cfg, embedding_provider=provider, dry_run=False, cache_dir=cache
+            open_test_store(root),
+            config=cfg,
+            embedding_provider=provider,
+            dry_run=False,
+            cache_dir=cache,
         )
         db = cache / WIKI_EMBED_CACHE_NAME
         assert db.is_file()
@@ -377,31 +402,37 @@ class TestWikiEmbeddingCache:
         (wiki / "page-00003.md").unlink()
         provider.texts.clear()
         wiki_dedupe.propose_wiki_page_merges(
-            as_store(root), config=cfg, embedding_provider=provider, dry_run=True, cache_dir=cache
+            open_test_store(root),
+            config=cfg,
+            embedding_provider=provider,
+            dry_run=True,
+            cache_dir=cache,
         )
         assert provider.texts, "the dry run must have embedded, not read the cache"
         assert db.read_bytes() == before
         with sqlite3.connect(db) as conn:
             assert conn.execute("SELECT COUNT(*) FROM page_vec_v2").fetchone()[0] == 4
 
-    def test_clusters_identical_with_and_without_cache(self, tmp_path: Path) -> None:
+    def test_clusters_identical_with_and_without_cache(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         for i in range(8):
             _write_page(wiki, i, body=f"shared body {i % 3}")
         provider = CountingProvider()
         plain = wiki_dedupe.find_wiki_page_clusters(
-            resolve_store_arg(wiki, "wiki_root").store, threshold=0.9, embedding_provider=provider
+            open_test_store.for_directory(wiki).store, threshold=0.9, embedding_provider=provider
         )
         cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store: athenaeum#3486
         cold = wiki_dedupe.find_wiki_page_clusters(
-            resolve_store_arg(wiki, "wiki_root").store,
+            open_test_store.for_directory(wiki).store,
             threshold=0.9,
             embedding_provider=provider,
             cache_dir=cache,
         )
         warm = wiki_dedupe.find_wiki_page_clusters(
-            resolve_store_arg(wiki, "wiki_root").store,
+            open_test_store.for_directory(wiki).store,
             threshold=0.9,
             embedding_provider=provider,
             cache_dir=cache,
@@ -587,7 +618,7 @@ class CosineSpy:
 
 
 def test_five_changed_pages_on_a_5000_page_store_compare_only_pairs_with_a_changed_page(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, open_test_store
 ) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
@@ -602,7 +633,7 @@ def test_five_changed_pages_on_a_5000_page_store_compare_only_pairs_with_a_chang
     # results a full pass would have stored (a clique per family; computing them
     # for real is 12.5M cosine calls, which the small tests below cover instead).
     files = discover_wiki_dedupe_candidates(
-        resolve_store_arg(wiki, "wiki_root").store, reader=content_reader
+        open_test_store.for_directory(wiki).store, reader=content_reader
     )
     assert len(files) == PAIR_N_PAGES
     keys: dict[str, str] = {}
@@ -620,7 +651,7 @@ def test_five_changed_pages_on_a_5000_page_store_compare_only_pairs_with_a_chang
 
     def run(out: dict[str, list[float]] | None = None) -> list[Any]:
         return find_wiki_page_clusters(
-            resolve_store_arg(wiki, "wiki_root").store,
+            open_test_store.for_directory(wiki).store,
             threshold=0.99,
             embedding_provider=provider,
             cache_dir=cache,
@@ -661,7 +692,9 @@ def _pair_shape(clusters: list[Any]) -> list[Any]:
     )
 
 
-def test_incremental_clusters_equal_full_clusters_across_edits(tmp_path: Path) -> None:
+def test_incremental_clusters_equal_full_clusters_across_edits(
+    tmp_path: Path, open_test_store
+) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
     n = 90
@@ -672,13 +705,13 @@ def test_incremental_clusters_equal_full_clusters_across_edits(tmp_path: Path) -
 
     def both(threshold: float = 0.995) -> tuple[list[Any], list[Any]]:
         inc = find_wiki_page_clusters(
-            resolve_store_arg(wiki, "wiki_root").store,
+            open_test_store.for_directory(wiki).store,
             threshold=threshold,
             embedding_provider=provider,
             cache_dir=cache,
         )
         full = find_wiki_page_clusters(
-            resolve_store_arg(wiki, "wiki_root").store,
+            open_test_store.for_directory(wiki).store,
             threshold=threshold,
             embedding_provider=provider,
         )
@@ -707,7 +740,7 @@ def test_incremental_clusters_equal_full_clusters_across_edits(tmp_path: Path) -
 
 
 def test_changed_threshold_discards_stored_pairs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
 ) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
@@ -716,7 +749,7 @@ def test_changed_threshold_discards_stored_pairs(
     cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store: athenaeum#3486
     provider = FamilyProvider(jitter=0.004)
     find_wiki_page_clusters(
-        resolve_store_arg(wiki, "wiki_root").store,
+        open_test_store.for_directory(wiki).store,
         threshold=0.995,
         embedding_provider=provider,
         cache_dir=cache,
@@ -727,7 +760,7 @@ def test_changed_threshold_discards_stored_pairs(
     spy = CosineSpy(real)
     monkeypatch.setattr(clusters, "cosine", spy)
     find_wiki_page_clusters(
-        resolve_store_arg(wiki, "wiki_root").store,
+        open_test_store.for_directory(wiki).store,
         threshold=0.5,
         embedding_provider=provider,
         cache_dir=cache,
@@ -735,14 +768,14 @@ def test_changed_threshold_discards_stored_pairs(
     assert spy.count >= 20 * 19 // 2
 
 
-def test_fallback_embeddings_are_never_reused(tmp_path: Path) -> None:
+def test_fallback_embeddings_are_never_reused(tmp_path: Path, open_test_store) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
     for i in range(6):
         _pair_write(wiki, i, f"fam{i % 2} v{i} text")
     cache = tmp_path.with_name(tmp_path.name + "-cache")  # outside the store: athenaeum#3486
     find_wiki_page_clusters(
-        resolve_store_arg(wiki, "wiki_root").store,
+        open_test_store.for_directory(wiki).store,
         threshold=0.9,
         embedding_provider=lambda texts: None,
         cache_dir=cache,
@@ -756,13 +789,15 @@ def test_fallback_embeddings_are_never_reused(tmp_path: Path) -> None:
         conn.close()
 
 
-def test_dry_run_style_call_without_cache_dir_writes_nothing(tmp_path: Path) -> None:
+def test_dry_run_style_call_without_cache_dir_writes_nothing(
+    tmp_path: Path, open_test_store
+) -> None:
     wiki = tmp_path / "wiki"
     wiki.mkdir()
     for i in range(4):
         _pair_write(wiki, i, f"fam0 v{i} text")
     find_wiki_page_clusters(
-        resolve_store_arg(wiki, "wiki_root").store,
+        open_test_store.for_directory(wiki).store,
         threshold=0.9,
         embedding_provider=FamilyProvider(),
     )

@@ -101,7 +101,7 @@ def test_mcp_act_gate_reads_the_knowledge_root(
 
 
 def test_retire_plan_off_corpus_root_is_the_knowledge_roots(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: storage.StorageFacade
 ) -> None:
     from athenaeum import retire_targets
 
@@ -115,6 +115,6 @@ def test_retire_plan_off_corpus_root_is_the_knowledge_roots(
     (tmp_path / "wiki").mkdir()
     (tmp_path / "raw").mkdir()
 
-    retire_targets.plan_retirement(storage.as_store(tmp_path), ["no-such-uid"], None)
+    retire_targets.plan_retirement(store, ["no-such-uid"], None)
 
     assert seen == [tmp_path]
