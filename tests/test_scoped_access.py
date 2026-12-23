@@ -21,7 +21,22 @@ from athenaeum.models import (
     parse_audience,
     parse_audience_index_string,
 )
-from athenaeum.storage import as_store
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 
 class TestAudienceHelpers:
@@ -135,11 +150,11 @@ def test_recall_does_not_filter_on_access_or_audience_tags(
         (wiki / f"{slug}.md").write_text(
             f"---\nname: {slug.title()} Project\n{tags}---\n\nproject body {slug}.\n"
         )
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     if backend_name != "keyword":
         from athenaeum.search import get_backend
 
-        get_backend(backend_name).build_index(as_store(wiki.parent), cache)
+        get_backend(backend_name).build_index(_real_store(wiki.parent), cache)
     out = recall_search(wiki, "project", 10, search_backend=backend_name, cache_dir=cache)
     for slug in ("Ops", "Secret", "Home", "Open", "Plain"):
         assert f"{slug} Project" in out

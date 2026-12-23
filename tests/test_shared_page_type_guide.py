@@ -23,12 +23,27 @@ from athenaeum.mcp_server import recall_search
 from athenaeum.search import get_backend
 from athenaeum.storage import (
     ReadOnlySurfaceError,
-    as_store,
     open_store,
     resolve_indexed_surfaces,
     route_for,
 )
 from athenaeum.storage.filestore import StoreKey
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 REPO = Path(__file__).resolve().parent.parent
 GUIDE = REPO / "docs" / "guides" / "shared-page-type.md"
@@ -63,9 +78,9 @@ def test_guide_blocks_equal_the_fixtures() -> None:
 
 
 def _recall(kr: Path, config: dict[str, Any], query: str) -> str:
-    cache = kr / "cache"
+    cache = kr.with_name(kr.name + "-cache")
     surfaces = resolve_indexed_surfaces(kr, config)
-    get_backend("fts5").build_index(as_store(kr), cache, indexed_roots=surfaces, config=config)
+    get_backend("fts5").build_index(_real_store(kr), cache, indexed_roots=surfaces, config=config)
     return recall_search(
         kr / "wiki", query, top_k=5, search_backend="fts5",
         cache_dir=cache, indexed_roots=[*surfaces], config=config,
@@ -128,7 +143,8 @@ def test_two_installs_from_the_guide(tmp_path: Path) -> None:
     _git(surface, "commit", "-q", "-m", "second recipe")
     _git(surface, "push", "-q")
     assert "Quince Tart" not in _recall(two, reader_cfg, "quincetart")
-    librarian.reindex(two, config=reader_cfg, cache_dir=two / "cache", backend="fts5")
+    reader_cache = two.with_name(two.name + "-cache")
+    librarian.reindex(two, config=reader_cfg, cache_dir=reader_cache, backend="fts5")
     assert "Quince Tart" in _recall(two, reader_cfg, "quincetart")
 
     # A write on install 2 is refused, by the local flag...

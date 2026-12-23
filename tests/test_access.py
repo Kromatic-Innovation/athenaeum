@@ -13,7 +13,22 @@ import yaml
 
 from athenaeum import access, store_rights
 from athenaeum.access import can
-from athenaeum.storage import as_store
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 ISS = "https://git.example.net"
 OWNER = (ISS, "owner")
@@ -53,7 +68,7 @@ def _setup(tmp_path: Path, declaration: Any | None) -> tuple[Path, dict[str, Any
 def _can(
     p: Any, right: str, root: Path, config: dict[str, Any], loc: str = "wiki-markdown-embedded"
 ) -> bool:
-    return can(p, loc, right, config=config, store=as_store(root))
+    return can(p, loc, right, config=config, store=_real_store(root))
 
 
 def _rights(p: Any, root: Path, config: dict[str, Any]) -> set[str]:

@@ -32,7 +32,6 @@ from athenaeum.pending_merges import (
     write_pending_merge,
 )
 from athenaeum.request_context import RequestContext, acting_as
-from athenaeum.storage import as_store
 from athenaeum.unfold import unfold_page
 from tests.conftest import init_git_repo
 
@@ -255,7 +254,7 @@ def test_a_rejected_merge_archives_without_its_draft_body(tmp_path: Path) -> Non
     store, root, wiki = _store(tmp_path, "git")
     merges, pm_id = _proposal(store, wiki)
     assert resolve_merge(merges, pm_id, "reject", "not the same", store=store)["ok"]
-    assert ingest_resolved_merges(merges, store=as_store(merges.parent.parent)) == 1
+    assert ingest_resolved_merges(merges, store=store) == 1
     archive = (wiki / "_pending_merges_archive.md").read_text(encoding="utf-8")
     assert "DRAFT-BODY-PROPOSAL" not in archive
     assert "**Draft**:" not in archive
@@ -282,7 +281,7 @@ def test_a_stale_merge_block_archives_without_its_draft_body(tmp_path: Path) -> 
     _archive_stale_merge_block(
         merges,
         block,
-        store=as_store(merges.parent.parent),
+        store=store,
         remaining_blocks=[],
         reason="source tombstoned",
     )

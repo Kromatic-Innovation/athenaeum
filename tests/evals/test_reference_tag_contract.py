@@ -27,7 +27,6 @@ from typing import Any
 
 import pytest
 
-from athenaeum.storage import as_store
 from tests.evals import rollout
 from tests.evals.corpus import _TAG_LINE_RE, Observation, build_corpus
 from tests.evals.north_star_report import grade_correctness, tag_followed
@@ -43,6 +42,22 @@ from tests.evals.rollout import (
     build_native_argv,
     build_pull_argv,
 )
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 CORPUS_SCALE = "core"
 _CORPUS = build_corpus(scale=CORPUS_SCALE)
@@ -377,8 +392,8 @@ def test_the_tags_recall_alone_cannot_deliver_split_into_two_mechanisms(tmp_path
     from athenaeum.search import get_backend
 
     wiki_root = _CORPUS.materialize(tmp_path)
-    cache_dir = tmp_path / "cache"
-    get_backend("fts5").build_index(as_store(wiki_root.parent), cache_dir)
+    cache_dir = tmp_path.with_name(tmp_path.name + "-cache")
+    get_backend("fts5").build_index(_real_store(wiki_root.parent), cache_dir)
 
     truncated: dict[str, int] = {}
     unretrieved: dict[str, int] = {}

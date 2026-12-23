@@ -21,7 +21,8 @@ import yaml
 from athenaeum import pii
 from athenaeum._cmd_query import cmd_recall
 from athenaeum.search import get_backend
-from athenaeum.storage import as_store, load_config, resolve_indexed_surfaces
+from athenaeum.storage import load_config, resolve_indexed_surfaces
+from tests.store_support import scratch_store
 
 # The default output for the fixture query below, captured from the code as it
 # stood before ``--json`` existed. Tabs are literal.
@@ -58,6 +59,11 @@ def _write_contact(k: Path, filename: str, uid: str, email: str) -> None:
     )
 
 
+def _cache_dir(root: Path) -> Path:
+    """The index cache, beside the store root: a real store refuses one inside it."""
+    return root.with_name(root.name + "-cache")
+
+
 @pytest.fixture
 def knowledge(tmp_path: Path) -> Path:
     k = tmp_path / "knowledge"
@@ -83,12 +89,13 @@ def knowledge(tmp_path: Path) -> Path:
     intake.mkdir(parents=True)
     (intake / "mem.md").write_text("---\nname: Mem\n---\n\nRaw zephyr memory intake.\n", "utf-8")
     cfg = load_config(k)
-    get_backend("fts5").build_index(
-        as_store(wiki.parent),
-        k / ".cache",
-        indexed_roots=resolve_indexed_surfaces(k, cfg),
-        config=cfg,
-    )
+    with scratch_store(k) as build_store:
+        get_backend("fts5").build_index(
+            build_store,
+            _cache_dir(k),
+            indexed_roots=resolve_indexed_surfaces(k, cfg),
+            config=cfg,
+        )
     return k
 
 
@@ -97,7 +104,7 @@ def _args(knowledge: Path, query: str, **kw: object) -> argparse.Namespace:
         path=knowledge,
         query=query,
         top_k=5,
-        cache_dir=knowledge / ".cache",
+        cache_dir=_cache_dir(knowledge),
         backend="fts5",
         audience=kw.get("audience"),
         as_of=None,

@@ -18,10 +18,26 @@ from typing import Any
 import pytest
 
 from athenaeum.request_context import Caller, RequestContext, acting_as
-from athenaeum.storage import as_store, local
+from athenaeum.storage import local
 from athenaeum.storage.screen import ScreeningError
 from tests.storage.facade_support import _store_locations, facade  # noqa: F401
 from tests.storage.test_screening import NOTE, ROUTED, SentinelClassifier, config
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "athenaeum"
 
@@ -194,7 +210,7 @@ def test_index_holds_no_revealed_value(tmp_path: Path) -> None:
     cache = tmp_path / "cache"
     with acting_as(ALICE):
         assert ROUTED in store.vault.resolve(text)  # a delivery edge that reveals
-        search.build_fts5_index(as_store(wiki.parent), cache, incremental=False)
+        search.build_fts5_index(_real_store(wiki.parent), cache, incremental=False)
     index_bytes = b"".join(p.read_bytes() for p in cache.rglob("*") if p.is_file())
     assert ROUTED.encode() not in index_bytes
     assert b"sensitive:pii:" in index_bytes
@@ -219,8 +235,8 @@ def test_index_and_embeddings_hold_no_revealed_value(
 
     with acting_as(ALICE):
         assert ROUTED in store.vault.resolve(text)  # a delivery edge that reveals
-        search.build_fts5_index(as_store(wiki.parent), cache, incremental=False)
-        search.build_vector_index(as_store(wiki.parent), cache, incremental=False)
+        search.build_fts5_index(_real_store(wiki.parent), cache, incremental=False)
+        search.build_vector_index(_real_store(wiki.parent), cache, incremental=False)
         assert ROUTED in store.vault.resolve(text)
 
     index_bytes = b"".join(p.read_bytes() for p in cache.rglob("*") if p.is_file())

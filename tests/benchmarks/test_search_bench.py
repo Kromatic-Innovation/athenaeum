@@ -25,13 +25,27 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum.storage import as_store
-
 pytest_benchmark = pytest.importorskip("pytest_benchmark")
 
 from athenaeum.search import FTS5Backend, KeywordBackend, VectorBackend  # noqa: E402
 
 from .conftest import BENCH_QUERIES  # noqa: E402
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 # ---------------------------------------------------------------------------
 # Baselines (milliseconds, p95 across BENCH_QUERIES on the synthetic wiki).
@@ -81,11 +95,11 @@ def _assert_within_budget(name: str, p95_ms: float) -> None:
 def test_keyword_p95(benchmark, bench_wiki: Path, bench_cache: Path) -> None:
     """KeywordBackend scan-on-query p95 < 1.2x baseline."""
     backend = KeywordBackend()
-    backend.build_index(as_store(bench_wiki.parent), bench_cache)  # no-op, included for parity
+    backend.build_index(_real_store(bench_wiki.parent), bench_cache)  # no-op, included for parity
 
     def run() -> None:
         for q in BENCH_QUERIES:
-            backend.query(q, bench_cache, n=5, wiki_store=as_store(bench_wiki.parent))
+            backend.query(q, bench_cache, n=5, wiki_store=_real_store(bench_wiki.parent))
 
     benchmark(run)
     _assert_within_budget("keyword", _p95_ms(benchmark))
@@ -95,7 +109,7 @@ def test_keyword_p95(benchmark, bench_wiki: Path, bench_cache: Path) -> None:
 def test_fts5_p95(benchmark, bench_wiki: Path, bench_cache: Path) -> None:
     """FTS5Backend indexed-query p95 < 1.2x baseline."""
     backend = FTS5Backend()
-    backend.build_index(as_store(bench_wiki.parent), bench_cache)
+    backend.build_index(_real_store(bench_wiki.parent), bench_cache)
 
     def run() -> None:
         for q in BENCH_QUERIES:
@@ -122,7 +136,7 @@ def test_vector_p95(benchmark, bench_wiki: Path, bench_cache: Path) -> None:
 
     pytest.importorskip("chromadb")
     backend = VectorBackend()
-    backend.build_index(as_store(bench_wiki.parent), bench_cache)
+    backend.build_index(_real_store(bench_wiki.parent), bench_cache)
 
     def run() -> None:
         for q in BENCH_QUERIES:

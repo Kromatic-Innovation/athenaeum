@@ -50,7 +50,7 @@ from athenaeum.pii import (
 )
 from athenaeum.schemas import PersonWiki, validate_wiki_meta
 from athenaeum.search import FTS5Backend, KeywordBackend
-from athenaeum.storage import BackendKeyError, as_store, surface_root_for_class
+from athenaeum.storage import BackendKeyError, surface_root_for_class
 from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
 from tests.fixtures.phone_2027_fixtures import FALSE_POSITIVES, STILL_MATCHES
 from tests.fixtures.phone_2031_fixtures import (
@@ -59,6 +59,22 @@ from tests.fixtures.phone_2031_fixtures import (
 from tests.fixtures.phone_2031_fixtures import (
     STILL_MATCHES as STILL_MATCHES_2031,
 )
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 
 def _store(root: Path) -> Any:
@@ -141,9 +157,9 @@ class TestExcludedSurfaceFailsClosed:
 
     def test_excluded_from_fts5_build_and_query(self, tmp_path: Path) -> None:
         knowledge_root, wiki_root, _contacts_root = self._build_knowledge(tmp_path)
-        cache_dir = tmp_path / "cache"
+        cache_dir = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(wiki_root.parent), cache_dir)
+        backend.build_index(_real_store(wiki_root.parent), cache_dir)
         hits = backend.query("alice", cache_dir, n=10)
         # The contacts-surface page was never scanned, so it can't be a hit —
         # only the public wiki page (which also happens to mention "Alice"
@@ -152,7 +168,7 @@ class TestExcludedSurfaceFailsClosed:
         # Direct proof the excluded root was never part of the scanned set.
         from athenaeum.search import _scan_indexed_records
 
-        scanned = {name for name, *_ in _scan_indexed_records(as_store(wiki_root.parent), None)}
+        scanned = {name for name, *_ in _scan_indexed_records(_real_store(wiki_root.parent), None)}
         assert "alice-public.md" in scanned
         assert not any("alice-contact" in n for n in scanned)
 
@@ -161,9 +177,9 @@ class TestExcludedSurfaceFailsClosed:
         from athenaeum.search import VectorBackend
 
         knowledge_root, wiki_root, _contacts_root = self._build_knowledge(tmp_path)
-        cache_dir = tmp_path / "cache"
+        cache_dir = tmp_path.with_name(tmp_path.name + "-cache")
         backend = VectorBackend()
-        count = backend.build_index(as_store(wiki_root.parent), cache_dir)
+        count = backend.build_index(_real_store(wiki_root.parent), cache_dir)
         assert count == 1  # only alice-public.md — the excluded page never scanned
         hits = backend.query("alice contact phone email", cache_dir, n=10)
         assert all("alice-contact" not in doc_id for doc_id, _name, _dist in hits)
@@ -172,7 +188,10 @@ class TestExcludedSurfaceFailsClosed:
         knowledge_root, wiki_root, _contacts_root = self._build_knowledge(tmp_path)
         backend = KeywordBackend()
         hits = backend.query(
-            "alice contact phone email", Path("unused"), wiki_store=as_store(wiki_root.parent), n=10
+            "alice contact phone email",
+            Path("unused"),
+            wiki_store=_real_store(wiki_root.parent),
+            n=10,
         )
         assert all("alice-contact" not in fname for fname, _name, _score in hits)
 
@@ -230,16 +249,16 @@ class TestPiiFlagBeltAndSuspenders:
             extra="pii: true\n",
         )
         _write_page(wiki_root, "carol.md", page_type="person", name="Carol", body="Carol notes.")
-        cache_dir = tmp_path / "cache"
+        cache_dir = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        count = backend.build_index(as_store(wiki_root.parent), cache_dir)
+        count = backend.build_index(_real_store(wiki_root.parent), cache_dir)
         assert count == 1
         # The pii filter lives in the real index-build scan
         # (_scan_indexed_records), not at the filesystem level — confirm via
         # the actual indexed record scan.
         from athenaeum.search import _scan_indexed_records
 
-        recs = list(_scan_indexed_records(as_store(wiki_root.parent), None))
+        recs = list(_scan_indexed_records(_real_store(wiki_root.parent), None))
         names = {n for n, _p, _h, _t, _m, _s in recs}
         assert "bob.md" not in names
         assert "carol.md" in names
@@ -256,7 +275,9 @@ class TestPiiFlagBeltAndSuspenders:
             extra="pii: true\n",
         )
         backend = KeywordBackend()
-        hits = backend.query("XYZZY", Path("unused"), wiki_store=as_store(wiki_root.parent), n=10)
+        hits = backend.query(
+            "XYZZY", Path("unused"), wiki_store=_real_store(wiki_root.parent), n=10
+        )
         assert hits == []
 
     def test_flagged_page_excluded_from_merge_candidates(

@@ -36,7 +36,22 @@ import pytest
 from athenaeum.mcp_server import recall_search
 from athenaeum.models import parse_frontmatter
 from athenaeum.search import build_fts5_index
-from athenaeum.storage import as_store
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 
 def _write_standup(wiki_root: Path, *, tags_block: str) -> Path:
@@ -57,7 +72,7 @@ def _write_standup(wiki_root: Path, *, tags_block: str) -> Path:
 @pytest.fixture
 def corpus(tmp_path: Path) -> tuple[Path, Path]:
     wiki = tmp_path / "wiki"
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     cache.mkdir()
     return wiki, cache
 
@@ -79,7 +94,7 @@ class TestTimeShapedTagDoesNotCrash:
     def test_fts5_path_does_not_crash(self, corpus: tuple[Path, Path]) -> None:
         wiki, cache = corpus
         _write_standup(wiki, tags_block=self.TAGS_BLOCK)
-        build_fts5_index(as_store(wiki.parent), cache)
+        build_fts5_index(_real_store(wiki.parent), cache)
 
         result = recall_search(
             wiki, "what time is standup?", search_backend="fts5", cache_dir=cache
@@ -135,7 +150,7 @@ class TestOtherYamlAmbiguousScalars:
         assert isinstance(meta["tags"][0], expected_type)
         assert not isinstance(meta["tags"][0], str)
 
-        build_fts5_index(as_store(wiki.parent), cache)
+        build_fts5_index(_real_store(wiki.parent), cache)
         result = recall_search(
             wiki, "what time is standup?", search_backend="fts5", cache_dir=cache
         )
@@ -151,7 +166,7 @@ class TestAllStringTagsUnaffected:
     def test_string_only_tags_render_unchanged(self, corpus: tuple[Path, Path]) -> None:
         wiki, cache = corpus
         _write_standup(wiki, tags_block="tags:\n  - standup\n  - meeting\n")
-        build_fts5_index(as_store(wiki.parent), cache)
+        build_fts5_index(_real_store(wiki.parent), cache)
 
         result = recall_search(
             wiki, "what time is standup?", search_backend="fts5", cache_dir=cache

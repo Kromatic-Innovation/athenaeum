@@ -31,7 +31,23 @@ import pytest
 from athenaeum import storage
 from athenaeum.mcp_server import recall_search
 from athenaeum.search import FTS5Backend, build_fts5_index, query_fts5_index
-from athenaeum.storage import CorpusPolicy, StorageAdapter, as_store, register_adapter
+from athenaeum.storage import CorpusPolicy, StorageAdapter, register_adapter
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 
 @pytest.fixture(autouse=True)
@@ -77,9 +93,9 @@ class TestEmbeddedEnforcedAtBuild:
         # surface. A page of that class sits physically in wiki/, so ONLY the
         # build-time policy consult can keep it out of the index.
         config = {"storage": {"mapping": {"secret": "excluded"}}}
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
 
-        count = build_fts5_index(as_store(mixed_wiki.parent), cache, config=config)
+        count = build_fts5_index(_real_store(mixed_wiki.parent), cache, config=config)
 
         # Only the default-surface page is indexed.
         assert count == 1
@@ -91,8 +107,8 @@ class TestEmbeddedEnforcedAtBuild:
     ) -> None:
         # Control: without a config the policy consult short-circuits and both
         # pages are indexed — proving the drop above is the policy, not a fluke.
-        cache = tmp_path / "cache"
-        count = build_fts5_index(as_store(mixed_wiki.parent), cache, config=None)
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
+        count = build_fts5_index(_real_store(mixed_wiki.parent), cache, config=None)
         assert count == 2
         assert query_fts5_index("hushmarker", cache)
 
@@ -101,9 +117,9 @@ class TestEmbeddedEnforcedAtBuild:
     ) -> None:
         # An empty/default storage config maps every class to the all-true wiki
         # surface — identical to config=None.
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         count = build_fts5_index(
-            as_store(mixed_wiki.parent), cache, config={"search_backend": "fts5"}
+            _real_store(mixed_wiki.parent), cache, config={"search_backend": "fts5"}
         )
         assert count == 2
         assert query_fts5_index("hushmarker", cache)
@@ -198,8 +214,8 @@ class TestAdapterExtensionPointContract:
         )
 
         # index → the skillnote page never enters the FTS5 store (embedded=False).
-        cache = tmp_path / "cache"
-        count = FTS5Backend().build_index(as_store(wiki.parent), cache, config=config)
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
+        count = FTS5Backend().build_index(_real_store(wiki.parent), cache, config=config)
         assert count == 1
         assert query_fts5_index("keepmarker", cache)
         assert not query_fts5_index("dropmarker", cache)
@@ -268,8 +284,8 @@ class TestPerPageEmbeddedOverrideEnforcement:
             "This page mentions escapemarker exactly once.\n"
         )
         config = {"storage": {"mapping": {"secret": "excluded"}}}
-        cache = tmp_path / "cache"
-        count = FTS5Backend().build_index(as_store(wiki.parent), cache, config=config)
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
+        count = FTS5Backend().build_index(_real_store(wiki.parent), cache, config=config)
         assert count == 0
         assert not query_fts5_index("escapemarker", cache)
 
@@ -285,7 +301,7 @@ class TestPerPageEmbeddedOverrideEnforcement:
         self._write_tombstone(
             wiki, "folded-source.md", name="Folded Source", marker="hushmarker"
         )
-        cache = tmp_path / "cache"
-        count = FTS5Backend().build_index(as_store(wiki.parent), cache)
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
+        count = FTS5Backend().build_index(_real_store(wiki.parent), cache)
         assert count == 0
         assert not query_fts5_index("hushmarker", cache)
