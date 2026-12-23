@@ -39,15 +39,8 @@ from athenaeum.rules import (
     preserved_log_source_pointer,
     run_shape_rule_phase,
 )
-from athenaeum.storage import StorageConfigError, as_store
+from athenaeum.storage import StorageConfigError
 from athenaeum.storage.filestore import FilesystemStore
-
-
-def _rs(path, kind):
-    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
-    from athenaeum import storage
-
-    return storage.resolve_store_arg(path, kind).store
 
 PRESERVED = "logs"
 
@@ -327,8 +320,8 @@ class TestUnclaimedPreserve:
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text("plain log text\n", encoding="utf-8")
         candidates = discover_unclaimed_shape_rule_candidates(
-            _rs(tmp_path / "raw", "raw_root"),
-            _rs(tmp_path, "knowledge_root"),
+            _store(tmp_path),
+            _store(tmp_path),
             reader=content_reader,
         )
 
@@ -366,8 +359,8 @@ class TestUnclaimedPreserve:
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text("plain log text\n", encoding="utf-8")
         candidates = discover_unclaimed_shape_rule_candidates(
-            _rs(tmp_path / "raw", "raw_root"),
-            _rs(tmp_path, "knowledge_root"),
+            _store(tmp_path),
+            _store(tmp_path),
             reader=content_reader,
         )
 
@@ -416,8 +409,8 @@ class TestUnclaimedPreserve:
         raw_path.parent.mkdir(parents=True)
         raw_path.write_text("plain log text\n", encoding="utf-8")
         candidates = discover_unclaimed_shape_rule_candidates(
-            _rs(tmp_path / "raw", "raw_root"),
-            _rs(tmp_path, "knowledge_root"),
+            _store(tmp_path),
+            _store(tmp_path),
             reader=content_reader,
         )
 
@@ -568,7 +561,7 @@ class TestFactCarriesSourcePointer:
             tmp_path / "raw", "hestia-lanes", "20260815T000000Z-aa.jsonl", {"e": 1}
         )
         _run(tmp_path)
-        assert find_correction_batches(as_store(tmp_path)) == []
+        assert find_correction_batches(_store(tmp_path)) == []
 
     def test_worked_example_bounce_fact_points_back_at_the_log(
         self, tmp_path: Path
@@ -594,7 +587,7 @@ class TestFactCarriesSourcePointer:
         summary = _run(tmp_path)
         assert summary["dispositions"] == {"preserve": 1}
 
-        batches = find_correction_batches(as_store(tmp_path))
+        batches = find_correction_batches(_store(tmp_path))
         assert len(batches) == 1
         batch_path, _source, _envelope = batches[0]
         lines = [
@@ -644,7 +637,7 @@ class TestFactCarriesSourcePointer:
         )
         _run(tmp_path)
 
-        batch_path, _source, _envelope = find_correction_batches(as_store(tmp_path))[0]
+        batch_path, _source, _envelope = find_correction_batches(_store(tmp_path))[0]
         record = next(
             json.loads(line)
             for line in batch_path.read_text(encoding="utf-8").splitlines()
@@ -735,9 +728,9 @@ class TestFactCarriesSourcePointer:
         assert _run(tmp_path, config=config)["dispositions"] == {"preserve": 1}
 
         summary = run_correction_phase(
-            raw_store=_rs(tmp_path / "raw", "raw_root"),
-            wiki_store=_rs(wiki, "wiki_root"),
-            knowledge_store=_rs(tmp_path, "knowledge_root"),
+            raw_store=_store(tmp_path),
+            wiki_store=_store(tmp_path),
+            knowledge_store=_store(tmp_path),
             index=load_entity_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda _r, _o: False,
@@ -965,7 +958,7 @@ class TestPreservedLogAdapterRouting:
         summary = _run(tmp_path, config=self._adapter_config(outside))
         assert summary["dispositions"] == {"preserve": 1}
 
-        batch_path, _source, _envelope = find_correction_batches(as_store(tmp_path))[0]
+        batch_path, _source, _envelope = find_correction_batches(_store(tmp_path))[0]
         record = next(
             json.loads(line)
             for line in batch_path.read_text(encoding="utf-8").splitlines()
@@ -1094,7 +1087,7 @@ class TestPreservedLogAdapterRouting:
         first = _run(tmp_path, config=self._adapter_config(outside))
         assert first["dispositions"] == {"preserve-orphaned-source": 1}
         assert raw_path.exists()
-        assert len(find_correction_batches(as_store(tmp_path))) == 1
+        assert len(find_correction_batches(_store(tmp_path))) == 1
 
         # Second run: removal works again. The file is still discovered
         # (still in raw/), the rule still matches, `put` collides against
@@ -1107,7 +1100,7 @@ class TestPreservedLogAdapterRouting:
         dest = outside / "hestia-lanes" / "20260815T000000Z-aa.jsonl"
         assert dest.is_file()
         # No duplicate correction batch from the converged retry.
-        assert len(find_correction_batches(as_store(tmp_path))) == 1
+        assert len(find_correction_batches(_store(tmp_path))) == 1
 
     def test_unrelated_malformed_adapter_entry_does_not_break_a_run_with_no_adapter_routed_preserve(
         self, tmp_path: Path

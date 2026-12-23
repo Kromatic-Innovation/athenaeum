@@ -154,7 +154,6 @@ import pytest
 from athenaeum.mcp_server import recall_search
 from athenaeum.query_topics import DEFAULT_TOPIC_MODEL, extract_topics
 from athenaeum.search import get_backend
-from athenaeum.storage import as_store
 from tests.evals.corpus import Probe, build_corpus, load_probes
 from tests.evals.harness import (
     LAYER_RECALL,
@@ -163,6 +162,7 @@ from tests.evals.harness import (
     live_ready,
 )
 from tests.evals.metrics import grade_abstention, mrr, recall_at_k, uids_from_recall_output
+from tests.store_support import scratch_store
 
 pytestmark = pytest.mark.eval
 
@@ -288,9 +288,10 @@ def _recall_corpus(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path
     corpus = build_corpus(scale=_CORPUS_SCALE)
     root = tmp_path_factory.mktemp("athenaeum-1572-corpus")
     wiki_root = corpus.materialize(root)
-    cache_dir = root / "cache"
-    get_backend("fts5").build_index(as_store(wiki_root.parent), cache_dir)
-    get_backend("vector").build_index(as_store(wiki_root.parent), cache_dir)
+    cache_dir = root.with_name(root.name + "-cache")
+    with scratch_store(wiki_root.parent) as build_store:
+        get_backend("fts5").build_index(build_store, cache_dir)
+        get_backend("vector").build_index(build_store, cache_dir)
     return wiki_root, cache_dir
 
 

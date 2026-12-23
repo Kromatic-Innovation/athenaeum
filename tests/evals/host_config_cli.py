@@ -41,7 +41,6 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.search import fts5_index_available, get_backend
-from athenaeum.storage import as_store
 from tests.evals.corpus import build_corpus
 from tests.evals.north_star_report import grade_correctness
 from tests.evals.rollout import (
@@ -51,6 +50,7 @@ from tests.evals.rollout import (
     _find_probe,
     run_push_breadcrumb_pull,
 )
+from tests.store_support import scratch_store
 
 CONFIG_NAMES = ("A", "B", "C")
 DEFAULT_SCALE = "core"
@@ -332,11 +332,13 @@ def render_table(rows: Sequence[ConfigRow]) -> str:
 def _prepare_corpus(scale: str, root: Path, search_backend: str) -> tuple[Any, Path, Path, Path]:
     corpus = build_corpus(scale)
     wiki_root = corpus.materialize(root)
-    cache_dir = root / "cache"
+    cache_dir = root.with_name(root.name + "-cache")
     hook_home = root / "hook_home"
-    get_backend(search_backend).build_index(as_store(wiki_root.parent), cache_dir)
+    with scratch_store(wiki_root.parent) as build_store:
+        get_backend(search_backend).build_index(build_store, cache_dir)
+        if search_backend == "vector":
+            get_backend("fts5").build_index(build_store, cache_dir)
     if search_backend == "vector":
-        get_backend("fts5").build_index(as_store(wiki_root.parent), cache_dir)
         if not fts5_index_available(cache_dir):
             raise RuntimeError("vector run built no FTS5 index for hybrid recall")
     return corpus, wiki_root, cache_dir, hook_home

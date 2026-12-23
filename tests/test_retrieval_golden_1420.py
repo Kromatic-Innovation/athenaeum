@@ -72,8 +72,8 @@ import pytest
 
 from athenaeum.mcp_server import recall_search
 from athenaeum.search import get_backend
-from athenaeum.storage import as_store
 from tests.fixtures.retrieval_golden import corpus as golden_corpus
+from tests.store_support import scratch_store
 
 BACKEND_NAMES = ("fts5", "vector")
 
@@ -128,10 +128,11 @@ def golden_caches(
     build_patch = pytest.MonkeyPatch()
     build_patch.setattr(onnx_module, "ONNXMiniLM_L6_V2", OfflineONNXMiniLMStub)
     try:
-        for name in BACKEND_NAMES:
-            cache_dir = cache_root / name
-            get_backend(name).build_index(as_store(golden_wiki.parent), cache_dir)
-            caches[name] = cache_dir
+        with scratch_store(golden_wiki.parent) as build_store:
+            for name in BACKEND_NAMES:
+                cache_dir = cache_root / name
+                get_backend(name).build_index(build_store, cache_dir)
+                caches[name] = cache_dir
     finally:
         build_patch.undo()
     return caches

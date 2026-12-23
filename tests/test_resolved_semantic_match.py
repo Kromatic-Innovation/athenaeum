@@ -31,7 +31,6 @@ from athenaeum.fingerprint import (
     record_resolution,
 )
 from athenaeum.models import EscalationItem
-from athenaeum.storage import as_store
 from athenaeum.tiers import tier4_escalate
 
 # ---------------------------------------------------------------------------
@@ -123,19 +122,19 @@ def _stub_embedder_factory(
 
 
 class TestFindResolvedRecord:
-    def test_exact_fingerprint_match(self, tmp_path: Path) -> None:
+    def test_exact_fingerprint_match(self, tmp_path: Path, store) -> None:
         """Strategy 1: exact fingerprint — fast path, back-compat."""
-        root = _knowledge_root(tmp_path)
+        _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp,
             verdict="not_a_conflict",
             resolved_by="human",
             source_verdict_id="fp-test-001",
         )
         rec = find_resolved_record(
-            as_store(root),
+            store,
             fingerprint=fp,
             member_key=None,
             pair_text=None,
@@ -144,17 +143,17 @@ class TestFindResolvedRecord:
         assert rec is not None
         assert rec["source_verdict_id"] == "fp-test-001"
 
-    def test_member_key_match_different_pair_text(self, tmp_path: Path) -> None:
+    def test_member_key_match_different_pair_text(self, tmp_path: Path, store) -> None:
         """Strategy 2: same member_key, different pair_text (passage drifted).
 
         This is the live-case regression for issue athenaeum#211: fingerprint is
         different but member pair is the same. Must match WITHOUT chromadb.
         """
-        root = _knowledge_root(tmp_path)
+        _knowledge_root(tmp_path)
         # Record a resolution for the ORIGINAL passages.
         fp_original = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp_original,
             verdict="not_a_conflict",
             resolved_by="human",
@@ -167,7 +166,7 @@ class TestFindResolvedRecord:
         fp_drifted = claim_pair_fingerprint(CLAIM_A_DRIFTED, CLAIM_B_DRIFTED, "factual")
         assert fp_drifted != fp_original, "precondition: fingerprints must differ"
         rec = find_resolved_record(
-            as_store(root),
+            store,
             fingerprint=fp_drifted,
             member_key=MEMBER_KEY,
             pair_text=_pair_text_from_passages(CLAIM_A_DRIFTED, CLAIM_B_DRIFTED),
@@ -177,13 +176,13 @@ class TestFindResolvedRecord:
         assert rec is not None
         assert rec["source_verdict_id"] == "mk-test-001"
 
-    def test_embedding_cosine_match_above_threshold(self, tmp_path: Path) -> None:
+    def test_embedding_cosine_match_above_threshold(self, tmp_path: Path, store) -> None:
         """Strategy 3: cosine similarity above threshold -> match."""
-        root = _knowledge_root(tmp_path)
+        _knowledge_root(tmp_path)
         stored_pair_text = _pair_text_from_passages(CLAIM_A, CLAIM_B)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp,
             verdict="not_a_conflict",
             resolved_by="human",
@@ -200,7 +199,7 @@ class TestFindResolvedRecord:
         )
         fp_drifted = claim_pair_fingerprint(CLAIM_A_DRIFTED, CLAIM_B_DRIFTED, "factual")
         rec = find_resolved_record(
-            as_store(root),
+            store,
             fingerprint=fp_drifted,  # different fp -> strategy 1 misses
             member_key=None,  # no member key -> strategy 2 skips
             pair_text=new_pair_text,
@@ -211,14 +210,14 @@ class TestFindResolvedRecord:
         assert rec["source_verdict_id"] == "emb-test-001"
 
     def test_embedding_cosine_below_threshold_returns_none(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         """Cosine below threshold -> no match."""
-        root = _knowledge_root(tmp_path)
+        _knowledge_root(tmp_path)
         stored_pair_text = _pair_text_from_passages(CLAIM_A, CLAIM_B)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp,
             verdict="not_a_conflict",
             resolved_by="human",
@@ -233,7 +232,7 @@ class TestFindResolvedRecord:
             }
         )
         rec = find_resolved_record(
-            as_store(root),
+            store,
             fingerprint="deadbeef00000000",  # different fp
             member_key=None,
             pair_text=new_pair_text,
@@ -242,13 +241,13 @@ class TestFindResolvedRecord:
         )
         assert rec is None
 
-    def test_threshold_configurability_flips_borderline(self, tmp_path: Path) -> None:
+    def test_threshold_configurability_flips_borderline(self, tmp_path: Path, store) -> None:
         """Higher threshold flips a borderline pair from matched to None."""
-        root = _knowledge_root(tmp_path)
+        _knowledge_root(tmp_path)
         stored_pair_text = _pair_text_from_passages(CLAIM_A, CLAIM_B)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp,
             verdict="not_a_conflict",
             resolved_by="human",
@@ -271,7 +270,7 @@ class TestFindResolvedRecord:
         fp_drifted = claim_pair_fingerprint(CLAIM_A_DRIFTED, CLAIM_B_DRIFTED, "factual")
         # At the lower threshold (just below cosine) → matches.
         rec_low = find_resolved_record(
-            as_store(root),
+            store,
             fingerprint=fp_drifted,
             member_key=None,
             pair_text=new_pair_text,
@@ -282,7 +281,7 @@ class TestFindResolvedRecord:
 
         # At the higher threshold (just above cosine) → misses.
         rec_high = find_resolved_record(
-            as_store(root),
+            store,
             fingerprint=fp_drifted,
             member_key=None,
             pair_text=new_pair_text,
@@ -292,21 +291,21 @@ class TestFindResolvedRecord:
         assert rec_high is None
 
     def test_old_record_no_member_key_pair_text_still_matches_by_fp(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         """Back-compat: record without member_key/pair_text matches by fp."""
-        root = _knowledge_root(tmp_path)
+        _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         # Old-style record: only fingerprint, no member_key or pair_text.
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp,
             verdict="not_a_conflict",
             resolved_by="human",
             source_verdict_id="backcompat-001",
         )
         rec = find_resolved_record(
-            as_store(root),
+            store,
             fingerprint=fp,
             member_key=MEMBER_KEY,
             pair_text=_pair_text_from_passages(CLAIM_A, CLAIM_B),
@@ -316,12 +315,12 @@ class TestFindResolvedRecord:
         assert rec is not None
         assert rec["source_verdict_id"] == "backcompat-001"
 
-    def test_no_match_when_unrelated(self, tmp_path: Path) -> None:
+    def test_no_match_when_unrelated(self, tmp_path: Path, store) -> None:
         """Completely different pair → None from all three strategies."""
-        root = _knowledge_root(tmp_path)
+        _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp,
             verdict="not_a_conflict",
             resolved_by="human",
@@ -337,7 +336,7 @@ class TestFindResolvedRecord:
             }
         )
         rec = find_resolved_record(
-            as_store(root),
+            store,
             fingerprint="deadbeef00000000",
             member_key="unrelated/a.md||unrelated/b.md",
             pair_text=unrelated_pair_text,
@@ -355,7 +354,7 @@ class TestFindResolvedRecord:
 class TestTier4MemberKeyDriftSuppression:
     """End-to-end: a settled pair re-detected with drifted passage is suppressed."""
 
-    def test_member_key_drift_suppressed_no_new_block(self, tmp_path: Path) -> None:
+    def test_member_key_drift_suppressed_no_new_block(self, tmp_path: Path, store) -> None:
         """A re-detected pair with same Members involved: but drifted passage
         is SUPPRESSED (no new block, suppressed_count == 1) WITHOUT chromadb.
         """
@@ -369,7 +368,7 @@ class TestTier4MemberKeyDriftSuppression:
         # Record a human resolution for the ORIGINAL passage texts.
         fp_original = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp_original,
             verdict="not_a_conflict",
             resolved_by="human",
@@ -396,7 +395,7 @@ class TestTier4MemberKeyDriftSuppression:
         assert suppressed == 1
         assert not pending.exists() or "KrobarFounding" not in pending.read_text()
 
-    def test_no_suppression_when_different_member_pair(self, tmp_path: Path) -> None:
+    def test_no_suppression_when_different_member_pair(self, tmp_path: Path, store) -> None:
         """Different member pair → not suppressed (no false match)."""
         root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
@@ -407,7 +406,7 @@ class TestTier4MemberKeyDriftSuppression:
 
         fp_original = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp_original,
             verdict="not_a_conflict",
             resolved_by="human",
@@ -436,7 +435,7 @@ class TestTier4MemberKeyHumanVerdictAutoApply:
     """athenaeum#199 preserved: human enacting verdict matched via member_key auto-applies."""
 
     def test_human_enacting_verdict_matched_by_member_key_auto_applied(
-        self, tmp_path: Path
+        self, tmp_path: Path, store
     ) -> None:
         """Human correct_a verdict stored with member_key; new item has same
         member pair but drifted passage text → auto-applies (no block, files
@@ -452,7 +451,7 @@ class TestTier4MemberKeyHumanVerdictAutoApply:
         fp_original = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         # Human verdict: a (CLAIM_A) is correct, b is wrong.
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp_original,
             verdict="correct_a",
             resolved_by="human",
@@ -472,7 +471,7 @@ class TestTier4MemberKeyHumanVerdictAutoApply:
         # For simplicity: use not_a_conflict so orientation doesn't matter.
         fp_original2 = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp_original2,
             verdict="not_a_conflict",
             resolved_by="human",
@@ -518,7 +517,7 @@ class TestResolvedSimilarityThresholdConfigRemoved:
     """
 
     def test_config_threshold_override_no_longer_changes_suppression(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, store, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
@@ -526,7 +525,7 @@ class TestResolvedSimilarityThresholdConfigRemoved:
         stored_pair_text = _pair_text_from_passages(CLAIM_A, CLAIM_B)
         fp_original = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root),
+            store,
             fingerprint=fp_original,
             verdict="not_a_conflict",
             resolved_by="human",

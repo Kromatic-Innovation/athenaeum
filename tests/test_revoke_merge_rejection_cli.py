@@ -216,7 +216,7 @@ def test_revoked_pair_becomes_proposable_again(tmp_path: Path) -> None:
     assert json.loads(out_fold)["ok"] is True
 
 
-def test_revoke_resolves_via_alias_after_rename(tmp_path: Path) -> None:
+def test_revoke_resolves_via_alias_after_rename(tmp_path: Path, store) -> None:
     """Seer finding on athenaeum#2546 (PR athenaeum#2638): the READ path
     (declared_relationship) resolves a merge_rejected_with entry against a
     page's full identity (current name OR any alias), so a link written
@@ -250,11 +250,9 @@ def test_revoke_resolves_via_alias_after_rename(tmp_path: Path) -> None:
     # Rename B -> "New B Name" through the real primitive. B's own
     # merge_rejected_with (naming "A") is untouched by a rename; its
     # `aliases:` gains the pre-rename name "B".
-    from athenaeum.storage import as_store
-
-    preview = build_rename_preview(as_store(tmp_path), "b-uid", "New B Name")
+    preview = build_rename_preview(store, "b-uid", "New B Name")
     assert preview.error is None
-    apply_rename(as_store(tmp_path), preview, by="tristan", reason="test rename")
+    apply_rename(store, preview, by="tristan", reason="test rename")
     b_meta_after_rename, _ = parse_frontmatter(page_b.read_text(encoding="utf-8"))
     assert b_meta_after_rename["name"] == "New B Name"
     assert "B" in b_meta_after_rename.get("aliases", [])

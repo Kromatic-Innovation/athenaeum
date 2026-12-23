@@ -14,7 +14,6 @@ from athenaeum.access.providers import request as shim
 from athenaeum.access.providers.local import LocalProvider, default_installation_lookup
 from athenaeum.access.providers.oidc import OidcProvider
 from athenaeum.access.vocab import IdentityProof
-from athenaeum.storage import as_store
 from athenaeum.storage.facade import facade_for
 from tests.test_mcp_oauth_resource_server import (
     _no_ambient_serve_auth_env as _env_fixture,
@@ -22,6 +21,22 @@ from tests.test_mcp_oauth_resource_server import (
 from tests.test_mcp_oauth_resource_server import (
     corpus as _corpus_fixture,
 )
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 _no_ambient_serve_auth_env = _env_fixture
 corpus = _corpus_fixture
@@ -315,7 +330,7 @@ class TestLocalInstallIdentityOnStdio:
             installation_lookup=lambda: install_key.installation_id_if_present(tmp_path)
         ).authenticate(Evidence(claims=None, config=None))
         assert found is not None and found.identity_key == principal
-        check = caller_vault_read_check(enforce=False, config=None, store=as_store(tmp_path))
+        check = caller_vault_read_check(enforce=False, config=None, store=_real_store(tmp_path))
         assert check(RequestContext(principal=principal, transport="mcp"), "any-vault") is True
 
 

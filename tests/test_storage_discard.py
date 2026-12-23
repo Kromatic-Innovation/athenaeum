@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import pii, storage
+from athenaeum import pii
 from athenaeum.corrections import (
     build_ledger_record,
     process_batch_file,
@@ -33,13 +33,11 @@ from athenaeum.sensitivity_routing import (
     refuse_unrouted_value_classes,
 )
 from athenaeum.storage import (
-    as_store,
     configured_routes,
     discard_counts,
     discarded_page_types,
     load_entity_index,
     reset_discard_counts,
-    resolve_store_arg,
     route_for,
     route_for_sensitivity_class,
     routed_storage_mapping,
@@ -48,6 +46,7 @@ from athenaeum.storage.markers import render_vault_record
 from athenaeum.storage.value_routing import _route_values
 from tests.reader_support import reader_over
 from tests.storage.facade_support import resolve_record
+from tests.store_support import scratch_store
 from tests.test_correspondent_contact_record import (
     EXCLUDED_CONFIG,
     _compile,
@@ -55,13 +54,6 @@ from tests.test_correspondent_contact_record import (
     _prose_note,
 )
 from tests.test_librarian_run_phases import _make_ctx
-
-
-def _rs(path, kind):
-    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
-    from athenaeum import storage
-
-    return storage.resolve_store_arg(path, kind).store
 
 SENTINEL = "zz-sentinel-7f3a9c"
 SENTINEL_EMAIL = f"{SENTINEL}@example.invalid"
@@ -204,18 +196,19 @@ def _batch_compile(tmp_path: Path, cfg: dict[str, Any], raw_text: str, content_r
     )
     from athenaeum.intake import discover_raw_files
 
-    process_batch_run(
-        discover_raw_files(storage.as_store(knowledge), reader=content_reader),
-        load_entity_index(wiki, reader=content_reader),
-        resolve_store_arg(wiki, "wiki_root").store,
-        _FakeClient(lambda params: "[]", allow_sync=False),
-        ["reference"],
-        FALLBACK_TAGS,
-        FALLBACK_ACCESS,
-        usage=TokenUsage(),
-        config=cfg,
-        max_api_calls=100,
-    )
+    with scratch_store(knowledge) as opened:
+        process_batch_run(
+            discover_raw_files(opened, reader=content_reader),
+            load_entity_index(wiki, reader=content_reader),
+            opened,
+            _FakeClient(lambda params: "[]", allow_sync=False),
+            ["reference"],
+            FALLBACK_TAGS,
+            FALLBACK_ACCESS,
+            usage=TokenUsage(),
+            config=cfg,
+            max_api_calls=100,
+        )
     return knowledge
 
 
@@ -277,7 +270,7 @@ def test_screen_raw_for_read_leaves_the_raw_file_on_disk_untouched(
 
 
 def test_contact_write_discards_the_address_and_keeps_the_page(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
 ) -> None:
     cfg = {
         **EXCLUDED_CONFIG,
@@ -298,7 +291,7 @@ def test_contact_write_discards_the_address_and_keeps_the_page(
     page = knowledge / "wiki" / result.created[0].filename  # type: ignore[attr-defined]
     assert page.is_file()
     assert result.correspondent_contacts_recorded == 0  # type: ignore[attr-defined]
-    contacts = pii.contacts_surface_root(as_store(knowledge), cfg)
+    contacts = pii.contacts_surface_root(open_test_store(knowledge), cfg)
     assert not contacts.exists() or list(contacts.rglob("*.md")) == []
     assert discard_counts() == {"storage.routes[0]": 1}
 
@@ -350,14 +343,15 @@ def _record(field: str = "ssn", op: str = "set", target: Any = None) -> dict[str
 
 
 def _apply(root: Path, cfg: dict[str, Any], record: dict[str, Any], content_reader) -> Any:
-    return process_correction_record(
-        record,
-        ENVELOPE,
-        index=load_entity_index(root / "wiki", reader=content_reader),
-        store=as_store(root),
-        registry_entities={UID: {"type": "person", "handles": {}}},
-        config=cfg,
-    )
+    with scratch_store(root) as opened:
+        return process_correction_record(
+            record,
+            ENVELOPE,
+            index=load_entity_index(root / "wiki", reader=content_reader),
+            store=opened,
+            registry_entities={UID: {"type": "person", "handles": {}}},
+            config=cfg,
+        )
 
 
 def _tree(root: Path) -> dict[str, bytes]:
@@ -391,7 +385,9 @@ def test_correction_to_an_undiscarded_field_is_unchanged(tmp_path: Path, content
 def test_discarded_correction_never_escalates_and_leaves_no_trace(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
 ) -> None:
-    root = _wiki_root(tmp_path)
+    # The store root sits beside the cache the autouse fixture names (a machine-local
+    # folder may not be inside a store root).
+    root = _wiki_root(tmp_path / "k")
     src = root / "raw" / "intake-bot"
     src.mkdir(parents=True)
     batch = src / "20260806T140211Z-9f3ac1d2.jsonl"
@@ -399,14 +395,15 @@ def test_discarded_correction_never_escalates_and_leaves_no_trace(
     batch_bytes = batch.read_bytes()
     escalated: list[Any] = []
     caplog.set_level(logging.DEBUG)
-    summary = run_correction_phase(
-        raw_store=_rs(root / "raw", "raw_root"),
-        wiki_store=_rs(root / "wiki", "wiki_root"),
-        knowledge_store=_rs(root, "knowledge_root"),
-        index=load_entity_index(root / "wiki", reader=content_reader),
-        config=_corr_cfg(DISCARD_SSN),
-        escalate_one=lambda r, o: escalated.append(r) or True,
-    )
+    with scratch_store(root) as opened:
+        summary = run_correction_phase(
+            raw_store=opened,
+            wiki_store=opened,
+            knowledge_store=opened,
+            index=load_entity_index(root / "wiki", reader=content_reader),
+            config=_corr_cfg(DISCARD_SSN),
+            escalate_one=lambda r, o: escalated.append(r) or True,
+        )
     assert summary["dispositions"] == {"discarded": 1}
     assert escalated == []
     ledger = (root / "wiki" / "_corrections_applied.jsonl").read_text(encoding="utf-8")
@@ -423,10 +420,12 @@ def test_discarded_correction_never_escalates_and_leaves_no_trace(
     assert SENTINEL not in caplog.text and value_id not in caplog.text
     # athenaeum#3618: the retired batch is copied to the shared undo area first. That entry
     # is the raw the test wrote (same bytes), kept for the undo window, and not a handoff.
-    undo_entries = [p for p in root.rglob("*.undo") if p.is_file()]
+    undo_entries = [p for p in tmp_path.rglob("*.undo") if p.is_file()]
     assert len(undo_entries) == 1
     assert undo_entries[0].read_bytes().endswith(batch_bytes)
-    handoffs = [p for p in root.rglob("*") if p.is_file() and p != batch and p not in undo_entries]
+    handoffs = [
+        p for p in tmp_path.rglob("*") if p.is_file() and p != batch and p not in undo_entries
+    ]
     for path in handoffs:
         text = path.read_text(encoding="utf-8", errors="replace")
         assert SENTINEL not in text and value_id not in text
@@ -456,15 +455,16 @@ def test_ledger_denominator_counts_a_discarded_record(tmp_path: Path, content_re
     src.mkdir(parents=True)
     batch = src / "b.jsonl"
     batch.write_text(json.dumps(ENVELOPE) + "\n" + json.dumps(_record()) + "\n")
-    outcome = process_batch_file(
-        batch,
-        ENVELOPE,
-        "intake-bot",
-        index=load_entity_index(root / "wiki", reader=content_reader),
-        store=as_store(root),
-        config=_corr_cfg(DISCARD_SSN),
-        registry_entities={UID: {"type": "person", "handles": {}}},
-    )
+    with scratch_store(root) as opened:
+        outcome = process_batch_file(
+            batch,
+            ENVELOPE,
+            "intake-bot",
+            index=load_entity_index(root / "wiki", reader=content_reader),
+            store=opened,
+            config=_corr_cfg(DISCARD_SSN),
+            registry_entities={UID: {"type": "person", "handles": {}}},
+        )
     assert build_ledger_record(outcome)["dispositions"] == {"discarded": 1}
     assert outcome.all_terminal()
 
@@ -701,14 +701,15 @@ def test_sentinel_appears_in_no_file_other_than_the_raw_the_test_wrote(
     batch = src / "b.jsonl"
     batch.write_text(json.dumps(ENVELOPE) + "\n" + json.dumps(_record()) + "\n")
     allowed.add(batch)
-    run_correction_phase(
-        raw_store=_rs(root / "raw", "raw_root"),
-        wiki_store=_rs(root / "wiki", "wiki_root"),
-        knowledge_store=_rs(root, "knowledge_root"),
-        index=load_entity_index(root / "wiki", reader=content_reader),
-        config=_corr_cfg(DISCARD_SSN),
-        escalate_one=lambda r, o: True,
-    )
+    with scratch_store(root) as opened:
+        run_correction_phase(
+            raw_store=opened,
+            wiki_store=opened,
+            knowledge_store=opened,
+            index=load_entity_index(root / "wiki", reader=content_reader),
+            config=_corr_cfg(DISCARD_SSN),
+            escalate_one=lambda r, o: True,
+        )
 
     # 4. free text
     k4 = tmp_path / "k4"

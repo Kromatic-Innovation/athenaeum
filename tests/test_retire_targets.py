@@ -43,7 +43,6 @@ from athenaeum.retire_targets import (
     split_token,
     target_access,
 )
-from athenaeum.storage import as_store
 
 ISS = "https://id.example.net"
 EMAIL_LIVE = "dana.quill@example.org"
@@ -51,6 +50,22 @@ EMAIL_ORPHAN = "orphan.only@example.org"
 EMAIL_SHARED = "shared.box@example.org"
 PHONE = "+1 555 010 4477"
 MASKED_ORPHAN = "o***@example.org"
+
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _kstore(root: Path):
+    """The real store over *root*, closed at the end of the test (athenaeum#3919)."""
+    return _OPENER(root)
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -183,7 +198,7 @@ class TestTokens:
 
 class TestResolution:
     def test_each_store_resolves(self, kr: Path) -> None:
-        plan = plan_retirement(as_store(kr), ["aaaa1111", "cccc3333", "dddd4444"], _config(kr))
+        plan = plan_retirement(_kstore(kr), ["aaaa1111", "cccc3333", "dddd4444"], _config(kr))
         assert not plan.blocked, (plan.unresolved, plan.refused, plan.errors)
         stores = {t.uid: t.store for t in plan.targets}
         assert stores == {
@@ -195,7 +210,7 @@ class TestResolution:
         assert page.cascade_records == 1
 
     def test_unknown_uid_blocks(self, kr: Path) -> None:
-        plan = plan_retirement(as_store(kr), ["aaaa1111", "zzzz9999"], _config(kr))
+        plan = plan_retirement(_kstore(kr), ["aaaa1111", "zzzz9999"], _config(kr))
         assert plan.blocked
         assert [e.uid for e in plan.unresolved] == ["zzzz9999"]
 
@@ -203,9 +218,9 @@ class TestResolution:
         (tmp_path / "off-corpus-store" / "dup.md").write_text(
             _page("aaaa1111", "Dup", ptype="erasure-claim"), encoding="utf-8"
         )
-        plan = plan_retirement(as_store(kr), ["aaaa1111"], _config(kr))
+        plan = plan_retirement(_kstore(kr), ["aaaa1111"], _config(kr))
         assert [e.reason for e in plan.unresolved] == ["ambiguous"]
-        pinned = plan_retirement(as_store(kr), ["off-corpus:aaaa1111"], _config(kr))
+        pinned = plan_retirement(_kstore(kr), ["off-corpus:aaaa1111"], _config(kr))
         assert not pinned.blocked
         assert pinned.targets[0].store == STORE_OFF_CORPUS
 
@@ -278,7 +293,7 @@ class TestAccess:
     def test_no_read_right_reads_as_not_found(self, kr: Path, tmp_path: Path, capsys) -> None:
         off = tmp_path / "off-corpus-store"
         _declare(off, _decl(["propose"]))
-        verdict = target_access(off / "dddd4444-claim.md", as_store(kr), _config(kr))
+        verdict = target_access(off / "dddd4444-claim.md", _kstore(kr), _config(kr))
         assert verdict[0] == ACCESS_HIDDEN
         code = _retire(kr, tmp_path, "--uids", "dddd4444", "--apply")
         assert code == 1
@@ -291,7 +306,7 @@ class TestAccess:
         off = tmp_path / "off-corpus-store"
         (off / "dup.md").write_text(_page("aaaa1111", "Dup", ptype="erasure-claim"))
         _declare(off, _decl(["propose"]))
-        plan = plan_retirement(as_store(kr), ["aaaa1111"], _config(kr))
+        plan = plan_retirement(_kstore(kr), ["aaaa1111"], _config(kr))
         assert not plan.blocked
         assert plan.targets[0].store == STORE_PAGE
 
@@ -302,7 +317,7 @@ class TestAccess:
         _git(kr, "add", "-A")
         _git(kr, "commit", "-m", "declare")
         head = _git(kr, "rev-parse", "HEAD").stdout
-        verdict = target_access(kr / "excluded" / "cccc3333.md", as_store(kr), _config(kr))
+        verdict = target_access(kr / "excluded" / "cccc3333.md", _kstore(kr), _config(kr))
         assert verdict[0] == ACCESS_REFUSED
         # The page is writable, but the run names a refused contact record too.
         code = _retire(kr, tmp_path, "--uids", "bbbb2222", "cccc3333", "--apply")
@@ -316,7 +331,7 @@ class TestAccess:
 
     def test_invalid_declaration_fails_closed(self, kr: Path, tmp_path: Path, capsys) -> None:
         _declare(kr / "excluded", "version: 1\nnot_a_key: true\n")
-        verdict = target_access(kr / "excluded" / "cccc3333.md", as_store(kr), _config(kr))
+        verdict = target_access(kr / "excluded" / "cccc3333.md", _kstore(kr), _config(kr))
         assert verdict[0] == ACCESS_REFUSED
         code = _retire(kr, tmp_path, "--uids", "cccc3333", "--apply")
         assert code == 1
@@ -325,9 +340,9 @@ class TestAccess:
 
     def test_full_rights_and_no_declaration_both_allow(self, kr: Path, tmp_path: Path) -> None:
         path = kr / "excluded" / "cccc3333.md"
-        assert target_access(path, as_store(kr), _config(kr))[0] == ACCESS_OK
+        assert target_access(path, _kstore(kr), _config(kr))[0] == ACCESS_OK
         _declare(kr / "excluded", _decl(["read", "compile"]))
-        assert target_access(path, as_store(kr), _config(kr))[0] == ACCESS_OK
+        assert target_access(path, _kstore(kr), _config(kr))[0] == ACCESS_OK
 
     def test_page_retire_fails_closed_when_contacts_hidden(
         self, kr: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -372,7 +387,7 @@ class TestCascades:
 
     def test_page_and_its_own_contact_target_in_one_run(self, kr: Path, tmp_path: Path) -> None:
         plan = plan_retirement(
-            as_store(kr), ["aaaa1111", "contact:aaaa1111"], _config(kr), force=True
+            _kstore(kr), ["aaaa1111", "contact:aaaa1111"], _config(kr), force=True
         )
         assert [(t.uid, t.store) for t in plan.targets] == [("aaaa1111", STORE_PAGE)]
         code = _retire(
@@ -390,7 +405,7 @@ class TestOneDestination:
         from athenaeum.retire_targets import apply_plan
 
         config = _config(kr)
-        plan = plan_retirement(as_store(kr), ["contact:cccc3333"], config)
+        plan = plan_retirement(_kstore(kr), ["contact:cccc3333"], config)
         assert not plan.blocked
         bad = {
             **config,
@@ -400,7 +415,7 @@ class TestOneDestination:
             },
         }
         report = apply_plan(
-            as_store(kr), plan, reason="stale", cache_dir=tmp_path / "cache", config=bad
+            _kstore(kr), plan, reason="stale", cache_dir=tmp_path / "cache", config=bad
         )
         assert not report.committed
         assert report.contact_records_retired == 0
@@ -412,7 +427,7 @@ class TestPageless:
     def test_lists_then_retires_and_lint_reads_zero(
         self, kr: Path, tmp_path: Path, capsys
     ) -> None:
-        plan = plan_pageless_retirement(as_store(kr), _config(kr))
+        plan = plan_pageless_retirement(_kstore(kr), _config(kr))
         assert [t.uid for t in plan.targets] == ["cccc3333"]
         summary = plan.pageless[0]
         assert summary.records == 1
@@ -473,5 +488,5 @@ def test_wiki_uid_map_takes_the_store_of_the_knowledge_root(tmp_path: Path) -> N
     wiki.mkdir()
     (wiki / "a.md").write_text("---\nname: a\nuid: u-a\n---\nbody\n", encoding="utf-8")
     (wiki / "_ledger.md").write_text("---\nuid: u-x\n---\n", encoding="utf-8")
-    found = wiki_uid_map(as_store(tmp_path))
+    found = wiki_uid_map(_kstore(tmp_path))
     assert {uid: [p.name for p in pages] for uid, pages in found.items()} == {"u-a": ["a.md"]}

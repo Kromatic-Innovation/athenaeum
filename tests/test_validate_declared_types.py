@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.models import RawFile
 from athenaeum.schemas import KNOWN_TYPES, validate_wiki_meta
 from athenaeum.storage import load_entity_index
@@ -43,7 +42,7 @@ def test_declared_types_accepts_a_one_shot_iterable() -> None:
 
 
 def test_tier0_passthrough_with_declared_type_is_warning_free(
-    tmp_path: Path, content_reader
+    tmp_path: Path, content_reader, open_test_store
 ) -> None:
     from athenaeum.intake import tier0_passthrough
 
@@ -57,7 +56,7 @@ def test_tier0_passthrough_with_declared_type_is_warning_free(
     raw = RawFile(path=raw_path, source="recipes", timestamp="", uuid8="", reader=content_reader)
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
-        wiki_res = storage.resolve_store_arg(wiki, "wiki_root")
+        wiki_res = open_test_store.for_directory(wiki)
         out = tier0_passthrough(
             raw,
             load_entity_index(wiki, reader=content_reader),

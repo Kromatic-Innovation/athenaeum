@@ -23,7 +23,6 @@ from athenaeum.sensitivity_routing import SensitivityRoutingError
 from athenaeum.storage import (
     EXCLUDED,
     StorageConfigError,
-    as_store,
     content_reader_for,
     load_entity_index,
 )
@@ -100,7 +99,7 @@ def _reference_read_fields(cfg: dict[str, Any], record: dict[str, Any]) -> dict[
 
 
 @pytest.mark.parametrize("name", sorted(READ_CONFIGS))
-def test_read_path_join_is_unchanged(tmp_path: Path, name: str) -> None:
+def test_read_path_join_is_unchanged(tmp_path: Path, name: str, open_test_store) -> None:
     root = _fixture_root(tmp_path)
     cfg = READ_CONFIGS[name]
     record, _ = parse_frontmatter((root / "excluded" / f"{UID}.md").read_text(encoding="utf-8"))
@@ -109,11 +108,15 @@ def test_read_path_join_is_unchanged(tmp_path: Path, name: str) -> None:
         # athenaeum#3170: a sensitive read of an off-corpus mapping that no rule
         # declares is refused rather than answered from a built-in field list.
         with pytest.raises(importlib.import_module("athenaeum.storage").UndeclaredVaultDataError):
-            pii.read_entity(as_store(root), cfg, UID, surface_class=surface, include_excluded=True,
-            reader=content_reader_for(root, cfg))
+            pii.read_entity(
+                open_test_store(root), cfg, UID, surface_class=surface, include_excluded=True,
+                reader=content_reader_for(root, cfg),
+            )
         return
-    read = pii.read_entity(as_store(root), cfg, UID, surface_class=surface, include_excluded=True,
-    reader=content_reader_for(root, cfg))
+    read = pii.read_entity(
+        open_test_store(root), cfg, UID, surface_class=surface, include_excluded=True,
+        reader=content_reader_for(root, cfg),
+    )
     expected = _reference_read_fields(cfg, record)
     assert read is not None
     assert {k: list(v) for k, v in read.contact.items()} == expected
@@ -177,7 +180,7 @@ def _corrections_cfg(extra_fields: list[str] | None, mapping: dict[str, str]) ->
     }
 
 
-def _apply(root: Path, cfg: dict[str, Any], content_reader) -> Any:
+def _apply(root: Path, cfg: dict[str, Any], content_reader, open_test_store) -> Any:
     record = {
         "record": "correction",
         "target": {"type": "person", "handle": {"alt_emails": "alex@example.org"}},
@@ -201,16 +204,19 @@ def _apply(root: Path, cfg: dict[str, Any], content_reader) -> Any:
         record,
         envelope,
         index=load_entity_index(root / "wiki", reader=content_reader),
-        store=as_store(root),
+        store=open_test_store(root),
         registry_entities=registry,
         config=cfg,
     )
 
 
-def test_corrections_unrouted_field_writes_the_page(tmp_path: Path, content_reader) -> None:
+def test_corrections_unrouted_field_writes_the_page(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     root = _fixture_root(tmp_path)
     result = _apply(
-        root, _corrections_cfg(None, {"pii": "excluded"}), content_reader=content_reader
+        root, _corrections_cfg(None, {"pii": "excluded"}), content_reader=content_reader,
+        open_test_store=open_test_store,
     )
     assert result.disposition == "applied"
     meta, _ = parse_frontmatter((root / "wiki" / "alex.md").read_text(encoding="utf-8"))
@@ -219,12 +225,15 @@ def test_corrections_unrouted_field_writes_the_page(tmp_path: Path, content_read
     assert "bounced" not in record
 
 
-def test_corrections_routed_field_writes_the_surface_record(tmp_path: Path, content_reader) -> None:
+def test_corrections_routed_field_writes_the_surface_record(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     root = _fixture_root(tmp_path)
     page = root / "wiki" / "alex.md"
     before = page.read_text(encoding="utf-8")
     result = _apply(
-        root, _corrections_cfg(["bounced"], {"pii": "excluded"}), content_reader=content_reader
+        root, _corrections_cfg(["bounced"], {"pii": "excluded"}), content_reader=content_reader,
+        open_test_store=open_test_store,
     )
     assert result.disposition == "routed-elsewhere"
     assert page.read_text(encoding="utf-8") == before
@@ -232,11 +241,14 @@ def test_corrections_routed_field_writes_the_surface_record(tmp_path: Path, cont
     assert record["bounced"] == "2026-08-06"
 
 
-def test_corrections_routed_to_unknown_adapter_still_raises(tmp_path: Path, content_reader) -> None:
+def test_corrections_routed_to_unknown_adapter_still_raises(
+    tmp_path: Path, content_reader, open_test_store
+) -> None:
     root = _fixture_root(tmp_path)
     with pytest.raises(StorageConfigError):
         _apply(
             root,
             _corrections_cfg(["bounced"], {"pii": "no-such-adapter"}),
             content_reader=content_reader,
+            open_test_store=open_test_store,
         )

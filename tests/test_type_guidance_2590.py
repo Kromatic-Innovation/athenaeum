@@ -23,7 +23,7 @@ from athenaeum import audit, page_description
 from athenaeum.batch import process_batch_run
 from athenaeum.librarian import _render_run_summary, process_one
 from athenaeum.models import EntityAction, RawFile, TokenUsage
-from athenaeum.storage import load_entity_index, resolve_store_arg
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     TYPE_GUIDANCE_PROMPT,
     resolve_type_guidance,
@@ -244,17 +244,25 @@ class TestNoOp:
         got = _all_builders(_store(tmp_path), "recipe")[builder]
         assert json.loads(json.dumps(got)) == expected[builder]
 
-    def test_tier2_untouched_by_guidance_files(self, tmp_path: Path, content_reader) -> None:
+    def test_tier2_untouched_by_guidance_files(
+        self,
+        tmp_path: Path,
+        content_reader,
+        open_test_store: Any,
+    ) -> None:
         raw = RawFile(
             path=tmp_path / "r.md", source="sessions", timestamp="", uuid8="", reader=content_reader
         )
         raw.path.write_text("I like my onions diced very fine.\n", encoding="utf-8")
 
         def build(wiki: Path) -> dict[str, Any]:
-            from athenaeum.storage import as_store
-
             return tier2_request_params(
-                raw, [], ["recipe", "preference"], ["food"], ["internal"], as_store(wiki.parent)
+                raw,
+                [],
+                ["recipe", "preference"],
+                ["food"],
+                ["internal"],
+                open_test_store(wiki.parent),
             )
 
         bare = tmp_path / "bare"
@@ -343,7 +351,8 @@ class TestFallbackAndParity:
             assert _GUIDANCE in _content(call)
 
     def test_sync_and_batch_merge_build_identical_params(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader,
+        open_test_store: Any,
     ) -> None:
         classify = json.dumps(
             [
@@ -430,7 +439,7 @@ class TestFallbackAndParity:
         process_batch_run(
             [raw_b],
             load_entity_index(wiki_b, reader=content_reader),
-            resolve_store_arg(wiki_b, "wiki_root").store,
+            open_test_store.for_directory(wiki_b).store,
             _Queued([classify]),
             types,
             tags,

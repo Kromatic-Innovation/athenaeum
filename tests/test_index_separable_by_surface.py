@@ -29,7 +29,23 @@ from athenaeum.search import (
     remove_surface_derived_data,
     surface_of,
 )
-from athenaeum.storage import as_store, local
+from athenaeum.storage import local
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 
 def _page(root: Path, rel: str, name: str, body: str) -> None:
@@ -49,13 +65,14 @@ def corpus(tmp_path: Path) -> dict[str, Path]:
     _page(notes, "alice.md", "Alice Quartz", "notesquartz lives here")
     _page(notes, "only-notes.md", "Notes Only", "notesonlyword")
     _page(shared, "alice.md", "Alice Quartz", "sharedquartz lives here")
-    return {"wiki": wiki, "notes": notes, "shared": shared, "cache": tmp_path / "cache"}
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
+    return {"wiki": wiki, "notes": notes, "shared": shared, "cache": cache}
 
 
 def _build(c: dict[str, Path], **kw: Any) -> FTS5Backend:
     backend = FTS5Backend()
     backend.build_index(
-        as_store(c["wiki"].parent), c["cache"], indexed_roots=[c["notes"], c["shared"]], **kw
+        _real_store(c["wiki"].parent), c["cache"], indexed_roots=[c["notes"], c["shared"]], **kw
     )
     return backend
 
@@ -147,9 +164,9 @@ def test_removed_surface_is_reindexed_by_next_incremental_build(
 def test_one_surface_install_unchanged(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     _page(wiki, "a.md", "Alpha", "alphaword")
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     backend = FTS5Backend()
-    assert backend.build_index(as_store(wiki.parent), cache) == 1
+    assert backend.build_index(_real_store(wiki.parent), cache) == 1
     assert [r[-1] for r in _rows(cache)] == ["wiki"]
     assert [h[0] for h in backend.query("alphaword", cache)] == ["a.md"]
 
@@ -188,7 +205,7 @@ def test_pre_surface_index_is_rebuilt_on_next_run_without_a_manual_step(
 
 
 def test_pre_surface_vector_manifest_forces_full_rebuild(tmp_path: Path) -> None:
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     (cache / _VECTOR_DIR).mkdir(parents=True)
     # athenaeum#3425: an index dir without a store is itself a blocker.
     (cache / _VECTOR_DIR / "chroma.sqlite3").touch()
@@ -293,7 +310,7 @@ def test_real_chromadb_build_list_remove(corpus: dict[str, Path]) -> None:
     backend = VectorBackend()
     cache = corpus["cache"]
     backend.build_index(
-        as_store(corpus["wiki"].parent), cache, indexed_roots=[corpus["notes"], corpus["shared"]]
+        _real_store(corpus["wiki"].parent), cache, indexed_roots=[corpus["notes"], corpus["shared"]]
     )
     assert backend.list_surface(cache, "notes") == ["notes/alice.md", "notes/only-notes.md"]
     assert backend.remove_surface(cache, "notes") == 2
@@ -303,7 +320,7 @@ def test_real_chromadb_build_list_remove(corpus: dict[str, Path]) -> None:
     assert "shared/alice.md" in hits
     # next incremental build restores the still-mounted surface
     backend.build_index(
-        as_store(corpus["wiki"].parent), cache, indexed_roots=[corpus["notes"], corpus["shared"]]
+        _real_store(corpus["wiki"].parent), cache, indexed_roots=[corpus["notes"], corpus["shared"]]
     )
     assert backend.list_surface(cache, "notes") == ["notes/alice.md", "notes/only-notes.md"]
 
@@ -360,7 +377,7 @@ def _manifest_with(cache: Path, hashes: dict[str, str]) -> Path:
 def test_prune_manifest_surface_replans_when_the_manifest_changes_under_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     path = _manifest_with(cache, {"a.md": "1", "notes/b.md": "2", "shared/c.md": "3"})
     real_put = local.State.put
     puts: list[object] = []
@@ -385,7 +402,7 @@ def test_prune_manifest_surface_gives_up_after_bounded_attempts(
 ) -> None:
     from athenaeum.search import _MANIFEST_ATTEMPTS
 
-    path = _manifest_with(tmp_path / "cache", {"notes/b.md": "2"})
+    path = _manifest_with(tmp_path.with_name(tmp_path.name + "-cache"), {"notes/b.md": "2"})
     calls: list[object] = []
 
     def always_conflict(self: local.State, value: object, **kw: object) -> str:
@@ -400,7 +417,7 @@ def test_prune_manifest_surface_gives_up_after_bounded_attempts(
 
 
 def test_prune_manifest_surface_leaves_an_unreadable_manifest_alone(tmp_path: Path) -> None:
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     cache.mkdir()
     path = cache / _FTS5_MANIFEST
     path.write_text("{not json", encoding="utf-8")
@@ -409,10 +426,10 @@ def test_prune_manifest_surface_leaves_an_unreadable_manifest_alone(tmp_path: Pa
 
 
 def test_manifest_write_in_a_store_location_is_refused_not_swallowed(tmp_path: Path) -> None:
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     local.register_store_location(cache)
     try:
         with pytest.raises(local.LocalRefusal):
-            FTS5Backend().build_index(as_store(tmp_path), cache)
+            FTS5Backend().build_index(_real_store(tmp_path), cache)
     finally:
         local._reset_store_locations()

@@ -75,7 +75,6 @@ import pytest
 
 import tests.offline_embeddings as _offline_embeddings_module
 from athenaeum.search import get_backend
-from athenaeum.storage import as_store
 from tests.evals.corpus import Corpus, build_corpus
 from tests.evals.relevance_metrics import build_name_to_uid
 from tests.evals.test_recall_covers_grep import (
@@ -87,6 +86,7 @@ from tests.evals.test_recall_covers_grep import (
     _probe_by_id,
     _recall_ranked_uids,
 )
+from tests.store_support import scratch_store
 
 try:
     import chromadb  # noqa: F401
@@ -200,9 +200,10 @@ def real_scale_fixture(
     corpus = build_corpus(scale)
     root = tmp_path_factory.mktemp(f"real-corpus-{scale}")
     wiki_root = corpus.materialize(root)
-    cache_dir = root / "cache"
-    get_backend("fts5").build_index(as_store(wiki_root.parent), cache_dir)
-    get_backend("vector").build_index(as_store(wiki_root.parent), cache_dir)
+    cache_dir = root.with_name(root.name + "-cache")
+    with scratch_store(wiki_root.parent) as build_store:
+        get_backend("fts5").build_index(build_store, cache_dir)
+        get_backend("vector").build_index(build_store, cache_dir)
 
     hook_home = root / "hook-home"
     hook_ready = _hook_session_ready(root, hook_home)

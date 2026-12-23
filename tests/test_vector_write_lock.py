@@ -21,7 +21,23 @@ from athenaeum.search import (
     _read_generation,
     _vector_write_lock,
 )
-from athenaeum.storage import as_store, local
+from athenaeum.storage import local
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 pytest.importorskip("chromadb")
 
@@ -51,7 +67,7 @@ def _hold_lock(cache_dir: str, log_path: str, tag: str) -> None:
 
 
 def test_write_lock_serializes_processes(tmp_path: Path) -> None:
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     log = tmp_path / "log.txt"
     ctx = multiprocessing.get_context("spawn")
     procs = [
@@ -86,7 +102,7 @@ def wiki(tmp_path: Path) -> Path:
 def test_concurrent_build_index_write_sections_never_overlap(
     wiki: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     state = {"active": 0, "max": 0}
     guard = threading.Lock()
     real = VectorBackend._add_records
@@ -107,7 +123,7 @@ def test_concurrent_build_index_write_sections_never_overlap(
 
     def run() -> None:
         try:
-            VectorBackend().build_index(as_store(wiki.parent), cache, incremental=False)
+            VectorBackend().build_index(_real_store(wiki.parent), cache, incremental=False)
         except BaseException as exc:  # noqa: BLE001
             errors.append(exc)
 
@@ -123,10 +139,10 @@ def test_concurrent_build_index_write_sections_never_overlap(
 def test_full_rebuild_swaps_atomically(
     wiki: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     vector_dir = cache / _VECTOR_DIR
     backend = VectorBackend()
-    backend.build_index(as_store(wiki.parent), cache)
+    backend.build_index(_real_store(wiki.parent), cache)
     first_gen = _read_generation(vector_dir)
     assert first_gen
 
@@ -144,7 +160,7 @@ def test_full_rebuild_swaps_atomically(
         real(self, collection, records)
 
     monkeypatch.setattr(VectorBackend, "_add_records", spy)
-    backend.build_index(as_store(wiki.parent), cache, incremental=False)
+    backend.build_index(_real_store(wiki.parent), cache, incremental=False)
 
     assert seen["gen"] == first_gen
     assert seen["has_store"] is True
@@ -156,20 +172,20 @@ def test_full_rebuild_swaps_atomically(
 
 
 def test_stale_temp_dirs_are_swept(wiki: Path, tmp_path: Path) -> None:
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     stale = cache / f"{_VECTOR_DIR}.tmp-deadbeef"
     stale.mkdir(parents=True)
     (stale / "junk").write_text("x")
-    VectorBackend().build_index(as_store(wiki.parent), cache, incremental=False)
+    VectorBackend().build_index(_real_store(wiki.parent), cache, incremental=False)
     assert not stale.exists()
 
 
 def test_manifest_without_index_forces_full_rebuild(
     wiki: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     backend = VectorBackend()
-    backend.build_index(as_store(wiki.parent), cache)
+    backend.build_index(_real_store(wiki.parent), cache)
     manifest = cache / "vector-manifest.json"
     assert manifest.is_file()
 
@@ -180,7 +196,7 @@ def test_manifest_without_index_forces_full_rebuild(
         assert manifest.is_file()
         stored = _load_manifest(manifest)
         assert backend.incremental_reuse_blocker(cache, stored) is not None
-        count = backend.build_index(as_store(wiki.parent), cache)
+        count = backend.build_index(_real_store(wiki.parent), cache)
         assert count == 3
         assert backend.query("beta", cache)
     assert len(swaps) == 2
@@ -211,14 +227,14 @@ def test_size_guard_forces_full_rebuild_with_warning(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     backend = VectorBackend()
-    backend.build_index(as_store(wiki.parent), cache)
+    backend.build_index(_real_store(wiki.parent), cache)
     gen = _read_generation(cache / _VECTOR_DIR)
 
     swaps = _record_swaps(monkeypatch)
     # Healthy: an unchanged incremental build does not swap.
-    backend.build_index(as_store(wiki.parent), cache)
+    backend.build_index(_real_store(wiki.parent), cache)
     assert swaps == []
 
     # The segment dir must exist for the guard to look at it.
@@ -226,7 +242,7 @@ def test_size_guard_forces_full_rebuild_with_warning(
     (seg / "link_lists.bin").touch()
     _stub_sizes(monkeypatch, links=200 * 1024**3, level0=1024**3)
     with caplog.at_level(logging.WARNING, logger="athenaeum.search"):
-        count = backend.build_index(as_store(wiki.parent), cache)
+        count = backend.build_index(_real_store(wiki.parent), cache)
     assert count == 3
     assert len(swaps) == 1
     assert any("runaway" in r.getMessage() for r in caplog.records)
@@ -236,7 +252,7 @@ def test_size_guard_forces_full_rebuild_with_warning(
 
 def test_read_paths_never_create_the_vector_directory(tmp_path: Path) -> None:
     """Handing the directory to chromadb creates it, so every reader asks first (athenaeum#3262)."""
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     cache.mkdir()
     backend = VectorBackend()
     assert backend.query("anything", cache) == []

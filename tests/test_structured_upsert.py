@@ -20,7 +20,8 @@ import pytest
 from athenaeum.config import resolve_page_type_field_groups, resolve_structured_upsert
 from athenaeum.librarian import process_one, tier0_structured_upsert
 from athenaeum.models import RawFile, parse_frontmatter
-from athenaeum.storage import as_store, load_entity_index
+from athenaeum.storage import load_entity_index
+from tests.store_support import scratch_store
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -935,28 +936,34 @@ def _no_llm_loop(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     return client
 
 
+def _stuck_ledger(root: Path) -> dict:
+    """The stuck-file ledger, read through a store opened after the loop run closed its own."""
+    from athenaeum.librarian import _load_stuck_ledger
+
+    with scratch_store(root) as opened:
+        return _load_stuck_ledger(opened)
+
+
 def test_refused_raw_attempts_increment_and_threshold_marks_it_stuck(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from athenaeum.librarian import _load_stuck_ledger
-
     client = _no_llm_loop(monkeypatch)
     root, raw_path = _refused_root(tmp_path)
 
     stats1 = _loop_run(root)
-    ledger = _load_stuck_ledger(as_store(root))
+    ledger = _stuck_ledger(root)
     ref = next(iter(ledger))
     assert ledger[ref]["failures"] == 1
     assert ledger[ref]["last_error"] == "structured-upsert-type-mismatch"
     assert stats1["stuck_files"] == []
 
     stats2 = _loop_run(root)  # a second consecutive refusal crosses the threshold
-    assert _load_stuck_ledger(as_store(root))[ref]["failures"] == 2
+    assert _stuck_ledger(root)[ref]["failures"] == 2
     assert [s["ref"] for s in stats2["stuck_files"]] == [ref]
     assert stats2["stuck_files"][0]["action"] == "tier0_structured_upsert"
 
     stats3 = _loop_run(root)  # now skipped without another attempt, still surfaced
-    assert _load_stuck_ledger(as_store(root))[ref]["failures"] == 2
+    assert _stuck_ledger(root)[ref]["failures"] == 2
     assert [s["ref"] for s in stats3["stuck_files"]] == [ref]
     assert raw_path.read_text(encoding="utf-8") == FULL_RAW  # never deleted
     assert client.messages.create.call_count == 0
@@ -965,14 +972,12 @@ def test_refused_raw_attempts_increment_and_threshold_marks_it_stuck(
 def test_editing_a_refused_raw_resets_its_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from athenaeum.librarian import _load_stuck_ledger
-
     _no_llm_loop(monkeypatch)
     root, raw_path = _refused_root(tmp_path)
     _loop_run(root)
     raw_path.write_text(FULL_RAW + "\n- edited\n", encoding="utf-8")
     _loop_run(root)
-    ledger = _load_stuck_ledger(as_store(root))
+    ledger = _stuck_ledger(root)
     assert next(iter(ledger.values()))["failures"] == 1
 
 

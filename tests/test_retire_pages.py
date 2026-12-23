@@ -32,14 +32,24 @@ from typing import Any
 
 import pytest
 
-from athenaeum import cli, storage
+from athenaeum import cli
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.retire_pages import apply_retirement, build_retire_report, resolve_uids
 
+_OPENER: Any = None
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
 
 def _store(root: Path) -> Any:
-    """The store a command opens for *root* (athenaeum#3919)."""
-    return storage.as_store(root)
+    """The real store over *root*, closed at the end of the test (athenaeum#3919)."""
+    return _OPENER(root)
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:

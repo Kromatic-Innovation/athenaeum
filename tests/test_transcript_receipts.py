@@ -26,7 +26,6 @@ from typing import Any
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.config import resolve_transcript_receipts_enabled
 from athenaeum.models import AutoMemoryFile
 from athenaeum.resolutions import ResolutionProposal, _transcript_authorizes_correct
@@ -218,7 +217,7 @@ def test_ledger_lives_outside_auto_memory_intake_roots(tmp_path: Path, content_r
     member = _write_member(scope_dir, "feedback_real.md", body="a real memory")
 
     found = discover_auto_memory_files(
-        storage.as_store(knowledge_root),
+        _wiki_store(knowledge_root / "wiki"),
         config=None,
         reader=content_reader,
     )
@@ -1471,7 +1470,7 @@ class TestGateFlagOffByteIdentical:
         lock_a = RunLock(tmp_path / "a")
         with lock_a:
             without_ledger = write_receipt_for_origin(
-                storage.resolve_store_arg(tmp_path / "wiki-a", "wiki_root").store,
+                _wiki_store(tmp_path / "root-a" / "wiki"),
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -1485,7 +1484,7 @@ class TestGateFlagOffByteIdentical:
         lock_b = RunLock(tmp_path / "b")
         with lock_b:
             with_ledger_flag_off = write_receipt_for_origin(
-                storage.resolve_store_arg(tmp_path / "wiki-b", "wiki_root").store,
+                _wiki_store(tmp_path / "root-b" / "wiki"),
                 origin_scope="scopeA",
                 origin_session_id="sess1",
                 origin_turn=1,
@@ -1584,7 +1583,7 @@ class TestWriteReceiptsForFiles:
         _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
 
         files = discover_auto_memory_files(
-            storage.as_store(knowledge_root),
+            _wiki_store(knowledge_root / "wiki"),
             projects_root=pr,
             reader=content_reader,
         )
@@ -1615,7 +1614,7 @@ class TestWriteReceiptsForFiles:
         _write_transcript(pr, "scopeA", "sess1", [_user_record("the winning claim")])
 
         files = discover_auto_memory_files(
-            storage.as_store(knowledge_root),
+            _wiki_store(knowledge_root / "wiki"),
             projects_root=pr,
             reader=content_reader,
         )
@@ -1739,14 +1738,14 @@ class TestReceiptsRunStats:
         lock = RunLock(tmp_path)
         with lock:
             off = write_receipts_for_files(
-                storage.resolve_store_arg(tmp_path / "wiki_off", "wiki_root").store,
+                _wiki_store(tmp_path / "root_off" / "wiki"),
                 [member],
                 config={},
                 projects_root=pr,
                 lock=lock,
             )
             on = write_receipts_for_files(
-                storage.resolve_store_arg(tmp_path / "wiki_on", "wiki_root").store,
+                _wiki_store(tmp_path / "root_on" / "wiki"),
                 [member],
                 config={"librarian": {"transcript_receipts_enabled": True}},
                 projects_root=pr,
@@ -2176,7 +2175,7 @@ class TestRecoveredSessionIntegration:
         )
 
         files = discover_auto_memory_files(
-            storage.as_store(knowledge_root), projects_root=projects_root, reader=content_reader
+            _wiki_store(knowledge_root / "wiki"), projects_root=projects_root, reader=content_reader
         )
         assert len(files) == 1
         # Pin that recovery actually resolved via the WRITE-CITED rung

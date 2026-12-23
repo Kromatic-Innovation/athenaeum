@@ -9,11 +9,14 @@ by its own default-OFF knob, and is advisory + suppress-only.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from athenaeum.reasoning_tiers import read_reasoning_tier_decisions
-from athenaeum.storage import as_store
 from athenaeum.verdict_effects import FOLD_EVIDENCE_DIRNAME
 from tests.test_wiki_dedupe import (
     _content_payload,
@@ -59,8 +62,19 @@ def _client(t1_verdict: str = "pass_up") -> MagicMock:
     return client
 
 
+_OPENER: Any = None
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store: Any) -> Iterator[None]:
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
 def _t1_log(knowledge_root: Path) -> list[dict]:
-    return read_reasoning_tier_decisions(as_store(knowledge_root), tier="T1")
+    return read_reasoning_tier_decisions(_OPENER(knowledge_root), tier="T1")
 
 
 def test_t1_records_a_decision_for_a_pair_that_reaches_the_pass(tmp_path: Path) -> None:
@@ -117,7 +131,7 @@ def test_t1_spends_nothing_on_a_pair_with_a_prior_ruling(tmp_path: Path) -> None
     root = _seed_identical_pages(tmp_path, n=2)
     wiki = root / "wiki"
     a, b = sorted(wiki.glob("dup-*.md"))
-    _rule(as_store(root), wiki, a, b, "reject", answered_at=RECENT, base_name="dup-0")
+    _rule(_OPENER(root), wiki, a, b, "reject", answered_at=RECENT, base_name="dup-0")
     client = _client("reject")
     assert _run_pass(root, config=_T1_ON, client=client) == []
     client.messages.create.assert_not_called()

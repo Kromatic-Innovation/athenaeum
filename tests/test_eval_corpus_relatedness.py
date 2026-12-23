@@ -27,7 +27,6 @@ import yaml
 
 from athenaeum.mcp_server import recall_search
 from athenaeum.search import get_backend
-from athenaeum.storage import as_store
 from tests.evals import relatedness as R
 from tests.evals.corpus import (
     LINK_ROLE,
@@ -41,6 +40,7 @@ from tests.evals.corpus import (
     validate_core,
 )
 from tests.evals.metrics import recall_at_k
+from tests.store_support import scratch_store
 
 
 def _page(uid: str) -> Page:
@@ -313,7 +313,8 @@ def redundancy_wiki(tmp_path_factory: pytest.TempPathFactory) -> Path:
     corpus = build_corpus(scale=_ASYMMETRY_SCALE)
     root = tmp_path_factory.mktemp("athenaeum-1570-corpus")
     wiki_root = corpus.materialize(root)
-    get_backend("fts5").build_index(as_store(wiki_root.parent), root / "cache")
+    with scratch_store(wiki_root.parent) as build_store:
+        get_backend("fts5").build_index(build_store, root.with_name(root.name + "-cache"))
     return wiki_root
 
 

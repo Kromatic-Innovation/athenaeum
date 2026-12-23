@@ -47,7 +47,6 @@ from athenaeum.librarian import (
     _run_tier_movement_proposals_phase,
 )
 from athenaeum.resolutions import DEFAULT_AUTO_APPLY_THRESHOLD_PER_ACTION
-from athenaeum.storage import resolve_store_arg
 from athenaeum.tier_movement_proposals import (
     default_tier_movement_proposals_ledger_path,
     read_tier_movement_proposals_ledger,
@@ -201,11 +200,6 @@ def _patch_usage_report(monkeypatch, usages: dict[str, ClaimUsage]) -> None:
     )
 
 
-def _wiki_store(ctx: RunContext):
-    """The store whose wiki is the run's wiki folder (athenaeum#3919)."""
-    return resolve_store_arg(ctx.wiki_root, "wiki_root").store
-
-
 class TestTierMovementPhaseMasterGate:
     def test_disabled_by_default_leaves_summary_none(self, tmp_path: Path) -> None:
         ctx = _make_ctx(tmp_path, config={})
@@ -220,17 +214,19 @@ class TestTierMovementPhaseMasterGate:
 
 
 class TestTierMovementPhaseDryRun:
-    def test_enabled_dry_run_default_populates_summary_no_ledger(self, tmp_path: Path) -> None:
+    def test_enabled_dry_run_default_populates_summary_no_ledger(
+        self, tmp_path: Path, store
+    ) -> None:
         ctx = _make_ctx(tmp_path, config=_master_config(enabled=True))
         _run_tier_movement_proposals_phase(ctx)
 
         assert ctx.tier_movement_proposals_summary is not None
         assert ctx.tier_movement_proposals_summary["dry_run"] is True
         assert ctx.tier_movement_proposals_summary["drafted_ids"] == []
-        assert not default_tier_movement_proposals_ledger_path(_wiki_store(ctx)).exists()
+        assert not default_tier_movement_proposals_ledger_path(store).exists()
 
     def test_enabled_dry_run_lists_a_real_draft_without_writing(
-        self, tmp_path: Path, monkeypatch
+        self, tmp_path: Path, monkeypatch, store
     ) -> None:
         """Dry-run with a candidate that genuinely crosses the threshold: the
         draft is listed in the summary and the ledger is still never written.
@@ -259,9 +255,9 @@ class TestTierMovementPhaseDryRun:
         assert summary["candidates_seen"] == 1
         assert summary["proposed"] == 0
         assert len(summary["drafted_ids"]) == 1
-        assert not default_tier_movement_proposals_ledger_path(_wiki_store(ctx)).exists()
+        assert not default_tier_movement_proposals_ledger_path(store).exists()
 
-    def test_enabled_live_writes_a_real_draft(self, tmp_path: Path, monkeypatch) -> None:
+    def test_enabled_live_writes_a_real_draft(self, tmp_path: Path, monkeypatch, store) -> None:
         """The negative control for the dry-run test above: identical input,
         ``dry_run=false``, and the proposal IS appended to the ledger."""
         _patch_usage_report(monkeypatch, {"low-value": _usage()})
@@ -283,12 +279,12 @@ class TestTierMovementPhaseDryRun:
         assert summary["dry_run"] is False
         assert summary["candidates_seen"] == 1
         assert summary["proposed"] == 1
-        ledger = default_tier_movement_proposals_ledger_path(_wiki_store(ctx))
+        ledger = default_tier_movement_proposals_ledger_path(store)
         assert ledger.exists()
-        assert len(read_tier_movement_proposals_ledger(_wiki_store(ctx))) == 1
+        assert len(read_tier_movement_proposals_ledger(store)) == 1
 
     def test_drafters_own_sub_gate_still_governs_when_master_key_is_on(
-        self, tmp_path: Path, monkeypatch
+        self, tmp_path: Path, monkeypatch, store
     ) -> None:
         """The master key only decides whether the drafter is INVOKED; the
         drafter's own ``tier_movement_proposals_enabled`` (default OFF) still
@@ -302,7 +298,7 @@ class TestTierMovementPhaseDryRun:
         assert summary is not None
         assert summary["candidates_seen"] == 0
         assert summary["proposed"] == 0
-        assert not default_tier_movement_proposals_ledger_path(_wiki_store(ctx)).exists()
+        assert not default_tier_movement_proposals_ledger_path(store).exists()
 
     def test_global_run_dry_run_forces_dry_run_even_if_knob_says_false(
         self, tmp_path: Path

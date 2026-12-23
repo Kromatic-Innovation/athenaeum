@@ -22,7 +22,22 @@ from athenaeum.search import (
     _hits_from_query_results,
     normalize_type_filter,
 )
-from athenaeum.storage import as_store
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 
 class TestNormalizeTypeFilter:
@@ -105,9 +120,9 @@ def typed_wiki(tmp_path: Path) -> Path:
 
 class TestFTS5TypeFilter:
     def test_no_filter_is_byte_identical(self, typed_wiki: Path, tmp_path: Path) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         before = backend.query("lean startup methodology", cache, n=10)
         after = backend.query(
             "lean startup methodology", cache, n=10, type_filter=None
@@ -115,9 +130,9 @@ class TestFTS5TypeFilter:
         assert before == after
 
     def test_single_type_filters(self, typed_wiki: Path, tmp_path: Path) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         results = backend.query(
             "lean startup", cache, n=10, type_filter="company"
         )
@@ -125,9 +140,9 @@ class TestFTS5TypeFilter:
         assert filenames == {"acme.md"}
 
     def test_list_of_types_is_or(self, typed_wiki: Path, tmp_path: Path) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         results = backend.query(
             "lean startup", cache, n=10, type_filter=["company", "incident"]
         )
@@ -137,9 +152,9 @@ class TestFTS5TypeFilter:
     def test_unknown_type_returns_no_results(
         self, typed_wiki: Path, tmp_path: Path
     ) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         results = backend.query(
             "lean startup", cache, n=10, type_filter="no-such-type"
         )
@@ -156,9 +171,9 @@ class TestFTS5TypeFilter:
         (typed_wiki / "_schema" / "types.md").write_text(
             "| Type |\n|---|\n| person |\n| company |\n"
         )
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         results = backend.query(
             "lean startup", cache, n=10, type_filter="incident"
         )
@@ -173,23 +188,23 @@ class TestFTS5CandidatesByType:
     def test_returns_every_filename_of_the_type_sorted(
         self, typed_wiki: Path, tmp_path: Path
     ) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         assert backend.candidates_by_type(cache, "person") == ["alice.md", "bob.md"]
 
     def test_nested_metadata_type_shape_is_found(
         self, typed_wiki: Path, tmp_path: Path
     ) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         assert backend.candidates_by_type(cache, "concept") == ["nested.md"]
 
     def test_unknown_type_returns_empty(self, typed_wiki: Path, tmp_path: Path) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         assert backend.candidates_by_type(cache, "no-such-type") == []
 
     def test_missing_index_returns_empty_without_raising(self, tmp_path: Path) -> None:
@@ -199,9 +214,9 @@ class TestFTS5CandidatesByType:
     def test_nested_metadata_type_is_filterable(
         self, typed_wiki: Path, tmp_path: Path
     ) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         results = backend.query(
             "lean startup", cache, n=10, type_filter="concept"
         )
@@ -211,9 +226,9 @@ class TestFTS5CandidatesByType:
     def test_type_filter_composes_with_exclude(
         self, typed_wiki: Path, tmp_path: Path
     ) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         results = backend.query(
             "lean startup",
             cache,
@@ -230,9 +245,9 @@ class TestFTS5CandidatesByType:
         # Both `person` pages match the query; a type filter to `company`
         # with n=1 must return the single real company match, not be
         # crowded out by the two person hits ranking above it.
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         results = backend.query(
             "lean startup", cache, n=1, type_filter="company"
         )
@@ -243,27 +258,27 @@ class TestFTS5CandidatesByType:
 class TestKeywordTypeFilter:
     def test_no_filter_is_byte_identical(self, typed_wiki: Path, tmp_path: Path) -> None:
         backend = KeywordBackend()
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         before = backend.query(
-            "lean startup methodology", cache, n=10, wiki_store=as_store(typed_wiki.parent)
+            "lean startup methodology", cache, n=10, wiki_store=_real_store(typed_wiki.parent)
         )
         after = backend.query(
             "lean startup methodology",
             cache,
             n=10,
-            wiki_store=as_store(typed_wiki.parent),
+            wiki_store=_real_store(typed_wiki.parent),
             type_filter=None,
         )
         assert before == after
 
     def test_single_type_filters(self, typed_wiki: Path, tmp_path: Path) -> None:
         backend = KeywordBackend()
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         results = backend.query(
             "lean startup",
             cache,
             n=10,
-            wiki_store=as_store(typed_wiki.parent),
+            wiki_store=_real_store(typed_wiki.parent),
             type_filter="person",
         )
         filenames = {fn for fn, _n, _s in results}
@@ -273,12 +288,12 @@ class TestKeywordTypeFilter:
         self, typed_wiki: Path, tmp_path: Path
     ) -> None:
         backend = KeywordBackend()
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         results = backend.query(
             "lean startup",
             cache,
             n=10,
-            wiki_store=as_store(typed_wiki.parent),
+            wiki_store=_real_store(typed_wiki.parent),
             type_filter="no-such-type",
         )
         assert results == []
@@ -287,12 +302,12 @@ class TestKeywordTypeFilter:
         self, typed_wiki: Path, tmp_path: Path
     ) -> None:
         backend = KeywordBackend()
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         results = backend.query(
             "lean startup",
             cache,
             n=10,
-            wiki_store=as_store(typed_wiki.parent),
+            wiki_store=_real_store(typed_wiki.parent),
             type_filter="concept",
         )
         filenames = {fn for fn, _n, _s in results}
@@ -336,9 +351,9 @@ class TestVectorBackendTypeFilter:
         pytest.importorskip("chromadb")
 
     def test_single_type_filters(self, typed_wiki: Path, tmp_path: Path) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = VectorBackend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         results = backend.query(
             "lean startup", cache, n=10, type_filter="company"
         )
@@ -348,9 +363,9 @@ class TestVectorBackendTypeFilter:
     def test_sparse_type_returns_real_results_not_error(
         self, typed_wiki: Path, tmp_path: Path
     ) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = VectorBackend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         # `incident` has exactly one live page in the fixture -- must not
         # trip the degenerate-index guard.
         results = backend.query(
@@ -361,9 +376,9 @@ class TestVectorBackendTypeFilter:
     def test_type_filter_composes_with_exclude(
         self, typed_wiki: Path, tmp_path: Path
     ) -> None:
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = VectorBackend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         results = backend.query(
             "lean startup",
             cache,
@@ -381,9 +396,9 @@ class TestVectorBackendTypeFilter:
 
         from athenaeum.search import _VECTOR_MANIFEST
 
-        cache = tmp_path / "cache"
+        cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = VectorBackend()
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
 
         manifest_path = cache / _VECTOR_MANIFEST
         manifest = json.loads(manifest_path.read_text())
@@ -395,7 +410,7 @@ class TestVectorBackendTypeFilter:
 
         # An ordinary incremental build must force a full rebuild rather than
         # silently keeping the old (type-less) metadata on every untouched page.
-        backend.build_index(as_store(typed_wiki.parent), cache)
+        backend.build_index(_real_store(typed_wiki.parent), cache)
         results = backend.query("lean startup", cache, n=10, type_filter="company")
         filenames = {fn for fn, _n, _s in results}
         assert filenames == {"acme.md"}

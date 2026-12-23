@@ -28,7 +28,6 @@ from athenaeum.storage import (
     available_adapters,
     load_entity_index,
     resolve_locator_surfaces,
-    resolve_store_arg,
     surface_visibility,
 )
 from athenaeum.store_boundary import (
@@ -424,7 +423,7 @@ class TestOtherWritePaths:
         result = process_batch_run(
             raws,
             load_entity_index(root / "wiki", reader=content_reader),
-            resolve_store_arg(root / "wiki", "wiki_root").store,
+            storage.facade_for(root),
             _FakeClient(_scripted_responder, allow_sync=False),
             ["concept", "reference"],
             FALLBACK_TAGS,

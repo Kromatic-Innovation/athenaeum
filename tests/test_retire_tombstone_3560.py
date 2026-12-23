@@ -24,16 +24,15 @@ from athenaeum.models import is_retired, is_tombstone, parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.retire_tombstone import restore_text, retire_text
 from athenaeum.search import FTS5Backend, query_fts5_index
-from athenaeum.storage import as_store, resolve_store_arg
 from athenaeum.storage.runlock import RunLock
 from athenaeum.uid_collision_lint import scan_uid_collisions
 from tests.test_coordinate_answer_loop import _seed_underdetermined_coordinate_item
 
 
 def _wiki_store(wiki: Path) -> Any:
-    """The store whose wiki is the folder *wiki* (a detached one over it)."""
+    """The store whose wiki is the folder *wiki* (``<root>/wiki``): the root's real store."""
 
-    return resolve_store_arg(wiki, "wiki_root").store
+    return _store(wiki.parent)
 
 
 def _store(root: Path):
@@ -144,7 +143,7 @@ class TestRetireCommand:
         assert _git(kroot, "rev-parse", "HEAD") != head
         assert _git(kroot, "status", "--porcelain", "--", "wiki") == ""
         # fold-lint reports no dangling or live-less fold set
-        assert scan_fold_graph(as_store(kroot)).violations == []
+        assert scan_fold_graph(_store(kroot)).violations == []
         # retired pages are gone from the entity index
         index = (wiki / "_index.md").read_text()
         assert "Canon Rule" not in index and "Keeper" in index
@@ -212,7 +211,7 @@ class TestSurfacesHonourRetirement:
 
     def test_recall_index_excludes_it(self, retired: Path, tmp_path: Path) -> None:
         cache = tmp_path / "idx"
-        FTS5Backend().build_index(as_store(retired), cache)
+        FTS5Backend().build_index(_store(retired), cache)
         hits = [r[0] for r in query_fts5_index("zebra", cache)]
         assert "nofold.md" not in hits
         assert "canon-rule.md" in hits
@@ -220,7 +219,7 @@ class TestSurfacesHonourRetirement:
     def test_uid_collision_lint_marks_it_a_tombstone(self, retired: Path) -> None:
         wiki = retired / "wiki"
         (wiki / "nofold-dup.md").write_text(_page("n001", "Other", body="x"))
-        report = scan_uid_collisions(as_store(retired))
+        report = scan_uid_collisions(_store(retired))
         assert len(report.collisions) == 1
         flags = {p.tombstone for p in report.collisions[0].pages}
         assert flags == {True, False}

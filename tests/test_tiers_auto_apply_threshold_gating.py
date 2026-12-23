@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -32,7 +33,6 @@ from athenaeum.auto_apply_proposals import (
 )
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal
-from athenaeum.storage import resolve_store_arg
 from athenaeum.storage.filestore import append_line_durable
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
 
@@ -42,7 +42,7 @@ from athenaeum.tiers import reresolve_open_questions, tier4_escalate
 
 
 def _seed_approved_ledger_override(
-    wiki_root: Path,
+    store: Any,
     *,
     action: str,
     current: float,
@@ -68,7 +68,6 @@ def _seed_approved_ledger_override(
         reviewed=10,
         overturned=5,
     )
-    store = resolve_store_arg(wiki_root, "wiki_root").store
     ledger_path = default_auto_apply_proposals_ledger_path(store)
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
     append_line_durable(
@@ -199,7 +198,11 @@ class TestTier4EscalateLedgerOverride:
         assert "- [ ]" in text
         assert "**Auto-resolved**" not in text
 
-    def test_approved_ledger_override_is_read_on_the_gating_path(self, tmp_path: Path) -> None:
+    def test_approved_ledger_override_is_read_on_the_gating_path(
+        self,
+        tmp_path: Path,
+        store: Any,
+    ) -> None:
         """Issue athenaeum#2032 AC1: an approved ledger override widening
         keep_a from 0.90 to 0.85 is now consulted by ``tier4_escalate``
         itself -- confidence 0.87 falls BETWEEN the two floors, so this only
@@ -208,7 +211,7 @@ class TestTier4EscalateLedgerOverride:
         wiki.mkdir()
         pending = wiki / "_pending_questions.md"
         _seed_approved_ledger_override(
-            wiki,
+            store,
             action="keep_a",
             current=0.90,
             proposed=0.85,
@@ -234,7 +237,11 @@ class TestTier4EscalateLedgerOverride:
 
 
 class TestReresolveOpenQuestionsAsOfCutoff:
-    def test_in_flight_block_stays_gated_by_pre_approval_threshold(self, tmp_path: Path) -> None:
+    def test_in_flight_block_stays_gated_by_pre_approval_threshold(
+        self,
+        tmp_path: Path,
+        store: Any,
+    ) -> None:
         """A block raised at T0; the widen proposal is approved LATER, at
         T1 > T0. Re-resolving the block must NOT honor that override --
         confidence 0.87 is only >= the widened 0.85 floor, never the
@@ -242,7 +249,7 @@ class TestReresolveOpenQuestionsAsOfCutoff:
         pending = _escalate_proposalless(tmp_path)
         _inject_raised_at(pending, "2026-01-01T00:00:00Z")  # T0
         _seed_approved_ledger_override(
-            tmp_path / "wiki",
+            store,
             action="keep_a",
             current=0.90,
             proposed=0.85,
@@ -256,13 +263,17 @@ class TestReresolveOpenQuestionsAsOfCutoff:
         assert parsed[0].answered is False
         assert "**Auto-resolved**" not in parsed[0].raw_block
 
-    def test_block_raised_after_approval_can_honor_the_override(self, tmp_path: Path) -> None:
+    def test_block_raised_after_approval_can_honor_the_override(
+        self,
+        tmp_path: Path,
+        store: Any,
+    ) -> None:
         """Mirror case: the approval (T1) predates the block's raise (T2 >
         T1) -- the widened floor was already in effect when the block was
         raised, so it is safe to honor and the block auto-applies."""
         pending = _escalate_proposalless(tmp_path)
         _seed_approved_ledger_override(
-            tmp_path / "wiki",
+            store,
             action="keep_a",
             current=0.90,
             proposed=0.85,
@@ -278,7 +289,7 @@ class TestReresolveOpenQuestionsAsOfCutoff:
         assert parsed[0].answered is True
         assert "**Auto-resolved**: true" in parsed[0].raw_block
 
-    def test_block_with_no_raised_at_fails_closed(self, tmp_path: Path) -> None:
+    def test_block_with_no_raised_at_fails_closed(self, tmp_path: Path, store: Any) -> None:
         """The realistic case: a plain detector-raised block carries NO
         ``**Raised at**:`` line at all (``raised_at`` parses to ``""`` --
         only agent-raised confirmations populate it). With no raise
@@ -288,7 +299,7 @@ class TestReresolveOpenQuestionsAsOfCutoff:
         pending = _escalate_proposalless(tmp_path)
         assert parse_pending_questions(pending)[0].raised_at == ""
         _seed_approved_ledger_override(
-            tmp_path / "wiki",
+            store,
             action="keep_a",
             current=0.90,
             proposed=0.85,

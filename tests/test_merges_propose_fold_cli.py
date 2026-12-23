@@ -24,7 +24,7 @@ from pathlib import Path
 from athenaeum.cli import main as cli_main
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge
-from athenaeum.storage import StorageFacade, as_store, facade_for
+from athenaeum.storage import StorageFacade, facade_for
 from tests.conftest import init_git_repo
 
 
@@ -565,7 +565,7 @@ def test_rejected_pair_proposable_again_once_cooldown_lapses(tmp_path: Path) -> 
     old = (datetime.now(timezone.utc) - timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
     result = resolve_merge(merges_path, pm_id, "reject", store=_wiki_store(wiki), answered_at=old)
     assert result["ok"] is True
-    ingest_resolved_merges(merges_path, store=as_store(merges_path.parent.parent))
+    ingest_resolved_merges(merges_path, store=_wiki_store(merges_path.parent))
 
     (tmp_path / "athenaeum.yaml").write_text(
         "librarian:\n  rejected_merge_cooldown_days: 30\n", encoding="utf-8"

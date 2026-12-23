@@ -16,8 +16,25 @@ import json
 import sqlite3
 from pathlib import Path
 
+import pytest
+
 from athenaeum.search import _DB_NAME, _FTS5_MANIFEST, FTS5Backend
-from athenaeum.storage import as_store
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _real_store_opener(open_test_store):
+    """Expose the ``open_test_store`` opener to the module-level helper below."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _real_store(root):
+    """A real store over *root* (athenaeum#4121); closed at teardown by the opener."""
+    return _OPENER(root)
 
 # The pre-athenaeum#312 FTS5 shape: no ``audience`` column, no user_version stamp.
 _LEGACY_CREATE_SQL = (
@@ -67,10 +84,10 @@ def _seed_legacy_index(cache: Path) -> Path:
 
 def test_full_build_stamps_schema_version(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     _write_wiki_page(wiki, "alpha.md", "alphaunique marker", "some body text")
 
-    FTS5Backend().build_index(as_store(wiki.parent), cache, incremental=False)
+    FTS5Backend().build_index(_real_store(wiki.parent), cache, incremental=False)
 
     db_path = cache / _DB_NAME
     assert FTS5Backend._db_schema_version(db_path) == FTS5Backend._SCHEMA_VERSION
@@ -78,13 +95,13 @@ def test_full_build_stamps_schema_version(tmp_path: Path) -> None:
 
 def test_incremental_build_keeps_schema_version(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     _write_wiki_page(wiki, "alpha.md", "alphaunique marker", "some body text")
     backend = FTS5Backend()
-    backend.build_index(as_store(wiki.parent), cache, incremental=False)
+    backend.build_index(_real_store(wiki.parent), cache, incremental=False)
     # Add a page and rebuild incrementally — the stamp must remain current.
     _write_wiki_page(wiki, "beta.md", "betaunique marker", "more body text")
-    backend.build_index(as_store(wiki.parent), cache, incremental=True)
+    backend.build_index(_real_store(wiki.parent), cache, incremental=True)
     assert (
         FTS5Backend._db_schema_version(cache / _DB_NAME)
         == FTS5Backend._SCHEMA_VERSION
@@ -92,7 +109,7 @@ def test_incremental_build_keeps_schema_version(tmp_path: Path) -> None:
 
 
 def test_legacy_db_has_zero_schema_version(tmp_path: Path) -> None:
-    db_path = _seed_legacy_index(tmp_path / "cache")
+    db_path = _seed_legacy_index(tmp_path.with_name(tmp_path.name + "-cache"))
     assert FTS5Backend._db_schema_version(db_path) == 0
 
 
@@ -102,13 +119,13 @@ def test_pre_audience_db_triggers_rebuild_not_empty_recall(tmp_path: Path) -> No
     # schema-version mismatch must instead force a full rebuild, so an
     # audience-filtered recall returns the real hit rather than a silent [].
     wiki = tmp_path / "wiki"
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     db_path = _seed_legacy_index(cache)
     assert FTS5Backend._db_schema_version(db_path) == 0
 
     _write_wiki_page(wiki, "alpha.md", "alphaunique marker", "searchable body text")
     backend = FTS5Backend()
-    backend.build_index(as_store(wiki.parent), cache, incremental=True)
+    backend.build_index(_real_store(wiki.parent), cache, incremental=True)
 
     # The mismatched schema forced a full rebuild → the DB is now audience-aware.
     assert FTS5Backend._db_schema_version(db_path) == FTS5Backend._SCHEMA_VERSION
@@ -137,7 +154,7 @@ def _seed_v2_index(cache: Path) -> Path:
 
 
 def test_v2_db_reads_as_version_2(tmp_path: Path) -> None:
-    db_path = _seed_v2_index(tmp_path / "cache")
+    db_path = _seed_v2_index(tmp_path.with_name(tmp_path.name + "-cache"))
     assert FTS5Backend._db_schema_version(db_path) == 2
 
 
@@ -147,13 +164,13 @@ def test_pre_type_db_triggers_rebuild_and_gains_type_column(tmp_path: Path) -> N
     # a FULL rebuild — not reused — so the new ``type`` filter is populated
     # for every page, not just newly-added/changed ones.
     wiki = tmp_path / "wiki"
-    cache = tmp_path / "cache"
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
     db_path = _seed_v2_index(cache)
     assert FTS5Backend._db_schema_version(db_path) == 2
 
     _write_wiki_page(wiki, "alpha.md", "alphaunique marker", "searchable body text")
     backend = FTS5Backend()
-    backend.build_index(as_store(wiki.parent), cache, incremental=True)
+    backend.build_index(_real_store(wiki.parent), cache, incremental=True)
 
     assert FTS5Backend._db_schema_version(db_path) == FTS5Backend._SCHEMA_VERSION
     # The stale v2 row (with no `type` value) is gone -- a full rebuild

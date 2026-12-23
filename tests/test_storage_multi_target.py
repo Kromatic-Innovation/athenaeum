@@ -34,11 +34,21 @@ def _store(root: Path) -> Any:
     return facade_for(root)
 
 
-def _detached(root: Path) -> Any:
-    """A store over *root* that opens nothing: the doctor checks are read-only."""
-    from athenaeum.storage import as_store
+_OPENER: Any = None
 
-    return as_store(root)
+
+@pytest.fixture(autouse=True)
+def _opener(open_test_store: Any) -> Any:
+    """Route ``_detached`` through the ``open_test_store`` fixture, closing its stores."""
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _detached(root: Path) -> Any:
+    """A real store over *root*; the doctor checks only read through it."""
+    return _OPENER(root)
 
 
 UID = "person-alex"
@@ -272,12 +282,14 @@ def test_the_whole_doctor_runs_on_a_multi_destination_config(
     for vault in ("vault_a", "vault_b"):
         _write_record(root, vault, f"{UID}.md", both)
     (root / "athenaeum.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # Machine-local folders sit beside the store root, not inside it (LocalRefusal).
+    local = tmp_path.with_name(tmp_path.name + "-local")
+    monkeypatch.setenv("HOME", str(local / "home"))
     results = doctor.run_checks(
         _detached(root),
-        cache_dir=tmp_path / "cache",
-        claude_config_dir=tmp_path / "claude",
-        home=tmp_path / "home",
+        cache_dir=local / "cache",
+        claude_config_dir=local / "claude",
+        home=local / "home",
         fetch=False,
     )
     by_name = {r.name: r for r in results}

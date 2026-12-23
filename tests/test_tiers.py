@@ -22,7 +22,7 @@ from athenaeum.models import (
     RawFileOverBudgetError,
     TokenUsage,
 )
-from athenaeum.storage import as_store, load_entity_index, resolve_store_arg
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     _MERGE_MAX_TOKENS,
     _MERGE_PATCH_MAX_TOKENS,
@@ -117,7 +117,9 @@ def _sequenced_client(
     return client
 
 
-def _attribution_context(tmp_path: Path) -> pii_attribution.AttributionContext:
+def _attribution_context(
+    tmp_path: Path, open_test_store: Any
+) -> pii_attribution.AttributionContext:
     """A real ``AttributionContext`` rooted under *tmp_path* (issue athenaeum#2216).
 
     Mirrors ``tests/test_pii_attribution.py``'s own ``_context`` helper —
@@ -126,7 +128,7 @@ def _attribution_context(tmp_path: Path) -> pii_attribution.AttributionContext:
     """
     knowledge = tmp_path / "knowledge"
     return pii_attribution.build_attribution_context(
-        as_store(knowledge), {"storage": {"mapping": {"pii": "excluded"}}}
+        open_test_store(knowledge), {"storage": {"mapping": {"pii": "excluded"}}}
     )
 
 
@@ -527,6 +529,7 @@ class TestTier2:
         self,
         wiki_dir: Path,
         content_reader,
+        store: Any,
     ) -> None:
         """Issue athenaeum#17: observation-filter.md should be injected into classify prompt."""
         from athenaeum.tiers import tier2_classify
@@ -547,7 +550,7 @@ class TestTier2:
             [],
             ["internal"],
             client,
-            store=as_store(wiki_dir.parent),
+            store=store,
         )
         call_args = client.messages.create.call_args
         user_msg = call_args.kwargs["messages"][0]["content"]
@@ -878,6 +881,7 @@ class TestTier3Create:
     def test_create_includes_entity_template(
         self,
         wiki_dir: Path,
+        store: Any,
     ) -> None:
         """Issue athenaeum#17: _entity-template.md should be fed to Tier 3 create."""
         schema_dir = wiki_dir / "_schema"
@@ -901,7 +905,7 @@ class TestTier3Create:
             action,
             "ref.md",
             client,
-            store=as_store(wiki_dir.parent),
+            store=store,
         )
         call_args = client.messages.create.call_args
         user_msg = call_args.kwargs["messages"][0]["content"]
@@ -976,7 +980,8 @@ class TestTier3Create:
     # --- athenaeum#2216: prose-compile scrub, synchronous transport --------
 
     def test_create_scrubs_third_party_address_from_compiled_body(
-        self, tmp_path: Path
+        self, tmp_path: Path,
+        open_test_store: Any,
     ) -> None:
         """A create response that leaks a third-party address never persists it.
 
@@ -997,7 +1002,7 @@ class TestTier3Create:
             "# Alice Zhang\n\nProduct lead at Acme Corp. Reach her colleague "
             "Dana at dana.quill@example.org about the launch."
         )
-        context = _attribution_context(tmp_path)
+        context = _attribution_context(tmp_path, open_test_store)
 
         entity = tier3_create(
             action, "sessions/raw.md", client, attribution_context=context
@@ -1010,7 +1015,8 @@ class TestTier3Create:
         assert list(suspects_dir.glob("*.md"))
 
     def test_entity_from_response_scrubs_address_on_the_batch_result_path(
-        self, tmp_path: Path
+        self, tmp_path: Path,
+        open_test_store: Any,
     ) -> None:
         """Batch-transport coverage: ``tier3_entity_from_response`` called
         directly with an already-fetched batch result message, exactly as
@@ -1034,7 +1040,7 @@ class TestTier3Create:
                 )
             )
         ]
-        context = _attribution_context(tmp_path)
+        context = _attribution_context(tmp_path, open_test_store)
 
         entity = tier3_entity_from_response(
             action,
@@ -1242,7 +1248,8 @@ class TestTier3DeriveActionsPreambleRejectionIsPerAction:
     """
 
     def test_preamble_only_action_skipped_sibling_still_lands(
-        self, wiki_dir: Path, content_reader
+        self, wiki_dir: Path, content_reader,
+        store: Any,
     ) -> None:
         raw = _make_raw(
             "WidgetPreambleOnly and WidgetGood both mentioned.", content_reader=content_reader
@@ -1290,7 +1297,7 @@ class TestTier3DeriveActionsPreambleRejectionIsPerAction:
             raw,
             actions,
             index,
-            as_store(wiki_dir.parent),
+            store,
             client,
             usage=usage,
         )
@@ -1537,7 +1544,8 @@ class TestTier3Merge:
     # --- athenaeum#2216: prose-compile scrub, synchronous transport --------
 
     def test_merge_scrubs_third_party_address_via_full_echo_fallback(
-        self, tmp_path: Path
+        self, tmp_path: Path,
+        open_test_store: Any,
     ) -> None:
         """A merge response that leaks a third-party address never persists it.
 
@@ -1560,7 +1568,7 @@ class TestTier3Merge:
             "# Acme Corp\n\nFintech startup, Series B. Raised Series C in "
             "Q1 2024, led by Dana at dana.quill@example.org."
         )
-        context = _attribution_context(tmp_path)
+        context = _attribution_context(tmp_path, open_test_store)
 
         body, esc = tier3_merge(
             action,
@@ -3815,14 +3823,15 @@ class TestTier3MergePatchOps:
         assert body == "# Acme\n\nOld.\n\nNew.[^2]\n\n[^2]: ref\n"
 
     def test_parse_scrubs_third_party_address_from_applied_ops(
-        self, tmp_path: Path
+        self, tmp_path: Path,
+        open_test_store: Any,
     ) -> None:
         """Issue athenaeum#2216: batch-result-path coverage for the
         ops-applied success branch — ``parse_merge_ops_response`` is called
         directly with already-extracted text, exactly as ``batch.py`` calls
         it with a batch result message's text.
         """
-        context = _attribution_context(tmp_path)
+        context = _attribution_context(tmp_path, open_test_store)
         body, esc, needs_fallback = parse_merge_ops_response(
             json.dumps(
                 {
@@ -3845,14 +3854,15 @@ class TestTier3MergePatchOps:
         assert "dana.quill@example.org" not in body
 
     def test_tier3_merge_full_scrubs_third_party_address_batch_result_path(
-        self, tmp_path: Path
+        self, tmp_path: Path,
+        open_test_store: Any,
     ) -> None:
         """Issue athenaeum#2216: ``tier3_merge_full`` is the third shared
         convergence point — ``batch.py`` calls it directly (not through
         ``tier3_merge``) for its own full-echo fallback, so a direct call
         with a mocked client is this helper's batch-result-path coverage.
         """
-        context = _attribution_context(tmp_path)
+        context = _attribution_context(tmp_path, open_test_store)
         client = _mock_client(
             "# Acme Corp\n\nFintech startup. Reach Dana at "
             "dana.quill@example.org for intros."
@@ -3884,7 +3894,8 @@ class TestTier3MergePatchOps:
         return [str(c) for c in checks]
 
     def test_merge_scrub_with_the_real_type_does_not_trip_d3(
-        self, tmp_path: Path
+        self, tmp_path: Path,
+        open_test_store: Any,
     ) -> None:
         """Seer finding (2026-10-31), fixed in athenaeum#2216: ``action.entity_type``
         is ALWAYS ``""`` on every merge action in production (every
@@ -3899,7 +3910,7 @@ class TestTier3MergePatchOps:
         (``"person"`` here, simulating a real resolution) — the parked
         suspect's ``checks`` must NOT contain ``D3``.
         """
-        context = _attribution_context(tmp_path)
+        context = _attribution_context(tmp_path, open_test_store)
         action = self._action()
         body, esc, needs_fallback = parse_merge_ops_response(
             json.dumps(
@@ -3929,7 +3940,8 @@ class TestTier3MergePatchOps:
         assert "D3" not in checks
 
     def test_merge_scrub_with_empty_action_entity_type_default_would_trip_d3(
-        self, tmp_path: Path
+        self, tmp_path: Path,
+        open_test_store: Any,
     ) -> None:
         """The regression this fix closes, pinned directly: the OLD
         behaviour (``target_type=action.entity_type``, which is ``""`` on
@@ -3939,7 +3951,7 @@ class TestTier3MergePatchOps:
         not touch), and that the fix is choosing ``None``, never ``""``, as
         the "unknown" sentinel.
         """
-        context = _attribution_context(tmp_path)
+        context = _attribution_context(tmp_path, open_test_store)
         action = self._action()
         body, esc, needs_fallback = parse_merge_ops_response(
             json.dumps(
@@ -3968,7 +3980,8 @@ class TestTier3MergePatchOps:
         assert "D3" in checks
 
     def test_merge_scrub_role_local_part_evaluated_on_a_real_person_target(
-        self, tmp_path: Path
+        self, tmp_path: Path,
+        open_test_store: Any,
     ) -> None:
         """Seer's D1-role mirror-image case, recorded alongside D3: with the
         real type threaded through, a role-local-part address on a genuinely
@@ -3978,7 +3991,7 @@ class TestTier3MergePatchOps:
         ``_check_d1``'s role branch treats "" the same wrong way D3 does —
         tracked as the same latent-trap finding, not fixed here).
         """
-        context = _attribution_context(tmp_path)
+        context = _attribution_context(tmp_path, open_test_store)
         action = self._action()
         body, esc, needs_fallback = parse_merge_ops_response(
             json.dumps(
@@ -4662,7 +4675,7 @@ class TestTier3Write:
     (``librarian._apply_tier3_results``, the flush path the librarian
     actually uses) with mocked LLM calls."""
 
-    def test_create_and_update_actions(self, wiki_dir: Path, content_reader) -> None:
+    def test_create_and_update_actions(self, wiki_dir: Path, content_reader, store: Any) -> None:
         raw = _make_raw("New info about Alice and Acme.", content_reader=content_reader)
         index = load_entity_index(wiki_dir, reader=content_reader)
 
@@ -4717,7 +4730,7 @@ class TestTier3Write:
             raw,
             actions,
             index,
-            as_store(wiki_dir.parent),
+            store,
             client,
         )
         result = ProcessingResult(raw_file=raw)
@@ -4741,7 +4754,8 @@ class TestTier3Write:
         assert "New partnership announced" in acme_content
 
     def test_create_api_error_propagates_through_write(
-        self, wiki_dir: Path, content_reader
+        self, wiki_dir: Path, content_reader,
+        store: Any,
     ) -> None:
         """APIError in tier3_create must bubble out of tier3_derive_actions."""
         import anthropic as anthropic_mod
@@ -4768,9 +4782,14 @@ class TestTier3Write:
         )
 
         with pytest.raises(anthropic_mod.APIError):
-            tier3_derive_actions(raw, actions, index, as_store(wiki_dir.parent), client)
+            tier3_derive_actions(raw, actions, index, store, client)
 
-    def test_no_disk_write_on_partial_failure(self, wiki_dir: Path, content_reader) -> None:
+    def test_no_disk_write_on_partial_failure(
+        self,
+        wiki_dir: Path,
+        content_reader,
+        store: Any,
+    ) -> None:
         """If the second action fails, the first action's update must not be
         written -- ``tier3_derive_actions`` writes nothing itself, and a raise
         here means its caller never even receives a ``pending_updates`` to
@@ -4813,14 +4832,14 @@ class TestTier3Write:
         acme_before = (wiki_dir / "a1b2c3d4-acme-corp.md").read_text()
 
         with pytest.raises(anthropic_mod.APIError):
-            tier3_derive_actions(raw, actions, index, as_store(wiki_dir.parent), client)
+            tier3_derive_actions(raw, actions, index, store, client)
 
         acme_after = (wiki_dir / "a1b2c3d4-acme-corp.md").read_text()
         assert (
             acme_after == acme_before
         ), "update was written despite subsequent failure"
 
-    def test_uid_lookup_instead_of_glob(self, wiki_dir: Path, content_reader) -> None:
+    def test_uid_lookup_instead_of_glob(self, wiki_dir: Path, content_reader, store: Any) -> None:
         """tier3_derive_actions uses EntityIndex UID lookup, not filesystem glob."""
         raw = _make_raw("Update info about Acme.", content_reader=content_reader)
         index = load_entity_index(wiki_dir, reader=content_reader)
@@ -4842,7 +4861,7 @@ class TestTier3Write:
             raw,
             actions,
             index,
-            as_store(wiki_dir.parent),
+            store,
             client,
         )
         result = ProcessingResult(raw_file=raw)
@@ -4872,7 +4891,8 @@ class TestTier3Write:
 
 class TestTier3DeriveActionsBudget:
     def test_llm_calls_bound_lands_completed_actions_and_discards_the_rest(
-        self, wiki_dir: Path, content_reader
+        self, wiki_dir: Path, content_reader,
+        store: Any,
     ) -> None:
         """Three create actions, a 1-call-over-budget bound: the action that
         pushes the running count over the bound (the 2nd) still lands, along
@@ -4908,7 +4928,7 @@ class TestTier3DeriveActionsBudget:
                 raw,
                 actions,
                 index,
-                as_store(wiki_dir.parent),
+                store,
                 client,
                 usage=usage,
                 max_api_calls_for_file=1,
@@ -4923,7 +4943,8 @@ class TestTier3DeriveActionsBudget:
         assert exc.escalations == []
 
     def test_wall_clock_bound_lands_completed_actions_and_discards_the_rest(
-        self, wiki_dir: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+        self, wiki_dir: Path, monkeypatch: pytest.MonkeyPatch, content_reader,
+        store: Any,
     ) -> None:
         """Same shape as the llm_calls test above but for the wall-clock
         bound: the clock advances 20s per LLM call against a 10s bound, so
@@ -4972,7 +4993,7 @@ class TestTier3DeriveActionsBudget:
                 raw,
                 actions,
                 index,
-                as_store(wiki_dir.parent),
+                store,
                 client,
                 max_runtime_for_file=10.0,
                 started_at_file=0.0,
@@ -4983,7 +5004,8 @@ class TestTier3DeriveActionsBudget:
         assert [e.name for e in exc.new_entities] == ["Person 0"]
 
     def test_partial_progress_carries_pending_updates_from_a_completed_action(
-        self, wiki_dir: Path, content_reader
+        self, wiki_dir: Path, content_reader,
+        store: Any,
     ) -> None:
         """A mixed update-then-create action list: the update completes
         first (landing in ``pending_updates``/``updated_uids``) and the
@@ -5041,7 +5063,7 @@ class TestTier3DeriveActionsBudget:
                 raw,
                 actions,
                 index,
-                as_store(wiki_dir.parent),
+                store,
                 client,
                 usage=usage,
                 max_api_calls_for_file=1,
@@ -5060,7 +5082,8 @@ class TestTier3DeriveActionsBudget:
         assert "New partnership announced" not in acme_content
 
     def test_no_bound_configured_behaves_exactly_as_before(
-        self, wiki_dir: Path, content_reader
+        self, wiki_dir: Path, content_reader,
+        store: Any,
     ) -> None:
         """The default (``max_api_calls_for_file=None``) is unbounded —
         every other caller of tier3_derive_actions (the librarian's own
@@ -5082,7 +5105,7 @@ class TestTier3DeriveActionsBudget:
         client = _mock_client("# Alice Zhang\n\nProduct lead.")
 
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
-            raw, actions, index, as_store(wiki_dir.parent), client
+            raw, actions, index, store, client
         )
         assert [e.name for e in new_entities] == ["Alice Zhang"]
         assert pending_updates == []
@@ -5174,7 +5197,12 @@ def _make_audit_hook(
 
 
 class TestTier3DeriveActionsAuditOnTouch:
-    def test_audits_target_page_before_the_merge_call(self, wiki_dir: Path, content_reader) -> None:
+    def test_audits_target_page_before_the_merge_call(
+        self,
+        wiki_dir: Path,
+        content_reader,
+        store: Any,
+    ) -> None:
         from athenaeum.audit_on_touch import AuditOnTouchCounters
         from tests.conftest import FakeLLMClient
 
@@ -5188,7 +5216,7 @@ class TestTier3DeriveActionsAuditOnTouch:
             raw,
             [_acme_update_action()],
             index,
-            as_store(wiki_dir.parent),
+            store,
             client,
             audit_hook=_make_audit_hook(client=client, counters=counters),
         )
@@ -5218,7 +5246,12 @@ class TestTier3DeriveActionsAuditOnTouch:
         # The merge itself still happened normally.
         assert "Expanded ops" in body
 
-    def test_fresh_last_audited_skips_the_audit_call(self, wiki_dir: Path, content_reader) -> None:
+    def test_fresh_last_audited_skips_the_audit_call(
+        self,
+        wiki_dir: Path,
+        content_reader,
+        store: Any,
+    ) -> None:
         from datetime import datetime, timedelta, timezone
 
         from athenaeum.audit_on_touch import AuditOnTouchCounters
@@ -5236,7 +5269,7 @@ class TestTier3DeriveActionsAuditOnTouch:
             raw,
             [_acme_update_action()],
             index,
-            as_store(wiki_dir.parent),
+            store,
             client,
             audit_hook=_make_audit_hook(client=client, counters=counters, now=lambda: now),
         )
@@ -5249,7 +5282,8 @@ class TestTier3DeriveActionsAuditOnTouch:
         assert updated_uids == ["a1b2c3d4"]
 
     def test_no_audit_client_still_completes_the_merge(
-        self, wiki_dir: Path, content_reader
+        self, wiki_dir: Path, content_reader,
+        store: Any,
     ) -> None:
         from athenaeum.audit_on_touch import AuditOnTouchCounters
 
@@ -5263,7 +5297,7 @@ class TestTier3DeriveActionsAuditOnTouch:
             raw,
             [_acme_update_action()],
             index,
-            as_store(wiki_dir.parent),
+            store,
             write_client,
             audit_hook=_make_audit_hook(client=None, counters=counters),
         )
@@ -5275,7 +5309,8 @@ class TestTier3DeriveActionsAuditOnTouch:
         assert len(pending_updates) == 1
 
     def test_audit_counters_none_disables_the_hook_entirely(
-        self, wiki_dir: Path, content_reader
+        self, wiki_dir: Path, content_reader,
+        store: Any,
     ) -> None:
         """Every pre-athenaeum#1627 caller passes no audit_* kwargs at
         all — must be byte-identical to before this issue."""
@@ -5285,7 +5320,7 @@ class TestTier3DeriveActionsAuditOnTouch:
         client = _mock_client("# Acme Corp\n\nFintech startup. Expanded ops.")
 
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
-            raw, [_acme_update_action()], index, as_store(wiki_dir.parent), client
+            raw, [_acme_update_action()], index, store, client
         )
 
         assert updated_uids == ["a1b2c3d4"]
@@ -5338,6 +5373,7 @@ class TestTier3Provenance:
         self,
         wiki_dir: Path,
         content_reader,
+        store: Any,
     ) -> None:
         """tier3_derive_actions + the librarian's flush attribute
         overwritten fields to the merge source and preserve prior
@@ -5384,7 +5420,7 @@ class TestTier3Provenance:
         ]
         client = _mock_client("# Acme Corp\n\nFintech startup. Expanded ops.")
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
-            raw, actions, index, as_store(wiki_dir.parent), client
+            raw, actions, index, store, client
         )
         result = ProcessingResult(raw_file=raw)
         _apply_tier3_results(
@@ -6355,7 +6391,8 @@ class TestPendingRewriteConflictRetry:
     the version they read and, on a conflict, redo the edit on a fresh read."""
 
     def test_retired_name_record_keeps_a_record_written_meanwhile(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        store: Any,
     ) -> None:
         from athenaeum import tiers
 
@@ -6368,18 +6405,19 @@ class TestPendingRewriteConflictRetry:
             if not raced:
                 raced.append(True)
                 real_write(path, "", expect=expect)  # placeholder so the sidecar exists
-                tiers._write_retired_names(as_store(tmp_path), {"u-2": theirs})
+                tiers._write_retired_names(store, {"u-2": theirs})
             real_write(path, text, expect=expect)
 
         monkeypatch.setattr(tiers, "_write_text", racing_write)
-        tiers._record_retired_name(as_store(tmp_path), mine)
+        tiers._record_retired_name(store, mine)
 
-        records = tiers._by_uid(tiers._load_retired_names(as_store(tmp_path)))
+        records = tiers._by_uid(tiers._load_retired_names(store))
         assert set(records) == {"u-1", "u-2"}
         assert raced == [True]
 
     def test_retired_name_record_gives_up_after_repeated_conflicts(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        store: Any,
     ) -> None:
         from athenaeum import tiers
         from athenaeum.storage import ConflictError
@@ -6390,7 +6428,7 @@ class TestPendingRewriteConflictRetry:
         monkeypatch.setattr(tiers, "_write_text", always_conflict)
         record = tiers.RetiredNameRecord("u-1", "One", (), "x/one.md", "2026-01-01")
         with pytest.raises(ConflictError):
-            tiers._record_retired_name(as_store(tmp_path), record)
+            tiers._record_retired_name(store, record)
 
     def test_archive_append_survives_a_concurrent_archive_write(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -6617,11 +6655,13 @@ def test_3899_prompt_builders_and_gate_store_form(store: Any, tmp_path: Path) ->
     assert check_page_size_gate(action, "short", "ref", None, existing_meta={}, store=store) is None
 
 
-def test_3899_store_open_with_nested_wiki_and_no_store(store: Any, tmp_path: Path) -> None:
+def test_3899_store_open_with_nested_wiki_and_no_store(
+    store: Any, tmp_path: Path, open_test_store: Any
+) -> None:
     nested = tmp_path / "knowledge" / "wiki"
     (nested / "_schema").mkdir(parents=True)
     (nested / "_schema" / "observation-filter.md").write_text("nested", encoding="utf-8")
-    nested_store = resolve_store_arg(nested, "wiki_root").store
+    nested_store = open_test_store.for_directory(nested).store
     assert _ti.schema_fragment_state(nested_store)["observation-filter.md"][1] is False
     assert _stx._load_schema_text(nested_store, "observation-filter.md") == "nested"
 

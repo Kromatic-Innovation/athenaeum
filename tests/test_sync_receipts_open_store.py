@@ -17,7 +17,6 @@ import pytest
 
 from athenaeum import librarian, storage
 from athenaeum.cli import main
-from athenaeum.storage import as_store
 from athenaeum.store_decisions import load_queue, resolve_mounts
 from athenaeum.sync_integrate import (
     answer_held_decision,
@@ -76,10 +75,10 @@ def test_the_push_files_its_filing_check_decision_under_an_open_store(tmp_path: 
     state = librarian.SurfaceSyncState()
     with record_unbound_writes() as writes:
         librarian._maybe_pull_before_run(
-            as_store(kr), config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
+            kr, config=cfg, pull_before_run=True, dry_run=False, surface_sync=state
         )
         librarian._maybe_push_after_run(
-            as_store(kr),
+            kr,
             config=cfg,
             push_after_run=True,
             dry_run=False,

@@ -175,9 +175,20 @@ def _seed_empty_knowledge_root(tmp_path: Path) -> tuple[Path, Path]:
     return root, wiki
 
 
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store: Any) -> Iterator[None]:
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
 def _wiki_store(wiki: Path) -> Any:
-    """A store whose wiki is the folder *wiki* itself (athenaeum#3919)."""
-    return storage.resolve_store_arg(wiki, "wiki_root").store
+    """The real store whose wiki is the folder *wiki* (``<root>/wiki``)."""
+    return _OPENER.for_directory(wiki).store
 
 
 def _open_store(root: Path) -> Any:

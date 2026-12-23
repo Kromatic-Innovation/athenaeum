@@ -242,11 +242,10 @@ class TestCompetenceScopeExclusions:
     def test_audit_item_is_escalated_never_absorbed(
         self, knowledge_root: Path, kstore: Any
     ) -> None:
-        wiki_root = knowledge_root / "wiki"
         from athenaeum.calibration import sample_tier_decision
 
         rec = sample_tier_decision(
-            storage.as_store(wiki_root.parent),
+            kstore,
             tier="T2",
             verdict="approve",
             proposal_id="prop-1",
