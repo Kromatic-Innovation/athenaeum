@@ -30,6 +30,7 @@ import json
 import sqlite3
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -101,7 +102,9 @@ def _pin_llm_provider_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def healthy_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def healthy_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store, request: pytest.FixtureRequest
+):
     """A fully healthy install: knowledge root, cache dir with an fts5
     index, Claude config dir with the MCP server registered and one
     athenaeum hook whose target script exists, and an API key in the
@@ -114,6 +117,10 @@ def healthy_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     SAME two vars, which is harmless and documents the dependency at the
     call site that actually cares about it.
     """
+    # ``_run_healthy`` opens its store through this opener, and other test modules import
+    # this fixture without the autouse ``_store_opener`` above.
+    _OPENER[:] = [open_test_store]
+    request.addfinalizer(_OPENER.clear)
     _pin_llm_provider_env(monkeypatch)
     knowledge_root = tmp_path / "knowledge"
     (knowledge_root / "wiki").mkdir(parents=True)
@@ -153,14 +160,27 @@ def healthy_install(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     }
 
 
+_OPENER: list = []
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    """Make the fixture's opener reachable from ``_store`` (and close its stores at teardown)."""
+    _OPENER[:] = [open_test_store]
+    try:
+        yield
+    finally:
+        _OPENER.clear()
+
+
 def _store(root: Path):
-    """A store over *root* that opens nothing (the checks are read-only)."""
-    from athenaeum import storage
-
-    return storage.as_store(root)
+    """A real store over *root*, opened once per root and closed at teardown."""
+    return _OPENER[0](root)
 
 
-def _run_healthy(healthy_install: dict, **overrides) -> list[doctor.CheckResult]:
+def _run_healthy(
+    healthy_install: dict, store: Any = None, **overrides
+) -> list[doctor.CheckResult]:
     from athenaeum import __version__ as installed_version
 
     kwargs = {
@@ -170,7 +190,9 @@ def _run_healthy(healthy_install: dict, **overrides) -> list[doctor.CheckResult]
         "home": healthy_install["home_dir"],
     }
     kwargs.update(overrides)
-    return doctor.run_checks(_store(healthy_install["knowledge_root"]), **kwargs)
+    if store is None:
+        store = _store(healthy_install["knowledge_root"])
+    return doctor.run_checks(store, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -1421,8 +1443,17 @@ def test_storage_layout_ok_with_no_migrate_step(
 
 
 def test_storage_layout_skips_when_the_store_cannot_be_opened(healthy_install: dict) -> None:
-    """The fixture's bare ``.git`` directory is no repository: the row skips, never crashes."""
-    results = _run_healthy(healthy_install)
+    """The fixture's bare ``.git`` directory is no repository: the row skips, never crashes.
+
+    Deliberately on the detached store ``athenaeum doctor`` itself builds
+    (``storage.as_store(knowledge_root)`` in ``_cmd_doctor``): a real store over this root
+    reads it without error, so only the path form reaches the failing read (athenaeum#3919).
+    """
+    from athenaeum import storage
+
+    results = _run_healthy(
+        healthy_install, store=storage.as_store(healthy_install["knowledge_root"])
+    )
     row = _storage_layout(results)
     assert row.status == "skip", row
     assert doctor.exit_code(results) == 0

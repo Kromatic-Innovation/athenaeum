@@ -31,6 +31,7 @@ import pytest
 from athenaeum import doctor, index_rebuild_marker
 from athenaeum.cli import main
 from athenaeum.storage import local
+from tests.store_support import scratch_store
 from tests.test_session_end import (  # noqa: F401 - mock_anthropic is a fixture
     _seed_knowledge_root,
     _write_tier0_raw,
@@ -43,13 +44,14 @@ _REPO = Path(__file__).resolve().parents[1]
 def _session_end(root: Path, cache: Path, backend: str):  # type: ignore[no-untyped-def]
     from athenaeum.librarian import session_end
 
-    return session_end(
-        raw_store=root / "raw",
-        wiki_store=root / "wiki",
-        store=root,
-        cache_dir=cache,
-        backend=backend,
-    )
+    with scratch_store(root) as store:
+        return session_end(
+            raw_store=store,
+            wiki_store=store,
+            store=store,
+            cache_dir=cache,
+            backend=backend,
+        )
 
 
 def _built_store(tmp_path: Path, backend: str) -> tuple[Path, Path]:
@@ -212,7 +214,6 @@ def test_nightly_refresh_rebuilds_once_clears_marker_then_session_end_is_increme
 ) -> None:
     import athenaeum.search as search
     from athenaeum._cli_shared import refresh_index_after_run
-    from athenaeum.storage import as_store
 
     root, cache = _built_store(tmp_path, "fts5")
     _roll_fts5_db_back(cache)
@@ -231,7 +232,8 @@ def test_nightly_refresh_rebuilds_once_clears_marker_then_session_end_is_increme
     (root / "athenaeum.yaml").write_text("search_backend: fts5\n")
 
     # The nightly `athenaeum run` path.
-    refresh_index_after_run(as_store(root), cache)
+    with scratch_store(root) as store:
+        refresh_index_after_run(store, cache)
     assert len(builds) == 1, "the nightly path must perform the rebuild exactly once"
     assert index_rebuild_marker.read_marker(cache) is None
     conn = sqlite3.connect(str(cache / "wiki-index.db"))
@@ -241,7 +243,8 @@ def test_nightly_refresh_rebuilds_once_clears_marker_then_session_end_is_increme
         conn.close()
 
     # A second nightly run has nothing to rebuild.
-    refresh_index_after_run(as_store(root), cache)
+    with scratch_store(root) as store:
+        refresh_index_after_run(store, cache)
     assert len(builds) == 1
 
     # The next session end is incremental: idle, no deferral, no marker.
@@ -609,14 +612,13 @@ def test_killed_rebuild_that_left_a_reusable_looking_index_is_rebuilt_full(
 
 
 def test_run_refresh_indexes_the_wiki_the_run_named(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
 ) -> None:
     """``run --wiki-root`` inside the store: the refresh indexes that wiki (athenaeum#3919).
 
     Without *wiki* the store's own wiki is indexed.
     """
     from athenaeum._cli_shared import refresh_index_after_run
-    from athenaeum.storage import as_store
 
     root = tmp_path / "kr"
     (root / "wiki").mkdir(parents=True)
@@ -636,7 +638,7 @@ def test_run_refresh_indexes_the_wiki_the_run_named(
     monkeypatch.setattr("athenaeum.librarian._reindex_would_change", _would_change)
     monkeypatch.setattr("athenaeum.librarian.reindex", _reindex)
 
-    store = as_store(root)
+    store = open_test_store(root)
     refresh_index_after_run(store, cache, wiki=named)
     assert seen == [named, named]
     seen.clear()

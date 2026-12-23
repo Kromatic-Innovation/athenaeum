@@ -20,7 +20,7 @@ from athenaeum.corrections import (
     process_correction_record,
 )
 from athenaeum.intake import discover_raw_files
-from athenaeum.storage import as_store, load_config, load_entity_index
+from athenaeum.storage import load_config, load_entity_index
 
 SCHEMA = json.loads(
     (Path(__file__).parent / "fixtures" / "intake_check_output.schema.json").read_text()
@@ -230,7 +230,7 @@ def test_shape_verdict_equals_what_the_compile_run_does(
         )
     }
     set_aside_names = {ref.rsplit("/", 1)[-1] for ref in set_aside}
-    batches = {p.name for p, _src, _env in find_correction_batches(as_store(kb))}
+    batches = {p.name for p, _src, _env in find_correction_batches(store)}
     rc, report = _json(kb, capsys, *paths)
     assert rc == 1  # badver was set aside, nobatchid fell through
     for entry in report["files"]:

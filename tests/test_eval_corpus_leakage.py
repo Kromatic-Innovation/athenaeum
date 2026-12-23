@@ -61,16 +61,33 @@ import pytest
 import yaml
 
 from athenaeum.pii import scan_corpus_pii
-from athenaeum.storage import resolve_store_arg
+from athenaeum.storage import close_facade, open_facade
 from tests.evals.corpus import CORPUS_ROOT, build_corpus, generate_core_observations
 from tests.evals.harness import EVAL_DATA_ROOT, RECORDED_ROOT
 from tests.evals.rollout import materialize_native_memory
 
 
-def _scan_folder(folder: Path):
-    """``scan_corpus_pii`` over a bare folder, resolved as a read-only command does."""
-    res = resolve_store_arg(folder, "wiki_root")
-    return scan_corpus_pii(res.store, location=res.location)
+def _scan_folder(folder: Path, open_test_store):
+    """``scan_corpus_pii`` over a materialized folder, through a real store.
+
+    A ``wiki/`` or ``raw/`` folder is a real store's default location. Any other folder
+    name (the native-memory store is ``memory/``) is declared as a surface of its own, so
+    the scan still reads exactly that folder.
+    """
+    if folder.name in ("wiki", "raw"):
+        res = open_test_store.for_directory(folder)
+        return scan_corpus_pii(res.store, location=res.location)
+    config = {
+        "storage": {
+            "history": "none",
+            "adapters": {folder.name: {"backing_store": "markdown", "surface_root": folder.name}},
+        }
+    }
+    store = open_facade(config, folder.parent, create=True)
+    try:
+        return scan_corpus_pii(store, location=folder.name)
+    finally:
+        close_facade(store)
 
 
 # What counts as an identity worth guarding.
@@ -718,7 +735,9 @@ class TestNegativeControlWidenedSuffixSetActuallyFires:
         assert "heroku" in joined, hits
 
 
-def test_materialized_eval_corpus_carries_no_contact_data(tmp_path: Path) -> None:
+def test_materialized_eval_corpus_carries_no_contact_data(
+    tmp_path: Path, open_test_store
+) -> None:
     """Reuse the production scanner rather than re-implementing one.
 
     ``scan_corpus_pii`` (athenaeum#495) already finds email/phone-shaped tokens
@@ -726,14 +745,16 @@ def test_materialized_eval_corpus_carries_no_contact_data(tmp_path: Path) -> Non
     corpus also keeps the fixtures honest as that scanner gets stricter.
     """
     wiki_root = build_corpus(scale="small").materialize(tmp_path)
-    findings = _scan_folder(wiki_root)
+    findings = _scan_folder(wiki_root, open_test_store)
     assert not findings, (
         "synthetic eval corpus carries contact-shaped tokens: "
         f"{[str(f.path) for f in findings][:10]}"
     )
 
 
-def test_materialized_raw_observation_stream_carries_no_contact_data(tmp_path: Path) -> None:
+def test_materialized_raw_observation_stream_carries_no_contact_data(
+    tmp_path: Path, open_test_store
+) -> None:
     """Issue athenaeum#1726 AC1: the raw-observation generator
     (:func:`tests.evals.corpus.generate_core_observations`) is a THIRD way
     corpus content lands on disk, alongside ``Corpus.materialize`` and
@@ -756,7 +777,7 @@ def test_materialized_raw_observation_stream_carries_no_contact_data(tmp_path: P
                 f"observation materializer wrote outside its root: {path}"
             )
 
-    findings = _scan_folder(raw_root)
+    findings = _scan_folder(raw_root, open_test_store)
     assert not findings, (
         f"raw observation stream carries contact-shaped tokens: "
         f"{[str(f.path) for f in findings][:10]}"
@@ -765,7 +786,7 @@ def test_materialized_raw_observation_stream_carries_no_contact_data(tmp_path: P
 
 @pytest.mark.parametrize("scale", ["medium", "large", "xlarge"])
 def test_materialized_native_memory_store_writes_nothing_outside_tmp_path_and_is_clean(
-    scale: str, tmp_path: Path
+    scale: str, tmp_path: Path, open_test_store
 ) -> None:
     """Issue athenaeum#1725's native-memory materializer
     (:func:`tests.evals.rollout.materialize_native_memory`) is a SECOND way
@@ -808,7 +829,7 @@ def test_materialized_native_memory_store_writes_nothing_outside_tmp_path_and_is
                 f"native memory materializer wrote outside its root: {path}"
             )
 
-    findings = _scan_folder(memory_dir)
+    findings = _scan_folder(memory_dir, open_test_store)
     assert not findings, (
         f"native memory store ({scale}) carries contact-shaped tokens: "
         f"{[str(f.path) for f in findings][:10]}"

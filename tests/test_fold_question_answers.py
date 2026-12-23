@@ -24,7 +24,6 @@ Synthetic fixture pages only.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -33,15 +32,6 @@ from athenaeum.answers import IngestAnswersReport, ingest_answers
 from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import parse_pending_merges
 from tests.conftest import init_git_repo
-
-
-def _kstore(directory: Path) -> Any:
-    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
-    (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -107,14 +97,14 @@ def _setup_pages(wiki: Path) -> None:
     _write_page(wiki / "other-page.md", name="Other Page", body="other body")
 
 
-def _run(wiki: Path, raw_root: Path, *, answer: str, report: IngestAnswersReport) -> int:
+def _run(wiki: Path, raw_root: Path, store, *, answer: str, report: IngestAnswersReport) -> int:
     pending_path = wiki / "_pending_questions.md"
     pending_path.write_text("# Pending Questions\n\n" + _fold_block(answer=answer))
     return ingest_answers(
         pending_path,
-        _kstore(raw_root),
+        store,
         report=report,
-        fold_applier=lambda pq: _resolve_fold_question(pq, _kstore(wiki), config=None),
+        fold_applier=lambda pq: _resolve_fold_question(pq, store, config=None),
     )
 
 
@@ -125,12 +115,12 @@ def _run(wiki: Path, raw_root: Path, *, answer: str, report: IngestAnswersReport
 
 class TestFoldApprove:
     def test_approve_folds_immediately_in_one_tick(
-        self, wiki: Path, raw_root: Path
+        self, wiki: Path, raw_root: Path, open_test_store
     ) -> None:
         _setup_pages(wiki)
         init_git_repo(wiki)
         report = IngestAnswersReport()
-        count = _run(wiki, raw_root, answer="approve", report=report)
+        count = _run(wiki, raw_root, open_test_store(wiki.parent), answer="approve", report=report)
 
         assert count == 1
         other_meta, _ = parse_frontmatter(
@@ -149,12 +139,12 @@ class TestFoldApprove:
         assert report.held == 0
 
     def test_approve_raises_no_new_pending_merge_question(
-        self, wiki: Path, raw_root: Path
+        self, wiki: Path, raw_root: Path, open_test_store
     ) -> None:
         _setup_pages(wiki)
         init_git_repo(wiki)
         report = IngestAnswersReport()
-        _run(wiki, raw_root, answer="approve", report=report)
+        _run(wiki, raw_root, open_test_store(wiki.parent), answer="approve", report=report)
 
         pending_path = wiki / "_pending_questions.md"
         # No unanswered fold question left behind.
@@ -177,7 +167,7 @@ class TestFoldApprove:
 
 class TestFoldSafetyCheckRefusal:
     def test_an_unwritable_undo_area_refuses_and_folds_nothing(
-        self, wiki: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
+        self, wiki: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
     ) -> None:
         _setup_pages(wiki)
         # The undo area refuses: trips `resolve_merge`'s `fold_undo_unwritable`
@@ -191,7 +181,7 @@ class TestFoldSafetyCheckRefusal:
 
         monkeypatch.setattr("athenaeum.pending_merges._stash_fold_source", _full)
         report = IngestAnswersReport()
-        count = _run(wiki, raw_root, answer="approve", report=report)
+        count = _run(wiki, raw_root, open_test_store(wiki.parent), answer="approve", report=report)
 
         assert count == 1
         other_meta, _ = parse_frontmatter(
@@ -234,7 +224,7 @@ class TestFoldSafetyCheckRefusal:
 
 class TestFoldAmbiguousTarget:
     def test_ambiguous_target_is_held_not_folded(
-        self, wiki: Path, raw_root: Path
+        self, wiki: Path, raw_root: Path, open_test_store
     ) -> None:
         _setup_pages(wiki)
         # A SECOND live page that also identity-resolves to "Canonical
@@ -250,7 +240,7 @@ class TestFoldAmbiguousTarget:
         )
         init_git_repo(wiki)
         report = IngestAnswersReport()
-        count = _run(wiki, raw_root, answer="approve", report=report)
+        count = _run(wiki, raw_root, open_test_store(wiki.parent), answer="approve", report=report)
 
         assert count == 0  # held, not archived
         other_meta, _ = parse_frontmatter(
@@ -278,7 +268,9 @@ class TestFoldSameSlugPair:
     """Issue athenaeum#4043: the two pages share a slug and the canonical page
     sorts second, so approve must not keep the page that sorts first."""
 
-    def test_canonical_sorting_second_is_kept(self, wiki: Path, raw_root: Path) -> None:
+    def test_canonical_sorting_second_is_kept(
+        self, wiki: Path, raw_root: Path, open_test_store
+    ) -> None:
         canonical = wiki / "63c79893-orca.md"
         other = wiki / "11f97c0c-orca.md"
         canonical.write_text(
@@ -296,11 +288,12 @@ class TestFoldSameSlugPair:
             + _fold_block(pair_key="11f97c0c-orca+63c79893-orca", canonical_id="63c79893-orca")
         )
         report = IngestAnswersReport()
+        store = open_test_store(wiki.parent)
         count = ingest_answers(
             pending_path,
-            _kstore(raw_root),
+            store,
             report=report,
-            fold_applier=lambda pq: _resolve_fold_question(pq, _kstore(wiki), config=None),
+            fold_applier=lambda pq: _resolve_fold_question(pq, store, config=None),
         )
 
         assert count == 1
@@ -323,12 +316,12 @@ class TestFoldSameSlugPair:
 
 class TestFoldReject:
     def test_reject_never_held_and_folds_nothing(
-        self, wiki: Path, raw_root: Path
+        self, wiki: Path, raw_root: Path, open_test_store
     ) -> None:
         _setup_pages(wiki)
         init_git_repo(wiki)
         report = IngestAnswersReport()
-        count = _run(wiki, raw_root, answer="reject", report=report)
+        count = _run(wiki, raw_root, open_test_store(wiki.parent), answer="reject", report=report)
 
         assert count == 1
         other_meta, _ = parse_frontmatter(
@@ -349,7 +342,7 @@ class TestFoldReject:
         assert report.held == 0
 
     def test_unrecognized_answer_is_held_not_folded_or_rejected(
-        self, wiki: Path, raw_root: Path
+        self, wiki: Path, raw_root: Path, open_test_store
     ) -> None:
         """Only a well-formed approve/reject is guaranteed never to hold
         (AC4). Free text that is neither token is still held -- same
@@ -358,7 +351,8 @@ class TestFoldReject:
         _setup_pages(wiki)
         init_git_repo(wiki)
         report = IngestAnswersReport()
-        count = _run(wiki, raw_root, answer="maybe later", report=report)
+        store = open_test_store(wiki.parent)
+        count = _run(wiki, raw_root, store, answer="maybe later", report=report)
 
         assert count == 0
         pending_path = wiki / "_pending_questions.md"
@@ -379,7 +373,7 @@ class TestFoldReject:
 
 class TestFoldUnreadablePage:
     def test_corrupt_canonical_page_is_held_not_raised(
-        self, wiki: Path, raw_root: Path
+        self, wiki: Path, raw_root: Path, open_test_store
     ) -> None:
         _write_page(wiki / "other-page.md", name="Other Page", body="other body")
         # Invalid UTF-8 bytes -- `canonical_path.read_text(encoding="utf-8")`
@@ -391,7 +385,7 @@ class TestFoldUnreadablePage:
 
         report = IngestAnswersReport()
         # Must not raise.
-        count = _run(wiki, raw_root, answer="approve", report=report)
+        count = _run(wiki, raw_root, open_test_store(wiki.parent), answer="approve", report=report)
 
         assert count == 0
         pending_path = wiki / "_pending_questions.md"

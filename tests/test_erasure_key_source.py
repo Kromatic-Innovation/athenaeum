@@ -35,13 +35,6 @@ LEDGER = erasure.REDACTION_LEDGER_FILENAME
 MACHINE = {"erasure": {"redaction_ledger": "machine"}}
 
 
-def as_store(root: Path) -> Any:
-    """The detached store a caller holding only a path builds (athenaeum#3919)."""
-    from athenaeum.storage import as_store as detached
-
-    return detached(root)
-
-
 def _store(root: Path, config: Any = None) -> Any:
     """The store of the knowledge root *root*, as a command opens it (athenaeum#3919)."""
     from athenaeum.storage import facade_for
@@ -429,15 +422,18 @@ CONTACTS_CONFIG: dict[str, Any] = {
 }
 
 
-def test_handle_resolution_reads_the_key_from_the_configured_path(tmp_path: Path) -> None:
+def test_handle_resolution_reads_the_key_from_the_configured_path(
+    tmp_path: Path, open_test_store
+) -> None:
     knowledge = tmp_path / "knowledge"
     cache = tmp_path / "cache"
     named = tmp_path / "secrets" / "erasure.key"
     config = {**CONTACTS_CONFIG, "erasure": {"key_source": {"path": str(named)}}}
     (knowledge / "wiki").mkdir(parents=True)
     _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
+    store = open_test_store(knowledge)
     result = identity_resolution.resolve_handle_query(
-        as_store(knowledge), as_store(knowledge), "ada@example.org", config=config, cache_dir=cache
+        store, store, "ada@example.org", config=config, cache_dir=cache
     )
     assert result is not None
     assert named.is_file()
@@ -445,18 +441,19 @@ def test_handle_resolution_reads_the_key_from_the_configured_path(tmp_path: Path
 
 
 def test_handle_resolution_with_a_refused_key_source_reads_no_key_and_makes_none(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store
 ) -> None:
     knowledge = tmp_path / "knowledge"
     cache = tmp_path / "cache"
     config = {**CONTACTS_CONFIG, "erasure": {"key_source": {"type": "bogus"}}}
     (knowledge / "wiki").mkdir(parents=True)
     _contact(pii.contacts_surface_root(knowledge, config), "aaaa1111", "ada@example.org")
+    store = open_test_store(knowledge)
     refused = identity_resolution.resolve_handle_query(
-        as_store(knowledge), as_store(knowledge), "ada@example.org", config=config, cache_dir=cache
+        store, store, "ada@example.org", config=config, cache_dir=cache
     )
     uncached = identity_resolution.resolve_handle_query(
-        as_store(knowledge), as_store(knowledge), "ada@example.org", config=config
+        store, store, "ada@example.org", config=config
     )
     assert refused is not None and uncached is not None
     assert refused.to_dict() == uncached.to_dict()  # answered, from the uncached scan
@@ -465,7 +462,7 @@ def test_handle_resolution_with_a_refused_key_source_reads_no_key_and_makes_none
 
 
 def test_retiring_contact_records_with_a_refused_key_source_retires_nothing(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store
 ) -> None:
     report = rt.RetireRunReport()
     config = {"erasure": {"key_source": {"type": "bogus"}}}
@@ -478,14 +475,14 @@ def test_retiring_contact_records_with_a_refused_key_source_retires_nothing(
         config,
         False,
         report,
-        store=as_store(tmp_path / "knowledge"),
+        store=open_test_store(tmp_path / "knowledge"),
     )
     assert report.committed is False
     assert any("no implementation" in e and "nothing retired" in e for e in report.errors)
 
 
 def test_retiring_contact_records_passes_the_configured_key_source_to_the_invalidation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
 ) -> None:
     kr = tmp_path / "knowledge"
     record = kr / "excluded" / "cccc3333.md"
@@ -507,7 +504,14 @@ def test_retiring_contact_records_passes_the_configured_key_source_to_the_invali
     report = rt.RetireRunReport()
     target = rt.RetireTarget(uid="cccc3333", store="contact", paths=[record])
     rt._apply_contacts(
-        kr, [target], "stale", tmp_path / "cache", config, False, report, store=as_store(kr)
+        kr,
+        [target],
+        "stale",
+        tmp_path / "cache",
+        config,
+        False,
+        report,
+        store=open_test_store(kr),
     )
     assert report.errors == []
     assert len(seen) == 1

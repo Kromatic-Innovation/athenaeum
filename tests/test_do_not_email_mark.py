@@ -39,7 +39,7 @@ from unittest.mock import MagicMock
 from athenaeum.librarian import process_one, tier0_do_not_email_mark
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import detect_do_not_email_fact
-from athenaeum.storage import as_store, load_entity_index
+from athenaeum.storage import load_entity_index
 
 
 def _raw(raw_dir: Path, content: str, filename: str = "note.md", *, content_reader) -> RawFile:
@@ -173,7 +173,7 @@ class TestDetectDoNotEmailFact:
 class TestTier0DoNotEmailMarkEligibility:
     """Every required signal must be present, else ``None`` — falls through."""
 
-    def test_stamps_field_onto_existing_page(self, tmp_path: Path, content_reader) -> None:
+    def test_stamps_field_onto_existing_page(self, tmp_path: Path, content_reader, store) -> None:
         wiki = tmp_path / "wiki"
         _existing_page(
             wiki,
@@ -188,14 +188,14 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            raw, load_entity_index(wiki, reader=content_reader), store
         )
         assert out is not None
         entity, changed = out
         assert changed is True
         assert entity.uid == "aaaa1111"
 
-    def test_no_matching_email_declines(self, tmp_path: Path, content_reader) -> None:
+    def test_no_matching_email_declines(self, tmp_path: Path, content_reader, store) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
         raw = _raw(
@@ -205,13 +205,13 @@ class TestTier0DoNotEmailMarkEligibility:
         )
         assert (
             tier0_do_not_email_mark(
-                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+                raw, load_entity_index(wiki, reader=content_reader), store
             )
             is None
         )
 
     def test_unmatched_address_declines_and_falls_through(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, store
     ) -> None:
         # No existing page for this address — this deterministic path only
         # upserts onto an EXISTING page; a brand-new address is left to the
@@ -225,12 +225,14 @@ class TestTier0DoNotEmailMarkEligibility:
         )
         assert (
             tier0_do_not_email_mark(
-                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+                raw, load_entity_index(wiki, reader=content_reader), store
             )
             is None
         )
 
-    def test_bounce_report_falls_through_untouched(self, tmp_path: Path, content_reader) -> None:
+    def test_bounce_report_falls_through_untouched(
+        self, tmp_path: Path, content_reader, store
+    ) -> None:
         wiki = tmp_path / "wiki"
         page = _existing_page(
             wiki,
@@ -247,13 +249,13 @@ class TestTier0DoNotEmailMarkEligibility:
         )
         assert (
             tier0_do_not_email_mark(
-                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+                raw, load_entity_index(wiki, reader=content_reader), store
             )
             is None
         )
         assert page.read_text(encoding="utf-8") == before
 
-    def test_reseed_already_marked_is_noop(self, tmp_path: Path, content_reader) -> None:
+    def test_reseed_already_marked_is_noop(self, tmp_path: Path, content_reader, store) -> None:
         wiki = tmp_path / "wiki"
         page = _existing_page(
             wiki,
@@ -273,7 +275,7 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            raw, load_entity_index(wiki, reader=content_reader), store
         )
         assert out is not None
         _, changed = out
@@ -281,7 +283,7 @@ class TestTier0DoNotEmailMarkEligibility:
         # Byte-for-byte stable — first-write provenance is never clobbered.
         assert page.read_text(encoding="utf-8") == before
 
-    def test_dry_run_does_not_write(self, tmp_path: Path, content_reader) -> None:
+    def test_dry_run_does_not_write(self, tmp_path: Path, content_reader, store) -> None:
         wiki = tmp_path / "wiki"
         page = _existing_page(
             wiki,
@@ -297,13 +299,13 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent), dry_run=True
+            raw, load_entity_index(wiki, reader=content_reader), store, dry_run=True
         )
         assert out is not None
         assert out[1] is True
         assert page.read_text(encoding="utf-8") == before
 
-    def test_never_writes_to_a_non_wiki_path(self, tmp_path: Path, content_reader) -> None:
+    def test_never_writes_to_a_non_wiki_path(self, tmp_path: Path, content_reader, store) -> None:
         # Hard constraint: the wiki page is the sole authoring surface. This
         # function takes no contacts-root/excluded-surface argument at all,
         # so there is no path by which it could write there.
@@ -321,11 +323,13 @@ class TestTier0DoNotEmailMarkEligibility:
             content_reader=content_reader,
         )
         tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            raw, load_entity_index(wiki, reader=content_reader), store
         )
         assert list(wiki.glob("*.md")) == [wiki / "aaaa1111-someone-example-com.md"]
-        # No sibling contacts/excluded directory was created by this call.
-        assert not (wiki.parent / "excluded").exists()
+        # A real store makes its (empty) surface directory when it opens; this call
+        # added nothing to it.
+        excluded = wiki.parent / "excluded"
+        assert not excluded.exists() or list(excluded.iterdir()) == []
 
 
 class TestUidPinning:
@@ -335,7 +339,7 @@ class TestUidPinning:
     """
 
     def test_pinned_uid_targets_the_pinned_page_not_the_address_page(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, store
     ) -> None:
         wiki = tmp_path / "wiki"
         # The entity the address actually resolves to (a named-person page).
@@ -358,7 +362,7 @@ class TestUidPinning:
             content_reader=content_reader,
         )
         out = tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            raw, load_entity_index(wiki, reader=content_reader), store
         )
         assert out is not None
         entity, changed = out
@@ -371,7 +375,7 @@ class TestUidPinning:
         assert "do_not_email" not in addr_meta
 
     def test_pinned_uid_that_does_not_resolve_declines_loudly(
-        self, tmp_path: Path, caplog, content_reader
+        self, tmp_path: Path, caplog, content_reader, store
     ) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True)
@@ -397,7 +401,7 @@ class TestUidPinning:
 
         with caplog.at_level(logging.WARNING):
             out = tier0_do_not_email_mark(
-                raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+                raw, load_entity_index(wiki, reader=content_reader), store
             )
         assert out is None
         assert addr_page.read_text(encoding="utf-8") == before
@@ -421,7 +425,7 @@ class TestUpdatePathFixture:
     """
 
     def test_fresh_migration_shaped_statement_stamps_existing_page(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, store
     ) -> None:
         wiki = tmp_path / "wiki"
         # An existing page with NO do_not_email key — the exact shape of the
@@ -455,7 +459,7 @@ class TestUpdatePathFixture:
         )
 
         out = tier0_do_not_email_mark(
-            raw, load_entity_index(wiki, reader=content_reader), as_store(wiki.parent)
+            raw, load_entity_index(wiki, reader=content_reader), store
         )
         assert out is not None
         entity, changed = out

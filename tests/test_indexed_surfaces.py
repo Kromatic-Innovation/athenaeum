@@ -24,9 +24,7 @@ from athenaeum.storage import (
     IndexedSurface,
     IndexedSurfaceError,
     StorageConfigError,
-    as_store,
     resolve_indexed_surfaces,
-    resolve_store_arg,
 )
 
 
@@ -59,6 +57,12 @@ def _surface(root: str, embedded: bool) -> dict[str, Any]:
 def kb(tmp_path: Path) -> Path:
     (tmp_path / "wiki").mkdir()
     return tmp_path
+
+
+@pytest.fixture
+def cache_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Index caches live beside the store root: a real store refuses them inside it."""
+    return tmp_path_factory.mktemp("cache")
 
 
 def _names(cache: Path, backend: str = "fts5-manifest.json") -> set[str]:
@@ -173,31 +177,39 @@ class TestExclusionGuards:
 
 
 class TestIndexContents:
-    def test_excluded_page_never_enters_either_index(self, kb: Path) -> None:
+    def test_excluded_page_never_enters_either_index(
+        self, kb: Path, cache_root, open_test_store
+    ) -> None:
         pytest.importorskip("chromadb")  # the vector half needs the real backend
         _page(kb / "wiki", "ok.md", "publicmarker")
         _page(kb / "excluded", "secret.md", "hushmarker")
         cfg = _cfg({})
         roots = resolve_indexed_surfaces(kb, cfg, indexed_roots=[])
         for backend in ("fts5", "vector"):
-            cache = kb / f"cache-{backend}"
-            get_backend(backend).build_index(as_store(kb), cache, indexed_roots=roots, config=cfg)
-        assert query_fts5_index("hushmarker", kb / "cache-fts5") == []
-        hits = query_vector_index("hushmarker", kb / "cache-vector", n=5)
+            cache = cache_root / f"cache-{backend}"
+            get_backend(backend).build_index(
+                open_test_store(kb), cache, indexed_roots=roots, config=cfg
+            )
+        assert query_fts5_index("hushmarker", cache_root / "cache-fts5") == []
+        hits = query_vector_index("hushmarker", cache_root / "cache-vector", n=5)
         assert all("secret" not in name for name, *_ in hits)
-        assert _names(kb / "cache-fts5") == {"ok.md"}
-        assert _names(kb / "cache-vector", "vector-manifest.json") == {"ok.md"}
+        assert _names(cache_root / "cache-fts5") == {"ok.md"}
+        assert _names(cache_root / "cache-vector", "vector-manifest.json") == {"ok.md"}
 
-    def test_pii_flag_second_layer_on_indexed_surface(self, kb: Path) -> None:
+    def test_pii_flag_second_layer_on_indexed_surface(
+        self, kb: Path, cache_root, open_test_store
+    ) -> None:
         _page(kb / "notes", "flagged.md", "flagmarker", extra_fm="pii: true\n")
         cfg = _cfg({"notes": _surface("notes", True)})
         roots = resolve_indexed_surfaces(kb, cfg, indexed_roots=[])
-        FTS5Backend().build_index(as_store(kb), kb / "cache", indexed_roots=roots, config=cfg)
-        assert query_fts5_index("flagmarker", kb / "cache") == []
+        FTS5Backend().build_index(
+            open_test_store(kb), cache_root / "cache", indexed_roots=roots, config=cfg
+        )
+        assert query_fts5_index("flagmarker", cache_root / "cache") == []
 
     @pytest.mark.parametrize("backend", ["fts5", "vector"])
     def test_indexed_surface_outside_wiki_is_indexed_and_recalled(
-        self, kb: Path, backend: str
+        self, kb: Path, backend: str, cache_root, open_test_store
     ) -> None:
         if backend == "vector":
             pytest.importorskip("chromadb")
@@ -205,12 +217,14 @@ class TestIndexContents:
         _page(kb / "projects-notes" / "sub", "roadmap.md", "zephyrmarker")
         cfg = _cfg({"projects": _surface("projects-notes", True)})
         roots = resolve_indexed_surfaces(kb, cfg, indexed_roots=[])
-        cache = kb / "cache"
-        get_backend(backend).build_index(as_store(kb), cache, indexed_roots=roots, config=cfg)
+        cache = cache_root / "cache"
+        get_backend(backend).build_index(
+            open_test_store(kb), cache, indexed_roots=roots, config=cfg
+        )
         manifest = "fts5-manifest.json" if backend == "fts5" else "vector-manifest.json"
         assert "projects/sub/roadmap.md" in _names(cache, manifest)
         rendered = recall_search(
-            kb / "wiki",
+            open_test_store.for_directory(kb / "wiki").store,
             "zephyrmarker",
             top_k=3,
             search_backend=backend,
@@ -221,11 +235,13 @@ class TestIndexContents:
         assert "zephyrmarker" in rendered
         assert "projects/sub/roadmap.md" in rendered
 
-    def test_hit_path_resolves_by_surface_prefix_not_folder_name(self, kb: Path) -> None:
+    def test_hit_path_resolves_by_surface_prefix_not_folder_name(
+        self, kb: Path, open_test_store
+    ) -> None:
         root = kb / "projects-notes"
         root.mkdir()
         surfaces = [IndexedSurface(prefix="projects", root=root)]
-        wiki_store = resolve_store_arg(kb / "wiki", "wiki_root").store
+        wiki_store = open_test_store.for_directory(kb / "wiki").store
         path, label = _resolve_hit_path("projects/a.md", wiki_store, surfaces)
         assert path == root / "a.md"
         assert label == "projects/a.md"
@@ -236,7 +252,9 @@ class TestIndexContents:
 
 class TestByteIdenticalManifestWithoutSurfaces:
     @pytest.mark.parametrize("backend", ["fts5", "vector"])
-    def test_manifest_unchanged_by_the_resolver(self, kb: Path, backend: str) -> None:
+    def test_manifest_unchanged_by_the_resolver(
+        self, kb: Path, backend: str, cache_root, open_test_store
+    ) -> None:
         if backend == "vector":
             pytest.importorskip("chromadb")
         _page(kb / "wiki", "alpha.md", "alphamarker")
@@ -245,13 +263,15 @@ class TestByteIdenticalManifestWithoutSurfaces:
         cfg: dict[str, Any] = {"recall": {"extra_intake_roots": ["raw/auto-memory"]}}
         manifest = "fts5-manifest.json" if backend == "fts5" else "vector-manifest.json"
 
-        legacy = kb / "cache-legacy"
+        legacy = cache_root / "cache-legacy"
         get_backend(backend).build_index(
-            as_store(kb), legacy, indexed_roots=[extra.resolve()], config=cfg
+            open_test_store(kb), legacy, indexed_roots=[extra.resolve()], config=cfg
         )
-        resolved = kb / "cache-resolved"
+        resolved = cache_root / "cache-resolved"
         roots = resolve_indexed_surfaces(kb, cfg)
-        get_backend(backend).build_index(as_store(kb), resolved, indexed_roots=roots, config=cfg)
+        get_backend(backend).build_index(
+            open_test_store(kb), resolved, indexed_roots=roots, config=cfg
+        )
 
         assert _stable_manifest_bytes(legacy / manifest) == _stable_manifest_bytes(
             resolved / manifest
@@ -279,7 +299,9 @@ class TestReloadedClassIsStillASurface:
         assert as_indexed_surface(tmp_path) == IndexedSurface(prefix=tmp_path.name, root=tmp_path)
         assert as_indexed_surface(str(tmp_path)).root == tmp_path  # type: ignore[arg-type]
 
-    def test_build_fts5_index_accepts_a_lookalike_surface(self, kb: Path) -> None:
+    def test_build_fts5_index_accepts_a_lookalike_surface(
+        self, kb: Path, cache_root, open_test_store
+    ) -> None:
         from dataclasses import dataclass
 
         from athenaeum.search import build_fts5_index
@@ -291,9 +313,9 @@ class TestReloadedClassIsStillASurface:
 
         root = kb / "notes-store"
         _page(root, "n1.md", "zebrafinch")
-        cache = kb / "cache"
+        cache = cache_root / "cache"
         build_fts5_index(
-            as_store(kb),
+            open_test_store(kb),
             cache,
             indexed_roots=[OtherIndexedSurface(prefix="notes", root=root)],  # type: ignore[list-item]
         )

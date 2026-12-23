@@ -17,7 +17,6 @@ from typing import Any
 import pytest
 
 import athenaeum._cmd_import_memory as mod
-from athenaeum import storage
 from tests.unbound_writes import record_unbound_writes
 
 
@@ -222,7 +221,7 @@ def test_a_refused_scope_does_not_starve_a_healthy_one_under_the_cap(
 
 
 def test_a_storeless_call_keeps_the_source_directory_as_the_external_root(
-    tmp_path: Path,
+    tmp_path: Path, open_test_store
 ) -> None:
     """With no open store the view trusts only the source's own directory: a scope
     linked to an unrelated directory is not followed."""
@@ -234,5 +233,5 @@ def test_a_storeless_call_keeps_the_source_directory_as_the_external_root(
     projects_root, note, knowledge_root, scope = _bridge(tmp_path, link_to=other)
     (project,) = discover_project_memories(projects_root)
     with pytest.raises(BackendKeyError):
-        mod._stage_file(storage.as_store(knowledge_root), project, project.files[0])
+        mod._stage_file(open_test_store(knowledge_root), project, project.files[0])
     assert list(other.iterdir()) == []

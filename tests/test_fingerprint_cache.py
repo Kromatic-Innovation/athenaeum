@@ -25,7 +25,6 @@ from athenaeum.fingerprint import (
     record_resolution,
 )
 from athenaeum.models import EscalationItem
-from athenaeum.storage import as_store
 from athenaeum.tiers import tier4_escalate
 
 
@@ -123,27 +122,27 @@ class TestFingerprintStability:
 
 
 class TestCacheRoundTrip:
-    def test_record_and_load(self, tmp_path: Path) -> None:
+    def test_record_and_load(self, tmp_path: Path, open_test_store) -> None:
         root = _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root),
+            open_test_store(root),
             fingerprint=fp,
             verdict="correct_a",
             resolved_by="human",
             source_verdict_id="abc123",
         )
-        assert fp in load_resolved_records(as_store(root))
+        assert fp in load_resolved_records(open_test_store(root))
 
-    def test_missing_file_is_empty(self, tmp_path: Path) -> None:
+    def test_missing_file_is_empty(self, tmp_path: Path, open_test_store) -> None:
         root = _knowledge_root(tmp_path)
-        assert load_resolved_records(as_store(root)) == {}
+        assert load_resolved_records(open_test_store(root)) == {}
 
-    def test_record_writes_resolved_by(self, tmp_path: Path) -> None:
+    def test_record_writes_resolved_by(self, tmp_path: Path, open_test_store) -> None:
         root = _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root), fingerprint=fp, verdict="auto-applied", resolved_by="auto"
+            open_test_store(root), fingerprint=fp, verdict="auto-applied", resolved_by="auto"
         )
         cache = (root / "raw" / "_resolved_contradictions.jsonl").read_text()
         rec = json.loads(cache.splitlines()[0])
@@ -163,19 +162,21 @@ def _action_of(record: dict) -> str:
 
 
 class TestSingleAuthoritativeActionKey:
-    def test_writer_emits_action_not_duplicate_verdict(self, tmp_path: Path) -> None:
+    def test_writer_emits_action_not_duplicate_verdict(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         """A freshly written record carries ``action`` and NOT a duplicate
         ``verdict`` key (issue athenaeum#207 — drop the redundant key on write)."""
         root = _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root), fingerprint=fp, verdict="correct_a", resolved_by="human"
+            open_test_store(root), fingerprint=fp, verdict="correct_a", resolved_by="human"
         )
         rec = _resolved_records(root)[0]
         assert rec["action"] == "correct_a"
         assert "verdict" not in rec
 
-    def test_reader_tolerates_verdict_only_record(self, tmp_path: Path) -> None:
+    def test_reader_tolerates_verdict_only_record(self, tmp_path: Path, open_test_store) -> None:
         """``load_resolved_records`` still resolves a record that has ONLY
         ``verdict`` (no ``action``) — the defensive fallback keeps backward
         compat with any legacy or external writer."""
@@ -194,17 +195,18 @@ class TestSingleAuthoritativeActionKey:
             + "\n",
             encoding="utf-8",
         )
-        records = load_resolved_records(as_store(root))
+        records = load_resolved_records(open_test_store(root))
         assert fp in records
         assert _action_of(records[fp]) == "keep_a"
 
-    def test_roundtrip_resolves_correct_action(self, tmp_path: Path) -> None:
+    def test_roundtrip_resolves_correct_action(self, tmp_path: Path, open_test_store) -> None:
         """record_resolution → load_resolved_records yields the right action
         for the athenaeum#199 auto-apply path."""
         root = _knowledge_root(tmp_path)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
-        record_resolution(as_store(root), fingerprint=fp, verdict="forget_b", resolved_by="human")
-        records = load_resolved_records(as_store(root))
+        store = open_test_store(root)
+        record_resolution(store, fingerprint=fp, verdict="forget_b", resolved_by="human")
+        records = load_resolved_records(store)
         assert _action_of(records[fp]) == "forget_b"
 
 
@@ -230,7 +232,7 @@ class TestEscalationEmbedsFingerprint:
 
 
 class TestEndToEndSuppression:
-    def test_resolved_pair_suppressed_on_new_page(self, tmp_path: Path) -> None:
+    def test_resolved_pair_suppressed_on_new_page(self, tmp_path: Path, open_test_store) -> None:
         root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
 
@@ -242,7 +244,7 @@ class TestEndToEndSuppression:
         # rather than silently suppress. not_a_conflict suppresses unchanged.
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root), fingerprint=fp, verdict="not_a_conflict", resolved_by="human"
+            open_test_store(root), fingerprint=fp, verdict="not_a_conflict", resolved_by="human"
         )
 
         # Page Y carries the SAME claim-pair (swapped order, different members).
@@ -265,14 +267,14 @@ class TestEndToEndSuppression:
         assert suppressed == 0
         assert "FreshConflict" in pending.read_text()
 
-    def test_material_change_reescalates(self, tmp_path: Path) -> None:
+    def test_material_change_reescalates(self, tmp_path: Path, open_test_store) -> None:
         root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
 
         # Resolve the original pair.
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         record_resolution(
-            as_store(root), fingerprint=fp, verdict="correct_a", resolved_by="human"
+            open_test_store(root), fingerprint=fp, verdict="correct_a", resolved_by="human"
         )
 
         # Page Y carries a MATERIALLY edited claim → new fingerprint → escalates.
