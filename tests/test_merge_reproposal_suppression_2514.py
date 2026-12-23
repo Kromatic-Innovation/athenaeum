@@ -316,7 +316,8 @@ class TestArchivedProposalsAreNotReproposed:
 
         result = withdraw_pending_merges_for_retired_pages(
             wiki / "_pending_merges.md",
-            [wiki / "orca-2.md"], store=as_store((wiki / "_pending_merges.md").parent.parent),
+            [wiki / "orca-2.md"],
+            store=as_store((wiki / "_pending_merges.md").parent.parent),
             reason="operator retirement",
             apply=True,
         )

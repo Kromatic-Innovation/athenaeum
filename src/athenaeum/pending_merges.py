@@ -1299,6 +1299,23 @@ def source_content_digest(
     return hashlib.sha256(b"\x00".join(parts)).hexdigest()
 
 
+def _refuse_foreign_store(
+    store: storage.StorageFacade, merges_path: os.PathLike[str] | str
+) -> None:
+    """Raise ``ValueError`` unless *store* is the store that holds *merges_path*.
+
+    The queue writers take the queue file by path and the store by argument
+    (athenaeum#3919). A store over another root would split the two: the file is
+    rewritten in one root while the gate, the fold targets or the archive digest
+    read another. The check is by the path's text against the store's roots.
+    """
+    if not storage.owns_path(store, os.path.abspath(os.fspath(merges_path))):
+        raise ValueError(
+            f"the store given does not hold {os.fspath(merges_path)!r}: pass the store "
+            "of the knowledge root the merge queue belongs to"
+        )
+
+
 def _archive_trailer(
     sources: Iterable[str],
     *,
@@ -4534,6 +4551,7 @@ def ingest_resolved_merges(
     """
     from athenaeum import access as _access
 
+    _refuse_foreign_store(store, merges_path)
     knowledge_root = merges_path.parent.parent
     if config is None:
         # A caller that passes no config gets the one the knowledge root has; one that
@@ -5081,6 +5099,7 @@ def close_proposal_as_already_merged(
     archive trailer's digest are read through it.
     """
     merges_path = Path(merges_path)
+    _refuse_foreign_store(store, merges_path)
     wiki_root = merges_path.parent
     knowledge_root = wiki_root.parent
     wiki_at = storage.Resolved(store, location)
@@ -5217,6 +5236,7 @@ def withdraw_pending_merges_for_retired_pages(
     wiki holds *merges_path* (athenaeum#3919). The archive trailer's source digest
     reads the pages through it.
     """
+    _refuse_foreign_store(store, merges_path)
     result = WithdrawalResult(withdrawn=[], kept=0, applied=False)
     if not _file_present(merges_path):
         return result
