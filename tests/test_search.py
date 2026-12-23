@@ -381,14 +381,16 @@ class TestVectorBackend:
 
         errors: list[BaseException] = []
 
+        store = _store_over(wiki_with_pages.parent)
+
         def _build(cache_dir: Path) -> None:
             try:
-                VectorBackend().build_index(_store_over(wiki_with_pages.parent), cache_dir)
+                VectorBackend().build_index(store, cache_dir)
             except BaseException as exc:  # noqa: BLE001 -- captured, not swallowed
                 errors.append(exc)
 
         threads = [
-            threading.Thread(target=_build, args=(tmp_path / f"cache-{i}",))
+            threading.Thread(target=_build, args=(_cache_beside(tmp_path, f"cache-{i}"),))
             for i in range(2)
         ]
         for t in threads:
