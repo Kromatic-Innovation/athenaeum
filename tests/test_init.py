@@ -561,33 +561,36 @@ _INSIDE_ROOT_DESTINATIONS = ["my-templates", "config/rules", ".git/tpl", ".athen
 @pytest.mark.parametrize("relative", _INSIDE_ROOT_DESTINATIONS)
 @pytest.mark.parametrize("what", ["templates", "rules"])
 def test_a_destination_the_knowledge_directory_cannot_hold_is_refused_before_init(
-    tmp_path: Path, relative: str, what: str
+    tmp_path: Path, relative: str, what: str, open_test_store
 ) -> None:
     """A custom destination inside the root but in none of its own directories is
     refused with one line, and the check itself creates nothing."""
     from athenaeum.init import check_copy_destination
-    from athenaeum.storage import as_store
 
     root = tmp_path / "knowledge"
+    store = open_test_store(root)
     with pytest.raises(SystemExit) as excinfo:
-        check_copy_destination(root / relative, as_store(root), what=what)
+        check_copy_destination(root / relative, store, what=what)
     message = str(excinfo.value.code)
     assert message.startswith(f"athenaeum init: {what} destination must be outside")
     assert "\n" not in message
-    assert not root.exists()
+    # Opening the store made its (empty) ``excluded`` directory; the check added nothing.
+    assert {p.name for p in root.iterdir()} <= {"excluded"}
 
 
 @pytest.mark.parametrize("relative", ["templates", "rules", "templates/mine"])
 def test_a_destination_in_the_roots_own_directories_or_outside_it_is_accepted(
-    tmp_path: Path, relative: str
+    tmp_path: Path, relative: str, open_test_store
 ) -> None:
     from athenaeum.init import check_copy_destination
-    from athenaeum.storage import as_store
 
     root = tmp_path / "knowledge"
-    check_copy_destination(root / relative, as_store(root))
-    check_copy_destination(tmp_path / "elsewhere", as_store(root), what="rules")
-    assert not root.exists() and not (tmp_path / "elsewhere").exists()
+    store = open_test_store(root)
+    check_copy_destination(root / relative, store)
+    check_copy_destination(tmp_path / "elsewhere", store, what="rules")
+    # Opening the store made its (empty) ``excluded`` directory; the check added nothing.
+    assert {p.name for p in root.iterdir()} <= {"excluded"}
+    assert not (tmp_path / "elsewhere").exists()
 
 
 @pytest.mark.parametrize("relative", _INSIDE_ROOT_DESTINATIONS)

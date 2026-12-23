@@ -10,7 +10,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.models import RawFile, RawFileTooLargeError
 from athenaeum.storage import load_entity_index
 from tests.test_batch_mode import (
@@ -89,7 +88,7 @@ class TestDiscoverRawFiles:
         names = [f.path.name for f in files]
         assert ".gitkeep" not in names
 
-    def test_skips_answers_source(self, tmp_path: Path, content_reader) -> None:
+    def test_skips_answers_source(self, tmp_path: Path, content_reader, open_test_store) -> None:
         """Issue athenaeum#414: raw/answers/*.md are resolution OUTPUT, not intake.
 
         Re-discovering them re-feeds already-settled rulings through tier1-2
@@ -115,7 +114,7 @@ class TestDiscoverRawFiles:
             "Met with a new prospect about lean coaching.\n"
         )
 
-        files = discover_raw_files(storage.as_store(tmp_path), reader=content_reader)
+        files = discover_raw_files(open_test_store(tmp_path), reader=content_reader)
         sources = {f.source for f in files}
         assert "answers" not in sources
         assert all(f.path.parent.name != "answers" for f in files)
@@ -146,7 +145,9 @@ class TestDiscoverRawFiles:
             baseline
         )
 
-    def test_configured_non_intake_source_is_excluded(self, tmp_path: Path, content_reader) -> None:
+    def test_configured_non_intake_source_is_excluded(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         """Issue athenaeum#843: a listed source dir drops out of discovery.
 
         The live case: `raw/contact-sync/` holds the contact-sync tool's own
@@ -176,7 +177,7 @@ class TestDiscoverRawFiles:
         )
 
         config = {"librarian": {"non_intake_sources": ["contact-sync"]}}
-        files = discover_raw_files(storage.as_store(tmp_path), config, reader=content_reader)
+        files = discover_raw_files(open_test_store(tmp_path), config, reader=content_reader)
 
         sources = {f.source for f in files}
         assert "contact-sync" not in sources
@@ -187,10 +188,10 @@ class TestDiscoverRawFiles:
 
         # Without the config the same tree yields all three files, proving the
         # exclusion (not some other filter) is what removed them.
-        assert len(discover_raw_files(storage.as_store(tmp_path), reader=content_reader)) == 3
+        assert len(discover_raw_files(open_test_store(tmp_path), reader=content_reader)) == 3
 
     def test_non_intake_sources_tolerates_malformed_config(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """Issue athenaeum#843: a malformed value degrades to empty, never raises.
 
@@ -212,12 +213,12 @@ class TestDiscoverRawFiles:
             {"librarian": {"non_intake_sources": [None, 7, {}]}},  # no str members
             {"librarian": {"non_intake_sources": ["", "   "]}},  # blank members
         ):
-            files = discover_raw_files(storage.as_store(tmp_path), bad, reader=content_reader)
+            files = discover_raw_files(open_test_store(tmp_path), bad, reader=content_reader)
             assert len(files) == 1, f"malformed config changed discovery: {bad!r}"
 
         # A well-formed list with junk mixed in still honours its string members.
         files = discover_raw_files(
-            storage.as_store(tmp_path),
+            open_test_store(tmp_path),
             {"librarian": {"non_intake_sources": [None, "sessions", 7]}},
             reader=content_reader,
         )
@@ -245,21 +246,21 @@ class TestDiscoverRawFiles:
         assert files
         assert all(f.max_content_bytes == 10 for f in files)
 
-    def test_empty_dir(self, tmp_path: Path, content_reader) -> None:
+    def test_empty_dir(self, tmp_path: Path, content_reader, open_test_store) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        empty = tmp_path / "empty_raw"
-        empty.mkdir()
-        empty_res = storage.resolve_store_arg(empty, "raw_root")
+        empty = tmp_path / "empty_kb" / "raw"
+        empty.mkdir(parents=True)
+        empty_res = open_test_store.for_directory(empty)
         files = discover_raw_files(
             empty_res.store, reader=content_reader, location=empty_res.location
         )
         assert files == []
 
-    def test_nonexistent_dir(self, tmp_path: Path, content_reader) -> None:
+    def test_nonexistent_dir(self, tmp_path: Path, content_reader, open_test_store) -> None:
         from athenaeum.librarian import discover_raw_files
 
-        missing_res = storage.resolve_store_arg(tmp_path / "does_not_exist", "raw_root")
+        missing_res = open_test_store.for_directory(tmp_path / "does_not_exist" / "raw")
         files = discover_raw_files(
             missing_res.store, reader=content_reader, location=missing_res.location
         )
@@ -866,7 +867,9 @@ class TestTier0HandleUpsert:
         )
         return page
 
-    def test_merges_handles_onto_existing_page(self, tmp_path: Path, content_reader) -> None:
+    def test_merges_handles_onto_existing_page(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -879,7 +882,7 @@ class TestTier0HandleUpsert:
         )
         index = load_entity_index(wiki, reader=content_reader)
 
-        out = tier0_handle_upsert(raw, index, storage.as_store(wiki.parent), ["company"])
+        out = tier0_handle_upsert(raw, index, open_test_store(wiki.parent), ["company"])
         assert out is not None
         entity, changed = out
         assert changed is True
@@ -889,7 +892,9 @@ class TestTier0HandleUpsert:
         # Body untouched — not flattened into it.
         assert "Body." in page.read_text()
 
-    def test_reseed_no_delta_is_noop(self, tmp_path: Path, content_reader) -> None:
+    def test_reseed_no_delta_is_noop(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -904,7 +909,7 @@ class TestTier0HandleUpsert:
         out = tier0_handle_upsert(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            storage.as_store(wiki.parent),
+            open_test_store(wiki.parent),
             ["company"],
         )
         assert out is not None
@@ -912,7 +917,7 @@ class TestTier0HandleUpsert:
         assert changed is False
         assert page.read_text(encoding="utf-8") == before  # byte-for-byte stable
 
-    def test_dry_run_does_not_write(self, tmp_path: Path, content_reader) -> None:
+    def test_dry_run_does_not_write(self, tmp_path: Path, content_reader, open_test_store) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -927,14 +932,16 @@ class TestTier0HandleUpsert:
         out = tier0_handle_upsert(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            storage.as_store(wiki.parent),
+            open_test_store(wiki.parent),
             ["company"],
             dry_run=True,
         )
         assert out is not None and out[1] is True  # reports a delta...
         assert page.read_text(encoding="utf-8") == before  # ...but writes nothing
 
-    def test_new_entity_falls_through(self, tmp_path: Path, content_reader) -> None:
+    def test_new_entity_falls_through(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         """No existing page → tier0_passthrough owns it; upsert declines."""
         from athenaeum.librarian import tier0_handle_upsert
 
@@ -950,14 +957,14 @@ class TestTier0HandleUpsert:
             tier0_handle_upsert(
                 raw,
                 load_entity_index(wiki, reader=content_reader),
-                storage.as_store(wiki.parent),
+                open_test_store(wiki.parent),
                 ["company"],
             )
             is None
         )
 
     def test_prestructured_but_no_handles_falls_through(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """An ordinary note re-intake (no source handles) is left to the LLM tiers."""
         from athenaeum.librarian import tier0_handle_upsert
@@ -973,13 +980,15 @@ class TestTier0HandleUpsert:
             tier0_handle_upsert(
                 raw,
                 load_entity_index(wiki, reader=content_reader),
-                storage.as_store(wiki.parent),
+                open_test_store(wiki.parent),
                 ["company"],
             )
             is None
         )
 
-    def test_unstructured_and_wrong_type_fall_through(self, tmp_path: Path, content_reader) -> None:
+    def test_unstructured_and_wrong_type_fall_through(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -993,7 +1002,7 @@ class TestTier0HandleUpsert:
             tier0_handle_upsert(
                 raw_none,
                 index,
-                storage.as_store(wiki.parent),
+                open_test_store(wiki.parent),
                 ["company"],
             )
             is None
@@ -1014,7 +1023,7 @@ class TestTier0HandleUpsert:
             tier0_handle_upsert(
                 raw_bad,
                 index,
-                storage.as_store(wiki.parent),
+                open_test_store(wiki.parent),
                 ["company"],
             )
             is None
@@ -1024,7 +1033,7 @@ class TestTier0HandleUpsert:
     # the existing entity by name and land as frontmatter, not degrade to prose.
 
     def test_uid_less_seed_resolves_by_name_and_merges(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
@@ -1040,7 +1049,7 @@ class TestTier0HandleUpsert:
         out = tier0_handle_upsert(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            storage.as_store(wiki.parent),
+            open_test_store(wiki.parent),
             ["company"],
         )
         assert out is not None
@@ -1051,7 +1060,9 @@ class TestTier0HandleUpsert:
         assert "domains:" in text and "x.example" in text  # landed as frontmatter
         assert "Body." in text  # body untouched, not flattened into it
 
-    def test_uid_less_seed_resolves_by_alias(self, tmp_path: Path, content_reader) -> None:
+    def test_uid_less_seed_resolves_by_alias(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -1064,13 +1075,15 @@ class TestTier0HandleUpsert:
         out = tier0_handle_upsert(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            storage.as_store(wiki.parent),
+            open_test_store(wiki.parent),
             ["company"],
         )
         assert out is not None and out[1] is True
         assert "x.example" in page.read_text()
 
-    def test_uid_less_reseed_is_idempotent_noop(self, tmp_path: Path, content_reader) -> None:
+    def test_uid_less_reseed_is_idempotent_noop(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         from athenaeum.librarian import tier0_handle_upsert
 
         wiki = tmp_path / "wiki"
@@ -1084,14 +1097,14 @@ class TestTier0HandleUpsert:
         out = tier0_handle_upsert(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            storage.as_store(wiki.parent),
+            open_test_store(wiki.parent),
             ["company"],
         )
         assert out is not None and out[1] is False
         assert page.read_text(encoding="utf-8") == before  # byte-for-byte stable
 
     def test_uid_less_seed_without_handles_falls_through(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """A uid-less raw carrying no source handles is left to the LLM tiers."""
         from athenaeum.librarian import tier0_handle_upsert
@@ -1107,14 +1120,14 @@ class TestTier0HandleUpsert:
             tier0_handle_upsert(
                 raw,
                 load_entity_index(wiki, reader=content_reader),
-                storage.as_store(wiki.parent),
+                open_test_store(wiki.parent),
                 ["company"],
             )
             is None
         )
 
     def test_uid_less_seed_naming_no_entity_declines_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader, open_test_store
     ) -> None:
         """A handle seed that resolves to no existing entity fails LOUDLY (WARNING)
         rather than silently degrading to prose — the athenaeum#692 defect."""
@@ -1134,14 +1147,16 @@ class TestTier0HandleUpsert:
                 tier0_handle_upsert(
                     raw,
                     load_entity_index(wiki, reader=content_reader),
-                    storage.as_store(wiki.parent),
+                    open_test_store(wiki.parent),
                     ["company"],
                 )
                 is None
             )
         assert any("names no existing entity" in r.getMessage() for r in caplog.records)
 
-    def test_uid_less_seed_cross_type_declines(self, tmp_path: Path, content_reader) -> None:
+    def test_uid_less_seed_cross_type_declines(
+        self, tmp_path: Path, content_reader, open_test_store
+    ) -> None:
         """A name that resolves to a same-named entity of a DIFFERENT type is not
         upserted cross-type."""
         from athenaeum.librarian import tier0_handle_upsert
@@ -1162,7 +1177,7 @@ class TestTier0HandleUpsert:
             tier0_handle_upsert(
                 raw,
                 load_entity_index(wiki, reader=content_reader),
-                storage.as_store(wiki.parent),
+                open_test_store(wiki.parent),
                 ["company", "person"],
             )
             is None
@@ -1227,7 +1242,7 @@ class TestTier0HandleUpsert:
         assert resolved.type == "person"
 
     def test_ambiguous_name_match_cross_type_declines_and_writes_nothing(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader, open_test_store
     ) -> None:
         """Ambiguous name + seed type != winner's type -> clean fallthrough.
 
@@ -1256,7 +1271,7 @@ class TestTier0HandleUpsert:
             out = tier0_handle_upsert(
                 raw,
                 load_entity_index(wiki, reader=content_reader),
-                storage.as_store(wiki.parent),
+                open_test_store(wiki.parent),
                 ["company", "person"],
             )
 
@@ -1271,7 +1286,7 @@ class TestTier0HandleUpsert:
         assert person.read_text(encoding="utf-8") == person_before
 
     def test_ambiguous_name_match_upserts_only_the_winning_page(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """Ambiguous name + seed type == winner's type -> upserts the winner only.
 
@@ -1298,7 +1313,7 @@ class TestTier0HandleUpsert:
         out = tier0_handle_upsert(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            storage.as_store(wiki.parent),
+            open_test_store(wiki.parent),
             ["company", "person"],
         )
 
@@ -1313,7 +1328,7 @@ class TestTier0HandleUpsert:
         assert company.read_text(encoding="utf-8") == company_before
 
     def test_missing_condition_branches_fall_through_unchanged(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """Each individually-missing eligibility condition declines cleanly.
 
@@ -1360,14 +1375,14 @@ class TestTier0HandleUpsert:
             )
 
             assert (
-                tier0_handle_upsert(raw, index, storage.as_store(wiki.parent), ["company"]) is None
+                tier0_handle_upsert(raw, index, open_test_store(wiki.parent), ["company"]) is None
             ), f"{label}: expected a clean fallthrough to the LLM tiers"
             assert (
                 page.read_text(encoding="utf-8") == before
             ), f"{label}: declined but still wrote to the page"
 
     def test_type_allowlist_gate_declines_in_isolation(
-        self, tmp_path: Path, content_reader
+        self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         """The `type not in valid_types` gate, isolated from every other clause.
 
@@ -1400,7 +1415,7 @@ class TestTier0HandleUpsert:
             tier0_handle_upsert(
                 raw,
                 load_entity_index(wiki, reader=content_reader),
-                storage.as_store(wiki.parent),
+                open_test_store(wiki.parent),
                 ["person"],
             )
             is None
@@ -1413,14 +1428,14 @@ class TestTier0HandleUpsert:
         out = tier0_handle_upsert(
             raw,
             load_entity_index(wiki, reader=content_reader),
-            storage.as_store(wiki.parent),
+            open_test_store(wiki.parent),
             ["company"],
         )
         assert out is not None and out[1] is True
         assert "x.example" in page.read_text(encoding="utf-8")
 
     def test_uid_less_seed_matching_non_entity_page_declines_loudly(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader, open_test_store
     ) -> None:
         """A name matching a uid-less (non-entity-format) page declines LOUDLY.
 
@@ -1453,7 +1468,7 @@ class TestTier0HandleUpsert:
                 tier0_handle_upsert(
                     raw,
                     load_entity_index(wiki, reader=content_reader),
-                    storage.as_store(wiki.parent),
+                    open_test_store(wiki.parent),
                     ["company"],
                 )
                 is None
@@ -1594,39 +1609,39 @@ class TestUnplaceableSourceHandleFailsLoudly:
 
 
 class TestRebuildIndex:
-    def test_creates_index(self, wiki_dir: Path) -> None:
+    def test_creates_index(self, wiki_dir: Path, open_test_store) -> None:
         from athenaeum.librarian import rebuild_index
 
-        rebuild_index(storage.as_store(wiki_dir.parent))
+        rebuild_index(open_test_store(wiki_dir.parent))
         index_path = wiki_dir / "_index.md"
         assert index_path.exists()
         content = index_path.read_text()
         assert "# Knowledge Wiki Index" in content
         assert "Acme Corp" in content
 
-    def test_groups_by_type(self, wiki_dir: Path) -> None:
+    def test_groups_by_type(self, wiki_dir: Path, open_test_store) -> None:
         from athenaeum.librarian import rebuild_index
 
-        rebuild_index(storage.as_store(wiki_dir.parent))
+        rebuild_index(open_test_store(wiki_dir.parent))
         content = (wiki_dir / "_index.md").read_text()
         assert "## Company" in content
         assert "## Project" in content
 
-    def test_empty_wiki(self, tmp_path: Path) -> None:
+    def test_empty_wiki(self, tmp_path: Path, open_test_store) -> None:
         from athenaeum.librarian import rebuild_index
 
         wiki = tmp_path / "wiki"
         wiki.mkdir()
-        rebuild_index(storage.as_store(tmp_path))
+        rebuild_index(open_test_store(tmp_path))
         content = (wiki / "_index.md").read_text()
         assert "Total entities: 0" in content
 
-    def test_skips_underscore_files(self, wiki_dir: Path) -> None:
+    def test_skips_underscore_files(self, wiki_dir: Path, open_test_store) -> None:
         from athenaeum.librarian import rebuild_index
 
         # Add an underscore file that should not appear in index
         (wiki_dir / "_config.md").write_text("---\nname: Config\ntype: tool\n---\n")
-        rebuild_index(storage.as_store(wiki_dir.parent))
+        rebuild_index(open_test_store(wiki_dir.parent))
         content = (wiki_dir / "_index.md").read_text()
         assert "Config" not in content
 

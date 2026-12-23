@@ -83,7 +83,9 @@ class TestDiscoverAutoMemoryFilesWrongRoot:
     naming ``knowledge_root`` -- this is the EXACT repro from the issue body
     (``discover_auto_memory_files(raw, cfg)`` silently returning ``0``)."""
 
-    def test_raw_root_passed_as_knowledge_root_raises(self, tmp_path: Path, content_reader) -> None:
+    def test_raw_root_passed_as_knowledge_root_raises(
+        self, tmp_path: Path, content_reader, store_at
+    ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
         raw_root = knowledge_root / "raw"
@@ -91,15 +93,17 @@ class TestDiscoverAutoMemoryFilesWrongRoot:
         # The wrong-but-plausible call: raw_root has the same Path type as
         # knowledge_root, and prior to this issue this call returned [].
         with pytest.raises(ValueError, match="knowledge_root"):
-            discover_auto_memory_files(storage.as_store(raw_root), reader=content_reader)
+            discover_auto_memory_files(store_at(raw_root), reader=content_reader)
 
-    def test_error_names_the_offending_path(self, tmp_path: Path, content_reader) -> None:
+    def test_error_names_the_offending_path(
+        self, tmp_path: Path, content_reader, store_at
+    ) -> None:
         knowledge_root = tmp_path / "knowledge"
         _build_real_auto_memory_tree(knowledge_root)
         raw_root = knowledge_root / "raw"
 
         with pytest.raises(ValueError) as exc_info:
-            discover_auto_memory_files(storage.as_store(raw_root), reader=content_reader)
+            discover_auto_memory_files(store_at(raw_root), reader=content_reader)
         assert str(raw_root) in str(exc_info.value)
 
     def test_correct_call_still_finds_the_files(
@@ -124,14 +128,16 @@ class TestDiscoverAutoMemoryFilesCorrectlyEmpty:
     parallels.
     """
 
-    def test_bare_fresh_knowledge_root_returns_empty(self, tmp_path: Path, content_reader) -> None:
+    def test_bare_fresh_knowledge_root_returns_empty(
+        self, tmp_path: Path, content_reader, store_at
+    ) -> None:
         # A brand new knowledge root with NEITHER wiki/ nor raw/ created
         # yet -- a legitimate, if premature, call. No auto-memory/ (or any
         # other) directory sits directly inside it, so there is no
         # shifted-path signature of the raw_root mistake to detect.
         bare = tmp_path / "bare"
         bare.mkdir()
-        assert discover_auto_memory_files(storage.as_store(bare), reader=content_reader) == []
+        assert discover_auto_memory_files(store_at(bare), reader=content_reader) == []
 
     def test_knowledge_root_with_recall_explicitly_disabled_returns_empty(
         self, tmp_path: Path, content_reader,

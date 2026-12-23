@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import batch_state, spend, storage
+from tests.store_support import scratch_store
 from tests.unbound_writes import record_unbound_writes
 
 RECORDS = (
@@ -25,12 +26,24 @@ RECORDS = (
 
 def _reservation_over_wiki(wiki_root: Path, *, cache_dir: Path) -> Path:
     """The reservation resolver takes a store: the one whose wiki is *wiki_root*."""
+    with scratch_store(wiki_root.parent) as store:
+        return spend.reservation_ledger_path(store, cache_dir=cache_dir)
+
+
+def _detached_reservation_over_wiki(wiki_root: Path, *, cache_dir: Path) -> Path:
+    """As above, over a detached store: no store is live when the migration runs."""
     store = storage.as_store(wiki_root.parent)
     return spend.reservation_ledger_path(store, cache_dir=cache_dir)
 
 
 def _reconcile_over_wiki(wiki_root: Path, *, cache_dir: Path) -> Path:
     """The reconcile resolver takes a store: the one whose wiki is *wiki_root*."""
+    with scratch_store(wiki_root.parent) as store:
+        return batch_state.reconcile_ledger_path(store, cache_dir=cache_dir)
+
+
+def _detached_reconcile_over_wiki(wiki_root: Path, *, cache_dir: Path) -> Path:
+    """As above, over a detached store: no store is live when the migration runs."""
     store = storage.as_store(wiki_root.parent)
     return batch_state.reconcile_ledger_path(store, cache_dir=cache_dir)
 
@@ -41,6 +54,17 @@ _RESERVATION = pytest.param(
 CASES = [
     _RESERVATION,
     pytest.param(_reconcile_over_wiki, batch_state.RECONCILE_LEDGER_FILENAME, id="reconcile"),
+]
+# The tests below pin what the migration does when NO store is live (it opens the root
+# itself, or has no caller or a cache inside the root to open one with). A store opened
+# over the root stays a declared location until the test ends, so they keep a detached one.
+DETACHED_CASES = [
+    pytest.param(
+        _detached_reservation_over_wiki, spend.RESERVATION_LEDGER_FILENAME, id="reservation"
+    ),
+    pytest.param(
+        _detached_reconcile_over_wiki, batch_state.RECONCILE_LEDGER_FILENAME, id="reconcile"
+    ),
 ]
 
 
@@ -72,7 +96,7 @@ def test_legacy_migration_writes_are_bound_to_an_open_store(
     assert not writes.from_modules("spend.py"), writes.describe()
 
 
-@pytest.mark.parametrize(("resolve", "filename"), CASES)
+@pytest.mark.parametrize(("resolve", "filename"), DETACHED_CASES)
 def test_negative_control_unbound_without_the_store(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -97,7 +121,7 @@ def _assert_migrated(wiki_root: Path, resolved: Path, filename: str) -> None:
     assert not (wiki_root / (filename + ".migrating")).exists()
 
 
-@pytest.mark.parametrize(("resolve", "filename"), CASES)
+@pytest.mark.parametrize(("resolve", "filename"), DETACHED_CASES)
 def test_cache_dir_inside_the_knowledge_root_still_migrates(
     tmp_path: Path, resolve: Callable[..., Path], filename: str
 ) -> None:
@@ -115,7 +139,7 @@ def test_cache_dir_inside_the_knowledge_root_still_migrates(
     _assert_migrated(wiki_root, resolved, filename)
 
 
-@pytest.mark.parametrize(("resolve", "filename"), CASES)
+@pytest.mark.parametrize(("resolve", "filename"), DETACHED_CASES)
 def test_a_thread_with_no_ambient_caller_still_migrates(
     tmp_path: Path, resolve: Callable[..., Path], filename: str
 ) -> None:
