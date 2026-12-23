@@ -28,10 +28,11 @@ from athenaeum.librarian import (
     _run_tier_movement_proposals_phase,
     _write_cluster_report_and_prune,
 )
-from athenaeum.storage import as_store, resolve_store_arg
+from athenaeum.storage import as_store
 from athenaeum.storage import facade as facade_mod
 from athenaeum.tier_movement_proposals import read_tier_movement_proposals_ledger
 from tests import unbound_writes
+from tests.store_support import scratch_store
 from tests.test_librarian_run_phases import _rule_proposal_ctx, _rule_proposals_config
 from tests.test_rule_proposals import _fake_client
 from tests.test_sibling_proposal_rail_phases import (
@@ -89,15 +90,14 @@ def test_auto_apply_phase_appends_its_widen_proposals_bound(tmp_path: Path) -> N
     ctx = _sibling_ctx(
         tmp_path, wiki_root=wiki_root, config=_master_config(enabled=True, dry_run=False)
     )
-    _seed_t1_disagreement(
-        resolve_store_arg(wiki_root, "wiki_root").store, overturned=3, confirmed=1
-    )  # 75% disagreement
+    with scratch_store(wiki_root.parent) as seed_store:
+        _seed_t1_disagreement(seed_store, overturned=3, confirmed=1)  # 75% disagreement
     _settle(tmp_path)
     with record_unbound_writes() as writes:
         _run_auto_apply_proposals_phase(ctx)
     assert ctx.auto_apply_proposals_summary["proposed"] >= 1
-    wiki_store = resolve_store_arg(wiki_root, "wiki_root").store
-    assert read_auto_apply_proposals_ledger(wiki_store)  # _append_jsonl_line: append
+    with scratch_store(wiki_root.parent) as wiki_store:
+        assert read_auto_apply_proposals_ledger(wiki_store)  # _append_jsonl_line: append
     _assert_bound(writes)
 
 
@@ -115,19 +115,20 @@ def test_auto_apply_phase_appends_its_attribution_proposals_bound(
             "auto_apply_proposals": {"enabled": True},
         }
     }
-    _seed_attribution_disagreement(
-        resolve_store_arg(wiki_root, "wiki_root").store,
-        question_class=question_class,
-        overturned=0,
-        confirmed=10,
-    )
+    with scratch_store(wiki_root.parent) as seed_store:
+        _seed_attribution_disagreement(
+            seed_store,
+            question_class=question_class,
+            overturned=0,
+            confirmed=10,
+        )
     ctx = _sibling_ctx(tmp_path, wiki_root=wiki_root, config=config)
     _settle(tmp_path)
     with record_unbound_writes() as writes:
         _run_auto_apply_proposals_phase(ctx)
     assert ctx.attribution_threshold_proposals_summary["proposed"] == 1
-    wiki_store = resolve_store_arg(wiki_root, "wiki_root").store
-    assert read_auto_apply_proposals_ledger(wiki_store)  # _append_jsonl_line: append
+    with scratch_store(wiki_root.parent) as wiki_store:
+        assert read_auto_apply_proposals_ledger(wiki_store)  # _append_jsonl_line: append
     _assert_bound(writes)
 
 
@@ -143,8 +144,8 @@ def test_signal_mining_phase_appends_its_dimension_proposals_bound(tmp_path: Pat
     with record_unbound_writes() as writes:
         _run_signal_mining_phase(ctx)
     assert ctx.signal_mining_summary["proposed"] == 1
-    wiki_store = resolve_store_arg(wiki_root, "wiki_root").store
-    assert len(read_dimension_proposals_ledger(wiki_store)) == 1  # _append_jsonl_line: append
+    with scratch_store(wiki_root.parent) as wiki_store:
+        assert len(read_dimension_proposals_ledger(wiki_store)) == 1  # _append_jsonl_line: append
     _assert_bound(writes)
 
 
@@ -186,8 +187,8 @@ def test_tier_movement_phase_appends_its_proposal_bound(
     with record_unbound_writes() as writes:
         _run_tier_movement_proposals_phase(ctx)
     assert ctx.tier_movement_proposals_summary["proposed"] == 1
-    wiki_store = resolve_store_arg(ctx.wiki_root, "wiki_root").store
-    assert len(read_tier_movement_proposals_ledger(wiki_store)) == 1  # append
+    with scratch_store(ctx.wiki_root.parent) as wiki_store:
+        assert len(read_tier_movement_proposals_ledger(wiki_store)) == 1  # append
     _assert_bound(writes)
 
 

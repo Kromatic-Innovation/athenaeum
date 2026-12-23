@@ -20,6 +20,7 @@ import pytest
 
 import athenaeum.librarian as librarian_mod
 from athenaeum.librarian import RunContext, TokenUsage, _run_correction_phase, run
+from tests.store_support import scratch_store
 
 
 def _git_init(root: Path) -> None:
@@ -1097,7 +1098,6 @@ class TestAllowlistRejectionRedaction:
     ) -> None:
         import anthropic as anthropic_mod
 
-        from athenaeum import storage
         from athenaeum.compiled_exempt import load_exempt
 
         address = "alice.leak@example.org"
@@ -1192,7 +1192,8 @@ class TestAllowlistRejectionRedaction:
         # discovery never offers it to the reasoning tiers -- this is what
         # actually bounds the accumulation (redaction alone would still add
         # one non-PII bullet per rejected batch, forever).
-        exempt_refs = load_exempt(storage.as_store(root))
+        with scratch_store(root) as exempt_store:
+            exempt_refs = load_exempt(exempt_store)
         assert f"enrichment-service/{handoff_files[0].name}" in exempt_refs
 
         # The leaky positive-control LLM was never even invoked with this

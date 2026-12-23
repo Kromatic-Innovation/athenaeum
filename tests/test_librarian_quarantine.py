@@ -34,7 +34,6 @@ from unittest.mock import MagicMock
 import anthropic as anthropic_mod
 import pytest
 
-from athenaeum import storage
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import (
     DEFAULT_QUARANTINE_THRESHOLD,
@@ -62,9 +61,7 @@ from tests.test_librarian_deadline import _seed_knowledge_root
 def _kstore(directory: Path) -> Any:
     """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
     (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
+    return _store_over(directory.parent)
 
 
 
@@ -122,23 +119,24 @@ class TestResolveQuarantineThreshold:
 # ---------------------------------------------------------------------------
 
 
-def test_ledger_roundtrip_and_empty_removes_file(tmp_path: Path) -> None:
+def test_ledger_roundtrip_and_empty_removes_file(tmp_path: Path, open_test_store: Any) -> None:
     entry = {"hash": "abc123", "violations": 2, "escalated": True, "last_bound": "bytes"}
-    res = storage.resolve_store_arg(tmp_path, "wiki_root")
+    wiki = tmp_path / "wiki"
+    res = open_test_store.for_directory(wiki)
     _write_quarantine_candidates(res.store, {"sessions/x.md": entry}, location=res.location)
-    assert (tmp_path / QUARANTINE_CANDIDATE_MANIFEST_NAME).exists()
+    assert (wiki / QUARANTINE_CANDIDATE_MANIFEST_NAME).exists()
     loaded = _load_quarantine_candidates(res.store, location=res.location)
     assert loaded == {"sessions/x.md": entry}
 
     _write_quarantine_candidates(res.store, {}, location=res.location)
-    assert not (tmp_path / QUARANTINE_CANDIDATE_MANIFEST_NAME).exists()
+    assert not (wiki / QUARANTINE_CANDIDATE_MANIFEST_NAME).exists()
 
 
-def test_corrupt_ledger_reads_as_empty(tmp_path: Path) -> None:
-    (tmp_path / QUARANTINE_CANDIDATE_MANIFEST_NAME).write_text(
-        "{ not valid json", encoding="utf-8"
-    )
-    res = storage.resolve_store_arg(tmp_path, "wiki_root")
+def test_corrupt_ledger_reads_as_empty(tmp_path: Path, open_test_store: Any) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / QUARANTINE_CANDIDATE_MANIFEST_NAME).write_text("{ not valid json", encoding="utf-8")
+    res = open_test_store.for_directory(wiki)
     assert _load_quarantine_candidates(res.store, location=res.location) == {}
 
 
@@ -280,7 +278,7 @@ def test_oversized_file_is_quarantined_after_n_runs(
 
     # Moved out of the discovery set (AC 4).
     assert not raw_file.exists()
-    assert discover_raw_files(storage.as_store(root), reader=content_reader) == []
+    assert discover_raw_files(_store_over(root), reader=content_reader) == []
     moved = root / "wiki" / "_quarantine" / "sessions" / raw_file.name
     assert moved.exists()
 
@@ -744,7 +742,7 @@ def test_wall_clock_bound_full_cycle_to_quarantine_and_release(
         note="reviewed",
     )
     assert raw_file.exists()
-    refs = {f.ref for f in discover_raw_files(storage.as_store(root), reader=content_reader)}
+    refs = {f.ref for f in discover_raw_files(_store_over(root), reader=content_reader)}
     assert "sessions/" + raw_file.name in refs
     assert list_pending_quarantine(_kstore(root / "wiki")) == []
 
@@ -775,7 +773,7 @@ def test_release_quarantine_returns_file_to_discovery_set(
         max_runtime=0,
     )
     assert not raw_file.exists()
-    assert discover_raw_files(storage.as_store(root), reader=content_reader) == []
+    assert discover_raw_files(_store_over(root), reader=content_reader) == []
 
     pending = list_pending_quarantine(_kstore(root / "wiki"))
     assert len(pending) == 1
@@ -791,6 +789,6 @@ def test_release_quarantine_returns_file_to_discovery_set(
     # Back in the discovery set (AC 6) — no code change, no automatic
     # un-quarantine, purely the operator decision.
     assert raw_file.exists()
-    refs = {f.ref for f in discover_raw_files(storage.as_store(root), reader=content_reader)}
+    refs = {f.ref for f in discover_raw_files(_store_over(root), reader=content_reader)}
     assert "sessions/" + raw_file.name in refs
     assert list_pending_quarantine(_kstore(root / "wiki")) == []

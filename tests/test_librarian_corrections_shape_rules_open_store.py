@@ -33,16 +33,10 @@ from athenaeum.librarian import RunContext, _run_correction_phase, _run_shape_ru
 from athenaeum.models import TokenUsage
 from athenaeum.rules import append_shape_rule_disposition_row
 from athenaeum.storage import facade as facade_mod
-from athenaeum.storage import resolve_store_arg, wiki_dir
+from athenaeum.storage import wiki_dir
 from tests.reader_support import facade_over
+from tests.store_support import scratch_store
 from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
-
-
-def _rs(path, kind):
-    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
-    from athenaeum import storage
-
-    return storage.resolve_store_arg(path, kind).store
 
 #: The write sites of the group's rows: ``(module under src/athenaeum, function)``.
 _ROWS = frozenset(
@@ -236,7 +230,8 @@ def _parked(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
 
     def checked() -> None:
         run_()
-        assert len(load_parked_corrections(_rs(tmp_path / "wiki", "wiki_root"))) == 1
+        with scratch_store(tmp_path) as parked_store:
+            assert len(load_parked_corrections(parked_store)) == 1
 
     return root, checked
 
@@ -319,21 +314,22 @@ def _shape_emit(tmp_path: Path, reader: Any, mp: pytest.MonkeyPatch):
         },
     )
     (tmp_path / "wiki").mkdir()
-    _wiki = resolve_store_arg(tmp_path / "wiki", "wiki_root")
-    append_shape_rule_disposition_row(
-        _wiki.store,
-        {
-            "schema_version": 1,
-            "at": (datetime.now(timezone.utc) - timedelta(days=400)).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "source": "s",
-            "source_ref": "s/old.jsonl",
-            "key_fingerprint": "fp",
-            "tier": None,
-            "rule_id": None,
-            "disposition": "no-match",
-        },
-        location=_wiki.location,
-    )
+    with scratch_store(tmp_path) as wiki_store:
+        append_shape_rule_disposition_row(
+            wiki_store,
+            {
+                "schema_version": 1,
+                "at": (datetime.now(timezone.utc) - timedelta(days=400)).strftime(
+                    "%Y-%m-%dT%H:%M:%SZ"
+                ),
+                "source": "s",
+                "source_ref": "s/old.jsonl",
+                "key_fingerprint": "fp",
+                "tier": None,
+                "rule_id": None,
+                "disposition": "no-match",
+            },
+        )
     _own_reader(mp, reader)
     ctx = _ctx(tmp_path, None, reader)
 

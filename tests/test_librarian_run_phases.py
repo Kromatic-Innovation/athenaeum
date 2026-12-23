@@ -26,6 +26,7 @@ import logging
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -57,7 +58,6 @@ from athenaeum.librarian import (
     unbatchable_knobs_enabled,
 )
 from athenaeum.provider import ProviderConfigError
-from athenaeum.storage import resolve_store_arg
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
 from tests.test_rule_proposals import (
     _NOW,
@@ -66,13 +66,6 @@ from tests.test_rule_proposals import (
     _fake_client,
     _seed_deferred_rows,
 )
-
-
-def _rs(path, kind):
-    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
-    from athenaeum import storage
-
-    return storage.resolve_store_arg(path, kind).store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1270,7 +1263,7 @@ class TestRunIntakeAuditPhaseEquivalence:
     a zero-unclaimed-files fixture and a multi-file one."""
 
     def test_raise_unclaimed_files_empty_list_matches_phases_early_return(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store: Any
     ) -> None:
         """The phase's current zero-unclaimed early return hard-codes an
         all-zero summary rather than calling ``raise_unclaimed_files``.
@@ -1280,7 +1273,7 @@ class TestRunIntakeAuditPhaseEquivalence:
         produce the identical all-zero dict, writing nothing."""
         pending_path = tmp_path / "wiki" / "_pending_questions.md"
         summary = raise_unclaimed_files(
-            pending_path, [], raw_store=_rs(tmp_path / "raw", "raw_root")
+            pending_path, [], raw_store=open_test_store.for_directory(tmp_path / "raw").store
         )
         assert summary == {
             "unclaimed_files": 0,
@@ -1500,7 +1493,9 @@ class TestRunRuleProposalPhase:
         assert ctx.rule_proposals_summary["proposed"] == 1
         assert len(fake.calls) == 1  # exactly one drafting call
 
-    def test_proposed_rule_reaches_list_pending_decisions(self, tmp_path: Path) -> None:
+    def test_proposed_rule_reaches_list_pending_decisions(
+        self, tmp_path: Path, open_test_store: Any
+    ) -> None:
         """The JTBD athenaeum#1063 exists for: a `proposed-rule` decision must
         become visible through `list_pending_decisions` via the SAME wiring
         a real nightly run takes -- not merely via a direct call to
@@ -1511,13 +1506,11 @@ class TestRunRuleProposalPhase:
         fake = _fake_client()
         with patch("athenaeum.librarian.build_llm_client", return_value=fake):
             _run_rule_proposal_phase(ctx)
-        decisions = list_pending_decisions(
-            resolve_store_arg(ctx.wiki_root, "wiki_root").store
-        )
+        decisions = list_pending_decisions(open_test_store.for_directory(ctx.wiki_root).store)
         assert any(d["type"] == "proposed-rule" for d in decisions)
 
     def test_skipped_when_threshold_not_met_even_with_gate_on(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store: Any
     ) -> None:
         config = _rule_proposals_config(enabled=True, threshold=3)
         # Only 2 deferred rows -- below the threshold of 3.
@@ -1529,9 +1522,7 @@ class TestRunRuleProposalPhase:
         assert ctx.rule_proposals_summary["threshold_crossed"] == 0
         assert ctx.rule_proposals_summary["proposed"] == 0
         assert fake.calls == []  # the model was never invoked
-        decisions = list_pending_decisions(
-            resolve_store_arg(ctx.wiki_root, "wiki_root").store
-        )
+        decisions = list_pending_decisions(open_test_store.for_directory(ctx.wiki_root).store)
         assert all(d["type"] != "proposed-rule" for d in decisions)
 
     def test_deadline_already_expired_skips_phase(self, tmp_path: Path) -> None:
