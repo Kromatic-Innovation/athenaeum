@@ -15,8 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import storage
-from athenaeum.storage import as_store, facade_for
+from athenaeum.storage import facade_for
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -231,11 +230,13 @@ class TestAutoMemoryFileRegex:
 
 
 class TestDiscoverAutoMemoryFiles:
-    def test_discovers_files_across_scopes(self, auto_memory_root: Path, content_reader) -> None:
+    def test_discovers_files_across_scopes(
+        self, auto_memory_root: Path, content_reader, open_test_store,
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         # voltaire: 5 project + 1 typo clone = 6
@@ -248,12 +249,12 @@ class TestDiscoverAutoMemoryFiles:
     def test_typo_clone_ingested_as_distinct_record(
         self,
         auto_memory_root: Path,
-        content_reader,
+        content_reader, open_test_store,
     ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         names = {f.path.name for f in files}
@@ -262,31 +263,37 @@ class TestDiscoverAutoMemoryFiles:
         assert "project_voltaire_part0.md" in names
         assert "project_voltair_nanoclaw.md" in names
 
-    def test_memory_md_excluded(self, auto_memory_root: Path, content_reader) -> None:
+    def test_memory_md_excluded(
+        self, auto_memory_root: Path, content_reader, open_test_store,
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         assert not any(f.path.name == "MEMORY.md" for f in files)
 
-    def test_migration_log_excluded(self, auto_memory_root: Path, content_reader) -> None:
+    def test_migration_log_excluded(
+        self, auto_memory_root: Path, content_reader, open_test_store,
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         assert not any(f.path.name == "_migration-log.jsonl" for f in files)
         # And it wasn't somehow reinterpreted as a scope dir:
         assert "_migration-log.jsonl" not in {f.origin_scope for f in files}
 
-    def test_unscoped_is_included(self, auto_memory_root: Path, content_reader) -> None:
+    def test_unscoped_is_included(
+        self, auto_memory_root: Path, content_reader, open_test_store,
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         unscoped = [f for f in files if f.origin_scope == "_unscoped"]
@@ -295,12 +302,12 @@ class TestDiscoverAutoMemoryFiles:
     def test_unscoped_preserves_origin_session_id(
         self,
         auto_memory_root: Path,
-        content_reader,
+        content_reader, open_test_store,
     ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         unscoped = {f.path.name: f for f in files if f.origin_scope == "_unscoped"}
@@ -310,11 +317,13 @@ class TestDiscoverAutoMemoryFiles:
         assert unscoped["feedback_unscoped_rule_a.md"].origin_session_id == "ffff1111"
         assert unscoped["feedback_unscoped_rule_b.md"].origin_session_id == "ffff2222"
 
-    def test_scope_preserved_verbatim(self, auto_memory_root: Path, content_reader) -> None:
+    def test_scope_preserved_verbatim(
+        self, auto_memory_root: Path, content_reader, open_test_store,
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         scopes = {f.origin_scope for f in files}
@@ -327,12 +336,12 @@ class TestDiscoverAutoMemoryFiles:
     def test_memory_type_extracted_from_prefix(
         self,
         auto_memory_root: Path,
-        content_reader,
+        content_reader, open_test_store,
     ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         by_name = {f.path.name: f for f in files}
@@ -343,11 +352,13 @@ class TestDiscoverAutoMemoryFiles:
         # Capital-R Recall normalizes to lowercase.
         assert by_name["Recall_architecture.md"].memory_type == "recall"
 
-    def test_frontmatter_fields_preserved(self, auto_memory_root: Path, content_reader) -> None:
+    def test_frontmatter_fields_preserved(
+        self, auto_memory_root: Path, content_reader, open_test_store,
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         by_name = {f.path.name: f for f in files}
@@ -355,11 +366,13 @@ class TestDiscoverAutoMemoryFiles:
         assert ref.sources == ["sentry.io"]
         assert ref.name == "Sentry projects"
 
-    def test_entity_schema_file_ignored(self, auto_memory_root: Path, content_reader) -> None:
+    def test_entity_schema_file_ignored(
+        self, auto_memory_root: Path, content_reader, open_test_store,
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         # The planted 20260422T120000Z-a1b2c3d4.md must NOT appear —
@@ -367,7 +380,9 @@ class TestDiscoverAutoMemoryFiles:
         # owns those files; auto-memory must not poach them.
         assert not any(f.path.name.startswith("20260422T120000Z") for f in files)
 
-    def test_missing_knowledge_root_returns_empty(self, tmp_path: Path, content_reader) -> None:
+    def test_missing_knowledge_root_returns_empty(
+        self, tmp_path: Path, content_reader, open_test_store,
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         # A knowledge root with no raw/auto-memory subtree at all —
@@ -375,7 +390,7 @@ class TestDiscoverAutoMemoryFiles:
         # must return an empty list, not crash.
         bare = tmp_path / "bare"
         bare.mkdir()
-        assert discover_auto_memory_files(storage.as_store(bare), reader=content_reader) == []
+        assert discover_auto_memory_files(open_test_store(bare), reader=content_reader) == []
 
 
 # ---------------------------------------------------------------------------
@@ -384,22 +399,24 @@ class TestDiscoverAutoMemoryFiles:
 
 
 class TestAutoMemoryRecord:
-    def test_ref_format(self, auto_memory_root: Path, content_reader) -> None:
+    def test_ref_format(self, auto_memory_root: Path, content_reader, open_test_store) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         unscoped = [f for f in files if f.origin_scope == "_unscoped"]
         assert unscoped[0].ref.startswith("_unscoped/")
         assert unscoped[0].ref.endswith(".md")
 
-    def test_content_accessor(self, auto_memory_root: Path, content_reader) -> None:
+    def test_content_accessor(
+        self, auto_memory_root: Path, content_reader, open_test_store,
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         target = next(f for f in files if f.path.name == "project_voltaire_part0.md")
@@ -428,7 +445,7 @@ class TestSelfReferenceLint:
         return knowledge_root
 
     def test_refines_self_dropped(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader, open_test_store
     ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
@@ -442,13 +459,13 @@ class TestSelfReferenceLint:
             "  - Other Memory\n",
         )
         with caplog.at_level("WARNING"):
-            files = discover_auto_memory_files(storage.as_store(root), reader=content_reader)
+            files = discover_auto_memory_files(open_test_store(root), reader=content_reader)
         assert len(files) == 1
         assert files[0].refines == ["Other Memory"]
         assert any("refines self" in r.message for r in caplog.records)
 
     def test_supersedes_self_dropped(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, content_reader, open_test_store
     ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
@@ -466,7 +483,7 @@ class TestSelfReferenceLint:
             "    reason: real\n",
         )
         with caplog.at_level("WARNING"):
-            files = discover_auto_memory_files(storage.as_store(root), reader=content_reader)
+            files = discover_auto_memory_files(open_test_store(root), reader=content_reader)
         assert len(files) == 1
         assert [s["name"] for s in files[0].supersedes] == ["Other Memory"]
         assert any("supersedes self" in r.message for r in caplog.records)
@@ -769,18 +786,22 @@ class TestSourceFootnoteRendering:
 class TestAutoMemoryFileSourceFields:
     """``AutoMemoryFile`` threads source_type / source_ref from frontmatter."""
 
-    def test_defaults_to_inferred_when_absent(self, auto_memory_root: Path, content_reader) -> None:
+    def test_defaults_to_inferred_when_absent(
+        self, auto_memory_root: Path, content_reader, open_test_store,
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         files = discover_auto_memory_files(
-            storage.as_store(auto_memory_root),
+            open_test_store(auto_memory_root),
             reader=content_reader,
         )
         by_name = {f.path.name: f for f in files}
         # Files without explicit citation provenance default to inferred.
         assert by_name["user_tristan_profile.md"].source_type == "inferred"
 
-    def test_parses_explicit_source_fields(self, tmp_path: Path, content_reader) -> None:
+    def test_parses_explicit_source_fields(
+        self, tmp_path: Path, content_reader, open_test_store,
+    ) -> None:
         from athenaeum.librarian import discover_auto_memory_files
 
         knowledge_root = tmp_path / "knowledge"
@@ -799,7 +820,7 @@ class TestAutoMemoryFileSourceFields:
             "---\nHome address.\n",
             encoding="utf-8",
         )
-        files = discover_auto_memory_files(storage.as_store(knowledge_root), reader=content_reader)
+        files = discover_auto_memory_files(open_test_store(knowledge_root), reader=content_reader)
         assert len(files) == 1
         assert files[0].source_type == "user-stated"
         assert files[0].source_ref == "sess9#turn3"
@@ -933,7 +954,7 @@ class TestRetireNonContradictory:
         from athenaeum.models import parse_frontmatter
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         raw = _raw_file(retire_root)
@@ -970,7 +991,7 @@ class TestRetireNonContradictory:
         from athenaeum.models import parse_frontmatter
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         run_retire_pass(entries, facade_for(retire_root))
 
         entry_file = next((retire_root / "wiki").glob(f"{AUTO_WIKI_PREFIX}*.md"))
@@ -997,7 +1018,7 @@ class TestRetireNonContradictory:
         from athenaeum.models import parse_frontmatter
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         # Simulate the merge confirmation pass clearing a detector over-fire:
         # detected=False (move-eligible) with the settled-verdict rationale.
         entries[0].contradiction = ContradictionResult(
@@ -1020,7 +1041,7 @@ class TestRetireNonContradictory:
         from athenaeum.merge import merge_clusters_to_wiki
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         run_retire_pass(entries, facade_for(retire_root))
 
         # The HEAD commit (commit B) must contain BOTH the wiki write and the
@@ -1035,12 +1056,12 @@ class TestRetireNonContradictory:
         from athenaeum.merge import merge_clusters_to_wiki
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         run_retire_pass(entries, facade_for(retire_root))
         head_after_first = _git(retire_root, "rev-parse", "HEAD").stdout.strip()
 
         # Re-merge: the member is gone, so no entry resolves; retire is a no-op.
-        entries2 = merge_clusters_to_wiki(as_store(retire_root))
+        entries2 = merge_clusters_to_wiki(facade_for(retire_root))
         report2 = run_retire_pass(entries2, facade_for(retire_root))
         head_after_second = _git(retire_root, "rev-parse", "HEAD").stdout.strip()
 
@@ -1055,7 +1076,7 @@ class TestRetireNonContradictory:
         from athenaeum.retire import run_retire_pass
         from athenaeum.search import FTS5Backend
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         run_retire_pass(entries, facade_for(retire_root))
 
         wiki_root = retire_root / "wiki"
@@ -1064,7 +1085,7 @@ class TestRetireNonContradictory:
         # kind may not live inside a store location (athenaeum#3486).
         cache_dir = retire_root.with_name(retire_root.name + "-cache")
         backend = FTS5Backend()
-        backend.build_index(as_store(wiki_root.parent), cache_dir, indexed_roots=indexed_roots)
+        backend.build_index(facade_for(wiki_root.parent), cache_dir, indexed_roots=indexed_roots)
 
         hits = backend.query("berlin", cache_dir, n=5)
         filenames = {h[0] for h in hits}
@@ -1100,7 +1121,7 @@ class TestRetireIndexSweep:
             "- [Berlin](user_tristan_berlin_address.md) — lives in Berlin\n"
             "- [Keeper](user_keeper.md) — unrelated, kept\n",
         )
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         text = index.read_text(encoding="utf-8")
@@ -1121,7 +1142,7 @@ class TestRetireIndexSweep:
             retire_root,
             "- [Berlin](user_tristan_berlin_address.md) — hook\n",
         )
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         run_retire_pass(entries, facade_for(retire_root))
 
         # Commit B (HEAD) contains the wiki write, the raw deletion AND the
@@ -1150,7 +1171,7 @@ class TestRetireIndexSweep:
             "- [Berlin](user_tristan_berlin_address.md) — hook\n"
             "- [Old](reference_already_gone.md) — pre-existing dangling\n",
         )
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         text = index.read_text(encoding="utf-8")
@@ -1167,7 +1188,7 @@ class TestRetireIndexSweep:
             "- [Berlin](user_tristan_berlin_address.md) — hook\n",
         )
         before = index.read_text(encoding="utf-8")
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root), dry_run=True)
 
         # Reported as a would-prune, but the file on disk is untouched.
@@ -1181,7 +1202,7 @@ class TestRetireIndexSweep:
         from athenaeum.merge import merge_clusters_to_wiki
         from athenaeum.retire import run_retire_pass
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
         assert report.committed is True
         assert len(report.moved) == 1
@@ -1244,7 +1265,7 @@ class TestRetireContradictory:
         (knowledge_root / "wiki").mkdir(parents=True, exist_ok=True)
         _git_init(knowledge_root)
 
-        entries = merge_clusters_to_wiki(as_store(knowledge_root))
+        entries = merge_clusters_to_wiki(facade_for(knowledge_root))
         assert entries[0].contradictions_detected is False
 
         report = run_retire_pass(entries, facade_for(knowledge_root))
@@ -1268,7 +1289,7 @@ class TestRetireDryRun:
 
         # dry_run merge builds entries without writing wiki; retire dry_run
         # must likewise write nothing.
-        entries = merge_clusters_to_wiki(as_store(retire_root), dry_run=True)
+        entries = merge_clusters_to_wiki(facade_for(retire_root), dry_run=True)
         head_before = _git(retire_root, "rev-parse", "HEAD").stdout.strip()
 
         report = run_retire_pass(entries, facade_for(retire_root), dry_run=True)
@@ -1339,7 +1360,7 @@ class TestRetireOriginTracing:
             encoding="utf-8",
         )
 
-        entries = merge_clusters_to_wiki(as_store(knowledge_root))
+        entries = merge_clusters_to_wiki(facade_for(knowledge_root))
         # Issue athenaeum#1728: this test's synthetic transcript is deliberately
         # FRESH (it exists purely to be matched for citation-verification
         # text) — the live-session guard would otherwise hold the member on
@@ -1404,7 +1425,7 @@ class TestRetireNoGitUndo:
         # NOTE: no _git_init — athenaeum#3618: the shared undo copy is the restore point.
         before = raw.read_bytes()
 
-        entries = merge_clusters_to_wiki(as_store(knowledge_root))
+        entries = merge_clusters_to_wiki(facade_for(knowledge_root))
         report = run_retire_pass(entries, facade_for(knowledge_root))
 
         assert not raw.exists()
@@ -1425,7 +1446,7 @@ class TestRetireNoGitUndo:
 
         raw = _raw_file(retire_root)
         before = raw.read_bytes()
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root), store=NoRecoveryStore())
 
         assert not raw.exists()
@@ -1711,7 +1732,7 @@ def _build_two_member_root(
     return knowledge_root
 
 
-def _seed_clean_verdict(knowledge_root: Path, member_a: Path, member_b: Path) -> None:
+def _seed_clean_verdict(store, knowledge_root: Path, member_a: Path, member_b: Path) -> None:
     """Ledger a clean (``duplicate``) comparator verdict for one member pair.
 
     Issue athenaeum#1256 retired the C4 contradiction detector along with
@@ -1741,11 +1762,9 @@ def _seed_clean_verdict(knowledge_root: Path, member_a: Path, member_b: Path) ->
     entry = build_verdict_entry(
         id_a, id_b, "duplicate", basis=Basis(), decided_by="comparator"
     )
-    from athenaeum.store_decisions import open_store_scope
-
-    # The verdict ledger is store content: seeded under the store (athenaeum#3646).
-    with RunLock(knowledge_root) as lock, open_store_scope(knowledge_root):
-        append_verdict(storage.resolve_store_arg(wiki_root, "wiki_root").store, entry, lock=lock)
+    # The verdict ledger is store content: seeded through the test's own store (athenaeum#3646).
+    with RunLock(knowledge_root) as lock:
+        append_verdict(store, entry, lock=lock)
 
 
 class TestRetireDegradedDetection:
@@ -1775,7 +1794,7 @@ class TestRetireDegradedDetection:
         )
         # No comparator verdict is ledgered for this pair — un-adjudicated,
         # same as the retired detector's "llm-unavailable" degraded case.
-        entries = merge_clusters_to_wiki(as_store(root))
+        entries = merge_clusters_to_wiki(facade_for(root))
         assert entries[0].contradictions_detected is False
 
         report = run_retire_pass(entries, facade_for(root))
@@ -1822,7 +1841,7 @@ class TestRetirePendingQueueCrosscheck:
             encoding="utf-8",
         )
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         # The member is still under open confirmation — do not retire it.
@@ -1855,7 +1874,7 @@ class TestRetirePendingQueueCrosscheck:
         merges = retire_root / "wiki" / "_pending_merges.md"
         merges.write_text("# Pending Merges\n\n" + block + "\n", encoding="utf-8")
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         assert member.exists()
@@ -1912,7 +1931,7 @@ class TestRetirePendingQueueCrosscheck:
             "# Pending Merges\n\n" + resolved_block + "\n", encoding="utf-8"
         )
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         assert not member.exists()
@@ -1932,7 +1951,7 @@ class TestRetirePendingQueueCrosscheck:
         assert not (retire_root / "wiki" / "_pending_questions.md").exists()
         assert not (retire_root / "wiki" / "_pending_merges.md").exists()
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         assert not _raw_file(retire_root).exists()
@@ -1974,7 +1993,7 @@ class TestRetireHeldWriteBackAndMalformedBlock:
             encoding="utf-8",
         )
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         # The write-back this answer authorizes hasn't happened yet -- the
@@ -2014,7 +2033,7 @@ class TestRetireHeldWriteBackAndMalformedBlock:
             encoding="utf-8",
         )
 
-        entries = merge_clusters_to_wiki(as_store(retire_root))
+        entries = merge_clusters_to_wiki(facade_for(retire_root))
         report = run_retire_pass(entries, facade_for(retire_root))
 
         assert not member.exists()
@@ -2052,7 +2071,7 @@ class TestRetireHeldWriteBackAndMalformedBlock:
         )
 
         with caplog.at_level("WARNING", logger="athenaeum.retire"):
-            entries = merge_clusters_to_wiki(as_store(retire_root))
+            entries = merge_clusters_to_wiki(facade_for(retire_root))
             report = run_retire_pass(entries, facade_for(retire_root))
 
         assert _raw_file(retire_root).exists()
@@ -2091,8 +2110,10 @@ class TestRetireDroppedSection:
         # detector's "clean" response used to do this) — see
         # ``_seed_clean_verdict``'s docstring.
         scope = root / "raw" / "auto-memory" / "-Users-tristankromer-Code"
-        _seed_clean_verdict(root, scope / "feedback_a.md", scope / "feedback_b.md")
-        entries = merge_clusters_to_wiki(as_store(root))
+        _seed_clean_verdict(
+            facade_for(root), root, scope / "feedback_a.md", scope / "feedback_b.md"
+        )
+        entries = merge_clusters_to_wiki(facade_for(root))
         assert entries[0].contradictions_detected is False
 
         report = run_retire_pass(entries, facade_for(root))
@@ -2157,7 +2178,7 @@ class TestRetireOutOfRootMember:
         (knowledge_root / "wiki").mkdir(parents=True, exist_ok=True)
         _git_init(knowledge_root)
 
-        entries = merge_clusters_to_wiki(as_store(knowledge_root))
+        entries = merge_clusters_to_wiki(facade_for(knowledge_root))
         report = run_retire_pass(entries, facade_for(knowledge_root))
 
         # The external root is declared, so the compiled member is deleted there.
@@ -2184,8 +2205,10 @@ class TestRetireMultiMemberMove:
         # ledgered clean comparator verdict for every pair — see
         # ``_seed_clean_verdict``'s docstring.
         scope = root / "raw" / "auto-memory" / "-Users-tristankromer-Code"
-        _seed_clean_verdict(root, scope / "feedback_a.md", scope / "feedback_b.md")
-        entries = merge_clusters_to_wiki(as_store(root))
+        _seed_clean_verdict(
+            facade_for(root), root, scope / "feedback_a.md", scope / "feedback_b.md"
+        )
+        entries = merge_clusters_to_wiki(facade_for(root))
         report = run_retire_pass(entries, facade_for(root))
 
         assert not (scope / "feedback_a.md").exists()
