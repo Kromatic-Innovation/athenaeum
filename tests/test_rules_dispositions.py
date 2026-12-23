@@ -37,15 +37,8 @@ from athenaeum.rules import (
     record_key_fingerprint,
     run_shape_rule_phase,
 )
-from athenaeum.storage import ConflictError, as_store
+from athenaeum.storage import ConflictError
 from athenaeum.storage.wiki_dir import _Files
-
-
-def _rs(path, kind):
-    """The store a path stood for as the old *kind* parameter (athenaeum#3919)."""
-    from athenaeum import storage
-
-    return storage.resolve_store_arg(path, kind).store
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -334,7 +327,7 @@ class TestDropDisposition:
         assert summary["dispositions"] == {"drop": 1}
         assert not raw_path.exists()
         # And it writes NO correction -- a drop is a discard, not a compile.
-        assert find_correction_batches(as_store(tmp_path)) == []
+        assert find_correction_batches(_store(tmp_path)) == []
 
     def test_dropped_content_is_recoverable_from_git_history(
         self, tmp_path: Path
@@ -469,8 +462,8 @@ class TestUnclaimedDrop:
         )
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
         candidates = discover_unclaimed_shape_rule_candidates(
-            _rs(tmp_path / "raw", "raw_root"),
-            _rs(tmp_path, "knowledge_root"),
+            _store(tmp_path),
+            _store(tmp_path),
             reader=content_reader,
         )
 
@@ -486,8 +479,8 @@ class TestUnclaimedDrop:
         _write_rule(tmp_path / "rules", "r1.yaml", _drop_rule(match={"source": "daily-activity"}))
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
         candidates = discover_unclaimed_shape_rule_candidates(
-            _rs(tmp_path / "raw", "raw_root"),
-            _rs(tmp_path, "knowledge_root"),
+            _store(tmp_path),
+            _store(tmp_path),
             reader=content_reader,
         )
 
@@ -516,8 +509,8 @@ class TestUnclaimedRetain:
         )
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
         candidates = discover_unclaimed_shape_rule_candidates(
-            _rs(tmp_path / "raw", "raw_root"),
-            _rs(tmp_path, "knowledge_root"),
+            _store(tmp_path),
+            _store(tmp_path),
             reader=content_reader,
         )
 
@@ -541,8 +534,8 @@ class TestUnclaimedRetain:
         )
         raw_path = _write_unclaimed_txt(tmp_path / "raw", "daily-activity", "dump.txt")
         candidates = discover_unclaimed_shape_rule_candidates(
-            _rs(tmp_path / "raw", "raw_root"),
-            _rs(tmp_path, "knowledge_root"),
+            _store(tmp_path),
+            _store(tmp_path),
             reader=content_reader,
         )
 
@@ -651,7 +644,7 @@ class TestRollupDisposition:
         assert summary["dispositions"] == {"rollup": 3}
         assert summary["rollups_written"] == 1
 
-        batches = find_correction_batches(as_store(tmp_path))
+        batches = find_correction_batches(_store(tmp_path))
         assert len(batches) == 1
         path, _source, envelope = batches[0]
         assert envelope["record"] == "batch"
@@ -693,7 +686,7 @@ class TestRollupDisposition:
         assert summary["rollups_written"] == 2
 
         values = {}
-        for path, _s, _e in find_correction_batches(as_store(tmp_path)):
+        for path, _s, _e in find_correction_batches(_store(tmp_path)):
             for line in path.read_text(encoding="utf-8").splitlines()[1:]:
                 rec = json.loads(line)
                 values[rec["target"]["uid"]] = rec["value"]
@@ -721,7 +714,7 @@ class TestRollupDisposition:
         self._three_events(tmp_path)
         _run(tmp_path)
 
-        path, _s, _e = find_correction_batches(as_store(tmp_path))[0]
+        path, _s, _e = find_correction_batches(_store(tmp_path))[0]
         record = json.loads(path.read_text(encoding="utf-8").splitlines()[1])
         assert record["field"] == "last_event"
         assert record["value"] == "2026-08-03T00:00:00Z"  # the LAST event date
@@ -733,7 +726,7 @@ class TestRollupDisposition:
 
         assert summary["dispositions"] == {"observed-rollup": 3}
         assert summary["rollups_written"] == 0
-        assert find_correction_batches(as_store(tmp_path)) == []
+        assert find_correction_batches(_store(tmp_path)) == []
         assert len(discover_raw_files(_store(tmp_path), reader=content_reader)) == 3
 
     def test_unresolvable_group_by_degrades_to_transform_error(
@@ -749,7 +742,7 @@ class TestRollupDisposition:
         # Not silently dropped, not written -- tallied under its own name and
         # the raw files are left for the reasoning tiers.
         assert summary["dispositions"] == {"transform-error": 3}
-        assert find_correction_batches(as_store(tmp_path)) == []
+        assert find_correction_batches(_store(tmp_path)) == []
         assert len(discover_raw_files(_store(tmp_path), reader=content_reader)) == 3
 
 

@@ -131,7 +131,7 @@ def _bind_store(store, tmp_path: Path):
 
 
 def _store(tmp_path: Path):
-    """The registered store for *tmp_path*, else a store over its wiki directory.
+    """The registered store for *tmp_path*, else the real store of that root.
 
     Other modules import the seed helpers without this module's autouse fixture; their
     callers hand over a path and this resolves it to a store.
@@ -139,9 +139,9 @@ def _store(tmp_path: Path):
     registered = _STORES.get(tmp_path)
     if registered is not None:
         return registered
-    from athenaeum.storage import resolve_store_arg
+    from athenaeum.storage import facade_for
 
-    return resolve_store_arg(tmp_path / "wiki", "wiki_root").store
+    return facade_for(tmp_path)
 
 
 class TestDetector:
@@ -989,9 +989,9 @@ class TestSurfaceRootAsTheWikiSide:
         (tmp_path / "wiki").mkdir(exist_ok=True)
         surface = tmp_path / "excluded"
         surface.mkdir(exist_ok=True)
-        from athenaeum.storage import resolve_store_arg
+        from athenaeum.storage import Resolved
 
-        res = resolve_store_arg(surface, "wiki_root")
+        res = Resolved(store, "excluded")
         assert default_rule_proposals_ledger_path(res.store, location=res.location) == (
             surface / RULE_PROPOSALS_LEDGER_FILENAME
         )

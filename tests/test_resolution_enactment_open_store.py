@@ -23,7 +23,6 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.storage import as_store
 from athenaeum.storage import facade as facade_mod
 from tests import unbound_writes
 from tests.unbound_writes import record_unbound_writes
@@ -156,7 +155,8 @@ def test_ingest_answers_approves_a_rule_proposal_bound(tmp_path: Path) -> None:
     _settle(tmp_path)
     with record_unbound_writes() as writes:
         assert main(["ingest-answers", "--path", str(tmp_path)]) == 0
-    rules, errors = load_rules(as_store(tmp_path))
+    with _store_over(tmp_path) as kstore:
+        rules, errors = load_rules(kstore)
     assert errors == [] and len(rules) == 1  # approve_rule_proposal: put
     _assert_bound(writes)
 
@@ -173,7 +173,8 @@ def test_decisions_answer_approves_a_rule_proposal_bound(tmp_path: Path) -> None
     _settle(tmp_path)
     with record_unbound_writes() as writes:
         assert main(argv) == 0
-    rules, _ = load_rules(as_store(tmp_path))
+    with _store_over(tmp_path) as kstore:
+        rules, _ = load_rules(kstore)
     assert len(rules) == 1
     _assert_bound(writes)
 
@@ -268,8 +269,9 @@ def test_mcp_set_capture_rule_applies_bound(tmp_path: Path) -> None:
     with record_unbound_writes() as writes:
         out = _call_tool(server, "set_capture_rule", verdict="always", tag="personal/travel")
     assert out["ok"] and out["mode"] == "applied"
-    assert load_relevance_policy(as_store(kb)).resolve(tags=["personal/travel"]) == "always"
-    assert len(read_audit(as_store(kb))) == 1
+    with _store_over(kb) as kstore:
+        assert load_relevance_policy(kstore).resolve(tags=["personal/travel"]) == "always"
+        assert len(read_audit(kstore)) == 1
     _assert_bound(writes)
 
 

@@ -19,7 +19,6 @@ from pathlib import Path
 import pytest
 
 from athenaeum.models import EntityAction, RawFile
-from athenaeum.storage import resolve_store_arg
 from athenaeum.tiers import (
     _SCHEMA_FRAGMENT_MAX_CHARS,
     _load_schema_text,
@@ -28,13 +27,25 @@ from athenaeum.tiers import (
     tier3_create_params,
 )
 
-
-def _wiki(path: Path):  # type: ignore[no-untyped-def]
-    return resolve_store_arg(path, "wiki_root").store
+_OPENER = None
 
 
-def _schema_dir(wiki_root: Path) -> Path:
-    d = wiki_root / "_schema"
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
+def _wiki(root: Path):  # type: ignore[no-untyped-def]
+    """The real store over *root*; its wiki is ``<root>/wiki``."""
+    return _OPENER(root)
+
+
+def _schema_dir(root: Path) -> Path:
+    """The ``_schema`` folder of the wiki of the store over *root*."""
+    d = root / "wiki" / "_schema"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
