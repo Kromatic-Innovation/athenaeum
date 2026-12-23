@@ -1545,7 +1545,6 @@ class TestAC10SpendRunSummaryAndStatus:
 
     def test_the_status_render_shows_the_filled_figures(self, wiki: Path) -> None:
         from athenaeum.status import format_status, status
-        from athenaeum.storage import as_store
 
         _seed(wiki, count=1)
         _run(wiki)
@@ -1556,7 +1555,7 @@ class TestAC10SpendRunSummaryAndStatus:
             f"  oversize_hard_ceiling_chars: {_CEILING}\n",
             encoding="utf-8",
         )
-        out = format_status(status(as_store(wiki.parent)))
+        out = format_status(status(_wiki_store(wiki)))
         block = out.split("Page recompile backlog")[1]
         line = next(ln for ln in block.splitlines() if "plans awaiting approval" in ln)
         assert line.strip().endswith("1"), line

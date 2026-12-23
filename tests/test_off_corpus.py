@@ -43,10 +43,10 @@ from tests.conftest import init_git_repo
 
 
 def _kstore(root: Path) -> Any:
-    """The detached store of the knowledge root *root* (athenaeum#3919)."""
-    from athenaeum.storage import as_store
+    """The store of the knowledge root *root*, as a command opens it."""
+    from athenaeum.storage import facade_for
 
-    return as_store(root)
+    return facade_for(root)
 
 
 def _wiki_store(wiki: Path) -> Any:

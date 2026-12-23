@@ -29,7 +29,6 @@ from athenaeum.merge_type_gate import (
     cross_class_precheck,
     read_memory_class,
 )
-from athenaeum.storage import as_store
 
 # ---------------------------------------------------------------------------
 # Shared fixtures: wiki pages with memory_class frontmatter
@@ -264,7 +263,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
     comparator call, per that function's own module docstring."""
 
     def test_cross_class_pair_skipped_zero_comparator_calls(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
@@ -287,7 +286,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
         lock = RunLock(tmp_path)
         with lock:
             results = propose_wiki_page_merges(
-                as_store(tmp_path),
+                open_test_store(tmp_path),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_CROSS_CLASS_TEXT_TO_VEC),
@@ -302,7 +301,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
         assert not merges_path.exists()
 
     def test_same_class_cluster_produces_a_decided_verdict(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         """Regression guard: a same-class cluster is unaffected by the
         cross-class precheck and reaches the comparator normally."""
@@ -318,7 +317,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
         lock = RunLock(tmp_path)
         with lock:
             results = propose_wiki_page_merges(
-                as_store(tmp_path),
+                open_test_store(tmp_path),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_SAME_CLASS_TEXT_TO_VEC),
@@ -331,7 +330,9 @@ class TestProposeWikiPageMergesCrossClassRouting:
         merges_path = wiki_root / "_pending_merges.md"
         assert not merges_path.exists()
 
-    def test_untyped_cluster_still_compared_no_regression(self, tmp_path: Path) -> None:
+    def test_untyped_cluster_still_compared_no_regression(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         """Legacy/untyped pages (no memory_class at all) must keep reaching
         the comparator exactly as before athenaeum#433 — the conservative
         untyped policy: an untyped page never itself triggers the
@@ -348,7 +349,7 @@ class TestProposeWikiPageMergesCrossClassRouting:
         lock = RunLock(tmp_path)
         with lock:
             results = propose_wiki_page_merges(
-                as_store(tmp_path),
+                open_test_store(tmp_path),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_SAME_CLASS_TEXT_TO_VEC),
@@ -385,7 +386,7 @@ class TestRejectionLogging:
         )
 
     def test_wiki_dedupe_logs_rejection_reason(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, open_test_store
     ) -> None:
         import logging
 
@@ -407,7 +408,7 @@ class TestRejectionLogging:
         lock = RunLock(tmp_path)
         with caplog.at_level(logging.INFO, logger="athenaeum.wiki_dedupe"), lock:
             propose_wiki_page_merges(
-                as_store(tmp_path),
+                open_test_store(tmp_path),
                 config=_COMPARATOR_CONFIG,
                 threshold=0.8,
                 embedding_provider=_fake_embed_factory(_CROSS_CLASS_TEXT_TO_VEC),

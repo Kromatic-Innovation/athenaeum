@@ -36,13 +36,22 @@ from athenaeum.pending_merges import (
     resolve_target_page,
     write_pending_merge,
 )
-from athenaeum.storage import resolve_store_arg
 from tests.conftest import init_git_repo
+
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
 
 
 def _wiki_store(wiki: Path) -> Any:
-    """The store whose wiki is the folder *wiki* (a detached one over it)."""
-    return resolve_store_arg(wiki, "wiki_root").store
+    """The real store whose wiki is the folder *wiki* (``<root>/wiki``)."""
+    return _OPENER.for_directory(wiki).store
 
 
 def _write_wiki_page(path: Path, *, name: str, body: str = "body\n") -> None:

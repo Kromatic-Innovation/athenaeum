@@ -915,7 +915,7 @@ class TestRunLevelNeverIngestSurvival:
             )
             assert rc == 0
             assert stats["stuck_files"] == []
-            assert _load_stuck_ledger(storage.as_store(root)) == {}
+            assert _load_stuck_ledger(store_at(root)) == {}
             assert raw_path.exists()
 
         client.messages.create.assert_not_called()
@@ -1018,4 +1018,4 @@ class TestNeverIngestWindowStarvation:
         # And no never-ingest raw was ever counted as stuck.
         from athenaeum.librarian import _load_stuck_ledger
 
-        assert _load_stuck_ledger(storage.as_store(root)) == {}
+        assert _load_stuck_ledger(store_at(root)) == {}

@@ -17,7 +17,6 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.batch import process_batch_run
 from athenaeum.intake import PERSON_OBSERVATION_MAX_FANOUT
 from athenaeum.librarian import process_one
@@ -29,7 +28,7 @@ from athenaeum.person_hints import (
     cap_hint_claims,
 )
 from athenaeum.person_registry import PersonRegistry
-from athenaeum.storage import load_entity_index, resolve_store_arg
+from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     PERSON_HINT_CLASSIFY_PROMPT,
     PERSON_HINT_OWNER_CLASSIFY_PROMPT,
@@ -89,9 +88,20 @@ def _corpus(tmp_path: Path, content_reader) -> tuple[Path, Path, EntityIndex, Pe
     return wiki, owner_page, load_entity_index(wiki, reader=content_reader), PersonRegistry(wiki)
 
 
+_OPENER = None
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    global _OPENER
+    _OPENER = open_test_store
+    yield
+    _OPENER = None
+
+
 def _wiki_store(wiki: Path) -> Any:
-    """The store whose wiki is the folder *wiki* itself (athenaeum#3919)."""
-    return resolve_store_arg(wiki, "wiki_root").store
+    """The real store whose wiki is the folder *wiki* (``<root>/wiki``)."""
+    return _OPENER.for_directory(wiki).store
 
 
 def _ops(text: str) -> str:
@@ -282,7 +292,7 @@ def _run_batch(
     return process_batch_run(
         [raw],
         load_entity_index(wiki, reader=content_reader),
-        resolve_store_arg(wiki, "wiki_root").store,
+        _wiki_store(wiki),
         client,
         VALID_TYPES,
         VALID_TAGS,
@@ -466,7 +476,7 @@ class TestSourceAgnostic:
         remember_write(raw_root, "I never want release notes in prose.", "remote-session")
         from athenaeum.intake import discover_raw_files
 
-        files = discover_raw_files(storage.as_store(raw_root.parent), reader=content_reader)
+        files = discover_raw_files(_OPENER(raw_root.parent), reader=content_reader)
         assert len(files) == 2
         auto = _raw(
             raw_root / "auto-memory" / "scope" / "feedback_notes.md",

@@ -25,7 +25,6 @@ from athenaeum.page_recompile_apply import find_never_merge_rulings, write_apply
 from athenaeum.page_recompile_plan import append_plan_record, page_content_hash, validate_plan
 from athenaeum.page_recompile_queue import build_plan_outline, queue_plan_for_approval
 from athenaeum.page_recompile_undo import write_undo
-from athenaeum.storage import resolve_store_arg
 from athenaeum.wiki_dedupe import find_wiki_page_clusters
 
 
@@ -176,7 +175,7 @@ class TestAC1SubPagesInheritTheRuling:
         subs = {p.name for p in _sub_paths(wiki, outcome)}
         assert subs
         clusters = find_wiki_page_clusters(
-            resolve_store_arg(wiki, "wiki_root").store,
+            _wiki_store(wiki),
             threshold=0.9,
             embedding_provider=_same_vector,
         )
@@ -188,7 +187,7 @@ class TestAC1SubPagesInheritTheRuling:
         _plan_id, outcome = _split(wiki)
         subs = {p.name for p in _sub_paths(wiki, outcome)}
         clusters = find_wiki_page_clusters(
-            resolve_store_arg(wiki, "wiki_root").store,
+            _wiki_store(wiki),
             threshold=0.9,
             embedding_provider=_same_vector,
         )

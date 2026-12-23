@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import models, storage
+from athenaeum import models
 from athenaeum.models import (
     AutoMemoryFile,
     EntityIndex,
@@ -342,7 +342,7 @@ def test_a_declared_symlinked_scope_is_read_through_the_store(
     reader = store.content_reader()
     # The listing follows a scope link only into the projects directory it is given.
     found = discover_auto_memory_files(
-        storage.as_store(root),
+        store,
         config,
         projects_root=outside.parent,
         reader=reader,

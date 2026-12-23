@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from athenaeum import storage
 from athenaeum.models import render_frontmatter
 from athenaeum.name_structure import exceeds_split_rejoin_bound, scan_qualified_name_splits
 from athenaeum.page_relations import set_relation
@@ -96,40 +95,42 @@ class TestExceedsSplitRejoinBound:
         )
 
 
-def _wiki_store(wiki: Path) -> storage.StorageFacade:
-    """The store over exactly the *wiki* folder."""
-    return storage.resolve_store_arg(wiki, "wiki_root").store
-
-
 class TestScanQualifiedNameSplitsRespectsTheGate:
-    def test_a_large_split_sub_page_is_not_proposed(self, tmp_path: Path) -> None:
+    def test_a_large_split_sub_page_is_not_proposed(self, tmp_path: Path, open_test_store) -> None:
         wiki = tmp_path / "wiki"
+        store = open_test_store.for_directory(wiki).store
         _write_page(wiki, uid="parent01", name="Acme", body="x" * 4000)
         _write_page(wiki, uid="child001", name="Acme (Pricing)", body="y" * 4000)
-        set_relation(_wiki_store(wiki), child_uid="child001", parent_uid="parent01", via="split")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="split")
 
-        splits = scan_qualified_name_splits(_wiki_store(wiki))
+        splits = scan_qualified_name_splits(store)
         assert splits == []
 
-    def test_a_manually_attached_same_shaped_pair_is_still_proposed(self, tmp_path: Path) -> None:
+    def test_a_manually_attached_same_shaped_pair_is_still_proposed(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         """The gate is scoped to via="split" only -- an operator's own
         `relate --parent` (via="manual") on an equally large pair is a
         DIFFERENT decision this issue does not touch."""
         wiki = tmp_path / "wiki"
+        store = open_test_store.for_directory(wiki).store
         _write_page(wiki, uid="parent01", name="Acme", body="x" * 4000)
         _write_page(wiki, uid="child001", name="Acme (Pricing)", body="y" * 4000)
-        set_relation(_wiki_store(wiki), child_uid="child001", parent_uid="parent01", via="manual")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="manual")
 
-        splits = scan_qualified_name_splits(_wiki_store(wiki))
+        splits = scan_qualified_name_splits(store)
         assert len(splits) == 1
 
-    def test_a_small_split_sub_page_is_still_proposed(self, tmp_path: Path) -> None:
+    def test_a_small_split_sub_page_is_still_proposed(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         wiki = tmp_path / "wiki"
+        store = open_test_store.for_directory(wiki).store
         _write_page(wiki, uid="parent01", name="Acme", body="x" * 100)
         _write_page(wiki, uid="child001", name="Acme (Pricing)", body="y" * 100)
-        set_relation(_wiki_store(wiki), child_uid="child001", parent_uid="parent01", via="split")
+        set_relation(store, child_uid="child001", parent_uid="parent01", via="split")
 
-        splits = scan_qualified_name_splits(_wiki_store(wiki))
+        splits = scan_qualified_name_splits(store)
         assert len(splits) == 1
         assert splits[0].bare_name == "Acme"
         assert splits[0].qualified_name == "Acme (Pricing)"

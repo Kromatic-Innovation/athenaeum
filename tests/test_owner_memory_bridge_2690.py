@@ -30,7 +30,7 @@ from athenaeum.owner_memory_bridge import (
     bridge_owner_memories,
     restrict_to_owner,
 )
-from athenaeum.storage import as_store, dir_view, load_config
+from athenaeum.storage import dir_view, load_config
 
 
 def _store(root: Path) -> Any:
@@ -449,7 +449,7 @@ def test_run_summary_reports_notes_bridged(make_env, caplog: pytest.LogCaptureFi
 
 
 def test_unparseable_frontmatter_is_left_untouched(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
 ) -> None:
     """A source whose frontmatter does not parse is neither bridged nor stamped.
 
@@ -480,7 +480,7 @@ def test_unparseable_frontmatter_is_left_untouched(
     count = bridge_owner_memories(
         [_am(bad), _am(good)],
         config={"owner": {"name": OWNER_NAME}},
-        store=as_store(tmp_path),
+        store=open_test_store(tmp_path),
         index=MagicMock(),
         person_registry=None,
     )

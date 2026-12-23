@@ -40,16 +40,15 @@ from athenaeum.pending_merges import (
     write_pending_merge,
 )
 from athenaeum.provenance import read_merge_provenance
-from athenaeum.storage import as_store
 from tests.conftest import init_git_repo
 
 
 def _kstore(directory: Path) -> Any:
     """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
     (athenaeum#3919)."""
-    from athenaeum.storage import as_store
+    from athenaeum.storage import facade_for
 
-    return as_store(directory.parent)
+    return facade_for(directory.parent)
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -663,7 +662,7 @@ class TestVectorHygiene:
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = VectorBackend()
-        backend.build_index(as_store(wiki.parent), cache)
+        backend.build_index(_wiki_store(wiki), cache)
 
         # Sanity: old-a.md is indexed before the fold.
         import chromadb
@@ -763,7 +762,7 @@ class TestVectorHygiene:
         # location (athenaeum#3486).
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         backend = VectorBackend()
-        backend.build_index(as_store(wiki.parent), cache)
+        backend.build_index(_wiki_store(wiki), cache)
 
         import chromadb
         from chromadb.api.client import SharedSystemClient
@@ -2304,7 +2303,7 @@ class TestWidenQuestionReadBack:
         assert parse_pending_questions(pending)[0].answered is False
         resolve_merge(merges_path, pm_id, "reject", store=_wiki_store(wiki))
 
-        assert ingest_resolved_merges(merges_path, store=as_store(merges_path.parent.parent)) == 1
+        assert ingest_resolved_merges(merges_path, store=_wiki_store(wiki)) == 1
 
         assert parse_pending_questions(pending)[0].answered is True
 
