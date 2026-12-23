@@ -19,7 +19,7 @@ import pytest
 
 from athenaeum import merge, storage
 from athenaeum.merge import MergedWikiEntry, _route_merged_entry_write
-from athenaeum.storage import as_store, dir_view
+from athenaeum.storage import dir_view
 
 
 def _store(root: Path) -> Any:
@@ -98,7 +98,9 @@ def test_seam_ledger_append_refuses_when_unconfigured(tmp_path: Path) -> None:
     assert _tree(tmp_path) == []
 
 
-def test_tainted_compiled_page_is_refused_and_nothing_lands_in_the_corpus(tmp_path: Path) -> None:
+def test_tainted_compiled_page_is_refused_and_nothing_lands_in_the_corpus(
+    tmp_path: Path, open_test_store
+) -> None:
     kroot = tmp_path / "knowledge"
     wiki = kroot / "wiki"
     wiki.mkdir(parents=True)
@@ -107,7 +109,7 @@ def test_tainted_compiled_page_is_refused_and_nothing_lands_in_the_corpus(tmp_pa
         _route_merged_entry_write(
             _entry(),
             _TAINTED,
-            store=as_store(kroot),
+            store=open_test_store(kroot),
             wiki_view=dir_view(wiki),
             config=None,
             erasure_class_slugs={"fact-a"},
@@ -116,7 +118,7 @@ def test_tainted_compiled_page_is_refused_and_nothing_lands_in_the_corpus(tmp_pa
     assert _tree(tmp_path) == [], "refused: nothing was written, to the corpus or anywhere"
 
 
-def test_untainted_compiled_page_is_written_as_before(tmp_path: Path) -> None:
+def test_untainted_compiled_page_is_written_as_before(tmp_path: Path, open_test_store) -> None:
     kroot = tmp_path / "knowledge"
     wiki = kroot / "wiki"
     wiki.mkdir(parents=True)
@@ -125,7 +127,7 @@ def test_untainted_compiled_page_is_written_as_before(tmp_path: Path) -> None:
     path = _route_merged_entry_write(
         entry,
         "---\nname: Plain\n---\nA plain page.\n",
-        store=as_store(kroot),
+        store=open_test_store(kroot),
         wiki_view=dir_view(wiki),
         config=None,
         erasure_class_slugs={"fact-a"},

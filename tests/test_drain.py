@@ -23,7 +23,6 @@ from athenaeum import drain, drain_advisor, spend
 from athenaeum.cli import main
 from athenaeum.config import resolve_drain_warn_days
 from athenaeum.models import TokenUsage
-from athenaeum.storage import as_store
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -421,6 +420,10 @@ class TestDrainSpendUsd:
 
 
 class TestRunDrainLoop:
+    @pytest.fixture(autouse=True)
+    def _opener(self, open_test_store) -> None:
+        self._open_store = open_test_store
+
     def _harness(self, tmp_path: Path, backlog_start: int, per_window):
         """Return (kwargs, calls) for run_drain with a scripted fake run_fn.
 
@@ -449,7 +452,8 @@ class TestRunDrainLoop:
                     )
             return 0
 
-        ks = as_store(tmp_path)
+        # The spend ledger sits in tmp_path, so the store opens over a folder beside it.
+        ks = self._open_store(tmp_path / "knowledge")
         kwargs = dict(
             store=ks,
             raw_store=ks,
@@ -509,7 +513,7 @@ class TestRunDrainLoop:
         def sentinel_heartbeat() -> None:
             pass
 
-        ks = as_store(tmp_path)
+        ks = self._open_store(tmp_path / "knowledge")
         rc = drain.run_drain(
             store=ks,
             raw_store=ks,

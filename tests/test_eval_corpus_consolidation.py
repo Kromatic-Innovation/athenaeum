@@ -57,7 +57,6 @@ from athenaeum.name_structure import (
 )
 from athenaeum.pending_merges import list_pending_merges, resolve_merge
 from athenaeum.search import get_backend
-from athenaeum.storage import as_store, resolve_store_arg
 from tests.conftest import init_git_repo
 from tests.evals.corpus import build_corpus, load_redundant_clusters
 
@@ -69,11 +68,22 @@ QUALIFIED = "project-keelbridge-rollout"
 TEAM = "team-keelbridge-desk"
 
 
-def _wiki_store(wiki: Path) -> Any:
-    """The store over exactly the *wiki* folder (athenaeum#3919)."""
-    from athenaeum import storage
+_OPENER: list = []
 
-    return storage.resolve_store_arg(wiki, "wiki_root").store
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    """Make the fixture's opener reachable from ``_wiki_store`` (it closes its stores)."""
+    _OPENER.append(open_test_store)
+    try:
+        yield
+    finally:
+        _OPENER.clear()
+
+
+def _wiki_store(wiki: Path) -> Any:
+    """A real store over the knowledge root that holds the *wiki* folder (a ``wiki/`` dir)."""
+    return _OPENER[0].for_directory(wiki).store
 
 
 def _assert_disposable(root: Path) -> None:
@@ -391,7 +401,7 @@ def _retrieved(wiki_root: Path, query: str) -> list[str]:
         query,
         top_k=_K,
         search_backend=_BACKEND,
-        cache_dir=wiki_root.parent / "cache",
+        cache_dir=wiki_root.parent.with_name(wiki_root.parent.name + "-recall-cache"),
     )
     uids: list[str] = []
     for line in output.splitlines():
@@ -423,7 +433,7 @@ class TestRetrievalAfterTheVerdictIsEnacted:
         # Outside the knowledge root: a machine-local kind may not live inside a store
         # location (athenaeum#3486).
         cache = small_wiki.parent.with_name(small_wiki.parent.name + "-cache")
-        get_backend("fts5").build_index(as_store(small_wiki.parent), cache)
+        get_backend("fts5").build_index(_wiki_store(small_wiki), cache)
 
         before = _retrieved(small_wiki, probe_query)
         assert BARE in before, "precondition: the bare page ranks"
@@ -447,14 +457,14 @@ class TestRetrievalAfterTheVerdictIsEnacted:
         )
         result = resolve_merge(
             merges_path, merge_id, "approve",
-            store=resolve_store_arg(small_wiki, "wiki_root").store,
+            store=_wiki_store(small_wiki),
         )
         # Asserted positively. "not one of these two known refusals" would
         # also pass for a refusal nobody anticipated, and the failure would
         # then surface as a confusing downstream assertion instead of here.
         assert result.get("ok") is True, f"fold refused: {result}"
 
-        get_backend("fts5").build_index(as_store(small_wiki.parent), cache)
+        get_backend("fts5").build_index(_wiki_store(small_wiki), cache)
         after = _retrieved(small_wiki, probe_query)
         assert BARE in after, "the consolidated page must still rank"
         consolidated = (small_wiki / f"{BARE}.md").read_text(encoding="utf-8")
@@ -476,7 +486,7 @@ class TestRetrievalAfterTheVerdictIsEnacted:
         )
         resolve_merge(
             merges_path, merge_id, "approve",
-            store=resolve_store_arg(small_wiki, "wiki_root").store,
+            store=_wiki_store(small_wiki),
         )
         assert (small_wiki / f"{TEAM}.md").exists()
         assert (small_wiki / f"{TEAM}.md").read_bytes() == team_before
@@ -512,7 +522,7 @@ class TestTheEmbeddingPathDoesNotSeeThisSplit:
         names = {
             p.path.stem
             for p in discover_wiki_dedupe_candidates(
-                resolve_store_arg(core_wiki, "wiki_root").store, reader=content_reader
+                _wiki_store(core_wiki), reader=content_reader
             )
         }
         assert not (names & {BARE, QUALIFIED, TEAM})
@@ -530,7 +540,7 @@ class TestTheEmbeddingPathDoesNotSeeThisSplit:
         from athenaeum.wiki_dedupe import find_wiki_page_clusters
 
         clusters = find_wiki_page_clusters(
-            resolve_store_arg(core_wiki, "wiki_root").store, threshold=DEFAULT_CLUSTER_THRESHOLD
+            _wiki_store(core_wiki), threshold=DEFAULT_CLUSTER_THRESHOLD
         )
 
         # Self-check on the marker. ``_resolve_wiki_embeddings`` degrades to

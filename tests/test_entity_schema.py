@@ -15,12 +15,24 @@ from athenaeum.entity_schema import (
     resolve_entity_classes_cached,
 )
 from athenaeum.schemas import KNOWN_TYPES
-from athenaeum.storage import StorageFacade, as_store
+from athenaeum.storage import StorageFacade
+
+_OPENER: list = []
+
+
+@pytest.fixture(autouse=True)
+def _store_opener(open_test_store):
+    """Make the fixture's opener reachable from ``_store`` (it closes its stores at teardown)."""
+    _OPENER.append(open_test_store)
+    try:
+        yield
+    finally:
+        _OPENER.clear()
 
 
 def _store(wiki: Path) -> StorageFacade:
-    """A detached store over the knowledge root that holds *wiki* (a ``wiki`` folder)."""
-    return as_store(wiki.parent)
+    """A real store over the knowledge root that holds *wiki* (a ``wiki`` folder)."""
+    return _OPENER[0](wiki.parent)
 
 
 def _write_page(

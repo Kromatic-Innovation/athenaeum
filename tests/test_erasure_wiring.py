@@ -29,7 +29,6 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -37,17 +36,7 @@ from athenaeum.answers import ingest_answers
 from athenaeum.decay_sweep import apply_sweep, build_sweep_report
 from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.off_corpus import off_corpus_store
-from athenaeum.storage import as_store
 from athenaeum.storage.filestore import StoreKey
-
-
-def _kstore(directory: Path) -> Any:
-    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
-    (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
-
 
 # ---------------------------------------------------------------------------
 # Shared fixtures
@@ -163,7 +152,7 @@ def _seed_inference_cluster(root: Path) -> None:
 
 class TestAC1OffCorpusPlacement:
     def test_tainted_compiled_page_is_routed_off_corpus_not_written_to_wiki(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         root = tmp_path / "knowledge"
         _seed_inference_cluster(root)
@@ -179,14 +168,14 @@ class TestAC1OffCorpusPlacement:
         # membership, since this repo has no page-level data_class to
         # consult otherwise — see `_off_corpus_erasure_class_slugs`).
         cfg = _off_corpus_config_dict(off_corpus_dir)
-        store = off_corpus_store(cfg, as_store(root))
+        store = off_corpus_store(cfg, open_test_store(root))
         assert store is not None
         store.put(
             StoreKey(surface="off-corpus-test", key="fact-a.md"),
             b"---\nname: fact-a\n---\nJane's email is redacted.\n",
         )
 
-        merge_clusters_to_wiki(as_store(root))
+        merge_clusters_to_wiki(open_test_store(root))
 
         wiki_pages = sorted((root / "wiki").glob("auto-*.md"))
         assert wiki_pages == [], (
@@ -203,7 +192,7 @@ class TestAC1OffCorpusPlacement:
         assert "[[fact-a]]" in routed_text
 
     def test_off_corpus_not_configured_falls_back_to_ordinary_corpus_with_warning(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, open_test_store
     ) -> None:
         import logging
 
@@ -211,7 +200,7 @@ class TestAC1OffCorpusPlacement:
         _seed_inference_cluster(root)
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.merge"):
-            merge_clusters_to_wiki(as_store(root))
+            merge_clusters_to_wiki(open_test_store(root))
 
         wiki_pages = sorted((root / "wiki").glob("auto-*.md"))
         assert len(wiki_pages) == 1, (
@@ -250,7 +239,7 @@ def _answered_block(*, source: str) -> str:
 
 class TestAC2AnswersLaneClassification:
     def test_answer_re_ingesting_an_off_corpus_recall_is_routed_off_corpus(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         raw_root = knowledge_root / "raw"
@@ -273,14 +262,15 @@ class TestAC2AnswersLaneClassification:
         off_corpus_dir = tmp_path / "off-corpus-store"
         cfg = _off_corpus_config_dict(off_corpus_dir)
 
-        count = ingest_answers(pending_path, _kstore(raw_root), config=cfg)
+        raw_store = open_test_store.for_directory(raw_root).store
+        count = ingest_answers(pending_path, raw_store, config=cfg)
         assert count == 1
 
         assert not (raw_root / "answers").exists() or not list(
             (raw_root / "answers").glob("*.md")
         ), "a re-ingested off-corpus recall must not land in the ordinary raw intake tree"
 
-        store = off_corpus_store(cfg, as_store(knowledge_root))
+        store = off_corpus_store(cfg, open_test_store(knowledge_root))
         assert store is not None
         answer_objs = list(store.iter_meta("off-corpus-test"))
         assert len(answer_objs) == 1
@@ -288,7 +278,9 @@ class TestAC2AnswersLaneClassification:
         assert "source: recall-offcorpus:jane-doe" in routed
         assert "Confirmed: yes, still active." in routed
 
-    def test_answer_with_ordinary_source_is_unaffected(self, tmp_path: Path) -> None:
+    def test_answer_with_ordinary_source_is_unaffected(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         """Byte-for-byte pre-athenaeum#1116 behavior for the common case: a
         source ref that is a plain path, not a provenance scalar."""
         knowledge_root = tmp_path / "knowledge"
@@ -310,7 +302,7 @@ class TestAC2AnswersLaneClassification:
             encoding="utf-8",
         )
 
-        count = ingest_answers(pending_path, _kstore(raw_root))
+        count = ingest_answers(pending_path, open_test_store.for_directory(raw_root).store)
         assert count == 1
         answer_files = list((raw_root / "answers").glob("*.md"))
         assert len(answer_files) == 1
@@ -318,7 +310,7 @@ class TestAC2AnswersLaneClassification:
         assert "source: pending_question_answer\n" in text
 
     def test_off_corpus_not_configured_refuses_and_leaves_the_answer_pending(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, open_test_store
     ) -> None:
         """Operator ruling (athenaeum#3526): refuse, never write to ordinary raw intake.
 
@@ -343,8 +335,9 @@ class TestAC2AnswersLaneClassification:
         pending_path.write_text(pending_text, encoding="utf-8")
 
         report = IngestAnswersReport()
+        raw_store = open_test_store.for_directory(raw_root).store
         with caplog.at_level(logging.ERROR, logger="athenaeum.answers"):
-            count = ingest_answers(pending_path, _kstore(raw_root), report=report)
+            count = ingest_answers(pending_path, raw_store, report=report)
 
         assert count == 0, "a refused answer is not ingested"
         assert report.erasure_refused == 1
@@ -385,7 +378,7 @@ def _page(
 
 class TestAC3RetentionPackAuthority:
     def test_pack_authoritative_page_is_routed_off_corpus_before_expiry_even_considered(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         """A page with an explicit ``data_class`` and a FUTURE ``valid_until``
         (i.e. the old bucket:daily/valid_until logic alone would RETAIN it)
@@ -412,18 +405,18 @@ class TestAC3RetentionPackAuthority:
         off_corpus_dir = tmp_path / "off-corpus-store"
         cfg = _off_corpus_config_dict(off_corpus_dir)
 
-        report = build_sweep_report(as_store(knowledge_root), config=cfg)
+        report = build_sweep_report(open_test_store(knowledge_root), config=cfg)
         assert report.kill == []
         assert report.retained == []
         assert len(report.routed_off_corpus) == 1
         assert report.routed_off_corpus[0].path.name == "subject-status.md"
 
-        report = apply_sweep(as_store(knowledge_root), report, config=cfg)
+        report = apply_sweep(open_test_store(knowledge_root), report, config=cfg)
         assert report.errors == []
         assert report.committed is True
         assert not (wiki / "subject-status.md").exists()
 
-        store = off_corpus_store(cfg, as_store(knowledge_root))
+        store = off_corpus_store(cfg, open_test_store(knowledge_root))
         assert store is not None
         routed_keys = [m.key.key for m in store.iter_meta("off-corpus-test")]
         assert routed_keys == ["wiki/subject-status.md"], (
@@ -438,7 +431,7 @@ class TestAC3RetentionPackAuthority:
         assert "Not yet expired" in show.stdout
 
     def test_page_without_data_class_is_unaffected_even_with_pack_configured(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         """Issue athenaeum#1116's reversible-default posture: this gate is a
         no-op for every page shipped code produces today, since no write
@@ -463,13 +456,13 @@ class TestAC3RetentionPackAuthority:
         off_corpus_dir = tmp_path / "off-corpus-store"
         cfg = _off_corpus_config_dict(off_corpus_dir)
 
-        report = build_sweep_report(as_store(knowledge_root), config=cfg)
+        report = build_sweep_report(open_test_store(knowledge_root), config=cfg)
         assert report.routed_off_corpus == []
         assert len(report.kill) == 1
         assert report.kill[0].path.name == "status-monday.md"
 
     def test_off_corpus_not_configured_refuses_an_erasure_class_page(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, open_test_store
     ) -> None:
         """Operator ruling (athenaeum#3526): refuse, never fall back to the valid_until sweep."""
         import logging
@@ -492,7 +485,7 @@ class TestAC3RetentionPackAuthority:
         _git_init(knowledge_root)
 
         with caplog.at_level(logging.ERROR, logger="athenaeum.decay_sweep"):
-            report = build_sweep_report(as_store(knowledge_root), config=None)
+            report = build_sweep_report(open_test_store(knowledge_root), config=None)
 
         assert report.routed_off_corpus == []
         assert report.kill == [], "an erasure-class page is not archived as an ordinary expiry"
@@ -502,7 +495,7 @@ class TestAC3RetentionPackAuthority:
         assert any("erasure-class-refused" in rec.message for rec in caplog.records)
 
     def test_page_without_data_class_is_unchanged_when_off_corpus_is_not_configured(
-        self, tmp_path: Path
+        self, tmp_path: Path, open_test_store
     ) -> None:
         knowledge_root = tmp_path / "knowledge"
         wiki = knowledge_root / "wiki"
@@ -520,7 +513,7 @@ class TestAC3RetentionPackAuthority:
         )
         _git_init(knowledge_root)
 
-        report = build_sweep_report(as_store(knowledge_root), config=None)
+        report = build_sweep_report(open_test_store(knowledge_root), config=None)
 
         assert report.errors == []
         assert [c.path.name for c in report.kill] == ["plain.md"]

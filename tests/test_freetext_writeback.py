@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 from unittest.mock import MagicMock
 
 from athenaeum.answers import (
@@ -28,14 +27,6 @@ from athenaeum.answers import (
 )
 from athenaeum.models import TokenUsage
 from athenaeum.resolutions import propose_freetext_source_edits
-
-
-def _kstore(directory: Path) -> Any:
-    """The store over the knowledge root that holds *directory* (``wiki`` or ``raw``)
-    (athenaeum#3919)."""
-    from athenaeum.storage import as_store
-
-    return as_store(directory.parent)
 
 # ---------------------------------------------------------------------------
 # Stub helpers
@@ -521,7 +512,7 @@ def _pending_block(
 
 
 class TestIngestAnswersBackcompat:
-    def test_no_client_arg_still_works(self, tmp_path: Path) -> None:
+    def test_no_client_arg_still_works(self, tmp_path: Path, open_test_store) -> None:
         """ingest_answers(pending, raw) — no client/config — is a no-op diff."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -541,13 +532,13 @@ class TestIngestAnswersBackcompat:
                 answer="Krobar and Kromatic are co-equal",
             )
         )
-        count = ingest_answers(pending, _kstore(raw))
+        count = ingest_answers(pending, open_test_store(raw.parent))
         assert count == 1
         # Annotation path used (no client)
         result = src.read_text(encoding="utf-8")
         assert "Ratified annotation" in result
 
-    def test_with_client_uses_proposer(self, tmp_path: Path) -> None:
+    def test_with_client_uses_proposer(self, tmp_path: Path, open_test_store) -> None:
         """ingest_answers with client= threads through to _writeback_source."""
         wiki = tmp_path / "wiki"
         wiki.mkdir()
@@ -577,7 +568,7 @@ class TestIngestAnswersBackcompat:
                 ),
             )
         )
-        count = ingest_answers(pending, _kstore(raw), client=client)
+        count = ingest_answers(pending, open_test_store(raw.parent), client=client)
         assert count == 1
         result = src.read_text(encoding="utf-8")
         assert "co-equal ventures" in result

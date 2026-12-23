@@ -32,7 +32,6 @@ from athenaeum.resolutions import (
     resolve_auto_apply_threshold_for,
 )
 from athenaeum.search import FTS5Backend, KeywordBackend
-from athenaeum.storage import as_store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -216,7 +215,9 @@ def _knowledge_with_cluster(
 
 
 class TestMergeHonorsMarkers:
-    def test_superseded_member_excluded_from_compile(self, tmp_path: Path) -> None:
+    def test_superseded_member_excluded_from_compile(
+        self, tmp_path: Path, open_test_store
+    ) -> None:
         root, _ = _knowledge_with_cluster(
             tmp_path,
             [
@@ -233,7 +234,7 @@ class TestMergeHonorsMarkers:
                 ),
             ],
         )
-        entries = merge_clusters_to_wiki(as_store(root))
+        entries = merge_clusters_to_wiki(open_test_store(root))
         assert len(entries) == 1
         body = entries[0].body
         assert "ACTIVELIVECLAIM" in body
@@ -241,7 +242,7 @@ class TestMergeHonorsMarkers:
         # Only the active member survived into resolved_members.
         assert len(entries[0].resolved_members) == 1
 
-    def test_all_inactive_skips_row(self, tmp_path: Path) -> None:
+    def test_all_inactive_skips_row(self, tmp_path: Path, open_test_store) -> None:
         root, _ = _knowledge_with_cluster(
             tmp_path,
             [
@@ -255,7 +256,7 @@ class TestMergeHonorsMarkers:
                 ),
             ],
         )
-        entries = merge_clusters_to_wiki(as_store(root))
+        entries = merge_clusters_to_wiki(open_test_store(root))
         # Every member inactive → no live claim → row skipped.
         assert entries == []
 
@@ -334,11 +335,13 @@ class TestRecallHonorsMarkers:
     NOT.
     """
 
-    def test_fts5_excludes_deprecated_but_not_superseded(self, tmp_path: Path) -> None:
+    def test_fts5_excludes_deprecated_but_not_superseded(
+        self, tmp_path: Path, tmp_path_factory, open_test_store
+    ) -> None:
         wiki = _recall_wiki(tmp_path)
-        cache = tmp_path / "cache"
+        cache = tmp_path_factory.mktemp("cache")
         backend = FTS5Backend()
-        count = backend.build_index(as_store(wiki.parent), cache)
+        count = backend.build_index(open_test_store(wiki.parent), cache)
         # The active AND the superseded page are indexed; only deprecated is not.
         assert count == 2
         results = backend.query("widgets rule", cache, n=10)
@@ -347,11 +350,14 @@ class TestRecallHonorsMarkers:
         assert "superseded-topic.md" in filenames
         assert "deprecated-topic.md" not in filenames
 
-    def test_keyword_excludes_deprecated_but_not_superseded(self, tmp_path: Path) -> None:
+    def test_keyword_excludes_deprecated_but_not_superseded(
+        self, tmp_path: Path, tmp_path_factory, open_test_store
+    ) -> None:
         wiki = _recall_wiki(tmp_path)
-        cache = tmp_path / "cache"
+        cache = tmp_path_factory.mktemp("cache")
         backend = KeywordBackend()
-        results = backend.query("widgets rule", cache, n=10, wiki_store=as_store(wiki.parent))
+        store = open_test_store(wiki.parent)
+        results = backend.query("widgets rule", cache, n=10, wiki_store=store)
         filenames = [r[0] for r in results]
         assert any(f.endswith("active-topic.md") for f in filenames)
         assert any(f.endswith("superseded-topic.md") for f in filenames)
