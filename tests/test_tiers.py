@@ -6703,3 +6703,26 @@ def test_tier4_escalate_reads_the_resolved_record_cache_of_the_store_it_is_given
     given.parent.mkdir(parents=True)
     assert tier4_escalate([_item()], given, store=store) == 1
     assert not given.exists() or "AcmeElsewhere" not in given.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("as_text", [False, True])
+def test_tier4_escalate_refuses_a_folder_for_its_store(
+    tmp_path: Path, store: Any, as_text: bool
+) -> None:
+    """athenaeum#3919: ``store=`` takes a store, never a path. A folder (a ``Path`` or a
+    string) raises ``TypeError`` naming the replacement before anything is written, even
+    with no items to escalate; with the store itself the call goes through."""
+    pending = store.directory("wiki") / "_pending_questions.md"
+    item = EscalationItem(
+        raw_ref="wiki/x.md",
+        entity_name="AcmeFolderArg",
+        conflict_type="factual",
+        description="Rationale.\nPassage 1: one\nPassage 2: two",
+    )
+    folder: Any = str(store.directory()) if as_text else store.directory()
+    for items in ([item], []):
+        with pytest.raises(TypeError, match=r"takes a StorageFacade.*leave store out"):
+            tier4_escalate(items, pending, store=folder)
+    assert not pending.exists()
+    assert tier4_escalate([item], pending, store=store) == 0
+    assert "AcmeFolderArg" in pending.read_text(encoding="utf-8")

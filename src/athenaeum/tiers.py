@@ -8073,14 +8073,15 @@ def tier4_escalate(
     *,
     config: dict[str, Any] | None = None,
     projects_root: Path | None = None,
-    store: storage.StoreArg | None = None,
+    store: storage.StorageFacade | None = None,
 ) -> int:
     """Append escalation items to ``_pending_questions.md``.
 
     ``store`` (athenaeum#3919) is the store whose knowledge root the resolved-record
     cache is read from and written to; a caller passes it only when *pending_path* is
-    that store's ``wiki/_pending_questions.md``. Without it the knowledge root is
-    derived from *pending_path* as before.
+    that store's ``wiki/_pending_questions.md``. It is a store, never a path: a folder
+    raises :class:`TypeError`. Without it the knowledge root is derived from
+    *pending_path* as before.
 
     ``projects_root`` overrides the transcript home used by the
     ``correct_a``/``correct_b`` authorship gate (issue athenaeum#752); tests inject a
@@ -8117,6 +8118,12 @@ def tier4_escalate(
     Callers that pass ``config=None`` (test fixtures, legacy callers)
     get the pre-athenaeum#156 behavior: every block is written as ``- [ ]``.
     """
+    if store is not None and not isinstance(store, storage.StorageFacade):
+        raise TypeError(
+            "tier4_escalate(store=) takes a StorageFacade, not "
+            f"{type(store).__name__}; to read the cache beside the pending file's own "
+            "knowledge root, leave store out (athenaeum#3919)"
+        )
     if not items:
         return 0
 
@@ -8126,7 +8133,7 @@ def tier4_escalate(
     # (3 strategies: exact fingerprint, member-pair key, embedding cosine), so
     # load_resolved / load_resolved_records are no longer called directly here.
     knowledge_root = knowledge_root_from_pending(pending_path)
-    resolved_store = storage.as_store(store if store is not None else knowledge_root)
+    resolved_store = store if store is not None else storage.as_store(knowledge_root)
     suppressed_count = 0
 
     # Issue athenaeum#211: embedder resolved once per call (not per item). The
