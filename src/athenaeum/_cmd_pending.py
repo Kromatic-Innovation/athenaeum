@@ -752,7 +752,8 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
             f"Rulings: {report.comparator_applied} comparator ruling(s) applied, "
             f"{report.coordinates_archived} coordinate block(s) archived, "
             f"{len(report.could_not_apply)} could not be applied"
-            + "".join(f"\n  - {reason}" for reason in report.could_not_apply)
+            + "".join(f"\n  - applied {ruling}" for ruling in report.rulings_applied)
+            + "".join(f"\n  - held {reason}" for reason in report.could_not_apply)
         )
     # athenaeum#3526: an answer that re-ingests an off-corpus recall is refused, and left
     # pending, while no off-corpus surface is configured. Said here, not only in the log.

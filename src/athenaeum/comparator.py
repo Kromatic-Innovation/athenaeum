@@ -667,6 +667,8 @@ class ContentRelationResult:
     claim_b: str = ""
     why_incompatible: str = ""
     both_can_be_true: bool = False
+    #: True when the answer carried any of the three claim fields, even empty.
+    claims_stated: bool = False
 
 
 # Content-relation output budget: a short JSON verdict, same order of
@@ -790,11 +792,12 @@ def _parse_content_relation_response(text: str) -> ContentRelationResult:
         claim_b=str(payload.get("claim_b") or "").strip(),
         why_incompatible=str(payload.get("why_incompatible") or "").strip(),
         both_can_be_true=payload.get("both_can_be_true") is True,
+        claims_stated=any(k in payload for k in ("claim_a", "claim_b", "why_incompatible")),
     )
 
 
-#: ``CompareOutcome.reason`` for a ``conflicting`` verdict that did not show a
-#: conflict: no verdict is reached, so the pair is compared again later.
+#: ``CompareOutcome.dropped_conflict`` for a ``conflicting`` answer that did not
+#: show a conflict. No question is queued and the pair is compared again later.
 CONFLICT_UNSUBSTANTIATED = "conflict-unsubstantiated"
 
 # Unordered markers only: a numbered list states a sequence, so its order is a claim.
@@ -807,19 +810,34 @@ def _normalize_quote(text: str) -> str:
 
 
 def _bullet_items(passage: str) -> list[str]:
-    """The items of a passage that is wholly a bulleted list, else ``[]``."""
-    matches = [_BULLET_RE.match(line) for line in passage.splitlines() if line.strip()]
-    if len(matches) < 2 or not all(matches):
+    """The items of a passage that is wholly a flat bulleted list, else ``[]``.
+
+    Nesting says which item governs which, so a nested list is left to the
+    model's judgement.
+    """
+    lines = [line for line in passage.splitlines() if line.strip()]
+    matches = [_BULLET_RE.match(line) for line in lines]
+    indents = {len(line) - len(line.lstrip()) for line in lines}
+    if len(matches) < 2 or not all(matches) or len(indents) != 1:
         return []
     return [_normalize_quote(m.group("item")).rstrip(".;,") for m in matches if m]
+
+
+def passages_located(passages: list[str], body_a: str, body_b: str) -> bool:
+    """True when the two passages are one on each page, listed in either order."""
+    if len(passages) != 2:
+        return False
+    first, second = (_normalize_quote(passage) for passage in passages)
+    a, b = _normalize_quote(body_a), _normalize_quote(body_b)
+    return (first in a and second in b) or (first in b and second in a)
 
 
 def _conflict_drop_reason(
     content: ContentRelationResult, page_a: ComparatorPage, page_b: ComparatorPage
 ) -> str:
-    """Why a ``conflicting`` verdict is not an actual incompatibility (athenaeum#4158).
+    """Why a ``conflicting`` answer must not become a question (athenaeum#4158).
 
-    ``""`` means it stands. :data:`CONFLICT_UNSUBSTANTIATED` means the model did
+    ``""`` means it may. :data:`CONFLICT_UNSUBSTANTIATED` means the model did
     not show one; any other value names a demonstrated non-conflict. No check
     here reads meaning: whether two different sentences are incompatible is
     still the model's judgement.
@@ -831,12 +849,11 @@ def _conflict_drop_reason(
             return "same-items-reordered"
     if content.both_can_be_true:
         return "both-can-be-true"
-    if not (content.claim_a and content.claim_b and content.why_incompatible):
+    # An answer carrying none of the three fields is judged on its passages alone.
+    stated = (content.claim_a, content.claim_b, content.why_incompatible)
+    if (content.claims_stated or any(stated)) and not all(stated):
         return CONFLICT_UNSUBSTANTIATED
-    if len(passages) != 2 or any(
-        _normalize_quote(passage) not in _normalize_quote(page.body)
-        for passage, page in zip(passages, (page_a, page_b))
-    ):
+    if not passages_located(passages, page_a.body, page_b.body):
         return CONFLICT_UNSUBSTANTIATED
     return ""
 
@@ -1074,8 +1091,8 @@ class CompareOutcome:
     # :data:`~athenaeum.models.ConflictType` value straight into that
     # differently-shaped free-form field.
     conflict_type: ConflictType | None = None
-    #: athenaeum#4158: set on a ``distinct`` that a ``conflicting`` answer was
-    #: downgraded to, naming the check that showed there was no conflict.
+    #: athenaeum#4158: set on a ``contradiction`` that must not be queued, naming
+    #: the check it failed. Every other verdict path ignores the check.
     dropped_conflict: str = ""
 
 
@@ -1153,23 +1170,6 @@ def compare_pages(
         )
 
     # content.relation == ContentRelation.CONFLICTING from here on.
-    drop_reason = _conflict_drop_reason(content, page_a, page_b)
-    if drop_reason == CONFLICT_UNSUBSTANTIATED:
-        log.info(
-            "comparator: pair %s reported conflicting without showing a conflict; "
-            "no verdict",
-            make_pair_key(page_a.id, page_b.id),
-        )
-        return CompareOutcome(verdict=None, reason=CONFLICT_UNSUBSTANTIATED)
-    if drop_reason:
-        return CompareOutcome(
-            verdict=VERDICT_DISTINCT,
-            separator=[COEXIST_SEPARATOR],
-            predicate_instrument=content.predicate_instrument,
-            comparator_version=COMPARATOR_VERSION_GATE2,
-            dropped_conflict=drop_reason,
-        )
-
     if unknown_dims:
         return CompareOutcome(
             verdict=VERDICT_UNDERDETERMINED,
@@ -1187,6 +1187,7 @@ def compare_pages(
             predicate_instrument=content.predicate_instrument,
             comparator_version=COMPARATOR_VERSION_GATE2,
             route="queue",
+            dropped_conflict=_conflict_drop_reason(content, page_a, page_b),
         )
 
     if _strict_containment(rels):
@@ -1214,6 +1215,7 @@ def compare_pages(
         conflicting_passages=content.conflicting_passages,
         predicate_instrument=content.predicate_instrument,
         comparator_version=COMPARATOR_VERSION_GATE2,
+        dropped_conflict=_conflict_drop_reason(content, page_a, page_b),
     )
 
 

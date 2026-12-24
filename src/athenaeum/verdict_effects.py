@@ -1184,6 +1184,9 @@ def member_provenance_for_batch(
 # tests/test_verdict_effects.py asserts these two literals stay equal.
 CONTRADICTION_STATUS_FLAGGED = "contradiction-flagged"
 
+#: ``EffectResult.action`` for a contradiction that was not queued (athenaeum#4158).
+CONFLICT_DROPPED_ACTION = "conflict-dropped"
+
 
 def write_contested_flag(path: Path) -> Path:
     """Set BOTH contested-page trigger fields on *path*'s frontmatter.
@@ -1221,6 +1224,13 @@ def _queue_contradiction(
     location: str | None = None,
 ) -> EffectResult:
     pair_key = make_pair_key(page_a.id, page_b.id)
+    if outcome.dropped_conflict:
+        # athenaeum#4158: no shown conflict, so no question and no contested flag.
+        return EffectResult(
+            verdict=VERDICT_CONTRADICTION,
+            action=CONFLICT_DROPPED_ACTION,
+            details={**details, "dropped_conflict": outcome.dropped_conflict},
+        )
     passages = list(outcome.conflicting_passages)
     blocked_by = details.get("blocked_by") or []
     lines = [

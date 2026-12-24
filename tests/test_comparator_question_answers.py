@@ -22,7 +22,9 @@ from athenaeum.comparator import (
     record_comparison,
 )
 from athenaeum.models import parse_frontmatter
+from athenaeum.pii import is_pii_flagged
 from athenaeum.storage import RunLock
+from athenaeum.supersession import read_supersession_records
 from athenaeum.verdict_effects import apply_verdict_effect, queue_coordinate_batch
 from athenaeum.verdicts import lookup_pair, make_pair_key
 
@@ -152,6 +154,7 @@ def test_a_no_conflict_ruling_lapses_when_a_page_changes(
     a, b = _principled(kb)
     _answer(kb, "no conflict")
     _ingest(kb, capsys)
+    assert _recompare(kb, a, b)["skipped"] == "fresh"
 
     a.write_text(a.read_text(encoding="utf-8") + "A new rule.\n", encoding="utf-8")
 
@@ -384,3 +387,90 @@ def test_a_question_with_no_applier_is_refused_when_raised(kb: Path) -> None:
                 description="d",
             )
     assert not _pending(kb).exists()
+
+
+def _assert_held_without_writes(
+    kb: Path, capsys: pytest.CaptureFixture[str], reason: str
+) -> None:
+    pages = sorted((kb / "wiki").glob("*-page.md"))
+    before = [page.read_bytes() for page in pages]
+    ledger_before = _verdict(kb)
+
+    out = _ingest(kb, capsys)
+
+    assert [page.read_bytes() for page in pages] == before
+    assert _verdict(kb) == ledger_before
+    assert read_supersession_records(storage.facade_for(kb)) == []
+    assert reason in _pending(kb).read_text(encoding="utf-8").split("**Write-back**: held")[1]
+    assert "1 could not be applied" in out
+
+
+@pytest.mark.parametrize("legacy_held", [False, True])
+@pytest.mark.parametrize("answer", ["A supersedes B", "B supersedes A", "no conflict"])
+def test_an_answer_is_not_applied_to_a_page_that_has_changed(
+    kb: Path, capsys: pytest.CaptureFixture[str], answer: str, legacy_held: bool
+) -> None:
+    _principled(kb)
+    _answer(kb, answer)
+    if legacy_held:
+        _stamp_held(kb)
+    _write(kb, "alpha-page", "Deploys are now decided case by case.")
+
+    _assert_held_without_writes(kb, capsys, "page changed since the question was raised")
+
+
+@pytest.mark.parametrize(
+    ("raiser", "answer"),
+    [
+        (_principled, "A supersedes B\nbut do not retire anything yet"),
+        (_principled, "no conflict\nactually, wait"),
+        (_direction, "A\nnot sure"),
+    ],
+)
+def test_a_second_line_holds_an_answer_that_would_write(
+    kb: Path, capsys: pytest.CaptureFixture[str], raiser, answer: str
+) -> None:
+    raiser(kb)
+    _answer(kb, answer)
+
+    _assert_held_without_writes(kb, capsys, "one line only")
+
+
+@pytest.mark.parametrize("answer", ["A refines A", "B refines B."])
+def test_a_side_cannot_refine_itself(
+    kb: Path, capsys: pytest.CaptureFixture[str], answer: str
+) -> None:
+    _direction(kb)
+    _answer(kb, answer)
+
+    _assert_held_without_writes(kb, capsys, "not one this question accepts")
+
+
+@pytest.mark.parametrize(
+    ("raiser", "answer"),
+    [(_principled, "A supersedes B"), (_principled, "no conflict"), (_direction, "A")],
+)
+def test_a_ruling_on_a_pii_flagged_page_writes_nothing(
+    kb: Path, capsys: pytest.CaptureFixture[str], raiser, answer: str
+) -> None:
+    a, _b = raiser(kb)
+    _answer(kb, answer)
+    a.write_text(a.read_text(encoding="utf-8").replace("---\n", "---\npii: true\n", 1), "utf-8")
+    assert is_pii_flagged(_meta(a))
+
+    _assert_held_without_writes(kb, capsys, "pii-flagged")
+
+
+def test_each_applied_legacy_ruling_is_listed(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _principled(kb)
+    [pq] = parse_pending_questions(_pending(kb))
+    _answer(kb, "A supersedes B")
+    _stamp_held(kb)
+
+    out = _ingest(kb, capsys)
+
+    [line] = [ln for ln in out.splitlines() if ln.startswith("  - applied ")]
+    assert pq.id in line
+    assert "zulu-page supersedes alpha-page" in line

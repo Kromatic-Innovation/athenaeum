@@ -2171,6 +2171,8 @@ class IngestAnswersReport:
     #: one "<id>: <why>" for each of either that is still held.
     comparator_applied: int = 0
     coordinates_archived: int = 0
+    #: One "<id> (<pages>): <effect>" per comparator ruling applied.
+    rulings_applied: list[str] = field(default_factory=list)
     could_not_apply: list[str] = field(default_factory=list)
     erasure_refused: int = 0
 
@@ -2760,6 +2762,7 @@ def ingest_answers(
                 if report is not None:
                     if writeback_class == "comparator":
                         report.comparator_applied += 1
+                        report.rulings_applied.append(f"{pq.id} ({pq.entity}): {detail}")
                     else:
                         report.coordinates_archived += 1
         elif writeback_class == "reingest":

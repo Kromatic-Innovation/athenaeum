@@ -37,8 +37,10 @@ from athenaeum.comparator import (
     CompareOutcome,
     ledger_outcome,
     page_from_path,
+    passages_located,
 )
 from athenaeum.models import is_retired, is_tombstone
+from athenaeum.pii import is_pii_flagged
 from athenaeum.storage import RunLock
 from athenaeum.supersession import SUPERSESSION_APPLIED, SupersessionDecision
 from athenaeum.verdict_effects import (
@@ -71,9 +73,10 @@ _NO_CONFLICT_RE = re.compile(r"^(?:no|not a) (?:conflict|contradiction)(?:$|\s*[
 _SUPERSEDES_RE = re.compile(r"^(?:side )?([ab]) supersedes (?:side )?([ab])[.!]?$")
 _DIRECTION_RE = re.compile(
     r"^(?:side )?([ab])(?: is (?:the )?(?:more )?specific(?: claim| side)?"
-    r"| refines (?:side )?[ab])?[.!]?$"
+    r"| refines (?:side )?([ab]))?[.!]?$"
 )
 _CONFIRM_RE = re.compile(r"^(?:ratify|approve|yes|done|added)[.!]?$")
+_ONE_LINE_REASON = "answer on one line only; a second line may qualify or withdraw the first"
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,21 @@ def _passages(description: str) -> list[str]:
         elif line.strip() and items:
             items[-1] = f"{items[-1]} {line.strip()}"
     return items
+
+
+def _guard(description: str, sides: list[_Side]) -> str:
+    """Why a ruling must not touch these two live pages, or ``""``."""
+    pages = [side.page for side in sides]
+    assert pages[0] is not None and pages[1] is not None
+    # The refusal ``record_comparison`` makes: nothing about such a page goes
+    # into an in-git ledger.
+    if any(is_pii_flagged(page.meta) for page in pages if page is not None):
+        return "erasure-class (pii-flagged) page: nothing is written to the in-git ledgers"
+    # The answer was given about the passages shown, so both must still be there.
+    passages = _passages(description)
+    if passages and not passages_located(passages, pages[0].body, pages[1].body):
+        return "page changed since the question was raised"
+    return ""
 
 
 def _clear_contested(pq: PendingQuestion, sides: list[_Side], pending_path: Path) -> None:
@@ -205,7 +223,10 @@ def _apply(
         ids = [named["A"], named["B"]]
     sides = _find_sides(store.directory("wiki", location=location), ids)
     missing = [s.page_id for s in sides if s.path is None]
-    answer = _first_line(_answer_body(pq))
+    body = _answer_body(pq)
+    answer = _first_line(body)
+    # A second line may take the first one back, so it blocks any write.
+    one_line = len([line for line in body.splitlines() if line.strip()]) == 1
 
     specific_named = _NAMED_SPECIFIC_RE.search(pq.description)
     is_direction = "Which side is the more specific claim?" in pq.description
@@ -221,6 +242,10 @@ def _apply(
     if _NO_CONFLICT_RE.match(answer) and " supersedes " not in answer:
         if missing:
             return "applied", f"no conflict; {', '.join(missing)} is gone, so nothing to record"
+        if not one_line:
+            return "held", _ONE_LINE_REASON
+        if reason := _guard(pq.description, sides):
+            return "held", reason
         _clear_contested(pq, sides, pending_path)
         _record(
             store,
@@ -241,7 +266,8 @@ def _apply(
         if match and match.group(1) != match.group(2):
             winner = "ab".index(match.group(1))
     elif is_direction:
-        if match := _DIRECTION_RE.match(answer):
+        match = _DIRECTION_RE.match(answer)
+        if match and match.group(1) != match.group(2):
             specific = "ab".index(match.group(1))
     elif specific_named and _CONFIRM_RE.match(answer):
         general = specific_named.group("general")
@@ -252,8 +278,12 @@ def _apply(
         return "held", (
             f"the answer is not one this question accepts; answer {' or '.join(accepted)}"
         )
+    if not one_line:
+        return "held", _ONE_LINE_REASON
     if missing:
         return "held", f"page {', '.join(missing)} no longer exists"
+    if reason := _guard(pq.description, sides):
+        return "held", reason
 
     if specific is not None:
         general_side = sides[1 - specific]

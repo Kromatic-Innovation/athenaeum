@@ -69,11 +69,13 @@ with two gates, cheapest first:
   passages rather than a page-global verdict. `compatible` is the answer to
   "these answer different questions about the same subject" — the measured
   priority-vs-lifecycle false-conflict class — and yields DISTINCT(coexist).
-  A `conflicting` answer must also state both claims and why they cannot both
-  hold, and quote a passage from each page. One that does not reaches no
-  verdict; one whose passages are the same bulleted items reordered, or that
-  says both can be true, yields DISTINCT(coexist). The run summary counts both
-  as `conflicts_dropped` (athenaeum#4158).
+  Before a `conflicting` pair is queued as a contradiction it must quote a
+  passage from each page and, where the answer carries the claim fields, state
+  both claims and why they cannot both hold. One that does not is not queued and
+  is compared again later; one whose passages are the same flat bulleted items
+  reordered, or that says both can be true, is not queued and coexists. The run
+  summary counts both as `conflicts_dropped` (athenaeum#4158). The
+  underdetermined, specialization and supersession paths are not subject to it.
 
 Every verdict is memoized in the athenaeum#712 verdict ledger, so a pair whose
 verdict is fresh is never re-compared and never re-spends an LLM call.
