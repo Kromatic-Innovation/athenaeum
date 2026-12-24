@@ -7,3 +7,4 @@ hook_status
 prompt_registry
 provider
 schedule
+schedule_interval
