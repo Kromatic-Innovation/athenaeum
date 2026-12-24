@@ -116,6 +116,23 @@ class TestScanSensitivityClassNames:
         found = scan_sensitivity_class_names(tmp_path / "does-not-exist")
         assert found == {}
 
+    def test_a_folder_inside_an_open_store_is_scanned_and_no_store_is_made(
+        self, tmp_path: Path, open_test_store: object
+    ) -> None:
+        """athenaeum#3919: the scan lists the folder it is given through a directory
+        view. A subfolder of an open store's wiki is scanned like any other folder (the
+        transitional seam refused one), and the scan makes no store over it."""
+        from athenaeum.storage.facade import _OPEN_FACADES
+
+        sub = tmp_path / "wiki" / "people"
+        sub.mkdir(parents=True)
+        (sub / "a.md").write_text("---\nname: A\nsensitivity_class: pii\n---\nbody\n")
+        open_test_store(tmp_path)  # type: ignore[operator]
+        before = set(map(id, _OPEN_FACADES))
+        found = scan_sensitivity_class_names(sub)
+        assert found == {"pii": [sub / "a.md"]}
+        assert set(map(id, _OPEN_FACADES)) == before
+
 
 # ---------------------------------------------------------------------------
 # lint_storage_mapping_completeness — the three committed fixture cases

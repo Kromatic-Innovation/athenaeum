@@ -17,7 +17,7 @@ import pytest
 
 from athenaeum import raw_screening, sensitivity_routing
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import local
+from athenaeum.storage import facade_for, local
 from athenaeum.storage import screen as screen_mod
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.backend import ANY, ConflictError, Key
@@ -566,7 +566,7 @@ def test_stamper_runs_once_per_raw_write_even_without_a_rule(tmp_path: Path, own
 
 
 def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
-    tmp_path: Path, owner: Any, open_test_store: Any
+    tmp_path: Path, owner: Any
 ) -> None:
     from athenaeum import off_corpus
 
@@ -607,11 +607,12 @@ def test_off_corpus_through_the_facade_writes_the_paths_the_legacy_store_does(
             (archive / "notes").mkdir(parents=True)
             (archive / "notes" / "a.md").write_bytes(b"x\n")
             kb.mkdir()
-        off_corpus.append_verdict_off_corpus(
-            c, store or open_test_store(kb), entry, at="2026-02-03", store=store
-        )
+        # athenaeum#3919: the erase reindexes the surface through the knowledge store,
+        # so that store is opened with the configuration that holds the surface.
+        kstore = store or facade_for(kb, c)
+        off_corpus.append_verdict_off_corpus(c, kstore, entry, at="2026-02-03", store=store)
         assert off_corpus.erase_off_corpus_record(
-            c, store or open_test_store(kb), base / "cache", "notes/a.md", store=store
+            c, kstore, base / "cache", "notes/a.md", store=store
         )
         seen[mode] = {
             str(p.relative_to(archive)): p.read_bytes() for p in archive.rglob("*") if p.is_file()

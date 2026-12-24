@@ -63,8 +63,6 @@ mcp_server,remember_write,param:knowledge_store,1
 mcp_server,remember_write,param:store,1
 mcp_server,remember_write,param:wiki_store,1
 mcp_server,remember_write,resolve_store_arg,4
-off_corpus,build_off_corpus_index,resolve_store_arg,1
-off_corpus,query_off_corpus,resolve_store_arg,1
 pending_merges,_store_if_its_wiki,resolve_store_arg,1
 pending_merges,write_pending_merge,resolve_store_arg,1
 raise_acceptance,_pages_at_uid,param:store,1
@@ -73,7 +71,6 @@ raise_retract,_remove,as_store,1
 raw_screening,install_raw_hold,param:store,1
 raw_screening,install_raw_hold,resolve_store_arg,1
 raw_screening,make_raw_hold.hold,as_store,1
-sensitivity_lint,scan_sensitivity_class_names,resolve_store_arg,1
 shadow_parity,run_shadow_parity,resolve_store_arg,1
 tiers,_pending_wiki,resolve_store_arg,1
 tiers,_reresolve_open_questions_impl,as_store,1
