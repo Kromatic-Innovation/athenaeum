@@ -74,7 +74,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Sequence, cast
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence, cast
 
 import anthropic
 
@@ -1037,6 +1037,12 @@ class BatchRunResult:
     #: Batch ids left running at the deadline, in submit order — the handles
     #: recorded for them.
     in_flight_batch_ids: list[str] = field(default_factory=list)
+    #: athenaeum#4159: a between-files deadline check stopped the run. The files
+    #: not reached are in ``in_flight_refs`` (held by a handle) or
+    #: ``deferred_refs`` (no paid result to keep).
+    deadline_tripped: bool = False
+    #: athenaeum#4159: files fully finalized by this call.
+    files_done: int = 0
 
 
 @dataclass
@@ -1066,6 +1072,9 @@ class _ResumedWork:
     t2_results: dict[str, Any] = field(default_factory=dict)
     #: ``None`` means "assemble and submit tier-3 normally".
     t3_results: dict[str, Any] | None = None
+    #: athenaeum#4159: the handle these results came from. It is narrowed as
+    #: files finish, so whatever is not reached stays collectable.
+    batch_id: str = ""
 
 
 #: Version of the opaque ``work`` document :func:`_spill_to_handle` writes onto
@@ -1257,6 +1266,45 @@ def _spill_to_handle(
     )
 
 
+def _record_collected(
+    batch_id: str,
+    raw_by_cid: dict[str, RawFile],
+    *,
+    knob: str,
+    cache_dir: Path,
+    config: dict[str, object] | None,
+    model_by_cid: dict[str, str | None],
+    work: dict[str, Any] | None = None,
+) -> str:
+    """Write a handle for results in hand but not yet applied (athenaeum#4159).
+
+    Written BEFORE the per-file work, so a deadline trip, a signal or a hard
+    kill leaves the paid results collectable. Returns the batch id the handle
+    is keyed on, or ``""`` when none was written.
+    """
+    if not batch_id or not raw_by_cid:
+        return ""
+    try:
+        batch_state.record_handle(
+            cache_dir,
+            batch_id=batch_id,
+            knob=knob,
+            refs=_ref_records(raw_by_cid, model_by_cid),
+            config=cast("dict[str, Any] | None", config),
+            phase=batch_state.COLLECTED_PHASE,
+            work=work,
+        )
+    except Exception:  # a marker store must never wedge a run
+        log.exception(
+            "could not record the collected %s batch %s — an interrupted run "
+            "re-pays for it",
+            knob,
+            batch_id,
+        )
+        return ""
+    return batch_id
+
+
 def process_batch_run(
     raw_files: list[RawFile],
     index: EntityIndex,
@@ -1275,6 +1323,7 @@ def process_batch_run(
     deadline: float | None = None,
     cache_dir: Path | None = None,
     resume: _ResumedWork | None = None,
+    on_file_done: Callable[[RawFile, int, int, int], None] | None = None,
     batch_classify: bool = True,
     batch_write: bool = True,
     audit_hook: "Callable[[str, Path, dict[str, Any], str], object] | None" = None,
@@ -1377,6 +1426,19 @@ def process_batch_run(
     when the wiki is not the default wiki of a store rooted at its parent (a surface, or
     a store over the bare wiki folder); then a call without it raises
     :class:`TypeError`. The librarian run passes it.
+
+    Issue athenaeum#4159: *deadline* is also checked between files once results
+    are in hand — in the loop that parses tier-2 results, the tier-3 assembly
+    loop, and the finalize loop. Each loop always handles one file first (so a
+    run makes progress), so the stop is bounded by one file's work per loop,
+    plus the tier-3 assembly and submit of the files already parsed. Those are
+    still submitted: the expired deadline leaves that batch for a later run to
+    collect, so their parsing is not repeated. Collected results are written
+    to a handle before any per-file work and the handle is narrowed as files
+    finish, so a trip or a kill loses no paid result.
+
+    *on_file_done* is called as ``(raw, created, updated, escalated)`` after
+    each file is fully finalized, with that file's own counts.
     """
     wiki_res = storage.Resolved(store, location)
     wiki_dir = store.directory("wiki", location=location)
@@ -1407,6 +1469,17 @@ def process_batch_run(
 
     owner = resolve_owner(config)
     result = BatchRunResult()
+
+    def _expired() -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
+    # athenaeum#4159: the handles holding this run's collected, unapplied results.
+    t2_batch_id = t3_batch_id = ""
+    if resume is not None:
+        if resume.t3_results is None:
+            t2_batch_id = resume.batch_id
+        else:
+            t3_batch_id = resume.batch_id
     # Issue athenaeum#1145: a resumed run enters with its states already built from
     # the handle, so the tier-0/1 + phase-1 assembly loop below iterates
     # nothing (its cohort was claimed and submitted by an earlier run).
@@ -1738,12 +1811,34 @@ def process_batch_run(
                         st.in_flight = True
             else:
                 t2_results = t2_outcome.results
+                t2_batch_id = _record_collected(
+                    t2_outcome.batch_id,
+                    t2_raw_by_cid,
+                    knob="classify",
+                    cache_dir=effective_cache_dir,
+                    config=config,
+                    model_by_cid={
+                        r.custom_id: r.params.get("model") for r in t2_requests
+                    },
+                )
 
     # Parse classifications and build per-file actions (same shape as
     # process_one: creates from tier-2, updates from tier-1 matches).
+    parsed_any = False
+    parse_tripped = False
     for st in [] if _t3_seeded else states:
         if st.failed or st.done or st.deferred or st.in_flight:
             continue
+        if parsed_any and (parse_tripped or _expired()):
+            # athenaeum#4159: stop applying results. A file with a tier-2
+            # result stays in the classify handle for a later run.
+            parse_tripped = result.deadline_tripped = True
+            if t2_batch_id and st.t2_id is not None:
+                st.in_flight = True
+            else:
+                st.deferred = True
+            continue
+        parsed_any = True
         classified = []
         if st.hint_set is None:
             # A state rebuilt from a resume handle: recompute (deterministic on
@@ -2076,9 +2171,21 @@ def process_batch_run(
     # manifest; its tier-2 spend is wasted — acceptable, the next run
     # re-classifies it.
     phase2_spent = False
+    assembled_any = False
+    assembly_tripped = False
     for i, st in enumerate(states):
         if st.failed or st.done or st.deferred or st.in_flight:
             continue
+        # athenaeum#4159: not after a parse trip — the parsed files must reach
+        # tier-3, or every later run would parse the same ones again.
+        if not parse_tripped and assembled_any and (assembly_tripped or _expired()):
+            assembly_tripped = result.deadline_tripped = True
+            if t2_batch_id and st.t2_id is not None:
+                st.in_flight = True
+            else:
+                st.deferred = True
+            continue
+        assembled_any = True
         if phase2_spent and usage.api_calls >= max_api_calls:
             log.warning(
                 "API call budget exhausted (%d/%d) at phase-2 assembly — "
@@ -2291,6 +2398,10 @@ def process_batch_run(
         except BatchExecutionError as exc:
             log.error("Tier-3 batch failed (%s) — affected files retried next run", exc)
         else:
+            if t3_outcome.batch_id == t2_batch_id:
+                # One handle per batch id: the write record below replaces the
+                # classify one, so there is nothing left there to narrow.
+                t2_batch_id = ""
             if t3_outcome.in_flight:
                 # Issue athenaeum#1144: same spill as tier-2. A file whose tier-3
                 # requests are in this batch cannot finalize — its
@@ -2315,8 +2426,31 @@ def process_batch_run(
                 for st in states:
                     if st.create_ids or st.merge_ids:
                         st.in_flight = True
+                # The write handle now holds these files.
+                batch_state.drop_refs(
+                    effective_cache_dir,
+                    t2_batch_id,
+                    {raw.ref for raw in t3_raw_by_cid.values()},
+                )
             else:
                 t3_results = t3_outcome.results
+                t3_batch_id = _record_collected(
+                    t3_outcome.batch_id,
+                    t3_raw_by_cid,
+                    knob="write",
+                    cache_dir=effective_cache_dir,
+                    config=config,
+                    model_by_cid={
+                        r.custom_id: r.params.get("model") for r in t3_requests
+                    },
+                    work=_tier3_work_document([s for s in states if not s.failed]),
+                )
+                if t3_batch_id:
+                    batch_state.drop_refs(
+                        effective_cache_dir,
+                        t2_batch_id,
+                        {raw.ref for raw in t3_raw_by_cid.values()},
+                    )
 
     # --- Finalize per file, in intake order ---
     # All of a file's calls must have succeeded before anything is written
@@ -2337,7 +2471,30 @@ def process_batch_run(
     )
     deferred_now: list[str] = []
     sync_merges_started = False
-    for st in states:
+
+    def _in_order() -> Iterator[_FileState]:
+        """Yield each state; after its loop body, release it from the handles."""
+        for st in states:
+            before = (result.created, result.updated, result.escalated)
+            yield st
+            ref = st.raw.ref
+            if ref in result.in_flight_refs:
+                continue  # still held for a later run
+            batch_state.drop_refs(effective_cache_dir, t2_batch_id, {ref})
+            batch_state.drop_refs(effective_cache_dir, t3_batch_id, {ref})
+            if ref in result.failed_refs or ref in deferred_now:
+                continue
+            result.files_done += 1
+            if on_file_done is not None:
+                on_file_done(
+                    st.raw,
+                    result.created - before[0],
+                    result.updated - before[1],
+                    result.escalated - before[2],
+                )
+
+    finalized_any = False
+    for st in _in_order():
         if st.failed:
             result.failed_refs.append(st.raw.ref)
             continue
@@ -2350,6 +2507,15 @@ def process_batch_run(
         if st.deferred:
             deferred_now.append(st.raw.ref)
             continue
+        if finalized_any and _expired():
+            # athenaeum#4159: keep the result if a handle holds this file's.
+            result.deadline_tripped = True
+            held = (t3_batch_id and (st.create_ids or st.merge_ids)) or (
+                t2_batch_id and st.t2_id is not None
+            )
+            (result.in_flight_refs if held else deferred_now).append(st.raw.ref)
+            continue
+        finalized_any = True
         # Budget gate for the same-page synchronous merges below: each one
         # is a live API call at finalize time, so over-cap files defer here
         # too (their batched tier-3 spend is wasted — acceptable, the next
@@ -2964,6 +3130,8 @@ class BatchCollectResult:
     #: kept in flight, 1 retired past retention, 2 refs discarded as mutated"
     #: without reading the log.
     reconciliation: dict[str, int] = field(default_factory=dict)
+    #: athenaeum#4159: the run deadline stopped the apply between files.
+    deadline_tripped: bool = False
 
     def _count(self, reason: str, n: int = 1) -> None:
         if n:
@@ -3308,6 +3476,7 @@ def collect_pending_batches(
     deadline: float | None = None,
     cache_dir: Path | None = None,
     now: "datetime | None" = None,
+    on_file_done: Callable[[RawFile, int, int, int], None] | None = None,
     batch_classify: bool = True,
     batch_write: bool = True,
     person_registry: "PersonRegistry | None" = None,
@@ -3372,9 +3541,22 @@ def collect_pending_batches(
     # The raw files a handle points at are re-read through the store (athenaeum#3486).
     reader = content_reader_for(wiki_dir.parent, config)
 
+    # Oldest first, ``write`` before ``classify`` (athenaeum#4159): a write
+    # result replaces a page body, so it lands before newer work reads the page.
     for batch_id, handle in sorted(
-        handles.items(), key=lambda kv: (kv[1].submitted_at, kv[0])
+        handles.items(),
+        key=lambda kv: (kv[1].knob != "write", kv[1].submitted_at, kv[0]),
     ):
+        if out.deadline_tripped:
+            _keep_handle(
+                effective_cache_dir,
+                handle,
+                reason="deadline",
+                config=config,
+                out=out,
+                extend=True,
+            )
+            continue
         knob = handle.knob
         batch_api = (
             write_client if knob == "write" and write_client is not None else client
@@ -3499,13 +3681,15 @@ def collect_pending_batches(
         model_by_cid = {cid: rec.model for cid, rec in handle.refs.items()}
         result_types: dict[str, int] = {}
         before = _usage_snapshot(usage)
+        booked = handle.phase == batch_state.COLLECTED_PHASE
         try:
             results = collect_batch_results(
                 batch_api,
                 batch_id,
                 model_by_cid,
                 description=f"collect {knob}",
-                usage=usage,
+                # Already booked and settled by the run that first read them.
+                usage=None if booked else usage,
                 knob=knob,
                 out_result_types=result_types,
             )
@@ -3531,13 +3715,15 @@ def collect_pending_batches(
         # settles here — with the collect run's day and the estimate-vs-actual
         # delta. A batch whose every request expired settles at ZERO, which is
         # correct: the API documents an expired request as not billed.
-        reservation.settle_measured(
-            batch_id=batch_id,
-            knob=knob,
-            before=before,
-            after=_usage_snapshot(usage),
-            result_types=result_types,
-        )
+        if not booked:
+            reservation.settle_measured(
+                batch_id=batch_id,
+                knob=knob,
+                before=before,
+                after=_usage_snapshot(usage),
+                result_types=result_types,
+            )
+            batch_state.mark_collected(effective_cache_dir, batch_id)
 
         # AC2 + AC7: per-request terminals, counted by type. These map onto the
         # EXISTING per-file failure path below (a ``None`` result raises
@@ -3547,9 +3733,9 @@ def collect_pending_batches(
             out._count(f"request-{rtype}", count)
 
         resumed = (
-            _ResumedWork(states=states, t2_results=results)
+            _ResumedWork(states=states, t2_results=results, batch_id=batch_id)
             if knob == "classify"
-            else _ResumedWork(states=states, t3_results=results)
+            else _ResumedWork(states=states, t3_results=results, batch_id=batch_id)
         )
         applied = process_batch_run(
             [],
@@ -3568,6 +3754,7 @@ def collect_pending_batches(
             deadline=deadline,
             cache_dir=effective_cache_dir,
             resume=resumed,
+            on_file_done=on_file_done,
             location=location,
             # Issue athenaeum#1175: a collected classify handle that pipelines
             # into tier-3 must honour THIS run's per-knob selection, not the
@@ -3603,8 +3790,19 @@ def collect_pending_batches(
         # now held by that batch's OWN handle, and one that failed keeps its
         # raw on disk for a fresh claim. Retiring drops the handle and its
         # lease in one atomic store write.
-        batch_state.retire_handle(effective_cache_dir, batch_id)
-        out.retired_handles.append(batch_id)
+        if applied.deadline_tripped:
+            out.deadline_tripped = True
+            batch_state.drop_refs(effective_cache_dir, batch_id, set(dropped))
+        if applied.deadline_tripped and batch_id in batch_state.load(effective_cache_dir):
+            batch_state.extend_lease(
+                effective_cache_dir,
+                batch_id,
+                config=cast("dict[str, Any] | None", config),
+            )
+            out.kept_handles.append(batch_id)
+        else:
+            batch_state.retire_handle(effective_cache_dir, batch_id)
+            out.retired_handles.append(batch_id)
         log.info(
             "collect: applied batch %s (%s) — created=%d updated=%d "
             "escalated=%d failed=%d",

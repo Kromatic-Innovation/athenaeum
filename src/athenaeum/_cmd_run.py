@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -77,7 +78,9 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "Stop after processing this many raw files (default: "
             "ATHENAEUM_MAX_FILES env, then athenaeum.yaml "
-            "librarian.max_files, then 50)"
+            "librarian.max_files, then 50). With --batch-mode every file in this window is claimed "
+            "and submitted at once: the entity runtime share stops the applying of results, "
+            "but does not bound how many files a batch claims"
         ),
     )
     run_parser.add_argument(
@@ -99,7 +102,10 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
             "releases the lock, and exits 75 (EXIT_GRACEFUL_PARTIAL, resumable; 124 is reserved "
             "for an external kill, e.g. coreutils timeout, and is never returned by this internal "
             "check) — bounding the WHOLE run incl. the post-compile phases, not just the per-file "
-            "loop. Default: ATHENAEUM_MAX_RUNTIME env, then athenaeum.yaml librarian.max_runtime, "
+            "loop. The clock starts after the run's set-up: the startup checks, the run-lock wait, "
+            "preconditions and the git pull do not count, and the run summary reports their total "
+            "as pre_deadline_secs. In batch mode the deadline is checked while waiting on a batch "
+            "and between files while applying its results. Default: ATHENAEUM_MAX_RUNTIME env, then athenaeum.yaml librarian.max_runtime, "
             "then 3600. Pass 0 (or a negative value) to disable the deadline (unbounded run). Full "
             f"exit-code contract: {DOCS_URL}reference/exit-codes.md."
         ),
@@ -133,7 +139,8 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Submit tier-2/tier-3 LLM calls via the Anthropic Messages Batch API at a 50%% token "
         "discount. Latency-tolerant: most batches finish within an hour, 24h worst case — "
-        "intended for the nightly run. --no-batch-mode forces the synchronous path even when "
+        "intended for the nightly run. Results collected but not applied when the run is stopped "
+        "are applied by a later run without being paid for again. --no-batch-mode forces the synchronous path even when "
         "the env/yaml default is on. Default: ATHENAEUM_BATCH_MODE env, then athenaeum.yaml "
         "librarian.batch_mode, then off.",
     )
@@ -288,9 +295,17 @@ def _purge_undo_area(store: StorageFacade, cache_dir: Path | None = None) -> Non
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    from athenaeum.librarian import DEFAULT_KNOWLEDGE_ROOT, run
+    from athenaeum.librarian import (
+        DEFAULT_KNOWLEDGE_ROOT,
+        log_phase_done,
+        phase_clock,
+        run,
+    )
 
+    # Logging (and so timestamps) first; everything below is timed (athenaeum#4159).
     configure_logging(verbose=getattr(args, "verbose", False))
+    started = time.monotonic()
+    checks = phase_clock()
 
     # Kill switch (athenaeum#379, athenaeum#2448): `run` performs the same
     # expensive, unattended `claude -p` compile/detect fan-out `session-end`
@@ -376,16 +391,20 @@ def cmd_run(args: argparse.Namespace) -> int:
             pull_before_run=getattr(args, "pull_before_run", None),
             full_compile=getattr(args, "full_compile", False),
             run_type=getattr(args, "run_type", None),
+            started_monotonic=started,
         )
 
     from athenaeum.storage import load_config
 
+    log_phase_done("startup_checks", checks)
+    lock_wait = phase_clock()
     lock = _acquire_or_exit(
         storage.as_store(knowledge_root),
         args,
         load_config(knowledge_root),
         default_wait=RUN_DEFAULT_LOCK_WAIT_SECONDS,
     )
+    log_phase_done("lock_wait", lock_wait)
     if isinstance(lock, int):
         return lock
     try:
@@ -420,6 +439,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             # than acquiring a second one. Only ever consulted when
             # librarian.verdict_ledger_enabled is on.
             lock=lock,
+            started_monotonic=started,
         )
         refresh_index_after_run(storage.as_store(knowledge_root), cache_dir, wiki=wiki_root)
         _purge_undo_area(storage.as_store(knowledge_root), cache_dir)

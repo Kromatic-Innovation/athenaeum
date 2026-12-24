@@ -817,7 +817,7 @@ EXIT_GRACEFUL_PARTIAL = 75
 # Reserved for the EXTERNAL killer — matches coreutils `timeout`(1), which
 # itself exits 124 when it SIGTERMs (then, after a grace period, SIGKILLs) a
 # child that overran its wall clock. athenaeum's own signal handler
-# (`_commit_partial_and_exit`, installed opt-in via `install_signal_handlers`)
+# (`_install_interrupt_guard`, installed opt-in via `install_signal_handlers`)
 # does its own best-effort partial-progress commit before calling
 # ``sys.exit(EXIT_EXTERNAL_KILL)`` — but the STOP REQUEST there originates
 # OUTSIDE athenaeum's own deadline logic (a delivered SIGTERM/SIGINT), so it
@@ -5295,6 +5295,10 @@ def librarian_entity_runtime_share(config: dict[str, object] | None = None) -> f
     an out-of-range number — disables the reserve and is returned as ``0.0``,
     restoring the pre-athenaeum#440 behaviour where the entity phase may consume the
     entire window. That is a valid explicit choice, not an error.
+
+    In batch mode the share stops the applying of batch results between files;
+    it does not bound how many files a batch claims, which are all submitted
+    together (athenaeum#4159).
     """
 
     def _coerce(value: object) -> float | None:
@@ -6642,6 +6646,7 @@ def _render_run_summary(
     starved_streaks: "dict[str, int] | None" = None,
     stall_streaks: "dict[str, int] | None" = None,
     type_guidance: "dict[str, str] | None" = None,
+    pre_deadline_secs: "float | None" = None,
 ) -> str:
     """Render the accumulated per-phase *profile* into ONE greppable line.
 
@@ -6735,6 +6740,9 @@ def _render_run_summary(
     # ``schema_fragments=``; omitted when no policy file exists.
     if relevance_policy_hash is not None:
         head += f" relevance_policy={relevance_policy_hash}"
+    # athenaeum#4159: work before the run deadline was armed; not in total_secs.
+    if pre_deadline_secs is not None:
+        head += f" pre_deadline_secs={pre_deadline_secs:.1f}"
     if prompt_manifest_hash is not None:
         head += f" prompt_manifest={prompt_manifest_hash}"
     if zero_yield_consecutive is not None:
@@ -6780,7 +6788,7 @@ class RunContext:
 
     Two fields intentionally hold small mutable containers rather than plain
     values so nested/deferred closures (``_stop_on_deadline``,
-    ``_commit_partial_and_exit``) can flip them without ``nonlocal`` across a
+    ``_install_interrupt_guard``) can flip them without ``nonlocal`` across a
     dataclass-method boundary: ``summary_emitted`` and ``run_profile`` are
     mutated via their own methods below.
     """
@@ -7103,6 +7111,14 @@ class RunContext:
     beyond_window: int = 0
     processed_count: int = 0
     deadline_tripped: bool = False
+    #: athenaeum#4159: batch results were still being applied when a deadline
+    #: (run or entity share) stopped them between files.
+    batch_deadline_tripped: bool = False
+    #: athenaeum#4159: True while a delivered signal should commit partial work
+    #: (the entity phase, including the pending-batch collect).
+    interrupt_commit: bool = False
+    #: athenaeum#4159: seconds spent before the run deadline started counting.
+    pre_deadline_secs: float | None = None
     # Issue athenaeum#440: the entity phase stopped on its OWN runtime share rather than
     # on the run deadline. Deliberately distinct from ``deadline_tripped``:
     # that flag skips the auto-memory block and exits EXIT_GRACEFUL_PARTIAL
@@ -7489,6 +7505,36 @@ class RunContext:
     def deadline_exceeded(self) -> bool:
         return self.run_deadline is not None and time.monotonic() >= self.run_deadline
 
+    def note_batch_deadline_trip(self) -> None:
+        """Classify a between-files batch stop (athenaeum#4159).
+
+        Past the run deadline it is a deadline trip (exit 75). Otherwise only the
+        entity share is spent: later phases still run.
+        """
+        self.batch_deadline_tripped = True
+        if self.deadline_exceeded():
+            self.deadline_tripped = True
+        else:
+            self.entity_budget_tripped = True
+
+    def batch_file_counter(self) -> Callable[[RawFile, int, int, int], None]:
+        """Count each file a batch apply finalizes, as it finishes (athenaeum#4159).
+
+        Live so an interrupt reports the files already done. The C/U/E totals
+        are reassigned from the apply's own result once it returns.
+        """
+
+        def _done(raw: RawFile, created: int, updated: int, escalated: int) -> None:
+            self.processed_count += 1
+            self.processed_by_source[raw.source] = (
+                self.processed_by_source.get(raw.source, 0) + 1
+            )
+            self.total_created += created
+            self.total_updated += updated
+            self.total_escalated += escalated
+
+        return _done
+
     def entity_budget_exceeded(self) -> bool:
         """True once the entity phase has spent its share of the run window (athenaeum#440)."""
         return (
@@ -7740,6 +7786,7 @@ class RunContext:
                 zero_yield_consecutive=self.zero_yield_consecutive,
                 starved_streaks=starved_streaks,
                 stall_streaks=stall_streaks,
+                pre_deadline_secs=self.pre_deadline_secs,
             ),
         )
         # Surfaced on the SAME log.warning channel the zero-yield / stuck-file
@@ -10930,6 +10977,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     # The collected batches' page writes and raw moves are gated by the open store
     # (athenaeum#3860).
     _collect_wiki = _wiki_res(ctx)
+    _base = (ctx.total_created, ctx.total_updated, ctx.total_escalated)
     with (
         open_store_scope(ctx.knowledge_root, ctx.config) as _scope,
         _batch_knowledge_scope(ctx, _scope, _collect_wiki) as _collect_knowledge,
@@ -10961,11 +11009,14 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             cache_dir=cache_dir,
             location=_collect_wiki.location,
             knowledge_store=_collect_knowledge,
+            on_file_done=ctx.batch_file_counter(),
         )
 
-    ctx.total_created += outcome.created
-    ctx.total_updated += outcome.updated
-    ctx.total_escalated += outcome.escalated
+    ctx.total_created = _base[0] + outcome.created
+    ctx.total_updated = _base[1] + outcome.updated
+    ctx.total_escalated = _base[2] + outcome.escalated
+    if outcome.deadline_tripped:
+        ctx.note_batch_deadline_trip()
     ctx.total_skipped += outcome.skipped
     ctx.total_degraded += outcome.degraded
     ctx.total_truncated += outcome.truncated
@@ -11045,6 +11096,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # leases (so the claim below is computed against a current exclusion).
         # Issue athenaeum#3223: a targeted run skips the collect -- it writes OTHER
         # files' results, which the named files must not drag in.
+        ctx.interrupt_commit = not ctx.dry_run
         if not ctx.targeted:
             _run_pending_batch_collect_phase(ctx)
         _raw_reader = ctx.content_reader()
@@ -11134,6 +11186,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
                 _sweep_pending_batch_leases()
             log.info("No raw files to process. Nothing to do.")
+            ctx.interrupt_commit = False
         else:
             n_candidates = len(ctx.raw_files)
             log.info("Found %d raw file(s) to process", n_candidates)
@@ -11306,94 +11359,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     "librarian: pre-processing snapshot"
                 )
 
-            # Issue athenaeum#337: a wall-clock timeout (the pre-dawn sweep's
-            # `timeout`, which SIGTERMs then, after a grace, KILLs) would
-            # otherwise kill the run between the pre-processing snapshot
-            # above and the terminal `processed N file(s)` commit below,
-            # stranding every wiki page written so far as an uncommitted
-            # tree for the NEXT run's `git add -A` snapshot to absorb under
-            # a misleading "pre-processing snapshot" message. Install a
-            # SIGTERM/SIGINT handler for the writing phase that commits the
-            # partial progress with a distinct, greppable message and exits
-            # EXIT_EXTERNAL_KILL (124, matching coreutils `timeout`). This
-            # stays 124, NOT EXIT_GRACEFUL_PARTIAL (issue athenaeum#897): the
-            # stop request here originates from a delivered signal — an
-            # external kill — even though athenaeum makes a best effort to
-            # commit gracefully in response. A normally-completing run
-            # restores the handlers right after the terminal commit and
-            # commits exactly once, unchanged. Opt-in (CLI-only via
-            # `install_signal_handlers`) so in-process callers (the MCP
-            # server, tests) never have their signal handling hijacked.
-            _prev_handlers: list[tuple[int, Any]] = []
-
-            def _commit_partial_and_exit(signum: int, _frame: Any) -> None:
-                log.warning(
-                    "librarian: interrupted by signal %d after %d file(s) — "
-                    "committing partial progress (issue athenaeum#337)",
-                    signum,
-                    ctx.processed_count,
-                )
-                # Restore first so a second signal during the commit can't
-                # recurse into this handler.
-                for _s, _prev in _prev_handlers:
-                    signal.signal(_s, _prev)
-                # Issue athenaeum#483: record whatever spend accrued before the
-                # interrupt. The terminal `record_spend` (end of a clean run)
-                # is skipped on this path, so without this an operator who
-                # kills a run that is spending too much — or a run the spend
-                # ceiling itself tripped — leaves NO ledger entry, and
-                # `athenaeum spend` reports $0 for it forever. Best-effort
-                # (record_spend swallows every error and no-ops when nothing
-                # was spent), so it can never block the partial-progress
-                # commit below or the exit.
-                # Issue athenaeum#841 AC2: split by provider when this run's knobs
-                # resolved to more than one (falls straight through to a
-                # single record_spend row, byte-identical, when they didn't).
-                spend.record_spend_per_knob_provider(
-                    ctx.usage,
-                    ctx.knob_providers,
-                    ctx.knob_models,
-                    run_type=ctx.run_type or spend.RUN_TYPE_LIBRARIAN,
-                    default_provider=ctx.provider,
-                    files_processed=ctx.processed_count,
-                )
-                open_store(ctx.config, ctx.knowledge_root).snapshot(
-                    f"librarian: partial run (interrupted after {ctx.processed_count} "
-                    f"file(s), {ctx.total_created}C {ctx.total_updated}U "
-                    f"{ctx.total_escalated}E {len(ctx.failed_files)}F "
-                    # Issue athenaeum#1982 AC4: uid-bound merges, as their own
-                    # count beside C/U/E/F -- this is the literal line a human
-                    # reads diagnosing a run (the surface the issue's own
-                    # "0C 0U 11E 0F" observation was read off), not just the
-                    # structured ``run_profile``/durable-ledger field above.
-                    # ``B`` for "uid-Bound" -- unambiguous beside the existing
-                    # four letters, none of which it collides with.
-                    f"{ctx.total_uid_bound}B)",
-                )
-                sys.exit(EXIT_EXTERNAL_KILL)
-
-            if ctx.install_signal_handlers and not ctx.dry_run:
-                try:
-                    for _sig in (signal.SIGTERM, signal.SIGINT):
-                        _prev_handlers.append(
-                            (_sig, signal.signal(_sig, _commit_partial_and_exit))
-                        )
-                except ValueError:
-                    # Not the main thread (e.g. an in-process caller) —
-                    # signal handlers can't be installed here. Skip the
-                    # guard rather than fail an otherwise-valid run.
-                    log.debug(
-                        "librarian: interrupt-commit guard skipped (not main thread)"
-                    )
-                    _prev_handlers = []
-
-            # Issue athenaeum#337: the interrupt handler installed above stays active
-            # through the terminal commit; the `finally` restores it on
-            # EVERY exit path (normal, interrupt, or an exception from
-            # `rebuild_index` / the terminal `git_snapshot`), so it can
-            # never outlive the run for an in-process caller. A no-op when
-            # no handler was installed (dry-run / not opt-in / not the main
-            # thread).
+            # Issue athenaeum#337: `interrupt_commit` stays set through the terminal
+            # commit (see `_install_interrupt_guard`); the `finally` clears it.
             try:
                 if ctx.batch_mode and ctx.dry_run:
                     log.info(
@@ -11431,7 +11398,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # Accurate batch-interrupt accounting is athenaeum#236-adjacent
                     # and out of scope for athenaeum#337 (batch mode is API-only and
                     # off for the nightly run).
-                    from athenaeum.batch import process_batch_run
+                    from athenaeum.batch import BatchRunResult, process_batch_run
                     from athenaeum.store_decisions import open_store_scope
 
                     log.info(
@@ -11440,11 +11407,17 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # The batch run's page writes and raw moves are gated by the open
                     # store (athenaeum#3860).
                     _batch_wiki = _wiki_res(ctx)
+                    _base = (ctx.total_created, ctx.total_updated, ctx.total_escalated)
+                    _base_skipped = ctx.total_skipped
                     with (
                         open_store_scope(ctx.knowledge_root, ctx.config) as _scope,
                         _batch_knowledge_scope(ctx, _scope, _batch_wiki) as _batch_knowledge,
                     ):
-                        outcome = process_batch_run(
+                        # athenaeum#4159: the deadline already stopped the collect --
+                        # claim (and pay for) nothing new.
+                        outcome = BatchRunResult(
+                            deferred_refs=[r.ref for r in ctx.raw_files]
+                        ) if ctx.batch_deadline_tripped else process_batch_run(
                             ctx.raw_files,
                             index,
                             _batch_wiki.store,
@@ -11490,11 +11463,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             relevance_policy=relevance_policy,
                             location=_batch_wiki.location,
                             knowledge_store=_batch_knowledge,
+                            on_file_done=ctx.batch_file_counter(),
                         )
-                    ctx.total_created = outcome.created
-                    ctx.total_updated = outcome.updated
-                    ctx.total_escalated = outcome.escalated
-                    ctx.total_skipped = outcome.skipped
+                    # athenaeum#4159: added to what the collect phase applied.
+                    ctx.total_created = _base[0] + outcome.created
+                    ctx.total_updated = _base[1] + outcome.updated
+                    ctx.total_escalated = _base[2] + outcome.escalated
+                    ctx.total_skipped = _base_skipped + outcome.skipped
+                    if outcome.deadline_tripped:
+                        ctx.note_batch_deadline_trip()
                     ctx.total_degraded = outcome.degraded
                     ctx.total_truncated = outcome.truncated  # issue athenaeum#476
                     ctx.total_oversize_log_demoted = (
@@ -11503,10 +11480,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     ctx.total_type_rejected = (
                         outcome.type_rejected
                     )  # issue athenaeum#1196
-                    ctx.failed_files = outcome.failed_refs
+                    ctx.failed_files.extend(outcome.failed_refs)
                     ctx.deferred_refs = outcome.deferred_refs
                     # Issue athenaeum#1144 AC5.
-                    ctx.in_flight_refs = outcome.in_flight_refs
+                    ctx.in_flight_refs.extend(outcome.in_flight_refs)
                     # athenaeum#3178: raws the batch finished release their hold.
                     _unfinished = (
                         set(outcome.failed_refs)
@@ -12511,6 +12488,18 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         len(ctx.deferred_refs) + ctx.beyond_window,
                         manifest_path,
                     )
+                elif ctx.batch_deadline_tripped:
+                    log.warning(
+                        "Done (DEGRADED — %s): %d created, %d updated, %d failed, "
+                        "%d file(s) with collected batch results held for the next run",
+                        "wall-clock deadline exceeded"
+                        if ctx.deadline_tripped
+                        else "entity phase runtime share exhausted",
+                        ctx.total_created,
+                        ctx.total_updated,
+                        len(ctx.failed_files),
+                        len(ctx.in_flight_refs),
+                    )
                 else:
                     if not ctx.dry_run and not ctx.targeted:
                         _dwiki = _wiki_res(ctx)
@@ -12536,7 +12525,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     rebuild_index(_rwiki.store, config=ctx.config, location=_rwiki.location)
 
                 if not ctx.dry_run:
-                    _processed_n = len(ctx.raw_files) - len(ctx.deferred_refs)
+                    _held = set(ctx.deferred_refs) | set(ctx.in_flight_refs)
+                    _processed_n = sum(r.ref not in _held for r in ctx.raw_files) + len(
+                        ctx.collected_refs
+                    )
                     msg = (
                         f"librarian: processed {_processed_n} file(s) "
                         f"({ctx.total_created}C {ctx.total_updated}U "
@@ -12549,9 +12541,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     open_store(ctx.config, ctx.knowledge_root).snapshot(msg)
             finally:
-                for _s, _prev in _prev_handlers:
-                    signal.signal(_s, _prev)
-                _prev_handlers = []
+                ctx.interrupt_commit = False
 
         # Issue athenaeum#464: recorded once for the WHOLE entity phase (not per-file)
         # — matches the profile's phase granularity. Skipped entirely when
@@ -12602,7 +12592,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # Names the failure's exception class (``ctx.entity_last_failure_class``,
         # set alongside ``ctx.failed_files`` in the per-file except blocks
         # above) so the reason itself answers "failed how", not just "failed".
-        if ctx.in_flight_refs:
+        if ctx.batch_deadline_tripped and ctx.deadline_tripped:
+            _entity_exit_reason = "deadline"  # athenaeum#4159
+        elif ctx.in_flight_refs:
             _entity_exit_reason = "batch-in-flight"
         elif ctx.deferred_refs:
             _entity_exit_reason = manifest_reason
@@ -14100,13 +14092,16 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # drained would over-report throughput to the athenaeum#470 backlog-drain advisor
     # and make the next run's re-discovery of the same files look like new
     # intake.
-    ctx.files_processed_count = max(
-        0,
-        len(ctx.raw_files)
-        - len(ctx.deferred_refs)
-        - len(ctx.failed_files)
-        - len(ctx.in_flight_refs),
-    ) + len(ctx.collected_refs) + ctx.auto_memory_drained_count
+    # athenaeum#4159: by ref, because the collect phase adds failed / in-flight
+    # refs that are not in this run's own window.
+    _unfinished = (
+        set(ctx.deferred_refs) | set(ctx.failed_files) | set(ctx.in_flight_refs)
+    )
+    ctx.files_processed_count = (
+        sum(r.ref not in _unfinished for r in ctx.raw_files)
+        + len(ctx.collected_refs)
+        + ctx.auto_memory_drained_count
+    )
 
     # Issue athenaeum#1283: evaluate the athenaeum#1135 zero-progress-refusal
     # predicate ONCE, here — ``entity_exit_reason`` and ``files_processed_count``
@@ -14430,7 +14425,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # EXIT_GRACEFUL_PARTIAL (75, issue athenaeum#897) so the trip is a distinct,
     # resumable non-zero signal rather than a silent success, and distinct from
     # EXIT_EXTERNAL_KILL (124), which is reserved for a delivered external
-    # kill signal (`_commit_partial_and_exit` above), never athenaeum's own
+    # kill signal (`_install_interrupt_guard` above), never athenaeum's own
     # deadline check. Takes precedence over the failed-files / strict-budget
     # codes below: a deadline trip is the more actionable signal.
     # Issue athenaeum#530 (H2): export the final truncation/deferral figures before ANY
@@ -14508,6 +14503,84 @@ def _run_finalize_phase(ctx: RunContext) -> int:
 _T = TypeVar("_T")
 
 
+def phase_clock() -> tuple[float, float]:
+    """A ``(wall, cpu)`` start mark for :func:`log_phase_done`."""
+    return time.monotonic(), time.process_time()
+
+
+def log_phase_done(name: str, start: tuple[float, float]) -> tuple[float, float]:
+    """Log the ``phase <name> done`` line and return ``(wall, cpu)`` seconds."""
+    wall = time.monotonic() - start[0]
+    cpu = time.process_time() - start[1]
+    log.info("phase %s done: wall=%.1fs cpu=%.1fs", name, wall, cpu)
+    return wall, cpu
+
+
+def _install_interrupt_guard(ctx: RunContext) -> None:
+    """Handle SIGTERM/SIGINT for the rest of the run (athenaeum#337, athenaeum#4159).
+
+    A wall-clock ``timeout`` sends SIGTERM. The handler emits the run summary
+    with ``reason=interrupted`` and exits :data:`EXIT_EXTERNAL_KILL` (124, not 75:
+    the stop was requested from outside). While ``ctx.interrupt_commit`` is set
+    (the entity phase and its batch collect) it first records the spend and
+    commits the partial progress. :func:`run` restores the previous handlers.
+    """
+    previous: list[tuple[int, Any]] = []
+
+    def _on_signal(signum: int, _frame: Any) -> None:
+        log.warning(
+            "librarian: interrupted by signal %d after %d file(s) — "
+            "committing partial progress (issue athenaeum#337)",
+            signum,
+            ctx.processed_count,
+        )
+        # Restore first so a second signal during the commit can't recurse.
+        for _s, _prev in previous:
+            signal.signal(_s, _prev)
+        if ctx.interrupt_commit:
+            # Issue athenaeum#483: the terminal record_spend is skipped on this
+            # path. Issue athenaeum#841 AC2: split by provider.
+            spend.record_spend_per_knob_provider(
+                ctx.usage,
+                ctx.knob_providers,
+                ctx.knob_models,
+                run_type=ctx.run_type or spend.RUN_TYPE_LIBRARIAN,
+                default_provider=ctx.provider,
+                files_processed=ctx.processed_count,
+            )
+            open_store(ctx.config, ctx.knowledge_root).snapshot(
+                f"librarian: partial run (interrupted after {ctx.processed_count} "
+                f"file(s), {ctx.total_created}C {ctx.total_updated}U "
+                f"{ctx.total_escalated}E {len(ctx.failed_files)}F "
+                # athenaeum#1982 AC4: ``B`` is the uid-bound merge count.
+                f"{ctx.total_uid_bound}B)",
+            )
+            ctx.run_profile.append(
+                (
+                    "entity",
+                    0.0,
+                    {
+                        "files": ctx.processed_count,
+                        "created": ctx.total_created,
+                        "updated": ctx.total_updated,
+                        "reason": "interrupted",
+                    },
+                )
+            )
+        ctx.run_profile.append(
+            ("interrupted", 0.0, {"reason": "interrupted", "signal": signum})
+        )
+        ctx.emit_run_summary()
+        sys.exit(EXIT_EXTERNAL_KILL)
+
+    try:
+        for _sig in (signal.SIGTERM, signal.SIGINT):
+            previous.append((_sig, signal.signal(_sig, _on_signal)))
+    except ValueError:
+        # Not the main thread: skip the guard rather than fail the run.
+        log.debug("librarian: interrupt-commit guard skipped (not main thread)")
+
+
 def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> _T:
     """Run ``fn(ctx)`` and record its wall-clock and CPU seconds (athenaeum#3399).
 
@@ -14520,15 +14593,12 @@ def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> 
     each time a phase ends so every exit path carries what was measured so
     far. Never changes what ``fn`` returns or raises.
     """
-    wall0 = time.monotonic()
-    cpu0 = time.process_time()
+    start = phase_clock()
     try:
         return fn(ctx)
     finally:
-        wall = time.monotonic() - wall0
-        cpu = time.process_time() - cpu0
+        wall, cpu = log_phase_done(name, start)
         ctx.phase_durations[name] = {"wall_s": round(wall, 3), "cpu_s": round(cpu, 3)}
-        log.info("phase %s done: wall=%.1fs cpu=%.1fs", name, wall, cpu)
         # Exported as each phase ends, not only in finalize, so a run stopped
         # by the deadline (or any early exit) still hands its caller the
         # timings measured so far.
@@ -14589,6 +14659,7 @@ def run(
     provider_override: str | None = None,
     spend_max_usd_per_run_override: float | None = None,
     spend_drain_budget: bool = False,
+    started_monotonic: float | None = None,
 ) -> int:
     """Run the librarian pipeline. Returns 0 on success, 1 on error,
     EXIT_GRACEFUL_PARTIAL (75) on its own internal deadline trip (issue
@@ -14763,13 +14834,20 @@ def run(
     knowledge_root = _root_arg(
         store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
     )
+    # athenaeum#4159: the interrupt guard installed inside the pipeline is
+    # removed here, on every exit path.
+    saved_handlers = (
+        [(s, signal.getsignal(s)) for s in (signal.SIGTERM, signal.SIGINT)]
+        if install_signal_handlers
+        else []
+    )
     with run_overrides.applied(
         run_overrides.RunOverrides(
             provider=provider_override,
             spend_max_usd_per_run=spend_max_usd_per_run_override,
             spend_drain_budget=spend_drain_budget,
         )
-    ):
+    ), _restoring_signals(saved_handlers):
         return _run_pipeline(
             raw_store=_fwd(raw_store, raw_root),
             wiki_store=_fwd(wiki_store, wiki_root),
@@ -14800,7 +14878,22 @@ def run(
             staged_import=staged_import,
             targeted=targeted,
             cache_dir=cache_dir,
+            started_monotonic=started_monotonic,
         )
+
+
+@contextlib.contextmanager
+def _restoring_signals(saved: list[tuple[int, Any]]) -> Iterator[None]:
+    try:
+        yield
+    finally:
+        for signum, handler in saved:
+            if handler is None:
+                continue
+            try:
+                signal.signal(signum, handler)
+            except ValueError:  # not the main thread: nothing was installed
+                pass
 
 
 def _run_pipeline(
@@ -14833,8 +14926,12 @@ def _run_pipeline(
     staged_import: bool = False,
     targeted: bool = False,
     cache_dir: Path | None = None,
+    started_monotonic: float | None = None,
 ) -> int:
     """The body of :func:`run`: the ordered phases, with run-scoped overrides already held."""
+    if started_monotonic is None:
+        started_monotonic = time.monotonic()
+    startup = phase_clock()
     # athenaeum#3919: a root given as a store is kept, so the phases hand callees the
     # store; a root given as a path stays a path all the way down.
     raw_res = _given_store_res(raw_store, "raw_root")
@@ -14976,6 +15073,8 @@ def _run_pipeline(
 
     # Phase: git precondition + config resolution (provider, budgets,
     # retire/push/pull opt-ins) — any failure here is a clean run failure.
+    log_phase_done("startup", startup)
+
     _rc = _timed_phase(ctx, "preconditions", _run_preconditions)
     if _rc is not None:
         return _rc
@@ -14989,6 +15088,9 @@ def _run_pipeline(
     # Phase: build the shared LLM client, seed `usage`, arm the run-level
     # wall-clock deadline.
     _arm_run_deadline(ctx)
+    ctx.pre_deadline_secs = time.monotonic() - started_monotonic
+    if install_signal_handlers and not dry_run:
+        _install_interrupt_guard(ctx)
 
     # Phase: shape-rule engine (issue athenaeum#901) -- deterministic, LLM-free,
     # own runtime share. Ordered BEFORE the field-correction phase (next):

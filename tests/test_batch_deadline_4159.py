@@ -1,0 +1,428 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Issue athenaeum#4159 -- the run deadline and a signal inside the batch result loops.
+
+A batch can end at once and then take far longer than the run to apply. These
+tests cover the between-files deadline check, the handles that keep collected
+results for a later run, the interrupt summary, and the timed pre-phase work.
+The clock is faked: a "slow" step advances it and nothing sleeps.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+
+import anthropic as anthropic_mod
+import pytest
+
+from athenaeum import batch, batch_state, librarian
+from athenaeum.batch import collect_pending_batches, process_batch_run
+from athenaeum.intake import discover_raw_files
+from athenaeum.librarian import FALLBACK_ACCESS, FALLBACK_TAGS, run
+from athenaeum.models import TokenUsage
+from tests.test_batch_mode import (
+    _clean_env,
+    FALLBACK_TYPES,
+    _FakeClient,
+    _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
+    _patch_uids,
+    _scripted_responder,
+    _seed_root,
+    _store_over,
+)
+from tests.store_support import wiki_index
+
+_CONTENTS = [f"Standalone fact about Widget{x} gadget.\n" for x in "ABCDE"]
+
+
+class _Clock:
+    """``time.monotonic`` plus an offset the test moves."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.offset = 0.0
+        real = time.monotonic
+        monkeypatch.setattr(time, "monotonic", lambda: real() + self.offset)
+
+    def slow(self, monkeypatch: pytest.MonkeyPatch, name: str, seconds: float) -> None:
+        """Make every call to ``athenaeum.batch.<name>`` take *seconds*."""
+        real = getattr(batch, name)
+
+        def step(*args: Any, **kwargs: Any) -> Any:
+            self.offset += seconds
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(batch, name, step)
+
+
+def _cache() -> Path:
+    return batch_state.resolve_cache_dir()
+
+
+def _requests(client: _FakeClient, prefix: str) -> list[str]:
+    return [
+        r["custom_id"]
+        for submitted in client.batches.submitted
+        for r in submitted
+        if r["custom_id"].startswith(prefix)
+    ]
+
+
+def _apply(
+    root: Path,
+    client: _FakeClient,
+    usage: TokenUsage,
+    content_reader: Any,
+    *,
+    deadline: float | None,
+    write_client: _FakeClient | None = None,
+) -> Any:
+    return process_batch_run(
+        discover_raw_files(_store_over(root), reader=content_reader),
+        wiki_index(root / "wiki", reader=content_reader),
+        _store_over(root),
+        client,
+        FALLBACK_TYPES,
+        FALLBACK_TAGS,
+        FALLBACK_ACCESS,
+        usage=usage,
+        config=None,
+        max_api_calls=100,
+        write_client=write_client,
+        sleep=lambda s: None,
+        deadline=deadline,
+    )
+
+
+def _collect(
+    root: Path,
+    client: _FakeClient,
+    usage: TokenUsage,
+    content_reader: Any,
+    *,
+    deadline: float | None = None,
+    write_client: _FakeClient | None = None,
+) -> Any:
+    return collect_pending_batches(
+        wiki_index(root / "wiki", reader=content_reader),
+        _store_over(root),
+        client,
+        FALLBACK_TYPES,
+        FALLBACK_TAGS,
+        FALLBACK_ACCESS,
+        usage=usage,
+        config=None,
+        max_api_calls=100,
+        write_client=write_client,
+        sleep=lambda s: None,
+        deadline=deadline,
+    )
+
+
+def _raws(root: Path) -> list[Path]:
+    return sorted((root / "raw" / "sessions").glob("*.md"))
+
+
+def _setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, _Clock]:
+    _patch_uids(monkeypatch)
+    return _seed_root(tmp_path, "k", _CONTENTS), _Clock(monkeypatch)
+
+
+class TestFinalizeLoop:
+    def test_trip_keeps_the_rest_for_a_later_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
+        root, clock = _setup(tmp_path, monkeypatch)
+        client = _FakeClient(_scripted_responder, allow_sync=False)
+        usage = TokenUsage()
+        clock.slow(monkeypatch, "remove_file", 10.0)
+
+        result = _apply(root, client, usage, content_reader, deadline=time.monotonic() + 25)
+
+        assert result.deadline_tripped
+        assert result.files_done == 3
+        assert len(result.in_flight_refs) == 2
+        assert result.failed_refs == [] and result.deferred_refs == []
+        assert len(_raws(root)) == 2
+        (handle,) = batch_state.load(_cache()).values()
+        assert handle.knob == "write"
+        assert handle.phase == batch_state.COLLECTED_PHASE
+        assert sorted(r.ref for r in handle.refs.values()) == sorted(result.in_flight_refs)
+        booked = (usage.input_tokens, usage.output_tokens)
+
+        out = _collect(root, client, usage, content_reader)
+
+        assert len(out.collected_refs) == 2
+        assert out.failed_refs == []
+        assert _raws(root) == []
+        assert batch_state.load(_cache()) == {}
+        assert len(_requests(client, "t2-")) == 5  # none submitted again
+        assert (usage.input_tokens, usage.output_tokens) == booked  # booked once
+
+    def test_interrupt_mid_loop_keeps_the_rest(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
+        root, _clock = _setup(tmp_path, monkeypatch)
+        client = _FakeClient(_scripted_responder, allow_sync=False)
+        real = batch.remove_file
+        removed: list[Path] = []
+
+        def killed(path: Path) -> None:
+            if len(removed) == 3:
+                raise SystemExit(124)
+            removed.append(path)
+            real(path)
+
+        monkeypatch.setattr(batch, "remove_file", killed)
+        with pytest.raises(SystemExit):
+            _apply(root, client, TokenUsage(), content_reader, deadline=None)
+        monkeypatch.setattr(batch, "remove_file", real)
+        (handle,) = batch_state.load(_cache()).values()
+        assert len(handle.refs) == 2
+
+        out = _collect(root, client, TokenUsage(), content_reader)
+
+        assert len(out.collected_refs) == 2
+        assert _raws(root) == []
+        assert len(_requests(client, "t2-")) == 5
+
+
+class TestParseLoop:
+    def test_every_run_makes_progress_and_classifies_once(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
+        root, clock = _setup(tmp_path, monkeypatch)
+        client = _FakeClient(_scripted_responder, allow_sync=False)
+        writer = _FakeClient(_scripted_responder, allow_sync=False, never_end=True)
+        # Two fakes number their batches alike; real batch ids are unique.
+        writer.batches.submitted.append([])
+        usage = TokenUsage()
+        clock.slow(monkeypatch, "parse_tier2_entities", 10.0)
+
+        result = _apply(
+            root, client, usage, content_reader,
+            deadline=time.monotonic() + 15, write_client=writer,
+        )
+
+        assert result.deadline_tripped
+        assert result.files_done == 0
+        assert len(result.in_flight_refs) == 5
+        handles = {h.knob: h for h in batch_state.load(_cache()).values()}
+        assert len(handles["write"].refs) == 2  # parsed: tier-3 submitted
+        assert len(handles["classify"].refs) == 3
+
+        writer.batches._never_end = False
+        for _ in range(3):
+            _collect(
+                root, client, usage, content_reader,
+                deadline=time.monotonic() + 15, write_client=writer,
+            )
+
+        assert _raws(root) == []
+        assert batch_state.load(_cache()) == {}
+        assert len(_requests(client, "t2-")) == 5
+        assert len(_requests(writer, "t3-")) == 5
+
+
+def test_nothing_collected_means_nothing_done_and_all_claimable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+) -> None:
+    """Counter-example: killed before any result arrived."""
+    root, _clock = _setup(tmp_path, monkeypatch)
+    client = _FakeClient(_scripted_responder, allow_sync=False, never_end=True)
+
+    def killed(_seconds: float) -> None:
+        raise SystemExit(124)
+
+    with pytest.raises(SystemExit):
+        process_batch_run(
+            discover_raw_files(_store_over(root), reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
+            _store_over(root),
+            client,
+            FALLBACK_TYPES,
+            FALLBACK_TAGS,
+            FALLBACK_ACCESS,
+            usage=TokenUsage(),
+            config=None,
+            max_api_calls=100,
+            sleep=killed,
+        )
+
+    assert len(_raws(root)) == 5
+    assert batch_state.load(_cache()) == {}
+    assert batch_state.leased_refs(_cache()) == set()
+
+
+def test_releasing_an_expired_lease_keeps_the_work_document(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    batch_state.record_handle(
+        tmp_path, batch_id="b1", knob="write", refs={}, work={"version": 1, "files": {}}
+    )
+    later = datetime.now(timezone.utc) + timedelta(days=30)
+
+    assert batch_state.release_expired_leases(tmp_path, now=later) == ["b1"]
+    assert batch_state.load(tmp_path)["b1"].work == {"version": 1, "files": {}}
+
+
+# ---------------------------------------------------------------------------
+# run()
+# ---------------------------------------------------------------------------
+
+
+def _run_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, _Clock, _FakeClient]:
+    root, clock = _setup(tmp_path, monkeypatch)
+    _clean_env(monkeypatch)
+    client = _FakeClient(_scripted_responder, allow_sync=False)
+    monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **kw: client)
+    return root, clock, client
+
+
+def _run(root: Path, **kwargs: Any) -> int:
+    return run(
+        raw_store=_store_over(root),
+        wiki_store=_store_over(root),
+        store=_store_over(root),
+        batch_mode=True,
+        **kwargs,
+    )
+
+
+def _summaries(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("librarian-run-summary")
+    ]
+
+
+def test_run_deadline_trip_exits_75_and_the_next_run_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, clock, client = _run_setup(tmp_path, monkeypatch)
+    real_remove = batch.remove_file
+    clock.slow(monkeypatch, "remove_file", 2000.0)
+    stats: dict[str, Any] = {}
+
+    with caplog.at_level(logging.INFO):
+        rc = _run(root, max_runtime=1000, out_run_stats=stats)
+
+    assert rc == librarian.EXIT_GRACEFUL_PARTIAL
+    (summary,) = _summaries(caplog)
+    entity = next(s for s in summary.split(" | ") if s.startswith("entity "))
+    assert "reason=deadline" in entity and "files=1 " in entity
+    assert stats["entity_files_claimed"] == 1
+    assert len(_raws(root)) == 4
+
+    monkeypatch.setattr(batch, "remove_file", real_remove)
+    assert _run(root, max_runtime=1000) == 0
+    assert _raws(root) == []
+    assert batch_state.load(_cache()) == {}
+    assert len(_requests(client, "t2-")) == 5
+
+
+def test_entity_share_stop_is_not_a_deadline_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, clock, _client = _run_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(librarian, "librarian_entity_runtime_share", lambda c=None: 0.5)
+    clock.slow(monkeypatch, "remove_file", 600.0)
+
+    with caplog.at_level(logging.INFO):
+        rc = _run(root, max_runtime=1000)
+
+    assert rc == 0
+    assert "reason=batch-in-flight" in _summaries(caplog)[0]
+    assert len(_raws(root)) == 4
+
+
+def test_trip_during_collect_claims_nothing_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, clock, client = _run_setup(tmp_path, monkeypatch)
+    clock.slow(monkeypatch, "remove_file", 2000.0)
+    assert _run(root, max_runtime=1000) == librarian.EXIT_GRACEFUL_PARTIAL
+    (root / "raw" / "sessions" / "20240420T120000Z-ffffffff.md").write_text(
+        "Standalone fact about WidgetNew gadget.\n", encoding="utf-8"
+    )
+
+    assert _run(root, max_runtime=1000) == librarian.EXIT_GRACEFUL_PARTIAL
+
+    assert len(_requests(client, "t2-")) == 5  # the new file was not submitted
+    assert len(_raws(root)) == 4  # one more kept file applied, plus the new one
+
+
+def test_sigterm_writes_a_summary_and_counts_the_finished_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, _clock, _client = _run_setup(tmp_path, monkeypatch)
+    real = batch.remove_file
+    calls: list[Path] = []
+
+    def interrupted(path: Path) -> None:
+        calls.append(path)
+        if len(calls) == 3:
+            os.kill(os.getpid(), signal.SIGTERM)
+        real(path)
+
+    monkeypatch.setattr(batch, "remove_file", interrupted)
+
+    def _sentinel(signum: int, frame: object) -> None:
+        raise AssertionError("run() installed no handler")
+
+    prev = signal.signal(signal.SIGTERM, _sentinel)
+    try:
+        with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as excinfo:
+            _run(root, install_signal_handlers=True)
+        assert signal.getsignal(signal.SIGTERM) is _sentinel  # restored
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+    assert excinfo.value.code == librarian.EXIT_EXTERNAL_KILL
+    (summary,) = _summaries(caplog)
+    assert "interrupted secs=0.000 reason=interrupted signal=15" in summary
+    assert "reason=deadline" not in summary
+    assert "files=2 " in summary
+    subject = subprocess.run(
+        ["git", "log", "-1", "--format=%s"],
+        cwd=root, capture_output=True, text=True, check=True,
+    ).stdout
+    assert subject.startswith("librarian: partial run (interrupted after 2 file(s)")
+    (handle,) = batch_state.load(_cache()).values()
+    assert len(handle.refs) == 3
+
+
+def test_pre_phase_work_is_timed_and_reported_apart_from_the_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum.cli import main
+
+    root, _clock, _client = _run_setup(tmp_path, monkeypatch)
+    # The CLI path reads the default session and config folders under HOME.
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+
+    with caplog.at_level(logging.INFO):
+        assert main(["run", "--path", str(root), "--batch-mode"]) == 0
+
+    messages = [r.getMessage() for r in caplog.records]
+    phases = [m.split()[1] for m in messages if m.startswith("phase ") and " done: " in m]
+    assert phases[:4] == ["startup_checks", "lock_wait", "startup", "preconditions"]
+    assert " pre_deadline_secs=" in _summaries(caplog)[0]
+
+
+def test_bare_stderr_warnings_carry_a_timestamp(capsys: pytest.CaptureFixture[str]) -> None:
+    from athenaeum.answers import _parse_block
+
+    _parse_block("## [2024-01-01] Entity: unrecoverable-4159 (from x)\nnothing here")
+
+    lines = [x for x in capsys.readouterr().err.splitlines() if "[warn]" in x]
+    assert lines and all(x[:4].isdigit() and x[10] == "T" for x in lines)

@@ -61,7 +61,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -89,6 +89,11 @@ KNOBS = ("classify", "write")
 #: Phase a handle is in. ``submitted`` is the only phase this foundation
 #: issue writes; the collect side (a later child of athenaeum#1138) advances it.
 DEFAULT_PHASE = "submitted"
+
+#: Phase of a handle whose results were already read, so their tokens are booked
+#: and the spend reservation is settled (athenaeum#4159). A later collect reads
+#: the results again without booking them a second time.
+COLLECTED_PHASE = "collected"
 
 _TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
@@ -465,6 +470,42 @@ def retire_handle(cache_dir: Path, batch_id: str) -> None:
         _save(cache_dir, handles)
 
 
+def mark_collected(cache_dir: Path, batch_id: str) -> None:
+    """Record that *batch_id*'s results are booked and settled. No-op if absent."""
+    handles = load(cache_dir)
+    handle = handles.get(batch_id)
+    if handle is None or handle.phase == COLLECTED_PHASE:
+        return
+    handles[batch_id] = replace(handle, phase=COLLECTED_PHASE)
+    _save(cache_dir, handles)
+
+
+def drop_refs(cache_dir: Path, batch_id: str, refs: set[str]) -> None:
+    """Narrow *batch_id*'s handle to the refs not in *refs* (athenaeum#4159).
+
+    Everything else on the handle is preserved, including ``submitted_at`` (the
+    retention check reads it). A handle with no ref left is removed.
+    """
+    if not batch_id or not refs:
+        return
+    handles = load(cache_dir)
+    handle = handles.get(batch_id)
+    if handle is None:
+        return
+    kept = {cid: rec for cid, rec in handle.refs.items() if rec.ref not in refs}
+    if len(kept) == len(handle.refs):
+        return
+    if not kept:
+        del handles[batch_id]
+    else:
+        work = handle.work
+        if work is not None and isinstance(work.get("files"), dict):
+            files = {k: v for k, v in work["files"].items() if k not in refs}
+            work = {**work, "files": files}
+        handles[batch_id] = replace(handle, refs=kept, work=work)
+    _save(cache_dir, handles)
+
+
 def leased_refs(cache_dir: Path, *, now: datetime | None = None) -> set[str]:
     """Every :attr:`~athenaeum.models.RawFile.ref` held by a LIVE lease (AC5).
 
@@ -502,14 +543,8 @@ def release_expired_leases(cache_dir: Path, *, now: datetime | None = None) -> l
         if handle.lease_active(at):
             continue
         released.append(batch_id)
-        handles[batch_id] = PendingBatch(
-            batch_id=handle.batch_id,
-            knob=handle.knob,
-            submitted_at=handle.submitted_at,
-            phase=handle.phase,
-            leased_until=None,
-            refs=handle.refs,
-        )
+        # ``replace`` keeps ``work``: a ``write`` handle without it cannot be applied.
+        handles[batch_id] = replace(handle, leased_until=None)
     if released:
         _save(cache_dir, handles)
     return released

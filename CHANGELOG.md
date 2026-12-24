@@ -85,6 +85,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- `athenaeum run --batch-mode` now checks the run deadline between files while applying batch results, not only while waiting for a batch. A trip writes the run summary and exits `75`; results already collected are applied by a later run without being paid for again (athenaeum#4159).
+- A SIGTERM or SIGINT received after the run deadline clock starts now writes a `librarian-run-summary` line with `reason=interrupted` before the run exits `124` (athenaeum#4159).
+- The run log gains `phase startup_checks`, `phase lock_wait` and `phase startup` lines, the summary line gains `pre_deadline_secs=`, and the pending-question warnings on stderr carry a timestamp (athenaeum#4159).
 - **BREAKING:** `storage.as_ref(store, ref)` takes only a `Ref`; a path raises `TypeError` naming the replacement (athenaeum#3919). Name store content with `store.<namespace>.ref(name)`, or copy a file named by its path into the undo area with `storage.put_undo_for_path` and find its entries with `storage.find_undo_for_path`.
 - **BREAKING:** the transitional store-argument seam is smaller (athenaeum#3919). `athenaeum.storage` no longer exports `merge_legacy`, `legacy_path` or the `LegacyKnowledgeRoot` / `LegacyWikiRoot` / `LegacyRawRoot` keyword types: no function takes a legacy keyword any more. Pass the store, or resolve a path with `storage.resolve_store_arg(<path>, <kind>)`, and read a folder with `StorageFacade.directory()`.
 - **BREAKING:** public functions that took a path for store content now take a store, a view or a resolved store (athenaeum#3919):
@@ -143,6 +146,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- A batch run stopped part-way through applying results no longer discards them, and counts the files it finished (athenaeum#4159).
+- Releasing an expired pending-batch lease no longer drops the context a tier-3 batch needs to be applied (athenaeum#4159).
+- Files applied from an earlier run's batch are no longer left out of a batch run's totals when it also processes new files (athenaeum#4159).
 - The push guard no longer refuses a push because an unpushed commit only deletes a held path; a deletion sends no content to the remote, so a retired raw file that is back on disk unscreened no longer blocks every later push. A commit that adds or changes a held path is still refused, even when a later commit deletes it (athenaeum#4134).
 - `storage.facade_for` no longer raises `TypeError` for a configuration whose mapping keys mix types (YAML reads keys such as `yes` or `1` as non-strings); its retained-store fingerprint now keeps such keys apart from their string spellings (athenaeum#3919).
 - The librarian's wiki-page dedup pass now has its own time limit, `librarian.wiki_dedup_runtime_share` (default `0.25` of `max_runtime`, counted from the start of that pass), so a large dedup backlog can no longer use the whole run and leave the entity and auto-memory phases skipped every night; the run summary reports `reason=phase-limit` for wiki-dedup when this limit stopped it, and `reason=deadline` only when the run deadline did (athenaeum#4135).
