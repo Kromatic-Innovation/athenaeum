@@ -7114,6 +7114,10 @@ class RunContext:
     #: athenaeum#4159: batch results were still being applied when a deadline
     #: (run or entity share) stopped them between files.
     batch_deadline_tripped: bool = False
+    #: athenaeum#4159: how many failed / in-flight refs the collect phase added.
+    #: They are not in this run's window, so they are not subtracted from it.
+    collect_failed: int = 0
+    collect_in_flight: int = 0
     #: athenaeum#4159: True while a delivered signal should commit partial work
     #: (the entity phase, including the pending-batch collect).
     interrupt_commit: bool = False
@@ -11032,6 +11036,8 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.batch_reconciliation = dict(outcome.reconciliation)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
+    ctx.collect_failed = len(outcome.failed_refs)
+    ctx.collect_in_flight = len(outcome.in_flight_refs)
     if outcome.collected_refs or outcome.in_flight_refs or outcome.failed_refs:
         log.info(
             "Collected %d pending batch handle(s): %d file(s) applied, %d still "
@@ -12527,10 +12533,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     rebuild_index(_rwiki.store, config=ctx.config, location=_rwiki.location)
 
                 if not ctx.dry_run:
-                    _held = set(ctx.deferred_refs) | set(ctx.in_flight_refs)
-                    _processed_n = sum(getattr(r, "ref", None) not in _held for r in ctx.raw_files) + len(
-                        ctx.collected_refs
-                    )
+                    _processed_n = max(
+                        0,
+                        len(ctx.raw_files)
+                        - len(ctx.deferred_refs)
+                        - (len(ctx.in_flight_refs) - ctx.collect_in_flight),
+                    ) + len(ctx.collected_refs)
                     msg = (
                         f"librarian: processed {_processed_n} file(s) "
                         f"({ctx.total_created}C {ctx.total_updated}U "
@@ -14094,17 +14102,13 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # drained would over-report throughput to the athenaeum#470 backlog-drain advisor
     # and make the next run's re-discovery of the same files look like new
     # intake.
-    # athenaeum#4159: by ref, because the collect phase adds failed / in-flight
-    # refs that are not in this run's own window.
-    _unfinished = (
-        set(ctx.deferred_refs) | set(ctx.failed_files) | set(ctx.in_flight_refs)
-    )
-    ctx.files_processed_count = (
-        # Only the window's length matters for an entry carrying no ``ref``.
-        sum(getattr(r, "ref", None) not in _unfinished for r in ctx.raw_files)
-        + len(ctx.collected_refs)
-        + ctx.auto_memory_drained_count
-    )
+    ctx.files_processed_count = max(
+        0,
+        len(ctx.raw_files)
+        - len(ctx.deferred_refs)
+        - (len(ctx.failed_files) - ctx.collect_failed)
+        - (len(ctx.in_flight_refs) - ctx.collect_in_flight),
+    ) + len(ctx.collected_refs) + ctx.auto_memory_drained_count
 
     # Issue athenaeum#1283: evaluate the athenaeum#1135 zero-progress-refusal
     # predicate ONCE, here — ``entity_exit_reason`` and ``files_processed_count``
