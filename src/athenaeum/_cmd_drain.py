@@ -119,6 +119,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
         content_reader_for,
         facade_for,
         load_config,
+        location_of,
         resolve_store_arg,
     )
 
@@ -157,6 +158,16 @@ def cmd_drain(args: argparse.Namespace) -> int:
     if err:
         print(f"error: {err}", file=sys.stderr)
         return 1
+
+    # athenaeum#3919: a --wiki-root names a location of the knowledge store: its wiki/
+    # folder or a surface root. Any other folder is refused before anything is spent.
+    wiki_location: str | None = None
+    if wiki_root != knowledge_root / "wiki":
+        try:
+            wiki_location = location_of(facade_for(knowledge_root, config), wiki_root, "wiki")
+        except TypeError as exc:
+            print(f"error: `drain` --wiki-root: {exc}", file=sys.stderr)
+            return 1
 
     # Backlog + up-front cost estimate.
     # athenaeum#3919: the store's own raw namespace when --raw-root is the default one.
@@ -226,16 +237,13 @@ def cmd_drain(args: argparse.Namespace) -> int:
             return 1
 
     knowledge_store = facade_for(knowledge_root)
-    # athenaeum#3919: the raw intake and wiki are the knowledge store's own unless a
-    # --raw-root / --wiki-root names another location; that is resolved once, here.
+    # athenaeum#3919: the raw intake and wiki are the knowledge store's own; a --raw-root
+    # names another raw location (resolved once, here) and a --wiki-root names one of the
+    # store's wiki locations (resolved above).
     if raw_is_default:
         raw_store, raw_location = knowledge_store, None
     else:
         raw_store, raw_location = backlog_store, backlog_location
-    if wiki_root == knowledge_root / "wiki":
-        wiki_store, wiki_location = knowledge_store, None
-    else:
-        wiki_store, wiki_location = resolve_store_arg(wiki_root, "wiki_root")
     lock = _acquire_or_exit(knowledge_store, args, config)
     if isinstance(lock, int):
         return lock
@@ -244,7 +252,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
             store=knowledge_store,
             raw_store=raw_store,
             raw_location=raw_location,
-            wiki_store=wiki_store,
+            wiki_store=knowledge_store,
             wiki_location=wiki_location,
             max_usd=args.max_usd,
             max_files=args.max_files,

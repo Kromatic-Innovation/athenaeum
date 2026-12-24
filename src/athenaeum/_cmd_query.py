@@ -1148,14 +1148,10 @@ def cmd_query_topics(args: argparse.Namespace) -> int:
         else None
     )
     config = load_config(knowledge_root)
-    # Issue athenaeum#980 AC4: resolve the spend ledger behind the seam. Mirrors
-    # load_config's own "None falls back to ~/knowledge" default (this
-    # module's config.py DEFAULT_KNOWLEDGE_ROOT).
-    wiki_root = (knowledge_root or DEFAULT_KNOWLEDGE_ROOT.expanduser()) / "wiki"
-    wiki_store = storage.resolve_store_arg(wiki_root, "wiki_root").store
-    for topic in extract_topics(
-        args.prompt, timeout=args.timeout, config=config, store=wiki_store
-    ):
+    # athenaeum#3919: no store is handed on. The spend ledger is
+    # ``<cache_dir>/spend.jsonl`` with or without one (athenaeum#1601), so a store made
+    # from ``<root>/wiki`` changed nothing, and this per-prompt hook path opens none.
+    for topic in extract_topics(args.prompt, timeout=args.timeout, config=config):
         print(topic)
     return 0
 

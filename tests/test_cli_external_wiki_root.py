@@ -151,3 +151,42 @@ def test_wiki_root_alone_is_refused_for_repair_and_dedupe(
     assert main(argv) == 1
     assert "--wiki-root needs --knowledge-root" in capsys.readouterr().err
     assert not (outside.parent / "athenaeum.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    "command,want_rc,message",
+    [
+        ("drain", 1, "is not the wiki/ folder of the store"),
+        ("dedupe-persons", 1, "is not a store's wiki/ folder"),
+        ("surface-divergence", 2, "wiki surface is not a wiki root"),
+    ],
+)
+def test_wiki_root_inside_the_root_but_no_location_of_its_store_is_refused(
+    command: str,
+    want_rc: int,
+    message: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``<root>/mywiki`` passes the inside check, but it is neither the store's ``wiki/``
+    nor a surface root, and no store is made over a bare folder any more (athenaeum#3919):
+    the command refuses it before any work, naming the folder."""
+    from athenaeum.surface_divergence import EXIT_SURFACE_UNREADABLE
+
+    if command == "surface-divergence":
+        want_rc = EXIT_SURFACE_UNREADABLE
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")  # drain's first guard
+    root, wiki, _outside = _layout(tmp_path)
+    mywiki = root / "mywiki"
+    mywiki.mkdir()
+    before = _snapshot(wiki, mywiki)
+
+    rc = main(_argv(command, root, mywiki))
+
+    err = capsys.readouterr().err
+    assert rc == want_rc, err
+    assert message in err
+    assert "mywiki" in err
+    assert _MESSAGE not in err
+    assert _snapshot(wiki, mywiki) == before

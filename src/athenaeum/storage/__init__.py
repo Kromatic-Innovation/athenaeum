@@ -262,6 +262,7 @@ __all__ = [
     "append_file",
     "dir_view",
     "facade_for",
+    "location_of",
     "as_store",
     "as_ref",
     "Resolved",
@@ -483,6 +484,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
         ("athenaeum.storage.undo", ""),
     ),
     "facade_for": ("athenaeum.storage.facade", "facade_for"),
+    "location_of": ("athenaeum.storage.facade", "location_of"),
     "as_ref": ("athenaeum.storage.facade", "as_ref"),
     # athenaeum#3940: the transitional store-argument seam.
     **dict.fromkeys(

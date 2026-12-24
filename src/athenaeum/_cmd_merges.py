@@ -459,7 +459,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         a, b = conflict
         from athenaeum.prior_rulings import rejection_still_binds
 
-        binding_res = storage.resolve_store_arg(wiki_root, "wiki_root")
+        binding_res = _wiki_view()
         if rejection_still_binds(
             binding_res.store,
             a.name,
