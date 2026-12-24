@@ -142,6 +142,7 @@ def t1_screen_rejects_merge_proposal(
     """
     if tombstoned_sources(member_paths):
         # athenaeum#4154: dropped before any screen or audit sample.
+        get_t1_census().record_unscreened("tombstoned-source-dropped")
         log.info("resolutions: cluster %s names a tombstoned page; dropped", cluster_id)
         return True
 

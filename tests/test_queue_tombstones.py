@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -18,12 +20,13 @@ from athenaeum.calibration import sample_tier_decision
 from athenaeum.cli import main
 from athenaeum.comparator import page_from_text, record_comparison
 from athenaeum.decision_digest import queue_digest
-from athenaeum.decisions import list_pending_decisions
+from athenaeum.decisions import list_pending_decisions, list_pending_decisions_page
 from athenaeum.librarian import _run_finalize_phase
 from athenaeum.pending_merges import write_pending_merge
 from athenaeum.queue_tombstones import retire_tombstoned_items
 from athenaeum.reasoning_screens import t1_screen_rejects_merge_proposal
-from athenaeum.storage import RunLock
+from athenaeum.storage import RunLock, dir_view
+from athenaeum.t1_census import get_t1_census, reset_t1_census
 from athenaeum.verdict_effects import _queue, parse_coordinate_batch_members, queue_coordinate_batch
 from tests.conftest import init_git_repo
 from tests.store_support import open_test_store
@@ -167,7 +170,7 @@ def test_reason_follows_a_fold_chain(root: Path) -> None:
 )
 def test_which_pairs_are_settled(root: Path, a: str, b: str, retired: bool) -> None:
     _ask(root, a, b)
-    result = retire_tombstoned_items(root / "wiki", apply=True)
+    result = retire_tombstoned_items(dir_view(root / "wiki"), apply=True)
     assert bool(result.retired) is retired
     assert len(_pending(root)) == (0 if retired else 1)
 
@@ -175,7 +178,7 @@ def test_which_pairs_are_settled(root: Path, a: str, b: str, retired: bool) -> N
 def test_id_shared_with_a_live_page_is_not_a_tombstone(root: Path) -> None:
     _page(root, "Gone A")  # slugs to gone-a, and is live
     _ask(root, "gone-a", "live-a")
-    assert retire_tombstoned_items(root / "wiki").retired == []
+    assert retire_tombstoned_items(dir_view(root / "wiki")).retired == []
 
 
 def test_dry_run_lists_and_writes_nothing(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -196,7 +199,7 @@ def test_answered_block_is_left_for_ingest(root: Path) -> None:
     _ask(root, "gone-a", "live-a")
     path = root / "wiki" / "_pending_questions.md"
     resolve_by_id(path, _pending(root)[0].id, "approve")
-    assert retire_tombstoned_items(root / "wiki", apply=True).retired == []
+    assert retire_tombstoned_items(dir_view(root / "wiki"), apply=True).retired == []
 
 
 def test_list_and_digest_hide_items_with_no_live_pair(root: Path) -> None:
@@ -360,7 +363,9 @@ def test_nightly_finalize_retires_and_counts_by_type(
         for r in caplog.records
         if r.getMessage().startswith("librarian-run-summary")
     )
-    assert "queue-retire secs=0.000 coordinate=1 fold=1 question=0 coordinate_pairs=0" in summary
+    assert re.search(
+        r"queue-retire secs=\d+\.\d+ coordinate=1 fold=1 question=0 coordinate_pairs=0", summary
+    )
 
 
 def test_unfolded_pair_is_compared_again(root: Path) -> None:
@@ -400,3 +405,163 @@ def test_retiring_a_canonical_withdraws_items_naming_pages_folded_into_it(root: 
         == 0
     )
     assert _pending(root) == []
+
+
+# A retired page beside a live one: the operator's answer still counts.
+
+
+def _fold_answer(root: Path, a: str, b: str, answer: str) -> IngestAnswersReport:
+    _ask(root, a, b)
+    pending = root / "wiki" / "_pending_questions.md"
+    resolve_by_id(pending, _pending(root)[-1].id, answer)
+    (root / "raw").mkdir(exist_ok=True)
+    store = open_test_store(root)
+    report = IngestAnswersReport()
+    ingest_answers(
+        pending,
+        store,
+        report=report,
+        fold_applier=lambda pq: _resolve_fold_question(pq, store, config=None),
+    )
+    return report
+
+
+@pytest.mark.parametrize(("a", "b"), [("old-a", "live-a"), ("live-a", "old-a")])
+def test_rejecting_a_retired_and_live_pair_records_the_rejection(
+    root: Path, a: str, b: str
+) -> None:
+    init_git_repo(root / "wiki")
+
+    report = _fold_answer(root, a, b, "reject")
+
+    assert report.folds_rejected == 1
+    text = (root / "wiki" / "live-a.md").read_text(encoding="utf-8")
+    assert "merge_rejected_with" in text and "old-a" in text
+
+
+def test_approving_a_retired_and_live_pair_is_held(root: Path) -> None:
+    init_git_repo(root / "wiki")
+    before = {p.name: p.read_bytes() for p in (root / "wiki").glob("[!_]*.md")}
+
+    report = _fold_answer(root, "old-a", "live-a", "approve")
+
+    assert (report.folds_applied, report.folds_refused) == (0, 0)
+    pending = (root / "wiki" / "_pending_questions.md").read_text(encoding="utf-8")
+    assert "comparator:old-a+live-a" in pending and "athenaeum retire --restore" in pending
+    assert {p.name: p.read_bytes() for p in (root / "wiki").glob("[!_]*.md")} == before
+
+
+@pytest.mark.parametrize("value", ["2024", "[x]", "true"])
+def test_a_non_string_folded_into_is_not_a_fold(root: Path, value: str) -> None:
+    _page(root, "odd", folded_into=value)
+    _ask(root, "odd", "live-a")
+
+    assert retire_tombstoned_items(dir_view(root / "wiki"), apply=True).retired == []
+    assert len(_pending(root)) == 1
+
+
+def test_a_sweep_killed_before_the_rewrite_finishes_on_the_next_run(root: Path) -> None:
+    _ask(root, "gone-a", "live-a")
+
+    def killed(_result: object) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        retire_tombstoned_items(dir_view(root / "wiki"), apply=True, before_rewrite=killed)
+    assert len(_pending(root)) == 1
+    assert _archive(root).count("**Retired**:") == 1
+
+    retire_tombstoned_items(dir_view(root / "wiki"), apply=True)
+
+    assert _pending(root) == []
+    assert _archive(root).count("**Retired**:") == 1
+
+
+@pytest.mark.parametrize("as_json", [True, False])
+def test_revalidate_with_the_lock_held_changes_nothing(
+    root: Path, capsys: pytest.CaptureFixture[str], as_json: bool
+) -> None:
+    _ask(root, "gone-a", "live-a")
+    merges = root / "wiki" / "_pending_merges.md"
+    write_pending_merge(
+        merges,
+        merge_target_name="canon-z",
+        sources=[str(root / "wiki" / "live-b.md"), str(root / "wiki" / "live-c.md")],
+        rationale="r",
+        draft_merged_body="b",
+        confidence=1.0,
+    )
+    _folded(root, "live-b", "canon-x")  # makes the proposal stale
+    before = {p.name: p.read_bytes() for p in (root / "wiki").glob("_*.md")}
+    capsys.readouterr()
+
+    with RunLock(root):
+        assert _revalidate(root, "--apply", *(["--json"] if as_json else [])) == 75
+
+    out = capsys.readouterr().out
+    assert {p.name: p.read_bytes() for p in (root / "wiki").glob("_*.md")} == before
+    if as_json:
+        payload = json.loads(out)
+        assert payload["applied"] is False and payload["done"] == []
+        assert len(payload["not_done"]["items"]) == 1
+        assert len(payload["not_done"]["merge_proposals"]) == 1
+    else:
+        assert "Nothing was changed" in out
+
+
+def test_hidden_items_are_counted(root: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _ask(root, "gone-a", "live-a")
+    _ask(root, "live-a", "live-b")
+    store = open_test_store(root)
+
+    assert queue_digest(store)["hidden_total"] == 1
+    assert list_pending_decisions_page(store)["hidden_total"] == 1
+    capsys.readouterr()
+    assert main(["decisions", "list", "--json", "--path", str(root)]) == 0
+    captured = capsys.readouterr()
+    assert len(json.loads(captured.out)) == 1
+    assert "1 item(s) not listed" in captured.err
+
+
+def test_the_dropped_screen_is_censused_apart_from_a_model_reject(root: Path) -> None:
+    reset_t1_census()
+    test_screen_drops_a_tombstoned_proposal_without_screening(root)
+    census = get_t1_census()
+    assert census.screened == 0
+    assert census.unscreened_by_reason == {"tombstoned-source-dropped": 1}
+
+
+def test_qualified_name_scan_counts_only_written_proposals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import name_structure, pending_merges
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    for name, body in (("Widget", "short"), ("Widget (beta)", "short too")):
+        slug = name.lower().replace(" ", "-").replace("(", "").replace(")", "")
+        (wiki / f"{slug}.md").write_text(
+            f"---\nname: {name}\ntype: concept\n---\n{body}\n", encoding="utf-8"
+        )
+    store = open_test_store(tmp_path)
+    assert name_structure.propose_qualified_name_merges(store)["queued"] == 1
+    monkeypatch.setattr(pending_merges, "write_pending_merge", lambda *a, **k: "")
+    assert name_structure.propose_qualified_name_merges(store)["queued"] == 0
+
+
+def test_nightly_dry_run_reports_what_it_would_retire(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    ctx = _finalize_ctx(tmp_path)
+    ctx.wiki_root.mkdir(exist_ok=True)
+    root = ctx.knowledge_root
+    _page(root, "live-a")
+    _folded(root, "gone-a", "live-a")
+    _ask(root, "gone-a", "live-a")
+    ctx.dry_run = True
+    caplog.set_level("INFO", logger="athenaeum")
+
+    _run_finalize_phase(ctx)
+
+    assert len(_pending(root)) == 1
+    assert "would retire queue items for tombstoned pages: coordinate=0, fold=1" in caplog.text

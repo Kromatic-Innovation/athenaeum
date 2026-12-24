@@ -145,6 +145,7 @@ def test_count_empty(tmp_path: Path) -> None:
         "confirmations": 0,
         "oldest": None,
         "oldest_age_days": None,
+        "hidden": 0,
     }
 
 

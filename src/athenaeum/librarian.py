@@ -14225,21 +14225,48 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # athenaeum#4154: after this run's folds, retire the coordinate items and
     # comparator questions that now name a tombstone (the page state alone
     # settles each one). Before the notifier and the push, which both see it.
-    if not ctx.dry_run:
-        try:
-            from athenaeum.queue_tombstones import reopen_pairs, retire_tombstoned_items
+    try:
+        from athenaeum.queue_tombstones import reopen_pairs, retire_tombstoned_items
 
-            _swept = retire_tombstoned_items(ctx.wiki_root, apply=True)
-            ctx.run_profile.append(
-                ("queue-retire", 0.0, {**_swept.counts(), "reason": "completed"})
+        _swept_start = time.monotonic()
+        if ctx.dry_run:
+            _would = retire_tombstoned_items(_storage.dir_view(ctx.wiki_root)).counts()
+            log.info(
+                "dry run: would retire queue items for tombstoned pages: %s",
+                ", ".join(f"{k}={v}" for k, v in _would.items()),
             )
+        else:
+            _reopen = None
+            if ctx.lock is not None:
+                _swept_wiki = _wiki_res(ctx)
+                _reopen = functools.partial(
+                    reopen_pairs,
+                    _swept_wiki.store,
+                    lock=ctx.lock,
+                    location=_swept_wiki.location,
+                )
+            _swept = retire_tombstoned_items(
+                _storage.dir_view(ctx.wiki_root), apply=True, before_rewrite=_reopen
+            )
+            if _swept.retired or _swept.trimmed:
+                ctx.run_profile.append(
+                    (
+                        "queue-retire",
+                        time.monotonic() - _swept_start,
+                        {**_swept.counts(), "reason": "completed"},
+                    )
+                )
             if _swept.applied:
-                _swept_store = open_store(ctx.config, ctx.knowledge_root)
-                if ctx.lock is not None:
-                    reopen_pairs(_knowledge_store(ctx), _swept, lock=ctx.lock)
-                _swept_store.snapshot("librarian: retire queue items for tombstoned pages")
-        except Exception as exc:  # noqa: BLE001 — a sweep must never break a run
-            log.warning("tombstoned queue-item sweep failed (non-fatal): %s", exc)
+                if _reopen is None:
+                    log.info(
+                        "queue-retire: no run lock, so the retired pairs' verdicts "
+                        "were not marked stale"
+                    )
+                open_store(ctx.config, ctx.knowledge_root).snapshot(
+                    "librarian: retire queue items for tombstoned pages"
+                )
+    except Exception as exc:  # noqa: BLE001 — a sweep must never break a run
+        log.warning("tombstoned queue-item sweep failed (non-fatal): %s", exc)
 
     # Issue athenaeum#2533: optional decision-queue push (per-user command
     # notifier; off unless the user's notify config opts in). After every

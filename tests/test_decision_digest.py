@@ -24,6 +24,7 @@ SHAPE_KEYS = {
     "generated_at",
     "pending_total",
     "held_total",
+    "hidden_total",
     "unanswerable_total",
     "by_type",
     "by_routing",

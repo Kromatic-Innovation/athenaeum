@@ -279,7 +279,7 @@ def _pending_items(
     names = {n for p in retired for n in _names_of(p)}
     closable: list[tuple[str, str]] = []
     left: list[str] = []
-    states = PageStates(wiki_dir, retiring=ids)
+    states = PageStates(storage.dir_view(path.parent), retiring=ids)
     for pq in parse_pending_questions(path):
         if pq.answered:
             continue
@@ -475,7 +475,7 @@ def apply_tombstone_retirement(
         else set()
     )
     moved = withdraw_items(
-        wiki_dir,
+        storage.dir_view(wiki_dir),
         {i: f"withdrawn: {why}; retired: {reason}" for i, why in closable if i in pair_ids},
     )
     report.withdrawn_items.extend(moved)

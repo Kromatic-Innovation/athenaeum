@@ -81,7 +81,9 @@ from athenaeum.provenance import read_merge_provenance
 from athenaeum.storage import BackendKeyError, facade_for, load_config, local
 
 if TYPE_CHECKING:
-    from athenaeum.storage import StorageFacade
+    from athenaeum.pending_merges import RevalidationResult
+    from athenaeum.queue_tombstones import QueueRetirementResult
+    from athenaeum.storage import RunLock, StorageFacade
 
 #: Same shape as ``models._FM_RE``, re-declared rather than imported per the
 #: established convention in ``memory_class_backfill`` / ``page_description`` /
@@ -726,6 +728,26 @@ def _cmd_revoke_merge_rejection(args: argparse.Namespace) -> int:
     return 0
 
 
+def _report_revalidate_locked(
+    args: argparse.Namespace, merges: "RevalidationResult", queue: "QueueRetirementResult"
+) -> None:
+    """Say what a locked-out ``revalidate --apply`` left undone: all of it."""
+    proposals = [r.id for r in merges.retired] + [s.id for s in merges.satisfied]
+    pending = {
+        "merge_proposals": proposals,
+        "items": [i.id for i in (*queue.retired, *queue.trimmed)],
+    }
+    if args.json:
+        payload = {"applied": False, "error": "lock_held", "done": [], "not_done": pending}
+        sys.stdout.write(json.dumps(payload) + "\n")
+        return
+    print(
+        f"Nothing was changed: the run lock is held. Not done: "
+        f"{len(pending['merge_proposals'])} merge proposal(s), "
+        f"{len(pending['items'])} queue item(s)."
+    )
+
+
 def _cmd_revalidate(args: argparse.Namespace) -> int:
     """``athenaeum decisions revalidate [--apply]`` — issue athenaeum#481.
 
@@ -742,19 +764,32 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
     config = load_config(knowledge_root)
     apply = getattr(args, "apply", False)
 
-    result = revalidate_pending_merges(merges_path, config=config, apply=apply)
+    wiki = storage.dir_view(knowledge_root / "wiki")
     # athenaeum#4154: the same question for coordinate batches and
     # comparator-raised questions.
-    queue = retire_tombstoned_items(knowledge_root / "wiki")
+    queue = retire_tombstoned_items(wiki)
+    lock: "RunLock | None" = None
     if apply and (queue.retired or queue.trimmed):
+        # Taken before anything is written, so a held lock leaves nothing half done.
         opened = storage.facade_for(knowledge_root)
-        lock = _acquire_or_exit(opened, args, config)
-        if isinstance(lock, int):
-            return lock
-        try:
-            queue = retire_tombstoned_items(knowledge_root / "wiki", apply=True)
-            reopen_pairs(opened, queue, lock=lock)
-        finally:
+        acquired = _acquire_or_exit(opened, args, config)
+        if isinstance(acquired, int):
+            _report_revalidate_locked(
+                args, revalidate_pending_merges(merges_path, config=config), queue
+            )
+            return acquired
+        lock = acquired
+    try:
+        result = revalidate_pending_merges(merges_path, config=config, apply=apply)
+        if lock is not None:
+            held = lock
+            queue = retire_tombstoned_items(
+                wiki,
+                apply=True,
+                before_rewrite=lambda r: reopen_pairs(opened, r, lock=held),
+            )
+    finally:
+        if lock is not None:
             lock.release()
 
     if args.json:
@@ -1276,7 +1311,8 @@ def _add_revalidate_subparser(sub: argparse._SubParsersAction) -> argparse.Argum
         help=(
             "Re-validate existing unresolved merge proposals against the CURRENT suppression gate "
             "and archive stale ones, and retire coordinate items and comparator questions that "
-            "name a tombstone. Dry-run by default; pass --apply to write."
+            "name a tombstone. Dry-run by default; pass --apply to write. With queue items to "
+            "retire, --apply exits 75 and changes nothing while another run holds the lock."
         ),
     )
     add_path_json_args(revalidate_p)

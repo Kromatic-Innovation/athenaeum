@@ -139,6 +139,16 @@ settled pairs. Unfolding a page does not restore a retired item; the comparator
 raises the pair again if it still applies. No merge proposal is written,
 screened or sampled for audit when one of its sources is a tombstone.
 
+Items left out are counted: `hidden_total` in `queue_digest` and
+`list_pending_decisions`, `hidden` in `decisions count --json`, and a line on
+stderr from `decisions list`. A fold question about one `retired` page and one
+live page can be rejected, which records `merge_rejected_with:`; approving it is
+held until the page is restored. There is no command to restore a retired queue
+item.
+
+`decisions revalidate --apply` takes the run lock when there are queue items to
+retire. If another run holds it, the command exits 75 and changes nothing.
+
 ## I want to work through the merge-proposal queue
 
 `athenaeum decisions` carries every mode the removed `athenaeum merges`

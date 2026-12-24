@@ -1309,8 +1309,11 @@ def list_pending_decisions(
     include_sensitive: bool = False,
     vault_read_allowed: Callable[[str], bool] | None = None,
     location: str | None = None,
+    stats: dict[str, int] | None = None,
 ) -> list[dict]:
     """Unified list of pending questions + merges, oldest first.
+
+    *stats*, when given, receives ``hidden_total`` (athenaeum#4154).
 
     Issue athenaeum#3180: a field-correction block whose field is kept in a vault
     carries a reference, not the value. With *include_sensitive* the item shows
@@ -1372,6 +1375,7 @@ def list_pending_decisions(
         raise TypeError("a store is required (athenaeum#3940)")
     page = _list_pending_decisions_unresolved(
         store,
+        stats=stats,
         location=location,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
@@ -1414,6 +1418,7 @@ def _list_pending_decisions_unresolved(
     max_item_context_tokens: int,
     offset: int,
     limit: int | None,
+    stats: dict[str, int] | None = None,
 ) -> list[dict]:
     """:func:`list_pending_decisions` before its field-correction references are resolved."""
     if store is None:
@@ -1423,6 +1428,7 @@ def _list_pending_decisions_unresolved(
         location=location,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
+        stats=stats,
     )
     # Issue athenaeum#717: framing is applied to the WHOLE union, at the one
     # point every item passes through, so no item can enter the queue unframed
@@ -1523,6 +1529,7 @@ def collect_unframed_decisions(
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
     location: str | None = None,
+    stats: dict[str, int] | None = None,
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, unsorted.
 
@@ -1566,7 +1573,11 @@ def collect_unframed_decisions(
 
     # athenaeum#4154: an item whose every pair names a page that is no longer
     # live is never listed, whether or not a sweep has archived it yet.
-    hidden = hidden_item_ids(wiki_root, names=resolver._page_names())
+    hidden = hidden_item_ids(storage.dir_view(wiki_root), names=resolver._page_names())
+    if stats is not None:
+        stats["hidden_total"] = sum(
+            1 for r in migrated if r.get("disposition") == "pending" and r.get("id") in hidden
+        )
     decisions: list[dict] = []
     for rec in migrated:
         if rec.get("disposition") != "pending" or rec.get("id") in hidden:
@@ -1727,6 +1738,7 @@ def list_pending_decisions_page(
             "offset": <int>,      # the clamped offset actually applied
             "limit": <int|None>,  # the effective limit actually applied
             "next_offset": <int|None>,  # offset for the next page, or None
+            "hidden_total": <int>,  # items not listed because no pair is live
         }
 
     ``next_offset`` is ``offset + len(items)`` when more items remain past
@@ -1747,8 +1759,10 @@ def list_pending_decisions_page(
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
+    stats: dict[str, int] = {}
     all_decisions = _list_pending_decisions_unresolved(
         store,
+        stats=stats,
         location=location,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
@@ -1757,6 +1771,7 @@ def list_pending_decisions_page(
         limit=None,
     )
     envelope = paginate(all_decisions, offset=offset, limit=limit)
+    envelope["hidden_total"] = stats.get("hidden_total", 0)
     _resolve_value_refs(
         envelope["items"],
         store,

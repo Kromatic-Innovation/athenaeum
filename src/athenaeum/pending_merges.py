@@ -171,7 +171,7 @@ from athenaeum.store_boundary import (
     extra_surface_roots,
     locator_for,
 )
-from athenaeum.tombstone_sources import tombstoned_sources
+from athenaeum.tombstone_sources import sources_are_settled, tombstoned_sources
 
 log = logging.getLogger(__name__)
 
@@ -1585,6 +1585,7 @@ def write_pending_merge(
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
     store: storage.StorageFacade | None = _MISSING,
+    for_rejection: bool = False,
 ) -> str:
     """Append one merge-proposal block to ``_pending_merges.md``.
 
@@ -1646,7 +1647,9 @@ def write_pending_merge(
     time. ``create-merged`` is unaffected (nothing exists to overwrite).
     """
     dead = tombstoned_sources(sources)
-    if dead:
+    # athenaeum#4154: a rejection of a retired+live pair is still recorded (retirement
+    # is reversible), so the block carrying it is written unless the pair is settled.
+    if dead and not (for_rejection and not sources_are_settled(sources)):
         # athenaeum#4154: there is nothing left to merge, so nothing is queued.
         log.info("pending_merges: not proposing, tombstoned source(s): %s", ", ".join(dead))
         return ""

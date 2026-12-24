@@ -348,6 +348,7 @@ def sample_tier_decision(
     if verdict not in _WATCHED_VERDICT.get(tier, frozenset()):
         return None
     if sources and tombstoned_sources(sources):
+        log.info("audit sample skipped for %s: a source is a tombstone", proposal_id)
         return None  # athenaeum#4154: nothing for a reviewer to confirm
     if tier == "T1":
         rate = resolve_audit_sample_rate_t1_rejects(config)

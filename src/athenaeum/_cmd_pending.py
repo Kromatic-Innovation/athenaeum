@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Literal
 from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.tombstone_sources import tombstoned_sources
+from athenaeum.tombstone_sources import sources_are_settled, tombstoned_sources
 
 if TYPE_CHECKING:
     from athenaeum.answers import PendingQuestion
@@ -316,9 +316,15 @@ def _resolve_fold_question(
             missing = id_a if path_a is None else id_b
             return "held", f"fold page {missing!r} not found under {wiki_dir}"
 
-        if tombstoned_sources([str(path_a), str(path_b)]):
+        pair_paths = [str(path_a), str(path_b)]
+        if sources_are_settled(pair_paths):
             # athenaeum#4154: neither answer writes anything for such a pair.
-            return "refused", "a page of this pair is already a tombstone; nothing to fold"
+            return "refused", "this pair is already folded or retired; nothing to fold"
+        if answer_token == "ratify" and tombstoned_sources(pair_paths):
+            return "held", (
+                "approve refused while a page of this pair is retired; restore it "
+                "with `athenaeum retire --restore`, or answer reject"
+            )
 
         match = _FOLD_CANONICAL_RE.search(pq.description)
         canonical_id = match.group("id") if match else id_a
@@ -412,6 +418,7 @@ def _resolve_fold_question(
                 draft_merged_body=_read_page_text(canonical_path),
                 confidence=1.0,
                 store=_wiki_store_of(res),
+                for_rejection=answer_token != "ratify",
             )
         except ValueError as exc:
             return "held", f"could not queue fold proposal: {exc}"

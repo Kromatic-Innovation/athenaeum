@@ -715,8 +715,10 @@ def cmd_decisions(args: argparse.Namespace) -> int:
     config = load_config(_resolve_knowledge_root(args))
     max_sources_per_merge = resolve_decisions_max_sources_per_merge(config)
     max_item_context_tokens = resolve_decisions_max_item_context_tokens(config)
+    stats: dict[str, int] = {}
     decisions = list_pending_decisions(
         store,
+        stats=stats,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
@@ -740,6 +742,7 @@ def cmd_decisions(args: argparse.Namespace) -> int:
                         "confirmations": confirmations,
                         "oldest": oldest,
                         "oldest_age_days": oldest_age,
+                        "hidden": stats.get("hidden_total", 0),
                     }
                 )
                 + "\n"
@@ -780,6 +783,15 @@ def cmd_decisions(args: argparse.Namespace) -> int:
             "[warn] duplicate decision id(s) in queue, athenaeum#2517 "
             "(two pending items share one id -- an answer keyed on it "
             f"resolves only one of them): {', '.join(dup_ids)}",
+            file=sys.stderr,
+        )
+
+    # athenaeum#4154: ``list --json`` is a bare array, so the count of items left
+    # out goes to stderr beside it.
+    if stats.get("hidden_total"):
+        print(
+            f"{stats['hidden_total']} item(s) not listed: their pages are folded or "
+            "retired (`athenaeum decisions revalidate --apply` archives them)",
             file=sys.stderr,
         )
 

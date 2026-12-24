@@ -32,8 +32,9 @@ from athenaeum import storage
 from athenaeum.answers import PendingQuestion, _parse_block, _split_blocks
 from athenaeum.clock import now_iso
 from athenaeum.models import is_tombstone, parse_frontmatter, slugify, tombstone_target
+from athenaeum.storage import DirView, RunLock
 from athenaeum.storage.local import LocalRefusal
-from athenaeum.storage.runlock import RunLock
+from athenaeum.tombstone_sources import is_folded
 from athenaeum.verdict_effects import parse_coordinate_batch_members
 from athenaeum.verdicts import mark_pairs_stale, page_id_for_path
 
@@ -61,7 +62,7 @@ class PageStates:
 
     def __init__(
         self,
-        wiki_dir: Path,
+        wiki: DirView,
         *,
         names: Iterable[str] | None = None,
         retiring: Collection[str] = (),
@@ -69,7 +70,7 @@ class PageStates:
         """*names* is the wiki's page filenames when the caller already listed
         them (athenaeum#4162). *retiring* holds ids about to be retired, which
         count as tombstones."""
-        self._view = storage.dir_view(wiki_dir)
+        self._view = wiki
         self._names = None if names is None else list(names)
         self._retiring = set(retiring)
         self._index: dict[str, list[str]] | None = None
@@ -98,12 +99,8 @@ class PageStates:
                     meta = parse_frontmatter(raw.decode("utf-8"))[0] if raw else {}
                 except (OSError, ValueError, storage.BackendKeyError, LocalRefusal):
                     meta = {}
-                folded = bool(
-                    meta
-                    and (meta.get("status") == "folded" or str(meta.get("folded_into") or ""))
-                )
                 found.append(
-                    _State(is_tombstone(meta), folded, tombstone_target(meta) or "")
+                    _State(is_tombstone(meta), is_folded(meta), tombstone_target(meta) or "")
                 )
             state = _LIVE
             if found:
@@ -214,17 +211,23 @@ def _trim(block: str, item: QueueItemRetirement) -> str:
     return _MEMBERS_COMMENT_RE.sub(rewrite, block, count=1)
 
 
-def _archive(wiki_dir: Path, entries: list[tuple[str, str]], ts: str) -> None:
-    """Prepend each ``(raw_block, reason)`` to the answered-questions archive."""
-    files = storage.dir_view(wiki_dir).files
-    section = "\n\n---\n\n".join(
-        f"{raw.rstrip()}\n\n**Retired**: {reason}\n\n**Archived**: {ts}\n"
-        for raw, reason in entries
-    )
+def _archive(wiki: DirView, entries: list[tuple[str, str]], ts: str) -> None:
+    """Prepend each ``(raw_block, reason)`` to the answered-questions archive.
+
+    A block already there is skipped, so repeating an interrupted sweep adds nothing.
+    """
+    files = wiki.files
     for attempt in range(_ATTEMPTS):
         meta = files.meta(ARCHIVE_FILENAME)
         raw = files.read(ARCHIVE_FILENAME) if meta is not None else None
         existing = raw.decode("utf-8") if raw is not None else ""
+        section = "\n\n---\n\n".join(
+            f"{block.rstrip()}\n\n**Retired**: {reason}\n\n**Archived**: {ts}\n"
+            for block, reason in entries
+            if f"{block.rstrip()}\n\n**Retired**:" not in existing
+        )
+        if not section:
+            return
         rest = existing.removeprefix("# Answered Questions").lstrip()
         text = "# Answered Questions\n\n" + section
         if rest:
@@ -242,18 +245,27 @@ def _archive(wiki_dir: Path, entries: list[tuple[str, str]], ts: str) -> None:
 
 
 def retire_tombstoned_items(
-    wiki_dir: Path,
+    wiki: DirView,
     *,
     apply: bool = False,
     now: datetime | None = None,
     states: PageStates | None = None,
+    before_rewrite: Callable[[QueueRetirementResult], object] | None = None,
 ) -> QueueRetirementResult:
-    """Retire every pending item under *wiki_dir* that names a tombstone.
+    """Retire every pending item in *wiki* that names a tombstone.
 
-    Dry-run unless *apply*.
+    Dry-run unless *apply*. On apply the archive entries are written first, then
+    *before_rewrite* runs, then the pending file is rewritten, so a run killed
+    part way leaves the item pending and a re-run finishes it.
     """
-    states = states or PageStates(wiki_dir)
-    return _sweep(wiki_dir, lambda pq: judge(pq, states), apply=apply, now=now)
+    states = states or PageStates(wiki)
+    return _sweep(
+        wiki,
+        lambda pq: judge(pq, states),
+        apply=apply,
+        now=now,
+        before_rewrite=before_rewrite,
+    )
 
 
 def is_pair_item(pq: PendingQuestion) -> bool:
@@ -264,7 +276,7 @@ def is_pair_item(pq: PendingQuestion) -> bool:
 
 
 def withdraw_items(
-    wiki_dir: Path, reasons: Mapping[str, str], *, now: datetime | None = None
+    wiki: DirView, reasons: Mapping[str, str], *, now: datetime | None = None
 ) -> list[str]:
     """Archive the pending items named in *reasons* (id -> why), unanswered.
 
@@ -280,25 +292,25 @@ def withdraw_items(
         kind = "coordinate" if pq.decision_kind == "coordinate" else "question"
         return QueueItemRetirement(pq.id, kind, reasons[pq.id]), None
 
-    return [item.id for item in _sweep(wiki_dir, decide, apply=True, now=now).retired]
+    return [item.id for item in _sweep(wiki, decide, apply=True, now=now).retired]
 
 
 def _sweep(
-    wiki_dir: Path,
+    wiki: DirView,
     decide: Callable[
         [PendingQuestion], tuple[QueueItemRetirement | None, QueueItemRetirement | None]
     ],
     *,
     apply: bool,
     now: datetime | None,
+    before_rewrite: Callable[[QueueRetirementResult], object] | None = None,
 ) -> QueueRetirementResult:
     result = QueueRetirementResult()
-    view = storage.dir_view(wiki_dir)
-    if not view.present():
+    if not wiki.present():
         return result
     for attempt in range(_ATTEMPTS):
-        meta = view.files.meta(PENDING_FILENAME)
-        raw = view.files.read(PENDING_FILENAME) if meta is not None else None
+        meta = wiki.files.meta(PENDING_FILENAME)
+        raw = wiki.files.read(PENDING_FILENAME) if meta is not None else None
         if meta is None or raw is None:
             return result
         result = QueueRetirementResult()
@@ -318,15 +330,17 @@ def _sweep(
         if not apply or not (result.retired or result.trimmed):
             return result
         text = "\n\n---\n\n".join(["# Pending Questions", *kept]) + "\n"
+        if archived:
+            _archive(wiki, archived, now_iso(now))
+        if before_rewrite is not None:
+            before_rewrite(result)
         try:
-            view.files.put(PENDING_FILENAME, text.encode("utf-8"), expect=meta.version)
+            wiki.files.put(PENDING_FILENAME, text.encode("utf-8"), expect=meta.version)
         except storage.ConflictError:
             if attempt == _ATTEMPTS - 1:
                 raise
             continue
         break
-    if archived:
-        _archive(wiki_dir, archived, now_iso(now))
     result.applied = True
     log.info("queue: retired tombstoned items: %s", result.counts())
     return result
@@ -353,10 +367,9 @@ def reopen_pairs(
     return mark_pairs_stale(store, reasons, lock=lock, location=location)
 
 
-def hidden_item_ids(wiki_dir: Path, *, names: Iterable[str] | None = None) -> set[str]:
+def hidden_item_ids(wiki: DirView, *, names: Iterable[str] | None = None) -> set[str]:
     """Ids the queue must not list: every pair they name is settled. Read-only."""
-    view = storage.dir_view(wiki_dir)
-    if not view.present():
+    if not wiki.present():
         return set()
-    swept = retire_tombstoned_items(wiki_dir, states=PageStates(wiki_dir, names=names))
+    swept = retire_tombstoned_items(wiki, states=PageStates(wiki, names=names))
     return {item.id for item in swept.retired}
