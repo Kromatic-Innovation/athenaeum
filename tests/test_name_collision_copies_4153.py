@@ -152,3 +152,27 @@ def test_superseded_proposal_does_not_bind_a_group_that_shrinks_back(tmp_path: P
         if not p.resolved
     ]
     assert ["bbb-example.md", "ccc-example.md"] in open_sources
+
+
+def test_superseded_subset_stays_ruled_while_the_larger_proposal_is_open(tmp_path: Path) -> None:
+    from athenaeum.pending_merges import write_pending_merge
+    from athenaeum.prior_rulings import load_prior_rulings, match_rulings
+
+    wiki = tmp_path / "wiki"
+    one = _page(wiki, "aaa-example.md", industry="Widgets")
+    two = _page(wiki, "bbb-example.md", industry="Gadgets")
+    write_pending_merge(
+        wiki / "_pending_merges.md",
+        merge_target_name=one.stem,
+        sources=[str(one), str(two)],
+        rationale="proposed by another scan",
+        draft_merged_body=one.read_text(encoding="utf-8"),
+        confidence=0.5,
+    )
+    third = _page(wiki, "ccc-example.md", industry="Sprockets")
+    _run(wiki)
+    pair = ["aaa-example.md", "bbb-example.md"]
+
+    assert match_rulings(load_prior_rulings(_store(wiki)), pair).in_force is not None
+    third.unlink()
+    assert match_rulings(load_prior_rulings(_store(wiki)), pair).in_force is None

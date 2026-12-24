@@ -154,13 +154,29 @@ def load_prior_rulings(store: StorageFacade, *, location: str | None = None) -> 
     # blocks is read once. Scoped to the call: every digest below is then
     # taken at the same instant.
     page_digests: dict[Path, str] = {}
+    # athenaeum#4153: the proposals still open, by id -- a superseded block
+    # binds only while the one that replaced it is one of them.
+    open_sources = {
+        pm.id: pm.sources
+        for pm in parse_pending_merges(wiki_path / PENDING_FILENAME)
+        if not pm.resolved
+    }
     for filename in (PENDING_FILENAME, ARCHIVE_FILENAME):
         for pm in parse_pending_merges(wiki_path / filename):
             if not pm.sources:
                 continue
             if not pm.decision and pm.archive_reason.startswith(SUPERSEDED_REASON_PREFIX):
-                # athenaeum#4153: replaced by another proposal, not ruled on.
-                continue
+                # athenaeum#4153: replaced, not ruled on. It still keeps every
+                # proposer from re-asking the smaller set while the larger
+                # proposal is open and its pages all exist; after that the
+                # pages are askable again.
+                keep_id = pm.archive_reason[len(SUPERSEDED_REASON_PREFIX) :].strip()
+                larger = source_key(open_sources.get(keep_id, ()))
+                if not (
+                    source_key(pm.sources) < larger
+                    and all((wiki_path / name).is_file() for name in larger)
+                ):
+                    continue
             if not pm.decision and pm.archived_at:
                 # Issue athenaeum#2514 AC2: no human decision, but one of
                 # the archive writers moved this block out of the live

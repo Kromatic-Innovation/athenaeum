@@ -563,6 +563,36 @@ def _shared_identity_keys(collision: NameCollision) -> tuple[str, ...]:
     return tuple(shared)
 
 
+def _verdict_for(
+    store: storage.StorageFacade,
+    collision: NameCollision,
+    canonical: CollisionPage,
+    draft: _MergedDraft,
+    *,
+    location: str | None,
+) -> Literal["unambiguous", "ambiguous"]:
+    """:func:`classify_collision`, forced ``ambiguous`` whenever applying it
+    unattended would be wrong: the fold target is not the canonical page's own
+    file, or the draft leaves a field value out (athenaeum#4152)."""
+    verdict = classify_collision(collision)
+    if verdict == "unambiguous" and not _fold_target_matches_canonical(
+        store, canonical, location=location
+    ):
+        log.warning(
+            "name-collision-fold-target-mismatch name=%r canonical=%s — "
+            "canonical page's filename does not match the fold "
+            "machinery's derived target (slugify(name).md); forcing "
+            "ambiguous so this is queued for a human instead of "
+            "auto-merged incorrectly",
+            collision.name,
+            canonical.path.name,
+        )
+        return "ambiguous"
+    if draft.dropped:
+        return "ambiguous"
+    return verdict
+
+
 def _collision_pages_still_live(collision: NameCollision) -> bool:
     """True iff every page in *collision* still exists on disk.
 
@@ -903,11 +933,13 @@ def resolve_name_collisions(
             ):
                 ruled_out += 1
                 continue
-            verdict = classify_collision(collision)
-            if verdict == "unambiguous" and not _fold_target_matches_canonical(
-                store, canonical, location=location
-            ):
-                verdict = "ambiguous"
+            verdict = _verdict_for(
+                store,
+                collision,
+                canonical,
+                _merged_draft(collision, canonical),
+                location=location,
+            )
             if verdict == "unambiguous":
                 unambiguous += 1
             else:
@@ -954,30 +986,17 @@ def resolve_name_collisions(
                 matched.in_force.describe(),
             )
             continue
-        verdict = classify_collision(collision)
-        if verdict == "unambiguous" and not _fold_target_matches_canonical(
-            store, canonical, location=location
-        ):
-            log.warning(
-                "name-collision-fold-target-mismatch name=%r canonical=%s — "
-                "canonical page's filename does not match the fold "
-                "machinery's derived target (slugify(name).md); forcing "
-                "ambiguous so this is queued for a human instead of "
-                "auto-merged incorrectly",
-                collision.name,
-                canonical.path.name,
-            )
-            verdict = "ambiguous"
+        # Issue athenaeum#4152: the draft is the union of every page's fields,
+        # canonical page first. Anything it cannot carry is named, by field
+        # name only, so approving never removes a value nobody was told about.
+        draft = _merged_draft(collision, canonical)
+        verdict = _verdict_for(store, collision, canonical, draft, location=location)
         type_note = f" (type: {collision.type})" if collision.type else " (type: unknown)"
         rationale = (
             f"{NAME_COLLISION_RATIONALE_PREFIX}: {len(collision.pages)} pages "
             f"share the name {collision.name!r}{type_note}; classified {verdict} "
             f"(canonical: {canonical.path.name})."
         )
-        # Issue athenaeum#4152: the draft is the union of every page's fields,
-        # canonical page first. Anything it cannot carry is named, by field
-        # name only, so approving never removes a value nobody was told about.
-        draft = _merged_draft(collision, canonical)
         shared_keys = _shared_identity_keys(collision)
         if shared_keys and verdict == "ambiguous":
             rationale += (
