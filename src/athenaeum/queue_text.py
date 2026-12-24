@@ -60,7 +60,7 @@ def _recommendation_texts(recommendation: Any) -> dict[str, str]:
         return {}
     out = {
         f"presentation_recommendation_{key}": value
-        for key, value in _texts(recommendation, ("value", "rationale")).items()
+        for key, value in _texts(recommendation, ("value", "rationale", "ref")).items()
     }
     evidence = recommendation.get("evidence")
     quotes = [

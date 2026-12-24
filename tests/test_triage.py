@@ -31,7 +31,7 @@ from typing import Any
 import pytest
 
 from athenaeum import storage
-from athenaeum.answers import render_observation_field
+from athenaeum.answers import raise_pending_question, render_observation_field
 from athenaeum.calibration import (
     TRIAGE_TIER_NAME,
     read_calibration_ledger,
@@ -1009,14 +1009,13 @@ class TestClosedAnswersCarryNoStamp:
     def test_widen_answer_is_submitted_verbatim_and_applies(
         self, knowledge_root: Path, kstore: Any
     ) -> None:
-        wiki_root = knowledge_root / "wiki"
-        (wiki_root / "_pending_questions.md").write_text(
-            "# Pending Questions\n\n"
-            '## [2026-04-20] Entity: "Acme Corp" (from sessions/x.md)\n'
-            "- [ ] Which value?\n"
-            "**Conflict type**: duplicate\n"
-            f'**Description**: {WIDEN_CANDIDATES_LABEL}["public", "private"]\n',
-            encoding="utf-8",
+        # Raised as pending_merges raises it: no conflict type of its own.
+        raise_pending_question(
+            knowledge_root / "wiki" / "_pending_questions.md",
+            question="Which value?",
+            context=f'{WIDEN_CANDIDATES_LABEL}["public", "private"]',
+            entity="acme",
+            source="wiki/acme.md",
         )
 
         report = run_triage(

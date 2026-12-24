@@ -185,7 +185,7 @@ LEDGER_FREE_TEXT: Mapping[str, frozenset[str]] = {
     "_calibration.jsonl": _f("reason", "note"),
     "_auto_apply_proposals.jsonl": _f("note"),
     "_decision_presentations.jsonl": _f("presentation"),
-    "_triage_recommendations.jsonl": _f("value", "rationale", "evidence"),
+    "_triage_recommendations.jsonl": _f("value", "rationale", "evidence", "basis", "ref"),
     "_decisions_queue.jsonl": _f(ALL),
     "_dimension_proposals.jsonl": _f(
         "separates", "example_pairs", "name", "reason", "applies_to", "backfill_plan"

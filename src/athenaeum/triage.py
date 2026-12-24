@@ -44,9 +44,15 @@ submitted. It is stored in the item's presentation (so ``decisions list`` and
 ``decisions review`` show it) and appended to
 ``_triage_recommendations.jsonl``; see :mod:`athenaeum.triage_recommendations`.
 It is written once per item state and basis page content, is withdrawn on the
-next pass when a basis page changes, and is skipped while an unapplied answer
-is on disk, because storing it changes the item's fingerprint. ``merge`` items
-may be recommended on (:data:`RECOMMENDABLE`) but never answered.
+next pass when the item or a basis page changes, and is skipped while an answer
+that could still apply is on disk, because storing it changes the item's
+fingerprint. Quotes are stored as locators, never as text.
+
+**What is never answered.** ``run_triage`` submits no answer for a ``merge``
+item, nor for a ``question`` whose ``conflict_type`` is ``duplicate`` (a fold);
+both may be recommended on. It says nothing about what an answer it does submit
+leads to: a ``coordinate`` answer re-runs the comparator, and a widen answer
+completes a fold a human had already approved.
 
 **Why only `question`/`coordinate` are answered, and why the shipped
 researcher only ever resolves the latter.** ``merge`` and ``audit`` are also
@@ -241,7 +247,6 @@ around.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
@@ -249,6 +254,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from athenaeum import storage
+from athenaeum.answers import _FOLD_CONFLICT_TYPE
 from athenaeum.calibration import sample_triage_decision
 from athenaeum.clock import now_iso
 from athenaeum.config import (
@@ -257,12 +263,19 @@ from athenaeum.config import (
     resolve_dimensions,
 )
 from athenaeum.decision_answers import (
+    DISMISS_VERDICT,
     AnswerRecordInvalid,
     CoordinateAnswerRefused,
+    LiveQueue,
+    _answer_order_key,
     _find_page_path_by_id,
+    _load_decision_answer,
+    _recorded_actor_refusal,
     check_pending_conflicts,
     is_coordinate_dismissal,
+    preflight_answer_record,
     surface_channel,
+    validate_coordinate_answer,
     write_decision_answer,
 )
 from athenaeum.decision_framing import (
@@ -270,28 +283,36 @@ from athenaeum.decision_framing import (
     ROUTING_COMPETENCE,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
     answerable_as,
+    match_widen_candidate,
     response_schema_for_item,
     routing_for,
+    shape_errors_only,
+    state_digest_for,
     template_presentation,
     validate_answer,
     validate_coordinate_payload,
 )
 from athenaeum.decision_presentations import load_presentations, save_presentations
-from athenaeum.decisions import list_pending_decisions
+from athenaeum.decisions import collect_unframed_decisions, list_pending_decisions
 from athenaeum.dimensions import coordinate_value
+from athenaeum.entity_rename import resolve_rename_target
+from athenaeum.merge import RunDeadlineExceeded
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage import LeaseLostError
 from athenaeum.triage_recommendations import (
     CONFIDENCE_BANDS,
     MAX_EVIDENCE,
     MAX_QUOTE_CHARS,
     MAX_RATIONALE_CHARS,
+    MAX_REF_CHARS,
     MAX_VALUE_CHARS,
+    Page,
     TriageEvidence,
     TriageRecommendation,
     append_recommendation,
     basis_of,
     bounded,
-    purge_page_recommendations,
+    find_page,
     read_recommendations,
 )
 
@@ -299,6 +320,12 @@ if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
+
+#: Never counted as one item's failure: these end the pass.
+_PASS_FATAL = (storage.AccessDenied, RunDeadlineExceeded, LeaseLostError)
+
+#: The merge applier's own verdict vocabulary.
+_MERGE_VERDICTS = ("approve", "reject", "attach-as-subpage", "already-merged")
 
 #: ``decided_by`` prefix this module ALWAYS applies — never derived from,
 #: or overridable by, anything the research step reads (see module
@@ -337,7 +364,7 @@ ACTION_REFUSED = "refused"  # researcher resolved it, but submission was refused
 ACTION_RECOMMENDED = "recommended"  # a recommendation is stored; nothing answered
 ACTION_RECOMMENDED_DRY_RUN = "recommended-dry-run"  # as above, but dry_run=True
 ACTION_FAILED = "failed"  # the researcher raised, or its result was unusable
-ACTION_SKIPPED = "skipped"  # an unapplied answer is already on disk
+ACTION_SKIPPED = "skipped"  # an answer is waiting, or that could not be told
 
 
 @dataclass(frozen=True)
@@ -475,6 +502,12 @@ def _stamp_decided_by(verdict: str, decided_by: str) -> str:
     return f"{verdict} (decided_by: {decided_by})"
 
 
+def _is_fold_question(item: dict[str, Any]) -> bool:
+    """A ``duplicate`` question folds pages when approved: recommend-only."""
+    payload = item.get("payload")
+    return isinstance(payload, dict) and payload.get("conflict_type") == _FOLD_CONFLICT_TYPE
+
+
 def _has_closed_answer(item: dict[str, Any]) -> bool:
     """True when the applier reads this item's verdict back as a value.
 
@@ -599,6 +632,8 @@ def submit_answer(
                 conflict.resolved_at,
                 conflict.path,
             )
+    except _PASS_FATAL:
+        raise
     except Exception as exc:  # noqa: BLE001 - visibility only, never blocks a write
         log.debug("triage: pending-conflict scan skipped (%s): %s", type(exc).__name__, exc)
 
@@ -641,6 +676,8 @@ class TriageOutcome:
     error_code: str | None = None
     sampled: bool = False
     audit_id: str | None = None
+    #: Recommendation quotes that were not verbatim page text.
+    quotes_dropped: int = 0
 
 
 @dataclass
@@ -731,6 +768,15 @@ class TriageReport:
         return sum(1 for o in self.outcomes if o.action == ACTION_SKIPPED)
 
     @property
+    def quotes_dropped(self) -> int:
+        return sum(o.quotes_dropped for o in self.outcomes)
+
+    @property
+    def answer_check_failed(self) -> int:
+        """Skipped items whose pending answers could not be read."""
+        return sum(1 for o in self.outcomes if o.error_code == "answer_check_failed")
+
+    @property
     def category_total(self) -> int:
         """Sum of every reported category — must always equal ``len(outcomes)``.
 
@@ -760,6 +806,8 @@ class TriageReport:
             "competence_recommended": self.competence_recommended,
             "competence_failed": self.competence_failed,
             "competence_skipped": self.competence_skipped,
+            "quotes_dropped": self.quotes_dropped,
+            "answer_check_failed": self.answer_check_failed,
             "total": len(self.outcomes),
             "outcomes": [
                 {
@@ -772,39 +820,36 @@ class TriageReport:
                     "error_code": o.error_code,
                     "sampled": o.sampled,
                     "audit_id": o.audit_id,
+                    "quotes_dropped": o.quotes_dropped,
                 }
                 for o in self.outcomes
             ],
         }
 
 
-def _page_basis(store: StorageFacade, page_id: str) -> dict[str, str] | None:
-    """What identifies one basis page as it is now; ``None`` when there is no such page."""
-    path = _find_page_path_by_id(store, page_id)
-    if path is None:
-        return None
-    raw = storage.dir_view(path.parent).pages.read(path.name)
-    if raw is None:
-        return None
-    meta, _ = parse_frontmatter(raw.decode("utf-8"))
-    uid = meta.get("uid") if isinstance(meta, dict) else None
-    return {
-        "page": page_id,
-        "file": path.name,
-        "uid": str(uid or ""),
-        "hash": "sha256:" + hashlib.sha256(raw).hexdigest(),
-    }
+def _page_basis(store: StorageFacade, page_id: str, uid: str = "") -> Page | None:
+    return find_page(store.directory("wiki"), page_id, uid)
 
 
 def _basis_is_current(store: StorageFacade, recommendation: dict[str, Any]) -> bool:
+    """Every basis page is still there (by uid, so a rename counts) and unchanged."""
     basis = basis_of(recommendation)
-    return bool(basis) and all(_page_basis(store, b.get("page", "")) == b for b in basis)
+
+    def current(entry: dict[str, str]) -> bool:
+        page = _page_basis(store, entry.get("page", ""), entry.get("uid", ""))
+        return page is not None and page.hash == entry.get("hash")
+
+    return bool(basis) and all(current(b) for b in basis)
 
 
 def _recommendation_record(
     item: dict[str, Any], store: StorageFacade, result: TriageRecommendation
-) -> dict[str, Any]:
-    """Validate *result* against *item* and bound its page text; raise when unusable."""
+) -> tuple[dict[str, Any], int]:
+    """Validate *result* against *item* and turn its quotes into locators.
+
+    Returns the record to store, which holds no page text, and how many quotes
+    were dropped for not being verbatim. Raises when the result is unusable.
+    """
     # The value is what a human would submit: kept verbatim, never cut.
     value = result.value
     if not value.strip():
@@ -824,33 +869,103 @@ def _recommendation_record(
         raise ValueError("recommendation names no basis page")
     if not {e.page for e in result.evidence} <= set(result.basis):
         raise ValueError("evidence quotes a page the basis does not name")
-    basis = []
+    pages: dict[str, Page] = {}
     for page_id in result.basis:
-        entry = _page_basis(store, page_id)
-        if entry is None:
+        page = _page_basis(store, page_id)
+        if page is None:
             raise ValueError("a basis page could not be found")
-        basis.append(entry)
-    return {
+        pages[page_id] = page
+    evidence: list[dict[str, Any]] = []
+    dropped = 0
+    for quoted in result.evidence:
+        page = pages[quoted.page]
+        start = page.text.find(quoted.quote) if quoted.quote.strip() else -1
+        if start < 0:
+            dropped += 1
+            continue
+        end = start + min(len(quoted.quote), MAX_QUOTE_CHARS)
+        evidence.append(
+            {"page": quoted.page, "uid": page.uid, "start": start, "end": end, "hash": page.hash}
+        )
+    record = {
         "value": value,
         "confidence": result.confidence,
         "rationale": bounded(result.rationale, MAX_RATIONALE_CHARS),
-        "evidence": [
-            {"page": e.page, "quote": bounded(e.quote, MAX_QUOTE_CHARS)}
-            for e in result.evidence[:MAX_EVIDENCE]
-        ],
-        "basis": basis,
-        "ref": result.ref,
+        "evidence": evidence[:MAX_EVIDENCE],
+        "basis": [{"page": k, "uid": p.uid, "hash": p.hash} for k, p in pages.items()],
+        "ref": bounded(result.ref, MAX_REF_CHARS),
     }
+    return record, dropped
 
 
-def _has_unapplied_answer(store: StorageFacade, decision_id: str, decision_type: str) -> bool:
+def _answer_is_refused(
+    store: StorageFacade, path: Path, config: dict[str, Any] | None
+) -> bool:
+    """Whether ``ingest-answers`` would certainly refuse the answer file at *path*.
+
+    Runs the applier's own read-only checks. A refused file is never deleted,
+    so it must not count as an answer in waiting. Anything not provably refused
+    is treated as applicable, so triage never talks over a human.
+    """
+    answer = _load_decision_answer(path)
+    if answer is None:
+        return False
+    given = {"verdict": answer.verdict, "note": answer.note}
+    if answer.name.strip():
+        given["name"] = answer.name.strip()
+    if shape_errors_only(validate_answer(answer.decision_type, given)):
+        return True
+    if _recorded_actor_refusal(store, path, answer, config) is not None:
+        return True
+    live = LiveQueue(store, config)
+    if preflight_answer_record(answer, live) is not None:
+        return True
+    verdict = answer.verdict.strip()
+    if answer.decision_type == "merge":
+        return verdict.lower() not in _MERGE_VERDICTS
+    if answer.decision_type == "coordinate":
+        pending = store.directory("wiki") / "_pending_questions.md"
+        code, _, _ = validate_coordinate_answer(
+            store, pending, decision_id=answer.decision_id, verdict=answer.verdict, config=config
+        )
+        return code is not None
+    item = live.item(answer.decision_type, answer.decision_id)
+    if answer.decision_type != "question" or item is None:
+        return False
+    payload = item.get("payload") or {}
+    if payload.get("conflict_type") == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
+        if verdict.lower() == DISMISS_VERDICT:
+            return False
+        return resolve_rename_target(store, verdict) is None
+    offered = (response_schema_for_item(item)["properties"].get("verdict") or {}).get("enum")
+    return offered is not None and match_widen_candidate(answer.verdict, offered) is None
+
+
+def _answer_waiting(
+    store: StorageFacade,
+    decision_id: str,
+    decision_type: str,
+    config: dict[str, Any] | None,
+) -> tuple[bool, str | None]:
+    """Whether to leave the item alone: ``(blocked, error_code)``.
+
+    Blocked while an answer that could still apply is on disk, or, with
+    ``error_code``, when that cannot be told.
+    """
     try:
-        conflicts = check_pending_conflicts(
+        records = check_pending_conflicts(
             store,
             decision_id=decision_id,
             decision_type=answerable_as(decision_type) or decision_type,
         )
-    except storage.AccessDenied:
+        # Only the newest answer for a decision is ever applied.
+        newest: dict[str, Path] = {}
+        for record in sorted(
+            records, key=lambda r: _answer_order_key(r.path, _load_decision_answer(r.path))
+        ):
+            newest[record.decision_id] = record.path
+        return any(not _answer_is_refused(store, p, config) for p in newest.values()), None
+    except _PASS_FATAL:
         raise
     except Exception as exc:  # noqa: BLE001 - unknown means leave the item alone
         log.warning(
@@ -859,27 +974,33 @@ def _has_unapplied_answer(store: StorageFacade, decision_id: str, decision_type:
             type(exc).__name__,
             exc,
         )
-        return True
-    return bool(conflicts)
+        return True, "answer_check_failed"
 
 
 def _set_recommendation(
-    store: StorageFacade, decision_id: str, recommendation: dict[str, Any] | None
+    store: StorageFacade, item: dict[str, Any], recommendation: dict[str, Any] | None
 ) -> bool:
-    """Put *recommendation* on the stored presentation of *decision_id*.
+    """Put *recommendation* on the stored presentation of the unframed *item*.
 
-    Starts from the STORED record, never the listed item: framing has already
-    saved it at the digest every reader matches on. ``False`` when there is no
-    record or the write failed.
+    The entry is written at the item's current state, over one left at an older
+    state. ``False`` when the write failed.
     """
+    decision_id = str(item.get("id"))
+    digest = state_digest_for(item)
     stored = load_presentations(store)
     record = stored.get(decision_id)
-    if record is None:
-        return False
-    presentation = {**record["presentation"], "recommendation": recommendation}
-    update = {"state_digest": record["state_digest"], "presentation": presentation}
+    if record is not None and record["state_digest"] == digest:
+        base = record["presentation"]
+    else:
+        base = template_presentation(item)
+    update = {"state_digest": digest, "presentation": {**base, "recommendation": recommendation}}
     return save_presentations(
-        store, stored, {decision_id: update}, prune=False, live_ids=set()
+        store,
+        stored,
+        {decision_id: update},
+        prune=False,
+        live_ids=set(),
+        keep_recommendations=False,
     )
 
 
@@ -889,7 +1010,7 @@ def _cached_recommendation(
     """The newest ledger recommendation for this item state, if its pages are unchanged."""
     for row in reversed(read_recommendations(store.directory("wiki"))):
         if row["id"] == decision_id and row.get("state_digest") == state_digest:
-            if row.get("erased") or not _basis_is_current(store, row):
+            if not _basis_is_current(store, row):
                 return None
             return {
                 key: row[key]
@@ -899,42 +1020,30 @@ def _cached_recommendation(
     return None
 
 
-def _purge_missing_pages(store: StorageFacade) -> None:
-    """Clear recommendations resting on a page that is no longer there.
-
-    :func:`athenaeum.erasure.erase_pages_and_commit` clears them at once; this
-    covers every other way a page goes away.
-    """
-    wiki_dir = store.directory("wiki")
-    recommendations = [r["presentation"].get("recommendation") for r in
-                       load_presentations(store).values()]
-    recommendations += read_recommendations(wiki_dir)
-    missing = {
-        b.get("file", "")
-        for rec in recommendations
-        for b in basis_of(rec)
-        if _find_page_path_by_id(store, b.get("page", "")) is None
-    }
-    if missing:
-        purge_page_recommendations(wiki_dir, files=missing)
-
-
-def _withdraw_stale(store: StorageFacade, items: list[dict[str, Any]]) -> bool:
-    """Withdraw every stored recommendation whose basis pages changed."""
+def _withdraw_stale(
+    store: StorageFacade, items: dict[str, dict[str, Any]], config: dict[str, Any] | None
+) -> bool:
+    """Withdraw stored recommendations whose item or basis pages changed."""
     stored = load_presentations(store)
     changed = False
-    for item in items:
-        decision_id = str(item.get("id") or "")
+    for decision_id, item in items.items():
         record = stored.get(decision_id)
         recommendation = record["presentation"].get("recommendation") if record else None
-        if not recommendation or not basis_of(recommendation):
+        if record is None or not recommendation or not basis_of(recommendation):
             continue
-        if _basis_is_current(store, recommendation):
-            continue
-        if _has_unapplied_answer(store, decision_id, str(item.get("type") or "")):
-            continue
-        template = template_presentation(item)["recommendation"]
-        changed = _set_recommendation(store, decision_id, template) or changed
+        try:
+            if record["state_digest"] == state_digest_for(item) and _basis_is_current(
+                store, recommendation
+            ):
+                continue
+            if _answer_waiting(store, decision_id, str(item.get("type") or ""), config)[0]:
+                continue
+            template = template_presentation(item)["recommendation"]
+            changed = _set_recommendation(store, item, template) or changed
+        except _PASS_FATAL:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one bad item must not stop the pass
+            log.warning("triage: could not withdraw on %s: %s", decision_id, type(exc).__name__)
     return changed
 
 
@@ -974,10 +1083,16 @@ def run_triage(
             max_item_context_tokens=resolve_decisions_max_item_context_tokens(config),
         )
 
-    if not dry_run:
-        _purge_missing_pages(store)
     items = listing()
-    if not dry_run and _withdraw_stale(store, items):
+    # The same items before framing: what a state digest is computed from
+    # (listing may rewrite vault references in a payload).
+    unframed = {
+        str(i.get("id")): i
+        for i in collect_unframed_decisions(
+            store, max_sources_per_merge=resolve_decisions_max_sources_per_merge(config)
+        )
+    }
+    if not dry_run and _withdraw_stale(store, unframed, config):
         items = listing()  # fingerprints changed; answer against the new ones
     report = TriageReport()
 
@@ -1000,28 +1115,41 @@ def run_triage(
             record(ACTION_ESCALATED)
             continue
 
-        if _has_unapplied_answer(store, decision_id, decision_type):
-            record(ACTION_SKIPPED)
+        blocked, check_error = _answer_waiting(store, decision_id, decision_type, config)
+        if blocked:
+            record(ACTION_SKIPPED, error_code=check_error)
             continue
 
-        stored = load_presentations(store).get(decision_id)
-        state_digest = stored["state_digest"] if stored else ""
-        cached = _cached_recommendation(store, decision_id, state_digest)
-        if cached is not None:
-            if dry_run:
-                record(ACTION_RECOMMENDED_DRY_RUN)
-            elif _set_recommendation(store, decision_id, cached):
-                record(ACTION_RECOMMENDED)
-            else:
-                record(ACTION_FAILED, error_code="recommendation_not_stored")
+        source = unframed.get(decision_id)
+        if source is None:
+            record(ACTION_FAILED, error_code="item_gone")
+            continue
+        state_digest = state_digest_for(source)
+
+        try:
+            cached = _cached_recommendation(store, decision_id, state_digest)
+            if cached is not None:
+                if dry_run:
+                    record(ACTION_RECOMMENDED_DRY_RUN)
+                elif _set_recommendation(store, source, cached):
+                    record(ACTION_RECOMMENDED)
+                else:
+                    record(ACTION_FAILED, error_code="recommendation_not_stored")
+                continue
+        except _PASS_FATAL:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one bad item must not stop the pass
+            log.warning("triage: could not reattach on %s: %s", decision_id, type(exc).__name__)
+            record(ACTION_FAILED, error_code="recommendation_not_stored")
             continue
 
         recommendation: dict[str, Any] | None = None
+        dropped = 0
         try:
             resolution = active_researcher(item, store, config=config)
             if isinstance(resolution, TriageRecommendation):
-                recommendation = _recommendation_record(item, store, resolution)
-        except storage.AccessDenied:
+                recommendation, dropped = _recommendation_record(item, store, resolution)
+        except _PASS_FATAL:
             raise
         except Exception as exc:  # noqa: BLE001 - one bad item must not stop the pass
             log.warning(
@@ -1037,10 +1165,10 @@ def run_triage(
         if isinstance(resolution, TriageRecommendation):
             assert recommendation is not None  # built above, or the item failed
             if dry_run:
-                record(ACTION_RECOMMENDED_DRY_RUN)
-            elif not _set_recommendation(store, decision_id, recommendation):
-                record(ACTION_FAILED, error_code="recommendation_not_stored")
-            else:
+                record(ACTION_RECOMMENDED_DRY_RUN, quotes_dropped=dropped)
+                continue
+            try:
+                # Ledger first: a refused write then leaves nothing displayed.
                 append_recommendation(
                     store.directory("wiki"),
                     {
@@ -1051,7 +1179,23 @@ def run_triage(
                         **recommendation,
                     },
                 )
-                record(ACTION_RECOMMENDED)
+                written = _set_recommendation(store, source, recommendation)
+            except _PASS_FATAL:
+                raise
+            except Exception as exc:  # noqa: BLE001 - a ScreeningError fails this item only
+                log.warning(
+                    "triage: could not store on %s: %s", decision_id, type(exc).__name__
+                )
+                written = False
+            if written:
+                record(ACTION_RECOMMENDED, quotes_dropped=dropped)
+            else:
+                record(ACTION_FAILED, error_code="recommendation_not_stored")
+            continue
+
+        if _is_fold_question(item):
+            log.warning("triage: a fold question is never answered by triage")
+            record(ACTION_REFUSED, error_code="fold_not_absorbable")
             continue
 
         if decision_type not in RESEARCHABLE_DECISION_TYPES:

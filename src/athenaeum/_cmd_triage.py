@@ -59,7 +59,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         f"(authority), {report.competence_absorbed} absorbed, "
         f"{report.competence_escalated} escalated to human (competence), "
         f"{report.refused} refused, {report.competence_recommended} recommended, "
-        f"{report.competence_failed} failed, {report.competence_skipped} awaiting ingest"
+        f"{report.competence_failed} failed, {report.competence_skipped} skipped "
+        f"({report.answer_check_failed} unreadable answers), "
+        f"{report.quotes_dropped} quotes dropped"
         + (" [dry-run]" if args.dry_run else "")
     )
     if not args.dry_run and report.competence_absorbed:

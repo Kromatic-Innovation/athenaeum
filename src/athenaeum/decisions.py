@@ -147,6 +147,7 @@ from athenaeum.tier_movement_proposals import (
     TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME,
     list_pending_tier_movement_proposals,
 )
+from athenaeum.triage_recommendations import with_quotes
 
 log = logging.getLogger(__name__)
 
@@ -1428,7 +1429,11 @@ def _list_pending_decisions_unresolved(
         location=location,
     )
     decisions.sort(key=lambda d: d["created_at"] or "")
-    return paginate(decisions, offset=offset, limit=limit)["items"]
+    # athenaeum#4155: recommendation quotes are read from the live pages here,
+    # after the save and the fingerprint, so neither holds page text.
+    wiki_dir = store.directory("wiki", location=location)
+    page = paginate(decisions, offset=offset, limit=limit)["items"]
+    return [with_quotes(wiki_dir, d) for d in page]
 
 
 def _replace_in_strings(node: object, views: dict[str, str]) -> object:

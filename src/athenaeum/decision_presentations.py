@@ -24,8 +24,6 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
@@ -93,44 +91,10 @@ def stored_presentation(
     return None
 
 
-def drop_presentations(wiki_dir: Path, drop: Callable[[dict[str, Any]], bool]) -> int:
-    """Redact away every entry whose presentation *drop* accepts (athenaeum#4155).
-
-    For erasure: unlike :func:`save_presentations`, no undo copy of the removed
-    text is kept, and a failure raises. Returns how many entries went.
-    """
-    files = storage.dir_view(wiki_dir).files
-    for attempt in range(_SAVE_ATTEMPTS):
-        meta = files.meta(PRESENTATIONS_FILENAME)
-        raw = None if meta is None else files.read(PRESENTATIONS_FILENAME)
-        if meta is None or raw is None:
-            return 0
-        current = _parse(raw.decode("utf-8"))
-        kept = {k: v for k, v in current.items() if not drop(v["presentation"])}
-        if len(kept) == len(current):
-            return 0
-        try:
-            storage.redact_file(
-                wiki_dir / PRESENTATIONS_FILENAME, _render(kept), expect=meta.version
-            )
-        except storage.ConflictError:
-            if attempt == _SAVE_ATTEMPTS - 1:
-                raise
-            continue
-        return len(current) - len(kept)
-    return 0
-
-
-def _render(entries: dict[str, dict[str, Any]]) -> bytes:
-    return "".join(
-        json.dumps(
-            {"id": k, "state_digest": v["state_digest"], "presentation": v["presentation"]},
-            sort_keys=True,
-            ensure_ascii=False,
-        )
-        + "\n"
-        for k, v in sorted(entries.items())
-    ).encode("utf-8")
+def _recommended(entry: dict[str, Any]) -> bool:
+    """Whether *entry* holds a triage recommendation (it names its basis pages)."""
+    recommendation = entry["presentation"].get("recommendation")
+    return isinstance(recommendation, dict) and bool(recommendation.get("basis"))
 
 
 def save_presentations(
@@ -141,8 +105,14 @@ def save_presentations(
     prune: bool,
     live_ids: set[str],
     location: str | None = None,
+    keep_recommendations: bool = True,
 ) -> bool:
     """Merge ``updates`` into ``stored`` and rewrite the sidecar if it changed.
+
+    An entry holding a triage recommendation is not replaced by a listing's
+    framing (athenaeum#4155): another view of the item (``with_proposal``,
+    other caps) would drop the recommendation and change the fingerprint a
+    human was shown. Only the triage pass passes ``keep_recommendations=False``.
 
     ``prune`` drops entries whose id is not in ``live_ids`` (only safe when the
     caller saw the whole queue). Returns ``True`` when the file is current,
@@ -164,15 +134,28 @@ def save_presentations(
             meta, raw, read_failed = None, None, True
         current = _parse(raw.decode("utf-8")) if raw is not None else dict(stored)
         merged = dict(current)
-        merged.update(updates)
+        merged.update(
+            (k, v)
+            for k, v in updates.items()
+            if not (keep_recommendations and k in current and _recommended(current[k]))
+        )
         if prune:
             merged = {k: v for k, v in merged.items() if k in live_ids}
         if merged == current:
             return True
+        text = "".join(
+            json.dumps(
+                {"id": k, "state_digest": v["state_digest"], "presentation": v["presentation"]},
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+            + "\n"
+            for k, v in sorted(merged.items())
+        )
         try:
             files.put(
                 PRESENTATIONS_FILENAME,
-                _render(merged),
+                text.encode("utf-8"),
                 expect=(
                     storage.ANY
                     if read_failed
