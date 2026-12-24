@@ -42,20 +42,24 @@ from athenaeum.storage.filestore import ARTIFACT_REGISTRY
 from tests.conftest import init_git_repo
 
 
-def _kstore(root: Path) -> Any:
-    """The store of the knowledge root *root*, as a command opens it."""
+def _kstore(root: Path, config: dict | None = None) -> Any:
+    """The store of the knowledge root *root*, as a command opens it with *config*.
+
+    The off-corpus surface is a location of that store (athenaeum#3919), so a test that
+    enables off-corpus opens the store with the same configuration.
+    """
     from athenaeum.storage import facade_for
 
-    return facade_for(root)
+    return facade_for(root, config)
 
 
-def _wiki_store(wiki: Path) -> Any:
+def _wiki_store(wiki: Path, config: dict | None = None) -> Any:
     """The store whose default wiki is *wiki* (``<root>/wiki``), as a command opens it
-    (athenaeum#3919)."""
+    with *config* (athenaeum#3919)."""
     from athenaeum.storage import facade_for
 
     assert wiki.name == "wiki", wiki
-    return facade_for(wiki.parent)
+    return facade_for(wiki.parent, config)
 
 
 
@@ -131,14 +135,14 @@ class TestAdapterAndRootResolution:
         inside = scratch_knowledge_root / "off-corpus-inside"
         config = _make_config(inside)
         with pytest.raises(off_corpus.OffCorpusConfigError, match="OUTSIDE"):
-            off_corpus.off_corpus_root(config, _kstore(scratch_knowledge_root))
+            off_corpus.off_corpus_root(config, _kstore(scratch_knowledge_root, config))
 
     def test_adapter_root_outside_knowledge_root_resolves(
         self, tmp_path: Path, scratch_knowledge_root: Path
     ) -> None:
         outside = tmp_path / "off-corpus-outside"
         config = _make_config(outside)
-        root = off_corpus.off_corpus_root(config, _kstore(scratch_knowledge_root))
+        root = off_corpus.off_corpus_root(config, _kstore(scratch_knowledge_root, config))
         assert root == outside.resolve()
 
     def test_store_capabilities_are_genuinely_purgeable_and_unversioned(
@@ -150,7 +154,7 @@ class TestAdapterAndRootResolution:
         no ``.git`` of its own), not merely declared."""
         outside = tmp_path / "off-corpus-outside"
         config = _make_config(outside)
-        store = off_corpus.off_corpus_store(config, _kstore(scratch_knowledge_root))
+        store = off_corpus.off_corpus_store(config, _kstore(scratch_knowledge_root, config))
         assert store is not None
         assert store.capabilities.purgeable is True
         assert store.capabilities.versioned is False
@@ -198,9 +202,9 @@ class TestIndexableModeAndFederatedRecall:
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
 
-        build_fts5_index(_wiki_store(wiki_root), cache_dir, config=config)
+        build_fts5_index(_wiki_store(wiki_root, config), cache_dir, config=config)
         counts = off_corpus.build_off_corpus_index(
-            config, _kstore(scratch_knowledge_root), cache_dir
+            config, _kstore(scratch_knowledge_root, config), cache_dir
         )
         assert counts is not None
         assert counts["fts5"] == 1
@@ -210,7 +214,7 @@ class TestIndexableModeAndFederatedRecall:
         # lives in ``name:``, matching how every other FTS5-backed test in
         # this suite queries.
         result = recall_search(
-            _wiki_store(wiki_root),
+            _wiki_store(wiki_root, config),
             "Zephyrwidgets",
             search_backend="fts5",
             cache_dir=cache_dir,
@@ -270,11 +274,13 @@ class TestErasureDelete:
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
 
-        build_fts5_index(_wiki_store(wiki_root), cache_dir, config=config)
-        off_corpus.build_off_corpus_index(config, _kstore(scratch_knowledge_root), cache_dir)
+        build_fts5_index(_wiki_store(wiki_root, config), cache_dir, config=config)
+        off_corpus.build_off_corpus_index(
+            config, _kstore(scratch_knowledge_root, config), cache_dir
+        )
 
         before = recall_search(
-            _wiki_store(wiki_root),
+            _wiki_store(wiki_root, config),
             "Quixoticgadgets",
             search_backend="fts5",
             cache_dir=cache_dir,
@@ -283,7 +289,7 @@ class TestErasureDelete:
         assert "Quixoticgadgets Erasure Claim" in before
 
         deleted = off_corpus.erase_off_corpus_record(
-            config, _kstore(scratch_knowledge_root), cache_dir, "erasure-claim-two.md"
+            config, _kstore(scratch_knowledge_root, config), cache_dir, "erasure-claim-two.md"
         )
         assert deleted is True
 
@@ -294,7 +300,7 @@ class TestErasureDelete:
         # was never going to match. Proves the FTS5 row (not just the file)
         # was pruned by the SAME erase_off_corpus_record call.
         after = recall_search(
-            _wiki_store(wiki_root),
+            _wiki_store(wiki_root, config),
             "Quixoticgadgets",
             search_backend="fts5",
             cache_dir=cache_dir,
@@ -310,7 +316,7 @@ class TestErasureDelete:
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
         deleted = off_corpus.erase_off_corpus_record(
-            config, _kstore(scratch_knowledge_root), cache_dir, "never-existed.md"
+            config, _kstore(scratch_knowledge_root, config), cache_dir, "never-existed.md"
         )
         assert deleted is False
 
@@ -360,7 +366,7 @@ class TestBuildOffCorpusIndexVectorFallback:
 
         with caplog.at_level(logging.INFO, logger="athenaeum.off_corpus"):
             counts = off_corpus.build_off_corpus_index(
-                config, _kstore(scratch_knowledge_root), cache_dir
+                config, _kstore(scratch_knowledge_root, config), cache_dir
             )
 
         # Never raises, never returns None (that would mean "disabled",
@@ -396,11 +402,13 @@ class TestQueryOffCorpusUnknownBackend:
         )
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
-        off_corpus.build_off_corpus_index(config, _kstore(scratch_knowledge_root), cache_dir)
+        off_corpus.build_off_corpus_index(
+            config, _kstore(scratch_knowledge_root, config), cache_dir
+        )
 
         result = off_corpus.query_off_corpus(
             config,
-            _kstore(scratch_knowledge_root),
+            _kstore(scratch_knowledge_root, config),
             cache_dir,
             "Zephyrwidgets",
             backend_name="not-a-real-backend",
@@ -412,7 +420,7 @@ class TestQueryOffCorpusUnknownBackend:
         assert result is not None
         hits, root = result
         assert hits == []
-        assert root == off_corpus.off_corpus_root(config, _kstore(scratch_knowledge_root))
+        assert root == off_corpus.off_corpus_root(config, _kstore(scratch_knowledge_root, config))
 
     def test_recognized_backend_still_returns_real_hits(
         self, tmp_path: Path, scratch_knowledge_root: Path
@@ -430,11 +438,13 @@ class TestQueryOffCorpusUnknownBackend:
         )
         config = _make_config(off_corpus_dir)
         cache_dir = tmp_path / "cache"
-        off_corpus.build_off_corpus_index(config, _kstore(scratch_knowledge_root), cache_dir)
+        off_corpus.build_off_corpus_index(
+            config, _kstore(scratch_knowledge_root, config), cache_dir
+        )
 
         result = off_corpus.query_off_corpus(
             config,
-            _kstore(scratch_knowledge_root),
+            _kstore(scratch_knowledge_root, config),
             cache_dir,
             "Zephyrwidgets",
             backend_name="fts5",
@@ -492,3 +502,74 @@ class TestMergeRankedHits:
         ]
         assert all(r == results[0] for r in results)
         assert [h[0] for h in results[0]] == ["a.md", "b.md", "e.md", "c.md", "d.md"]
+
+
+class TestStoreWithoutTheOffCorpusSurface:
+    """athenaeum#3919: the off-corpus shard is read through the store's own location for
+    the surface. A store opened without the configuration that declares the surface has
+    no such location, so the build refuses, the query answers nothing, and the erasure
+    refuses before it deletes anything (so no erased record is left in the index)."""
+
+    @staticmethod
+    def _setup(tmp_path: Path) -> tuple[dict, Path]:
+        off_corpus_dir = tmp_path / "off-corpus-store"
+        _write_page(
+            off_corpus_dir / "erasure-claim-one.md",
+            name="Zephyrwidgets Erasure Claim",
+            page_type="erasure-claim",
+            body="a fact",
+        )
+        return _make_config(off_corpus_dir), off_corpus_dir
+
+    def test_build_refuses_naming_the_surface(
+        self, tmp_path: Path, scratch_knowledge_root: Path
+    ) -> None:
+        config, off_corpus_dir = self._setup(tmp_path)
+        with pytest.raises(off_corpus.OffCorpusConfigError, match="off-corpus surface"):
+            off_corpus.build_off_corpus_index(
+                config, _kstore(scratch_knowledge_root), tmp_path / "cache"
+            )
+        assert not off_corpus.off_corpus_cache_dir(tmp_path / "cache").exists()
+
+    def test_query_answers_nothing(self, tmp_path: Path, scratch_knowledge_root: Path) -> None:
+        config, off_corpus_dir = self._setup(tmp_path)
+        cache_dir = tmp_path / "cache"
+        off_corpus.build_off_corpus_index(
+            config, _kstore(scratch_knowledge_root, config), cache_dir
+        )
+        result = off_corpus.query_off_corpus(
+            config,
+            _kstore(scratch_knowledge_root),
+            cache_dir,
+            "Zephyrwidgets",
+            backend_name="fts5",
+            top_k=5,
+        )
+        assert result is not None
+        hits, root = result
+        assert hits == []
+        assert root == off_corpus.off_corpus_root(config, _kstore(scratch_knowledge_root, config))
+
+    def test_query_through_the_configured_store_finds_the_page(
+        self, tmp_path: Path, scratch_knowledge_root: Path
+    ) -> None:
+        """Positive control for the test above: the same index, the configured store."""
+        config, off_corpus_dir = self._setup(tmp_path)
+        cache_dir = tmp_path / "cache"
+        store = _kstore(scratch_knowledge_root, config)
+        off_corpus.build_off_corpus_index(config, store, cache_dir)
+        result = off_corpus.query_off_corpus(
+            config, store, cache_dir, "Zephyrwidgets", backend_name="fts5", top_k=5
+        )
+        assert result is not None
+        assert [h[0] for h in result[0]] == ["erasure-claim-one.md"]
+
+    def test_erase_refuses_before_deleting(
+        self, tmp_path: Path, scratch_knowledge_root: Path
+    ) -> None:
+        config, off_corpus_dir = self._setup(tmp_path)
+        with pytest.raises(off_corpus.OffCorpusConfigError, match="off-corpus surface"):
+            off_corpus.erase_off_corpus_record(
+                config, _kstore(scratch_knowledge_root), tmp_path / "cache", "erasure-claim-one.md"
+            )
+        assert (off_corpus_dir / "erasure-claim-one.md").is_file()

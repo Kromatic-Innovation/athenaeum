@@ -3005,19 +3005,29 @@ class TestRecallSearchHybridOffCorpusInteraction:
         }
         cache_dir = tmp_path / "cache"
 
-        build_fts5_index(_store_over(wiki_root.parent), cache_dir, config=config)
-        VectorBackend().build_index(_store_over(wiki_root.parent), cache_dir)
-        counts = off_corpus.build_off_corpus_index(config, _store_over(knowledge_root), cache_dir)
-        assert counts is not None and counts["fts5"] == 1
+        # athenaeum#3919: the off-corpus surface is a location of the store, so the store
+        # is opened with the configuration that enables it, as a command opens it.
+        from athenaeum.storage import close_facade
+        from athenaeum.storage.facade import open_store
 
-        with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):
-            result = recall_search(
-                wiki_store(wiki_root),
-                "Zephyrwidgets",
-                search_backend="vector",
-                cache_dir=cache_dir,
-                config=config,
-            )
+        assert wiki_root.parent == knowledge_root
+        kstore = open_store(config, knowledge_root)
+        try:
+            build_fts5_index(kstore, cache_dir, config=config)
+            VectorBackend().build_index(kstore, cache_dir)
+            counts = off_corpus.build_off_corpus_index(config, kstore, cache_dir)
+            assert counts is not None and counts["fts5"] == 1
+
+            with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):
+                result = recall_search(
+                    kstore,
+                    "Zephyrwidgets",
+                    search_backend="vector",
+                    cache_dir=cache_dir,
+                    config=config,
+                )
+        finally:
+            close_facade(kstore)
 
         assert "Zephyrwidgets Erasure Claim" in result, (
             "the off-corpus hit must survive hybrid's skip-fallback, not "

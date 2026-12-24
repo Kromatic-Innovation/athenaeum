@@ -164,6 +164,23 @@ def off_corpus_cache_dir(cache_dir: Path) -> Path:
     return Path(cache_dir) / _OFF_CORPUS_CACHE_SUBDIR
 
 
+def _off_corpus_location(store: storage.StorageFacade, root: Path) -> str:
+    """The location of *store* that the off-corpus surface at *root* is (athenaeum#3919).
+
+    The off-corpus surface is a ``storage.adapters`` entry, so a store opened with the
+    configuration that enables it holds it as a location. A store opened without that
+    surface cannot read or index it: that is a configuration mismatch, and it raises
+    :class:`OffCorpusConfigError` naming the folder (never a silent empty shard).
+    """
+    try:
+        return storage.location_of(store, root, "wiki")
+    except TypeError as exc:
+        raise OffCorpusConfigError(
+            f"the store was not opened with the off-corpus surface at {root}: open the "
+            "store with the configuration that enables off_corpus (athenaeum#3919)"
+        ) from exc
+
+
 def build_off_corpus_index(
     config: dict[str, Any] | None,
     store: storage.StorageFacade,
@@ -197,19 +214,19 @@ def build_off_corpus_index(
 
     from athenaeum.search import build_fts5_index, build_vector_index
 
-    # athenaeum#3919: the builds take a store and the location of its wiki; the
-    # off-corpus folder stands for one, as it did when the builds took the folder.
-    oc = storage.resolve_store_arg(root, "wiki_root")
+    # athenaeum#3919: the off-corpus surface is a location of *store* (a
+    # ``storage.adapters`` entry), so the builds read it through *store*.
+    oc_location = _off_corpus_location(store, root)
     # The builds create the cache directory when they write their first file.
     oc_cache = off_corpus_cache_dir(cache_dir)
     counts: dict[str, int] = {
         "fts5": build_fts5_index(
-            oc.store, oc_cache, location=oc.location, incremental=incremental, config=None
+            store, oc_cache, location=oc_location, incremental=incremental, config=None
         ),
     }
     try:
         counts["vector"] = build_vector_index(
-            oc.store, oc_cache, location=oc.location, incremental=incremental, config=None
+            store, oc_cache, location=oc_location, incremental=incremental, config=None
         )
     except ImportError:
         log.info(
@@ -253,20 +270,20 @@ def query_off_corpus(
         backend = get_backend(backend_name)
     except KeyError:
         return [], root
-    # athenaeum#3919: the off-corpus folder as a store and location (see the build). It
-    # lies outside the knowledge root, so no store location holds it; should one, the
-    # shard answers nothing, as an unreadable one does.
+    # athenaeum#3919: the off-corpus surface as a location of *store* (see the build).
+    # A store opened without that surface answers nothing from the shard, as an
+    # unreadable shard does.
     try:
-        oc = storage.resolve_store_arg(root, "wiki_root")
-    except TypeError:
+        oc_location = _off_corpus_location(store, root)
+    except OffCorpusConfigError:
         return [], root
     try:
         hits = backend.query(
             query,
             oc_cache,
             n=top_k,
-            wiki_store=oc.store,
-            wiki_location=oc.location,
+            wiki_store=store,
+            wiki_location=oc_location,
             type_filter=type_filter,
         )
     except (DegradedIndexError, NotImplementedError):
@@ -337,8 +354,12 @@ def erase_off_corpus_record(
     adapter = off_corpus_adapter(config)
     if adapter is None:
         raise OffCorpusConfigError("off_corpus is not enabled/configured")
+    # The index rebuild below reads the surface through *knowledge_store*; check it can
+    # before anything is deleted, so a refusal never leaves an erased record indexed.
+    surface_root = off_corpus_root(config, knowledge_store)  # refuses one inside the root
+    assert surface_root is not None
+    _off_corpus_location(knowledge_store, surface_root)
     if store is not None:
-        off_corpus_root(config, knowledge_store)  # still refuses a root inside the knowledge root
         deleted = store.pages.delete(relpath, location=adapter.name)
         # An erasure: the delete's undo copy must not outlive it (athenaeum#3790).
         store.forget_undo(store.pages.ref(relpath, location=adapter.name))

@@ -80,15 +80,14 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.models import ACCESS_LEVELS, parse_frontmatter
-from athenaeum.pii import iter_corpus_files
 from athenaeum.sensitivity import available_classes
 from athenaeum.storage import (
     BackendKeyError,
     available_adapters,
+    dir_view,
     local,
     read_file,
     resolve_adapter_for_class,
-    resolve_store_arg,
     routed_storage_mapping,
 )
 
@@ -137,18 +136,23 @@ class MappingFinding:
 def scan_sensitivity_class_names(corpus_root: Path) -> dict[str, list[Path]]:
     """Collect every distinct ``sensitivity_class:`` value under *corpus_root*.
 
-    Walks *corpus_root* with :func:`athenaeum.pii.iter_corpus_files` (every
-    regular file, recursively, `_`-prefixed and non-``*.md`` included — a
-    custom/excluded surface is not necessarily top-level-only markdown). A
+    Walks *corpus_root* through a directory view of it (every regular file,
+    recursively, `_`-prefixed and non-``*.md`` included — a custom/excluded
+    surface is not necessarily top-level-only markdown). A missing
+    *corpus_root* has nothing to scan. A
     file that is not readable UTF-8 text, carries no frontmatter, or has the
     field absent/blank is silently skipped: this is a lint over what the
     corpus DOES declare, not a schema-validation pass. Returns each class
     name's matching paths sorted, for deterministic reporting.
     """
     found: dict[str, list[Path]] = {}
-    # Read-only: the folder as a bare directory, resolved without opening a store.
-    corpus = resolve_store_arg(corpus_root, "wiki_root")
-    for path in iter_corpus_files(corpus.store, location=corpus.location):
+    # Read-only: the lint scans whatever folder it is given (a knowledge root, a
+    # surface, a fixture tree), so it lists the folder through a directory view, which
+    # opens no store and registers nothing (athenaeum#3919).
+    root = Path(corpus_root)
+    if not local.probe(root).is_dir:
+        return found
+    for path in sorted(root / meta.key.name for meta in dir_view(root).files.list()):
         try:
             raw_bytes = read_file(path)
             if raw_bytes is None:
