@@ -2019,9 +2019,8 @@ def plan_page(
         index
         if index is not None
         else load_entity_index(
-            wiki_path,
+            store,
             reader=content_reader_for(wiki_path.parent, resolved_config),
-            store=store,
             location=location,
         )
     )

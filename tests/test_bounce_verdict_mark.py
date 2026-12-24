@@ -45,7 +45,7 @@ from athenaeum.librarian import (
 )
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, detect_bounce_verdict_fact
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -325,7 +325,7 @@ class TestTier0BounceVerdictMarkEligibility:
         )
 
         out = tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
+            raw, wiki_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert out is not None
         entity, changed = out
@@ -351,7 +351,7 @@ class TestTier0BounceVerdictMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
+            raw, wiki_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert out is not None
         assert out[1] is True
@@ -372,7 +372,7 @@ class TestTier0BounceVerdictMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
+            raw, wiki_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert out is not None
         entity, changed = out
@@ -401,7 +401,7 @@ class TestTier0BounceVerdictMarkEligibility:
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note, content_reader=content_reader)
         assert (
             tier0_bounce_verdict_mark(
-                raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
+                raw, wiki_index(wiki, reader=content_reader), open_test_store(wiki.parent)
             )
             is None
         )
@@ -424,7 +424,7 @@ class TestTier0BounceVerdictMarkEligibility:
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note, content_reader=content_reader)
         assert (
             tier0_bounce_verdict_mark(
-                raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
+                raw, wiki_index(wiki, reader=content_reader), open_test_store(wiki.parent)
             )
             is None
         )
@@ -446,7 +446,7 @@ class TestTier0BounceVerdictMarkEligibility:
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note, content_reader=content_reader)
         assert (
             tier0_bounce_verdict_mark(
-                raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
+                raw, wiki_index(wiki, reader=content_reader), open_test_store(wiki.parent)
             )
             is None
         )
@@ -460,7 +460,7 @@ class TestTier0BounceVerdictMarkEligibility:
         raw = _raw(tmp_path / "raw" / "voltaire-bounce-relay", note, content_reader=content_reader)
         assert (
             tier0_bounce_verdict_mark(
-                raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
+                raw, wiki_index(wiki, reader=content_reader), open_test_store(wiki.parent)
             )
             is None
         )
@@ -480,7 +480,7 @@ class TestTier0BounceVerdictMarkEligibility:
         )
         assert (
             tier0_bounce_verdict_mark(
-                raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
+                raw, wiki_index(wiki, reader=content_reader), open_test_store(wiki.parent)
             )
             is None
         )
@@ -503,7 +503,7 @@ class TestTier0BounceVerdictMarkEligibility:
             content_reader=content_reader,
         )
         out = tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
+            raw, wiki_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert out is not None
         _, changed = out
@@ -528,7 +528,7 @@ class TestTier0BounceVerdictMarkEligibility:
         )
         out = tier0_bounce_verdict_mark(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             open_test_store(wiki.parent),
             dry_run=True,
         )
@@ -566,7 +566,7 @@ class TestDispatchOrder:
         # rather than also claiming it — correct in isolation, not merely by
         # dispatch order.
         wiki_upsert = tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
+            raw, wiki_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert wiki_upsert is None
 
@@ -593,7 +593,7 @@ class TestDispatchOrder:
         )
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             wiki,
             client,
             valid_types=["person", "company"],
@@ -628,7 +628,7 @@ class TestPiiSurfaceUntouched:
             content_reader=content_reader,
         )
         tier0_bounce_verdict_mark(
-            raw, load_entity_index(wiki, reader=content_reader), open_test_store(wiki.parent)
+            raw, wiki_index(wiki, reader=content_reader), open_test_store(wiki.parent)
         )
         assert list(wiki.glob("*.md")) == [wiki / "aaaa1111-someone-example-com.md"]
         # A real store creates the (empty) surface directory when it is opened;
@@ -663,7 +663,7 @@ class TestProcessOneShortCircuits:
         )
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             wiki,
             client,
             valid_types=["person", "company"],

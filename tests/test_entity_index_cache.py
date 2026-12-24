@@ -37,7 +37,8 @@ import athenaeum
 from athenaeum import entity_index_cache as eic
 from athenaeum import identity_resolution, mcp_server, pii
 from athenaeum.models import EntityIndex
-from athenaeum.storage import content_reader_for, load_entity_index, loading
+from athenaeum.storage import content_reader_for, loading
+from tests.store_support import wiki_index
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -116,7 +117,7 @@ class TestCacheEquivalence:
     def test_cold_and_warm_match_full_build(
         self, wiki_store: StorageFacade, wiki: Path, cache_dir: Path, content_reader
     ) -> None:
-        full = load_entity_index(wiki, reader=content_reader)
+        full = wiki_index(wiki, reader=content_reader)
         cold, cold_stats = eic.load_with_stats(wiki_store, cache_dir, reader=content_reader)
         warm, warm_stats = eic.load_with_stats(wiki_store, cache_dir, reader=content_reader)
         assert _shape(cold) == _shape(full)
@@ -139,12 +140,12 @@ class TestCacheEquivalence:
         cached, stats = eic.load_with_stats(wiki_store, cache_dir, reader=content_reader)
         assert stats.reparsed == 1
         assert cached.lookup("AQ").uid == "bbbb2222"
-        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
+        assert _shape(cached) == _shape(wiki_index(wiki, reader=content_reader))
 
     def test_lookup_methods_agree(
         self, wiki_store: StorageFacade, wiki: Path, cache_dir: Path, content_reader
     ) -> None:
-        full = load_entity_index(wiki, reader=content_reader)
+        full = wiki_index(wiki, reader=content_reader)
         cached = eic.load_entity_index(wiki_store, cache_dir, reader=content_reader)
         for key in ("ada", "aq", "widgetworks", "dora nouid", "gale exact", "missing"):
             assert cached.lookup(key) == full.lookup(key)
@@ -164,7 +165,7 @@ class TestCacheInvalidation:
         cached, stats = eic.load_with_stats(wiki_store, cache_dir, reader=content_reader)
         assert stats.reparsed == 1
         assert cached.get_by_uid("hhhh8888") == wiki / "hhhh8888-hal-new.md"
-        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
+        assert _shape(cached) == _shape(wiki_index(wiki, reader=content_reader))
 
     def test_edited_page_is_reparsed(
         self, wiki_store: StorageFacade, wiki: Path, cache_dir: Path, content_reader
@@ -179,7 +180,7 @@ class TestCacheInvalidation:
         assert stats.reparsed == 1
         assert cached.lookup("widgetworks") is None
         assert cached.lookup("gadgetworks incorporated").uid == "cccc3333"
-        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
+        assert _shape(cached) == _shape(wiki_index(wiki, reader=content_reader))
 
     def test_same_size_edit_with_mtime_restored_is_still_seen(
         self, wiki_store: StorageFacade, wiki: Path, cache_dir: Path, content_reader
@@ -209,7 +210,7 @@ class TestCacheInvalidation:
         assert stats.removed == 1 and stats.wrote is True
         assert cached.get_by_uid("bbbb2222") is None
         assert cached.lookup("aq").uid == "aaaa1111"
-        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
+        assert _shape(cached) == _shape(wiki_index(wiki, reader=content_reader))
         names = json.loads(eic.cache_path(wiki, cache_dir).read_text(encoding="utf-8"))["pages"]
         assert "bbbb2222-bram-quill.md" not in names
 
@@ -247,7 +248,7 @@ class TestCacheRobustness:
         path.write_text(content, encoding="utf-8")
         cached, stats = eic.load_with_stats(wiki_store, cache_dir, reader=content_reader)
         assert stats.cache_was_valid is False
-        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
+        assert _shape(cached) == _shape(wiki_index(wiki, reader=content_reader))
         # ...and the rebuilt file is a valid cache for the next call.
         assert eic.load_with_stats(wiki_store, cache_dir, reader=content_reader)[1].reparsed == 0
 
@@ -285,7 +286,7 @@ class TestCacheRobustness:
         blocker.write_text("a file where the cache dir should be", encoding="utf-8")
         cached, stats = eic.load_with_stats(wiki_store, blocker, reader=content_reader)
         assert stats.wrote is False
-        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
+        assert _shape(cached) == _shape(wiki_index(wiki, reader=content_reader))
 
     def test_concurrent_cold_rebuilds(
         self, wiki_store: StorageFacade, wiki: Path, cache_dir: Path, content_reader
@@ -325,12 +326,12 @@ class TestCacheRobustness:
             assert proc.returncode == 0, err
             outputs.append(json.loads(out))
         expected = sorted(
-            (k, str(v)) for k, v in load_entity_index(wiki, reader=content_reader)._by_uid.items()
+            (k, str(v)) for k, v in wiki_index(wiki, reader=content_reader)._by_uid.items()
         )
         assert all(o == [list(pair) for pair in expected] for o in outputs)
         cached, stats = eic.load_with_stats(wiki_store, cache_dir, reader=content_reader)
         assert stats.cache_was_valid is True and stats.reparsed == 0
-        assert _shape(cached) == _shape(load_entity_index(wiki, reader=content_reader))
+        assert _shape(cached) == _shape(wiki_index(wiki, reader=content_reader))
         leftovers = [
             p for p in eic.cache_path(wiki, cache_dir).parent.iterdir() if p.suffix == ".tmp"
         ]

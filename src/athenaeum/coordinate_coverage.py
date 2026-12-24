@@ -251,7 +251,7 @@ def subject_relation_counts_from_report(
 
     decisions = read_decision_report(report_path)
     index = load_entity_index(
-        wiki_dir, reader=content_reader_for(wiki_dir.parent), store=store
+        store, reader=content_reader_for(wiki_dir.parent)
     )
     counts = _zero_relation_counts()
 

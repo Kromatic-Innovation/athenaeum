@@ -345,7 +345,6 @@ def locate_entity_page(
       fast path is not conclusive.
     - neither: a fresh full :class:`EntityIndex`, the pre-cache behaviour.
     """
-    wiki_root = store.directory("wiki", location=location)
     if entity_index is None and cache_dir is not None:
         fast = (
             None
@@ -361,7 +360,7 @@ def locate_entity_page(
         entity_index
         if entity_index is not None
         else _scan_entity_index(
-            wiki_root, surfaces, reader=reader, store=store, location=location
+            store, surfaces, reader=reader, location=location
         )
     )
     page_path = index.get_by_uid(uid)
@@ -421,4 +420,4 @@ def entity_index_for_uid(
                     location=location,
                 )
         return load_entity_index(store, cache_dir, surfaces, reader=reader, location=location)
-    return _scan_entity_index(wiki_root, surfaces, reader=reader, store=store, location=location)
+    return _scan_entity_index(store, surfaces, reader=reader, location=location)

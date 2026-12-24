@@ -26,7 +26,6 @@ from pathlib import Path
 import pytest
 
 from athenaeum.models import EntityIndex, RawFile
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     DEFAULT_MENTION_DENSITY_MIN_OCCURRENCES,
     DEFAULT_MENTION_DENSITY_SPECIFICITY_CHARS,
@@ -34,6 +33,7 @@ from athenaeum.tiers import (
     resolve_mention_density_specificity_chars,
     tier1_programmatic_match,
 )
+from tests.store_support import wiki_index
 
 
 def _make_raw(content: str, content_reader) -> RawFile:
@@ -50,7 +50,7 @@ def _make_raw(content: str, content_reader) -> RawFile:
 def _index_with_names(tmp_path: Path, names: list[str], content_reader) -> EntityIndex:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    idx = load_entity_index(wiki, reader=content_reader)
+    idx = wiki_index(wiki, reader=content_reader)
     for i, name in enumerate(names):
         idx._by_name[name.lower()] = (f"uid-{i}", wiki / f"page-{i}.md")
     return idx

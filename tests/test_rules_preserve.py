@@ -41,6 +41,7 @@ from athenaeum.rules import (
 )
 from athenaeum.storage import StorageConfigError
 from athenaeum.storage.filestore import FilesystemStore
+from tests.store_support import wiki_index
 
 PRESERVED = "logs"
 
@@ -658,7 +659,6 @@ class TestFactCarriesSourcePointer:
         """
         from athenaeum.corrections import run_correction_phase
         from athenaeum.models import parse_frontmatter
-        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         wiki.mkdir(parents=True, exist_ok=True)
@@ -731,7 +731,7 @@ class TestFactCarriesSourcePointer:
             raw_store=_store(tmp_path),
             wiki_store=_store(tmp_path),
             knowledge_store=_store(tmp_path),
-            index=load_entity_index(wiki, reader=content_reader),
+            index=wiki_index(wiki, reader=content_reader),
             config=config,
             escalate_one=lambda _r, _o: False,
         )

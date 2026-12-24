@@ -25,8 +25,8 @@ from athenaeum.schema_amendment_proposals import (
     record_field_group_misfits,
     record_schema_misfit,
 )
-from athenaeum.storage import load_entity_index
 from athenaeum.structured_upsert import tier0_structured_upsert
+from tests.store_support import wiki_index
 
 PERSON_TYPES = ["person", "company"]
 PERSON_UID = "person-dana-reyes"
@@ -221,7 +221,7 @@ class TestRecordFieldGroupMisfits:
         raw = _raw(tmp_path, _second_deal_raw(), "deal2.md", content_reader=content_reader)
         out = tier0_structured_upsert(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             store,
             PERSON_TYPES,
             config=FIELD_GROUP_CONFIG,

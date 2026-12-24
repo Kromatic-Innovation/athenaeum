@@ -59,8 +59,8 @@ from athenaeum.name_structure import (
     is_create_name_variant_of_matched_page,
 )
 from athenaeum.request_context import RequestContext
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import gate_create_name_classifications
+from tests.store_support import wiki_index
 
 
 @pytest.fixture
@@ -222,7 +222,7 @@ class TestPromptCarriesEvidence:
             type_="project",
             body="A short study of transit options.\n",
         )
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         matched = [("bracklemoor transit study", "bt-uid-1", wiki / "bracklemoor.md")]
         c = _classified(
             "Bracklemoor Transit Study (phase two)",
@@ -269,7 +269,7 @@ class TestFoldMintUnparseable:
             type_="project",
             body="Keelbridge is a rollout programme.\n",
         )
-        return load_entity_index(wiki, reader=content_reader), [("keelbridge", "kb-uid-1", path)]
+        return wiki_index(wiki, reader=content_reader), [("keelbridge", "kb-uid-1", path)]
 
     def test_fold_rewrites_to_update_with_existing_uid(
         self, tmp_path: Path, content_reader
@@ -398,7 +398,7 @@ class TestNoModelCallWithoutAVariant:
             [c],
             "raw/ref.md",
             "text",
-            index=load_entity_index(wiki, reader=content_reader),
+            index=wiki_index(wiki, reader=content_reader),
             client=client,
             tier1_matched_entities=[("acme", "a1", path)],
             variant_candidate_builder=collect_create_name_variant_candidates,
@@ -427,7 +427,7 @@ class TestNoModelCallWithoutAVariant:
             [c],
             "raw/ref.md",
             "text",
-            index=load_entity_index(wiki, reader=content_reader),
+            index=wiki_index(wiki, reader=content_reader),
             client=client,
             tier1_matched_entities=[("keelbridge", "kb-uid-1", path)],
         )
@@ -454,7 +454,7 @@ class TestMergedBodyThresholdHasAProductionCaller:
             type_="project",
             body="x" * 500,
         )
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         c = _classified("Keelbridge Rollout", observations="y" * 500)
         client = _mint_client()
         # A tiny configured threshold forces the REAL
@@ -529,7 +529,7 @@ class TestSyncTransportWiring:
 
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             open_over(knowledge),
             classify_client,
             valid_types=VALID_TYPES,
@@ -601,7 +601,7 @@ class TestBatchTransportWiring:
 
         result = process_batch_run(
             [raw],
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             open_over(knowledge),
             classify_client,
             valid_types=VALID_TYPES,

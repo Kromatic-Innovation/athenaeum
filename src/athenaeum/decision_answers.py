@@ -2538,7 +2538,6 @@ def _page_recompile_live_hash(
     comparison in :func:`_apply_page_recompile_answer` is between two values
     produced the same way.
     """
-    wiki_dir = store.directory("wiki", location=location)
     from athenaeum.models import parse_frontmatter
     from athenaeum.page_recompile_plan import page_content_hash
     from athenaeum.storage import load_entity_index
@@ -2546,7 +2545,7 @@ def _page_recompile_live_hash(
     if not uid:
         return "", "the queued page-recompile item names no page uid"
     path = load_entity_index(
-        wiki_dir, reader=store.content_reader(), store=store, location=location
+        store, reader=store.content_reader(), location=location
     ).get_by_uid(uid)
     if path is None:
         return "", f"no page with uid {uid}"

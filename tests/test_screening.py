@@ -26,6 +26,7 @@ from athenaeum.screening import (
     more_restrictive,
     screen_intake,
 )
+from tests.store_support import wiki_index
 
 LABEL_RESTRICT = {"medical": {"action": "label_restrict", "access": "personal"}}
 
@@ -218,7 +219,6 @@ class TestScreenerAccessPropagation:
 
         from athenaeum.librarian import process_one
         from athenaeum.models import RawFile
-        from athenaeum.storage import load_entity_index
 
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
@@ -273,7 +273,7 @@ class TestScreenerAccessPropagation:
 
         result = process_one(
             raw,
-            load_entity_index(wiki_root, reader=content_reader),
+            wiki_index(wiki_root, reader=content_reader),
             wiki_root,
             mock_client,
             valid_types=["reference", "person"],

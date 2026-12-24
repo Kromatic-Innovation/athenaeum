@@ -1557,22 +1557,32 @@ def _load_retired_names(
     return _parse_retired_names(text)
 
 
+def _index_store(index: "EntityIndex") -> tuple[storage.StorageFacade, str | None]:
+    """The store and wiki location *index* was built over (athenaeum#3919).
+
+    Every index :func:`athenaeum.storage.load_entity_index` builds carries them
+    (:attr:`EntityIndex.store`). One that does not (an index a
+    :class:`~athenaeum.storage.loading.PageLocator` built for its own lookups, or one
+    constructed by hand without a store) is refused with a ``TypeError``: the gate
+    never turns the index's folder back into a store.
+    """
+    if index.store is None:
+        raise TypeError(
+            "the create-name gate needs the store the entity index was built over; "
+            "build the index with athenaeum.storage.load_entity_index(store, ...)"
+        )
+    return index.store, index.location
+
+
 def _load_index_retired_names(index: "EntityIndex") -> dict[str, RetiredNameRecord]:
     """:func:`_load_retired_names` for the wiki *index* was built over.
 
     An index carries the store and location it was built over
-    (:attr:`EntityIndex.store`). One built from a bare folder (``load_entity_index``
-    called without ``store=``) carries none, and its folder is resolved as before.
-    Fail-open like that function: a wiki the store seam refuses (a ``TypeError``)
-    degrades to no retired names.
+    (:attr:`EntityIndex.store`); one that carries no store is a ``TypeError``
+    (:func:`_index_store`).
     """
-    if index.store is not None:
-        return _load_retired_names(index.store, location=index.location)
-    try:
-        res = storage.resolve_store_arg(index.wiki_directory(), "wiki_root")
-    except TypeError:
-        return {}
-    return _load_retired_names(res.store, location=res.location)
+    store, location = _index_store(index)
+    return _load_retired_names(store, location=location)
 
 
 def _parse_retired_names(text: str | None) -> dict[str, RetiredNameRecord]:
@@ -1978,11 +1988,7 @@ def validate_create_name(
             # Issue athenaeum#2527: resolve the token against existing
             # pages/aliases BEFORE escalating — see this function's
             # docstring, step 2.
-            if index.store is not None:
-                _wstore, _wloc = index.store, index.location
-            else:
-                _wres = storage.resolve_store_arg(index.wiki_directory(), "wiki_root")
-                _wstore, _wloc = _wres.store, _wres.location
+            _wstore, _wloc = _index_store(index)
             matches = _find_short_name_matches(
                 _wstore, name, entity_type=entity_type, location=_wloc
             )

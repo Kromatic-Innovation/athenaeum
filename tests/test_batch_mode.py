@@ -69,8 +69,8 @@ from athenaeum.librarian import (
 from athenaeum.models import EntityIndex, TokenUsage, parse_frontmatter
 from athenaeum.request_context import RequestContext
 from athenaeum.schemas import KNOWN_TYPES
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import tier1_programmatic_match
+from tests.store_support import wiki_index
 
 # Issue athenaeum#964: ``librarian.FALLBACK_TYPES`` was consolidated into the
 # one ``schemas.KNOWN_TYPES`` definition (drift fix -- see librarian.py's
@@ -625,7 +625,7 @@ class TestProcessBatchRunPerKnobClientRouting:
         ]
         root = _seed_root(tmp_path, "k", contents)
         raw_files = discover_raw_files(_store_over(root), reader=content_reader)
-        index = load_entity_index(root / "wiki", reader=content_reader)
+        index = wiki_index(root / "wiki", reader=content_reader)
 
         classify_client = _FakeClient(_scripted_responder, allow_sync=False)
         write_client = _FakeClient(_scripted_responder, allow_sync=False)
@@ -670,7 +670,7 @@ class TestProcessBatchRunPerKnobClientRouting:
         contents = ["Standalone fact about WidgetSame gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
         raw_files = discover_raw_files(_store_over(root), reader=content_reader)
-        index = load_entity_index(root / "wiki", reader=content_reader)
+        index = wiki_index(root / "wiki", reader=content_reader)
 
         client = _FakeClient(_scripted_responder, allow_sync=False)
 
@@ -1193,7 +1193,7 @@ class TestBatchResultPathScrub:
         contents = ["Standalone fact about WidgetLeaky gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
         raw_files = discover_raw_files(_store_over(root), reader=content_reader)
-        index = load_entity_index(root / "wiki", reader=content_reader)
+        index = wiki_index(root / "wiki", reader=content_reader)
         client = _FakeClient(_address_leaking_create_responder, allow_sync=False)
 
         result = process_batch_run(
@@ -1732,7 +1732,7 @@ class TestSamePageMerges:
         ]
         root = _seed_root(tmp_path, "k", contents, with_acme=True)
         raw_files = discover_raw_files(_store_over(root), reader=content_reader)
-        index = load_entity_index(root / "wiki", reader=content_reader)
+        index = wiki_index(root / "wiki", reader=content_reader)
         client = _FakeClient(_scripted_responder)  # sync allowed for merges
 
         usage = TokenUsage()
@@ -1767,7 +1767,7 @@ class TestSamePageMerges:
         contents = ["Acme Corp update one.\n"]
         root = _seed_root(tmp_path, "k", contents, with_acme=True)
         raw_files = discover_raw_files(_store_over(root), reader=content_reader)
-        index = load_entity_index(root / "wiki", reader=content_reader)
+        index = wiki_index(root / "wiki", reader=content_reader)
         client = _FakeClient(_scripted_responder)  # sync allowed for merges
 
         usage = TokenUsage()
@@ -2378,7 +2378,7 @@ class TestProcessBatchRunDeadlineSpill:
         contents = ["Standalone fact about WidgetSpill gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
         raw_files = discover_raw_files(_store_over(root), reader=content_reader)
-        index = load_entity_index(root / "wiki", reader=content_reader)
+        index = wiki_index(root / "wiki", reader=content_reader)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         client = _FakeClient(_scripted_responder, allow_sync=False, never_end=True)
@@ -2429,7 +2429,7 @@ class TestProcessBatchRunDeadlineSpill:
         contents = ["Standalone fact about WidgetWrite gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
         raw_files = discover_raw_files(_store_over(root), reader=content_reader)
-        index = load_entity_index(root / "wiki", reader=content_reader)
+        index = wiki_index(root / "wiki", reader=content_reader)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         # Two clients so the phases can end differently: classify ends at
@@ -2472,7 +2472,7 @@ class TestProcessBatchRunDeadlineSpill:
         contents = ["Standalone fact about WidgetPlain gadget.\n"]
         root = _seed_root(tmp_path, "k", contents)
         raw_files = discover_raw_files(_store_over(root), reader=content_reader)
-        index = load_entity_index(root / "wiki", reader=content_reader)
+        index = wiki_index(root / "wiki", reader=content_reader)
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
         client = _FakeClient(_scripted_responder, allow_sync=False)
@@ -2640,7 +2640,7 @@ def _spill_a_classify_batch(
 
     spilled = process_batch_run(
         raw_files,
-        load_entity_index(root / "wiki", reader=content_reader),
+        wiki_index(root / "wiki", reader=content_reader),
         _store_over(root),
         client,
         FALLBACK_TYPES,
@@ -2672,7 +2672,7 @@ def _collect(
 ) -> Any:
     """Run one collect pass over *cache_dir*'s handles against *root*."""
     return collect_pending_batches(
-        load_entity_index(root / "wiki", reader=content_reader),
+        wiki_index(root / "wiki", reader=content_reader),
         _store_over(root),
         client,
         FALLBACK_TYPES,
@@ -2700,7 +2700,7 @@ class TestCollectPendingBatches:
             ["Standalone fact about WidgetCollect gadget.\n"],
             content_reader=content_reader,
         )
-        index = load_entity_index(root / "wiki", reader=content_reader)
+        index = wiki_index(root / "wiki", reader=content_reader)
 
         out = collect_pending_batches(
             index,
@@ -2757,7 +2757,7 @@ class TestCollectPendingBatches:
 
         monkeypatch.setattr("athenaeum.batch.process_batch_run", _spy)
         collect_pending_batches(
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -2817,7 +2817,7 @@ class TestCollectPendingBatches:
 
         usage = TokenUsage()
         collect_pending_batches(
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -2859,7 +2859,7 @@ class TestCollectPendingBatches:
 
         spilled = process_batch_run(
             raw_files,
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             classify_client,
             FALLBACK_TYPES,
@@ -2880,7 +2880,7 @@ class TestCollectPendingBatches:
 
         write_client.batches._never_end = False
         out = collect_pending_batches(
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             classify_client,
             FALLBACK_TYPES,
@@ -2923,7 +2923,7 @@ class TestCollectPendingBatches:
 
         process_batch_run(
             raw_files,
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             classify_client,
             FALLBACK_TYPES,
@@ -2944,7 +2944,7 @@ class TestCollectPendingBatches:
 
         write_client.batches._never_end = False
         out = collect_pending_batches(
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             classify_client,
             FALLBACK_TYPES,
@@ -3012,7 +3012,7 @@ class TestCollectPendingBatches:
 
         process_batch_run(
             raw_files,
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             classify_client,
             FALLBACK_TYPES,
@@ -3028,7 +3028,7 @@ class TestCollectPendingBatches:
         )
         write_client.batches._never_end = False
         out = collect_pending_batches(
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             classify_client,
             FALLBACK_TYPES,
@@ -3068,7 +3068,7 @@ class TestCollectPendingBatches:
         submitted_before = len(client.batches.submitted)
 
         out = collect_pending_batches(
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -3103,7 +3103,7 @@ class TestCollectPendingBatches:
         raw_files[0].path.unlink()
 
         out = collect_pending_batches(
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -3129,7 +3129,7 @@ class TestCollectPendingBatches:
         client = _FakeClient(_scripted_responder, allow_sync=False)
 
         out = collect_pending_batches(
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -3164,7 +3164,7 @@ class TestCollectOrderingAndIndexFreshness:
             content_reader=content_reader,
         )
         collect_pending_batches(
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -3178,7 +3178,7 @@ class TestCollectOrderingAndIndexFreshness:
         )
 
         # The index the claim loop would build next sees the created page...
-        fresh_index = load_entity_index(root / "wiki", reader=content_reader)
+        fresh_index = wiki_index(root / "wiki", reader=content_reader)
         assert "widgetfresh" in _index_names(fresh_index)
         # ...and a newly-claimed file naming it tier-1 matches, rather than
         # paying for a tier-2 classify to rediscover it.
@@ -3348,7 +3348,7 @@ class TestCollectOrderingAndIndexFreshness:
 
         process_batch_run(
             raw_files,
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             classify_client,
             FALLBACK_TYPES,
@@ -3365,7 +3365,7 @@ class TestCollectOrderingAndIndexFreshness:
         write_client.batches._never_end = False
 
         out = collect_pending_batches(
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             classify_client,
             FALLBACK_TYPES,
@@ -3460,7 +3460,7 @@ class TestHandleReconciliation:
 
         process_batch_run(
             raw_files,
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -3801,7 +3801,7 @@ class TestPerKnobBatchTransport:
         client = _FakeClient(_scripted_responder, allow_sync=True)
         result = process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -3902,7 +3902,7 @@ class TestPerKnobBatchTransport:
 
         result = process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -3941,7 +3941,7 @@ class TestPerKnobBatchTransport:
 
         process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -3970,7 +3970,7 @@ class TestPerKnobBatchTransport:
 
         process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -4043,7 +4043,7 @@ class TestBatchSpendReservation:
 
         process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -4219,7 +4219,7 @@ class TestBatchSpendReservation:
         client = _FakeClient(_scripted_responder, allow_sync=False)
         result = process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -4281,7 +4281,7 @@ class TestBatchSpendReservation:
 
         process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -4479,7 +4479,7 @@ class TestPageSizeGateBatchTransport:
 
         result = process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -4514,7 +4514,7 @@ class TestPageSizeGateBatchTransport:
 
         result = process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -4549,7 +4549,7 @@ class TestPageSizeGateBatchTransport:
         client_batched = _FakeClient(_scripted_responder, allow_sync=False)
         result_batched = process_batch_run(
             discover_raw_files(_store_over(root_batched), reader=content_reader),
-            load_entity_index(root_batched / "wiki", reader=content_reader),
+            wiki_index(root_batched / "wiki", reader=content_reader),
             _store_over(root_batched),
             client_batched,
             FALLBACK_TYPES,
@@ -4574,7 +4574,7 @@ class TestPageSizeGateBatchTransport:
         client_sync = _FakeClient(_scripted_responder, allow_sync=True)
         result_sync = process_batch_run(
             discover_raw_files(_store_over(root_sync), reader=content_reader),
-            load_entity_index(root_sync / "wiki", reader=content_reader),
+            wiki_index(root_sync / "wiki", reader=content_reader),
             _store_over(root_sync),
             client_sync,
             FALLBACK_TYPES,
@@ -4631,7 +4631,7 @@ class TestThinkingOnlyTruncationBatchTransport:
 
         result = process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -4679,7 +4679,7 @@ class TestThinkingOnlyTruncationBatchTransport:
 
         result = process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,
@@ -4726,7 +4726,7 @@ class TestThinkingOnlyTruncationBatchTransport:
 
         result = process_batch_run(
             discover_raw_files(_store_over(root), reader=content_reader),
-            load_entity_index(root / "wiki", reader=content_reader),
+            wiki_index(root / "wiki", reader=content_reader),
             _store_over(root),
             client,
             FALLBACK_TYPES,

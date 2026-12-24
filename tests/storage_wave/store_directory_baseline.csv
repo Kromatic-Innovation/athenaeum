@@ -47,7 +47,7 @@ access.writers,peer_answer_honoured,1
 access.writers,registry_members,1
 access.writers,store_root_for,1
 answers,_answers_dir_of,1
-answers,_apply_field_correction,2
+answers,_apply_field_correction,1
 answers,_apply_reingest_answer,1
 answers,ingest_answers,3
 audit,discover_wiki_pages,1
@@ -91,7 +91,7 @@ coordinate_coverage,iter_wiki_files,1
 coordinate_coverage,newest_clusters_file,1
 coordinate_coverage,subject_relation_counts_from_report,1
 corrections,_adopt_held_batch,1
-corrections,_dry_pass,2
+corrections,_dry_pass,1
 corrections,_retire_batch,1
 corrections,_update_parked_corrections,1
 corrections,default_corrections_ledger_path,1
@@ -115,7 +115,6 @@ decision_answers,_apply_proposed_rule_answer,3
 decision_answers,_apply_quarantine_answer,2
 decision_answers,_decision_is_open,1
 decision_answers,_find_page_path_by_id,1
-decision_answers,_page_recompile_live_hash,1
 decision_answers,_recorded_actor_refusal,1
 decision_answers,_resolve_auto_apply_effort_budget_breach,1
 decision_answers,check_pending_conflicts,1
@@ -154,7 +153,6 @@ drain,run_drain,3
 drops,restore_drop,1
 entity_index_cache,entity_index_for_uid,1
 entity_index_cache,load_with_stats,1
-entity_index_cache,locate_entity_page,1
 entity_index_cache,page_by_uid_filename,1
 entity_rename,apply_rename,1
 entity_rename,default_rename_provenance_path,1
@@ -183,7 +181,6 @@ fold_migrate,restore_migration,1
 fold_target_repair,_repair_one,1
 fold_target_repair,_rewrite_ledger_canonical_slugs,1
 fold_target_repair,repair_dangling_fold_targets,1
-identity_resolution,_batch_entity_index,1
 identity_resolution,_locate_page,1
 identity_resolution,_wiki_of,1
 identity_resolution,resolve_person_mention,1
@@ -255,7 +252,7 @@ page_recompile_apply,_remove_journal,1
 page_recompile_apply,_write_journal,1
 page_recompile_apply,compute_apply,1
 page_recompile_apply,rollback_stale_journal,1
-page_recompile_apply,write_apply,2
+page_recompile_apply,write_apply,1
 page_recompile_nightly,run_nightly_page_recompile,1
 page_recompile_plan,default_page_recompile_ledger_path,1
 page_recompile_plan,plan_page,1
@@ -277,12 +274,9 @@ pending_merges,find_identity_pages,1
 pending_merges,resolve_merge,1
 pending_merges,resolve_source_path,1
 pending_merges,resolve_target_page,1
-pii,_UidPageLocator.locate,1
 pii,_apply_retention_action,1
 pii,entity_read_by_uid,1
 pii,iter_corpus_files,1
-pii,read_entities,1
-pii,read_identifier_facts,1
 pii,scan_excluded_by_name,1
 pii,vault_page_path,1
 pii_attribution,_escalate_suspect_inner,1
@@ -417,7 +411,7 @@ store_decisions,stores_with_queue,1
 store_intake_dispatch,_store_files,1
 store_intake_dispatch,dispatch_store_intake,2
 store_links,_refuse_write,1
-store_links,_scan,2
+store_links,_scan,1
 store_links,admit_page_write,2
 store_links,scan_links_after_move,1
 store_links,scan_store_links,1
@@ -431,7 +425,7 @@ stuck_ledger,_write_manifest,1
 stuck_ledger,reap_orphaned_entries,1
 subject_population,_resolve_cluster_member_path,1
 subject_population,apply_subject_population,1
-subject_population,build_subject_population_report,2
+subject_population,build_subject_population_report,1
 subject_population,discover_raw_member_candidates,1
 subject_population,run_subject_population,1
 supersession,_ledger_path,1

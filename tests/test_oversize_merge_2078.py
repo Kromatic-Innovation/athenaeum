@@ -21,7 +21,6 @@ from unittest.mock import MagicMock
 from athenaeum.answers import parse_pending_questions
 from athenaeum.config import DEFAULT_PAGE_SIZE_THRESHOLD_CHARS
 from athenaeum.models import EntityAction, EscalationItem, RawFile, parse_frontmatter
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import (
     _MAX_EXISTING_BODY_CHARS,
     check_page_size_gate,
@@ -33,6 +32,7 @@ from athenaeum.tiers import (
     tier4_escalate,
 )
 from tests.reader_support import reader_over
+from tests.store_support import wiki_index
 
 
 def _action(name: str = "Acme Corp") -> EntityAction:
@@ -101,7 +101,7 @@ class TestAC1GateFlagsInsteadOfRefusing:
         _new, pending, uids, escalations = tier3_derive_actions(
             raw,
             [_action()],
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             open_test_store(wiki.parent),
             client,
         )

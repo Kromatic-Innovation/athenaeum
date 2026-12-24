@@ -38,7 +38,7 @@ from athenaeum.corrections import (
     resolve_target_for_apply,
 )
 from athenaeum.registry import SOURCE_HANDLE_KEYS
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -77,7 +77,7 @@ def _open_store(root: Path, config: dict[str, Any] | None) -> Any:
 def _resolve(knowledge: Path, target: dict, content_reader, **kwargs: object):
     return resolve_target(
         target,
-        index=load_entity_index(knowledge / "wiki", reader=content_reader),
+        index=wiki_index(knowledge / "wiki", reader=content_reader),
         registry_entities={},
         store=_open_store(knowledge, EXCLUDED_CONFIG),
         config=EXCLUDED_CONFIG,
@@ -88,7 +88,7 @@ def _resolve(knowledge: Path, target: dict, content_reader, **kwargs: object):
 def _resolve_for_apply(knowledge: Path, target: dict, content_reader, **kwargs: object):
     return resolve_target_for_apply(
         target,
-        index=load_entity_index(knowledge / "wiki", reader=content_reader),
+        index=wiki_index(knowledge / "wiki", reader=content_reader),
         registry_entities={},
         store=_open_store(knowledge, EXCLUDED_CONFIG),
         config=EXCLUDED_CONFIG,
@@ -487,7 +487,7 @@ class TestExistingBehaviourUnchanged:
         email resolution, exactly as before the branch existed."""
         outcome = resolve_target(
             {"type": "person", "handle": {"email": "alex@example.org"}},
-            index=load_entity_index(corpus / "wiki", reader=content_reader),
+            index=wiki_index(corpus / "wiki", reader=content_reader),
             registry_entities={},
         )
 
@@ -498,14 +498,14 @@ class TestExistingBehaviourUnchanged:
 
         path = resolve_target(
             {"type": "person", "handle": {"domains": "example.org"}},
-            index=load_entity_index(corpus / "wiki", reader=content_reader),
+            index=wiki_index(corpus / "wiki", reader=content_reader),
             registry_entities=registry,
         )
 
         assert path is not None and path.name == "alex.md"
 
     def test_uid_and_name_shapes_are_unaffected(self, corpus: Path, content_reader) -> None:
-        index = load_entity_index(corpus / "wiki", reader=content_reader)
+        index = wiki_index(corpus / "wiki", reader=content_reader)
 
         assert (
             resolve_target({"uid": "alex"}, index=index, registry_entities={}) is not None

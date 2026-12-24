@@ -66,7 +66,6 @@ from athenaeum.config import DEFAULT_CLASSIFY_MODEL
 from athenaeum.librarian import process_one
 from athenaeum.models import RawFile, TokenUsage
 from athenaeum.person_registry import PersonRegistry
-from athenaeum.storage import load_entity_index
 from athenaeum.tiers import DEFAULT_WRITE_MODEL
 from tests.evals.harness import (
     EVAL_DATA_ROOT,
@@ -88,6 +87,7 @@ from tests.evals.person_hint import (
     score_case,
     snapshot_wiki,
 )
+from tests.store_support import wiki_index
 
 pytestmark = pytest.mark.eval
 
@@ -264,7 +264,7 @@ def test_person_hint_case(
     usage = TokenUsage()
     result = process_one(
         raw,
-        load_entity_index(wiki, reader=content_reader),
+        wiki_index(wiki, reader=content_reader),
         wiki,
         classify_client,
         valid_types=VALID_TYPES,

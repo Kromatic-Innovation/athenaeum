@@ -73,7 +73,7 @@ from athenaeum.page_recompile_undo import (
     write_undo,
 )
 from athenaeum.page_relations import read_relations
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -679,7 +679,7 @@ def _standalone_plan(wiki: Path, *, name: str, queue: bool = True) -> tuple[Reco
 
 
 def _page_by_uid(wiki: Path, uid: str, content_reader) -> Path:
-    path = load_entity_index(wiki, reader=content_reader).get_by_uid(uid)
+    path = wiki_index(wiki, reader=content_reader).get_by_uid(uid)
     assert path is not None, uid
     return path
 
@@ -821,7 +821,7 @@ class TestAC5NameResolutionConvertsToAMove:
             content_hash=page_content_hash(_BODY),
             known_uids=["target01"],
         )
-        return resolve_standalone_groups(plan, load_entity_index(wiki, reader=content_reader))
+        return resolve_standalone_groups(plan, wiki_index(wiki, reader=content_reader))
 
     def test_a_name_hit_becomes_a_move(self, wiki: Path, content_reader) -> None:
         _seed(wiki)
@@ -885,7 +885,7 @@ class TestAC5NameResolutionConvertsToAMove:
             + "\nNo uid here.\n",
             encoding="utf-8",
         )
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         entry = index.lookup("Orphan Topic")
         assert entry is not None
         # The exact trap: truthy, but not a uid.

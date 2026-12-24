@@ -2566,7 +2566,6 @@ def write_apply(
     ``conflict`` reason and nothing written: this function never raises
     :class:`~athenaeum.storage.ConflictError`.
     """
-    wiki_path = store.directory("wiki", location=location)
     # The knowledge root is the default wiki's parent whichever wiki is meant (athenaeum#3919).
     knowledge_root = store.directory("wiki").parent
     reader_config = config  # a local, so `config` is not itself handed to the seam call
@@ -2596,10 +2595,9 @@ def write_apply(
 
     for attempt in range(_MAX_APPLY_ATTEMPTS):
         index = load_entity_index(
-            wiki_path,
+            store,
             resolve_locator_surfaces(knowledge_root, config),
             reader=content_reader_for(knowledge_root, reader_config),
-            store=store,
             location=location,
         )
         page_path = index.get_by_uid(plan.uid)

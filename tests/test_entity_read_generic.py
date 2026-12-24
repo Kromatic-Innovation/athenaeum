@@ -53,7 +53,8 @@ from athenaeum.pii import (
     resolve_excluded_fields,
     surface_class_for_page_class,
 )
-from athenaeum.storage import content_reader_for, load_entity_index, loading
+from athenaeum.storage import content_reader_for, loading
+from tests.store_support import wiki_index
 
 EXCLUDED_CONFIG = {
     "storage": {
@@ -766,7 +767,7 @@ class TestReadEntityPreparedIndexes:
             surface_class=PERSON_SURFACE,
             include_excluded=True,
             excluded_index=ExcludedRecordIndex(contacts_root),
-            entity_index=load_entity_index(knowledge / "wiki", reader=content_reader),
+            entity_index=wiki_index(knowledge / "wiki", reader=content_reader),
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
@@ -800,7 +801,7 @@ class TestReadEntityPreparedIndexes:
             surface_class=PERSON_SURFACE,
             include_excluded=True,
             excluded_index=ExcludedRecordIndex(contacts_root),
-            entity_index=load_entity_index(knowledge / "wiki", reader=content_reader),
+            entity_index=wiki_index(knowledge / "wiki", reader=content_reader),
             reader=content_reader_for(knowledge, EXCLUDED_CONFIG)
         )
 
@@ -848,7 +849,7 @@ class TestReadEntityPreparedIndexes:
         monkeypatch.setattr(pii, "iter_contact_records", _counting_iter)
 
         excluded_index = ExcludedRecordIndex(contacts_root)
-        entity_index = load_entity_index(knowledge / "wiki", reader=content_reader)
+        entity_index = wiki_index(knowledge / "wiki", reader=content_reader)
         assert entity_index_builds == 1
         assert iter_contact_records_calls == 0  # lazy — no scan until first lookup
 

@@ -30,6 +30,7 @@ from athenaeum.tiers import (
     tier3_merge,
     tier3_merge_full,
 )
+from tests.store_support import wiki_index
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -117,7 +118,6 @@ def test_batched_write_fallback_relocates_trailing_prose(
     from athenaeum.batch import process_batch_run
     from athenaeum.intake import discover_raw_files
     from athenaeum.models import TokenUsage, parse_frontmatter
-    from athenaeum.storage import load_entity_index
     from tests.test_batch_mode import (
         FALLBACK_ACCESS,
         FALLBACK_TAGS,
@@ -142,7 +142,7 @@ def test_batched_write_fallback_relocates_trailing_prose(
     client.messages.create = create  # type: ignore[method-assign]
     result = process_batch_run(
         discover_raw_files(open_test_store(root), reader=content_reader),
-        load_entity_index(root / "wiki", reader=content_reader),
+        wiki_index(root / "wiki", reader=content_reader),
         open_test_store(root),
         client,
         FALLBACK_TYPES,

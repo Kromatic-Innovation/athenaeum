@@ -29,8 +29,8 @@ from athenaeum.pii_verdicts import (
     record_is_pii,
     record_not_pii,
 )
-from athenaeum.storage import load_entity_index
 from athenaeum.storage.runlock import RunLock
+from tests.store_support import wiki_index
 
 VALUE = "user@example-ssh-host.test"
 OWNER_UID = "own00001"
@@ -150,7 +150,7 @@ def test_person_hints_take_a_store(
     raw = RawFile(path=raw_path, source="s", timestamp="", uuid8="", reader=reader)
     from athenaeum.person_registry import PersonRegistry
 
-    index = load_entity_index(wiki, reader=reader)
+    index = wiki_index(wiki, reader=reader)
     people = PersonRegistry(wiki)
     config = {"owner": {"uid": OWNER_UID}}
     by_store = build_person_hints(raw, store, index, people, config)

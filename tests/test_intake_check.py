@@ -20,7 +20,8 @@ from athenaeum.corrections import (
     process_correction_record,
 )
 from athenaeum.intake import discover_raw_files
-from athenaeum.storage import load_config, load_entity_index
+from athenaeum.storage import load_config
+from tests.store_support import wiki_index
 
 SCHEMA = json.loads(
     (Path(__file__).parent / "fixtures" / "intake_check_output.schema.json").read_text()
@@ -185,7 +186,7 @@ def test_wrong_correction_id_is_processed_under_the_engine_id_and_noted(
     result = process_correction_record(
         rec,
         envelope,
-        index=load_entity_index(wiki, reader=content_reader),
+        index=wiki_index(wiki, reader=content_reader),
         store=store,
         registry_entities={},
         config=config,

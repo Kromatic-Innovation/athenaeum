@@ -692,7 +692,7 @@ def build_attribution_context(
     if ent_idx is None:
         if local.probe(resolved_wiki_root).is_dir:
             ent_idx = load_entity_index(
-                resolved_wiki_root, reader=store.content_reader(), store=store
+                store, reader=store.content_reader()
             )
     resolved_owner = owner if owner is not None else config_module.resolve_owner(config)
     owner_uid = str((resolved_owner or {}).get("uid") or "")

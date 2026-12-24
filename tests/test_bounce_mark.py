@@ -30,7 +30,7 @@ from athenaeum.mcp_server import remember_write
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, default_bounce_record_path, read_bounce_record
 from athenaeum.request_context import Caller, acting_as
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -245,7 +245,7 @@ class TestProcessOneShortCircuits:
         )
         result = process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             wiki,
             client,
             valid_types=["person", "company"],
@@ -276,7 +276,7 @@ class TestProcessOneShortCircuits:
         client.messages.create.side_effect = AssertionError("must not reach the LLM tiers")
         process_one(
             raw,
-            load_entity_index(wiki, reader=content_reader),
+            wiki_index(wiki, reader=content_reader),
             wiki,
             client,
             valid_types=["person", "company"],

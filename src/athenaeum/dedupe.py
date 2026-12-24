@@ -1124,9 +1124,8 @@ def merge_duplicate_persons(
 
         entity_index = (
             load_entity_index(
-                wiki_path,
+                store,
                 reader=content_reader_for(wiki_path.parent),
-                store=store,
                 location=location,
             )
             if wiki_path is not None

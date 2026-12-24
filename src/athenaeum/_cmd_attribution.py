@@ -367,7 +367,7 @@ def _merge_proposer(
     def _propose(*, target_uid: str, owner_uid: str, value: str, rationale: str) -> Any:
         del value  # never enters the wiki (design §3); the rationale is masked
         index = load_entity_index(
-            wiki_dir, reader=content_reader_for(wiki_dir.parent), store=store
+            store, reader=content_reader_for(wiki_dir.parent)
         )
         owner_page = index.get_by_uid(owner_uid)
         sources = [
@@ -443,7 +443,7 @@ def _cmd_place(args: argparse.Namespace) -> int:
         return 1
 
     index = (
-        load_entity_index(wiki_root, reader=content_reader_for(knowledge_root, config))
+        load_entity_index(store, reader=content_reader_for(knowledge_root, config))
         if _local_storage.probe(wiki_root).is_dir
         else None
     )

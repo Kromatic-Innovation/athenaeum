@@ -56,6 +56,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.rules import CorrectionSpec, build_correction_record
+from tests.store_support import wiki_index
 
 # ---------------------------------------------------------------------------
 # AC1 (boundary primitives): coerce_bucket / parse_bucket
@@ -285,13 +286,12 @@ class TestCorrectionsBucketApply:
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         from athenaeum.corrections import process_correction_record
-        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         page = _write_wiki_page(
             wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"}
         )
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(bucket="daily"),
             _correction_envelope(),
@@ -307,11 +307,10 @@ class TestCorrectionsBucketApply:
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         from athenaeum.corrections import process_correction_record
-        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         _write_wiki_page(wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"})
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(bucket="monthly"),
             _correction_envelope(),
@@ -327,13 +326,12 @@ class TestCorrectionsBucketApply:
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         from athenaeum.corrections import process_correction_record
-        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         page = _write_wiki_page(
             wiki, "p.md", {"uid": "person-a", "type": "person", "name": "A"}
         )
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),
@@ -349,7 +347,6 @@ class TestCorrectionsBucketApply:
         self, tmp_path: Path, content_reader, open_test_store
     ) -> None:
         from athenaeum.corrections import process_correction_record
-        from athenaeum.storage import load_entity_index
 
         wiki = tmp_path / "wiki"
         page = _write_wiki_page(
@@ -362,7 +359,7 @@ class TestCorrectionsBucketApply:
                 "valid_until": "2026-01-01",
             },
         )
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         result = process_correction_record(
             self._record(valid_until="2026-08-20"),
             _correction_envelope(),

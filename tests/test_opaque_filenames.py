@@ -34,12 +34,12 @@ from athenaeum.storage import (
     available_adapters,
     close_facade,
     content_reader_for,
-    load_entity_index,
     open_facade,
     resolve_indexed_surfaces,
     store_opaque_filenames,
 )
 from athenaeum.uid_collision_lint import scan_uid_collisions
+from tests.store_support import wiki_index
 
 UID = "a1b2c3d4"
 NAME = "Jane Example"
@@ -86,7 +86,7 @@ def _compile(
 ) -> EntityIndex:
     wiki = tmp_path / "wiki"
     wiki.mkdir(exist_ok=True)
-    index = load_entity_index(wiki, reader=content_reader)
+    index = wiki_index(wiki, reader=content_reader)
     _apply_tier3_results(
         ProcessingResult(raw_file=_raw(tmp_path, content_reader=content_reader)),
         new_entities=entities,
@@ -183,7 +183,7 @@ class TestWrite:
         assert (hr / "c3d4e5f6.md").is_file()
         cfg = _cfg(True)
         surfaces = resolve_indexed_surfaces(tmp_path, cfg, indexed_roots=[])
-        index = load_entity_index(tmp_path / "wiki", surfaces, reader=content_reader)
+        index = wiki_index(tmp_path / "wiki", surfaces, reader=content_reader)
         assert index.get_by_uid(UID) == old
         assert index.get_by_uid("c3d4e5f6") == hr / "c3d4e5f6.md"
 

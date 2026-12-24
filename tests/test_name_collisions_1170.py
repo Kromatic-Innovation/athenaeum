@@ -51,8 +51,8 @@ from athenaeum.name_collisions import (
 )
 from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.run_summary_log import build_run_summary_ledger_record
-from athenaeum.storage import load_entity_index
 from tests.conftest import init_git_repo
+from tests.store_support import wiki_index
 from tests.test_librarian_run_phases import _make_ctx
 
 
@@ -1058,7 +1058,7 @@ class TestResolveNameCollisionsAliasSurvival:
         aliases = meta.get("aliases") or []
         assert "u3-acme-duplicate" in [str(a).lower() for a in aliases]
 
-        index = load_entity_index(wiki, reader=content_reader)
+        index = wiki_index(wiki, reader=content_reader)
         hit = index.lookup("u3-acme-duplicate")
         assert hit is not None
         assert hit.path == canonical_path

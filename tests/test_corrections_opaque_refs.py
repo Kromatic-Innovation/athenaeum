@@ -18,7 +18,7 @@ from athenaeum.corrections import (
     process_batch_file,
     run_correction_phase,
 )
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 SUBMITTER = "enrichment-service"
 BATCH_ID = "20260806T030000Z-1a2b3c4d"
@@ -78,7 +78,7 @@ def _phase(tmp_path: Path, wiki: Path, raw: Path, store: Any, content_reader) ->
         raw_store=store,
         wiki_store=store,
         knowledge_store=store,
-        index=load_entity_index(wiki, reader=content_reader),
+        index=wiki_index(wiki, reader=content_reader),
         config=_config(),
         escalate_one=lambda r, o: True,
         now=date(2026, 8, 6),
@@ -91,7 +91,7 @@ def _computed_ids(tmp_path: Path, wiki: Path, raw: Path, store: Any, content_rea
         path,
         envelope,
         source,
-        index=load_entity_index(wiki, reader=content_reader),
+        index=wiki_index(wiki, reader=content_reader),
         store=_open_store(tmp_path, _config()),
         config=_config(),
         dry_run=True,
@@ -202,7 +202,7 @@ def test_parked_row_keeps_the_original_ordinal(
         path,
         envelope,
         source,
-        index=load_entity_index(wiki, reader=content_reader),
+        index=wiki_index(wiki, reader=content_reader),
         store=_open_store(tmp_path, _config()),
         config=_config(),
         dry_run=True,

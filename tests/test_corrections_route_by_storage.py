@@ -20,7 +20,7 @@ from athenaeum.corrections import (
     run_trust_dryrun,
 )
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import load_entity_index
+from tests.store_support import wiki_index
 
 # athenaeum#3170: nothing is private unless declared; these tests declare the contact fields.
 _CF = ["emails", "phones", "former_emails", "alt_emails"]
@@ -76,7 +76,7 @@ def _apply(
     return process_correction_record(
         record,
         envelope,
-        index=load_entity_index(root / "wiki", reader=content_reader),
+        index=wiki_index(root / "wiki", reader=content_reader),
         store=store,
         registry_entities=registry,
         config=cfg,
@@ -252,7 +252,7 @@ def test_run_skips_the_phase_instead_of_refusing(
         raw_store=open_test_store.for_directory(root / "raw").store,
         wiki_store=open_test_store.for_directory(root / "wiki").store,
         knowledge_store=open_test_store(root),
-        index=load_entity_index(root / "wiki", reader=content_reader),
+        index=wiki_index(root / "wiki", reader=content_reader),
         config=_old_config(),
         escalate_one=lambda _r, _o: False,
     )
@@ -272,7 +272,7 @@ def test_run_skip_logs_one_warning_with_the_replacement(
             raw_store=open_test_store.for_directory(root / "raw").store,
             wiki_store=open_test_store.for_directory(root / "wiki").store,
             knowledge_store=open_test_store(root),
-            index=load_entity_index(root / "wiki", reader=content_reader),
+            index=wiki_index(root / "wiki", reader=content_reader),
             config=_old_config(),
             escalate_one=lambda _r, _o: False,
         )
@@ -298,7 +298,7 @@ def test_run_with_replacement_config_applies(
         raw_store=open_test_store.for_directory(root / "raw").store,
         wiki_store=open_test_store.for_directory(root / "wiki").store,
         knowledge_store=open_test_store(root),
-        index=load_entity_index(root / "wiki", reader=content_reader),
+        index=wiki_index(root / "wiki", reader=content_reader),
         config=_pasted_config(),
         escalate_one=lambda _r, _o: False,
     )

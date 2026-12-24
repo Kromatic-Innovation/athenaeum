@@ -25,6 +25,7 @@ from athenaeum.request_context import RequestContext
 from athenaeum.run_summary_log import default_run_summary_ledger_path, read_run_summary_ledger
 from athenaeum.status import status
 from athenaeum.storage import load_config
+from tests.store_support import wiki_index
 from tests.test_librarian_run_summary import _seed_knowledge_root, _summary_lines
 
 
@@ -128,11 +129,10 @@ def test_intake_format_never_appears_in_a_compiled_page(
     tmp_path: Path, content_reader,
     store,
 ) -> None:
-    from athenaeum.storage import load_entity_index
 
     wiki = tmp_path / "wiki"
     wiki.mkdir()
-    index = load_entity_index(wiki, reader=content_reader)
+    index = wiki_index(wiki, reader=content_reader)
     raw = intake.RawFile(
         path=tmp_path / "raw" / PROSE_NAME,
         source="sessions",

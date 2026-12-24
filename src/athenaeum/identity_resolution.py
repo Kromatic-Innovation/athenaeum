@@ -977,9 +977,8 @@ def _batch_entity_index(
     from athenaeum.storage import load_entity_index as scan_entity_index
 
     return scan_entity_index(
-        wiki_store.directory("wiki", location=location),
+        wiki_store,
         reader=reader,
-        store=wiki_store,
         location=location,
     )
 
