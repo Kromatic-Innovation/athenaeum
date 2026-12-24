@@ -210,15 +210,3 @@ def test_comparator_auto_apply_refuses_a_draft_that_drops_values(
     assert "Gadgets" in two.read_text(encoding="utf-8")
     assert "status: folded" not in two.read_text(encoding="utf-8")
 
-
-def test_deterministic_auto_merge_refuses_a_draft_that_drops_values(tmp_path: Path) -> None:
-    wiki = tmp_path / "wiki"
-    _page(wiki, "aaa-example.md", "Body text.\n", access="confidential")
-    two = _page(wiki, "bbb-example.md", aliases=["Second Alias"])
-    init_git_repo(tmp_path)
-
-    assert _run(wiki, auto_merge=True, dry_run=True)["unambiguous"] == 0
-    counts = _run(wiki, auto_merge=True)
-
-    assert (counts["unambiguous"], counts["merged"]) == (0, 0)
-    assert "status: folded" not in two.read_text(encoding="utf-8")

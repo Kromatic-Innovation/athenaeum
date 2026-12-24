@@ -132,6 +132,7 @@ from typing import Any, Callable
 
 from athenaeum import schema_migrations, storage
 from athenaeum.clock import now_iso
+from athenaeum.merge_drop_guard import AUDIT_BOOKKEEPING_KEYS
 from athenaeum.models import TokenUsage, cache_usage_counts, parse_frontmatter, render_frontmatter
 from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
@@ -1494,14 +1495,6 @@ def _advance_schema_version(meta: dict[str, Any], findings: dict[str, str]) -> i
             return original
         reached = migration.to_version
     return reached
-
-
-#: Every frontmatter key :func:`apply_verdict_to_meta` writes for the engine's
-#: own bookkeeping (coordinate fills are page content, not bookkeeping). Two
-#: copies of a page that differ only here are still copies (athenaeum#4153).
-AUDIT_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
-    {"last_audited", "audit_version", "schema_version", "audit_findings"}
-)
 
 
 def apply_verdict_to_meta(meta: dict[str, Any], verdict: AuditVerdict) -> tuple[int, int]:

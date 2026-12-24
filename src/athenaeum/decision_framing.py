@@ -96,6 +96,7 @@ import json
 from typing import Any
 
 from athenaeum.context import estimate_tokens
+from athenaeum.merge_drop_guard import ACCEPT_LOSS_VERDICT
 
 # ---------------------------------------------------------------------------
 # Reversibility classes
@@ -410,11 +411,6 @@ def _page_recompile_schema() -> dict[str, Any]:
         "required": ["verdict"],
         "additionalProperties": False,
     }
-
-
-#: The merge answer that approves AND accepts losing the values the draft leaves
-#: out (athenaeum#4152).
-ACCEPT_LOSS_VERDICT = "approve-drop-values"
 
 
 def _merge_verdict_schema(*, description: str) -> dict[str, Any]:
@@ -1528,6 +1524,15 @@ def _dropped_fields_of(item: dict[str, Any]) -> list[str]:
     return [str(n) for n in names] if isinstance(names, list) else []
 
 
+def _body_only_note(item: dict[str, Any]) -> str:
+    """The warning for source pages that have no fields to compare (athenaeum#4152)."""
+    payload = item.get("payload")
+    names = payload.get("body_only_sources") if isinstance(payload, dict) else None
+    if not isinstance(names, list) or not names:
+        return ""
+    return f"{', '.join(map(str, names))}: no fields to compare; its body is not merged."
+
+
 def _presentation_context(item: dict[str, Any], rationale: str) -> str:
     parts = [str(item.get("summary") or "").strip()]
     subjects = subjects_for(item)
@@ -1572,6 +1577,8 @@ def template_presentation(
             label = "Merge and lose some values"
             pros = ["One page for recall to return."]
             cons = [f"The merged page loses values of: {', '.join(dropped)}."]
+        if value == "approve" and (note := _body_only_note(item)):
+            cons = [note, *cons]
         options.append({"value": value, "label": label, "pros": list(pros), "cons": list(cons)})
     payload = item.get("payload")
     signal = payload.get("recommended_verdict") if isinstance(payload, dict) else None
@@ -1584,6 +1591,8 @@ def template_presentation(
     context = _presentation_context(item, escalation_rationale_for(item))
     if dropped:
         context = f"Approving would drop values of: {', '.join(dropped)}. {context}"
+    if note := _body_only_note(item):
+        context = f"{note} {context}"
     return {
         "context": context,
         "job": _JOB.get(decision_type, _JOB_UNKNOWN),

@@ -37,16 +37,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from athenaeum import storage
-from athenaeum.audit import AUDIT_BOOKKEEPING_KEYS
 from athenaeum.comparator import VERDICT_DUPLICATE, compare_pages, page_from_path
 from athenaeum.config import (
     resolve_rejected_merge_cooldown_days,
     resolve_reversible_verdict_auto_apply_enabled,
 )
 from athenaeum.decision_framing import DROPPED_FIELDS_MARKER
+from athenaeum.dedupe import owner_signal
 from athenaeum.merge_drop_guard import (
+    AUDIT_BOOKKEEPING_KEYS,
     CANONICAL_ONLY_KEYS,
-    EMAIL_KEYS,
     FOLD_WIDENED_KEYS,
     NEVER_ADOPTED_KEYS,
     VISIBILITY_KEYS,
@@ -56,7 +56,6 @@ from athenaeum.merge_drop_guard import (
     is_empty,
     listed,
     value_key,
-    withheld_addresses,
 )
 from athenaeum.models import (
     is_tombstone,
@@ -65,6 +64,7 @@ from athenaeum.models import (
     resolve_page_type,
     slugify,
 )
+from athenaeum.owner_settings import owner_addresses, resolve_owner
 from athenaeum.pending_merges import (
     NAME_COLLISION_RATIONALE_PREFIX,
     _wiki_store_of,
@@ -114,6 +114,8 @@ log = logging.getLogger(__name__)
 #: page adds substantive content the canonical page lacks. The engine's own
 #: bookkeeping differs between copies for the same reason (athenaeum#4153).
 _IGNORED_FRONTMATTER_KEYS = AUDIT_BOOKKEEPING_KEYS | {
+    "recorded_at",
+    "observed_at",
     "uid",
     "name",
     "created",
@@ -215,9 +217,27 @@ def _union_metas(
     return merged, conflicts
 
 
+#: Keys the owner-address guard (athenaeum#1739) filters.
+_EMAIL_KEYS = ("emails", "alt_emails")
+
+
+def _withheld_addresses(
+    canonical_meta: dict[str, Any], config: dict[str, Any] | None
+) -> set[str]:
+    """Owner addresses that must not be written onto *canonical_meta*'s page.
+
+    Asked the way :func:`athenaeum.dedupe._merge_meta` asks it: empty when no
+    owner is configured or the page is the owner's own.
+    """
+    owner = resolve_owner(config)
+    if not owner or owner_signal(canonical_meta, owner) is not None:
+        return set()
+    return owner_addresses(owner)
+
+
 def _withhold_addresses(meta: dict[str, Any], withheld: set[str]) -> None:
     """Remove the owner's addresses from the draft *meta* (athenaeum#1739)."""
-    for key in EMAIL_KEYS:
+    for key in _EMAIL_KEYS:
         values = listed(meta.get(key))
         kept = [v for v in values if str(v).strip().lower() not in withheld]
         if len(kept) == len(values):
@@ -259,9 +279,8 @@ def _merged_draft(
         else:
             others.append(other)
     merged, conflicts = _union_metas(meta, others)
-    withheld = withheld_addresses(meta, config)
-    _withhold_addresses(merged, withheld)
-    dropped = dropped_fields(merged, others, withheld=withheld) | conflicts
+    _withhold_addresses(merged, _withheld_addresses(meta, config))
+    dropped = dropped_fields(merged, others) | conflicts
     if unreadable:
         dropped.add("(unreadable page)")
     if merged != meta:

@@ -197,8 +197,8 @@ def test_propose_fold_without_draft_file_is_refused(tmp_path: Path) -> None:
 def test_stale_stored_block_is_not_auto_merged(tmp_path: Path) -> None:
     """The scan's union is complete, but the STORED block is another writer's."""
     wiki = tmp_path / "wiki"
-    one = _page(wiki, "aaa-example.md", aliases=["First"])
-    two = _page(wiki, "bbb-example.md", aliases=["Second"])
+    one = _page(wiki, "aaa-example.md", "Body text.\n", a="alpha")
+    two = _page(wiki, "bbb-example.md", a="alpha", b="beta")
     init_git_repo(tmp_path)
     _queue(wiki, one, two)
 
@@ -391,7 +391,7 @@ def test_qualified_name_writer_is_refused(tmp_path: Path, open_test_store) -> No
     assert result["dropped_fields"] == ["b"]
 
 
-@pytest.mark.parametrize("key", ["status", "parent", "refines", "recorded_at"])
+@pytest.mark.parametrize("key", ["status", "parent", "refines"])
 def test_never_adopted_content_is_named_instead_of_vanishing(tmp_path: Path, key: str) -> None:
     wiki = tmp_path / "wiki"
     _page(wiki, "aaa-example.md", a="alpha")
@@ -418,3 +418,64 @@ def test_provenance_keys_are_never_adopted(tmp_path: Path) -> None:
     meta = parse_frontmatter(_proposal(wiki).draft_merged_body + "\n")[0]
     assert meta["b"] == "beta"
     assert not set(keys) & set(meta)
+
+
+def _entity_pair(wiki: Path) -> list[Path]:
+    """Two real engine-built pages that differ only in the times stamped on them."""
+    from athenaeum.models import WikiEntity
+
+    wiki.mkdir(parents=True)
+    pages = []
+    for uid, stamp in (("aaa", "2026-01-01T00:00:01+00:00"), ("bbb", "2026-02-02T00:00:02+00:00")):
+        entity = WikiEntity(
+            uid=uid,
+            type="company",
+            name="Example Record",
+            created=stamp[:10],
+            updated=stamp[:10],
+            recorded_at=stamp,
+        )
+        text = entity.render().replace(
+            "recorded_at:", f"observed_at: '{stamp[:10]}'\nrecorded_at:"
+        )
+        path = wiki / entity.filename
+        path.write_text(text, encoding="utf-8")
+        pages.append(path)
+    return pages
+
+
+def test_timestamp_only_copies_are_unambiguous_and_plain_approve_applies(tmp_path: Path) -> None:
+    from athenaeum.name_collisions import classify_collision, scan_name_collisions
+
+    wiki = tmp_path / "wiki"
+    one, two = _entity_pair(wiki)
+    init_git_repo(tmp_path)
+
+    assert classify_collision(scan_name_collisions(_store(wiki))[0]) == "unambiguous"
+    result = _approve(wiki, _queue(wiki, one, two))
+    assert result["ok"], result
+
+
+def test_timestamp_only_copies_are_auto_merged(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    _entity_pair(wiki)
+    init_git_repo(tmp_path)
+
+    assert _run(wiki, auto_merge=True)["merged"] == 1
+
+
+def test_a_source_without_frontmatter_is_named_on_the_item(tmp_path: Path) -> None:
+    from athenaeum.decisions import list_pending_decisions
+
+    wiki = tmp_path / "wiki"
+    one = _page(wiki, "aaa-example.md", "Body.\n", a="alpha")
+    bare = wiki / "bare-notes.md"
+    bare.write_text("Only body text.\n", encoding="utf-8")
+    _queue(wiki, one, bare)
+
+    item = list_pending_decisions(_store(wiki))[0]
+
+    note = "bare-notes.md: no fields to compare; its body is not merged."
+    assert note in item["presentation"]["context"]
+    approve = next(o for o in item["presentation"]["options"] if o["value"] == "approve")
+    assert note in approve["cons"]

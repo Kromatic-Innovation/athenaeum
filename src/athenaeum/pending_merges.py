@@ -4158,12 +4158,12 @@ def resolve_merge(
             from athenaeum.merge_drop_guard import drop_refusal
 
             _fold_sources = [
-                resolve_source_path(s, store=store, location=location) or Path(s)
+                str(resolve_source_path(s, store=store, location=location) or s)
                 for s in target_pm.sources
             ]
             # Issue athenaeum#4152: no writer's draft drops a value unasked.
             if refusal := drop_refusal(
-                target_pm, resolved_target, _fold_sources, accept_loss=accept_loss
+                target_pm, str(resolved_target), _fold_sources, accept_loss=accept_loss
             ):
                 return refusal
             # Issue athenaeum#947 once refused this fold with ``no_git_repo`` on a store

@@ -21,10 +21,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
 
-from athenaeum.audit import AUDIT_BOOKKEEPING_KEYS
-from athenaeum.decision_framing import ACCEPT_LOSS_VERDICT
+from athenaeum import models
 from athenaeum.models import is_tombstone, parse_frontmatter, slugify
-from athenaeum.owner_settings import owner_addresses, resolve_owner
 from athenaeum.storage import BackendKeyError, local, read_file
 
 
@@ -44,6 +42,21 @@ class PendingMerge(Protocol):
 
 log = logging.getLogger(__name__)
 
+#: The answer that approves a merge AND accepts losing the named values.
+ACCEPT_LOSS_VERDICT = "approve-drop-values"
+#: Every frontmatter key :func:`athenaeum.audit.apply_verdict_to_meta` writes for
+#: the engine's own bookkeeping (coordinate fills are page content). Two copies of
+#: a page that differ only here are still copies (athenaeum#4153).
+AUDIT_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
+    {"last_audited", "audit_version", "schema_version", "audit_findings"}
+)
+#: Times the engine stamps on each page it writes. They say when THAT page was
+#: written, so they differ between any two copies; a folded page's tombstone
+#: keeps its own.
+PAGE_TIMESTAMP_KEYS = frozenset({"created", "updated", "recorded_at", "observed_at"})
+#: Keys the fold itself carries from a source page onto the surviving page
+#: (athenaeum#4172 for a source's own ``aliases``), so no draft has to.
+FOLD_CARRIED_KEYS = frozenset({"aliases"})
 #: ``resolve_merge`` error code of a refused fold.
 DROPS_VALUES_ERROR_CODE = "fold_drops_values"
 
@@ -89,16 +102,17 @@ PROVENANCE_KEYS = frozenset(
     }
 )
 #: Ordinary page content that is still never copied from another page: a state
-#: value, a relation that could point the merged page at itself, or a record
-#: time. A differing value IS reported as lost.
-NEVER_ADOPTED_KEYS = frozenset({"status", "parent", "refines", "recorded_at", "observed_at"})
+#: value, or a relation that could point the merged page at itself. A differing
+#: value IS reported as lost.
+NEVER_ADOPTED_KEYS = frozenset({"status", "parent", "refines"})
 #: Keys the merged page always takes from the canonical page, and that are never
 #: reported as lost: identity, per-page provenance, bookkeeping and lifecycle.
 CANONICAL_ONLY_KEYS = (
     AUDIT_BOOKKEEPING_KEYS
     | LIFECYCLE_KEYS
     | PROVENANCE_KEYS
-    | {"uid", "name", "type", "created", "updated", "source", "field_sources"}
+    | PAGE_TIMESTAMP_KEYS
+    | {"uid", "name", "type", "source", "field_sources"}
 )
 #: Keys that decide who may see a page. Never merged; a page whose values here
 #: differ from the canonical page's contributes nothing to a draft.
@@ -107,9 +121,6 @@ VISIBILITY_KEYS = ("access", "audience", "embedded")
 FOLD_WIDENED_KEYS = frozenset(
     {"valid_from", "valid_until", "claimed_scope", "subject", "memory_class"}
 )
-#: Keys the owner-address guard (athenaeum#1739) filters.
-EMAIL_KEYS = ("emails", "alt_emails")
-
 _READ_ERRORS = (OSError, local.LocalRefusal, BackendKeyError, UnicodeDecodeError)
 _DIGEST_RE = re.compile(r" Scan draft digest: ([0-9a-f]{16})\.")
 
@@ -128,38 +139,16 @@ def listed(value: object) -> list[object]:
     return value if isinstance(value, list) else [value]
 
 
-def withheld_addresses(
-    canonical_meta: Mapping[str, Any], config: Mapping[str, Any] | None
-) -> set[str]:
-    """Owner addresses that must not be written onto *canonical_meta*'s page.
-
-    The athenaeum#1739 guard, asked the way :func:`athenaeum.dedupe._merge_meta`
-    asks it: empty when no owner is configured or the page is the owner's own.
-    """
-    from athenaeum.dedupe import owner_signal
-
-    owner = resolve_owner(dict(config) if config else None)
-    if not owner or owner_signal(dict(canonical_meta), owner) is not None:
-        return set()
-    return owner_addresses(owner)
-
-
 def dropped_fields(
-    draft_meta: Mapping[str, Any],
-    page_metas: Iterable[Mapping[str, Any]],
-    *,
-    withheld: set[str] = frozenset(),  # type: ignore[assignment]
+    draft_meta: Mapping[str, Any], page_metas: Iterable[Mapping[str, Any]]
 ) -> set[str]:
     """Fields holding a value on some page that *draft_meta* does not carry."""
+    skipped = CANONICAL_ONLY_KEYS | FOLD_WIDENED_KEYS | FOLD_CARRIED_KEYS
     dropped: set[str] = set()
     for meta in page_metas:
         for key, value in meta.items():
-            if key in CANONICAL_ONLY_KEYS or key in FOLD_WIDENED_KEYS or is_empty(value):
+            if key in skipped or is_empty(value):
                 continue
-            if key in EMAIL_KEYS and withheld:
-                value = [v for v in listed(value) if str(v).strip().lower() not in withheld]
-                if not value:
-                    continue
             held = draft_meta.get(key)
             if value_key(held) == value_key(value):
                 continue
@@ -171,10 +160,10 @@ def dropped_fields(
     return dropped
 
 
-def _load(path: Path) -> tuple[str | None, bool]:
+def _load(page: str) -> tuple[str | None, bool]:
     """``(text, unreadable)``: a missing file is ``(None, False)``."""
     try:
-        raw = read_file(path)
+        raw = read_file(Path(page))
         return (None if raw is None else raw.decode("utf-8")), False
     except FileNotFoundError:
         return None, False
@@ -182,8 +171,8 @@ def _load(path: Path) -> tuple[str | None, bool]:
         return None, True
 
 
-def _read_text(path: Path) -> str | None:
-    return _load(path)[0]
+def _read_text(page: str) -> str | None:
+    return _load(page)[0]
 
 
 def _draft_parts(draft: str) -> tuple[dict[str, Any], str]:
@@ -192,34 +181,22 @@ def _draft_parts(draft: str) -> tuple[dict[str, Any], str]:
     return dict(meta), body
 
 
-def _config_for(page: Path) -> dict[str, Any] | None:
-    from athenaeum.storage import load_config
-
-    try:
-        return load_config(page.parent.parent)
-    except Exception:  # no usable config means no owner guard
-        log.debug("merge-drop-guard: no config for %s", page, exc_info=True)
-        return None
-
-
-def fold_drops(pm: PendingMerge, target_path: Path, sources: Iterable[Path]) -> list[str]:
-    """Fields that applying *pm* onto *target_path* would remove from the live wiki.
+def fold_drops(pm: PendingMerge, target: str, sources: Iterable[str]) -> list[str]:
+    """Fields that applying *pm* onto the page *target* would remove from the live wiki.
 
     *sources* are the proposal's source pages. A source already tombstoned or
     missing is skipped (the fold has its own refusals for those).
     """
-    target_text = _read_text(target_path)
+    target_text = _read_text(target)
     if target_text is None:
         return []
     target_meta = dict(parse_frontmatter(target_text)[0])
     if is_tombstone(target_meta):
         return []  # the fold refuses a tombstoned target itself
-    metas: list[Mapping[str, Any]] = []
-    carried: list[object] = list(listed(target_meta.get("aliases")))
-    carried.append(target_meta.get("name"))
+    metas: list[Mapping[str, Any]] = [target_meta]
     unreadable = False
     for source in sources:
-        if source.name == target_path.name:
+        if Path(source).name == Path(target).name:
             continue
         text, failed = _load(source)
         unreadable = unreadable or failed
@@ -228,31 +205,33 @@ def fold_drops(pm: PendingMerge, target_path: Path, sources: Iterable[Path]) -> 
         meta = dict(parse_frontmatter(text)[0])
         if not meta:
             unreadable = unreadable or text.startswith("---")
-            continue
-        if is_tombstone(meta):
-            continue
-        metas.append(meta)
-        carried += [source.stem, slugify(source.stem)]
-    draft_meta = _draft_parts(pm.draft_merged_body)[0]
-    # The fold itself adds these aliases to whatever the draft says.
-    draft_meta["aliases"] = listed(draft_meta.get("aliases")) + [c for c in carried if c]
-    dropped = dropped_fields(
-        draft_meta,
-        [target_meta, *metas],
-        withheld=withheld_addresses(target_meta, _config_for(target_path)),
-    )
+        elif not is_tombstone(meta):
+            metas.append(meta)
+    dropped = dropped_fields(_draft_parts(pm.draft_merged_body)[0], metas)
     if unreadable:
         dropped.add("(unreadable page)")
     return sorted(dropped)
 
 
+def _fold_refuses_draft(draft: str) -> bool:
+    """Whether the fold has its own refusal for this draft (athenaeum#4172).
+
+    A draft that is not one readable frontmatter block is not a matter of dropped
+    values; where the fold checks for that itself, its refusal is the answer.
+    """
+    text = draft.rstrip("\n") + "\n"
+    names = ("has_unreadable_frontmatter", "has_stacked_frontmatter")
+    checks = (getattr(models, name, None) for name in names)
+    return any(check(text) for check in checks if check is not None)
+
+
 def drop_refusal(
-    pm: PendingMerge, target_path: Path, sources: Iterable[Path], *, accept_loss: bool
+    pm: PendingMerge, target: str, sources: Iterable[str], *, accept_loss: bool
 ) -> dict[str, Any] | None:
     """The ``resolve_merge`` refusal for a fold that would drop values, or ``None``."""
-    if accept_loss:
+    if accept_loss or _fold_refuses_draft(pm.draft_merged_body):
         return None
-    dropped = fold_drops(pm, target_path, sources)
+    dropped = fold_drops(pm, target, sources)
     if not dropped:
         return None
     message = (
@@ -270,23 +249,38 @@ def drop_refusal(
     }
 
 
+def _item_target(pm: PendingMerge) -> str | None:
+    """The source page a queued fold would write onto, for showing the item."""
+    slug = slugify(pm.merge_target_name)
+    for source in pm.sources:
+        stem = Path(source).stem
+        if stem == pm.merge_target_name or slugify(stem) == slug:
+            return source
+        # A proposal keyed on the page NAME, on a ``<uid>-<slug>.md`` page.
+        text = _read_text(source)
+        uid = str(parse_frontmatter(text)[0].get("uid") or "") if text else ""
+        if uid and slugify(stem) == slugify(f"{uid}-{slug}"):
+            return source
+    return None
+
+
 def item_drops(pm: PendingMerge) -> list[str]:
     """:func:`fold_drops` for showing a queued item, before any answer."""
+    target = _item_target(pm) if pm.write_kind == "fold-into-existing" else None
+    return [] if target is None else fold_drops(pm, target, pm.sources)
+
+
+def bodies_only(pm: PendingMerge) -> list[str]:
+    """Names of source pages with no frontmatter block, whose text a fold leaves out."""
     if pm.write_kind != "fold-into-existing":
         return []
-    paths = [Path(s) for s in pm.sources]
-    slug = slugify(pm.merge_target_name)
-    for path in paths:
-        if path.stem != pm.merge_target_name and slugify(path.stem) != slug:
-            # A proposal keyed on the page NAME, on a ``<uid>-<slug>.md`` page.
-            text = _read_text(path)
-            uid = str(parse_frontmatter(text)[0].get("uid") or "") if text else ""
-            if not uid or slugify(path.stem) != slugify(f"{uid}-{slug}"):
-                continue
-            return fold_drops(pm, path, paths)
-        else:
-            return fold_drops(pm, path, paths)
-    return []
+    target = _item_target(pm)
+    names = []
+    for source in pm.sources:
+        text = None if source == target else _read_text(source)
+        if text is not None and text.strip() and not text.startswith("---"):
+            names.append(Path(source).name)
+    return names
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +291,8 @@ def item_drops(pm: PendingMerge) -> list[str]:
 def draft_digest(draft: str) -> str:
     """Digest of a draft's content, ignoring engine bookkeeping."""
     meta, body = _draft_parts(draft)
-    kept = {k: v for k, v in meta.items() if k not in AUDIT_BOOKKEEPING_KEYS}
+    skipped = AUDIT_BOOKKEEPING_KEYS | {"recorded_at", "observed_at"}
+    kept = {k: v for k, v in meta.items() if k not in skipped}
     return hashlib.sha256(value_key([kept, body.strip()]).encode()).hexdigest()[:16]
 
 
@@ -317,7 +312,7 @@ def draft_was_edited(pm: PendingMerge) -> bool:
         return draft_digest(pm.draft_merged_body) != found.group(1)
     for source in pm.sources:
         if Path(source).stem == pm.merge_target_name:
-            text = _read_text(Path(source))
+            text = _read_text(source)
             return text is None or draft_digest(pm.draft_merged_body) != draft_digest(text)
     return True
 

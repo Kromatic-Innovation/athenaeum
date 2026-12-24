@@ -66,6 +66,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable
 
+from athenaeum.storage import local
+
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
@@ -174,7 +176,7 @@ def load_prior_rulings(store: StorageFacade, *, location: str | None = None) -> 
                 larger = source_key(open_sources.get(keep_id, ()))
                 if not (
                     source_key(pm.sources) < larger
-                    and all((wiki_path / name).is_file() for name in larger)
+                    and all(local.probe(wiki_path / name).is_file for name in larger)
                 ):
                     continue
             if not pm.decision and pm.archived_at:
