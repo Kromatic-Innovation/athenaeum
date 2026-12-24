@@ -528,6 +528,30 @@ def _wiki_res(ctx: Any) -> _storage.Resolved:
     return _storage.resolve_store_arg(ctx.wiki_root, "wiki_root")
 
 
+@contextlib.contextmanager
+def _batch_knowledge_scope(
+    ctx: Any, scope: _storage.StorageFacade, wiki: _storage.Resolved
+) -> Iterator[_storage.StorageFacade]:
+    """The store over the parent folder of the run's wiki *wiki*, for the batch transport.
+
+    The batch block holds *scope* open on the run's knowledge root. When the wiki folder
+    sits directly in that root (``<root>/wiki``, or a surface at ``<root>/<name>``) that is
+    the store; otherwise one is opened on the wiki's parent for the block, as
+    :func:`_under_open_store` opens one on it for each file of the synchronous transport.
+    The batch transport reads the knowledge root beside the wiki through it instead of
+    turning the wiki's parent back into a store (athenaeum#3919).
+    """
+    from athenaeum.store_decisions import open_store_scope
+
+    wiki_parent = Path(_root_arg(wiki.store, "wiki_root", location=wiki.location)).parent
+    probe = _storage.local.probe
+    if probe(wiki_parent).resolved == probe(ctx.knowledge_root).resolved:
+        yield scope
+        return
+    with open_store_scope(wiki_parent, ctx.config) as opened:
+        yield opened
+
+
 def _raw_res(ctx: Any) -> _storage.Resolved:
     """The run's raw directory as a store and location; see :func:`_wiki_res`."""
     res = getattr(ctx, "raw_res", None)
@@ -10906,7 +10930,10 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     # The collected batches' page writes and raw moves are gated by the open store
     # (athenaeum#3860).
     _collect_wiki = _wiki_res(ctx)
-    with open_store_scope(ctx.knowledge_root, ctx.config):
+    with (
+        open_store_scope(ctx.knowledge_root, ctx.config) as _scope,
+        _batch_knowledge_scope(ctx, _scope, _collect_wiki) as _collect_knowledge,
+    ):
         outcome = collect_pending_batches(
             index,
             _collect_wiki.store,
@@ -10933,6 +10960,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             ),
             cache_dir=cache_dir,
             location=_collect_wiki.location,
+            knowledge_store=_collect_knowledge,
         )
 
     ctx.total_created += outcome.created
@@ -11412,7 +11440,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # The batch run's page writes and raw moves are gated by the open
                     # store (athenaeum#3860).
                     _batch_wiki = _wiki_res(ctx)
-                    with open_store_scope(ctx.knowledge_root, ctx.config):
+                    with (
+                        open_store_scope(ctx.knowledge_root, ctx.config) as _scope,
+                        _batch_knowledge_scope(ctx, _scope, _batch_wiki) as _batch_knowledge,
+                    ):
                         outcome = process_batch_run(
                             ctx.raw_files,
                             index,
@@ -11458,6 +11489,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             never_ingest_manifest=never_ingest_manifest,
                             relevance_policy=relevance_policy,
                             location=_batch_wiki.location,
+                            knowledge_store=_batch_knowledge,
                         )
                     ctx.total_created = outcome.created
                     ctx.total_updated = outcome.updated

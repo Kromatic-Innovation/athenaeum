@@ -843,7 +843,14 @@ class TestBatchEscalationStore3919:
         return seen
 
     @staticmethod
-    def _run(raw: RawFile, wiki: Path, store: Any, client: Any, content_reader) -> Any:
+    def _run(
+        raw: RawFile,
+        wiki: Path,
+        store: Any,
+        client: Any,
+        content_reader,
+        knowledge_store: Any = None,
+    ) -> Any:
         return process_batch_run(
             [raw],
             wiki_index(wiki, reader=content_reader),
@@ -858,6 +865,7 @@ class TestBatchEscalationStore3919:
             provider="api",
             sleep=lambda _s: None,
             write_client=client,
+            knowledge_store=knowledge_store,
         )
 
     def test_the_st_done_flush_gets_the_store(
@@ -926,12 +934,51 @@ class TestBatchEscalationStore3919:
             content_reader=content_reader,
         )
         client = _fake_client(_classify_or_merge_responder("ghost@example.com"))
+        bare = _wiki_store(wiki)
+        parent = _store(knowledge)
+        gate_stores: list[Any] = []
 
-        result = self._run(raw, wiki, _wiki_store(wiki), client, content_reader)
+        def recording_gate(*args: Any, **kwargs: Any) -> Any:
+            gate_stores.append((kwargs.get("store"), kwargs.get("location")))
+            return resolve_address_named_classifications(*args, **kwargs)
+
+        monkeypatch.setattr(
+            "athenaeum.batch.resolve_address_named_classifications", recording_gate
+        )
+
+        result = self._run(raw, wiki, bare, client, content_reader, knowledge_store=parent)
 
         assert result.escalated == 1
         assert len(seen) == 1 and "store" not in seen[0]
         assert "ghost@example.com" in (wiki / "_pending_questions.md").read_text("utf-8")
+        # athenaeum#3919: the address gate reads the knowledge root through the store
+        # the caller handed over for the wiki's parent, not a store made from the folder.
+        assert gate_stores and all(g == (parent, None) for g in gate_stores)
+
+    def test_a_bare_wiki_store_without_knowledge_store_is_refused(
+        self, tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """athenaeum#3919: with the wiki not the default one of a store rooted at its
+        parent, there is no store to read the knowledge root through; the batch run
+        raises ``TypeError`` before it submits or writes anything."""
+        seen = self._record(monkeypatch)
+        knowledge = tmp_path / "knowledge"
+        wiki = knowledge / "wiki"
+        wiki.mkdir(parents=True)
+        raw = _raw(
+            knowledge / "raw" / "producer",
+            "A note about ghost@example.com with no other subject.\n",
+            content_reader=content_reader,
+        )
+        client = _fake_client(_classify_or_merge_responder("ghost@example.com"))
+
+        with pytest.raises(TypeError, match=r"pass knowledge_store="):
+            self._run(raw, wiki, _wiki_store(wiki), client, content_reader)
+
+        assert client.messages.batches.submitted == []
+        assert seen == []
+        assert not (wiki / "_pending_questions.md").exists()
+        assert raw.path.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1127,3 +1174,4 @@ class TestEntityIndexCoherence2180:
         # N email-named candidates, sharing the run's own index: zero
         # additional full builds — AC2's "at most one full index build".
         assert len(build_calls) == 1
+

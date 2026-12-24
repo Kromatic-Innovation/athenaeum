@@ -626,3 +626,42 @@ def test_process_one_attribution_reads_through_the_store_the_call_runs_under(
     assert built and held
     assert built[0] is held[0]
     assert rebuilt == []
+
+
+class TestBatchKnowledgeScope3919:
+    """athenaeum#3919: the librarian run hands the batch transport the store over the
+    parent folder of its wiki: the batch block's own store when the wiki sits in the
+    knowledge root, else one opened on the wiki's parent for the block only."""
+
+    def test_a_wiki_in_the_knowledge_root_gets_the_block_store(self, tmp_path: Path) -> None:
+        from types import SimpleNamespace
+
+        from athenaeum import storage
+
+        knowledge = tmp_path / "knowledge"
+        (knowledge / "wiki").mkdir(parents=True)
+        scope = storage.facade_for(knowledge)
+        ctx = SimpleNamespace(knowledge_root=knowledge, config=None)
+        wiki = storage.resolve_store_arg(knowledge / "wiki", "wiki_root")
+        with librarian_mod._batch_knowledge_scope(ctx, scope, wiki) as got:
+            assert got is scope
+
+    def test_a_wiki_elsewhere_gets_a_store_on_its_parent_for_the_block(
+        self, tmp_path: Path
+    ) -> None:
+        from types import SimpleNamespace
+
+        from athenaeum import storage
+
+        knowledge = tmp_path / "knowledge"
+        (knowledge / "wiki").mkdir(parents=True)
+        elsewhere = tmp_path / "elsewhere"
+        (elsewhere / "wiki").mkdir(parents=True)
+        scope = storage.facade_for(knowledge)
+        ctx = SimpleNamespace(knowledge_root=knowledge, config=None)
+        wiki = storage.resolve_store_arg(elsewhere / "wiki", "wiki_root")
+        with librarian_mod._batch_knowledge_scope(ctx, scope, wiki) as got:
+            assert got is not scope
+            assert got.directory().resolve() == elsewhere.resolve()
+            assert got in facade_mod._OPEN_FACADES
+        assert got not in facade_mod._OPEN_FACADES
