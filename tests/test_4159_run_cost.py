@@ -97,48 +97,30 @@ def _wedged_log(cache: Path, rows: int) -> None:
     )
 
 
-class _Counting:
-    def __init__(self, handle: Any, total: list[int]) -> None:
-        self._handle, self._total = handle, total
-
-    def __enter__(self) -> "_Counting":
-        return self
-
-    def __exit__(self, *exc: object) -> None:
-        self._handle.close()
-
-    def seek(self, *args: int) -> int:
-        return int(self._handle.seek(*args))
-
-    def read(self, size: int = -1) -> bytes:
-        data: bytes = self._handle.read(size)
-        self._total[0] += len(data)
-        return data
-
-
 @pytest.mark.parametrize("rows", [5, 600])
-def test_a_refused_append_reads_one_block_however_long_the_log_is(
+def test_a_refused_append_parses_one_row_however_long_the_log_is(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rows: int
 ) -> None:
     _wedged_log(tmp_path, rows)
-    total = [0]
-    real_open, real_read_bytes = Path.open, Path.read_bytes
+    parsed: list[bytes] = []
+    real_row = local._tolerant_row
 
-    def counting_open(self: Path, *args: Any, **kwargs: Any) -> Any:
-        handle = real_open(self, *args, **kwargs)
-        return _Counting(handle, total) if self.name == "main.jsonl" else handle
+    def counting_row(line: bytes) -> dict[str, Any] | None:
+        parsed.append(line)
+        return real_row(line)
 
-    def no_whole_read(self: Path) -> bytes:
-        assert self.name != "main.jsonl", "the whole log was read"
-        return real_read_bytes(self)
+    def whole_read(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the whole log was read")
 
-    monkeypatch.setattr(Path, "open", counting_open)
-    monkeypatch.setattr(Path, "read_bytes", no_whole_read)
+    monkeypatch.setattr(local, "_tolerant_row", counting_row)
+    monkeypatch.setattr(local.Ledger, "read", whole_read)
+    monkeypatch.setattr(local.Ledger, "read_all", whole_read)
 
     with pytest.raises(audit.AuditUnwritable, match="the tail was changed"):
         _append(tmp_path)
 
-    assert 0 < total[0] <= 65536
+    # the last line is empty (the file ends in a newline), then the newest row
+    assert len([line for line in parsed if line]) == 1
 
 
 def _authorizer(cache: Path, *, access_block: bool) -> authorization.AccessAuthorizer:
