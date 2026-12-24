@@ -49,6 +49,7 @@ from athenaeum.decision_framing import (
 )
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.request_context import RequestContext
+from athenaeum.storage.runlock import RunLock
 from athenaeum.triage import (
     ACTION_ABSORBED,
     ACTION_ESCALATED,
@@ -62,6 +63,7 @@ from athenaeum.triage import (
     submit_answer,
 )
 from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
+from athenaeum.verdicts import page_id_for_path
 
 _SAMPLE_ALL_TRIAGE_CONFIG: dict[str, Any] = {
     "librarian": {"audit_sample_rate_agent_triage": 1.0}
@@ -953,3 +955,37 @@ def test_triage_resolution_is_a_plain_frozen_dataclass() -> None:
     assert res.ref == "r"
     with pytest.raises(AttributeError):
         res.verdict = "y"  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4155 — defect fixes in the shipped researcher and submission
+# ---------------------------------------------------------------------------
+
+
+def _write_engine_page(wiki_root: Path, *, uid: str, slug: str, subject: str) -> str:
+    """A page named ``<uid>-<name-slug>.md``, as the engine writes it.
+
+    Returns the pair id the comparator would use for it (the filename slug).
+    """
+    path = wiki_root / f"{uid}-{slug}.md"
+    path.write_text(
+        f"---\nname: {slug}\nuid: {uid}\nsubject: {subject}\n---\nBody.\n",
+        encoding="utf-8",
+    )
+    return page_id_for_path(path)
+
+
+class TestEngineNamedPages:
+    def test_default_researcher_resolves_uid_slug_pages(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        wiki_root = knowledge_root / "wiki"
+        id_a = _write_engine_page(wiki_root, uid="aaaa1111", slug="alpha-co", subject="x")
+        id_b = _write_engine_page(wiki_root, uid="bbbb2222", slug="beta-co", subject="x")
+        _queue_coordinate_item(kstore, wiki_root, id_a=id_a, id_b=id_b)
+
+        report = run_triage(kstore, config=_SAMPLE_NONE_TRIAGE_CONFIG)
+
+        assert [o.action for o in report.outcomes] == [ACTION_ABSORBED]
+        with RunLock(knowledge_root) as lock:
+            assert apply_decision_answers(kstore, lock=lock).applied == 1

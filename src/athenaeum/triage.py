@@ -238,6 +238,7 @@ from athenaeum.config import resolve_dimensions
 from athenaeum.decision_answers import (
     AnswerRecordInvalid,
     CoordinateAnswerRefused,
+    _find_page_path_by_id,
     surface_channel,
     write_decision_answer,
 )
@@ -251,7 +252,6 @@ from athenaeum.decision_framing import (
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.dimensions import coordinate_value
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import content_reader_for, load_entity_index
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -357,10 +357,6 @@ def coordinate_request_researcher(
         return None
 
     registry = resolve_dimensions(config)
-    wiki_root = store.directory("wiki")
-    index = load_entity_index(
-        store, reader=content_reader_for(wiki_root.parent, config)
-    )
     answers: list[dict[str, Any]] = []
 
     for member in members:
@@ -374,8 +370,10 @@ def coordinate_request_researcher(
         if not id_a or not id_b:
             return None
 
-        path_a = index.get_by_uid(id_a)
-        path_b = index.get_by_uid(id_b)
+        # Pair ids are filename slugs, not uids (athenaeum#4155): resolve
+        # them the way the coordinate applier does.
+        path_a = _find_page_path_by_id(store, id_a)
+        path_b = _find_page_path_by_id(store, id_b)
         if path_a is None or path_b is None:
             return None  # page vanished/renamed; do not guess
 
