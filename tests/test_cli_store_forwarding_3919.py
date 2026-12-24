@@ -141,34 +141,28 @@ def test_dedupe_persons_apply_hands_the_merge_the_roots_store(
     assert "wiki_root" not in seen[0]
 
 
-def test_a_wiki_root_that_is_not_the_stores_wiki_is_still_read_as_named(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_wiki_root_that_is_not_the_stores_wiki_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """``--wiki-root <root>/mywiki`` is inside the store but is not its ``wiki/``.
 
-    The store stands for ``<root>/wiki``, so the store handed on is the one resolved from
-    the folder that was named, and its pages are the ones read.
+    No store is made over a bare folder any more (athenaeum#3919), so both modes refuse
+    it before any reader or merge runs, naming the folder.
     """
     root = _root(tmp_path)
     other = root / "mywiki"
     other.mkdir()
-    for page in ("a.md", "b.md"):
-        (other / page).write_text(
-            f"---\nuid: u-{page[0]}\nname: Lin\ntype: person\nemails: [lin@example.com]\n---\n"
-        )
+    (other / "a.md").write_text("---\nuid: u-a\nname: Lin\ntype: person\n---\n")
     found = _record(monkeypatch, ["athenaeum.dedupe.find_duplicate_persons"])
-    out = tmp_path / "found.yaml"
-    assert _persons(root, other, ["--find", "--out", str(out)]) == 0
-    assert isinstance(found[0][1], StorageFacade)
-    assert found[0][1].directory("wiki") == other.resolve()
-    assert "u-a" in out.read_text() and "u-ada" not in out.read_text()
-
+    merged = _record_kwargs(monkeypatch, "athenaeum.dedupe.merge_duplicate_persons")
     pairs = tmp_path / "pairs.yaml"
     pairs.write_text("[]\n")
-    merged = _record_kwargs(monkeypatch, "athenaeum.dedupe.merge_duplicate_persons")
-    assert _persons(root, other, ["--apply", "--from", str(pairs)]) == 0
-    assert isinstance(merged[0]["store"], StorageFacade)
-    assert merged[0]["store"].directory("wiki") == other.resolve()
+    assert _persons(root, other, ["--find", "--out", str(tmp_path / "found.yaml")]) == 1
+    assert _persons(root, other, ["--apply", "--from", str(pairs)]) == 1
+    assert found == [] and merged == []
+    err = capsys.readouterr().err
+    assert err.count("is not a store's wiki/ folder") == 2
+    assert str(other.resolve()) in err
 
 
 @pytest.mark.parametrize(

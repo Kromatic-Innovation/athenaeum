@@ -128,6 +128,7 @@ __all__ = [
     "as_ref",
     "content_reader_for",
     "facade_for",
+    "location_of",
     "open_store",
     "run_lock",
 ]
@@ -1307,6 +1308,54 @@ def facade_for(
         while len(_RETAINED) > _RETAINED_MAX:
             _RETAINED.popitem(last=False)
         return opened
+
+
+#: The layout namespace a location must hold to stand for a ``wiki/`` or ``raw/`` folder.
+_CONTENT: dict[str, str] = {"wiki": "pages", "raw": "raw"}
+
+
+def location_of(
+    store: StorageFacade,
+    folder: str | os.PathLike[str],
+    namespace: Literal["wiki", "raw"],
+) -> str:
+    """The location of *store* whose *namespace* folder *folder* is (athenaeum#3919).
+
+    *folder* is the ``wiki/`` (``raw/``) directory of *store*'s default location, which
+    gives ``DEFAULT_ADAPTER_NAME`` (as ``resolve_store_arg`` did for that folder), or
+    the root of another location of *store* whose layout holds *namespace*'s content,
+    which gives that location's name. A surface holds pages at its top, so its root is
+    a ``"wiki"`` location and never a ``"raw"`` one. The folder is compared by identity
+    (device and inode, any spelling of it), never by text prefix, and only *store* is
+    searched: this never opens a store or makes one over the folder.
+
+    This is how a command turns a ``--wiki-root`` / ``--raw-root`` folder the user
+    names into a location of the store it opened. Any other folder (one inside the
+    store that is neither, or one outside it) raises :class:`TypeError` naming
+    the folder and the store, with what to pass instead.
+    """
+    if namespace not in ("wiki", "raw"):
+        raise ValueError(f"namespace must be 'wiki' or 'raw', not {namespace!r}")
+    path = os.path.abspath(os.path.expanduser(os.fspath(folder)))
+    for name, loc in store._locations.items():
+        root = loc.root if loc.root is not None else loc.token
+        if root is None:
+            continue
+        try:
+            relative = _paths.names_within(path, [root])[0]
+        except (_paths.PathRefused, OSError):
+            continue
+        if name == DEFAULT_ADAPTER_NAME:
+            if relative == [namespace]:
+                return name
+        elif relative == [] and loc.layout is not None and _CONTENT[namespace] in loc.layout:
+            return name
+    raise TypeError(
+        f"{path!r} is not the {namespace}/ folder of the store at "
+        f"{store._knowledge_root!r} or the root of one of its locations. Pass "
+        f"<knowledge-root>/{namespace}, or declare the folder as a location of the store "
+        "in its storage configuration (athenaeum#3919)"
+    )
 
 
 def _detached_facade(directory: Path, layout: Mapping[str, NamespaceLayout]) -> StorageFacade:

@@ -145,3 +145,79 @@ def test_a_configuration_whose_keys_mix_types_opens_and_is_kept(tmp_path: Path) 
     first = storage.facade_for(root, mixed)
     assert storage.facade_for(root, mixed) is first
     assert storage.facade_for(root, spelled) is not first
+
+
+# ---------------------------------------------------------------------------
+# location_of (athenaeum#3919): a folder the user names -> a location of an open store
+
+
+def _location_store(root: Path) -> storage.StorageFacade:
+    for name in ("wiki", "raw", "excluded", "mywiki"):
+        (root / name).mkdir(parents=True, exist_ok=True)
+    (root / "wiki" / "inner").mkdir()
+    return storage.open_facade(PLAIN, root)
+
+
+@pytest.mark.parametrize("namespace", ["wiki", "raw"])
+def test_location_of_the_default_folder_is_the_default_location(
+    tmp_path: Path, namespace: Any
+) -> None:
+    root = tmp_path / "kb"
+    store = _location_store(root)
+    link = tmp_path / "link"
+    link.symlink_to(root, target_is_directory=True)
+    for spelling in (root / namespace, link / namespace, f"{root}/./{namespace}"):
+        assert storage.location_of(store, spelling, namespace) == storage.DEFAULT_ADAPTER_NAME
+
+
+def test_location_of_a_surface_root_is_that_surface(tmp_path: Path) -> None:
+    store = _location_store(tmp_path)
+    location = storage.location_of(store, tmp_path / "excluded", "wiki")
+    assert location not in (None, storage.DEFAULT_ADAPTER_NAME)
+    assert store.directory("wiki", location=location) == (tmp_path / "excluded").resolve()
+
+
+def test_a_surface_root_is_not_a_raw_location(tmp_path: Path) -> None:
+    """A surface holds pages only, so its root never stands for a raw/ folder."""
+    store = _location_store(tmp_path)
+    assert storage.location_of(store, tmp_path / "excluded", "wiki")
+    with pytest.raises(TypeError, match="raw/ folder"):
+        storage.location_of(store, tmp_path / "excluded", "raw")
+
+
+@pytest.mark.parametrize(
+    "folder,namespace",
+    [
+        ("mywiki", "wiki"),  # inside the root, mounted by no namespace
+        ("wiki/inner", "wiki"),  # inside the default wiki
+        ("raw", "wiki"),  # the other namespace's folder
+        ("wiki", "raw"),
+        ("", "wiki"),  # the knowledge root itself
+    ],
+)
+def test_location_of_any_other_folder_raises_naming_it(
+    tmp_path: Path, folder: str, namespace: Any
+) -> None:
+    store = _location_store(tmp_path)
+    with pytest.raises(TypeError, match="athenaeum#3919") as caught:
+        storage.location_of(store, tmp_path / folder, namespace)
+    assert str((tmp_path / folder)).rstrip("/") in str(caught.value)
+
+
+def test_location_of_searches_only_the_store_it_is_given(tmp_path: Path) -> None:
+    """Another open store's wiki is not this store's: no other store is consulted or made."""
+    mine = _location_store(tmp_path / "mine")
+    theirs = _location_store(tmp_path / "theirs")
+    assert storage.location_of(theirs, tmp_path / "theirs" / "wiki", "wiki")
+    with pytest.raises(TypeError):
+        storage.location_of(mine, tmp_path / "theirs" / "wiki", "wiki")
+    before = set(facade_mod._RETAINED)
+    with pytest.raises(TypeError):
+        storage.location_of(mine, tmp_path / "nowhere", "wiki")
+    assert set(facade_mod._RETAINED) == before
+
+
+def test_location_of_refuses_an_unknown_namespace(tmp_path: Path) -> None:
+    store = _location_store(tmp_path)
+    with pytest.raises(ValueError, match="namespace"):
+        storage.location_of(store, tmp_path / "wiki", "pages")  # type: ignore[arg-type]

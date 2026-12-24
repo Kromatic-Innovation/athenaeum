@@ -31,7 +31,7 @@ from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import local as _local_storage
 
 if TYPE_CHECKING:
-    from athenaeum.storage import RunLock, StorageFacade
+    from athenaeum.storage import RunLock
 
 
 def add_curate_subparsers(subparsers: argparse._SubParsersAction) -> None:
@@ -190,6 +190,17 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     wiki_root = _local_storage.probe(
         (args.wiki_root or Path("~/knowledge/wiki")).expanduser()
     ).resolved
+    # athenaeum#3919: the store opened below is the one at ``wiki_root.parent``, and the
+    # merge reads and writes that store's own wiki. A folder with another name (after
+    # symlinks are resolved, so a default wiki linked elsewhere too) is not its wiki,
+    # and no store is made over a bare folder any more.
+    if wiki_root.name != "wiki":
+        print(
+            f"error: `dedupe persons` wiki folder {wiki_root} is not a store's wiki/ "
+            "folder: pass --wiki-root <knowledge-root>/wiki.",
+            file=sys.stderr,
+        )
+        return 1
 
     if args.find and args.apply:
         print("error: pass either --find or --apply, not both", file=sys.stderr)
@@ -208,10 +219,7 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         cfg = load_config(wiki_root.parent)
         # athenaeum#3919: --find is read-only and reads the store of the wiki's knowledge
         # root; an invalid storage configuration stops it (athenaeum#4109).
-        find_store = _wiki_reader(
-            facade_for(wiki_root.parent, cfg),
-            wiki_root,
-        )
+        find_store = facade_for(wiki_root.parent, cfg)
         owner = resolve_owner(cfg)
         # Issue athenaeum#2472: the configured strong-identifier fields have to
         # REACH the engine from the CLI. The same wiring defect issue
@@ -280,7 +288,7 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         merge_report = merge_duplicate_persons(
             pairs,
             apply=True,
-            store=_wiki_reader(store, wiki_root),
+            store=store,
             google_contact_keys=gc_keys,
             **sid_kwargs,
             owner=owner,
@@ -306,22 +314,6 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     for err in merge_report.errors:
         print(f"  ERROR: {err}", file=sys.stderr)
     return 0 if not merge_report.errors else 1
-
-
-def _wiki_reader(store: StorageFacade, named: Path) -> StorageFacade:
-    """*store* when the wiki folder *named* is its default wiki, else a store of *named*.
-
-    ``dedupe persons`` opens the store at ``wiki_root.parent``. A ``--wiki-root``
-    only has to be inside the knowledge root, so it can name a folder that is not the
-    store's ``wiki/`` (``<root>/mywiki``). That folder is still read and merged as
-    its own wiki, as before: the store would stand for ``<root>/wiki`` instead, so the
-    store handed on is the one resolved from the folder (athenaeum#3919).
-    """
-    if named.name == "wiki":
-        return store
-    from athenaeum.storage import resolve_store_arg
-
-    return resolve_store_arg(named, "wiki_root").store
 
 
 def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:

@@ -319,11 +319,14 @@ class TestCli:
 
         assert rc == 0
 
-    def test_explicit_wiki_root_other_than_the_default_wiki_is_the_one_read(
+    def test_explicit_wiki_root_that_is_no_location_of_the_store_is_refused(
         self, tmp_path: Path, capsys
     ) -> None:
-        """A mark only in <root>/altwiki matches the excluded surface's mark: the explicit
-        --wiki-root is read, not <root>/wiki (which is empty)."""
+        """<root>/altwiki is inside the root but is neither the store's wiki/ nor a
+        surface root. No store is made over a bare folder any more (athenaeum#3919), so it
+        is refused as an unreadable surface, naming the folder."""
+        from athenaeum.surface_divergence import EXIT_SURFACE_UNREADABLE
+
         contacts_root, alt = tmp_path / "contacts", tmp_path / "altwiki"
         (tmp_path / "wiki").mkdir()
         _dne_wiki_page(alt, marked=True)
@@ -343,7 +346,10 @@ class TestCli:
             ]
         )
 
-        assert rc == 0
+        assert rc == EXIT_SURFACE_UNREADABLE
+        err = capsys.readouterr().err
+        assert "wiki surface is not a wiki root" in err
+        assert "altwiki" in err
 
     def test_do_not_email_excluded_only_mark_exits_nonzero(self, tmp_path: Path, capsys) -> None:
         """The real divergence: the excluded surface newly carries the field."""
