@@ -15,9 +15,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum import reasoning_screens
 from athenaeum.calibration import read_calibration_ledger
 from athenaeum.reasoning_screens import t1_screen_rejects_merge_proposal
-from athenaeum.reasoning_tiers import T1_SYSTEM_PROMPT, read_reasoning_tier_decisions
+from athenaeum.reasoning_tiers import (
+    REJECT_REASON_OTHER,
+    T1_SYSTEM_PROMPT,
+    read_reasoning_tier_decisions,
+)
 
 _CONFIG = {"librarian": {"audit_sample_rate_t1_rejects": 1.0}}
 _SAME_ENTITY_REASON = (
@@ -132,20 +137,77 @@ class TestSameEntityNeverRejects:
         assert _screen(store, paths, client) is True
         assert _logged(store)["decision"] == "reject"
 
-    @pytest.mark.parametrize(
-        ("same_entity", "code"), [(False, "other"), (True, "different_entities")]
-    )
-    def test_reject_of_live_pages_needs_a_consistent_answer(
-        self, tmp_path: Path, store: Any, same_entity: bool, code: str
+    def test_reject_of_live_pages_with_same_entity_true_is_passed_up(
+        self, tmp_path: Path, store: Any
     ) -> None:
         paths = [
             _page(tmp_path, "a.md", uid="uid-a"),
             _page(tmp_path, "b.md", uid="uid-b"),
         ]
-        assert _screen(store, paths, _reject(same_entity, code=code)) is False
+        client = _reject(True, code="different_entities")
+        assert _screen(store, paths, client) is False
         record = _logged(store)
         assert record["decision"] == "pass_up"
         assert _SAME_ENTITY_REASON in record["reason"]
+
+    def test_two_same_named_people_judged_different_under_other_stay_rejected(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        # A pass-up here would let the caller merge two different people.
+        paths = [
+            _page(
+                tmp_path,
+                "a.md",
+                uid="uid-a",
+                name="Alex Example",
+                body="Alex Example is a violinist.",
+            ),
+            _page(
+                tmp_path,
+                "b.md",
+                uid="uid-b",
+                name="Alex Example",
+                body="Alex Example is a plumber.",
+            ),
+        ]
+        client = _reject(False, reason="two different people who share a name")
+        assert _screen(store, paths, client) is True
+        record = _logged(store)
+        assert record["decision"] == "reject"
+        assert record["reason_code"] == REJECT_REASON_OTHER
+
+    def test_different_entities_without_same_entity_fails_the_schema(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        # The response shape the earlier prompt asked for.
+        paths = [
+            _page(tmp_path, "a.md", uid="uid-a"),
+            _page(tmp_path, "b.md", uid="uid-b"),
+        ]
+        client = _reject(None, code="different_entities")
+        assert _screen(store, paths, client) is False
+        record = _logged(store)
+        assert record["decision"] == "pass_up"
+        assert "failed schema validation" in record["reason"]
+
+    def test_guard_checks_the_sources_that_were_recorded(
+        self, tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        paths = [
+            _page(tmp_path, "a.md", uid="uid-a"),
+            _page(tmp_path, "b.md", uid="uid-b"),
+        ]
+        read = reasoning_screens.bounded_views_for
+
+        def read_then_fold(proposal: Any) -> Any:
+            views = read(proposal)
+            _page(tmp_path, "b.md", uid="uid-b", extra="status: folded\n")
+            return views
+
+        monkeypatch.setattr(reasoning_screens, "bounded_views_for", read_then_fold)
+        # A second read would see the fold and let the reject stand.
+        assert _screen(store, paths, _reject(True)) is False
+        assert _logged(store)["decision"] == "pass_up"
 
     @pytest.mark.parametrize(
         "extra", ["status: folded\n", "status: retired\n", "folded_into: example-widget\n"]
@@ -158,7 +220,9 @@ class TestSameEntityNeverRejects:
             _page(tmp_path, "b.md", uid="uid-b", extra=extra),
         ]
         assert _screen(store, paths, _reject(True)) is True
-        assert _logged(store)["decision"] == "reject"
+        record = _logged(store)
+        assert record["decision"] == "reject"
+        assert record["reason_code"] == REJECT_REASON_OTHER
 
     def test_reject_without_same_entity_is_passed_up(
         self, tmp_path: Path, store: Any
