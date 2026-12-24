@@ -175,7 +175,8 @@ class TestCli:
             path=knowledge,
             query="widget",
             top_k=5,
-            cache_dir=knowledge / ".cache",
+            # Outside the knowledge root: recall refuses a cache dir inside it (athenaeum#3919).
+            cache_dir=knowledge.parent / f"{knowledge.name}-cache",
             backend="keyword",
             audience=None,
             as_of=None,
