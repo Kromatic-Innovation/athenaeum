@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from collections.abc import Iterator
@@ -11,14 +12,17 @@ from typing import Any
 
 import pytest
 
-from athenaeum import provider, storage
+from athenaeum import erasure, provider, storage
 from athenaeum.calibration import sample_tier_decision
 from athenaeum.cli import main as cli_main
+from athenaeum.comparator import CompareOutcome, page_from_text
+from athenaeum.config import resolve_cache_dir
 from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
 from athenaeum.decision_digest import queue_digest
 from athenaeum.decision_framing import ROUTING_SCHEDULED_REVIEW
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.erasure import erase_pages_and_commit
+from athenaeum.mcp_server import create_server
 from athenaeum.pending_merges import write_pending_merge
 from athenaeum.queue_text import mark_decision_items
 from athenaeum.request_context import RequestContext
@@ -35,7 +39,12 @@ from athenaeum.triage import (
     TriageResolution,
     run_triage,
 )
-from athenaeum.triage_recommendations import MAX_QUOTE_CHARS, read_recommendations
+from athenaeum.triage_recommendations import (
+    MAX_QUOTE_CHARS,
+    MAX_VALUE_CHARS,
+    read_recommendations,
+)
+from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
 
 QUOTE = "Alpha is a fictional cooperative."
 RATIONALE = "Both pages describe the same invented cooperative."
@@ -392,3 +401,120 @@ def test_no_model_client_is_constructed(
     assert cli_main(["triage", "run", "--json", "--path", str(root)]) == 0
     run_triage(kstore, researcher=_Recommender())
     json.dumps(queue_digest(kstore))
+
+
+def _facade_erase(root: Path, page: Path) -> None:
+    # Not immediate: ``StorageFacade.erase`` does not call the purge itself.
+    facade = storage.facade_for(root)
+    facade.erase(storage.Ref("pages", page.name), uid=f"u-{page.stem}")
+    run_triage(facade, researcher=lambda *a, **k: None)
+
+
+def test_facade_erase_is_cleared_by_the_next_pass(root: Path, kstore: Any) -> None:
+    pages = _merge(root)
+    run_triage(kstore, researcher=_Recommender())
+
+    _facade_erase(root, pages[0])
+
+    assert not pages[0].exists()
+    assert QUOTE not in _sidecars(root) and RATIONALE not in _sidecars(root)
+
+
+def test_a_failed_erasure_commit_still_clears_the_quotes(
+    root: Path, kstore: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Failing:
+        def commit_paths(self, *args: Any) -> str:
+            raise RuntimeError("commit failed")
+
+    pages = _merge(root)
+    run_triage(kstore, researcher=_Recommender())
+    monkeypatch.setattr(erasure, "repository", lambda _root: Failing())
+
+    with pytest.raises(RuntimeError, match="commit failed"):
+        _erase(root, pages[0])
+
+    assert QUOTE not in _sidecars(root)
+
+
+def test_erasing_after_a_withdrawal_leaves_no_quote_anywhere(root: Path, kstore: Any) -> None:
+    pages = _merge(root)
+    run_triage(kstore, researcher=_Recommender())
+    pages[0].write_text(pages[0].read_text(encoding="utf-8") + "Edited.\n", encoding="utf-8")
+    run_triage(kstore, researcher=lambda *a, **k: None)
+
+    _erase(root, pages[0])
+
+    # The knowledge root and the cache dir, where an undo copy would be. The two
+    # sidecars are exempt from undo copies in the registry; this pins the result.
+    searched = [p for base in (root, resolve_cache_dir(None)) for p in base.rglob("*")]
+    holding = [str(p) for p in searched if p.is_file() and RATIONALE.encode() in p.read_bytes()]
+    assert holding == []
+
+
+@pytest.mark.parametrize(
+    ("value", "ok"),
+    [
+        (json.dumps({"answers": [{"pair": "a+b", "dimensions": {"subject": {"a": "x"}}}]}), True),
+        ('{"answers": []}', False),
+        ("not json", False),
+        ("x" * (MAX_VALUE_CHARS + 1), False),
+    ],
+)
+def test_question_side_values_are_checked_and_never_cut(
+    root: Path, kstore: Any, value: str, ok: bool
+) -> None:
+    _page(root, "a")
+    _page(root, "b")
+    pair = [page_from_text(i, f"---\nname: {i}\n---\nbody\n") for i in ("a", "b")]
+    outcome = CompareOutcome(verdict="underdetermined", missing=["subject"])
+    queue_coordinate_batch(
+        [
+            {
+                "pair_key": "a+b",
+                "request": build_coordinate_request(*pair, outcome),
+                "conflict_type": "ambiguous",
+            }
+        ],
+        store=kstore,
+        config=None,
+    )
+
+    report = run_triage(
+        kstore,
+        researcher=lambda *a, **k: TriageRecommendation(value, "low", "r", basis=("a", "b")),
+    )
+
+    expected = ACTION_RECOMMENDED if ok else ACTION_FAILED
+    assert [o.action for o in report.outcomes] == [expected]
+    if ok:
+        assert _item(kstore, "coordinate")["presentation"]["recommendation"]["value"] == value
+
+
+def test_a_question_recommendation_reaches_every_listing(
+    root: Path, kstore: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _page(root, "alpha")
+    (root / "wiki" / "_pending_questions.md").write_text(
+        "# Pending Questions\n\n"
+        '## [2026-04-20] Entity: "Alpha" (from sessions/x.md)\n'
+        "- [ ] Still a cooperative?\n"
+        "**Conflict type**: principled\n"
+        "**Description**: two notes disagree.\n",
+        encoding="utf-8",
+    )
+    value = "Yes, it is.\n" + "Detail. " * 100
+
+    run_triage(
+        kstore,
+        researcher=lambda *a, **k: TriageRecommendation(value, "low", RATIONALE, basis=("alpha",)),
+    )
+
+    assert _item(kstore, "question")["presentation"]["recommendation"]["value"] == value
+    for argv in (["decisions", "list"], ["decisions", "list", "--json"]):
+        capsys.readouterr()
+        assert cli_main([*argv, "--path", str(root)]) == 0
+        assert RATIONALE in capsys.readouterr().out
+    server = create_server(kstore, kstore)
+    served = asyncio.run(server.get_tool("list_pending_decisions")).fn()
+    assert RATIONALE in json.dumps(served, default=str)

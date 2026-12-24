@@ -12,8 +12,9 @@ queue, but is pruned when an item leaves. The ledger
 ``wiki/_triage_recommendations.jsonl`` keeps the history.
 
 Both copy page text, so both are bounded (:data:`MAX_QUOTE_CHARS`,
-:data:`MAX_RATIONALE_CHARS`, :data:`MAX_EVIDENCE`) and both are cleared when a
-basis page is erased (:func:`purge_page_recommendations`).
+:data:`MAX_RATIONALE_CHARS`, :data:`MAX_EVIDENCE`; an over-long value is
+refused, :data:`MAX_VALUE_CHARS`) and both are cleared when a basis page is
+erased (:func:`purge_page_recommendations`).
 
 Layering: L4, beside :mod:`athenaeum.decision_presentations`; imports only
 that module, :mod:`athenaeum.storage` and the standard library, so
@@ -42,6 +43,8 @@ CONFIDENCE_BANDS = (CONFIDENCE_HIGH, CONFIDENCE_MEDIUM, CONFIDENCE_LOW)
 MAX_QUOTE_CHARS = 240
 MAX_RATIONALE_CHARS = 600
 MAX_EVIDENCE = 5
+#: A value is submitted as it stands, so it is refused over this, never cut.
+MAX_VALUE_CHARS = 8000
 
 _PURGE_ATTEMPTS = 5
 
@@ -170,6 +173,7 @@ __all__ = [
     "MAX_EVIDENCE",
     "MAX_QUOTE_CHARS",
     "MAX_RATIONALE_CHARS",
+    "MAX_VALUE_CHARS",
     "RECOMMENDATIONS_FILENAME",
     "TriageEvidence",
     "TriageRecommendation",

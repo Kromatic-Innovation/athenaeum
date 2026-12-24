@@ -261,6 +261,7 @@ from athenaeum.decision_answers import (
     CoordinateAnswerRefused,
     _find_page_path_by_id,
     check_pending_conflicts,
+    is_coordinate_dismissal,
     surface_channel,
     write_decision_answer,
 )
@@ -273,6 +274,7 @@ from athenaeum.decision_framing import (
     routing_for,
     template_presentation,
     validate_answer,
+    validate_coordinate_payload,
 )
 from athenaeum.decision_presentations import load_presentations, save_presentations
 from athenaeum.decisions import list_pending_decisions
@@ -283,6 +285,7 @@ from athenaeum.triage_recommendations import (
     MAX_EVIDENCE,
     MAX_QUOTE_CHARS,
     MAX_RATIONALE_CHARS,
+    MAX_VALUE_CHARS,
     TriageEvidence,
     TriageRecommendation,
     append_recommendation,
@@ -802,9 +805,16 @@ def _recommendation_record(
     item: dict[str, Any], store: StorageFacade, result: TriageRecommendation
 ) -> dict[str, Any]:
     """Validate *result* against *item* and bound its page text; raise when unusable."""
-    value = bounded(result.value, MAX_RATIONALE_CHARS)
-    if not value:
+    # The value is what a human would submit: kept verbatim, never cut.
+    value = result.value
+    if not value.strip():
         raise ValueError("recommendation has no value")
+    if len(value) > MAX_VALUE_CHARS:
+        raise ValueError(f"recommended value is over {MAX_VALUE_CHARS} characters")
+    if item.get("type") == "coordinate" and not is_coordinate_dismissal(value):
+        errors = validate_coordinate_payload(json.loads(value))
+        if errors:
+            raise ValueError("; ".join(errors))
     options = (response_schema_for_item(item)["properties"].get("verdict") or {}).get("enum")
     if options and value not in options:
         raise ValueError(f"recommended value is not one of the offered {options!r}")

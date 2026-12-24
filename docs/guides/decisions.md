@@ -98,9 +98,10 @@ that ships recommends nothing.
   answering it.
 - It is withdrawn on the next `triage run` after a page it rests on changes.
 - Quotes copy page text into `wiki/_decision_presentations.jsonl` and
-  `wiki/_triage_recommendations.jsonl`. Erasing a page clears them from both at
-  once; a page removed any other way is cleared on the next `triage run`.
-  History already committed to git is not rewritten.
+  `wiki/_triage_recommendations.jsonl`. `erase_pages_and_commit` clears them
+  from both at once. A page removed any other way, including
+  `StorageFacade.erase`, is cleared only on the next `triage run`. History
+  already committed to git is not rewritten.
 
 ## I want to answer a contradiction question
 
