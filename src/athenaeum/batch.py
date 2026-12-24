@@ -347,6 +347,32 @@ def _same_dir(left: Path, right: Path) -> bool:
     return probe(left).resolved == probe(right).resolved
 
 
+def _parent_store(
+    root_store: storage.StorageFacade | None,
+    knowledge_store: storage.StorageFacade | None,
+    wiki_dir: Path,
+    function: str,
+) -> storage.StorageFacade:
+    """The store over the parent of the run's wiki folder *wiki_dir* (athenaeum#3919).
+
+    *root_store* is the run's store when the wiki is its default one and the store is
+    rooted at the wiki's parent; otherwise *knowledge_store* is the store the caller
+    holds over that folder (the librarian run passes the store its batch block holds
+    open, see :func:`athenaeum.librarian._batch_knowledge_scope`). With neither there is
+    no store to read the knowledge root through, so this raises :class:`TypeError`
+    rather than turning the folder back into a store.
+    """
+    if root_store is not None:
+        return root_store
+    if knowledge_store is None:
+        raise TypeError(
+            f"{function}(): the wiki {str(wiki_dir)!r} is not the default wiki of the "
+            "store it was given, so pass knowledge_store=, the store over its parent "
+            "folder (athenaeum#3919)"
+        )
+    return knowledge_store
+
+
 @dataclass
 class _SpendReservation:
     """Records a batch's committed-but-unbilled cost (issue athenaeum#1147).
@@ -1256,6 +1282,7 @@ def process_batch_run(
     relevance_policy: RelevancePolicy | None = None,
     person_registry: "PersonRegistry | None" = None,
     location: str | None = None,
+    knowledge_store: storage.StorageFacade | None = None,
 ) -> BatchRunResult:
     """Process the intake window through the Batch API phases (issue athenaeum#236).
 
@@ -1342,25 +1369,32 @@ def process_batch_run(
     both transports must refuse and retain the same files identically.
     ``None`` (every pre-athenaeum#2363 caller) is a complete no-op, matching
     :func:`athenaeum.librarian.process_one`'s own default.
+
+    *knowledge_store* (athenaeum#3919) is the store over the parent folder of the wiki
+    *store* and *location* name. The address gate's identity records, the attribution
+    context and a new page's destination are read through it, as the synchronous
+    transport reads them through the store it opens over that folder. It is needed only
+    when the wiki is not the default wiki of a store rooted at its parent (a surface, or
+    a store over the bare wiki folder); then a call without it raises
+    :class:`TypeError`. The librarian run passes it.
     """
     wiki_res = storage.Resolved(store, location)
     wiki_dir = store.directory("wiki", location=location)
-    # athenaeum#3919: the knowledge root's store when the wiki is the default one of a store
-    # rooted at the wiki's parent. A wiki given as a bare path is a detached store rooted at
-    # the wiki itself, so its parent stays a path and nothing is read from the wrong directory.
-    root_arg: storage.StoreArg = wiki_dir.parent
+    # athenaeum#3919: the store over the wiki's parent, which the knowledge-root reads below
+    # go through: the run's store when the wiki is the default one of a store rooted there,
+    # else *knowledge_store*, the store the caller holds over that folder.
+    root_store: storage.StorageFacade | None = None
     if (
         wiki_res.location in (None, storage.DEFAULT_ADAPTER_NAME)
         and _same_dir(wiki_res.store.directory(), wiki_dir.parent)
         and _same_dir(wiki_res.store.directory("wiki"), wiki_dir)
     ):
-        root_arg = wiki_res.store
+        root_store = wiki_res.store
+    parent_store = _parent_store(root_store, knowledge_store, wiki_dir, "process_batch_run")
     # athenaeum#3919: tier4_escalate takes the store only when the pending-questions file
-    # is that store's own ``wiki/_pending_questions.md``, which ``root_arg`` being the
-    # store guarantees; otherwise it derives the knowledge root from the path, as before.
-    _escalate_scope: dict[str, Any] = (
-        {"store": root_arg} if isinstance(root_arg, storage.StorageFacade) else {}
-    )
+    # is that store's own ``wiki/_pending_questions.md``, which ``root_store`` being set
+    # guarantees; otherwise it derives the knowledge root from the path, as before.
+    _escalate_scope: dict[str, Any] = {"store": root_store} if root_store is not None else {}
     effective_write_client = write_client if write_client is not None else client
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
@@ -1837,17 +1871,17 @@ def process_batch_run(
         # build_attribution_context above) — see
         # docs/design/librarian-email-gate-index-coherence.md.
         # athenaeum#3919: the gate reads the knowledge root's identity records beside the
-        # wiki, so it needs the store over the wiki's parent: *root_arg* when the wiki is the
-        # default one of a store rooted there, the run's store for a surface, else the parent's.
+        # wiki, so it needs the store over the wiki's parent: the run's store when the wiki
+        # is the default one of a store rooted there or a surface, else *parent_store*.
         address_store: storage.StorageFacade
         address_location: str | None
-        if isinstance(root_arg, storage.StorageFacade) or location not in (
+        if root_store is not None or location not in (
             None,
             storage.DEFAULT_ADAPTER_NAME,
         ):
             address_store, address_location = store, location
         else:
-            address_store, address_location = storage.as_store(root_arg), None
+            address_store, address_location = parent_store, None
         address_outcome = resolve_address_named_classifications(
             classified,
             store=address_store,
@@ -2299,7 +2333,7 @@ def process_batch_run(
     # (design `attribution-verification.md` §10.2) runs on this transport's
     # output exactly as it does on the synchronous one.
     attribution_context = build_attribution_context(
-        storage.as_store(root_arg), resolved_config, entity_index=index
+        parent_store, resolved_config, entity_index=index
     )
     deferred_now: list[str] = []
     sync_merges_started = False
@@ -2729,7 +2763,7 @@ def process_batch_run(
             for _e in new_entities:
                 try:
                     _dest = destination_for_new_entity(
-                        _e, resolved_config, storage.as_store(root_arg)
+                        _e, resolved_config, parent_store
                     )
                     _create_roots.append(_dest.root)
                     # athenaeum#3174: a name already held in the vault is an
@@ -3278,6 +3312,7 @@ def collect_pending_batches(
     batch_write: bool = True,
     person_registry: "PersonRegistry | None" = None,
     location: str | None = None,
+    knowledge_store: storage.StorageFacade | None = None,
 ) -> BatchCollectResult:
     """Collect every outstanding athenaeum#1143 handle, oldest first.
 
@@ -3306,19 +3341,25 @@ def collect_pending_batches(
     Collecting a ``classify`` handle and submitting the resulting tier-3 batch
     within the same run is supported and is the point: the resumed run reaches
     the normal tier-3 assembly, spend ceiling, and submit.
+
+    *knowledge_store* (athenaeum#3919) is the store over the parent folder of the wiki,
+    as for :func:`process_batch_run`; a collected ``classify`` handle reads the knowledge
+    root through it. It is needed only when the wiki is not the default wiki of a store
+    rooted at its parent, and the librarian run passes it.
     """
     wiki_res = storage.Resolved(store, location)
     wiki_dir = store.directory("wiki", location=location)
-    # athenaeum#3919: the knowledge root's store when the wiki is the default one of a store
-    # rooted at the wiki's parent. A wiki given as a bare path is a detached store rooted at
-    # the wiki itself, so its parent stays a path and nothing is read from the wrong directory.
-    root_arg: storage.StoreArg = wiki_dir.parent
+    # athenaeum#3919: the store over the wiki's parent, which the knowledge-root reads below
+    # go through: the run's store when the wiki is the default one of a store rooted there,
+    # else *knowledge_store*, the store the caller holds over that folder.
+    root_store: storage.StorageFacade | None = None
     if (
         wiki_res.location in (None, storage.DEFAULT_ADAPTER_NAME)
         and _same_dir(wiki_res.store.directory(), wiki_dir.parent)
         and _same_dir(wiki_res.store.directory("wiki"), wiki_dir)
     ):
-        root_arg = wiki_res.store
+        root_store = wiki_res.store
+    parent_store = _parent_store(root_store, knowledge_store, wiki_dir, "collect_pending_batches")
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
     )
@@ -3425,7 +3466,7 @@ def collect_pending_batches(
                 out=out,
                 reader=reader,
                 relevance_policy=relevance_policy,
-                store=storage.as_store(root_arg),
+                store=parent_store,
             )
         elif knob == "write":
             states, dropped = _states_for_write_handle(handle, out=out, reader=reader)

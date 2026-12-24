@@ -11,8 +11,6 @@ _cmd_storage,_cmd_storage_lint_pii,resolve_store_arg,2
 _cmd_storage,_cmd_storage_status,as_store,1
 answers,ingest_answers,as_store,1
 answers,ingest_answers,resolve_store_arg,1
-batch,collect_pending_batches,as_store,1
-batch,process_batch_run,as_store,3
 intake,discover_raw_files,as_store,1
 intake,discover_shape_rule_extra_intake_files,as_store,1
 librarian,_apply_tier3_results,param:store,1
