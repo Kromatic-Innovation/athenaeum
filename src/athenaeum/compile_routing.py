@@ -77,7 +77,6 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import BackendKeyError, local, read_file
 
@@ -267,28 +266,17 @@ def resolved_correspondent_uid(
     this can answer -- and guessing would reintroduce the misroute from the
     other side.
 
-    The wiki's parent is the knowledge root, the same derivation every
-    other contacts-surface caller on the compile path already uses.
+    *store* is the knowledge root the contacts surface is read from, for its
+    default wiki and for a surface's wiki alike (athenaeum#3919); *location* is
+    accepted for the callers that name the wiki and is not read.
     """
     if raw is None:
         return ""
     ref = correspondent_from_raw(raw)
     if not ref.address:
         return ""
-    wiki = store.directory("wiki", location=location)
-    # athenaeum#3919: the store itself when its root is the wiki's parent; a store over
-    # the wiki directory alone (or a surface) is not the knowledge root, so that case
-    # takes the store of the wiki's parent.
-    if (
-        location in (None, storage.DEFAULT_ADAPTER_NAME)
-        and store.directory() == wiki.parent
-        and store.directory("wiki") == wiki
-    ):
-        root_store = store
-    else:
-        root_store = storage.as_store(wiki.parent)
     resolved = resolve_correspondent_page(
-        ref, index=index, store=root_store, config=config, excluded_index=excluded_index
+        ref, index=index, store=store, config=config, excluded_index=excluded_index
     )
     if resolved is None:
         return ""

@@ -1968,7 +1968,6 @@ def _apply_proposed_rule_answer(
     ``id_not_found``/``already_resolved`` split on the resolver's own
     message text.
     """
-    wiki_dir = store.directory("wiki", location=location)
     from athenaeum.rule_proposals import approve_rule_proposal, reject_rule_proposal
 
     decision = answer.verdict.strip().lower()
@@ -1982,20 +1981,12 @@ def _apply_proposed_rule_answer(
             message=f"verdict must be 'approve' or 'reject', got {answer.verdict!r}",
         )
 
-    wiki_arg = _side_arg(store, location, wiki_dir)
-    # The store itself when its root is the wiki's parent; a store over the wiki
-    # directory alone is not the knowledge root, so that case keeps the path.
-    knowledge_store = (
-        store
-        if wiki_arg is store
-        and store.directory() == wiki_dir.parent
-        and store.directory("wiki") == wiki_dir
-        else storage.as_store(wiki_dir.parent)
-    )
     try:
         if decision == "approve":
+            # athenaeum#3919: the store is the knowledge root, for its default wiki and
+            # for a surface's wiki alike.
             approve_rule_proposal(
-                knowledge_store,
+                store,
                 store,
                 proposal_id=answer.decision_id,
                 note=answer.note,
@@ -3858,9 +3849,9 @@ def _recorded_actor_refusal(
     single-user install (no ``access:`` block) is not asked: its answer files carry
     no attribution and its owner holds every right.
     """
-    # The gate reads the config of the wiki's parent folder, resolved as the path form did:
-    # a store over a bare wiki folder would name the folder itself (athenaeum#3919).
-    gate_store = storage.as_store(store.directory("wiki", location=location).parent)
+    # The gate reads the store's own config: the store is the knowledge root, for its
+    # default wiki and for a surface's wiki alike (athenaeum#3919).
+    gate_store = store
     from athenaeum import access
 
     unusable = access.acts.config_unusable(gate_store)
