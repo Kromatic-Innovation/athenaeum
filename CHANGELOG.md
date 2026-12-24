@@ -154,6 +154,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- A batch-mode run no longer embeds every existing page name of a type each time it checks a new name of that type. With no model to confirm a match the answer was always "no match", and the work cost about a minute per new name at a few thousand pages (athenaeum#4159). The `degraded=no-confirmer` warning is no longer written by this path.
+- On a single-user install, an unwritable access-decision log is warned about once per process, naming `athenaeum access log verify`, and the count of lost decisions is reported at exit, instead of one warning per decision. Allow and deny answers are unchanged, and the log still needs recovery (athenaeum#4159, athenaeum#4160).
 - `athenaeum schedule install` on the cron backend now stops, writing nothing,
   when `crontab -l` fails for any reason other than "no crontab for user"; it
   used to replace the whole crontab with its one line (athenaeum#4163).
