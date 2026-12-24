@@ -85,6 +85,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Changed
 
+- The first-tier merge screen no longer asks for duplicates to be rejected. Its prompt
+  now says `reject` means "do NOT merge these sources" and that a same-entity pair is
+  passed up, and a reject that says `same_entity: true` is treated as inconsistent and
+  passed up unless a source is already folded or retired. Audit records for sampled
+  verdicts now keep each source's uid and tombstone state. The effect of the new
+  wording on a live model is not yet measured. Past rejects stay as recorded
+  (athenaeum#4156).
 - **BREAKING:** `storage.as_ref(store, ref)` takes only a `Ref`; a path raises `TypeError` naming the replacement (athenaeum#3919). Name store content with `store.<namespace>.ref(name)`, or copy a file named by its path into the undo area with `storage.put_undo_for_path` and find its entries with `storage.find_undo_for_path`.
 - **BREAKING:** the transitional store-argument seam is smaller (athenaeum#3919). `athenaeum.storage` no longer exports `merge_legacy`, `legacy_path` or the `LegacyKnowledgeRoot` / `LegacyWikiRoot` / `LegacyRawRoot` keyword types: no function takes a legacy keyword any more. Pass the store, or resolve a path with `storage.resolve_store_arg(<path>, <kind>)`, and read a folder with `StorageFacade.directory()`.
 - **BREAKING:** public functions that took a path for store content now take a store, a view or a resolved store (athenaeum#3919):

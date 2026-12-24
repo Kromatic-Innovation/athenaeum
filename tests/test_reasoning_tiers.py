@@ -32,7 +32,6 @@ from athenaeum.reasoning_tiers import (
     REJECT_REASON_CROSS_MEMORY_CLASS,
     REJECT_REASON_DIFFERENT_ENTITIES,
     REJECT_REASON_LIVE_SOURCE_DUPLICATE,
-    REJECT_REASON_OTHER,
     BoundedSourceView,
     ReasoningProposal,
     ReasoningTierDecision,
@@ -127,7 +126,7 @@ class TestBoundedInputScope:
         # Structural guarantee: BoundedSourceView simply has no field that
         # could carry a full body — only a capped excerpt.
         fields = {f for f in BoundedSourceView.__dataclass_fields__}
-        assert fields == {"path", "title", "frontmatter", "body_excerpt"}
+        assert fields == {"path", "title", "frontmatter", "body_excerpt", "readable"}
 
 
 # ---------------------------------------------------------------------------
@@ -563,7 +562,7 @@ class TestT1RejectBins:
         src_b = _write_source(tmp_path, "b.md", name="Rockets")
         client = _mock_client(
             '{"verdict": "reject", "reason": "different entities: apples vs rockets", '
-            '"reason_code": "different_entities"}'
+            '"reason_code": "different_entities", "same_entity": false}'
         )
         proposal = ReasoningProposal(
             proposal_id="p1", merge_target_name="m", sources=(str(src_a), str(src_b))
@@ -603,11 +602,11 @@ class TestT1ReasonCodeAgreesWithReason:
     ``reason`` called the pages a "duplicate"/"same entity" — the exact
     contradiction this issue reports. The fix asks the model for its own
     ``reason_code`` (:class:`T1VerdictResponse`) instead of defaulting one
-    in; these tests pin that AC1 ("a fixture pair T1 judges duplicate never
+    in; these tests pin that (athenaeum#4156 narrowed it further) AC1 ("a fixture pair T1 judges duplicate never
     comes back different_entities") directly.
     """
 
-    def test_duplicate_reject_via_model_call_is_not_stamped_different_entities(
+    def test_duplicate_reject_via_model_call_is_passed_up(
         self, tmp_path: Path
     ) -> None:
         src_a = _write_source(tmp_path, "a.md", name="Dijkstra Skill Page")
@@ -615,15 +614,16 @@ class TestT1ReasonCodeAgreesWithReason:
         client = _mock_client(
             '{"verdict": "reject", "reason": "both sources describe the same '
             'entity; this is a duplicate that should be consolidated, not '
-            'merged as distinct entities", "reason_code": "other"}'
+            'merged as distinct entities", "reason_code": "other", '
+            '"same_entity": true}'
         )
         proposal = ReasoningProposal(
             proposal_id="p1", merge_target_name="m", sources=(str(src_a), str(src_b))
         )
         decision = run_t1_tier(proposal, client=client)
-        assert decision.verdict == "reject"
-        assert decision.reason_code != REJECT_REASON_DIFFERENT_ENTITIES
-        assert decision.reason_code == REJECT_REASON_OTHER
+        # athenaeum#4156: "these are duplicates" is not a ground to reject.
+        assert decision.verdict == "pass_up"
+        assert decision.reason_code is None
 
     def test_different_entities_reject_keeps_its_own_code(self, tmp_path: Path) -> None:
         # A genuine different-entities judgment still gets that exact code —
@@ -633,7 +633,7 @@ class TestT1ReasonCodeAgreesWithReason:
         src_b = _write_source(tmp_path, "b.md", name="Rockets")
         client = _mock_client(
             '{"verdict": "reject", "reason": "apples and rockets are different '
-            'entities", "reason_code": "different_entities"}'
+            'entities", "reason_code": "different_entities", "same_entity": false}'
         )
         proposal = ReasoningProposal(
             proposal_id="p1", merge_target_name="m", sources=(str(src_a), str(src_b))

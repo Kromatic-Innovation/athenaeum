@@ -59,7 +59,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -279,6 +279,7 @@ def sample_tier_decision(
     cluster_id: str | None = None,
     sources: Sequence[str] | None = None,
     uids: Sequence[str] | None = None,
+    source_states: Sequence[Mapping[str, Any]] | None = None,
     location: str | None = None,
 ) -> dict[str, Any] | None:
     """Sample one finalized tier decision for human audit, if selected.
@@ -336,6 +337,10 @@ def sample_tier_decision(
     WHICH pages it concerns short of recomputing the hash. Stored verbatim
     (omitted when empty) and resolved to titles by
     :func:`athenaeum.decisions.audit_to_decision`.
+
+    ``source_states`` (athenaeum#4156): one ``{"path", "uid", "tombstone"}``
+    mapping per source, as it was when screened. ``tombstone`` is ``None`` for a
+    source that could not be read. Omitted when empty.
     """
     from athenaeum.config import (
         resolve_audit_max_per_cluster,
@@ -394,6 +399,8 @@ def sample_tier_decision(
         record["sources"] = [str(p) for p in sources]
     if uids:
         record["uids"] = [str(u) for u in uids if u]
+    if source_states:
+        record["source_states"] = [dict(state) for state in source_states]
     target = (
         ledger_path if ledger_path is not None
         else default_calibration_ledger_path(store, location=location)

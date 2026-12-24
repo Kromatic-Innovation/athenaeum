@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: Apache-2.0
+"""T1 merge screen: "same entity" must never reject a merge (athenaeum#4156).
+
+The model is faked. These tests pin the prompt wording, the response guard and
+the audit record; they say nothing about what a live model answers.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from athenaeum.calibration import read_calibration_ledger
+from athenaeum.reasoning_screens import t1_screen_rejects_merge_proposal
+from athenaeum.reasoning_tiers import T1_SYSTEM_PROMPT, read_reasoning_tier_decisions
+
+_CONFIG = {"librarian": {"audit_sample_rate_t1_rejects": 1.0}}
+_SAME_ENTITY_REASON = (
+    "both sources describe the same entity; they are duplicates rather than "
+    "distinct entities to be merged"
+)
+
+
+@pytest.fixture
+def store(tmp_path: Path, open_test_store: Any) -> Iterator[Any]:
+    (tmp_path / "wiki").mkdir()
+    yield open_test_store(tmp_path)
+
+
+def _page(tmp_path: Path, filename: str, *, uid: str, extra: str = "") -> str:
+    path = tmp_path / "wiki" / filename
+    path.write_text(
+        f"---\nuid: {uid}\nname: Example Widget\ntype: reference\n{extra}---\n\n"
+        "The example widget turns inputs into outputs.\n",
+        encoding="utf-8",
+    )
+    return str(path)
+
+
+def _client(**payload: Any) -> MagicMock:
+    client = MagicMock()
+    response = MagicMock()
+    response.content = [MagicMock(text=json.dumps(payload))]
+    client.messages.create.return_value = response
+    return client
+
+
+def _reject(same_entity: bool | None, *, code: str = "other") -> MagicMock:
+    payload: dict[str, Any] = {
+        "verdict": "reject",
+        "reason": _SAME_ENTITY_REASON,
+        "reason_code": code,
+    }
+    if same_entity is not None:
+        payload["same_entity"] = same_entity
+    return _client(**payload)
+
+
+def _screen(store: Any, paths: list[str], client: MagicMock) -> bool:
+    return t1_screen_rejects_merge_proposal(
+        member_paths=paths,
+        merge_target_name="Example Widget",
+        cluster_id="c1",
+        client=client,
+        usage=None,
+        store=store,
+        config=_CONFIG,
+        provider="",
+        authority_manifest=None,
+        enabled=True,
+        dry_run=False,
+    )
+
+
+def _logged(store: Any) -> dict[str, Any]:
+    (record,) = read_reasoning_tier_decisions(store)
+    return record
+
+
+def _audits(store: Any) -> list[dict[str, Any]]:
+    return [r for r in read_calibration_ledger(store) if r.get("kind") == "audit"]
+
+
+class TestSameEntityNeverRejects:
+    def test_identical_live_pages_are_passed_up(self, tmp_path: Path, store: Any) -> None:
+        paths = [
+            _page(tmp_path, "a.md", uid="uid-a"),
+            _page(tmp_path, "b.md", uid="uid-b"),
+        ]
+        assert _screen(store, paths, _reject(True)) is False
+        record = _logged(store)
+        assert record["decision"] == "pass_up"
+        assert record["reason_code"] is None
+        assert "same_entity: true" in record["reason"]
+        # The model's own words stay in the log, so the mistake can be read later.
+        assert _SAME_ENTITY_REASON in record["reason"]
+        assert _audits(store) == []
+
+    def test_distinct_pair_still_rejects(self, tmp_path: Path, store: Any) -> None:
+        paths = [
+            _page(tmp_path, "a.md", uid="uid-a"),
+            _page(tmp_path, "b.md", uid="uid-b"),
+        ]
+        client = _reject(False, code="different_entities")
+        assert _screen(store, paths, client) is True
+        assert _logged(store)["decision"] == "reject"
+
+    @pytest.mark.parametrize(
+        "extra", ["status: folded\n", "status: retired\n", "folded_into: example-widget\n"]
+    )
+    def test_tombstone_source_still_rejects(
+        self, tmp_path: Path, store: Any, extra: str
+    ) -> None:
+        paths = [
+            _page(tmp_path, "a.md", uid="uid-a"),
+            _page(tmp_path, "b.md", uid="uid-b", extra=extra),
+        ]
+        assert _screen(store, paths, _reject(True)) is True
+        assert _logged(store)["decision"] == "reject"
+
+    def test_reject_without_same_entity_is_passed_up(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        paths = [
+            _page(tmp_path, "a.md", uid="uid-a"),
+            _page(tmp_path, "b.md", uid="uid-b"),
+        ]
+        assert _screen(store, paths, _reject(None)) is False
+        assert _logged(store)["decision"] == "pass_up"
+
+
+class TestAuditRecordKeepsSourceState:
+    def test_ids_and_tombstone_state_are_recorded(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        live = _page(tmp_path, "a.md", uid="uid-a")
+        folded = _page(tmp_path, "b.md", uid="uid-b", extra="status: folded\n")
+        gone = str(tmp_path / "wiki" / "gone.md")
+        assert _screen(store, [live, folded, gone], _reject(False)) is True
+        (audit,) = _audits(store)
+        assert audit["source_states"] == [
+            {"path": live, "uid": "uid-a", "tombstone": False},
+            {"path": folded, "uid": "uid-b", "tombstone": True},
+            {"path": gone, "uid": None, "tombstone": None},
+        ]
+
+    def test_state_is_the_one_that_was_screened(
+        self, tmp_path: Path, store: Any
+    ) -> None:
+        paths = [
+            _page(tmp_path, "a.md", uid="uid-a"),
+            _page(tmp_path, "b.md", uid="uid-b"),
+        ]
+        client = _reject(False)
+        response = client.messages.create.return_value
+
+        def fold_during_call(**_: Any) -> Any:
+            _page(tmp_path, "b.md", uid="uid-b", extra="status: folded\n")
+            return response
+
+        client.messages.create.side_effect = fold_during_call
+        assert _screen(store, paths, client) is True
+        (audit,) = _audits(store)
+        assert [s["tombstone"] for s in audit["source_states"]] == [False, False]
+
+
+class TestPromptWording:
+    def test_prompt_defines_reject_as_keep_separate(self) -> None:
+        prompt = " ".join(T1_SYSTEM_PROMPT.split())
+        assert '"reject" means "do NOT merge these sources' in prompt
+        assert "never reject them for that" in prompt
+        assert "look like duplicates/the same entity" not in prompt
+        assert '"same_entity"' in prompt

@@ -43,10 +43,12 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import spend, storage
 from athenaeum.calibration import sample_tier_decision
-from athenaeum.models import TokenUsage
+from athenaeum.models import TokenUsage, is_tombstone
 from athenaeum.pending_merges import _make_id
 from athenaeum.reasoning_tiers import (
+    BoundedSourceView,
     ReasoningProposal,
+    bounded_views_for,
     run_reasoning_pipeline,
     run_t1_tier,
 )
@@ -98,6 +100,18 @@ def _t1_pretier_skip_reason(
     if not member_paths:
         return T1_SKIP_NO_MEMBERS
     return None
+
+
+def _source_states(views: "tuple[BoundedSourceView, ...]") -> list[dict[str, Any]]:
+    """What the audit record keeps about each screened source (athenaeum#4156)."""
+    return [
+        {
+            "path": view.path,
+            "uid": str(view.frontmatter.get("uid") or "") or None,
+            "tombstone": is_tombstone(view.frontmatter) if view.readable else None,
+        }
+        for view in views
+    ]
 
 
 def t1_screen_rejects_merge_proposal(
@@ -178,6 +192,9 @@ def t1_screen_rejects_merge_proposal(
     # via usage.add, not api_calls).
     if usage is not None:
         usage.api_calls += 1
+    # Read once, before the model call: the audit record must describe what was
+    # screened, not what the pages hold afterwards.
+    views = bounded_views_for(proposal)
     tier_chain = (
         functools.partial(
             run_t1_tier,
@@ -185,6 +202,7 @@ def t1_screen_rejects_merge_proposal(
             config=config,
             usage=usage,
             authority_manifest=authority_manifest,
+            views=views,
         ),
     )
     result = run_reasoning_pipeline(
@@ -201,6 +219,7 @@ def t1_screen_rejects_merge_proposal(
             config=config,
             cluster_id=cluster_id,
             sources=member_paths,
+            source_states=_source_states(views),
             location=location,
         )
         log.info(
