@@ -828,7 +828,7 @@ class TriageReport:
 
 
 def _page_basis(store: StorageFacade, page_id: str, uid: str = "") -> Page | None:
-    return find_page(store.directory("wiki"), page_id, uid)
+    return find_page(store, page_id, uid)
 
 
 def _basis_is_current(store: StorageFacade, recommendation: dict[str, Any]) -> bool:
@@ -924,9 +924,8 @@ def _answer_is_refused(
     if answer.decision_type == "merge":
         return verdict.lower() not in _MERGE_VERDICTS
     if answer.decision_type == "coordinate":
-        pending = store.directory("wiki") / "_pending_questions.md"
         code, _, _ = validate_coordinate_answer(
-            store, pending, decision_id=answer.decision_id, verdict=answer.verdict, config=config
+            store, decision_id=answer.decision_id, verdict=answer.verdict, config=config
         )
         return code is not None
     item = live.item(answer.decision_type, answer.decision_id)
@@ -1008,7 +1007,7 @@ def _cached_recommendation(
     store: StorageFacade, decision_id: str, state_digest: str
 ) -> dict[str, Any] | None:
     """The newest ledger recommendation for this item state, if its pages are unchanged."""
-    for row in reversed(read_recommendations(store.directory("wiki"))):
+    for row in reversed(read_recommendations(store)):
         if row["id"] == decision_id and row.get("state_digest") == state_digest:
             if not _basis_is_current(store, row):
                 return None
@@ -1170,7 +1169,7 @@ def run_triage(
             try:
                 # Ledger first: a refused write then leaves nothing displayed.
                 append_recommendation(
-                    store.directory("wiki"),
+                    store,
                     {
                         "at": now_iso(),
                         "id": decision_id,

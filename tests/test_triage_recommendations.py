@@ -250,7 +250,7 @@ def test_written_once_until_a_basis_page_changes(root: Path, kstore: Any) -> Non
 
     assert researcher.calls == ["merge"]
     assert [o.action for o in second.outcomes] == [ACTION_RECOMMENDED]
-    assert len(read_recommendations(root / "wiki")) == 1
+    assert len(read_recommendations(kstore)) == 1
 
     pages[0].write_text(pages[0].read_text(encoding="utf-8") + "Edited.\n", encoding="utf-8")
     run_triage(kstore, researcher=lambda *a, **k: None)
@@ -277,7 +277,7 @@ def test_dry_run_stores_nothing(root: Path, kstore: Any) -> None:
 
     assert [o.action for o in report.outcomes] == [ACTION_RECOMMENDED_DRY_RUN]
     assert _recommendation(kstore) is None
-    assert read_recommendations(root / "wiki") == []
+    assert read_recommendations(kstore) == []
 
 
 @pytest.mark.parametrize(
@@ -580,7 +580,7 @@ def test_only_verbatim_quotes_are_kept_and_no_page_text_is_stored(
     for name in ("_decision_presentations.jsonl", "_triage_recommendations.jsonl"):
         raw = (root / "wiki" / name).read_bytes()
         assert b"fictional cooperative" not in raw and b"Zebra" not in raw
-    [row] = read_recommendations(root / "wiki")
+    [row] = read_recommendations(kstore)
     assert row["basis"] == _item(kstore, "question")["presentation"]["recommendation"]["basis"]
 
 

@@ -1431,9 +1431,8 @@ def _list_pending_decisions_unresolved(
     decisions.sort(key=lambda d: d["created_at"] or "")
     # athenaeum#4155: recommendation quotes are read from the live pages here,
     # after the save and the fingerprint, so neither holds page text.
-    wiki_dir = store.directory("wiki", location=location)
     page = paginate(decisions, offset=offset, limit=limit)["items"]
-    return [with_quotes(wiki_dir, d) for d in page]
+    return [with_quotes(store, d, location=location) for d in page]
 
 
 def _replace_in_strings(node: object, views: dict[str, str]) -> object:

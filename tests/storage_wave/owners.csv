@@ -152,6 +152,7 @@ wb17-recall-surfaces,tests/test_3406_triggered_ingest_spend_limit.py
 wb26-ops-health,tests/test_3407_spend_limit_reporting.py
 wa1-config,tests/test_3460_removed_key_compile.py
 wb05-mcp-memory,tests/test_3878_routing_import_guard.py
+wa2-models,tests/test_4159_run_cost.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
@@ -838,6 +839,7 @@ wb11-fold-repair,tests/test_trailing_prose_3644.py
 wb08-corrections,tests/test_transcript_receipts.py
 wb08-corrections,tests/test_transcript_verify.py
 wb07-decisions-verdicts,tests/test_triage.py
+wb07-decisions-verdicts,tests/test_triage_recommendations.py
 wa1-config,tests/test_trust_graph.py
 wb17-recall-surfaces,tests/test_turn_context.py
 wx-shared,tests/test_two_clone_harness.py

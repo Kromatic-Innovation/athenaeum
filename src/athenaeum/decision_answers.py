@@ -3178,7 +3178,7 @@ def is_coordinate_dismissal(verdict: str) -> bool:
 
 def validate_coordinate_answer(
     store: StorageFacade,
-    pending_path: Path,
+    pending_path: Path | None = None,
     *,
     decision_id: str,
     verdict: str,
@@ -3224,6 +3224,8 @@ def validate_coordinate_answer(
     from athenaeum.verdict_effects import parse_coordinate_batch_members
 
     wiki_dir = store.directory("wiki", location=location)
+    if pending_path is None:  # athenaeum#4155: the store's own queue file
+        pending_path = wiki_dir / "_pending_questions.md"
     if is_coordinate_dismissal(verdict):
         # Issue athenaeum#3560: a dismissal writes no coordinate, so it needs
         # no pair/dimension checks, only an open item. An empty plan is how

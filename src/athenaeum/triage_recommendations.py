@@ -29,11 +29,14 @@ import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.models import is_tombstone, parse_frontmatter
 from athenaeum.verdicts import page_id_for_path
+
+if TYPE_CHECKING:
+    from athenaeum.storage import StorageFacade
 
 #: Ledger filename under the wiki directory.
 RECOMMENDATIONS_FILENAME = "_triage_recommendations.jsonl"
@@ -95,17 +98,19 @@ def printable(text: Any) -> str:
     return " ".join(cleaned.split())
 
 
-def read_recommendations(wiki_dir: Path) -> list[dict[str, Any]]:
+def read_recommendations(store: StorageFacade) -> list[dict[str, Any]]:
     """Every well-formed ledger row, oldest first; ``[]`` when there is none."""
     try:
-        raw = storage.dir_view(wiki_dir).files.read(RECOMMENDATIONS_FILENAME)
+        if store.ledgers.meta(RECOMMENDATIONS_FILENAME) is None:
+            return []
+        raw = store.ledgers.read(RECOMMENDATIONS_FILENAME)
     except storage.AccessDenied:
         raise
     except _UNREADABLE:
         return []
     rows: list[dict[str, Any]] = []
     # A damaged line must not hide the rest.
-    for line in (raw or b"").decode("utf-8", errors="replace").splitlines():
+    for line in raw.decode("utf-8", errors="replace").splitlines():
         try:
             row = json.loads(line)
         except ValueError:
@@ -115,9 +120,9 @@ def read_recommendations(wiki_dir: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def append_recommendation(wiki_dir: Path, row: Mapping[str, Any]) -> None:
+def append_recommendation(store: StorageFacade, row: Mapping[str, Any]) -> None:
     line = json.dumps(dict(row), sort_keys=True, ensure_ascii=False) + "\n"
-    storage.append_file(wiki_dir / RECOMMENDATIONS_FILENAME, line.encode("utf-8"))
+    store.ledgers.append(RECOMMENDATIONS_FILENAME, line.encode("utf-8"))
 
 
 def basis_of(recommendation: Any) -> list[dict[str, str]]:
@@ -135,12 +140,10 @@ class Page:
     hash: str
 
 
-def _read_page(wiki_dir: Path, name: str) -> Page | None:
+def _read_page(store: StorageFacade, name: str, location: str | None) -> Page | None:
     """The page at *name*, from one read; ``None`` when unreadable or tombstoned."""
     try:
-        raw = storage.dir_view(wiki_dir).pages.read(name)
-        if raw is None:
-            return None
+        raw = store.pages.read(name, location=location)
         text = raw.decode("utf-8")
     except _UNREADABLE:  # AccessDenied is an OSError: no quote for what cannot be read
         return None
@@ -152,30 +155,37 @@ def _read_page(wiki_dir: Path, name: str) -> Page | None:
     return Page(str(meta.get("uid") or ""), text, "sha256:" + hashlib.sha256(raw).hexdigest())
 
 
-def find_page(wiki_dir: Path, page_id: str, uid: str = "") -> Page | None:
-    """The live page known as *page_id*, or by *uid* when it has been renamed.
+def find_page(
+    store: StorageFacade, page_id: str, uid: str = "", *, location: str | None = None
+) -> Page | None:
+    """The live wiki page known as *page_id*, or by *uid* when it has been renamed.
 
     With a *uid*, another page that has since taken the slug is not accepted.
     """
     try:
-        listed = storage.dir_view(wiki_dir).pages.list(hidden=True)
+        listed = store.pages.list(location=location)
     except _UNREADABLE:
         return None
-    names = sorted(m.key.name for m in listed if not m.key.name.startswith("_"))
+    listed_names = {entry.meta.key.name for entry in listed}
+    names = sorted(
+        n for n in listed_names if n.endswith(".md") and "/" not in n and not n.startswith("_")
+    )
     for name in names:
-        if page_id_for_path(wiki_dir / name) == page_id:
-            page = _read_page(wiki_dir, name)
+        if page_id_for_path(Path(name)) == page_id:
+            page = _read_page(store, name, location)
             if page is not None and (not uid or page.uid == uid):
                 return page
     if uid:
         for name in names:
-            page = _read_page(wiki_dir, name)
+            page = _read_page(store, name, location)
             if page is not None and page.uid == uid:
                 return page
     return None
 
 
-def with_quotes(wiki_dir: Path, item: dict[str, Any]) -> dict[str, Any]:
+def with_quotes(
+    store: StorageFacade, item: dict[str, Any], *, location: str | None = None
+) -> dict[str, Any]:
     """*item* with each recommendation quote read from its live page.
 
     A copy: the stored presentation, and the fingerprint computed from it, keep
@@ -194,7 +204,12 @@ def with_quotes(wiki_dir: Path, item: dict[str, Any]) -> dict[str, Any]:
             continue
         entry = dict(locator)
         entry.pop("quote", None)
-        page = find_page(wiki_dir, str(entry.get("page", "")), str(entry.get("uid", "")))
+        page = find_page(
+            store,
+            str(entry.get("page", "")),
+            str(entry.get("uid", "")),
+            location=location,
+        )
         start, end = entry.get("start"), entry.get("end")
         if page is not None and page.hash == entry.get("hash"):
             if isinstance(start, int) and isinstance(end, int):

@@ -442,7 +442,6 @@ transcript_receipts,append_ledger_bytes,1
 transcript_receipts,ledger_dir,1
 transcript_receipts,list_ledger_names,1
 transcript_receipts,read_ledger_bytes,1
-triage,coordinate_request_researcher,1
 type_guidance,_has_any_type_fragment,1
 type_guidance,resolve_type_guidance,1
 type_guidance,type_guidance_state,1
