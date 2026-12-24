@@ -280,7 +280,9 @@ def load_queue(store: StorageFacade, store_id: str) -> list[dict]:
 
 
 @contextlib.contextmanager
-def open_store_scope(root: Path, config: dict[str, Any] | None = None) -> Iterator[None]:
+def open_store_scope(
+    root: Path, config: dict[str, Any] | None = None
+) -> Iterator[StorageFacade]:
     """Hold an open store on *root* for the writes made inside the block.
 
     *root* is the directory to open a store on. This is an opener: there is no store
@@ -292,13 +294,16 @@ def open_store_scope(root: Path, config: dict[str, Any] | None = None) -> Iterat
     never left to a garbage collection (athenaeum#4070): a live facade gates every
     repository operation that touches its locations, and the sync's own commits must
     stay gated exactly as before, not by a handle left open.
+
+    The block is given the store it holds, for a caller that reads its knowledge root
+    through it rather than turning *root* back into a store (athenaeum#3919).
     """
     store = storage.open_facade(
         config if config is not None else storage.load_config(Path(root)),
         Path(root),
     )
     try:
-        yield
+        yield store
     finally:
         storage.close_facade(store)
 

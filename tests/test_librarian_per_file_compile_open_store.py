@@ -14,8 +14,10 @@ A row is a ``(module, function)`` write site, not a whole module: ``librarian.py
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import gc
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum import batch_state
+from athenaeum import librarian as librarian_mod
 from athenaeum.librarian import (
     RunContext,
     _apply_tier3_results,
@@ -494,3 +497,132 @@ def test_negative_control_unowned_views_are_seen_unbound(
     assert not missing, (
         f"the control did not see {sorted(missing)}: it cannot fail\n{writes.describe()}"
     )
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#3919: the knowledge root is read through the store the call runs under
+# ---------------------------------------------------------------------------
+
+_KNOWLEDGE_READERS = {"process_one", "_apply_tier3_results", "_record_correspondent_contact"}
+
+
+def _record_scopes(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Wrap ``open_store_scope``; the list collects every store a block held, in order."""
+    from athenaeum import store_decisions
+
+    held: list[Any] = []
+    original = store_decisions.open_store_scope
+
+    @contextlib.contextmanager
+    def _scope(root: Path, config: Any = None) -> Iterator[Any]:
+        with original(root, config) as store:
+            held.append(store)
+            yield store
+
+    monkeypatch.setattr(store_decisions, "open_store_scope", _scope)
+    return held
+
+
+def _record_as_store_from_readers(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Names of the knowledge-root readers that turned a folder back into a store."""
+    from athenaeum import storage
+
+    seen: list[str] = []
+    original = storage.as_store
+
+    def _as_store(*args: Any, **kwargs: Any) -> Any:
+        frame = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code.co_name in _KNOWLEDGE_READERS:
+                seen.append(frame.f_code.co_name)
+                break
+            frame = frame.f_back
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "as_store", _as_store)
+    return seen
+
+
+def test_open_store_scope_gives_the_block_its_store(tmp_path: Path) -> None:
+    from athenaeum.storage import StorageFacade
+    from athenaeum.store_decisions import open_store_scope
+
+    root, _wiki = _knowledge(tmp_path)
+    with open_store_scope(root) as store:
+        assert isinstance(store, StorageFacade)
+        assert Path(store.directory()).resolve() == root.resolve()
+
+
+def test_tier3_destination_reads_through_the_store_the_call_runs_under(
+    tmp_path: Path, reader: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new page's destination is resolved through the block's store, not ``as_store``."""
+    root, wiki = _knowledge(tmp_path)
+    held = _record_scopes(monkeypatch)
+    rebuilt = _record_as_store_from_readers(monkeypatch)
+    given: list[Any] = []
+    original = librarian_mod.destination_for_new_entity
+
+    def _destination(entity: Any, config: Any, store: Any) -> Any:
+        given.append(store)
+        return original(entity, config, store)
+
+    monkeypatch.setattr(librarian_mod, "destination_for_new_entity", _destination)
+    entity = WikiEntity(uid="abc12345", type="company", name="Acme Corp", body="Ships.")
+    _settle(root)
+    result = _apply(wiki, reader, new_entities=[entity])
+    assert [e.name for e in result.created] == ["Acme Corp"]
+    assert given and len(held) == 1
+    assert all(store is held[0] for store in given)
+    assert rebuilt == []
+
+
+def test_tier3_results_use_a_knowledge_store_the_call_names(
+    tmp_path: Path, reader: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, wiki = _knowledge(tmp_path)
+    named = facade_over(root)
+    given: list[Any] = []
+    original = librarian_mod.destination_for_new_entity
+
+    def _destination(entity: Any, config: Any, store: Any) -> Any:
+        given.append(store)
+        return original(entity, config, store)
+
+    monkeypatch.setattr(librarian_mod, "destination_for_new_entity", _destination)
+    entity = WikiEntity(uid="abc12345", type="company", name="Acme Corp", body="Ships.")
+    result = ProcessingResult(raw_file=_raw_at(root / "raw.md", reader))
+    _apply_tier3_results(
+        result,
+        new_entities=[entity],
+        pending_updates=[],
+        updated_uids=[],
+        escalations=[],
+        store=wiki,
+        index=wiki_index(wiki, reader=reader),
+        config=None,
+        knowledge_store=named,
+    )
+    assert given and all(store is named for store in given)
+
+
+def test_process_one_attribution_reads_through_the_store_the_call_runs_under(
+    tmp_path: Path, reader: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The per-file attribution context is built over process_one's own block store."""
+    root, run_ = _tier3_create(tmp_path, reader, monkeypatch)
+    held = _record_scopes(monkeypatch)
+    rebuilt = _record_as_store_from_readers(monkeypatch)
+    built: list[Any] = []
+    original = librarian_mod.pii_attribution.build_attribution_context
+
+    def _build(store: Any, *args: Any, **kwargs: Any) -> Any:
+        built.append(store)
+        return original(store, *args, **kwargs)
+
+    monkeypatch.setattr(librarian_mod.pii_attribution, "build_attribution_context", _build)
+    _settle(root)
+    run_()
+    assert built and held
+    assert built[0] is held[0]
+    assert rebuilt == []
