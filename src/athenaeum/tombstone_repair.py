@@ -105,8 +105,13 @@ def repair_tombstone_status(
     store: StorageFacade,
     *,
     apply: bool = False,
+    stacked: bool = False,
 ) -> TombstoneRepairReport:
-    """Restore ``status: folded`` on every page with ``folded_into:`` but another status."""
+    """Restore ``status: folded`` on every page with ``folded_into:`` but another status.
+
+    With *stacked*, the same walk instead merges an ``aliases:``-only block stacked on a
+    page back into the page's own block (athenaeum#4151).
+    """
     report = TombstoneRepairReport()
     wiki_path = store.directory("wiki")
     view = dir_view(wiki_path)
@@ -117,29 +122,38 @@ def repair_tombstone_status(
         for attempt in range(_MAX_RETRIES):
             try:
                 found, meta, body = _read(view, name)
+                raw = view.pages.read(name) if stacked else None
             except _READ_ERRORS as exc:
                 report.errors.append((name, str(exc)))
                 break
-            target = meta.get(FOLDED_INTO_FIELD)
-            if (
-                not isinstance(target, str)
-                or not target.strip()
-                or meta.get("status") in TOMBSTONE_STATUSES
-            ):
-                break
-            old = meta.get("status")
+            if raw is not None:
+                text = raw.decode("utf-8")
+                if not has_stacked_frontmatter(text):
+                    break
+                fixed = _unstack(text)
+                if fixed is None:
+                    report.unresolved.append(("stacked", (name,)))
+                    break
+                done: list = report.unstacked
+                change: object = name
+            else:
+                target = meta.get(FOLDED_INTO_FIELD)
+                if (
+                    not isinstance(target, str)
+                    or not target.strip()
+                    or meta.get("status") in TOMBSTONE_STATUSES
+                ):
+                    break
+                new_meta = dict(meta)
+                new_meta["status"] = TOMBSTONE_STATUS
+                fixed = render_frontmatter(new_meta) + body
+                done, change = report.status_changes, (name, meta.get("status"))
             if not apply:
-                report.status_changes.append((name, old))
+                done.append(change)
                 break
             require_writable_paths([wiki_path / name], wiki_path.parent, op="tombstone repair")
-            new_meta = dict(meta)
-            new_meta["status"] = TOMBSTONE_STATUS
             try:
-                view.pages.put(
-                    name,
-                    (render_frontmatter(new_meta) + body).encode("utf-8"),
-                    expect=found.version,
-                )
+                view.pages.put(name, fixed.encode("utf-8"), expect=found.version)
             except ConflictError as exc:
                 if attempt == _MAX_RETRIES - 1:
                     report.errors.append((name, str(exc)))
@@ -149,7 +163,7 @@ def repair_tombstone_status(
             except OSError as exc:
                 report.errors.append((name, str(exc)))
                 break
-            report.status_changes.append((name, old))
+            done.append(change)
             break
     return report
 
@@ -182,52 +196,6 @@ def _unstack(text: str) -> str | None:
         items += [v for v in values if v not in items]
         merged[key] = items
     return render_frontmatter(merged) + body
-
-
-def repair_stacked_frontmatter(
-    store: StorageFacade,
-    *,
-    apply: bool = False,
-) -> TombstoneRepairReport:
-    """Merge a stacked ``aliases:``-only block into the page's own block (athenaeum#4151)."""
-    report = TombstoneRepairReport()
-    names = sorted(
-        item.meta.key.name
-        for item in store.pages.list()
-        if "/" not in item.meta.key.name and not item.meta.key.name.startswith("_")
-    )
-    for name in names:
-        report.pages_scanned += 1
-        for attempt in range(_MAX_RETRIES):
-            try:
-                found = store.pages.meta(name)
-                if found is None:
-                    break
-                text = store.pages.read(name).decode("utf-8")
-            except _READ_ERRORS as exc:
-                report.errors.append((name, str(exc)))
-                break
-            if not has_stacked_frontmatter(text):
-                break
-            fixed = _unstack(text)
-            if fixed is None:
-                report.unresolved.append(("stacked", (name,)))
-                break
-            if apply:
-                try:
-                    store.pages.put(name, fixed.encode("utf-8"), expect=found.version)
-                except ConflictError as exc:
-                    if attempt == _MAX_RETRIES - 1:
-                        report.errors.append((name, str(exc)))
-                    continue
-                except _REFUSALS:
-                    raise
-                except OSError as exc:
-                    report.errors.append((name, str(exc)))
-                    break
-            report.unstacked.append(name)
-            break
-    return report
 
 
 def _target_key(target: str | None, uids: set[str]) -> str | None:

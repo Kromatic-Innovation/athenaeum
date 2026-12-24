@@ -133,6 +133,8 @@ from athenaeum.fold_bodies import (
 from athenaeum.merge_type_gate import _merge_proposal_suppression_reason
 from athenaeum.models import (
     UnreadableFrontmatterError,
+    alias_key,
+    aliases_of,
     has_stacked_frontmatter,
     has_unreadable_frontmatter,
     is_tombstone,
@@ -953,12 +955,7 @@ def find_merge_rejection_conflict(paths: list[Path]) -> tuple[Path, Path] | None
             name = ""
         rejected_raw = meta.get("merge_rejected_with")
         rejected = [str(r) for r in rejected_raw] if isinstance(rejected_raw, list) else []
-        aliases_raw = meta.get("aliases")
-        aliases = (
-            [str(a) for a in aliases_raw if isinstance(a, str)]
-            if isinstance(aliases_raw, list)
-            else []
-        )
+        aliases = aliases_of(meta)
         facts.append(
             DeclaredRelationshipFacts(name=name, merge_rejected_with=rejected, aliases=aliases)
         )
@@ -2174,14 +2171,12 @@ def _add_aliases_to_frontmatter(meta: dict, new_aliases: list[str]) -> dict:
     (or absent) existing ``aliases:`` is treated as empty rather than
     raising — a malformed sidecar field should not block the fold.
     """
-    existing_raw = meta.get("aliases")
-    existing = [str(a) for a in existing_raw] if isinstance(existing_raw, list) else []
-    # A name in a script slugify drops entirely compares by its own text.
-    existing_slugs = {slugify(a) or a for a in existing}
+    existing = aliases_of(meta)
+    existing_slugs = {alias_key(a) for a in existing}
     merged = list(existing)
     for alias in new_aliases:
-        if (slugify(alias) or alias) not in existing_slugs:
-            existing_slugs.add(slugify(alias) or alias)
+        if alias_key(alias) not in existing_slugs:
+            existing_slugs.add(alias_key(alias))
             merged.append(alias)
     out = dict(meta)
     if merged:
@@ -2755,9 +2750,8 @@ def _apply_fold_into_existing(
     prior_meta, _ = parse_frontmatter(prior_target_text)
     if not isinstance(prior_meta, dict):
         prior_meta = {}
-    prior_aliases = prior_meta.get("aliases")
-    prior_aliases_list = prior_aliases if isinstance(prior_aliases, list) else []
-    existing_alias_slugs = {slugify(str(a)) for a in prior_aliases_list}
+    prior_aliases_list = aliases_of(prior_meta)
+    existing_alias_slugs = {alias_key(a) for a in prior_aliases_list}
 
     # Step -1a (issue athenaeum#716): the target must not itself already be a
     # tombstone. This single check is BOTH fold-graph invariants at once —
@@ -2882,12 +2876,7 @@ def _apply_fold_into_existing(
             name = ""
         rejected_raw = meta.get("merge_rejected_with")
         rejected = [str(r) for r in rejected_raw] if isinstance(rejected_raw, list) else []
-        aliases_raw = meta.get("aliases")
-        aliases = (
-            [str(a) for a in aliases_raw if isinstance(a, str)]
-            if isinstance(aliases_raw, list)
-            else []
-        )
+        aliases = aliases_of(meta)
         return DeclaredRelationshipFacts(name=name, merge_rejected_with=rejected, aliases=aliases)
 
     _rejection_members = [target_path, *[Path(s) for s in folded_sources]]
@@ -3402,7 +3391,7 @@ def _apply_fold_into_existing(
     # edited since is not overwritten with a draft built on its older text. This
     # is the first mutation of the fold, so refusing here changes nothing.
     try:
-        _write_text(
+        step_one_version = _write_text(
             target_path,
             effective_draft_body,
             expect=ANY if prior_target_version is None else prior_target_version,
@@ -3438,15 +3427,15 @@ def _apply_fold_into_existing(
 
     # athenaeum#4151: a source's own aliases (from an earlier fold into it) come along,
     # or they are lost with the page. Not the surviving page's own name or slug.
-    own_slugs = {target_slug, slugify(target_path.stem)} | {
-        slugify(str(m.get("name") or "")) for m in (prior_meta, draft_meta)
-    }
+    own_names = [target_slug, target_path.stem] + [
+        str(m.get("name") or "") for m in (prior_meta, draft_meta)
+    ]
+    own_keys = {alias_key(name) for name in own_names if name}
     source_aliases = [
-        str(alias)
+        alias
         for src in folded_sources
-        if isinstance(source_metas[src].get("aliases"), list)
-        for alias in source_metas[src]["aliases"]
-        if str(alias).strip() and (slugify(str(alias)) or str(alias)) not in own_slugs
+        for alias in aliases_of(source_metas[src])
+        if alias_key(alias) not in own_keys
     ]
     granted_aliases = folded_slugs + identity_aliases + source_aliases
 
@@ -3483,7 +3472,6 @@ def _apply_fold_into_existing(
             return render_frontmatter(merged_meta) + current_body
         return current_text
 
-    step_one_bytes = _read_bytes(target_path)
     try:
         target_text, target_version = _read_text_versioned(target_path)
         if target_text is None:
@@ -3501,12 +3489,16 @@ def _apply_fold_into_existing(
             _write_or_replan(target_path, final_target_text, target_version, _replan_aliases)
     except UnreadableFrontmatterError as exc:
         # athenaeum#4151: the page as stored cannot take the aliases. Put the
-        # canonical back, unless someone else has edited it since step 1.
-        _, current_version = _read_text_versioned(target_path)
-        restored = prior_target_bytes is not None and _read_bytes(target_path) == step_one_bytes
-        if restored:
+        # canonical back, unless someone else has edited it since step 1. Compared by
+        # the version step 1's write returned, never by a re-read of the page.
+        restored = False
+        if prior_target_bytes is not None:
             door, name = _door(target_path)
-            door.put(name, prior_target_bytes, expect=current_version)
+            try:
+                door.put(name, prior_target_bytes, expect=step_one_version)
+                restored = True
+            except ConflictError:
+                pass
         return {
             "ok": False,
             "error_code": "fold_unreadable_frontmatter",
@@ -3522,7 +3514,7 @@ def _apply_fold_into_existing(
         }
     added: dict[str, str] = {}
     for alias in granted_aliases:
-        key = slugify(alias) or alias
+        key = alias_key(alias)
         if key not in existing_alias_slugs:
             added.setdefault(key, alias)
     aliases_added = list(added.values())
@@ -3538,10 +3530,7 @@ def _apply_fold_into_existing(
     canonical_content_hash = content_hash(
         final_target_text if stored_target_text is None else stored_target_text
     )
-    written_aliases = parse_frontmatter(final_target_text)[0].get("aliases")
-    canonical_aliases = (
-        [str(a) for a in written_aliases] if isinstance(written_aliases, list) else []
-    )
+    canonical_aliases = aliases_of(parse_frontmatter(final_target_text)[0])
 
     # Step 4 — rewrite inbound wikilinks pointing at any folded slug.
     # ``touched`` collects the exact sibling paths modified (a-priori

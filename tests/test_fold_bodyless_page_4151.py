@@ -61,6 +61,15 @@ def _approve(store: Any, wiki: Path, draft: str) -> dict[str, Any]:
     return resolve_merge(merges, pm_id, "approve", store=store)
 
 
+def _aliases(wiki: Path) -> list[str]:
+    return parse_frontmatter((wiki / "ada-example.md").read_text("utf-8"))[0]["aliases"]
+
+
+def _give_alias(page: Path, alias: str) -> None:
+    text = page.read_text(encoding="utf-8")
+    page.write_text(text.replace("---\n", f"---\naliases:\n- {alias}\n", 1), encoding="utf-8")
+
+
 def _delimiters(text: str) -> int:
     return sum(1 for line in text.splitlines() if line == "---")
 
@@ -123,6 +132,102 @@ def test_a_page_stored_unreadable_refuses_the_fold_and_puts_the_canonical_back(
     assert canonical.read_text(encoding="utf-8") == CANONICAL
     assert (wiki / "src-a.md").read_text(encoding="utf-8") == SRC_A
     assert not read_merge_provenance(wiki)
+
+
+def test_an_edit_right_after_step_one_is_not_overwritten_by_the_restore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, wiki = _setup(tmp_path)
+    canonical = wiki / "ada-example.md"
+    real = pending_merges._write_text
+    armed = [True]
+
+    def someone_edits_after(path: Path, text: str, **kwargs: Any) -> str:
+        version = real(path, text, **kwargs)
+        if Path(path) == canonical and armed:
+            armed.pop()
+            canonical.write_text(BROKEN, encoding="utf-8")
+        return version
+
+    monkeypatch.setattr(pending_merges, "_write_text", someone_edits_after)
+
+    result = _approve(store, wiki, DRAFT)
+
+    assert not result["ok"] and "left as it is" in result["message"], result
+    assert canonical.read_text(encoding="utf-8") == BROKEN
+
+
+@pytest.mark.parametrize("alias", ["\u6771\u4eac", "Tokyo"], ids=["non-latin", "latin"])
+def test_an_alias_the_page_already_had_survives_unfolding_a_source_that_shares_it(
+    tmp_path: Path, alias: str
+) -> None:
+    canonical_text = CANONICAL.replace("---\n", f"---\naliases:\n- {alias}\n", 1)
+    store, wiki = _setup(tmp_path, canonical=canonical_text)
+    _give_alias(wiki / "src-a.md", alias)
+    assert _approve(store, wiki, canonical_text)["ok"]
+    assert read_merge_provenance(wiki)[-1]["aliases_added"] == ["src-a", "src-b"]
+
+    assert unfold_page(wiki / "src-a.md", store=store).action == UNFOLD_DIRECT
+
+    assert _aliases(wiki) == [alias, "src-b"]
+
+
+def test_two_non_latin_aliases_are_both_carried(tmp_path: Path) -> None:
+    store, wiki = _setup(tmp_path)
+    _give_alias(wiki / "src-a.md", "\u6771\u4eac")
+    _give_alias(wiki / "src-b.md", "\u5927\u962a")
+    assert _approve(store, wiki, DRAFT)["ok"]
+
+    assert _aliases(wiki) == ["src-a", "src-b", "\u6771\u4eac", "\u5927\u962a"]
+
+
+def test_a_name_a_still_folded_source_also_carries_stays(tmp_path: Path) -> None:
+    store, wiki = _setup(tmp_path)
+    _give_alias(wiki / "src-a.md", "Shared")
+    _give_alias(wiki / "src-b.md", "Shared")
+    assert _approve(store, wiki, DRAFT)["ok"]
+
+    assert unfold_page(wiki / "src-a.md", store=store).action == UNFOLD_DIRECT
+
+    assert _aliases(wiki) == ["src-b", "Shared"]
+
+
+def test_a_formatting_edit_between_two_unfolds_queues_the_second(tmp_path: Path) -> None:
+    store, wiki = _setup(tmp_path)
+    canonical = wiki / "ada-example.md"
+    assert _approve(store, wiki, DRAFT)["ok"]
+    assert unfold_page(wiki / "src-a.md", store=store).action == UNFOLD_DIRECT
+    edited = canonical.read_text(encoding="utf-8").replace("role: analyst", "role:   'analyst'")
+    canonical.write_text(edited, encoding="utf-8")
+
+    assert unfold_page(wiki / "src-b.md", store=store).action == UNFOLD_QUEUED
+    assert canonical.read_text(encoding="utf-8") == edited
+
+
+def test_a_source_with_a_single_alias_string_carries_it_and_takes_it_back(tmp_path: Path) -> None:
+    store, wiki = _setup(tmp_path)
+    page = wiki / "src-a.md"
+    page.write_text(SRC_A.replace("---\n", "---\naliases: solo-name\n", 1), encoding="utf-8")
+    assert _approve(store, wiki, DRAFT)["ok"]
+    assert _aliases(wiki) == ["src-a", "src-b", "solo-name"]
+
+    unfold_page(page, store=store)
+
+    assert _aliases(wiki) == ["src-b"]
+    assert parse_frontmatter(page.read_text(encoding="utf-8"))[0]["aliases"] == "solo-name"
+
+
+def test_a_surviving_pages_single_alias_string_is_kept(tmp_path: Path) -> None:
+    canonical_text = CANONICAL.replace("---\n", "---\naliases: own-solo\n", 1)
+    store, wiki = _setup(tmp_path, canonical=canonical_text)
+    assert _approve(store, wiki, DRAFT)["ok"]  # the draft omits aliases
+    assert _aliases(wiki) == ["own-solo", "src-a", "src-b"]
+
+    unfold_page(wiki / "src-a.md", store=store)
+    assert _aliases(wiki) == ["own-solo", "src-b"]
+    unfold_page(wiki / "src-b.md", store=store)
+
+    assert (wiki / "ada-example.md").read_text(encoding="utf-8") == canonical_text
 
 
 def test_a_source_made_unreadable_mid_fold_is_not_tombstoned(
@@ -265,6 +370,19 @@ def test_unfolding_two_sources_one_at_a_time_restores_the_surviving_page(tmp_pat
     assert canonical.read_text(encoding="utf-8") == CANONICAL
     for name, text in (("src-a.md", SRC_A), ("src-b.md", SRC_B)):
         assert parse_frontmatter((wiki / name).read_text("utf-8"))[0] == parse_frontmatter(text)[0]
+
+
+def test_the_last_of_two_unfolds_restores_the_pre_image_not_just_the_aliases(
+    tmp_path: Path,
+) -> None:
+    store, wiki = _setup(tmp_path)
+    assert _approve(store, wiki, CANONICAL + "Merged prose.\n")["ok"]
+
+    unfold_page(wiki / "src-a.md", store=store)
+    second = unfold_page(wiki / "src-b.md", store=store)
+
+    assert second.details["canonical"] == "restored"
+    assert (wiki / "ada-example.md").read_text(encoding="utf-8") == CANONICAL
 
 
 def test_an_edit_between_two_unfolds_queues_the_second_and_keeps_the_edit(

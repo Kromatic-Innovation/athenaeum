@@ -629,6 +629,23 @@ def has_stacked_frontmatter(text: str) -> bool:
     return isinstance(meta, dict) and bool(meta)
 
 
+def alias_key(alias: str) -> str:
+    """What two aliases are compared by: the slug, or the name itself when slugify
+    keeps nothing of it (a name in a non-Latin script)."""
+    return slugify(alias) or alias
+
+
+def aliases_of(meta: Mapping[str, object]) -> list[str]:
+    """The ``aliases:`` of *meta* as a list; a single scalar counts as a list of one."""
+    raw = meta.get("aliases")
+    values = raw if isinstance(raw, list) else [raw]
+    return [
+        str(v)
+        for v in values
+        if isinstance(v, (str, int, float)) and not isinstance(v, bool) and str(v).strip()
+    ]
+
+
 def _construct_selective_mapping(block: str, wanted: frozenset[str]) -> dict[str, object]:
     """Compose *block* with ``_C_SAFE_LOADER`` and construct only *wanted* keys.
 

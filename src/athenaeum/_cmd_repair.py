@@ -651,7 +651,6 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
     work it WOULD do.
     """
     from athenaeum.tombstone_repair import (
-        repair_stacked_frontmatter,
         repair_tombstone_pairs,
         repair_tombstone_status,
     )
@@ -669,7 +668,7 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
         if getattr(args, "stacked_frontmatter", False):
-            report = repair_stacked_frontmatter(wiki, apply=args.apply)
+            report = repair_tombstone_status(wiki, apply=args.apply, stacked=True)
             print(f"=== repair stacked-frontmatter ({mode}) ===")
             print(f"  pages_scanned: {report.pages_scanned}")
             verb = "merged" if args.apply else "would_merge"

@@ -118,6 +118,8 @@ from athenaeum.fold_bodies import (
     restore_page,
 )
 from athenaeum.models import (
+    alias_key,
+    aliases_of,
     is_tombstone,
     parse_frontmatter,
     render_frontmatter,
@@ -401,7 +403,7 @@ def _unfolded_slugs(record: dict[str, Any], view: Any) -> tuple[set[str], int]:
         except (*_READ_ERRORS, UnicodeDecodeError):
             folded += 1
             continue
-        names = {_page_slug(path)} | {_alias_key(a) for a in _aliases_of(meta)}
+        names = {_page_slug(path)} | {alias_key(a) for a in aliases_of(meta)}
         if is_tombstone(meta) and tombstone_target(meta) == canonical_slug:
             folded += 1
             held |= names
@@ -410,21 +412,12 @@ def _unfolded_slugs(record: dict[str, Any], view: Any) -> tuple[set[str], int]:
     return live - held, folded
 
 
-def _alias_key(alias: str) -> str:
-    return slugify(alias) or alias
-
-
-def _aliases_of(meta: dict[str, object]) -> list[str]:
-    raw = meta.get("aliases")
-    return [str(a) for a in raw] if isinstance(raw, list) else []
-
-
 def _without_unfolded(
     aliases: list[str], record: dict[str, Any], unfolded: set[str]
 ) -> list[str]:
     """*aliases* minus those the fold added for a source that is live again."""
     added = {str(a) for a in record.get("aliases_added") or []}
-    return [a for a in aliases if not (a in added and _alias_key(a) in unfolded)]
+    return [a for a in aliases if not (a in added and alias_key(a) in unfolded)]
 
 
 def _with_alias_list(meta: dict[str, object], body: str, aliases: list[str]) -> str:
@@ -461,7 +454,7 @@ def _untouched_version(record: dict[str, Any], canonical_path: Path) -> str | No
     meta, body = parse_frontmatter(text)
     unfolded, _ = _unfolded_slugs(record, dir_view(canonical_path.parent))
     if (
-        _aliases_of(meta) != _without_unfolded(fold_aliases, record, unfolded)
+        aliases_of(meta) != _without_unfolded(fold_aliases, record, unfolded)
         or render_frontmatter(meta) + body != text
     ):
         return None
@@ -484,7 +477,7 @@ def _without_alias_lines(text: str, kept: list[str]) -> str | None:
     items = [line for line in lines[head + 1 : end] if line.rstrip() in wanted]
     lines[head:end] = [lines[head], *items] if items else []
     out = "\n".join(lines)
-    return out if _aliases_of(parse_frontmatter(out)[0]) == kept else None
+    return out if aliases_of(parse_frontmatter(out)[0]) == kept else None
 
 
 def _release_canonical(
@@ -515,7 +508,7 @@ def _release_canonical(
 
     def release(text: str) -> str:
         meta, body = parse_frontmatter(text)
-        current = _aliases_of(meta)
+        current = aliases_of(meta)
         kept = _without_unfolded(current, record, unfolded)
         if kept == current:
             return text
@@ -926,14 +919,15 @@ def unfold_page(
     if ok:
         assert record is not None  # narrows for mypy; can_unfold_directly guarantees it
         links_rewritten = record.get("links_rewritten") or []
+        assert canonical_path is not None  # can_unfold_directly checked it
+        # Read while this page is still a tombstone (restoring its body makes it live):
+        # it decides whether the canonical's pre-image may be written back.
+        untouched = _untouched_version(record, canonical_path)
         if is_body_stripped(meta, body):
             # Restore the body first: an aged-out entry refuses here, with nothing changed.
             restore_page(store, str(meta[FOLD_BODY_UNDO_FIELD]), cache_dir)
             text, tombstone_version = _read_text_versioned(tombstone_path)
             meta, body = parse_frontmatter(text)
-        assert canonical_path is not None  # can_unfold_directly checked it
-        # Read before this page stops being a tombstone: it decides the restore.
-        untouched = _untouched_version(record, canonical_path)
         touched, skipped = _rewrite_links_back(store, links_rewritten, my_slug)
         if is_tombstone(meta):
             _write_restored_tombstone(tombstone_path, canonical_slug, meta, body, tombstone_version)
