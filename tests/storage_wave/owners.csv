@@ -23,6 +23,7 @@ wx-shared,tests/evals/test_containment_result_store.py
 wx-shared,tests/evals/test_containment_spend_gate.py
 wa2-models,tests/evals/test_decomposition_eval.py
 wa2-models,tests/evals/test_detector_eval.py
+wa2-models,tests/evals/test_eval_call_signatures.py
 wx-shared,tests/evals/test_eval_corpus_observation_generator.py
 wx-shared,tests/evals/test_eval_hook_resolution_1887.py
 wx-shared,tests/evals/test_evals_concurrency_wiring.py
