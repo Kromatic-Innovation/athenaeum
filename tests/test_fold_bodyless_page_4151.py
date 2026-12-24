@@ -190,6 +190,63 @@ def test_fold_refuses_an_unreadable_draft_and_writes_nothing(tmp_path: Path, dra
     assert {p.name: p.read_bytes() for p in wiki.glob("[!_]*.md")} == before
 
 
+def _fold_one(store: Any, wiki: Path, source: str, target: str, name: str) -> None:
+    merges = wiki / "_pending_merges.md"
+    write_pending_merge(
+        merges,
+        merge_target_name=name,
+        sources=[str(wiki / f"{source}.md")],
+        rationale="same person",
+        draft_merged_body=(wiki / f"{target}.md").read_text(encoding="utf-8"),
+        confidence=0.9,
+        write_kind="fold-into-existing",
+        store=store,
+    )
+    pending = [pm for pm in parse_pending_merges(merges) if pm.merge_target_name == name]
+    result = resolve_merge(merges, pending[-1].id, "approve", store=store)
+    assert result["ok"], result
+
+
+def test_a_source_pages_own_aliases_travel_with_it_and_come_back(tmp_path: Path) -> None:
+    store, wiki = _setup(tmp_path)
+    canonical = wiki / "ada-example.md"
+    (wiki / "src-b.md").write_text(
+        "---\naliases:\n- Ada Example\nuid: cc33\ntype: person\nname: Src B\n---\n",
+        encoding="utf-8",
+    )
+    _fold_one(store, wiki, "src-a", "src-b", "Src B")
+
+    _fold_one(store, wiki, "src-b", "ada-example", "Ada Example")
+
+    meta, _ = parse_frontmatter(canonical.read_text(encoding="utf-8"))
+    assert sorted(meta["aliases"]) == ["src-a", "src-b"]  # never its own name
+
+    assert unfold_page(wiki / "src-b.md", store=store).action == UNFOLD_DIRECT
+
+    assert canonical.read_text(encoding="utf-8") == CANONICAL
+
+
+def test_unfolding_one_source_takes_back_only_its_aliases(tmp_path: Path) -> None:
+    store, wiki = _setup(tmp_path)
+    canonical = wiki / "ada-example.md"
+    for name, alias in (("src-a", "Ay"), ("src-b", "Bee")):
+        page = wiki / f"{name}.md"
+        text = page.read_text(encoding="utf-8")
+        page.write_text(
+            text.replace("---\n", f"---\naliases:\n- {alias}\n", 1), encoding="utf-8"
+        )
+    assert _approve(store, wiki, DRAFT)["ok"]
+    meta, _ = parse_frontmatter(canonical.read_text(encoding="utf-8"))
+    assert meta["aliases"] == ["src-a", "src-b", "Ay", "Bee"]
+
+    assert unfold_page(wiki / "src-a.md", store=store).action == UNFOLD_DIRECT
+
+    meta, _ = parse_frontmatter(canonical.read_text(encoding="utf-8"))
+    assert meta["aliases"] == ["src-b", "Bee"]
+    assert unfold_page(wiki / "src-b.md", store=store).action == UNFOLD_DIRECT
+    assert canonical.read_text(encoding="utf-8") == CANONICAL
+
+
 def test_unfolding_two_sources_one_at_a_time_restores_the_surviving_page(tmp_path: Path) -> None:
     store, wiki = _setup(tmp_path)
     canonical = wiki / "ada-example.md"

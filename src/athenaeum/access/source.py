@@ -221,7 +221,24 @@ def verify_label(text: str, *, jsonl: bool = False) -> bool:
     if label is None:
         return False
     clean, _ = strip_label(text, jsonl=jsonl)
-    return label.get("content_digest") == _digest(clean, jsonl)
+    found = label.get("content_digest")
+    if found == _digest(clean, jsonl):
+        return True
+    return not jsonl and found == _whole_note_digest(clean)
+
+
+def _whole_note_digest(clean: str) -> str | None:
+    """The digest an older release signed for a note ending at its closing ``---``.
+
+    It did not see that block, so it put the label in a block of its own on top and
+    digested the whole note (athenaeum#4151). Read only; nothing writes that shape.
+    ``None`` for a note with a body.
+    """
+    match = _FM_RE.match(clean)
+    if match is None or match.end() != len(clean):
+        return None
+    note = clean.rstrip("\r\n")
+    return "sha256:" + hashlib.sha256(note.encode("utf-8")).hexdigest()
 
 
 # -- writing a label ----------------------------------------------------------------
@@ -236,7 +253,9 @@ def _insert_markdown(text: str, label: dict[str, Any]) -> str:
         return f"---\n{block}\n---\n\n{text}"
     newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
     end = match.end(1)
-    return f"{text[:end]}{newline}{block.replace(chr(10), newline)}{text[end:]}"
+    # An older reader needs a line break after the closing delimiter to see the label.
+    tail = "" if match.end() < len(text) or text.endswith("\n") else newline
+    return f"{text[:end]}{newline}{block.replace(chr(10), newline)}{text[end:]}{tail}"
 
 
 def _insert_jsonl(text: str, label: dict[str, Any]) -> str:

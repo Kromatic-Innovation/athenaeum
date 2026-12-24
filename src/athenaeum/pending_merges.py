@@ -2176,11 +2176,12 @@ def _add_aliases_to_frontmatter(meta: dict, new_aliases: list[str]) -> dict:
     """
     existing_raw = meta.get("aliases")
     existing = [str(a) for a in existing_raw] if isinstance(existing_raw, list) else []
-    existing_slugs = {slugify(a) for a in existing}
+    # A name in a script slugify drops entirely compares by its own text.
+    existing_slugs = {slugify(a) or a for a in existing}
     merged = list(existing)
     for alias in new_aliases:
-        if slugify(alias) not in existing_slugs:
-            existing_slugs.add(slugify(alias))
+        if (slugify(alias) or alias) not in existing_slugs:
+            existing_slugs.add(slugify(alias) or alias)
             merged.append(alias)
     out = dict(meta)
     if merged:
@@ -3435,6 +3436,20 @@ def _apply_fold_into_existing(
         r for r in carried_rejections if slugify(r) not in self_identity_slugs
     ]
 
+    # athenaeum#4151: a source's own aliases (from an earlier fold into it) come along,
+    # or they are lost with the page. Not the surviving page's own name or slug.
+    own_slugs = {target_slug, slugify(target_path.stem)} | {
+        slugify(str(m.get("name") or "")) for m in (prior_meta, draft_meta)
+    }
+    source_aliases = [
+        str(alias)
+        for src in folded_sources
+        if isinstance(source_metas[src].get("aliases"), list)
+        for alias in source_metas[src]["aliases"]
+        if str(alias).strip() and (slugify(str(alias)) or str(alias)) not in own_slugs
+    ]
+    granted_aliases = folded_slugs + identity_aliases + source_aliases
+
     def _with_aliases(current_text: str) -> str:
         """*current_text* with the fold's aliases and carried rejections merged in."""
         if has_unreadable_frontmatter(current_text):
@@ -3454,9 +3469,7 @@ def _apply_fold_into_existing(
         # name slug — the existing alias mechanism, reused rather than a new
         # frontmatter key, so an inbound reference by either the page's name
         # or its superseded subject id still resolves to the canonical.
-        merged_meta = _add_aliases_to_frontmatter(
-            carried_meta, folded_slugs + identity_aliases
-        )
+        merged_meta = _add_aliases_to_frontmatter(carried_meta, granted_aliases)
         # Issue athenaeum#2546 AC2 ("carried through folds"): the canonical
         # keeps its OWN merge_rejected_with (read from prior_meta -- the draft
         # body just overwritten into target_path in step 1 may carry none at
@@ -3507,9 +3520,12 @@ def _apply_fold_into_existing(
             ),
             "resolved_block": None,
         }
-    aliases_added = [
-        s for s in folded_slugs + identity_aliases if s not in existing_alias_slugs
-    ]
+    added: dict[str, str] = {}
+    for alias in granted_aliases:
+        key = slugify(alias) or alias
+        if key not in existing_alias_slugs:
+            added.setdefault(key, alias)
+    aliases_added = list(added.values())
 
     # Issue athenaeum#716: the canonical's post-fold content hash, taken
     # HERE — after the step-1 body write and the step-3 alias write, not

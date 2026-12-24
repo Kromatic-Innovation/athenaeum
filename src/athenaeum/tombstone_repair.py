@@ -191,19 +191,19 @@ def repair_stacked_frontmatter(
 ) -> TombstoneRepairReport:
     """Merge a stacked ``aliases:``-only block into the page's own block (athenaeum#4151)."""
     report = TombstoneRepairReport()
-    wiki_path = store.directory("wiki")
-    view = dir_view(wiki_path)
-    if not view.present():
-        return report
-    for name in _names(view):
+    names = sorted(
+        item.meta.key.name
+        for item in store.pages.list()
+        if "/" not in item.meta.key.name and not item.meta.key.name.startswith("_")
+    )
+    for name in names:
         report.pages_scanned += 1
         for attempt in range(_MAX_RETRIES):
             try:
-                found = view.pages.meta(name)
-                raw = view.pages.read(name) if found is not None else None
-                if found is None or raw is None:
+                found = store.pages.meta(name)
+                if found is None:
                     break
-                text = raw.decode("utf-8")
+                text = store.pages.read(name).decode("utf-8")
             except _READ_ERRORS as exc:
                 report.errors.append((name, str(exc)))
                 break
@@ -214,9 +214,8 @@ def repair_stacked_frontmatter(
                 report.unresolved.append(("stacked", (name,)))
                 break
             if apply:
-                require_writable_paths([wiki_path / name], wiki_path.parent, op="repair")
                 try:
-                    view.pages.put(name, fixed.encode("utf-8"), expect=found.version)
+                    store.pages.put(name, fixed.encode("utf-8"), expect=found.version)
                 except ConflictError as exc:
                     if attempt == _MAX_RETRIES - 1:
                         report.errors.append((name, str(exc)))

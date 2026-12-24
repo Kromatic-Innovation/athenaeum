@@ -382,28 +382,36 @@ def can_unfold_directly(
 # ---------------------------------------------------------------------------
 
 
-def _unfolded_slugs(record: dict[str, Any], wiki_root: Path) -> tuple[set[str], int]:
-    """``(slugs of the record's sources that are live again, how many are still folded)``.
+def _unfolded_slugs(record: dict[str, Any], view: Any) -> tuple[set[str], int]:
+    """``(alias keys the live-again sources take back, how many are still folded)``.
 
-    A source that cannot be read counts as still folded.
+    A source takes back its own slug and its own ``aliases:``, except a name a still
+    folded source also carries. A source that cannot be read counts as still folded.
     """
     canonical_slug = record.get("canonical_slug")
     live: set[str] = set()
+    held: set[str] = set()
     folded = 0
     for raw in record.get("folded_sources") or []:
         path = Path(str(raw))
         if not path.is_absolute():
-            path = wiki_root / path
+            path = view.root / path
         try:
             meta, _ = parse_frontmatter(_read_text_versioned(path)[0])
         except (*_READ_ERRORS, UnicodeDecodeError):
             folded += 1
             continue
+        names = {_page_slug(path)} | {_alias_key(a) for a in _aliases_of(meta)}
         if is_tombstone(meta) and tombstone_target(meta) == canonical_slug:
             folded += 1
+            held |= names
         else:
-            live.add(_page_slug(path))
-    return live, folded
+            live |= names
+    return live - held, folded
+
+
+def _alias_key(alias: str) -> str:
+    return slugify(alias) or alias
 
 
 def _aliases_of(meta: dict[str, object]) -> list[str]:
@@ -416,7 +424,7 @@ def _without_unfolded(
 ) -> list[str]:
     """*aliases* minus those the fold added for a source that is live again."""
     added = {str(a) for a in record.get("aliases_added") or []}
-    return [a for a in aliases if not (a in added and slugify(a) in unfolded)]
+    return [a for a in aliases if not (a in added and _alias_key(a) in unfolded)]
 
 
 def _with_alias_list(meta: dict[str, object], body: str, aliases: list[str]) -> str:
@@ -451,7 +459,7 @@ def _untouched_version(record: dict[str, Any], canonical_path: Path) -> str | No
     if _text_sha256(text) == wanted:
         return version
     meta, body = parse_frontmatter(text)
-    unfolded, _ = _unfolded_slugs(record, canonical_path.parent)
+    unfolded, _ = _unfolded_slugs(record, dir_view(canonical_path.parent))
     if (
         _aliases_of(meta) != _without_unfolded(fold_aliases, record, unfolded)
         or render_frontmatter(meta) + body != text
@@ -480,7 +488,6 @@ def _without_alias_lines(text: str, kept: list[str]) -> str | None:
 
 
 def _release_canonical(
-    store: storage.StorageFacade,
     record: dict[str, Any],
     canonical_path: Path,
     cache_dir: Path | None,
@@ -495,15 +502,13 @@ def _release_canonical(
     """
     if not isinstance(record.get("canonical_aliases"), list):
         return None
-    wiki_root = store.directory("wiki")
-    unfolded, still_folded = _unfolded_slugs(record, canonical_path.parent)
+    view = dir_view(canonical_path.parent)
+    unfolded, still_folded = _unfolded_slugs(record, view)
     undo_id = record.get("canonical_pre_fold_undo")
     if not still_folded and isinstance(undo_id, str) and untouched is not None:
         try:
             before = read_undo(undo_id, cache_dir=cache_dir)
-            dir_view(canonical_path.parent).pages.put(
-                canonical_path.name, before, expect=untouched
-            )
+            view.pages.put(canonical_path.name, before, expect=untouched)
             return "restored"
         except (UndoError, ConflictError):
             pass  # aged out, or edited just now: only the aliases come off
@@ -517,9 +522,7 @@ def _release_canonical(
         edited = _without_alias_lines(text, kept)
         return edited if edited is not None else _with_alias_list(meta, body, kept)
 
-    view = dir_view(wiki_root)
-    rel = _wiki_relpath(store, canonical_path)
-    return "aliases_removed" if _rewrite_page(view, rel, release) else None
+    return "aliases_removed" if _rewrite_page(view, canonical_path.name, release) else None
 
 
 # ---------------------------------------------------------------------------
@@ -940,7 +943,7 @@ def unfold_page(
         }
         if skipped:
             details["links_skipped_ambiguous"] = skipped
-        released = _release_canonical(store, record, canonical_path, cache_dir, untouched)
+        released = _release_canonical(record, canonical_path, cache_dir, untouched)
         if released:
             details["canonical"] = released
         _record_unfold_outcome(cache_dir, direct=True)
