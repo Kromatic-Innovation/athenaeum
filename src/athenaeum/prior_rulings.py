@@ -141,7 +141,11 @@ def load_prior_rulings(store: StorageFacade, *, location: str | None = None) -> 
 
     *location* names a surface wiki; ``None`` is the store's default wiki.
     """
-    from athenaeum.pending_merges import parse_pending_merges, source_content_digest
+    from athenaeum.pending_merges import (
+        SUPERSEDED_REASON_PREFIX,
+        parse_pending_merges,
+        source_content_digest,
+    )
 
     wiki_path = store.directory("wiki", location=location)
 
@@ -153,6 +157,9 @@ def load_prior_rulings(store: StorageFacade, *, location: str | None = None) -> 
     for filename in (PENDING_FILENAME, ARCHIVE_FILENAME):
         for pm in parse_pending_merges(wiki_path / filename):
             if not pm.sources:
+                continue
+            if not pm.decision and pm.archive_reason.startswith(SUPERSEDED_REASON_PREFIX):
+                # athenaeum#4153: replaced by another proposal, not ruled on.
                 continue
             if not pm.decision and pm.archived_at:
                 # Issue athenaeum#2514 AC2: no human decision, but one of

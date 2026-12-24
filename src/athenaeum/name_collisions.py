@@ -56,9 +56,11 @@ from athenaeum.pending_merges import (
     _wiki_store_of,
     parse_pending_merges,
     resolve_merge,
+    supersede_pending_merges,
     write_pending_merge,
 )
 from athenaeum.prior_rulings import all_pairs_rejection_lapsed, load_prior_rulings, match_rulings
+from athenaeum.registry import collect_handles, identity_handle_keys
 from athenaeum.storage import BackendKeyError, dir_view, local, read_file
 from athenaeum.t1_census import T1_UNSCREENED_NAME_COLLISION, get_t1_census
 
@@ -95,8 +97,16 @@ log = logging.getLogger(__name__)
 #: identity/provenance fields that differ between two pages BY
 #: CONSTRUCTION (every page has its own ``uid``, its own ``created``/
 #: ``updated`` stamps, etc.) and therefore carry no signal about whether the
-#: page adds substantive content the canonical page lacks.
-_IGNORED_FRONTMATTER_KEYS = frozenset({"uid", "name", "created", "updated", "source", "aliases"})
+#: page adds substantive content the canonical page lacks. The engine's own
+#: bookkeeping differs between copies for the same reason (athenaeum#4153).
+_IGNORED_FRONTMATTER_KEYS = AUDIT_BOOKKEEPING_KEYS | {
+    "uid",
+    "name",
+    "created",
+    "updated",
+    "source",
+    "aliases",
+}
 
 
 #: Keys the merged draft always takes from the canonical page, and that are never
@@ -528,6 +538,30 @@ def classify_collision(collision: NameCollision) -> Literal["unambiguous", "ambi
     return "unambiguous"
 
 
+def _shared_identity_keys(collision: NameCollision) -> tuple[str, ...]:
+    """Registered identity handle keys on which EVERY page of the group agrees.
+
+    A list-valued key agrees when the pages have at least one entry in common.
+    Nothing is returned when two pages hold wholly different values for any
+    identity key: then identity IS in question. A shared value only says identity is not in question: it does not hide any
+    other difference, and a differing value still makes the group ambiguous
+    through :func:`classify_collision`'s field comparison (athenaeum#4153).
+    """
+    metas = [_page_frontmatter(page) for page in collision.pages]
+    if any(meta is None for meta in metas):
+        return ()
+    handles = [collect_handles(meta) for meta in metas if meta is not None]
+    shared = []
+    for key in identity_handle_keys(collision.type):
+        values = [set(_listed(h.get(key))) for h in handles]
+        held = [v for v in values if v]
+        if any(a.isdisjoint(b) for a in held for b in held):
+            return ()
+        if len(held) == len(values) and set.intersection(*values):
+            shared.append(key)
+    return tuple(shared)
+
+
 def _collision_pages_still_live(collision: NameCollision) -> bool:
     """True iff every page in *collision* still exists on disk.
 
@@ -943,6 +977,12 @@ def resolve_name_collisions(
         # canonical page first. Anything it cannot carry is named, by field
         # name only, so approving never removes a value nobody was told about.
         draft = _merged_draft(collision, canonical)
+        shared_keys = _shared_identity_keys(collision)
+        if shared_keys and verdict == "ambiguous":
+            rationale += (
+                f" The pages share the registered key(s) {', '.join(shared_keys)}, "
+                "so identity is not in question."
+            )
         if draft.conflicts:
             rationale += (
                 " Conflicting fields (the draft keeps the canonical page's value, "
@@ -1005,6 +1045,11 @@ def resolve_name_collisions(
             # keep a stale draft (athenaeum#4152).
             replace_open=True,
         )
+        # Issue athenaeum#4153: one open item per group. Retire what this
+        # proposal covers, before either auto-merge branch resolves it.
+        current_id = _find_open_merge_id(merges_path, sources, canonical.path.stem)
+        if current_id is not None:
+            supersede_pending_merges(merges_path, current_id, store=store, location=location)
         merged_this_collision = False
         if verdict == "unambiguous":
             unambiguous += 1

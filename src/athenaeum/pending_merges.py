@@ -3732,6 +3732,54 @@ def _archive_stale_merge_block(
     _prepend_archived(merges_path.parent / "_pending_merges_archive.md", archived_block)
 
 
+#: Archive-reason prefix of a proposal replaced by another one. Such an archive
+#: is bookkeeping, never a ruling on the pages (see ``prior_rulings``).
+SUPERSEDED_REASON_PREFIX = "superseded by "
+
+
+def supersede_pending_merges(
+    merges_path: Path,
+    keep_id: str,
+    *,
+    store: storage.StorageFacade,
+    location: str | None = None,
+) -> list[str]:
+    """Archive every open proposal that the open proposal *keep_id* covers.
+
+    Covered (athenaeum#4153): its source pages are a strict subset of *keep_id*'s,
+    or it is a name-collision proposal over the same pages under another target.
+    Returns the archived ids.
+    """
+    text, _version = _read_text_versioned(merges_path)
+    if text is None:
+        return []
+    parsed = [(block, _parse_block(block)) for block in _split_blocks(text)]
+    keep = next((pm for _b, pm in parsed if pm is not None and pm.id == keep_id), None)
+    if keep is None or keep.resolved:
+        return []
+    covering = {Path(s).name for s in keep.sources}
+    archived: list[str] = []
+    for block, pm in parsed:
+        if pm is None or pm.resolved or pm.id == keep_id:
+            continue
+        names = {Path(s).name for s in pm.sources}
+        same_group = names == covering and pm.rationale.startswith(
+            NAME_COLLISION_RATIONALE_PREFIX
+        )
+        if not names or not (names < covering or same_group):
+            continue
+        _archive_stale_merge_block(
+            merges_path,
+            block,
+            store=store,
+            location=location,
+            remaining_blocks=[b for b, other in parsed if other is None or other.id != pm.id],
+            reason=f"{SUPERSEDED_REASON_PREFIX}{keep_id}",
+        )
+        archived.append(pm.id)
+    return archived
+
+
 #: ``resolve_merge`` error code for a merge across two surfaces (athenaeum#2619).
 CROSS_STORE_MERGE_ERROR_CODE = "cross_store_merge"
 
