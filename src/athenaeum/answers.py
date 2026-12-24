@@ -2939,8 +2939,9 @@ def ingest_answers(
             edited = 0
         else:
             # athenaeum#4184: looked up first, as an enacted verdict can delete one.
+            wiki_at = local.probe(pending_path.parent).resolved
             writes_wiki = any(
-                p.is_relative_to(pending_path.parent)
+                local.probe(p).resolved.is_relative_to(wiki_at)
                 for p in _resolve_source_files(_block_source_refs(pq), source_roots)
             )
             edited = _writeback_source(

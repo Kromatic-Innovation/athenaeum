@@ -160,9 +160,10 @@ def _page_names_by_id(view: Any) -> dict[str, str]:
 class _FoldPageLookup:
     """The page listing the fold questions of one pass share (athenaeum#4184).
 
-    A fold adds no page and removes none (the source stays as a stub), so one
-    listing, taken at the first fold question, serves the pass. One lookup
-    serves one wiki.
+    One listing, taken at the first fold question, serves the pass. The pass can
+    create or delete pages after it, so each answer is checked against the wiki
+    by name: a listed page must still be there, and an unlisted id is tried as
+    ``<id>.md``. One lookup serves one wiki.
     """
 
     def __init__(self) -> None:
@@ -171,7 +172,8 @@ class _FoldPageLookup:
     def name_of(self, view: Any, page_id: str) -> str | None:
         if self._names is None:
             self._names = _page_names_by_id(view)
-        return self._names.get(page_id)
+        name = self._names.get(page_id, f"{page_id}.md")
+        return name if view.pages.meta(name) is not None else None
 
 
 def _resolve_fold_question(

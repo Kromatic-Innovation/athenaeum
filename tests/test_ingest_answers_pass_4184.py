@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import _cmd_pending, pii_attribution
+from athenaeum import _cmd_pending, pii_attribution, storage
 from athenaeum.answers import IngestAnswersReport, ingest_answers
 from athenaeum.cli import main
 from athenaeum.corrections import compute_correction_id, render_correction_id_marker
@@ -249,45 +249,59 @@ def test_a_later_block_resolves_against_an_earlier_blocks_write(
     assert counts.index_builds == 2
 
 
-def test_fold_questions_list_the_wiki_once_per_pass(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, facade_io_counts: Any
-) -> None:
-    _seed(tmp_path, pages=4)
-    listings: list[Path] = []
-    real = _cmd_pending._page_names_by_id
-
-    def counted(wiki_dir: Path) -> Any:
-        listings.append(wiki_dir)
-        return real(wiki_dir)
-
-    monkeypatch.setattr(_cmd_pending, "_page_names_by_id", counted)
-    store = facade_for(tmp_path, {})
-    lookup = _cmd_pending._FoldPageLookup()
-    for n in range(3):
-        question = _cmd_pending_question(f"comparator:missing-{n}+p1-person-1")
-        outcome, detail = _cmd_pending._resolve_fold_question(
-            question, store, config={}, pages=lookup
-        )
-        assert outcome == "held" and f"missing-{n}" in detail
-
-    assert len(listings) == 1
-
-
-def _cmd_pending_question(source: str) -> Any:
-    from athenaeum.answers import PendingQuestion
-
-    return PendingQuestion(
-        id="q",
-        entity="e",
-        source=source,
-        question="?",
-        conflict_type="ambiguous",
-        description="",
-        created_at="2026-04-20",
-        answered=True,
-        answer_lines=["approve"],
-        raw_block="",
+def _fold_block(n: int, pair: str) -> str:
+    return (
+        f'## [2026-04-20] Entity: "Fold {n}" (from comparator:{pair})\n'
+        f"- [x] Are these the same? ({n})\n"
+        "**Conflict type**: duplicate\n"
+        "**Description**: Proposed canonical side: a (x).\n"
+        "\napprove\n"
     )
+
+
+def test_fold_questions_list_the_wiki_once_per_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages_listing = type(storage.dir_view(tmp_path).pages)
+    real_list = pages_listing.list
+    seen: list[bool] = []
+
+    def counted(self: Any, *args: Any, **kwargs: Any) -> Any:
+        seen.append(True)
+        return real_list(self, *args, **kwargs)
+
+    monkeypatch.setattr(pages_listing, "list", counted)
+    listings = {}
+    for questions in (1, 3):
+        root = tmp_path / f"folds{questions}"
+        wiki = _seed(root, pages=4)
+        _pending(
+            wiki,
+            [_fold_block(n, f"missing-{n}+p1-person-1") for n in range(questions)],
+        )
+        before = len(seen)
+        assert main(["ingest-answers", "--path", str(root)]) == 0
+        listings[questions] = len(seen) - before
+
+    assert listings[1] >= 1
+    assert listings[3] == listings[1]
+
+
+@pytest.mark.parametrize("change", ["deleted", "created"])
+def test_fold_lookup_sees_pages_changed_after_the_listing(
+    tmp_path: Path, change: str
+) -> None:
+    wiki = _seed(tmp_path, pages=2)
+    view = storage.dir_view(wiki)
+    lookup = _cmd_pending._FoldPageLookup()
+    assert lookup.name_of(view, "p0-person-0") == "p0-person-0.md"
+
+    if change == "deleted":
+        (wiki / "p1-person-1.md").unlink()
+        assert lookup.name_of(view, "p1-person-1") is None
+    else:
+        (wiki / "new-page.md").write_text(_page("n1", "New Page"), encoding="utf-8")
+        assert lookup.name_of(view, "new-page") == "new-page.md"
 
 
 class TestProgress:
