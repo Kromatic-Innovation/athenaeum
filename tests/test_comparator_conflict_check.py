@@ -13,6 +13,14 @@ import pytest
 
 from athenaeum.comparator import ComparatorPage, compare_pages
 
+# Same subject, scope and validity window on both pages.
+_COORDS = {
+    "subject": "release-process",
+    "claimed_scope": "engineering",
+    "valid_from": "2026-01-01",
+    "valid_until": "2026-12-31",
+}
+
 _CHECK_ORDER = "- Release a lock only when you own it.\n- Refresh a lock before it expires."
 _EVENT_ORDER = "- Refresh a lock before it expires.\n- Release a lock only when you own it."
 _REQUIRE = "Every release note must be reviewed by a second person."
@@ -23,7 +31,7 @@ _PERMIT = (
 
 
 def _page(page_id: str, body: str) -> ComparatorPage:
-    return ComparatorPage(id=page_id, text=body, meta={}, body=body)
+    return ComparatorPage(id=page_id, text=body, meta=dict(_COORDS), body=body)
 
 
 def _compare(body_a: str, body_b: str, **payload: object):
@@ -96,8 +104,7 @@ def test_an_unsubstantiated_conflict_reaches_no_verdict(payload: dict) -> None:
 def test_a_real_conflict_still_stands(body_a: str, body_b: str) -> None:
     outcome = _compare(body_a, body_b, **_claims())
 
-    # The pages record no coordinates, so a conflict that stands asks for them.
-    assert outcome.verdict == "underdetermined"
+    assert outcome.verdict == "contradiction"
     assert outcome.dropped_conflict == ""
 
 
@@ -110,7 +117,7 @@ def test_a_passage_is_located_across_line_wrapping_and_quoting() -> None:
         **_claims(),
     )
 
-    assert outcome.verdict == "underdetermined"
+    assert outcome.verdict == "contradiction"
 
 
 def test_the_prompt_requires_both_claims_and_why_they_cannot_hold() -> None:

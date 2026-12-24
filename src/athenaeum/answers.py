@@ -1367,7 +1367,8 @@ def _writeback_class(pq: PendingQuestion) -> str:
     athenaeum#2518 — never a source write-back; approve/reject is handed to
     the normal merge path instead, see the ``"fold"`` branch in
     :func:`ingest_answers`), ``"comparator"`` / ``"coordinate"`` (issue
-    athenaeum#4158 — refs that name pages or a batch, never a file), ``"field-correction"`` / ``"schema-amendment"``
+    athenaeum#4158 — refs that name pages or a batch, never a file),
+    ``"field-correction"`` / ``"schema-amendment"``
     / ``"short_name_escalated"`` (issue athenaeum#2526 — already applied
     directly by :func:`athenaeum.decision_answers._apply_short_name_escalated_answer`)
     for a block whose source ref is unresolvable by design, or already

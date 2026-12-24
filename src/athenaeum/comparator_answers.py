@@ -64,15 +64,16 @@ _PASSAGES_RE = re.compile(
 )
 
 # The first line of an answer, normalised by :func:`_first_line`. Closed on
-# purpose: an answer outside it is held, never guessed at.
-_NO_CONFLICT_RE = re.compile(r"^(?:no|not a) (?:conflict|contradiction)\b")
-_SUPERSEDES_RE = re.compile(r"^(?:side )?([ab]) supersedes (?:side )?([ab])\b")
-_KEEP_RE = re.compile(r"^keep ([ab])\b")
+# purpose: an answer outside it is held, never guessed at. An answer that writes
+# to a page must be the whole line, so "A supersedes B only for contractors"
+# retires nothing.
+_NO_CONFLICT_RE = re.compile(r"^(?:no|not a) (?:conflict|contradiction)(?:$|\s*[.,;:(!])")
+_SUPERSEDES_RE = re.compile(r"^(?:side )?([ab]) supersedes (?:side )?([ab])[.!]?$")
 _DIRECTION_RE = re.compile(
     r"^(?:side )?([ab])(?: is (?:the )?(?:more )?specific(?: claim| side)?"
-    r"| refines (?:side )?[ab])?(?:$|\s*[.,;:(])"
+    r"| refines (?:side )?[ab])?[.!]?$"
 )
-_CONFIRM_RE = re.compile(r"^(?:ratify|approve|yes|done|added)\b")
+_CONFIRM_RE = re.compile(r"^(?:ratify|approve|yes|done|added)[.!]?$")
 
 
 @dataclass(frozen=True)
@@ -182,7 +183,7 @@ def apply_comparator_answer(
     """
     try:
         return _apply(pq, store, pending_path=pending_path, lock=lock, location=location)
-    except Exception as exc:  # noqa: BLE001 -- one bad block must not abort the batch
+    except Exception as exc:
         log.exception("comparator question %s: could not apply the answer", pq.id)
         return "held", f"unexpected error: {type(exc).__name__}: {exc}"
 
@@ -229,7 +230,9 @@ def _apply(
             lock=lock,
             location=location,
         )
-        return "applied", "no conflict; recorded, and not raised again while both pages are unchanged"
+        return "applied", (
+            "no conflict; recorded, and not raised again while both pages are unchanged"
+        )
 
     winner: int | None = None
     specific: int | None = None
@@ -237,8 +240,6 @@ def _apply(
         match = _SUPERSEDES_RE.match(answer)
         if match and match.group(1) != match.group(2):
             winner = "ab".index(match.group(1))
-        elif keep := _KEEP_RE.match(answer):
-            winner = "ab".index(keep.group(1))
     elif is_direction:
         if match := _DIRECTION_RE.match(answer):
             specific = "ab".index(match.group(1))

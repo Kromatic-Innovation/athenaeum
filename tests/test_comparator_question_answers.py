@@ -205,6 +205,48 @@ def test_direction_answer_writes_refines_on_the_specific_side(
     assert _verdict(kb).verdict == "specialization"
 
 
+@pytest.mark.parametrize(
+    "answer",
+    ["Keep a note that both apply", "A supersedes B only for contractors", "A, but not sure"],
+)
+@pytest.mark.parametrize("raiser", [_principled, _direction])
+def test_prose_that_merely_starts_like_an_answer_edits_nothing(
+    kb: Path, capsys: pytest.CaptureFixture[str], raiser, answer: str
+) -> None:
+    a, b = raiser(kb)
+    before = a.read_bytes(), b.read_bytes()
+    _answer(kb, answer)
+
+    out = _ingest(kb, capsys)
+
+    assert (a.read_bytes(), b.read_bytes()) == before
+    assert "1 could not be applied" in out
+
+
+def test_another_pairs_flag_does_not_reopen_a_ruling(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = _principled(kb)
+    c = _write(kb, "mike-page", "Deploy on Mondays.")
+    outcome = CompareOutcome(
+        verdict="contradiction",
+        conflicting_passages=[_PASSAGES[0], "Deploy on Mondays."],
+        conflict_type="principled",
+    )
+    _raise(kb, a, c, outcome)
+    [ab, ac] = parse_pending_questions(_pending(kb))
+    assert resolve_by_id(_pending(kb), ab.id, "no conflict")["ok"]
+    _ingest(kb, capsys)
+    assert _meta(a)["contradictions_detected"] is True  # A-C is still open
+    assert _recompare(kb, a, b)["skipped"] == "fresh"
+
+    assert resolve_by_id(_pending(kb), ac.id, "no conflict")["ok"]
+    _ingest(kb, capsys)
+
+    assert "contradictions_detected" not in _meta(a)
+    assert _recompare(kb, a, b)["skipped"] == "fresh"
+
+
 def test_an_unreadable_answer_is_held_with_the_accepted_answers(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

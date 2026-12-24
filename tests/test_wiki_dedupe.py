@@ -1858,3 +1858,46 @@ def test_an_unsubstantiated_conflict_is_not_queued_and_is_counted(
 
     assert stop["conflicts_dropped"] == 3
     assert not (duplicate_topic_wiki / "wiki" / "_pending_questions.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("body_a", "body_b", "queued"),
+    [
+        (
+            "- Release a lock only when you own it.\n- Refresh a lock before it expires.",
+            "- Refresh a lock before it expires.\n- Release a lock only when you own it.",
+            False,
+        ),
+        ("Deploys must run on Friday.", "Deploys must not run on Friday.", True),
+    ],
+)
+def test_only_an_actual_incompatibility_is_queued_as_principled(
+    tmp_path: Path, body_a: str, body_b: str, queued: bool
+) -> None:
+    """athenaeum#4158, through the pass that raises the questions."""
+    from athenaeum.storage.runlock import RunLock
+    from athenaeum.wiki_dedupe import propose_wiki_page_merges
+
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    coords = "subject: locks\nclaimed_scope: engineering\nvalid_from: '2026-01-01'\n"
+    for name, body in (("page-a", body_a), ("page-b", body_b)):
+        (root / "wiki" / f"{name}.md").write_text(
+            f"---\nname: {name}\ntype: concept\n{coords}---\n\n{body}\n", encoding="utf-8"
+        )
+    client = _fake_llm_client(_content_payload("conflicting"))
+    with RunLock(root) as lock:
+        propose_wiki_page_merges(
+            _store(root),
+            config={"librarian": {"wiki_dedupe_min_body_chars": 0}},
+            threshold=0.8,
+            embedding_provider=lambda texts: [[1.0, 0.0] for _ in texts],
+            client=client,
+            lock=lock,
+        )
+
+    client.messages.create.assert_called_once()
+    pending = root / "wiki" / "_pending_questions.md"
+    text = pending.read_text(encoding="utf-8") if pending.exists() else ""
+    assert ("**Conflict type**: principled" in text) is queued
+    assert bool(text) is queued

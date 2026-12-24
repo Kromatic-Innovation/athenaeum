@@ -60,8 +60,8 @@ from athenaeum.comparator import (
     compare_pages,
     page_from_text,
 )
-
 from tests.conflict_fakes import conflict_client
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _PROBE_MODULE_PATH = _REPO_ROOT / "tests" / "evals" / "data" / "probe_subject_scope_containment.py"
 

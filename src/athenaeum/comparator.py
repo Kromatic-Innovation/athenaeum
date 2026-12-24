@@ -195,6 +195,7 @@ from athenaeum.models import (
     parse_merge_rejected_with,
     parse_refines,
     parse_supersedes,
+    render_frontmatter,
 )
 from athenaeum.pii import is_pii_flagged
 from athenaeum.prompt_safety import fence_untrusted
@@ -1237,13 +1238,27 @@ def _is_declared_rejection_verdict(entry: Any) -> bool:
     return bool(entry is not None and (entry.separator or []) == ["declared-merge-rejection"])
 
 
+#: Frontmatter the engine writes itself while questions are raised and ruled on.
+#: A human ruling is hashed without it, so another pair's flag or ruling does not
+#: re-open this one.
+_ENGINE_EDITED_KEYS = frozenset(
+    {"status", "contradictions_detected", "refines", "merge_rejected_with"}
+)
+
+
+def _ruling_hash(page: ComparatorPage) -> str:
+    meta, body = parse_frontmatter(page.text)
+    kept = {k: v for k, v in (meta or {}).items() if k not in _ENGINE_EDITED_KEYS}
+    return content_hash(render_frontmatter(kept) + body)
+
+
 def _is_outdated_human_ruling(entry: Any, page_a: ComparatorPage, page_b: ComparatorPage) -> bool:
     """True for an operator's ruling on a pair one of whose pages has since changed."""
     return bool(
         entry is not None
         and entry.basis.comparator_version == HUMAN_RULING_VERSION
         and sorted(entry.basis.content_hashes, key=str)
-        != sorted((content_hash(page_a.text), content_hash(page_b.text)), key=str)
+        != sorted((_ruling_hash(page_a), _ruling_hash(page_b)), key=str)
     )
 
 
@@ -1271,8 +1286,12 @@ def ledger_outcome(
     entry for a pair wins (:func:`athenaeum.verdicts.lookup_pair`).
     """
     assert outcome.verdict is not None
+    ruled = outcome.comparator_version == HUMAN_RULING_VERSION
+    hashes: list[str | None] = [
+        _ruling_hash(page) if ruled else content_hash(page.text) for page in (page_a, page_b)
+    ]
     basis = Basis(
-        content_hashes=[content_hash(page_a.text), content_hash(page_b.text)],
+        content_hashes=hashes,
         coords=[_coord_snapshot(registry, page_a.meta), _coord_snapshot(registry, page_b.meta)],
         coord_origins=dict(coord_origins or {}),
         registry_epoch=registry_epoch,

@@ -1709,6 +1709,8 @@ def propose_wiki_page_merges(
                         config=resolved_config,
                         usage=usage,
                     )
+                    if redo.reason == CONFLICT_UNSUBSTANTIATED or redo.dropped_conflict:
+                        conflicts_dropped += 1
                     if redo.verdict == VERDICT_DUPLICATE:
                         record["outcome"] = redo
                         record["skipped"] = None
