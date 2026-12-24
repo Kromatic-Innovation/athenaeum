@@ -34,7 +34,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import doctor
+from athenaeum import doctor, schedule
 from athenaeum.cli import main as cli_main
 from tests.conftest import disable_git_background_work
 
@@ -122,6 +122,13 @@ def healthy_install(
     _OPENER[:] = [open_test_store]
     request.addfinalizer(_OPENER.clear)
     _pin_llm_provider_env(monkeypatch)
+    # A test below may hide every program from ``shutil.which``; on Linux the schedule
+    # check then reads the crontab, so answer it here: this user has none.
+    monkeypatch.setattr(
+        schedule,
+        "_default_loader",
+        lambda argv, input_text=None: schedule.LoaderResult(1, "", "no crontab for user\n"),
+    )
     knowledge_root = tmp_path / "knowledge"
     (knowledge_root / "wiki").mkdir(parents=True)
     (knowledge_root / ".git").mkdir()  # a healthy install keeps its history (athenaeum#3160)
