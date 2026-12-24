@@ -380,3 +380,23 @@ def test_unfolded_pair_is_compared_again(root: Path) -> None:
     with RunLock(root) as lock:
         assert record_comparison(store, *pages, client=client, lock=lock)["skipped"] is None
 
+
+
+def test_retiring_a_canonical_withdraws_items_naming_pages_folded_into_it(root: Path) -> None:
+    _page(root, "aaaa1111-alpha", uid="aaaa1111")
+    _folded(root, "was-alpha", "aaaa1111-alpha")
+    _ask(root, "was-alpha", "live-a")
+    (root / "athenaeum.yaml").write_text("{}\n", encoding="utf-8")
+    init_git_repo(root)
+
+    assert (
+        main(
+            [
+                "retire", "--path", str(root), "--cache-dir", str(root.parent / "cache"),
+                "--backend", "fts5", "--reason", "out of scope", "--mode", "tombstone",
+                "--uids", "aaaa1111", "--apply",
+            ]  # fmt: skip
+        )
+        == 0
+    )
+    assert _pending(root) == []
