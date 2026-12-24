@@ -29,6 +29,7 @@ from athenaeum.drops import DROP_STAGE_CLASSIFY, iter_drops
 from athenaeum.mcp_server import recall_search
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import facade_for, load_config
+from tests.store_support import wiki_store
 
 OWNER_NAME = "Riley Quill"
 FACT_TEXT = "I prefer terse bullet-point status updates over long prose."
@@ -133,7 +134,7 @@ def test_owner_preference_compiles_and_recall_returns_it(
         == 0
     )
     output = recall_search(
-        knowledge / "wiki",
+        wiki_store(knowledge / "wiki"),
         "terse bullet-point status updates",
         top_k=5,
         search_backend="fts5",

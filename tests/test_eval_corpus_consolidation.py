@@ -59,6 +59,7 @@ from athenaeum.pending_merges import list_pending_merges, resolve_merge
 from athenaeum.search import get_backend
 from tests.conftest import init_git_repo
 from tests.evals.corpus import build_corpus, load_redundant_clusters
+from tests.store_support import wiki_store
 
 # The ids issue athenaeum#1570 authored. Named as constants so a fixture rename
 # breaks HERE with a readable failure rather than silently making an
@@ -397,7 +398,7 @@ def _retrieved(wiki_root: Path, query: str) -> list[str]:
     from athenaeum.mcp_server import recall_search
 
     output = recall_search(
-        wiki_root,
+        wiki_store(wiki_root),
         query,
         top_k=_K,
         search_backend=_BACKEND,

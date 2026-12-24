@@ -21,6 +21,7 @@ from athenaeum import pii, store_rights
 from athenaeum.access.providers import request as ip
 from athenaeum.remote_policy import build_remote_policy
 from athenaeum.storage import local
+from tests.store_support import wiki_store
 from tests.test_mcp_oauth_resource_server import (
     _FakeIssuer,
     _mcp_client,
@@ -387,7 +388,9 @@ class TestUnchangedWithoutAServedProcess:
     def test_command_line_path_is_unchanged(self, knowledge: Path) -> None:
         from athenaeum.mcp_server import recall_search
 
-        out = recall_search(knowledge / "wiki", "shared widgets", config=CONFIG, with_pii=True)
+        out = recall_search(
+            wiki_store(knowledge / "wiki"), "shared widgets", config=CONFIG, with_pii=True
+        )
         assert all(v in out for v in ALL_VALUES)
 
     def test_no_tool_takes_a_principal(self, served: _Served, knowledge: Path) -> None:

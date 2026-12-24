@@ -44,7 +44,7 @@ from athenaeum.storage import (
 )
 from athenaeum.storage.filestore import StoreKey
 from athenaeum.storage_migrate import NameEmailRenamePlan, apply_name_email_rename
-from tests.store_support import wiki_index
+from tests.store_support import root_store, wiki_index, wiki_store
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -608,7 +608,7 @@ class TestReadOnlyMountIsServed:
         cache = kb.with_name(kb.name + "-cache")
         get_backend("fts5").build_index(facade_for(kb), cache, indexed_roots=surfaces, config=cfg)
         rendered = recall_search(
-            kb / "wiki",
+            wiki_store(kb / "wiki"),
             "zephyrloaf",
             top_k=5,
             search_backend="fts5",
@@ -619,7 +619,7 @@ class TestReadOnlyMountIsServed:
         assert "Pistachio Loaf" in rendered
         assert "uncompiled" not in rendered.lower()
         typed = recall_search(
-            kb / "wiki",
+            wiki_store(kb / "wiki"),
             "zephyrloaf",
             top_k=5,
             search_backend="fts5",
@@ -629,7 +629,9 @@ class TestReadOnlyMountIsServed:
             type_filter="recipe",
         )
         assert "Pistachio Loaf" in typed
-        out = json.loads(entity_read(kb, "recipe-loaf", page_class="recipe", config=cfg))
+        out = json.loads(
+            entity_read(root_store(kb), "recipe-loaf", page_class="recipe", config=cfg)
+        )
         assert out.get("ok") is not False, out
 
 

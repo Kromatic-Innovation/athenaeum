@@ -73,7 +73,7 @@ import pytest
 from athenaeum.mcp_server import recall_search
 from athenaeum.search import get_backend
 from tests.fixtures.retrieval_golden import corpus as golden_corpus
-from tests.store_support import scratch_store
+from tests.store_support import scratch_store, wiki_store
 
 BACKEND_NAMES = ("fts5", "vector")
 
@@ -345,7 +345,7 @@ class TestRecallSearchBackendParity:
         rendered = {}
         for backend_name in BACKEND_NAMES:
             rendered[backend_name] = recall_search(
-                golden_wiki,
+                wiki_store(golden_wiki),
                 golden_corpus.PARITY_QUERY,
                 top_k=1,
                 search_backend=backend_name,

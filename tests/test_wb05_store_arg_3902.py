@@ -14,6 +14,7 @@ from athenaeum.auto_memory_prune import discover_auto_pages
 from athenaeum.claude_code_lifecycle import _config_lines, drift_report, sidecar_context
 from athenaeum.memory_class_backfill import build_backfill_report, discover_wiki_pages
 from athenaeum.storage import as_store, resolve_store_arg
+from tests.store_support import wiki_store
 
 
 def _wiki(root: Path) -> Path:
@@ -112,17 +113,32 @@ def test_the_merge_and_dedupe_readers_take_a_store(
     assert discover_wiki_dedupe_candidates(store, reader=content_reader) == []
 
 
-def test_recall_search_store_matches_path(store: Any, tmp_path: Path) -> None:
+def test_recall_search_reads_the_store(store: Any, tmp_path: Path) -> None:
     from athenaeum.mcp_server import recall_search
 
     wiki = _wiki(tmp_path)
     (wiki / "widgets.md").write_text(
         "---\nname: Widgets\ntype: note\n---\nAll about sprockets.\n", encoding="utf-8"
     )
-    by_path = recall_search(wiki, "sprockets")
-    by_store = recall_search(store, "sprockets")
-    assert "Widgets" in by_path
-    assert by_store == by_path
+    assert wiki_store(wiki) is store
+    assert "Widgets" in recall_search(store, "sprockets")
+
+
+@pytest.mark.parametrize("as_text", [False, True])
+def test_recall_search_and_entity_read_refuse_a_path(
+    store: Any, tmp_path: Path, as_text: bool
+) -> None:
+    """athenaeum#3919: the two entry points take the store; a folder (even the one a live
+    store owns) is refused with a ``TypeError`` that names the replacement."""
+    from athenaeum.mcp_server import entity_read, recall_search
+
+    wiki = _wiki(tmp_path)
+    wiki_arg: Any = str(wiki) if as_text else wiki
+    root_arg: Any = str(tmp_path) if as_text else tmp_path
+    with pytest.raises(TypeError, match=r"recall_search\(\) takes a StorageFacade.*facade_for"):
+        recall_search(wiki_arg, "sprockets")
+    with pytest.raises(TypeError, match=r"entity_read\(\) takes a StorageFacade.*facade_for"):
+        entity_read(root_arg, "0000", page_class="entity")
 
 
 def test_corpus_relative_saved_reply_store_matches_path(store: Any, tmp_path: Path) -> None:

@@ -12,6 +12,7 @@ from athenaeum import pii
 from athenaeum._cmd_index import cmd_registry
 from athenaeum.mcp_server import recall_search
 from athenaeum.storage import local, wiki_dir
+from tests.store_support import wiki_store
 
 
 def _store(root: Path) -> Any:
@@ -66,7 +67,7 @@ def _build(knowledge: Path) -> None:
 
 
 def _recall(knowledge: Path, query: str, **kw: object) -> dict:
-    return json.loads(recall_search(knowledge / "wiki", query, config=CONFIG, **kw))
+    return json.loads(recall_search(wiki_store(knowledge / "wiki"), query, config=CONFIG, **kw))
 
 
 def test_contact_store_hit_unchanged(tmp_path: Path) -> None:

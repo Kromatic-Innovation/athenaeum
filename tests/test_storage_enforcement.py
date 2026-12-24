@@ -32,6 +32,7 @@ from athenaeum import storage
 from athenaeum.mcp_server import recall_search
 from athenaeum.search import FTS5Backend, build_fts5_index, query_fts5_index
 from athenaeum.storage import CorpusPolicy, StorageAdapter, register_adapter
+from tests.store_support import wiki_store
 
 _OPENER = None
 
@@ -157,7 +158,7 @@ class TestRecallableEnforcedAtRecall:
         # Keyword backend scans the wiki directly at query time, so the hidden
         # page IS a raw hit; only the recall-render policy consult can drop it.
         out = recall_search(
-            mixed_wiki, "hushmarker", top_k=5, search_backend="keyword", config=config
+            wiki_store(mixed_wiki), "hushmarker", top_k=5, search_backend="keyword", config=config
         )
         assert "ledger" not in out.lower()
         assert "no wiki pages matched" in out.lower()
@@ -165,14 +166,14 @@ class TestRecallableEnforcedAtRecall:
     def test_recallable_class_still_returned(self, mixed_wiki: Path) -> None:
         config = self._embedded_not_recallable_config()
         out = recall_search(
-            mixed_wiki, "publicmarker", top_k=5, search_backend="keyword", config=config
+            wiki_store(mixed_wiki), "publicmarker", top_k=5, search_backend="keyword", config=config
         )
         assert "alice" in out.lower()
 
     def test_no_config_returns_every_hit(self, mixed_wiki: Path) -> None:
         # Control: without a storage policy the hidden page is recalled normally.
         out = recall_search(
-            mixed_wiki, "hushmarker", top_k=5, search_backend="keyword", config=None
+            wiki_store(mixed_wiki), "hushmarker", top_k=5, search_backend="keyword", config=None
         )
         assert "ledger" in out.lower()
 
@@ -223,11 +224,11 @@ class TestAdapterExtensionPointContract:
         # recall → and it is never returned even by a direct keyword scan
         # (recallable=False), while the default-surface page is.
         hidden = recall_search(
-            wiki, "dropmarker", top_k=5, search_backend="keyword", config=config
+            wiki_store(wiki), "dropmarker", top_k=5, search_backend="keyword", config=config
         )
         assert "no wiki pages matched" in hidden.lower()
         shown = recall_search(
-            wiki, "keepmarker", top_k=5, search_backend="keyword", config=config
+            wiki_store(wiki), "keepmarker", top_k=5, search_backend="keyword", config=config
         )
         assert "readme" in shown.lower()
 
@@ -264,7 +265,7 @@ class TestPerPageEmbeddedOverrideEnforcement:
             wiki, "folded-source.md", name="Folded Source", marker="tombstonemarker"
         )
         out = recall_search(
-            wiki, "tombstonemarker", top_k=5, search_backend="keyword", config=None
+            wiki_store(wiki), "tombstonemarker", top_k=5, search_backend="keyword", config=None
         )
         assert "folded-source" not in out.lower()
         assert "no wiki pages matched" in out.lower()

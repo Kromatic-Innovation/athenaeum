@@ -164,7 +164,7 @@ from tests.evals.containment import GridCell, SpendCeilingExceededError, build_g
 from tests.evals.corpus import Corpus, Observation, Probe, build_corpus
 from tests.evals.harness import EvalSession, build_live_client
 from tests.op_isolation import install_sentinel_op
-from tests.store_support import scratch_store
+from tests.store_support import root_store, scratch_store, wiki_store
 
 # ---------------------------------------------------------------------------
 # Arms
@@ -884,7 +884,7 @@ def run_push_pages_upper_bound(
     got the whole page"), not the production configuration.
     """
     pushed = recall_search(
-        wiki_root,
+        wiki_store(wiki_root),
         probe.query,
         top_k=5,
         search_backend=search_backend,
@@ -3140,7 +3140,7 @@ def _serve_read_entity(wiki_root: Path, tool_input: dict[str, Any]) -> str:
     """
     usage_classes = tool_input.get("usage_classes")
     return entity_read(
-        wiki_root.parent,
+        root_store(wiki_root.parent),
         str(tool_input.get("uid", "")),
         page_class=str(tool_input.get("entity_class", "")),
         include_excluded=bool(
@@ -3840,7 +3840,7 @@ def run_pull_api(
         # call for it to mean anything, exactly like the real server's
         # ``recall`` closure threading its own resolved config.
         return recall_search(
-            wiki_root,
+            wiki_store(wiki_root),
             str(tool_input.get("query", "")),
             top_k=int(tool_input.get("top_k") or 5),
             search_backend=search_backend,
@@ -3927,7 +3927,7 @@ def run_push_breadcrumb_pull_api(
         # kwargs are intentionally absent here. ``config`` IS threaded, same
         # reasoning as that function.
         return recall_search(
-            resolved_wiki_root,
+            wiki_store(resolved_wiki_root),
             str(tool_input.get("query", "")),
             top_k=int(tool_input.get("top_k") or 5),
             search_backend=search_backend,
@@ -4025,7 +4025,7 @@ def run_push_sections_pull_api(
         if name != RECALL_TOOL_NAME:
             return f"error: unknown tool {name!r}"
         return recall_search(
-            resolved_wiki_root,
+            wiki_store(resolved_wiki_root),
             str(tool_input.get("query", "")),
             top_k=int(tool_input.get("top_k") or 5),
             search_backend=search_backend,

@@ -58,6 +58,7 @@ from athenaeum.pii import (
     surface_class_for_page_class,
 )
 from athenaeum.storage import content_reader_for
+from tests.store_support import root_store
 
 
 def _store(root: Path) -> Any:
@@ -736,7 +737,7 @@ class TestMcpAndCliSurfaces:
 
         payload = json.loads(
             entity_read(
-                knowledge,
+                root_store(knowledge),
                 "alex",
                 page_class="person",
                 include_excluded=True,
@@ -756,7 +757,7 @@ class TestMcpAndCliSurfaces:
 
         payload = json.loads(
             entity_read(
-                knowledge,
+                root_store(knowledge),
                 "alex",
                 page_class="person",
                 include_excluded=True,

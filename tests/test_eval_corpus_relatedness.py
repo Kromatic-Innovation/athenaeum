@@ -40,7 +40,7 @@ from tests.evals.corpus import (
     validate_core,
 )
 from tests.evals.metrics import recall_at_k
-from tests.store_support import scratch_store
+from tests.store_support import scratch_store, wiki_store
 
 
 def _page(uid: str) -> Page:
@@ -320,7 +320,11 @@ def redundancy_wiki(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 def _retrieved_uids(wiki_root: Path, query: str, backend: str, k: int) -> list[str]:
     output = recall_search(
-        wiki_root, query, top_k=k, search_backend=backend, cache_dir=wiki_root.parent / "cache"
+        wiki_store(wiki_root),
+        query,
+        top_k=k,
+        search_backend=backend,
+        cache_dir=wiki_root.parent / "cache",
     )
     uids: list[str] = []
     for line in output.splitlines():

@@ -46,6 +46,7 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main as cli_main
+from tests.store_support import wiki_store
 from tests.test_budget_deferred import _fake_process_one_factory
 from tests.test_session_end import _seed_knowledge_root, _write_tier0_raw
 
@@ -542,7 +543,7 @@ class TestMissingCredentialCounterExample:
         )
         indexed_roots = resolve_extra_intake_roots(knowledge)
         out = recall_search(
-            wiki,
+            wiki_store(wiki),
             "vault combination backup drive",
             top_k=5,
             search_backend="fts5",

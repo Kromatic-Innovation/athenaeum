@@ -21,6 +21,7 @@ from athenaeum.models import (
     parse_audience,
     parse_audience_index_string,
 )
+from tests.store_support import wiki_store
 
 _OPENER = None
 
@@ -155,6 +156,8 @@ def test_recall_does_not_filter_on_access_or_audience_tags(
         from athenaeum.search import get_backend
 
         get_backend(backend_name).build_index(_real_store(wiki.parent), cache)
-    out = recall_search(wiki, "project", 10, search_backend=backend_name, cache_dir=cache)
+    out = recall_search(
+        wiki_store(wiki), "project", 10, search_backend=backend_name, cache_dir=cache
+    )
     for slug in ("Ops", "Secret", "Home", "Open", "Plain"):
         assert f"{slug} Project" in out

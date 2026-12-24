@@ -28,6 +28,7 @@ from athenaeum.storage import (
     route_for,
 )
 from athenaeum.storage.filestore import StoreKey
+from tests.store_support import wiki_store
 
 _OPENER = None
 
@@ -82,7 +83,7 @@ def _recall(kr: Path, config: dict[str, Any], query: str) -> str:
     surfaces = resolve_indexed_surfaces(kr, config)
     get_backend("fts5").build_index(_real_store(kr), cache, indexed_roots=surfaces, config=config)
     return recall_search(
-        kr / "wiki", query, top_k=5, search_backend="fts5",
+        wiki_store(kr / "wiki"), query, top_k=5, search_backend="fts5",
         cache_dir=cache, indexed_roots=[*surfaces], config=config,
     )
 

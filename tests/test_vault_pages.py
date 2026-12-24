@@ -29,7 +29,7 @@ from athenaeum.storage import (
 )
 from athenaeum.store_links import admit_page_write
 from athenaeum.wiki_dedupe import discover_wiki_dedupe_candidates
-from tests.store_support import wiki_index
+from tests.store_support import root_store, wiki_index
 
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 MARKER = "zzvaultmarkerzz"
@@ -370,7 +370,11 @@ class TestReadByUid:
         assert shut is not None and shut.withheld is True
         via_mcp = json.loads(
             entity_read(
-                tmp_path, "per-0001", page_class="person", include_excluded=True, config=cfg
+                root_store(tmp_path),
+                "per-0001",
+                page_class="person",
+                include_excluded=True,
+                config=cfg,
             )
         )
         assert MARKER in via_mcp["body"]
@@ -380,13 +384,21 @@ class TestReadByUid:
         cfg = _cfg()
         open_ = json.loads(
             entity_read(
-                tmp_path, "ref-0001", page_class="reference", include_excluded=True, config=cfg
+                root_store(tmp_path),
+                "ref-0001",
+                page_class="reference",
+                include_excluded=True,
+                config=cfg,
             )
         )
         assert MARKER in open_["body"]
-        shut = json.loads(entity_read(tmp_path, "ref-0001", page_class="reference", config=cfg))
+        shut = json.loads(
+            entity_read(root_store(tmp_path), "ref-0001", page_class="reference", config=cfg)
+        )
         assert shut["withheld"] is True and MARKER not in json.dumps(shut)
-        missing = json.loads(entity_read(tmp_path, "nope", page_class="reference", config=cfg))
+        missing = json.loads(
+            entity_read(root_store(tmp_path), "nope", page_class="reference", config=cfg)
+        )
         assert missing["ok"] is False
 
 

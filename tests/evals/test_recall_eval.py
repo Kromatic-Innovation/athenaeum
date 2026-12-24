@@ -162,7 +162,7 @@ from tests.evals.harness import (
     live_ready,
 )
 from tests.evals.metrics import grade_abstention, mrr, recall_at_k, uids_from_recall_output
-from tests.store_support import scratch_store
+from tests.store_support import scratch_store, wiki_store
 
 pytestmark = pytest.mark.eval
 
@@ -392,7 +392,7 @@ def test_recall_case(
     query = " ".join(topics) if topics else probe.query
 
     output = recall_search(
-        wiki_root,
+        wiki_store(wiki_root),
         query,
         top_k=5,
         search_backend=backend,

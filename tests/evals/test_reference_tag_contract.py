@@ -42,6 +42,7 @@ from tests.evals.rollout import (
     build_native_argv,
     build_pull_argv,
 )
+from tests.store_support import wiki_store
 
 _OPENER = None
 
@@ -410,7 +411,7 @@ def test_the_tags_recall_alone_cannot_deliver_split_into_two_mechanisms(tmp_path
             # this test's two-mechanism taxonomy is scoped to.
             continue
         response = recall_search(
-            wiki_root,
+            wiki_store(wiki_root),
             probe.query,
             top_k=5,
             search_backend="fts5",

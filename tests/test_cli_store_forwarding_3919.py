@@ -19,6 +19,7 @@ import pytest
 
 from athenaeum.cli import main
 from athenaeum.storage import StorageFacade, as_store
+from tests.store_support import root_store
 
 #: command argv -> the readers it calls, by dotted name, and the wiki-or-root it hands
 _READERS: dict[str, tuple[list[str], list[str]]] = {
@@ -281,7 +282,7 @@ def test_recall_output_matches_the_mcp_recall_search(
     code_json, _ = _recall_out(capsys, [*argv, "--json"])
     assert code_store == code_json == 0
     assert "ada.md" in out_store and "grace.md" in out_store
-    mcp_text = recall_search(root, "compilers", top_k=5, cache_dir=cache)
+    mcp_text = recall_search(root_store(root), "compilers", top_k=5, cache_dir=cache)
     for line in out_store.splitlines():
         assert line.split("\t")[1] in mcp_text
 
