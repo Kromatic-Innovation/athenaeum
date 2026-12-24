@@ -34,6 +34,8 @@ Marker: ``pytest.mark.eval`` — deselected by default (see pyproject).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +52,7 @@ from tests.evals.harness import (
     live_ready,
 )
 from tests.evals.type_guidance_eval import BENIGN_GUIDANCE, make_wiki
+from tests.store_support import scratch_store
 
 pytestmark = pytest.mark.eval
 
@@ -99,6 +102,42 @@ def _make_action(case: dict[str, Any]) -> EntityAction:
         existing_uid="eval0001",
         observations=str(case["observation"]),
     )
+
+
+@contextmanager
+def _guidance_store(case: dict[str, Any], root: Path) -> Iterator[Any]:
+    """The store holding a paired guidance case's wiki, else ``None``.
+
+    Issue athenaeum#2715: "on" installs the guidance fragment, "off" builds the
+    same wiki without one.
+    """
+    mode = case.get("type_guidance")
+    if mode is None:
+        yield None
+        return
+    wiki = make_wiki(root, BENIGN_GUIDANCE if mode == "on" else None)
+    with scratch_store(wiki.parent) as store:
+        yield store
+
+
+def run_merge_case(
+    case: dict[str, Any], client: Any, root: Path, *, usage: TokenUsage
+) -> tuple[str | None, Any]:
+    """The ``tier3_merge`` call one case makes.
+
+    Shared with ``test_eval_call_signatures.py``, which runs it against a fake
+    client in normal CI: the live case below is deselected there.
+    """
+    with _guidance_store(case, root) as store:
+        return tier3_merge(
+            _make_action(case),
+            str(case["existing_body"]),
+            str(case["source_ref"]),
+            client,
+            usage=usage,
+            store=store,
+            target_type=str(case["entity_type"]) if store is not None else None,
+        )
 
 
 def _score_case(
@@ -163,8 +202,6 @@ def test_merge_case(
     Individual case failure does NOT fail the test — the aggregate floor
     (see :func:`test_merge_aggregate_floor`) does.
     """
-    action = _make_action(case)
-
     inner = build_live_client()
     client = RecordingClient(inner, record=eval_record, layer=LAYER_MERGE)
     client.start_case(case["id"])
@@ -178,29 +215,11 @@ def test_merge_case(
 
     client.messages.create = _create  # type: ignore[method-assign]
 
-    usage = TokenUsage()
-    merge_kwargs: dict[str, Any] = {}
-    guidance_mode = case.get("type_guidance")
-    if guidance_mode is not None:
-        # Issue athenaeum#2715: a paired per-type guidance case. "on" installs
-        # the guidance fragment, "off" builds the same wiki without one.
-        merge_kwargs = {
-            "wiki_root": make_wiki(
-                tmp_path, BENIGN_GUIDANCE if guidance_mode == "on" else None
-            ),
-            "target_type": str(case["entity_type"]),
-        }
-    body, escalation = tier3_merge(
-        action,
-        str(case["existing_body"]),
-        str(case["source_ref"]),
-        client,
-        usage=usage,
-        **merge_kwargs,
-    )
+    body, escalation = run_merge_case(case, client, tmp_path, usage=TokenUsage())
     client.end_case()
 
     passed, detail = _score_case(case, body, escalation)
+    guidance_mode = case.get("type_guidance")
     layer = LAYER_MERGE_GUIDANCE_OFF if guidance_mode == "off" else LAYER_MERGE
     if guidance_mode == "off":
         detail = f"informational baseline; {detail}"
