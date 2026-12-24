@@ -93,11 +93,14 @@ def _first_line(answer_body: str) -> str:
     return ""
 
 
-def _find_sides(wiki_dir: Path, page_ids: list[str]) -> list[_Side]:
-    """The live page behind each id; a missing, retired or folded page has no path."""
+def _find_sides(pending_path: Path, page_ids: list[str]) -> list[_Side]:
+    """The live page behind each id, among the pages beside the pending file.
+
+    A missing, retired or folded page has no path.
+    """
     found: dict[str, tuple[Path, ComparatorPage]] = {}
-    for info in storage.dir_view(wiki_dir).pages.list(hidden=True):
-        path = wiki_dir / info.key.name
+    for info in storage.dir_view(pending_path.parent).pages.list(hidden=True):
+        path = pending_path.parent / info.key.name
         page_id = page_id_for_path(path)
         if page_id not in page_ids or page_id in found:
             continue
@@ -221,7 +224,7 @@ def _apply(
     named = {m.group("side"): m.group("id") for m in _SIDE_RE.finditer(pq.description)}
     if set(named) == {"A", "B"}:
         ids = [named["A"], named["B"]]
-    sides = _find_sides(store.directory("wiki", location=location), ids)
+    sides = _find_sides(pending_path, ids)
     missing = [s.page_id for s in sides if s.path is None]
     body = _answer_body(pq)
     answer = _first_line(body)
