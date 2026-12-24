@@ -604,7 +604,7 @@ def test_every_other_registered_kind_is_refused_inside_a_store_location(
             api = sorted(kind.apis)[0]
             with pytest.raises(local.LocalRefusal, match="store location"):
                 if api.startswith("host_file"):
-                    local.host_file(name, home=home)
+                    local.host_file(name, home=home, key="k" if kind.keyed else None)
                 elif api.startswith("host_dir"):
                     local.host_dir(name, home=home)
                 elif kind.keyed:

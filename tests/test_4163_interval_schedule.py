@@ -101,7 +101,7 @@ def _install(
     store: StorageFacade, home: Path, loader: FakeLoader, backend: str, **kwargs: Any
 ) -> schedule_interval.InstallResult:
     return schedule_interval.install(
-        store,
+        store.directory(),
         home=home,
         loader=loader,
         platform_override=backend,
@@ -224,7 +224,8 @@ class TestUnits:
         assert all("org.example.tick" in p.name for p in result.paths)
 
     @pytest.mark.parametrize(
-        "name", ["../escape", "a b", ".hidden", "-x", "com.athenaeum.run", "athenaeum-run"]
+        "name", ["../escape", "a b", ".hidden", "-x", "com.athenaeum.run", "athenaeum-run",
+                 "athenaeum-schedule-managed"]
     )
     def test_unsafe_or_reserved_name_is_refused(
         self, name: str, store: StorageFacade, home: Path, loader: FakeLoader
@@ -344,6 +345,30 @@ class TestTick:
         assert (tmp_path / "consulted").exists()
         assert seen == [SECRET]
         assert "ANTHROPIC_API_KEY" not in os.environ
+
+    @pytest.mark.parametrize("fire", [False, True])
+    def test_cached_key_source_is_read_only_on_a_fire(
+        self, fire: bool, root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With no cached key at all, only a tick that fires can notice."""
+        from athenaeum import librarian
+        from athenaeum._cmd_index import _record_ingest_trigger_completion
+
+        monkeypatch.setattr(librarian, "ingest", lambda **_: _Result())
+        _record_ingest_trigger_completion(tmp_path / "cache")
+        if fire:
+            (root / "athenaeum.yaml").write_text(
+                "librarian:\n  reasoning_triggers:\n    backlog_files: 1\n"
+            )
+            (root / "raw" / "sessions" / "20260101T000000Z-aaaaaaaa.md").write_text("n\n")
+
+        rc, _out, err = _cli(
+            ["ingest", "--if-triggered", "--path", str(root), "--cache-dir",
+             str(tmp_path / "cache"), "--key-from-cache"]
+        )
+
+        assert rc == (1 if fire else 0), err
+        assert ("no ANTHROPIC_API_KEY" in err) is fire
 
     def test_failing_key_command_reports_and_exits_nonzero(
         self, root: Path, tmp_path: Path

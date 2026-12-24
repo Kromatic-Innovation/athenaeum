@@ -156,7 +156,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum resolve-handles`](#athenaeum-resolve-handles) (command) — Look up many handles (for example email addresses) in one process
 - [`athenaeum retire`](#athenaeum-retire) (command) — Retire information by uid, in whichever store holds it: a wiki page, a contact record or an off-corpus record. Only what the caller can access is retired: a uid on a store the caller cannot read reads as unknown, and one on a store the caller cannot write is refused by name. Default is dry-run; --apply takes a provenance snapshot commit, removes, reindexes and records --reason. Unknown, ambiguous or refused uids abort the whole run before any write. Recovery is git-only: a retired page's or contact record's content lives in the provenance-snapshot commit (HEAD~1 immediately after that store's archive commit) — run `git show <that-commit-sha>:<path>` to recover it, or `git log --diff-filter=D -- <path>` first if you need to find the commit. an off-corpus record is erased, not archived: that store keeps no history, so it cannot be recovered. For wiki pages only, `--mode tombstone` retires reversibly instead (file and history kept, fold tombstones carried, undone by `--restore`), and a page may be named by filename stem.
 - [`athenaeum run`](#athenaeum-run) (command) — Run the librarian pipeline
-- [`athenaeum schedule`](#athenaeum-schedule) (group) — Install or remove a recurring [`athenaeum run`](#athenaeum-run) schedule: a launchd plist on macOS, or a systemd user timer or crontab entry on Linux, with absolute paths and the key source resolved without a login shell.
+- [`athenaeum schedule`](#athenaeum-schedule) (group) — Install or remove a recurring [`athenaeum run`](#athenaeum-run) schedule, and optionally a periodic `ingest --if-triggered` one: a launchd plist on macOS, or a systemd user timer or crontab entry on Linux, with absolute paths and the key source resolved without a login shell.
 - [`athenaeum schedule install`](#athenaeum-schedule-install) (command) — Generate the platform's unit, write it, and load it. Refuses (exit 1) if no LLM key source is available, rather than installing a schedule that would fail every night.
 - [`athenaeum schedule remove`](#athenaeum-schedule-remove) (command) — Unload and delete everything `install` wrote, plus the run log(s) the schedule created (and, on Linux, the log directory when empty and a crontab athenaeum itself created). A no-op (exit 0) when nothing is installed.
 - [`athenaeum schema`](#athenaeum-schema) (group) — Page schema-version maintenance: apply pending EAGER rule-based kernel migrations corpus-wide.
@@ -2058,7 +2058,7 @@ Run the librarian pipeline
 
 ## `athenaeum schedule`
 
-Install or remove a recurring [`athenaeum run`](#athenaeum-run) schedule: a launchd plist on macOS, or a systemd user timer or crontab entry on Linux, with absolute paths and the key source resolved without a login shell.
+Install or remove a recurring [`athenaeum run`](#athenaeum-run) schedule, and optionally a periodic `ingest --if-triggered` one: a launchd plist on macOS, or a systemd user timer or crontab entry on Linux, with absolute paths and the key source resolved without a login shell.
 
 Subcommands:
 

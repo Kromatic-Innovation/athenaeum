@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """``athenaeum schedule {install,remove}`` — recurring `athenaeum run`
-schedule management (issue athenaeum#2304).
+schedule management (issue athenaeum#2304), with ``--interval`` for the periodic
+``ingest --if-triggered`` unit (athenaeum#4163, :mod:`athenaeum.schedule_interval`).
 
 Thin CLI dispatcher over :mod:`athenaeum.schedule`, mirroring
 ``athenaeum receipts``'s shape (multiple verbs on one subcommand, each
@@ -81,10 +82,10 @@ def add_schedule_subparser(subparsers: argparse._SubParsersAction) -> None:
     subcommands on *subparsers*."""
     parser = subparsers.add_parser(
         "schedule",
-        help="Install or remove a recurring `athenaeum run` schedule: a "
-        "launchd plist on macOS, or a systemd user timer or crontab entry "
-        "on Linux, with absolute paths and the key source resolved "
-        "without a login shell.",
+        help="Install or remove a recurring `athenaeum run` schedule, and "
+        "optionally a periodic `ingest --if-triggered` one: a launchd plist on "
+        "macOS, or a systemd user timer or crontab entry on Linux, with absolute "
+        "paths and the key source resolved without a login shell.",
     )
     parser.set_defaults(func=_cmd_schedule_dispatch)
     sub = parser.add_subparsers(dest="schedule_target")
@@ -197,7 +198,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
         )
         return 1
     if args.interval:
-        return _install_interval(args, facade_for(knowledge_root, config), config)
+        return _install_interval(args, knowledge_root, config)
     hour = args.hour if args.hour is not None else schedule.DEFAULT_HOUR
     minute = args.minute if args.minute is not None else schedule.DEFAULT_MINUTE
 
@@ -229,14 +230,16 @@ def _cmd_install(args: argparse.Namespace) -> int:
     return 0
 
 
-def _install_interval(args: argparse.Namespace, store: Any, config: dict[str, Any]) -> int:
+def _install_interval(
+    args: argparse.Namespace, run_dir: Path, config: dict[str, Any]
+) -> int:
     from athenaeum import schedule, schedule_interval
 
     every = args.every_minutes
     runtime = args.max_runtime
     try:
         result = schedule_interval.install(
-            store,
+            run_dir,
             config=config,
             cache_dir=args.cache_dir,
             home=args.home,

@@ -162,6 +162,9 @@ SYSTEMD_UNIT_NAME = "athenaeum-run"
 #: status can find (and ONLY touch) the line this module itself wrote,
 #: leaving every other crontab entry byte-for-byte untouched.
 CRON_TAG = "athenaeum-schedule-managed"
+#: The tag on the interval line (:mod:`athenaeum.schedule_interval`, athenaeum#4163).
+#: Neither tag contains the other: each unit finds its own line by substring.
+INTERVAL_CRON_TAG = "athenaeum-interval-managed"
 
 
 @dataclass(frozen=True)
@@ -909,9 +912,7 @@ def remove(
         result = loader_fn(["crontab", "-"], new_text)
     # The interval unit (athenaeum#4163) shares the marker: keep it while that
     # line remains, so removing it later can still delete the emptied crontab.
-    from athenaeum.schedule_interval import CRON_TAG as interval_tag
-
-    keep_marker = any(interval_tag in line for line in filtered)
+    keep_marker = any(INTERVAL_CRON_TAG in line for line in filtered)
     if keep_logs:
         # The marker is athenaeum's own bookkeeping, not a log: once the
         # schedule is gone it is stale either way.

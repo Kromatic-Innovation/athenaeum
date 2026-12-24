@@ -162,21 +162,29 @@ divides 24.
   never the key. The command runs without a shell, so put a pipeline in an
   executable script;
 - otherwise the key cached in `<cache-dir>/config.env`;
-- if at install time the key exists only in your shell's environment, it is
-  written into the owner-only unit, because a scheduled job could not see it
+- if at install time your shell's environment holds a key that is not the
+  cached one, that key is written into the unit (owner-only for launchd and
+  systemd; in your crontab for cron), because a scheduled job could not see it
   otherwise (`install` says so);
 - with `llm.provider: claude-cli`, no key is needed.
 
-Every tick appends one JSON line, or the error, to
+Every tick appends its JSON line, or the error, to
 `~/Library/Logs/athenaeum-ingest.log` (macOS) or
 `~/.local/state/athenaeum/schedule-interval.log` (Linux). A failed tick exits
-non-zero.
+non-zero. Exit 75 means either that another run holds the lock, or that the
+tick's ingest reached its deadline and left work for a later run.
 
 **Which triggers to set.** With none configured, only the nightly backstop
 fires: once when 24 hours have passed since the last completed triggered run.
 Set `librarian.reasoning_triggers.backlog_files`, `backlog_bytes` or
 `interval_hours` to compile during the day. Those runs spend money, up to your
 per-day limit.
+
+The "last completed run" clock advances only when a triggered ingest finishes
+with exit 0. A tick stopped by its deadline does not advance it, so while a
+backlog is too large to clear in one tick, the `interval` and
+`nightly-backstop` triggers fire again on every tick until one run completes,
+with or without thresholds configured.
 
 **Sharing the run lock with the nightly run.**
 
@@ -188,7 +196,13 @@ per-day limit.
   unit as `ATHENAEUM_MAX_RUNTIME`), so it normally releases the lock before the
   nightly run gives up. The deadline is checked between units of work and can
   be overshot; if a tick overshoots by more than the remaining margin, that
-  night's `run` exits 75. If you shorten the nightly wait, shorten this too.
+  night's `run` exits 75. If you shorten the nightly wait (or a wrapper of
+  your own passes a shorter `--wait`), shorten this too.
+- The embedded `ATHENAEUM_MAX_RUNTIME` overrides `librarian.max_runtime`, even
+  a stricter one. `--max-runtime 0` writes nothing and leaves the deadline to
+  your configuration.
+- The per-day spending limit is shared too: ticks can use it up before the
+  nightly run starts in the same accounting day.
 
 ### Pause or remove it
 

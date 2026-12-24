@@ -9,9 +9,9 @@ in it can import athenaeum internals.
 **Keys.** The LLM key is read by the tick, only after a trigger has fired
 (:func:`resolve_tick_key`, called by ``ingest``): from the output of the key
 command given at install time, or from the cached ``config.env``. One exception,
-matching the nightly unit: when the only place the key exists at install time is
-the installer's process environment, a scheduled tick could never see it, so it
-is written into the (owner-only) unit.
+matching the nightly unit: a key in the installer's process environment that is
+not the cached one could never be seen by a scheduled tick, so it is written into
+the unit (owner-only for launchd and systemd).
 
 **What is remembered.** The unit's name is the operator's choice, so ``install``
 writes a small record (platform and name, no secret) that ``remove`` and
@@ -28,13 +28,10 @@ import re
 import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from athenaeum import schedule
 from athenaeum.storage import local
-
-if TYPE_CHECKING:
-    from athenaeum.storage import StorageFacade
 
 DEFAULT_EVERY_MINUTES = 30
 #: Deadline embedded for a tick's ingest. Below the 3600s the nightly ``run``
@@ -42,8 +39,7 @@ DEFAULT_EVERY_MINUTES = 30
 DEFAULT_MAX_RUNTIME_SECONDS = 2700
 DEFAULT_LAUNCHD_NAME = "com.athenaeum.ingest"
 DEFAULT_UNIT_NAME = "athenaeum-ingest"
-#: Must not contain :data:`athenaeum.schedule.CRON_TAG`, nor be contained by it.
-CRON_TAG = "athenaeum-interval-managed"
+CRON_TAG = schedule.INTERVAL_CRON_TAG
 KEY_COMMAND_TIMEOUT_SECONDS = 60
 
 _NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
@@ -210,32 +206,26 @@ def read_record(home: Path | None = None) -> Record | None:
     return Record(platform, name)
 
 
+def _host_file(kind: str, home: Path, name: str | None = None) -> tuple[Path, local.HostFile]:
+    """The path (for messages and the units) and the host file of *kind* under *home*."""
+    relpath = local.kind(kind).relpath
+    if name is not None:
+        relpath = relpath.replace("{key}", name)
+    return home / relpath, local.host_file(kind, home=home, key=name)
+
+
 def _unit_files(record: Record, home: Path) -> list[tuple[Path, local.HostFile]]:
-    if record.platform == "launchd":
-        kinds = [(f"Library/LaunchAgents/{record.name}.plist", "schedule_interval_launchd_plist")]
-    elif record.platform == "systemd":
-        kinds = [
-            (f".config/systemd/user/{record.name}.service", "schedule_interval_systemd_service"),
-            (f".config/systemd/user/{record.name}.timer", "schedule_interval_systemd_timer"),
-        ]
-    else:
-        return []
-    return [
-        (home / relpath, local.host_file(kind, home=home, key=record.name))
-        for relpath, kind in kinds
-    ]
+    kinds = {
+        "launchd": ("schedule_interval_launchd_plist",),
+        "systemd": ("schedule_interval_systemd_service", "schedule_interval_systemd_timer"),
+        "cron": (),
+    }[record.platform]
+    return [_host_file(kind, home, record.name) for kind in kinds]
 
 
 def _log_file(platform: schedule.Platform, home: Path) -> tuple[Path, local.HostFile]:
-    if platform == "launchd":
-        return (
-            home / "Library" / "Logs" / "athenaeum-ingest.log",
-            local.host_file("schedule_interval_launchd_log", home=home),
-        )
-    return (
-        home / ".local" / "state" / "athenaeum" / "schedule-interval.log",
-        local.host_file("schedule_interval_log", home=home),
-    )
+    kind = "schedule_interval_launchd_log" if platform == "launchd" else "schedule_interval_log"
+    return _host_file(kind, home)
 
 
 # ---------------------------------------------------------------------------
@@ -295,7 +285,7 @@ def _key_setup(
 
 
 def install(
-    store: StorageFacade,
+    run_dir: Path,
     *,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
@@ -309,6 +299,9 @@ def install(
     athenaeum_bin: Path | None = None,
 ) -> InstallResult:
     """Write the interval unit and load it, replacing any this module installed.
+
+    *run_dir* is the ``--path`` the generated command is given. Nothing here
+    reads or writes below it.
 
     Raises before writing anything on a bad interval or name, or when no key
     source resolves.
@@ -326,6 +319,9 @@ def install(
         )
     if name.lower() in (schedule.LAUNCHD_LABEL, schedule.SYSTEMD_UNIT_NAME):
         raise IntervalScheduleError(f"unit name {name!r} belongs to the nightly run")
+    if schedule.CRON_TAG in name:
+        # The nightly crontab line is found by this text.
+        raise IntervalScheduleError(f"unit name {name!r} may not contain {schedule.CRON_TAG!r}")
     if every_minutes < 1:
         raise IntervalScheduleError("the interval must be at least 1 minute")
     if plat == "cron":
@@ -339,7 +335,7 @@ def install(
     if max_runtime > 0:
         env["ATHENAEUM_MAX_RUNTIME"] = str(max_runtime)
     bin_path = athenaeum_bin or schedule.resolve_athenaeum_binary()
-    run_dir = local.probe(store.directory().expanduser()).resolved
+    run_dir = local.probe(run_dir.expanduser()).resolved
     # `--wait 0`: a tick that finds the lock held gives up at once and the next
     # tick tries again, so ticks never queue ahead of the nightly run.
     command = [
