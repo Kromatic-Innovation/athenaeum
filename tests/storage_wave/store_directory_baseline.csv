@@ -432,8 +432,7 @@ sync_integrate,plan_repo_syncs,1
 tier_movement_proposals,default_tier_movement_proposals_ledger_path,1
 tier_movement_proposals,run_tier_movement_proposal_drafting,1
 tiers,_find_short_name_matches,1
-tiers,_merge_type_guidance_section,1
-tiers,_perform_oversize_log_demote,1
+tiers,_perform_oversize_log_demote,2
 tiers,_retired_names_path,1
 tiers,attach_contradiction_writeback_copy,1
 tiers,schema_fragment_state,1

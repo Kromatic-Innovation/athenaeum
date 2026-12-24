@@ -83,9 +83,7 @@ raw_screening,install_raw_hold,resolve_store_arg,1
 raw_screening,make_raw_hold.hold,as_store,1
 sensitivity_lint,scan_sensitivity_class_names,resolve_store_arg,1
 shadow_parity,run_shadow_parity,resolve_store_arg,1
-tiers,_merge_type_guidance_section,as_store,1
 tiers,_pending_wiki,resolve_store_arg,1
-tiers,_perform_oversize_log_demote,as_store,2
 tiers,_reresolve_open_questions_impl,as_store,1
 tiers,tier4_escalate,as_store,1
 tiers,tier4_escalate,param:store,1
