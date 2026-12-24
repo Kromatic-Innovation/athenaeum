@@ -132,12 +132,12 @@ from athenaeum.fold_bodies import (
 )
 from athenaeum.merge_type_gate import _merge_proposal_suppression_reason
 from athenaeum.models import (
-    is_tombstone,
-    parse_frontmatter,
-    render_frontmatter,
     UnreadableFrontmatterError,
     has_stacked_frontmatter,
     has_unreadable_frontmatter,
+    is_tombstone,
+    parse_frontmatter,
+    render_frontmatter,
     slugify,
     stamp_tombstone,
     tombstone_target,
