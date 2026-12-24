@@ -23,7 +23,6 @@ batch,collect_pending_batches,as_store,1
 batch,process_batch_run,as_store,3
 contact_record_repair,_WikiFacts.uid_for_slug,resolve_store_arg,1
 decision_answers,_apply_short_name_escalated_answer,resolve_store_arg,1
-decisions,_resolve_value_refs,as_store,1
 decisions,collect_unframed_decisions,as_store,1
 dedupe,merge_duplicate_persons,as_store,1
 intake,discover_raw_files,as_store,1
@@ -70,10 +69,7 @@ mcp_server,remember_write,param:wiki_store,1
 mcp_server,remember_write,resolve_store_arg,4
 off_corpus,build_off_corpus_index,resolve_store_arg,1
 off_corpus,query_off_corpus,resolve_store_arg,1
-page_recompile_apply,compute_apply._new_page_root,as_store,1
-pending_merges,_apply_fold_into_existing,as_store,1
 pending_merges,_store_if_its_wiki,resolve_store_arg,1
-pending_merges,resolve_merge,as_store,1
 pending_merges,write_pending_merge,resolve_store_arg,1
 raise_acceptance,_pages_at_uid,param:store,1
 raise_acceptance,_pages_at_uid,resolve_store_arg,1

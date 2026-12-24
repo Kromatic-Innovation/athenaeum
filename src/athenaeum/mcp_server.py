@@ -5932,8 +5932,8 @@ def create_server(
         )
         return mark_decision_items(
             list_pending_decisions_page(
-                wiki_res.store,
-                location=wiki_res.location,
+                _wiki_store_arg,
+                location=_wiki_location,
                 max_sources_per_merge=max_sources_per_merge,
                 max_item_context_tokens=max_item_context_tokens,
                 offset=offset,
