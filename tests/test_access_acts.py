@@ -557,6 +557,35 @@ def test_ingestion_refuses_an_answer_whose_recorded_actor_lacks_approve(kb: Path
     assert not outcome.applied and outcome.error_code == "act_not_permitted"
 
 
+@pytest.mark.parametrize("config", [None, _policy()])
+def test_the_recorded_actor_gate_fails_closed_on_a_bare_wiki_store(
+    tmp_path_factory: pytest.TempPathFactory, config: dict[str, Any] | None
+) -> None:
+    """athenaeum#3919: the gate reads the given store as the knowledge root. A store over
+    a bare wiki folder (a wiki path resolved while no store owned it) has no knowledge
+    root, so no ``access:`` block of its own: the answer is refused, not let through
+    unasked."""
+    from athenaeum.decision_answers import DecisionAnswer, _recorded_actor_refusal
+    from athenaeum.storage import resolve_store_arg
+
+    wiki = tmp_path_factory.mktemp("bare") / "wiki"
+    wiki.mkdir()
+    bare = resolve_store_arg(wiki, "wiki_root").store
+    assert bare.directory("wiki") == bare.directory() == wiki
+    answer = DecisionAnswer(
+        decision_id="q-1",
+        decision_type="question",
+        verdict="yes",
+        note="",
+        resolved_at="",
+        path=wiki / "answer.md",
+    )
+    outcome = _recorded_actor_refusal(bare, answer.path, answer, config)
+    assert outcome is not None and not outcome.applied
+    assert outcome.error_code == "act_not_permitted"
+    assert "bare wiki folder" in outcome.message
+
+
 def test_ingestion_refuses_an_actor_that_recorded_an_http_channel(kb: Path) -> None:
     config = _policy()
     _queue(kb)

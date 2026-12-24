@@ -3850,11 +3850,19 @@ def _recorded_actor_refusal(
     no attribution and its owner holds every right.
     """
     # The gate reads the store's own config: the store is the knowledge root, for its
-    # default wiki and for a surface's wiki alike (athenaeum#3919).
+    # default wiki and for a surface's wiki alike (athenaeum#3919). A store over a bare
+    # wiki folder (a wiki path resolved while no store owned it) has no knowledge root
+    # and so no ``access:`` block of its own: the gate fails closed on it rather than
+    # skip the check an ``access:`` block at the real root would make.
     gate_store = store
     from athenaeum import access
 
-    unusable = access.acts.config_unusable(gate_store)
+    unusable = (
+        "the store is over a bare wiki folder, not a knowledge root; open the "
+        "knowledge root's store with storage.facade_for"
+        if gate_store.directory("wiki") == gate_store.directory()
+        else access.acts.config_unusable(gate_store)
+    )
     if unusable is None and not access.acts.needs_attribution(config):
         return None
     if unusable is not None:
