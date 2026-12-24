@@ -63,4 +63,3 @@ shadow_parity,run_shadow_parity,resolve_store_arg,1
 tiers,_pending_wiki,resolve_store_arg,1
 tiers,_reresolve_open_questions_impl,as_store,1
 tiers,tier4_escalate,as_store,1
-tiers,tier4_escalate,param:store,1
