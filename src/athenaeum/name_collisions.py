@@ -543,9 +543,10 @@ def _shared_identity_keys(collision: NameCollision) -> tuple[str, ...]:
 
     A list-valued key agrees when the pages have at least one entry in common.
     Nothing is returned when two pages hold wholly different values for any
-    identity key: then identity IS in question. A shared value only says identity is not in question: it does not hide any
-    other difference, and a differing value still makes the group ambiguous
-    through :func:`classify_collision`'s field comparison (athenaeum#4153).
+    identity key: then identity IS in question. A shared value only says identity
+    is not in question: it does not hide any other difference, and a differing
+    value still makes the group ambiguous through :func:`classify_collision`'s
+    field comparison (athenaeum#4153).
     """
     metas = [_page_frontmatter(page) for page in collision.pages]
     if any(meta is None for meta in metas):
