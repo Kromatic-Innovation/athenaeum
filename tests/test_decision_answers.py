@@ -1635,6 +1635,40 @@ class TestApplyShortNameEscalated:
             encoding="utf-8"
         )
 
+    def test_the_applier_reads_through_the_store_it_was_given(
+        self, wiki_root: Path, raw_root: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """athenaeum#3919: the short-name applier looks the target page up through
+        the store ``apply_decision_answers`` was handed, and no longer turns the
+        pending file's folder back into a store through the path seam."""
+        import athenaeum.entity_rename as entity_rename
+        from athenaeum import storage
+
+        pending_path = wiki_root / "_pending_questions.md"
+        qid = _write_short_name_escalated_block(pending_path)
+        _write_entity_page(wiki_root, uid="page0003", name="cwc")
+        write_decision_answer(
+            _raw_store(raw_root), decision_id=qid, decision_type="question", verdict="page0003"
+        )
+        store = _wiki_store(wiki_root)
+        seen: list[Any] = []
+        real = entity_rename.resolve_rename_target
+
+        def _spy(arg: Any, *a: Any, **kw: Any) -> Any:
+            seen.append(arg)
+            return real(arg, *a, **kw)
+
+        def _no_seam(*_a: Any, **_kw: Any) -> Any:
+            raise AssertionError("the short-name applier resolved a path to a store")
+
+        monkeypatch.setattr(entity_rename, "resolve_rename_target", _spy)
+        monkeypatch.setattr(storage, "resolve_store_arg", _no_seam)
+
+        report = apply_decision_answers(store)
+
+        assert report.applied == 1
+        assert seen and all(arg is store for arg in seen)
+
 
 # ---------------------------------------------------------------------------
 # TestApplyAudit — AC2, AC4
