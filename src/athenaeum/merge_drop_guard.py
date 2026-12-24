@@ -52,7 +52,6 @@ DROPS_VALUES_ERROR_CODE = "fold_drops_values"
 #: page and are not lost by a fold (the source page keeps them).
 LIFECYCLE_KEYS = frozenset(
     {
-        "status",
         "folded_into",
         "merged_from",
         "merged_from_sources",
@@ -70,11 +69,35 @@ LIFECYCLE_KEYS = frozenset(
         "contradictions_detected",
     }
 )
+#: Who asserted or wrote a page, and how. They speak for that page only.
+PROVENANCE_KEYS = frozenset(
+    {
+        "asserter",
+        "asserter_principal",
+        "asserter_kind",
+        "submitter",
+        "on_behalf_of",
+        "acted_by",
+        "authorship",
+        "origin_session_id",
+        "originSessionId",
+        "origin_scope",
+        "source_type",
+        "source_ref",
+        "correction_id",
+        "provenance_scope",
+    }
+)
+#: Ordinary page content that is still never copied from another page: a state
+#: value, a relation that could point the merged page at itself, or a record
+#: time. A differing value IS reported as lost.
+NEVER_ADOPTED_KEYS = frozenset({"status", "parent", "refines", "recorded_at", "observed_at"})
 #: Keys the merged page always takes from the canonical page, and that are never
 #: reported as lost: identity, per-page provenance, bookkeeping and lifecycle.
 CANONICAL_ONLY_KEYS = (
     AUDIT_BOOKKEEPING_KEYS
     | LIFECYCLE_KEYS
+    | PROVENANCE_KEYS
     | {"uid", "name", "type", "created", "updated", "source", "field_sources"}
 )
 #: Keys that decide who may see a page. Never merged; a page whose values here
@@ -82,15 +105,7 @@ CANONICAL_ONLY_KEYS = (
 VISIBILITY_KEYS = ("access", "audience", "embedded")
 #: Separator coordinates. The fold widens these itself and refuses a narrowing.
 FOLD_WIDENED_KEYS = frozenset(
-    {
-        "valid_from",
-        "valid_until",
-        "claimed_scope",
-        "subject",
-        "memory_class",
-        "recorded_at",
-        "observed_at",
-    }
+    {"valid_from", "valid_until", "claimed_scope", "subject", "memory_class"}
 )
 #: Keys the owner-address guard (athenaeum#1739) filters.
 EMAIL_KEYS = ("emails", "alt_emails")
@@ -156,12 +171,19 @@ def dropped_fields(
     return dropped
 
 
-def _read_text(path: Path) -> str | None:
+def _load(path: Path) -> tuple[str | None, bool]:
+    """``(text, unreadable)``: a missing file is ``(None, False)``."""
     try:
         raw = read_file(path)
-        return None if raw is None else raw.decode("utf-8")
+        return (None if raw is None else raw.decode("utf-8")), False
+    except FileNotFoundError:
+        return None, False
     except _READ_ERRORS:
-        return None
+        return None, True
+
+
+def _read_text(path: Path) -> str | None:
+    return _load(path)[0]
 
 
 def _draft_parts(draft: str) -> tuple[dict[str, Any], str]:
@@ -199,7 +221,8 @@ def fold_drops(pm: PendingMerge, target_path: Path, sources: Iterable[Path]) -> 
     for source in sources:
         if source.name == target_path.name:
             continue
-        text = _read_text(source)
+        text, failed = _load(source)
+        unreadable = unreadable or failed
         if text is None:
             continue
         meta = dict(parse_frontmatter(text)[0])
@@ -254,7 +277,14 @@ def item_drops(pm: PendingMerge) -> list[str]:
     paths = [Path(s) for s in pm.sources]
     slug = slugify(pm.merge_target_name)
     for path in paths:
-        if path.stem == pm.merge_target_name or slugify(path.stem) == slug:
+        if path.stem != pm.merge_target_name and slugify(path.stem) != slug:
+            # A proposal keyed on the page NAME, on a ``<uid>-<slug>.md`` page.
+            text = _read_text(path)
+            uid = str(parse_frontmatter(text)[0].get("uid") or "") if text else ""
+            if not uid or slugify(path.stem) != slugify(f"{uid}-{slug}"):
+                continue
+            return fold_drops(pm, path, paths)
+        else:
             return fold_drops(pm, path, paths)
     return []
 

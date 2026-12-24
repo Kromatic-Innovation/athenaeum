@@ -280,7 +280,6 @@ def test_each_visibility_key_keeps_the_page_out_of_the_draft(tmp_path: Path, key
 def test_lifecycle_keys_are_never_adopted(tmp_path: Path) -> None:
     wiki = tmp_path / "wiki"
     keys = {
-        "status": "active",
         "superseded_by": "zzz",
         "merged_from": ["old-uid"],
         "merged_from_sources": {"old-uid": "manual:x"},
@@ -344,3 +343,78 @@ def test_supersession_leaves_other_writers_and_non_subsets_open(tmp_path: Path) 
         p.merge_target_name for p in parse_pending_merges(merges) if not p.resolved
     }
     assert {"brand-new", outside.stem, one.stem} <= open_targets
+
+
+def test_item_shows_the_drop_for_a_name_keyed_proposal_on_a_uid_page(tmp_path: Path) -> None:
+    from athenaeum.decisions import list_pending_decisions
+
+    wiki = tmp_path / "wiki"
+    one = _page(wiki, "abc-example-record.md", "Body.\n", uid="abc", a="alpha")
+    two = _page(wiki, "def-example-record.md", uid="def", b="beta")
+    write_pending_merge(
+        wiki / "_pending_merges.md",
+        merge_target_name="Example Record",
+        sources=[str(one), str(two)],
+        rationale="queued by name",
+        draft_merged_body=one.read_text(encoding="utf-8"),
+        confidence=1.0,
+    )
+
+    item = list_pending_decisions(_store(wiki))[0]
+
+    assert item["payload"]["dropped_fields"] == ["b"]
+    assert "approve-drop-values" in item["response_schema"]["properties"]["verdict"]["enum"]
+
+
+def test_qualified_name_writer_is_refused(tmp_path: Path, open_test_store) -> None:
+    from athenaeum.name_structure import propose_qualified_name_merges
+
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    for filename, name, extra in (
+        ("parent01.md", "Acme", ""),
+        ("child001.md", "Acme (Pricing)", "b: beta\n"),
+    ):
+        (wiki / filename).write_text(
+            f"---\nuid: {filename[:-3]}\ntype: project\nname: {name}\n{extra}---\nBody.\n",
+            encoding="utf-8",
+        )
+    init_git_repo(wiki)
+    store = open_test_store.for_directory(wiki).store
+    assert propose_qualified_name_merges(store)["queued"] == 1
+
+    result = resolve_merge(
+        wiki / "_pending_merges.md", _proposal(wiki).id, "approve", store=store
+    )
+
+    assert result["error_code"] == "fold_drops_values", result
+    assert result["dropped_fields"] == ["b"]
+
+
+@pytest.mark.parametrize("key", ["status", "parent", "refines", "recorded_at"])
+def test_never_adopted_content_is_named_instead_of_vanishing(tmp_path: Path, key: str) -> None:
+    wiki = tmp_path / "wiki"
+    _page(wiki, "aaa-example.md", a="alpha")
+    _page(wiki, "bbb-example.md", **{key: "2026-01-01"})
+    _run(wiki)
+
+    assert key not in parse_frontmatter(_proposal(wiki).draft_merged_body + "\n")[0]
+    assert f'"{key}"' in _proposal(wiki).rationale
+
+
+def test_provenance_keys_are_never_adopted(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    keys = {
+        "asserter": {"principal": "someone"},
+        "submitter": "tool",
+        "on_behalf_of": "person",
+        "originSessionId": "abc",
+        "source_type": "external",
+    }
+    _page(wiki, "aaa-example.md", a="alpha")
+    _page(wiki, "bbb-example.md", b="beta", **keys)
+    _run(wiki)
+
+    meta = parse_frontmatter(_proposal(wiki).draft_merged_body + "\n")[0]
+    assert meta["b"] == "beta"
+    assert not set(keys) & set(meta)

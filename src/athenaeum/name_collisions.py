@@ -48,6 +48,7 @@ from athenaeum.merge_drop_guard import (
     CANONICAL_ONLY_KEYS,
     EMAIL_KEYS,
     FOLD_WIDENED_KEYS,
+    NEVER_ADOPTED_KEYS,
     VISIBILITY_KEYS,
     digest_sentence,
     draft_was_edited,
@@ -173,7 +174,7 @@ def _union_metas(
         if any(meta.get(k) != canonical.get(k) for k in VISIBILITY_KEYS):
             continue
         for key, value in meta.items():
-            if key in CANONICAL_ONLY_KEYS or key in FOLD_WIDENED_KEYS:
+            if key in CANONICAL_ONLY_KEYS | FOLD_WIDENED_KEYS | NEVER_ADOPTED_KEYS:
                 continue
             if key in VISIBILITY_KEYS or is_empty(value):
                 continue
