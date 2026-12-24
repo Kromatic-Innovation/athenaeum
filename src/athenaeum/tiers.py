@@ -4170,14 +4170,9 @@ def tier3_create_params(
     ``action.entity_type`` (a create's own classified type); see
     :func:`resolve_type_guidance` for the validation it passes first.
     """
-    # athenaeum#3919: the store over the knowledge root above the wiki. A store given for
-    # a bare wiki directory has that directory as its own, so *wiki* is read, not it.
-    type_frag = resolve_type_guidance(
-        None
-        if store is None
-        else storage.as_store(store.directory("wiki", location=location).parent),
-        action.entity_type,
-    )
+    # athenaeum#3919: the store is the knowledge root, for its default wiki and for a
+    # surface's wiki alike.
+    type_frag = resolve_type_guidance(store, action.entity_type)
     tmpl_section = ""
     if store is not None:
         tmpl_text = type_frag.template or _load_schema_text(

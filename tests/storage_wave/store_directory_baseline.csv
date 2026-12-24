@@ -76,7 +76,6 @@ cluster_comparator,run_cluster_comparator,1
 clusters,resolve_cluster_output_path,1
 clusters,resolve_cluster_threshold,1
 clusters,resolve_rotation_retention,1
-compile_routing,resolved_correspondent_uid,3
 compiled_exempt,_load,1
 compiled_exempt,compiled_exempt_path,1
 compiled_exempt,mark_exempt,1
@@ -111,11 +110,10 @@ decision_answers,_acquire_answer_run_lock,1
 decision_answers,_answers_dir_of,1
 decision_answers,_apply_dimension_proposal_answer,1
 decision_answers,_apply_loaded_answer,1
-decision_answers,_apply_proposed_rule_answer,3
 decision_answers,_apply_quarantine_answer,2
 decision_answers,_decision_is_open,1
 decision_answers,_find_page_path_by_id,1
-decision_answers,_recorded_actor_refusal,1
+decision_answers,_recorded_actor_refusal,2
 decision_answers,_resolve_auto_apply_effort_budget_breach,1
 decision_answers,check_pending_conflicts,1
 decision_answers,scan_overlapping_merge_proposals,1
@@ -439,7 +437,6 @@ tiers,_perform_oversize_log_demote,1
 tiers,_retired_names_path,1
 tiers,attach_contradiction_writeback_copy,1
 tiers,schema_fragment_state,1
-tiers,tier3_create_params,1
 tombstone_repair,_apply_removal,1
 tombstone_repair,repair_tombstone_pairs,1
 tombstone_repair,repair_tombstone_status,1
