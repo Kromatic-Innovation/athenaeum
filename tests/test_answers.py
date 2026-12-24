@@ -2920,8 +2920,10 @@ class TestFieldCorrectionOneSide:
 
         seen: dict[str, Path] = {}
 
-        def fake_index(wiki: Path, reader: object = None, **_store: object) -> None:
-            seen["wiki"] = Path(wiki)
+        def fake_index(
+            index_store: Any, reader: object = None, *, location: str | None = None
+        ) -> None:
+            seen["wiki"] = index_store.directory("wiki", location=location)
             raise _Stop
 
         monkeypatch.setattr(
