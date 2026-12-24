@@ -99,3 +99,33 @@ class TestFailedEvaluation:
         payload = json.loads(captured.out)
         assert payload["exit_code"] == 1
         assert "load_config" in payload["error"]
+
+    @pytest.mark.parametrize("kind", ["lock", "vault"])
+    def test_typed_errors_keep_their_own_exit_code(
+        self,
+        kind: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        import athenaeum._cmd_index as cmd_index_mod
+        from athenaeum.storage import LockHeld, UndeclaredVaultDataError
+
+        error, code = (
+            (LockHeld(tmp_path / "lock", None), 75)
+            if kind == "lock"
+            else (UndeclaredVaultDataError("undeclared vault data"), 2)
+        )
+
+        def _boom(*args: object, **kwargs: object) -> None:
+            raise error
+
+        monkeypatch.setattr(cmd_index_mod, "_evaluate_ingest_trigger", _boom)
+        root, cache = _root(tmp_path)
+
+        rc = main(_args(root, cache, "--if-triggered"))
+
+        captured = capsys.readouterr()
+        assert rc == code
+        assert "trigger evaluation failed" not in captured.err
+        assert "error:" in captured.err

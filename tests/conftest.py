@@ -317,6 +317,39 @@ def _isolated_git_config_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.fixture(autouse=True)
+def _isolate_home(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """No test reaches the real home directory or the platform's scheduler
+    (athenaeum#4163).
+
+    ``HOME`` (what ``Path.home()`` and ``~`` resolve through) is a per-test temp
+    directory, the variables that would point elsewhere are unset, and the
+    default ``launchctl``/``systemctl``/``crontab`` caller raises. A test that
+    means to run the scheduler passes its own fake. Tests marked to use real
+    resources (``eval``, ``live``, ``embedding``, ``calibration``,
+    ``reads_live_knowledge_tree``) keep their ``HOME``.
+    """
+    from athenaeum import schedule
+
+    def _refuse(argv: list[str], input_text: str | None = None) -> None:
+        raise AssertionError(f"a test reached the real platform scheduler: {argv}")
+
+    monkeypatch.setattr(schedule, "_default_loader", _refuse)
+    if not _default_selection(request) or request.node.get_closest_marker(
+        "reads_live_knowledge_tree"
+    ):
+        return
+    home = str(tmp_path_factory.mktemp("home"))
+    monkeypatch.setenv("HOME", home)
+    monkeypatch.setenv("USERPROFILE", home)
+    for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _witness_signing_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Write witness lines unsigned unless a test asks for signing (athenaeum#3307).
 

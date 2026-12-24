@@ -129,8 +129,8 @@ def add_schedule_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--unit-name",
         default=None,
         help="launchd label, or systemd/cron unit name (default: "
-        "com.athenaeum.ingest on macOS, athenaeum-ingest elsewhere). An existing "
-        "unit of this name is replaced.",
+        "com.athenaeum.ingest on macOS, athenaeum-ingest elsewhere). A unit file "
+        "of this name that athenaeum did not install is refused.",
     )
     interval_group.add_argument(
         "--key-command",
@@ -198,7 +198,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
         )
         return 1
     if args.interval:
-        return _install_interval(args, knowledge_root, config)
+        return _install_interval(args, facade_for(knowledge_root, config), config)
     hour = args.hour if args.hour is not None else schedule.DEFAULT_HOUR
     minute = args.minute if args.minute is not None else schedule.DEFAULT_MINUTE
 
@@ -212,7 +212,11 @@ def _cmd_install(args: argparse.Namespace) -> int:
             minute=minute,
             platform_override=args.backend,
         )
-    except (schedule.NoKeySourceError, schedule.UnsupportedPlatformError) as exc:
+    except (
+        schedule.NoKeySourceError,
+        schedule.UnsupportedPlatformError,
+        schedule.CrontabReadError,
+    ) as exc:
         print(f"athenaeum schedule install: error: {exc}", file=sys.stderr)
         return 1
 
@@ -230,16 +234,14 @@ def _cmd_install(args: argparse.Namespace) -> int:
     return 0
 
 
-def _install_interval(
-    args: argparse.Namespace, run_dir: Path, config: dict[str, Any]
-) -> int:
+def _install_interval(args: argparse.Namespace, store: Any, config: dict[str, Any]) -> int:
     from athenaeum import schedule, schedule_interval
 
     every = args.every_minutes
     runtime = args.max_runtime
     try:
         result = schedule_interval.install(
-            run_dir,
+            store,
             config=config,
             cache_dir=args.cache_dir,
             home=args.home,
@@ -256,6 +258,7 @@ def _install_interval(
     except (
         schedule.NoKeySourceError,
         schedule.UnsupportedPlatformError,
+        schedule.CrontabReadError,
         schedule_interval.IntervalScheduleError,
     ) as exc:
         print(f"athenaeum schedule install: error: {exc}", file=sys.stderr)
@@ -281,8 +284,13 @@ def _install_interval(
 def _cmd_remove(args: argparse.Namespace) -> int:
     from athenaeum import schedule, schedule_interval
 
-    interval = schedule_interval.remove(home=args.home, keep_logs=args.keep_logs)
     interval_rc = 0
+    interval = None
+    try:
+        interval = schedule_interval.remove(home=args.home, keep_logs=args.keep_logs)
+    except (schedule.CrontabReadError, schedule_interval.IntervalScheduleError) as exc:
+        print(f"athenaeum schedule remove: error: {exc}", file=sys.stderr)
+        interval_rc = 1
     if interval is not None:
         print(f"athenaeum schedule remove: {interval.platform} interval schedule removed")
         for path in (*interval.removed_paths, *interval.removed_logs):
@@ -294,7 +302,7 @@ def _cmd_remove(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             interval_rc = 1
-    elif args.interval:
+    elif args.interval and not interval_rc:
         print("athenaeum schedule remove: no interval schedule was installed")
     if args.interval:
         return interval_rc
@@ -310,7 +318,7 @@ def _cmd_remove(args: argparse.Namespace) -> int:
         return 1
 
     if not result.had_schedule:
-        if interval is None:
+        if interval is None and not interval_rc:
             print(f"athenaeum schedule remove: no {result.platform} schedule was installed")
         return interval_rc
 

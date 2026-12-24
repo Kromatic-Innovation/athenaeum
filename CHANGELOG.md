@@ -154,6 +154,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- `athenaeum schedule install` on the cron backend now stops, writing nothing,
+  when `crontab -l` fails for any reason other than "no crontab for user"; it
+  used to replace the whole crontab with its one line (athenaeum#4163).
 - A trigger evaluation that raises now writes its cause to stderr and exits 1,
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).

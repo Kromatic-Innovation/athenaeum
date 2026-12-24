@@ -101,7 +101,7 @@ def _install(
     store: StorageFacade, home: Path, loader: FakeLoader, backend: str, **kwargs: Any
 ) -> schedule_interval.InstallResult:
     return schedule_interval.install(
-        store.directory(),
+        store,
         home=home,
         loader=loader,
         platform_override=backend,
@@ -513,3 +513,158 @@ class TestRemoveAndDoctor:
         loader.loaded_rc = 1
         unloaded = doctor.check_interval_schedule_state(home=home, loader=loader)
         assert unloaded.status == "warn"
+
+
+class TestForeignUnit:
+    """A unit this module did not install is neither overwritten nor removed."""
+
+    FILES = {
+        "launchd": "Library/LaunchAgents/com.example.tick.plist",
+        "systemd": ".config/systemd/user/com.example.tick.timer",
+    }
+
+    @pytest.mark.parametrize("backend", ["launchd", "systemd"])
+    def test_install_refuses_and_names_the_file(
+        self, backend: str, store: StorageFacade, home: Path, loader: FakeLoader
+    ) -> None:
+        foreign = home / self.FILES[backend]
+        foreign.parent.mkdir(parents=True)
+        foreign.write_text("mine\n")
+
+        with pytest.raises(schedule_interval.IntervalScheduleError, match=foreign.name):
+            _install(store, home, loader, backend, name="com.example.tick", key_command="true")
+
+        assert foreign.read_text() == "mine\n"
+        assert not loader.calls
+        assert schedule_interval.remove(home=home, loader=loader) is None
+        assert foreign.exists()
+
+    @pytest.mark.parametrize("backend", ["launchd", "systemd"])
+    def test_reinstall_over_our_own_unit_works(
+        self, backend: str, store: StorageFacade, home: Path, loader: FakeLoader
+    ) -> None:
+        for minutes in (30, 10):
+            result = _install(
+                store, home, loader, backend, every_minutes=minutes,
+                name="com.example.tick", key_command="true",
+            )
+        assert result.loader_returncode == 0
+        assert (home / self.FILES[backend]).is_file()
+
+
+class TestLockSharing:
+    @pytest.mark.parametrize("backend", BACKENDS)
+    def test_tick_never_waits_and_carries_a_deadline(
+        self, backend: str, store: StorageFacade, home: Path, loader: FakeLoader
+    ) -> None:
+        _install(store, home, loader, backend, key_command="true")
+
+        argv = _argv(home, loader, backend)
+        assert argv[argv.index("--wait") + 1] == "0"
+        if backend == "launchd":
+            path = home / "Library" / "LaunchAgents" / "com.athenaeum.ingest.plist"
+            env = plistlib.loads(path.read_bytes())["EnvironmentVariables"]
+            assert env["ATHENAEUM_MAX_RUNTIME"] == "2700"
+        elif backend == "systemd":
+            unit = home / ".config" / "systemd" / "user" / "athenaeum-ingest.service"
+            lines = unit.read_text().splitlines()
+            assert "Environment=ATHENAEUM_MAX_RUNTIME=2700" in lines
+            assert "SuccessExitStatus=75" in lines
+        else:
+            assert " ATHENAEUM_MAX_RUNTIME=2700 " in (loader.crontab_body or "")
+
+
+OTHER_LINES = "MAILTO=someone@example.com\n# a comment\n\n5 4 * * *  /usr/bin/other --x  \n"
+
+
+class TestExistingCrontab:
+    @pytest.mark.parametrize("unit", ["nightly", "interval"])
+    def test_other_lines_are_byte_identical_after_install_and_remove(
+        self,
+        unit: str,
+        store: StorageFacade,
+        home: Path,
+        loader: FakeLoader,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
+        loader.crontab_body = OTHER_LINES
+        if unit == "nightly":
+            schedule.install(store, home=home, loader=loader, platform_override="cron")
+        else:
+            _install(store, home, loader, "cron")
+
+        assert loader.crontab_body.startswith(OTHER_LINES)
+        assert loader.crontab_body.count("\n") == OTHER_LINES.count("\n") + 1
+
+        if unit == "nightly":
+            schedule.remove(home=home, loader=loader, platform_override="cron")
+        else:
+            schedule_interval.remove(home=home, loader=loader)
+        assert loader.crontab_body == OTHER_LINES
+
+    @pytest.mark.parametrize("unit", ["nightly", "interval"])
+    def test_unreadable_crontab_aborts_the_install(
+        self,
+        unit: str,
+        store: StorageFacade,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET)
+        calls: list[list[str]] = []
+
+        def denied(argv: list[str], input_text: str | None = None) -> schedule.LoaderResult:
+            calls.append(argv)
+            return schedule.LoaderResult(1, "", "crontab: permission denied\n")
+
+        with pytest.raises(schedule.CrontabReadError, match="permission denied"):
+            if unit == "nightly":
+                schedule.install(store, home=home, loader=denied, platform_override="cron")
+            else:
+                _install(store, home, denied, "cron")  # type: ignore[arg-type]
+
+        assert calls == [["crontab", "-l"]]
+        assert not [p for p in home.rglob("*") if p.is_file()]
+
+
+class TestUnreadableRecord:
+    def test_remove_reports_it_and_exits_nonzero(
+        self, store: StorageFacade, home: Path, loader: FakeLoader
+    ) -> None:
+        result = _install(store, home, loader, "launchd", key_command="true")
+        record = home / ".local" / "state" / "athenaeum" / "schedule-interval.json"
+        record.write_text("{not json")
+
+        rc, out, err = _cli(
+            ["schedule", "remove", "--interval", "--home", str(home), "--backend", "launchd"]
+        )
+
+        assert rc == 1
+        assert str(record.name) in err
+        assert "no interval schedule" not in out
+        assert result.paths[0].exists()
+        assert doctor.check_interval_schedule_state(home=home, loader=loader).status == "warn"
+
+
+class TestKeyCommandOutput:
+    def test_more_than_one_line_is_refused_without_quoting_it(self, tmp_path: Path) -> None:
+        script = _script(tmp_path / "k", f"echo {SECRET}\necho second-line")
+
+        with pytest.raises(schedule_interval.KeyResolutionError) as caught:
+            schedule_interval.resolve_tick_key(None, str(script))
+
+        assert str(caught.value) == "key command must print exactly one line"
+
+    def test_blank_lines_around_the_key_are_allowed(self, tmp_path: Path) -> None:
+        script = _script(tmp_path / "k", f"echo\necho {SECRET}\necho")
+
+        assert schedule_interval.resolve_tick_key(None, str(script)) == SECRET
+
+
+def test_the_suite_cannot_reach_the_real_scheduler_or_home() -> None:
+    """The autouse ``_isolate_home`` fixture: a doctor run with no ``home`` and a
+    scheduler call with no fake are both contained."""
+    assert doctor.check_interval_schedule_state().detail == "not installed"
+    with pytest.raises(AssertionError, match="real platform scheduler"):
+        schedule._default_loader(["launchctl", "list", "x"])

@@ -872,8 +872,12 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         )
         return 1
 
+    from athenaeum.storage import LockHeld, UndeclaredVaultDataError
+
     try:
         cfg = load_config(knowledge_root)
+    except (LockHeld, UndeclaredVaultDataError):
+        raise  # cli.main gives these their own exit codes (75 and 2)
     except Exception as exc:
         if not getattr(args, "if_triggered", False):
             raise
@@ -899,7 +903,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             decision, quiesce_state, _facts = _evaluate_ingest_trigger(
                 trigger_store, cfg, args.cache_dir
             )
-        except DisabledError:
+        except (DisabledError, LockHeld, UndeclaredVaultDataError):
             raise
         except Exception as exc:  # noqa: BLE001 — a scheduled tick must say why
             return _trigger_evaluation_failed("if-triggered", exc)
@@ -979,8 +983,6 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         except KeyResolutionError as exc:
             print(f"athenaeum ingest: error: {exc}", file=sys.stderr)
             return 1
-
-    from athenaeum.storage import LockHeld
 
     # Issue athenaeum#309 single-flight: a real compile mutates wiki/ and shares the
     # nightly-run lock. A --dry-run reads only, so it does not take the lock.

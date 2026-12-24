@@ -150,9 +150,9 @@ beside the nightly one, which it does not touch. The unit runs `athenaeum
 ingest --if-triggered` directly; there is no launcher script to maintain. To
 regenerate it (after an upgrade that moved the `athenaeum` program, or to
 change the interval) run `install --interval` again, with the same options: it
-replaces the unit it installed before. `--unit-name` also replaces an existing
-unit of that name, so you can keep a label your monitoring already watches.
-If that unit was written by hand, check that nothing else it did is lost.
+replaces the unit it installed before. `install` refuses when a unit file of the
+chosen name exists that it did not install: to keep a label your monitoring
+already watches, unload your own unit and move its file away first.
 cron accepts only a divisor of 60 minutes, or a whole number of hours that
 divides 24.
 
@@ -160,7 +160,7 @@ divides 24.
 
 - with `--key-command`, the command's output. The unit stores the command,
   never the key. The command runs without a shell, so put a pipeline in an
-  executable script;
+  executable script. It must print exactly one line;
 - otherwise the key cached in `<cache-dir>/config.env`;
 - if at install time your shell's environment holds a key that is not the
   cached one, that key is written into the unit (owner-only for launchd and
@@ -172,7 +172,8 @@ Every tick appends its JSON line, or the error, to
 `~/Library/Logs/athenaeum-ingest.log` (macOS) or
 `~/.local/state/athenaeum/schedule-interval.log` (Linux). A failed tick exits
 non-zero. Exit 75 means either that another run holds the lock, or that the
-tick's ingest reached its deadline and left work for a later run.
+tick's ingest reached its deadline and left work for a later run (the systemd
+unit counts 75 as success).
 
 **Which triggers to set.** With none configured, only the nightly backstop
 fires: once when 24 hours have passed since the last completed triggered run.

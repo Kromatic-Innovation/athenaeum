@@ -596,6 +596,29 @@ def _cron_line(
     )
 
 
+class CrontabReadError(RuntimeError):
+    """``crontab -l`` failed for a reason other than "no crontab for user", so
+    writing a new crontab could discard entries that could not be read."""
+
+
+def _split_crontab(text: str) -> list[str]:
+    """The lines of a crontab, exactly: rejoined with ``\\n`` they give it back."""
+    return text.removesuffix("\n").split("\n") if text else []
+
+
+def _read_crontab_for_write(loader: LoaderFn) -> tuple[list[str], bool]:
+    """``(lines, had_no_crontab)`` for a caller about to replace the crontab."""
+    result = loader(["crontab", "-l"], None)
+    if result.returncode == 0:
+        return _split_crontab(result.stdout), False
+    if "no crontab" in result.output.lower():
+        return [], True
+    raise CrontabReadError(
+        f"`crontab -l` exited {result.returncode}: {result.output.strip()[:500]} "
+        "-- the crontab was left as it was"
+    )
+
+
 def _crontab_lines(loader: LoaderFn) -> list[str]:
     """Current crontab, split into lines; a non-zero exit (typically "no
     crontab for user") reads as an empty crontab, never an error -- that is
@@ -603,7 +626,7 @@ def _crontab_lines(loader: LoaderFn) -> list[str]:
     result = loader(["crontab", "-l"], None)
     if result.returncode != 0:
         return []
-    return result.stdout.splitlines()
+    return _split_crontab(result.stdout)
 
 
 # ---------------------------------------------------------------------------
@@ -757,26 +780,18 @@ def install(
         )
 
     # cron
+    listed, had_no_crontab = _read_crontab_for_write(loader_fn)  # may refuse
     log_path = _state_log_path(resolved_home)
     # Finding athenaeum#2408 review (HIGH): the shell's own `>> {log_path}`
     # redirect fails if the directory is missing, same reasoning as the
     # systemd branch above.
     local.host_dir("schedule_state_dir", home=resolved_home).ensure()
-    listing = loader_fn(["crontab", "-l"], None)
     marker = _host_file("schedule_no_prior_crontab", resolved_home)
-    if (
-        listing.returncode != 0
-        and "no crontab" in listing.output.lower()
-        and not marker.probe().exists
-    ):
+    if had_no_crontab and not marker.probe().exists:
         # athenaeum#2596: the user had no crontab before this install --
         # remember it so `remove` can delete the crontab it would leave empty.
         marker.write("athenaeum created this user's crontab\n")
-    existing = [
-        line
-        for line in (listing.stdout.splitlines() if listing.returncode == 0 else [])
-        if CRON_TAG not in line
-    ]
+    existing = [line for line in listed if CRON_TAG not in line]
     new_line = _cron_line(
         bin_path, run_dir, key_source, hour=hour, minute=minute, log_path=log_path
     )
@@ -972,6 +987,7 @@ def status(
 
 __all__ = [
     "CRON_TAG",
+    "CrontabReadError",
     "DEFAULT_HOUR",
     "DEFAULT_MINUTE",
     "InstallResult",

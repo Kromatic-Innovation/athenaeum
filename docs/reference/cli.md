@@ -2081,7 +2081,7 @@ Generate the platform's unit, write it, and load it. Refuses (exit 1) if no LLM 
 | `--max-runtime` | — | — | Deadline for a tick's ingest (default: 2700, below the hour the nightly run waits for the lock). 0 leaves it to the configuration. |
 | `--minute` | — | — | Minute (0-59) to run at (default: 0). |
 | `--path` | `~/knowledge` | — | Knowledge directory the generated unit runs `athenaeum run` against (default: ~/knowledge) |
-| `--unit-name` | — | — | launchd label, or systemd/cron unit name (default: com.athenaeum.ingest on macOS, athenaeum-ingest elsewhere). An existing unit of this name is replaced. |
+| `--unit-name` | — | — | launchd label, or systemd/cron unit name (default: com.athenaeum.ingest on macOS, athenaeum-ingest elsewhere). A unit file of this name that athenaeum did not install is refused. |
 
 ## `athenaeum schedule remove`
 
