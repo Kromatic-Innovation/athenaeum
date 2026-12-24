@@ -3854,14 +3854,13 @@ def _recorded_actor_refusal(
     # wiki folder (a wiki path resolved while no store owned it) has no knowledge root
     # and so no ``access:`` block of its own: the gate fails closed on it rather than
     # skip the check an ``access:`` block at the real root would make.
-    gate_store = store
     from athenaeum import access
 
     unusable = (
         "the store is over a bare wiki folder, not a knowledge root; open the "
         "knowledge root's store with storage.facade_for"
-        if gate_store.directory("wiki") == gate_store.directory()
-        else access.acts.config_unusable(gate_store)
+        if store.directory("wiki") == store.directory()
+        else access.acts.config_unusable(store)
     )
     if unusable is None and not access.acts.needs_attribution(config):
         return None
@@ -3880,7 +3879,7 @@ def _recorded_actor_refusal(
         "ingest-answers",
         answer.acted_by or None,
         config=config,
-        store=gate_store,
+        store=store,
         decision_type=answer.decision_type,
     )
     if verdict.allowed:
