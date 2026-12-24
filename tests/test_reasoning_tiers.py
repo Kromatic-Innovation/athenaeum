@@ -602,8 +602,9 @@ class TestT1ReasonCodeAgreesWithReason:
     ``reason`` called the pages a "duplicate"/"same entity" — the exact
     contradiction this issue reports. The fix asks the model for its own
     ``reason_code`` (:class:`T1VerdictResponse`) instead of defaulting one
-    in; these tests pin that (athenaeum#4156 narrowed it further) AC1 ("a fixture pair T1 judges duplicate never
-    comes back different_entities") directly.
+    in. athenaeum#4156 then stopped a duplicate judgment from rejecting at all,
+    so these tests pin that such an answer is passed up and that a genuine
+    different-entities reject keeps its own code.
     """
 
     def test_duplicate_reject_via_model_call_is_passed_up(

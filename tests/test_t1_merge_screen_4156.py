@@ -32,11 +32,18 @@ def store(tmp_path: Path, open_test_store: Any) -> Iterator[Any]:
     yield open_test_store(tmp_path)
 
 
-def _page(tmp_path: Path, filename: str, *, uid: str, extra: str = "") -> str:
+def _page(
+    tmp_path: Path,
+    filename: str,
+    *,
+    uid: str,
+    extra: str = "",
+    name: str = "Example Widget",
+    body: str = "The example widget turns inputs into outputs.",
+) -> str:
     path = tmp_path / "wiki" / filename
     path.write_text(
-        f"---\nuid: {uid}\nname: Example Widget\ntype: reference\n{extra}---\n\n"
-        "The example widget turns inputs into outputs.\n",
+        f"---\nuid: {uid}\nname: {name}\ntype: reference\n{extra}---\n\n{body}\n",
         encoding="utf-8",
     )
     return str(path)
@@ -50,10 +57,15 @@ def _client(**payload: Any) -> MagicMock:
     return client
 
 
-def _reject(same_entity: bool | None, *, code: str = "other") -> MagicMock:
+def _reject(
+    same_entity: bool | None,
+    *,
+    code: str = "other",
+    reason: str = _SAME_ENTITY_REASON,
+) -> MagicMock:
     payload: dict[str, Any] = {
         "verdict": "reject",
-        "reason": _SAME_ENTITY_REASON,
+        "reason": reason,
         "reason_code": code,
     }
     if same_entity is not None:
@@ -104,11 +116,36 @@ class TestSameEntityNeverRejects:
     def test_distinct_pair_still_rejects(self, tmp_path: Path, store: Any) -> None:
         paths = [
             _page(tmp_path, "a.md", uid="uid-a"),
-            _page(tmp_path, "b.md", uid="uid-b"),
+            _page(
+                tmp_path,
+                "b.md",
+                uid="uid-b",
+                name="Example Harbor",
+                body="The example harbor shelters small boats.",
+            ),
         ]
-        client = _reject(False, code="different_entities")
+        client = _reject(
+            False,
+            code="different_entities",
+            reason="a widget and a harbor are different things",
+        )
         assert _screen(store, paths, client) is True
         assert _logged(store)["decision"] == "reject"
+
+    @pytest.mark.parametrize(
+        ("same_entity", "code"), [(False, "other"), (True, "different_entities")]
+    )
+    def test_reject_of_live_pages_needs_a_consistent_answer(
+        self, tmp_path: Path, store: Any, same_entity: bool, code: str
+    ) -> None:
+        paths = [
+            _page(tmp_path, "a.md", uid="uid-a"),
+            _page(tmp_path, "b.md", uid="uid-b"),
+        ]
+        assert _screen(store, paths, _reject(same_entity, code=code)) is False
+        record = _logged(store)
+        assert record["decision"] == "pass_up"
+        assert _SAME_ENTITY_REASON in record["reason"]
 
     @pytest.mark.parametrize(
         "extra", ["status: folded\n", "status: retired\n", "folded_into: example-widget\n"]
@@ -141,7 +178,8 @@ class TestAuditRecordKeepsSourceState:
         live = _page(tmp_path, "a.md", uid="uid-a")
         folded = _page(tmp_path, "b.md", uid="uid-b", extra="status: folded\n")
         gone = str(tmp_path / "wiki" / "gone.md")
-        assert _screen(store, [live, folded, gone], _reject(False)) is True
+        client = _reject(False, code="different_entities")
+        assert _screen(store, [live, folded, gone], client) is True
         (audit,) = _audits(store)
         assert audit["source_states"] == [
             {"path": live, "uid": "uid-a", "tombstone": False},
@@ -156,7 +194,7 @@ class TestAuditRecordKeepsSourceState:
             _page(tmp_path, "a.md", uid="uid-a"),
             _page(tmp_path, "b.md", uid="uid-b"),
         ]
-        client = _reject(False)
+        client = _reject(False, code="different_entities")
         response = client.messages.create.return_value
 
         def fold_during_call(**_: Any) -> Any:

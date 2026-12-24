@@ -969,8 +969,9 @@ def run_t1_tier(
     source. Full source bodies are never read into the prompt. A caller that
     needs to record exactly what was screened passes *views* in.
 
-    A model reject that says ``same_entity: true`` is inconsistent unless a
-    source is already a tombstone, and becomes a ``pass_up`` (athenaeum#4156).
+    With no tombstone among the sources, a model reject stands only when it
+    says ``same_entity: false`` and ``reason_code: different_entities``; any
+    other reject is inconsistent and becomes a ``pass_up`` (athenaeum#4156).
     """
     if views is None:
         views = bounded_views_for(proposal)
@@ -1044,14 +1045,16 @@ def run_t1_tier(
     )
     if (
         verdict == "reject"
-        and same_entity
+        and (same_entity or reason_code != REJECT_REASON_DIFFERENT_ENTITIES)
         and not any(is_tombstone(view.frontmatter) for view in views)
     ):
-        verdict, reason_code = "pass_up", None
         reason = (
-            "T1 response inconsistent (reject with same_entity: true and no "
-            f"folded or retired source), passing up: {reason}"
+            "T1 response inconsistent (no folded or retired source, so a reject "
+            "needs same_entity: false and reason_code: different_entities; got "
+            f"same_entity: {str(same_entity).lower()}, reason_code: {reason_code}), "
+            f"passing up: {reason}"
         )
+        verdict, reason_code = "pass_up", None
     return ReasoningTierDecision(
         tier=T1_TIER_NAME,
         verdict=verdict,
