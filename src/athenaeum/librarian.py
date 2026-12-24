@@ -12528,7 +12528,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
 
                 if not ctx.dry_run:
                     _held = set(ctx.deferred_refs) | set(ctx.in_flight_refs)
-                    _processed_n = sum(r.ref not in _held for r in ctx.raw_files) + len(
+                    _processed_n = sum(getattr(r, "ref", None) not in _held for r in ctx.raw_files) + len(
                         ctx.collected_refs
                     )
                     msg = (
@@ -14100,7 +14100,8 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         set(ctx.deferred_refs) | set(ctx.failed_files) | set(ctx.in_flight_refs)
     )
     ctx.files_processed_count = (
-        sum(r.ref not in _unfinished for r in ctx.raw_files)
+        # Only the window's length matters for an entry carrying no ``ref``.
+        sum(getattr(r, "ref", None) not in _unfinished for r in ctx.raw_files)
         + len(ctx.collected_refs)
         + ctx.auto_memory_drained_count
     )

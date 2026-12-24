@@ -1432,10 +1432,11 @@ def process_batch_run(
     loop. Each always handles one file first (so a run makes progress), so the
     stop is bounded by one file's work per loop, plus the tier-3 assembly and
     submit of the files already parsed. Those are still submitted: the expired
-    deadline leaves that batch for a later run to collect, so their parsing is not repeated. Collected results are written
-    to a handle before any per-file work and the handle is narrowed as files
-    finish, so a trip or a kill loses no paid result. A file leaves the handle
-    just before its first page write, so a kill during its writes re-claims it.
+    deadline leaves that batch for a later run to collect, so their parsing is
+    not repeated. Collected results are written to a handle before any per-file
+    work and the handle is narrowed as files finish, so a trip or a kill loses
+    no paid result. A file leaves the handle just before its first page write,
+    so a kill during its writes re-claims it.
 
     *on_file_done* is called as ``(raw, created, updated, escalated)`` after
     each file is fully finalized, with that file's own counts.
