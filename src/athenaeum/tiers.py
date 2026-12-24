@@ -1864,7 +1864,16 @@ def _apply_similarity_resolution(
     - :class:`~athenaeum.entity_resolution.NoMatch` (including every
       degraded path — no candidates, no embedder, no confirmer, confirmer
       error) — returns normally; the create proceeds exactly as today.
+
+    With no *client* there is no confirmer, and
+    :func:`~athenaeum.entity_resolution.resolve_same_subject` can then only
+    answer ``NoMatch``. This returns before building candidates, so no page
+    name is embedded for an answer already known (athenaeum#4159): embedding
+    every page of a large type costs about a minute per new name.
     """
+    if client is None:
+        return
+
     candidates = [
         SubjectPage(uid=uid, name=page_name, type=entity_type, path=path)
         for uid, page_name, path in index.pages_of_type(entity_type)
@@ -1872,11 +1881,8 @@ def _apply_similarity_resolution(
     if not candidates:
         return
 
-    confirm = None
-    if client is not None:
-
-        def confirm(cand: SubjectPage, top: "Sequence[tuple[SubjectPage, float]]") -> Any:
-            return _tier2_confirm_same_subject(cand, top, client=client, config=config, usage=usage)
+    def confirm(cand: SubjectPage, top: "Sequence[tuple[SubjectPage, float]]") -> Any:
+        return _tier2_confirm_same_subject(cand, top, client=client, config=config, usage=usage)
 
     result = resolve_same_subject(name, candidates, config=config, confirm=confirm)
     if isinstance(result, Match):
@@ -1963,14 +1969,14 @@ def validate_create_name(
     exact-string lookup missed) and *entity_type* is truthy, falls through to
     :func:`_apply_similarity_resolution` instead of passing unconditionally.
     That helper is a no-op (returns normally, exactly today's behaviour) when
-    *entity_type* is empty (no type to scope a candidate pool by) or the
+    *client* is ``None``, when *entity_type* is empty (no type to scope a candidate pool by) or the
     index has no other page of that type. *client* (keyword-only, ``None``
     default) threads the same tier-2 LLM client the caller already built for
     :func:`tier2_classify` into the resolver's confirmation stage — with no
-    client, the resolver degrades to ``no_match`` (never a silent merge; see
+    client, the meaning-based check is skipped: without a confirmer it could
+    only answer ``no_match`` (never a silent merge; see
     :func:`athenaeum.entity_resolution.resolve_same_subject`'s docstring), so
-    a caller that does not pass one is unaffected beyond the (embedder-only)
-    candidate-generation cost.
+    a caller that does not pass one pays no embedding cost (athenaeum#4159).
     """
     if _BARE_ISSUE_REF_RE.match(name.strip()):
         raise CreateNameRejectedError(name, "bare issue-number-shaped name")
