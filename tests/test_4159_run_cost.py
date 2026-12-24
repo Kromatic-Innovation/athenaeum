@@ -10,7 +10,6 @@ write one warning per decision.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -73,13 +72,6 @@ def test_the_gate_embeds_page_names_only_when_a_match_could_be_confirmed(
 
 
 # -- the unwritable decision log ---------------------------------------------
-
-
-@pytest.fixture(autouse=True)
-def _fresh_counts() -> Iterator[None]:
-    authorization._UNLOGGED.clear()
-    yield
-    authorization._UNLOGGED.clear()
 
 
 def _append(cache: Path) -> dict[str, Any]:
