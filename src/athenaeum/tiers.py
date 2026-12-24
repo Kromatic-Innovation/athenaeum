@@ -5197,13 +5197,14 @@ def _merge_type_guidance_section(
     *,
     location: str | None = None,
 ) -> str:
-    """The ``{type_guidance_section}`` slot for the three merge builders (athenaeum#2590)."""
-    wiki = None if store is None else store.directory("wiki", location=location)
+    """The ``{type_guidance_section}`` slot for the three merge builders (athenaeum#2590).
+
+    *store* is the knowledge root the type guidance is read from, for its default
+    wiki and for a surface's wiki alike (athenaeum#3919); *location* is accepted for
+    the callers that name the wiki and is not read.
+    """
     return render_type_guidance_section(
-        target_type,
-        resolve_type_guidance(
-            storage.as_store(wiki.parent) if wiki else None, target_type
-        ).guidance,
+        target_type, resolve_type_guidance(store, target_type).guidance
     )
 
 
@@ -7282,7 +7283,8 @@ def _perform_oversize_log_demote(
 
     Returns the destination :class:`~pathlib.Path` on success. Returns
     ``None`` -- *existing_path* left completely untouched -- when
-    ``librarian.preserved_log_dir`` is not configured, or when the move
+    ``librarian.preserved_log_dir`` is not configured, when *store* is over a
+    bare wiki folder rather than a knowledge root (athenaeum#3919), or when the move
     itself could not be made (mirrors :func:`~athenaeum.rules.preserve_raw_file`'s
     own ``None`` contract exactly); the caller falls back to the
     ``review`` disposition in either case.
@@ -7301,8 +7303,19 @@ def _perform_oversize_log_demote(
     ``uid``/``name`` frontmatter (not the shape of this issue's five named
     pages) still demotes, just without a record -- there is no name to guard.
     """
-    wiki = store.directory("wiki", location=location)
     from athenaeum.rules import preserve_raw_file
+
+    # athenaeum#3919: the move and the contact-record settle run against *store* as
+    # the knowledge root. A store over a bare wiki folder (its wiki is its own root)
+    # is not one, so the page is left where it is and the caller falls back to review.
+    if store.directory("wiki") == store.directory():
+        log.warning(
+            "oversize-page-gate: log_demote requested for %s but the store is over "
+            "a bare wiki folder, not a knowledge root (open the knowledge root's "
+            "store with storage.facade_for) -- falling back to review, page untouched",
+            existing_path.name,
+        )
+        return None
 
     preserved_dir = resolve_preserved_log_dir(config)
     if preserved_dir is None:
@@ -7330,9 +7343,8 @@ def _perform_oversize_log_demote(
         else ()
     )
 
-    knowledge_root = wiki.parent
     dest = preserve_raw_file(
-        storage.as_store(knowledge_root),
+        store,
         existing_path,
         preserved_dir=preserved_dir,
         source="oversize-wiki-pages",
@@ -7356,7 +7368,7 @@ def _perform_oversize_log_demote(
     # merge target, so there is never a successor.
     if uid:
         settle_removed_uid_records_after_removal(
-            storage.as_store(knowledge_root),
+            store,
             uid,
             successor_uid=None,
             reason=REASON_PAGE_REMOVED,

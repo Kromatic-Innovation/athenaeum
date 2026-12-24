@@ -883,6 +883,31 @@ class TestLogDemoteRetiredNameGuard:
         assert target.read_text() == before
         assert not (wiki / "_retired_names.yaml").exists()
 
+    def test_demote_leaves_the_page_on_a_bare_wiki_store(
+        self, tmp_path_factory: pytest.TempPathFactory
+    ) -> None:
+        """athenaeum#3919: the demote moves the page and settles its contact record
+        against the given store as the knowledge root. A store over a bare wiki folder
+        (a wiki path resolved while no store owned it) is not one, so the page stays
+        where it is and the caller falls back to review."""
+        from athenaeum.storage import resolve_store_arg
+
+        base = tmp_path_factory.mktemp("bare")
+        wiki = base / "wiki"
+        target = _make_person_fixture_page(wiki)
+        before = target.read_text()
+        bare = resolve_store_arg(wiki, "wiki_root").store
+        assert bare.directory("wiki") == bare.directory() == wiki
+        config = {"librarian": {"preserved_log_dir": "logs"}}
+
+        dest = _perform_oversize_log_demote(target, bare, config)
+
+        assert dest is None
+        assert target.read_text() == before
+        assert not (wiki / "logs").exists()
+        assert not (base / "logs").exists()
+        assert not (wiki / "_retired_names.yaml").exists()
+
     def test_demote_with_no_uid_or_name_frontmatter_still_moves_unguarded(
         self, tmp_path: Path
     ) -> None:
