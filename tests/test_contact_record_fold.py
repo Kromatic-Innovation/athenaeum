@@ -739,6 +739,65 @@ class TestMergePathsCallTheHook:
         assert suspect_meta["shadow"] is False
         assert suspect_meta["value"] == "noreply@example.org"
 
+    def test_dedupe_persons_attribution_reads_through_the_merge_store(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """athenaeum#3919: the attribution context is built over the store the merge
+        runs on, not a store re-derived from the wiki folder's parent."""
+        wiki = tmp_path / "wiki"
+        root = tmp_path / "excluded"
+        canon_page = _page(wiki, f"{CANON}-casey-lee.md", CANON, "Casey Lee")
+        absorbed_page = _page(wiki, f"{ABSORBED}-casey-lee.md", ABSORBED, "Casey Lee")
+        _record(root, f"{CANON}-casey-lee.md", CANON, emails=["casey@example.org"])
+        _record(root, f"{ABSORBED}-casey-lee.md", ABSORBED, emails=["cl@example.org"])
+        pair = DuplicatePair(
+            canonical_uid=CANON,
+            canonical_path=str(canon_page),
+            absorbed_uid=ABSORBED,
+            absorbed_path=str(absorbed_page),
+            match_signal="name_exact",
+        )
+        store = _wiki_store(wiki)
+        seen: list[Any] = []
+        real = pii_attribution.build_attribution_context
+
+        def _spy(arg: Any, *a: Any, **kw: Any) -> Any:
+            seen.append(arg)
+            return real(arg, *a, **kw)
+
+        monkeypatch.setattr(pii_attribution, "build_attribution_context", _spy)
+
+        report = merge_duplicate_persons([pair], apply=True, store=store, contacts_root=root)
+
+        assert report.merged == 1
+        assert len(seen) == 1
+        assert seen[0] is store
+
+    def test_dedupe_persons_apply_with_contacts_root_and_no_store_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        """athenaeum#3919: an applied fold with no store has no store for the
+        attribution seam, so it is refused before any page or record changes."""
+        wiki = tmp_path / "wiki"
+        root = tmp_path / "excluded"
+        canon_page = _page(wiki, f"{CANON}-casey-lee.md", CANON, "Casey Lee")
+        absorbed_page = _page(wiki, f"{ABSORBED}-casey-lee.md", ABSORBED, "Casey Lee")
+        canon = _record(root, f"{CANON}-casey-lee.md", CANON, emails=["casey@example.org"])
+        absorbed = _record(root, f"{ABSORBED}-casey-lee.md", ABSORBED, emails=["cl@example.org"])
+        pair = DuplicatePair(
+            canonical_uid=CANON,
+            canonical_path=str(canon_page),
+            absorbed_uid=ABSORBED,
+            absorbed_path=str(absorbed_page),
+            match_signal="name_exact",
+        )
+        before = {p: p.read_bytes() for p in (canon_page, absorbed_page, canon, absorbed)}
+
+        with pytest.raises(TypeError, match="needs store="):
+            merge_duplicate_persons([pair], apply=True, contacts_root=root)
+
+        assert {p: p.read_bytes() for p in before} == before
+
     def test_dedupe_persons_dry_run_writes_no_attribution_artifacts(
         self, tmp_path: Path
     ) -> None:

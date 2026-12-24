@@ -1515,7 +1515,14 @@ def _evidence_for_read(raw: Any, has_fingerprint: bool) -> Any:
 # ---------------------------------------------------------------------------
 
 
-def _apply_question_answer(pending_path: Path, answer: DecisionAnswer) -> DecisionAnswerOutcome:
+def _apply_question_answer(
+    pending_path: Path, answer: DecisionAnswer, *, store: StorageFacade
+) -> DecisionAnswerOutcome:
+    """Apply a ``question`` answer to the block in *pending_path*.
+
+    *store* is the store whose wiki holds *pending_path* (athenaeum#3919); the
+    short-name applier reads and renames pages through it.
+    """
     from athenaeum.answers import parse_pending_questions, resolve_by_id
     from athenaeum.decision_framing import match_widen_candidate, widen_candidates
 
@@ -1550,7 +1557,7 @@ def _apply_question_answer(pending_path: Path, answer: DecisionAnswer) -> Decisi
     # so a refusal (unknown uid, rename error) leaves the item genuinely
     # open rather than half-resolved.
     if matched_pq is not None and matched_pq.conflict_type == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
-        return _apply_short_name_escalated_answer(pending_path, matched_pq, answer)
+        return _apply_short_name_escalated_answer(pending_path, matched_pq, answer, store=store)
 
     result = resolve_by_id(pending_path, answer.decision_id, answer.verdict)
     if result["ok"]:
@@ -1620,6 +1627,8 @@ def _apply_short_name_escalated_answer(
     pending_path: Path,
     pq: "PendingQuestion",
     answer: DecisionAnswer,
+    *,
+    store: StorageFacade,
 ) -> DecisionAnswerOutcome:
     """Apply an answer to a ``short_name_escalated`` notice (issue athenaeum#2526).
 
@@ -1642,7 +1651,10 @@ def _apply_short_name_escalated_answer(
     from athenaeum.answers import resolve_by_id
     from athenaeum.entity_rename import apply_rename, build_rename_preview, resolve_rename_target
 
-    wiki_store = storage.resolve_store_arg(pending_path.parent, "wiki_root").store
+    # athenaeum#3919: the store whose wiki holds *pending_path*, handed in by the caller
+    # (``pending_path`` is ``store.directory("wiki", location=...)`` there). The path
+    # form resolved that folder back to the same live store.
+    wiki_store = store
     target_uid = answer.verdict.strip()
     if target_uid.lower() == DISMISS_VERDICT:
         # Issue athenaeum#3556: out of scope. Archive the parked observation
@@ -4000,7 +4012,7 @@ def _apply_loaded_answer(
     )
 
     if answer.decision_type == "question":
-        outcome = _apply_question_answer(pending_questions_path, answer)
+        outcome = _apply_question_answer(pending_questions_path, answer, store=store)
     elif answer.decision_type == "merge":
         outcome = _apply_merge_answer(
             pending_merges_path, store, answer, config=config, lock=lock, location=location

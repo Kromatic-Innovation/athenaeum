@@ -1094,8 +1094,18 @@ def merge_duplicate_persons(
     :func:`athenaeum.pii.contacts_surface_root`) folds each absorbed uid's
     excluded contact record onto the canonical uid's record and retires it,
     in the same run — see :mod:`athenaeum.contact_record_fold`. ``None`` (the
-    default) leaves the contacts surface untouched.
+    default) leaves the contacts surface untouched. An applied fold needs *store*: the
+    attribution seam the fold runs reads through it, and a store-less apply with
+    ``contacts_root`` raises :class:`TypeError` before any write (athenaeum#3919).
     """
+    if apply and store is None and contacts_root is not None:
+        # athenaeum#3919: the contact-record fold runs the attribution seam, which reads
+        # through a store; a merge with no store has none to give it. Refused before
+        # any write.
+        raise TypeError(
+            "merge_duplicate_persons(apply=True, contacts_root=...) needs store=: "
+            "the contact-record fold reads through the store the merge runs on"
+        )
     wiki_path = None if store is None else store.directory("wiki", location=location)
     gc_keys = tuple(google_contact_keys)
     si_keys = tuple(strong_identifier_keys)
@@ -1131,10 +1141,11 @@ def merge_duplicate_persons(
             if wiki_path is not None
             else None
         )
+        # athenaeum#3919: the attribution context reads through the store the merge
+        # runs on; a store-less merge has no store to hand it (refused above).
+        assert store is not None
         attribution_context = pii_attribution.build_attribution_context(
-            storage.as_store(
-                wiki_path.parent if wiki_path is not None else Path(contacts_root).parent
-            ),
+            store,
             None,
             excluded_index=contact_index,
             entity_index=entity_index,
