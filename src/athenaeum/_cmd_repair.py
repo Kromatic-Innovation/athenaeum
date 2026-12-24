@@ -119,6 +119,13 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
         "included in --all.",
     )
     repair_mode.add_argument(
+        "--stacked-frontmatter",
+        action="store_true",
+        help="Merge an `aliases:`-only block stacked on top of a page's own frontmatter "
+        "(left by folding a page with no body) back into it. Other stacked shapes are "
+        "reported, never touched. Not included in --all.",
+    )
+    repair_mode.add_argument(
         "--trailing-prose",
         action="store_true",
         help="Move prose that sits after a page's footnote definitions up above them, in order and "
@@ -289,7 +296,11 @@ def cmd_repair(args: argparse.Namespace) -> int:
     if getattr(args, "fold_targets", False):
         return _cmd_repair_fold_targets(args)
 
-    if getattr(args, "tombstone_status", False) or getattr(args, "tombstone_pairs", False):
+    if (
+        getattr(args, "tombstone_status", False)
+        or getattr(args, "tombstone_pairs", False)
+        or getattr(args, "stacked_frontmatter", False)
+    ):
         return _cmd_repair_tombstones(args)
 
     wiki_root = local.probe((args.wiki_root or Path("~/knowledge/wiki")).expanduser()).resolved
@@ -637,7 +648,11 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
     Exit codes: 0 clean (or ``--apply`` succeeded), 1 errors, 2 dry-run found
     work it WOULD do.
     """
-    from athenaeum.tombstone_repair import repair_tombstone_pairs, repair_tombstone_status
+    from athenaeum.tombstone_repair import (
+        repair_stacked_frontmatter,
+        repair_tombstone_pairs,
+        repair_tombstone_status,
+    )
 
     wiki_root = local.probe((args.wiki_root or Path("~/knowledge/wiki")).expanduser()).resolved
     if not local.probe(wiki_root).is_dir:
@@ -651,7 +666,18 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
     wiki, lock = opened
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
-        if getattr(args, "tombstone_status", False):
+        if getattr(args, "stacked_frontmatter", False):
+            report = repair_stacked_frontmatter(wiki, apply=args.apply)
+            print(f"=== repair stacked-frontmatter ({mode}) ===")
+            print(f"  pages_scanned: {report.pages_scanned}")
+            verb = "merged" if args.apply else "would_merge"
+            print(f"  {verb}: {len(report.unstacked)}")
+            print(f"  unresolved:    {len(report.unresolved)} (reported, never touched)")
+            for name in report.unstacked[:20]:
+                print(f"    {name}")
+            for _kind, files in report.unresolved[:20]:
+                print(f"  UNRESOLVED: {', '.join(files)}", file=sys.stderr)
+        elif getattr(args, "tombstone_status", False):
             report = repair_tombstone_status(wiki, apply=args.apply)
             print(f"=== repair tombstone-status ({mode}) ===")
             print(f"  pages_scanned: {report.pages_scanned}")

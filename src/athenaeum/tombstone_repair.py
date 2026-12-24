@@ -33,6 +33,7 @@ from athenaeum.models import (
     FOLDED_INTO_FIELD,
     TOMBSTONE_STATUS,
     TOMBSTONE_STATUSES,
+    has_stacked_frontmatter,
     is_tombstone,
     parse_frontmatter,
     render_frontmatter,
@@ -74,11 +75,13 @@ class TombstoneRepairReport:
     #: targets, or an unfamiliar shape): (uid, file names).
     unresolved: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
     ledger_records_updated: int = 0
+    #: Stacked mode: pages merged back into one block (or that would be).
+    unstacked: list[str] = field(default_factory=list)
     errors: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def actionable(self) -> int:
-        return len(self.status_changes) + len(self.removed)
+        return len(self.status_changes) + len(self.removed) + len(self.unstacked)
 
 
 def _names(view: DirView) -> list[str]:
@@ -147,6 +150,82 @@ def repair_tombstone_status(
                 report.errors.append((name, str(exc)))
                 break
             report.status_changes.append((name, old))
+            break
+    return report
+
+
+#: The only keys a fold ever stacked on top of a page (athenaeum#4151).
+_STACKED_KEYS = ("aliases", "merge_rejected_with")
+
+
+def _unstack(text: str) -> str | None:
+    """*text* with each stacked block merged into the one below it, or ``None`` when
+    the stack is not the shape a fold left."""
+    meta, body = parse_frontmatter(text)
+    carried: dict[str, list] = {}
+    while has_stacked_frontmatter(text):
+        if not meta or set(meta) - set(_STACKED_KEYS):
+            return None
+        for key, value in meta.items():
+            if not isinstance(value, list):
+                return None
+            carried.setdefault(key, []).extend(value)
+        text = body.lstrip()
+        meta, body = parse_frontmatter(text)
+    if not carried or not any(k in meta for k in ("uid", "type", "name")):
+        return None
+    merged = dict(meta)
+    for key, values in carried.items():
+        existing = merged.get(key)
+        items = list(existing) if isinstance(existing, list) else []
+        items += [v for v in values if v not in items]
+        merged[key] = items
+    return render_frontmatter(merged) + body
+
+
+def repair_stacked_frontmatter(
+    store: StorageFacade,
+    *,
+    apply: bool = False,
+) -> TombstoneRepairReport:
+    """Merge a stacked ``aliases:``-only block into the page's own block (athenaeum#4151)."""
+    report = TombstoneRepairReport()
+    wiki_path = store.directory("wiki")
+    view = dir_view(wiki_path)
+    if not view.present():
+        return report
+    for name in _names(view):
+        report.pages_scanned += 1
+        for attempt in range(_MAX_RETRIES):
+            try:
+                found = view.pages.meta(name)
+                raw = view.pages.read(name) if found is not None else None
+                if found is None or raw is None:
+                    break
+                text = raw.decode("utf-8")
+            except _READ_ERRORS as exc:
+                report.errors.append((name, str(exc)))
+                break
+            if not has_stacked_frontmatter(text):
+                break
+            fixed = _unstack(text)
+            if fixed is None:
+                report.unresolved.append(("stacked", (name,)))
+                break
+            if apply:
+                require_writable_paths([wiki_path / name], wiki_path.parent, op="repair")
+                try:
+                    view.pages.put(name, fixed.encode("utf-8"), expect=found.version)
+                except ConflictError as exc:
+                    if attempt == _MAX_RETRIES - 1:
+                        report.errors.append((name, str(exc)))
+                    continue
+                except _REFUSALS:
+                    raise
+                except OSError as exc:
+                    report.errors.append((name, str(exc)))
+                    break
+            report.unstacked.append(name)
             break
     return report
 
