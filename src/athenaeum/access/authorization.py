@@ -25,7 +25,7 @@ One check, in order
    block a row that cannot be written denies (``audit-unwritable``). A
    single-user install keeps today's answer when its log is unwritable, and a
    warning names the failure: no right it holds today depends on the log. The
-   warning is written once, then at intervals and at exit with a count.
+   warning is written once per process, and the count once at exit.
 
 An agent is a ``(person, host)`` pair (``docs/design/access.md``): it is known
 and active exactly when its person resolves. A client the principal registry
@@ -81,28 +81,24 @@ from athenaeum.storage import AuthzDecision as Decision
 
 _LOGGER = logging.getLogger(__name__)
 
-#: An unwritable decision log is warned about at the first decision it loses and
-#: then at every this-many-th, not once per decision (athenaeum#4159).
-UNLOGGED_WARNING_EVERY = 10_000
-
-#: Decisions not logged in this process, by ``(cache dir, failure)``.
+#: Decisions not logged in this process, by ``(cache dir, failure)``. Each key is
+#: warned about once and counted after that (athenaeum#4159, athenaeum#4160).
 _UNLOGGED: dict[tuple[str, str], int] = {}
 _UNLOGGED_LOCK = threading.Lock()
 
 
 def _warn_unlogged(cache_dir: Path | str | None, exc: AuditUnwritable) -> None:
-    """Count one decision the log could not take, and warn when it is due."""
+    """Count one decision the log could not take; warn at the first one only."""
     key = (str(cache_dir), str(exc))
     with _UNLOGGED_LOCK:
         count = _UNLOGGED[key] = _UNLOGGED.get(key, 0) + 1
     if count == 1:
         _LOGGER.warning(
-            "access decision not logged: %s (later decisions lost the same way "
-            "are counted, not warned one by one)",
+            "access decision not logged: %s. Run `athenaeum access log verify` to "
+            "check the log. Later decisions lost the same way are counted and "
+            "reported at exit.",
             exc,
         )
-    elif count % UNLOGGED_WARNING_EVERY == 0:
-        _LOGGER.warning("access decision not logged: %s (%d so far)", exc, count)
 
 
 def _report_unlogged() -> None:

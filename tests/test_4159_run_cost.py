@@ -162,28 +162,19 @@ def test_an_unwritable_log_warns_once_and_then_reports_the_count(
         # ``delete`` is a write, so a single-user install tries to log it.
         answers = [
             authz.check(RequestContext.system("cli"), "delete", DEFAULT_ADAPTER_NAME).allowed
-            for _ in range(25)
+            for _ in range(1000)
         ]
         unknown = authz.check(RequestContext.system("nobody"), "delete", DEFAULT_ADAPTER_NAME)
         first = [r.getMessage() for r in caplog.records]
         authorization._report_unlogged()
 
-    assert answers == [True] * 25  # today's answer stands
+    assert answers == [True] * 1000  # today's answer stands
     assert not unknown.allowed  # and so does today's refusal
     assert len(first) == 1 and "the tail was changed" in first[0]
-    assert "26 access decisions were not logged" in caplog.records[-1].getMessage()
+    assert "athenaeum access log verify" in first[0]
+    assert "1001 access decisions were not logged" in caplog.records[-1].getMessage()
     assert len(caplog.records) == 2
     assert (tmp_path / "access-decisions" / "main.jsonl").read_bytes() == before
-
-
-def test_a_long_run_repeats_the_warning_at_an_interval(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    monkeypatch.setattr(authorization, "UNLOGGED_WARNING_EVERY", 10)
-    with caplog.at_level("WARNING", logger=authorization.__name__):
-        for _ in range(25):
-            authorization._warn_unlogged(tmp_path, audit.AuditUnwritable("x"))
-    assert len(caplog.records) == 3  # the 1st, the 10th and the 20th
 
 
 def test_a_healthy_log_appends_every_decision_and_verifies(
