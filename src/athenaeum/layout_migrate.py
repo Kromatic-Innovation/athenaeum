@@ -174,18 +174,20 @@ def open_context(store: StorageFacade, cache_dir: Path | None = None) -> Migrate
     )
 
 
-def cache_dir_inside_store_message(store: StorageFacade) -> str | None:
-    """The one-line error when the cache dir lies inside the store, else ``None``.
+def cache_dir_inside_store_message(knowledge_dir: Path) -> str | None:
+    """The one-line error when the cache dir lies inside *knowledge_dir*, else ``None``.
 
     The machine-local ledgers a step reads live in the cache dir, and the storage
     layer refuses a machine-local kind inside a store (a raw ``LocalRefusal``
     traceback, athenaeum#3680). Both ``athenaeum run`` and ``athenaeum storage
     migrate`` check this first and exit :data:`EXIT_CONFIG_ERROR` with the line.
+    The check runs before a store is opened (opening one is what would fail), so it
+    takes the knowledge folder, not a store (athenaeum#3919).
     """
     from athenaeum.config import resolve_cache_dir
     from athenaeum.storage import local
 
-    root = store.directory()
+    root = Path(knowledge_dir)
     cache_dir = resolve_cache_dir()
     try:
         inside = local.is_within(cache_dir, root)
@@ -290,7 +292,8 @@ def refuse_if_migration_pending(store: StorageFacade) -> int | None:
     """
     if not registered_steps():
         return None
-    misplaced = cache_dir_inside_store_message(store)
+    root = store.directory()
+    misplaced = cache_dir_inside_store_message(root)
     if misplaced is not None:
         print(misplaced, file=sys.stderr)
         return EXIT_CONFIG_ERROR
@@ -306,7 +309,6 @@ def refuse_if_migration_pending(store: StorageFacade) -> int | None:
     if not pending.moves:
         return None
     names = ", ".join(step.name for step, _ in pending.steps)
-    root = store.directory()
     print(
         f"error: the store at {root} still holds data in a form this release "
         f"no longer reads ({pending.moves} location(s) to move: {names}). Run "

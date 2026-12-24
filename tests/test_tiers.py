@@ -6598,9 +6598,10 @@ def test_3899_schema_migrate_store_form(store: Any, tmp_path: Path) -> None:
 
 
 def test_3899_check_copy_destination_store_form(store: Any, tmp_path: Path) -> None:
-    _in.check_copy_destination(tmp_path.parent / "elsewhere", store)
+    # The check takes the knowledge folder, not a store (athenaeum#3919).
+    _in.check_copy_destination(tmp_path.parent / "elsewhere", store.directory())
     with pytest.raises(SystemExit):
-        _in.check_copy_destination(tmp_path / "my-templates", store)
+        _in.check_copy_destination(tmp_path / "my-templates", store.directory())
 
 
 def test_3899_retired_names_store_form(store: Any, tmp_path: Path) -> None:

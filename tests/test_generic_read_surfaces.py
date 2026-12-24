@@ -657,7 +657,8 @@ def _recall_args(knowledge: Path, query: str, **kwargs: object) -> argparse.Name
         path=knowledge,
         query=query,
         top_k=kwargs.get("top_k", 5),
-        cache_dir=knowledge / ".cache",
+        # Outside the knowledge root: recall refuses a cache dir inside it (athenaeum#3919).
+        cache_dir=knowledge.parent / f"{knowledge.name}-cache",
         backend="keyword",
         as_of=None,
         include_sensitive=kwargs.get("include_sensitive", kwargs.get("with_pii", False)),
