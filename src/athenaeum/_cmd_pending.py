@@ -25,8 +25,11 @@ import argparse
 import logging
 import re
 import sys
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal, TextIO
 
 from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
@@ -140,12 +143,44 @@ def _read_page_text(path: Path) -> str:
     return raw.decode("utf-8")
 
 
+def _page_names_by_id(view: Any) -> dict[str, str]:
+    """``{page id: file name}`` of the wiki; the first name in path order wins."""
+    from athenaeum.verdicts import page_id_for_path
+
+    names = sorted(
+        (m.key.name for m in view.pages.list(hidden=True)),
+        key=lambda n: Path(n).parts,
+    )
+    found: dict[str, str] = {}
+    for name in names:
+        found.setdefault(page_id_for_path(Path(name)), name)
+    return found
+
+
+class _FoldPageLookup:
+    """The page listing the fold questions of one pass share (athenaeum#4184).
+
+    A fold adds no page and removes none (the source stays as a stub), so one
+    listing, taken at the first fold question, serves the pass. One lookup
+    serves one wiki.
+    """
+
+    def __init__(self) -> None:
+        self._names: dict[str, str] | None = None
+
+    def name_of(self, view: Any, page_id: str) -> str | None:
+        if self._names is None:
+            self._names = _page_names_by_id(view)
+        return self._names.get(page_id)
+
+
 def _resolve_fold_question(
     pq: "PendingQuestion",
     store: storage.StorageFacade | None = None,
     *,
     config: dict | None,
     location: str | None = None,
+    pages: _FoldPageLookup | None = None,
 ) -> tuple[str, str]:
     """Approve or reject one answered fold question (issue athenaeum#2518).
 
@@ -217,7 +252,6 @@ def _resolve_fold_question(
         write_pending_merge,
     )
     from athenaeum.prior_rulings import rejection_still_binds
-    from athenaeum.verdicts import page_id_for_path
 
     def _retire_refused_fold_proposal(
         merges_path: Path,
@@ -298,19 +332,10 @@ def _resolve_fold_question(
             return "held", f"malformed fold pair key: {pq.source!r}"
         id_a, id_b = ids
 
-        def _find_page(page_id: str) -> Path | None:
-            names = sorted(
-                (m.key.name for m in storage.dir_view(wiki_dir).pages.list(hidden=True)),
-                key=lambda n: Path(n).parts,
-            )
-            for name in names:
-                candidate = wiki_dir / name
-                if page_id_for_path(candidate) == page_id:
-                    return candidate
-            return None
-
-        path_a = _find_page(id_a)
-        path_b = _find_page(id_b)
+        lookup = pages or _FoldPageLookup()
+        listing = storage.dir_view(wiki_dir)
+        names = [lookup.name_of(listing, i) for i in (id_a, id_b)]
+        path_a, path_b = (None if n is None else wiki_dir / n for n in names)
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b
             return "held", f"fold page {missing!r} not found under {wiki_dir}"
@@ -479,6 +504,73 @@ def _resolve_fold_question(
         return "held", f"unexpected error resolving fold question: {exc}"
 
 
+#: Longest gap between two progress lines is this plus one poll.
+_PROGRESS_INTERVAL_SECONDS = 45.0
+_PROGRESS_POLL_SECONDS = 5.0
+
+
+class _PassProgress:
+    """Phase timing and a heartbeat line for ``ingest-answers`` (athenaeum#4184).
+
+    The line comes from a thread, so a single slow step (an index build, a
+    model call) does not silence it. It goes to stderr; stdout is unchanged.
+    """
+
+    def __init__(
+        self,
+        stream: TextIO,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        wait: Callable[[float], bool] | None = None,
+    ) -> None:
+        self._stream = stream
+        self._clock = clock
+        self._stopped = threading.Event()
+        self._wait = wait or self._stopped.wait
+        self._thread: threading.Thread | None = None
+        self._started_at = self._last_line = clock()
+        self._phases: list[tuple[str, float]] = []
+        #: ``(done, total)`` blocks of the current phase, when it counts them.
+        self.blocks: Callable[[], tuple[int, int]] | None = None
+
+    def phase(self, name: str) -> None:
+        self._phases.append((name, self._clock()))
+
+    def tick(self) -> None:
+        """Print one line when the last is older than the interval."""
+        now = self._clock()
+        if now - self._last_line < _PROGRESS_INTERVAL_SECONDS or not self._phases:
+            return
+        self._last_line = now
+        line = f"ingest-answers: still working on {self._phases[-1][0]}"
+        done, total = self.blocks() if self.blocks else (0, 0)
+        if total:
+            line += f", {done} of {total} block(s) done"
+        line += f", {now - self._started_at:.0f}s elapsed"
+        print(line, file=self._stream, flush=True)
+
+    def _run(self) -> None:
+        while not self._wait(_PROGRESS_POLL_SECONDS):
+            self.tick()
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stopped.set()
+        if self._thread is not None:
+            self._thread.join(timeout=_PROGRESS_POLL_SECONDS)
+
+    def timing_line(self) -> str:
+        """How long each phase took, each ending where the next began."""
+        now = self._clock()
+        ends = [start for _, start in self._phases[1:]] + [now]
+        parts = [f"{name} {end - start:.1f}s" for (name, start), end in zip(self._phases, ends)]
+        parts.append(f"total {now - self._started_at:.1f}s")
+        return "Timing: " + ", ".join(parts) + "."
+
+
 def cmd_ingest_answers(args: argparse.Namespace) -> int:
     """Ingest answered blocks from `_pending_questions.md` as raw intake.
 
@@ -611,7 +703,11 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     lock = _acquire_or_exit(store, args, cfg)  # issue athenaeum#309
     if isinstance(lock, int):
         return lock
+    progress = _PassProgress(sys.stderr)  # athenaeum#4184
+    if not quiet:
+        progress.start()
     try:
+        progress.phase("decision answers")
         # Issue athenaeum#908: apply pending decision-answer files FIRST, in the same
         # locked tick. For a `question` answer this only flips the checkbox;
         # the ingest_answers() pass right below completes the
@@ -636,6 +732,9 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         if quiet:
             answers_logger.setLevel(logging.ERROR)
         report = IngestAnswersReport()  # issue athenaeum#1804
+        progress.blocks = lambda: (report.blocks_done, report.blocks_total)
+        progress.phase("answered questions")
+        fold_pages = _FoldPageLookup()
         try:
             count = ingest_answers(
                 pending_path,
@@ -648,7 +747,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
                 # see `_resolve_fold_question`'s docstring for why this
                 # module, not `athenaeum.answers`, owns that function.
                 fold_applier=lambda pq: _resolve_fold_question(
-                    pq, store, config=cfg
+                    pq, store, config=cfg, pages=fold_pages
                 ),
             )
         finally:
@@ -661,7 +760,9 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         )
         return 2
     finally:
+        progress.stop()
         lock.release()
+    timing = progress.timing_line()
 
     if decision_report.applied or decision_report.skipped:
         # Issue athenaeum#2069: the per-item ``error_code`` (``fold_narrows_coordinate``,
@@ -749,6 +850,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
             "off-corpus recall and no off-corpus surface is configured "
             "(set off_corpus.enabled and off_corpus.adapter)."
         )
+    print(timing)
     return 0
 
 
