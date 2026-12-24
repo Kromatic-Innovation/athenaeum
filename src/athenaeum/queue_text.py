@@ -54,6 +54,25 @@ def _with(item: dict[str, Any], text: dict[str, str], label: str) -> dict[str, A
     return {**item, "untrusted_text": text, "source_label": label}
 
 
+def _recommendation_texts(recommendation: Any) -> dict[str, str]:
+    """A recommendation's free text: a researcher wrote it from page text (athenaeum#4155)."""
+    if not isinstance(recommendation, Mapping):
+        return {}
+    out = {
+        f"presentation_recommendation_{key}": value
+        for key, value in _texts(recommendation, ("value", "rationale")).items()
+    }
+    evidence = recommendation.get("evidence")
+    quotes = [
+        e["quote"]
+        for e in (evidence if isinstance(evidence, list) else [])
+        if isinstance(e, Mapping) and isinstance(e.get("quote"), str)
+    ]
+    if quotes:
+        out["presentation_recommendation_quotes"] = "\n".join(quotes)
+    return out
+
+
 def mark_question_items(items: list[dict]) -> list[dict]:
     """Add ``untrusted_text`` and ``source_label`` to each pending-question item."""
     return [
@@ -77,6 +96,7 @@ def mark_decision_items(envelope: dict) -> dict:
         if isinstance(presentation, dict):
             for key, value in _texts(presentation, ("context",)).items():
                 text[f"presentation_{key}"] = value
+            text.update(_recommendation_texts(presentation.get("recommendation")))
         origin = payload.get("source") or payload.get("batch_ref") or payload.get("sources")
         out.append(_with(item, text, _label(origin, str(item.get("type") or "decision"))))
     return {**envelope, "items": out}

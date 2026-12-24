@@ -126,6 +126,13 @@ def _format_block(decision: dict) -> str:
             lines.append("  proposal:")
             for p_line in proposal.splitlines():
                 lines.append(f"    {p_line}")
+    recommendation = (decision.get("presentation") or {}).get("recommendation")
+    if isinstance(recommendation, dict) and recommendation.get("confidence"):
+        lines.append(
+            f"  recommendation: {recommendation.get('value', '')} "
+            f"({recommendation['confidence']} confidence)"
+        )
+        lines.append(f"    {recommendation.get('rationale', '')}")
     return "\n".join(lines)
 
 

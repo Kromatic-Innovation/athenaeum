@@ -58,7 +58,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         f"triage pass: {report.authority_prepared} prepared for human "
         f"(authority), {report.competence_absorbed} absorbed, "
         f"{report.competence_escalated} escalated to human (competence), "
-        f"{report.refused} refused"
+        f"{report.refused} refused, {report.competence_recommended} recommended, "
+        f"{report.competence_failed} failed, {report.competence_skipped} awaiting ingest"
         + (" [dry-run]" if args.dry_run else "")
     )
     if not args.dry_run and report.competence_absorbed:
@@ -131,7 +132,7 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
         help=(
             "Walk the pending-decisions queue once: prepare authority "
             "items for the human, submit whatever the default researcher "
-            "resolves for a competence question item."
+            "resolves, and store what a researcher only recommends."
         ),
     )
     run_p.add_argument(
@@ -148,7 +149,7 @@ def add_triage_subparser(subparsers: argparse._SubParsersAction) -> None:
     run_p.add_argument(
         "--dry-run",
         action="store_true",
-        help="Report what would be absorbed without submitting or sampling anything.",
+        help="Report what would happen without submitting, sampling or storing anything.",
     )
     run_p.set_defaults(func=_cmd_run)
 

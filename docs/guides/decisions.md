@@ -83,6 +83,25 @@ two legacy sidecar files, with every id and disposition carried over unchanged â
 useful for anything that wants to read the whole queue in one shape without
 re-deriving it from two different file formats.
 
+## Recommendations from the triage lane
+
+`athenaeum triage run` walks the queue once. Besides answering an item or
+leaving it to you, a researcher plugged into it may **recommend** an answer to a
+`merge`, `question` or `coordinate` item: a value, a confidence band (`high`,
+`medium` or `low`), a rationale and quotes from the pages it read. A
+recommendation is never submitted; you still answer the item. The researcher
+that ships recommends nothing.
+
+- `decisions list` and `decisions review` show it, and the digest offers items
+  with no recommendation or a `low` one first.
+- Storing one changes the item's fingerprint, so list the item again before
+  answering it.
+- It is withdrawn on the next `triage run` after a page it rests on changes.
+- Quotes copy page text into `wiki/_decision_presentations.jsonl` and
+  `wiki/_triage_recommendations.jsonl`. Erasing a page clears them from both at
+  once; a page removed any other way is cleared on the next `triage run`.
+  History already committed to git is not rewritten.
+
 ## I want to answer a contradiction question
 
 When the resolver can't settle an ambiguity or a principled contradiction,

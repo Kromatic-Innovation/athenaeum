@@ -131,6 +131,7 @@ from athenaeum.storage import (
     local,
     repository,
 )
+from athenaeum.triage_recommendations import purge_page_recommendations
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -1387,7 +1388,13 @@ def erase_pages_and_commit(root: Path, pages: Collection[tuple[Path, str]]) -> s
         erase_file(path)  # no undo copy, and none filed earlier survives (athenaeum#3790)
     message = "athenaeum: erasure\n\n" + "\n".join(lines) + "\n"
     repo = repository(root)
-    return None if repo is None else repo.commit_paths(paths, message)
+    sha = None if repo is None else repo.commit_paths(paths, message)
+    # Triage recommendations quote page text into two sidecars (athenaeum#4155).
+    for wiki_dir in {Path(root) / "wiki", *(path.parent for path in paths)}:
+        purge_page_recommendations(
+            wiki_dir, files=[p.name for p in paths], uids=[uid for _, uid in pages]
+        )
+    return sha
 
 
 __all__ = [

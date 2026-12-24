@@ -37,8 +37,19 @@ walks every pending item and, for each one, does exactly one of two things —
    was; the next ``athenaeum ingest-answers`` tick and the budget ledger
    (:mod:`athenaeum.decision_budget`) do not even know triage looked at it.
 
-**Why only `question`/`coordinate`, and why the shipped researcher only
-ever resolves the latter.** ``merge`` and ``audit`` are also
+**The third outcome: a recommendation (athenaeum#4155).** A researcher may
+also return a :class:`TriageRecommendation`: a suggested answer with a
+confidence band, a rationale, quotes and the pages it rests on. Nothing is
+submitted. It is stored in the item's presentation (so ``decisions list`` and
+``decisions review`` show it) and appended to
+``_triage_recommendations.jsonl``; see :mod:`athenaeum.triage_recommendations`.
+It is written once per item state and basis page content, is withdrawn on the
+next pass when a basis page changes, and is skipped while an unapplied answer
+is on disk, because storing it changes the item's fingerprint. ``merge`` items
+may be recommended on (:data:`RECOMMENDABLE`) but never answered.
+
+**Why only `question`/`coordinate` are answered, and why the shipped
+researcher only ever resolves the latter.** ``merge`` and ``audit`` are also
 competence-routed and answerable, but both are deliberately EXCLUDED from
 absorption:
 
@@ -230,6 +241,7 @@ around.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
@@ -238,11 +250,17 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from athenaeum import storage
 from athenaeum.calibration import sample_triage_decision
-from athenaeum.config import resolve_dimensions
+from athenaeum.clock import now_iso
+from athenaeum.config import (
+    resolve_decisions_max_item_context_tokens,
+    resolve_decisions_max_sources_per_merge,
+    resolve_dimensions,
+)
 from athenaeum.decision_answers import (
     AnswerRecordInvalid,
     CoordinateAnswerRefused,
     _find_page_path_by_id,
+    check_pending_conflicts,
     surface_channel,
     write_decision_answer,
 )
@@ -253,11 +271,26 @@ from athenaeum.decision_framing import (
     answerable_as,
     response_schema_for_item,
     routing_for,
+    template_presentation,
     validate_answer,
 )
+from athenaeum.decision_presentations import load_presentations, save_presentations
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.dimensions import coordinate_value
 from athenaeum.models import parse_frontmatter
+from athenaeum.triage_recommendations import (
+    CONFIDENCE_BANDS,
+    MAX_EVIDENCE,
+    MAX_QUOTE_CHARS,
+    MAX_RATIONALE_CHARS,
+    TriageEvidence,
+    TriageRecommendation,
+    append_recommendation,
+    basis_of,
+    bounded,
+    purge_page_recommendations,
+    read_recommendations,
+)
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -282,6 +315,11 @@ TRIAGE_ANSWERER_ID = "athenaeum-triage"
 #: sample by construction.
 RESEARCHABLE_DECISION_TYPES: frozenset[str] = frozenset({"question", "coordinate"})
 
+#: Decision ``type``s a researcher may RECOMMEND on. A recommendation is never
+#: submitted, so this adds ``merge`` without widening
+#: :data:`RESEARCHABLE_DECISION_TYPES`, the set that may be answered.
+RECOMMENDABLE: frozenset[str] = RESEARCHABLE_DECISION_TYPES | {"merge"}
+
 #: Decision types whose submitted ``verdict`` is a machine-readable
 #: payload the applier parses (and therefore must NOT have text appended
 #: to it — see :func:`_verdict_text_for_submission`).
@@ -293,6 +331,10 @@ ACTION_ABSORBED = "absorbed"  # competence item, researcher resolved, submitted
 ACTION_ABSORBED_DRY_RUN = "absorbed-dry-run"  # as above, but dry_run=True
 ACTION_ESCALATED = "escalated"  # competence item, no researcher resolved it
 ACTION_REFUSED = "refused"  # researcher resolved it, but submission was refused
+ACTION_RECOMMENDED = "recommended"  # a recommendation is stored; nothing answered
+ACTION_RECOMMENDED_DRY_RUN = "recommended-dry-run"  # as above, but dry_run=True
+ACTION_FAILED = "failed"  # the researcher raised, or its result was unusable
+ACTION_SKIPPED = "skipped"  # an unapplied answer is already on disk
 
 
 @dataclass(frozen=True)
@@ -327,13 +369,14 @@ class TriageResearcher(Protocol):
     (or ``None``), forwarded so a researcher can resolve its own config knobs (e.g. the separator
     dimension registry) the same way the rest of the pipeline does.
     Returning ``None`` means "this item needs a human" — the ONLY refusal
-    signal; raising is a bug, not a decline (:func:`run_triage` does not
-    catch researcher exceptions).
+    signal. Returning a :class:`TriageRecommendation` suggests an answer
+    without giving it. Raising is a bug, not a decline: :func:`run_triage`
+    counts it as :data:`ACTION_FAILED` and carries on with the next item.
     """
 
     def __call__(
         self, item: dict[str, Any], store: StorageFacade, *, config: dict[str, Any] | None = None
-    ) -> TriageResolution | None: ...
+    ) -> TriageResolution | TriageRecommendation | None: ...
 
 
 def coordinate_request_researcher(
@@ -669,6 +712,22 @@ class TriageReport:
         return sum(1 for o in self.outcomes if o.action == ACTION_REFUSED)
 
     @property
+    def competence_recommended(self) -> int:
+        return sum(
+            1
+            for o in self.outcomes
+            if o.action in (ACTION_RECOMMENDED, ACTION_RECOMMENDED_DRY_RUN)
+        )
+
+    @property
+    def competence_failed(self) -> int:
+        return sum(1 for o in self.outcomes if o.action == ACTION_FAILED)
+
+    @property
+    def competence_skipped(self) -> int:
+        return sum(1 for o in self.outcomes if o.action == ACTION_SKIPPED)
+
+    @property
     def category_total(self) -> int:
         """Sum of every reported category — must always equal ``len(outcomes)``.
 
@@ -683,6 +742,9 @@ class TriageReport:
             + self.competence_absorbed
             + self.competence_escalated
             + self.refused
+            + self.competence_recommended
+            + self.competence_failed
+            + self.competence_skipped
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -692,6 +754,9 @@ class TriageReport:
             "competence_absorbed": self.competence_absorbed,
             "competence_escalated": self.competence_escalated,
             "refused": self.refused,
+            "competence_recommended": self.competence_recommended,
+            "competence_failed": self.competence_failed,
+            "competence_skipped": self.competence_skipped,
             "total": len(self.outcomes),
             "outcomes": [
                 {
@@ -710,6 +775,159 @@ class TriageReport:
         }
 
 
+def _page_basis(store: StorageFacade, page_id: str) -> dict[str, str] | None:
+    """What identifies one basis page as it is now; ``None`` when there is no such page."""
+    path = _find_page_path_by_id(store, page_id)
+    if path is None:
+        return None
+    raw = storage.dir_view(path.parent).pages.read(path.name)
+    if raw is None:
+        return None
+    meta, _ = parse_frontmatter(raw.decode("utf-8"))
+    uid = meta.get("uid") if isinstance(meta, dict) else None
+    return {
+        "page": page_id,
+        "file": path.name,
+        "uid": str(uid or ""),
+        "hash": "sha256:" + hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def _basis_is_current(store: StorageFacade, recommendation: dict[str, Any]) -> bool:
+    basis = basis_of(recommendation)
+    return bool(basis) and all(_page_basis(store, b.get("page", "")) == b for b in basis)
+
+
+def _recommendation_record(
+    item: dict[str, Any], store: StorageFacade, result: TriageRecommendation
+) -> dict[str, Any]:
+    """Validate *result* against *item* and bound its page text; raise when unusable."""
+    value = bounded(result.value, MAX_RATIONALE_CHARS)
+    if not value:
+        raise ValueError("recommendation has no value")
+    options = (response_schema_for_item(item)["properties"].get("verdict") or {}).get("enum")
+    if options and value not in options:
+        raise ValueError(f"recommended value is not one of the offered {options!r}")
+    if result.confidence not in CONFIDENCE_BANDS:
+        raise ValueError(f"confidence must be one of {CONFIDENCE_BANDS!r}")
+    if not result.basis:
+        raise ValueError("recommendation names no basis page")
+    if not {e.page for e in result.evidence} <= set(result.basis):
+        raise ValueError("evidence quotes a page the basis does not name")
+    basis = []
+    for page_id in result.basis:
+        entry = _page_basis(store, page_id)
+        if entry is None:
+            raise ValueError("a basis page could not be found")
+        basis.append(entry)
+    return {
+        "value": value,
+        "confidence": result.confidence,
+        "rationale": bounded(result.rationale, MAX_RATIONALE_CHARS),
+        "evidence": [
+            {"page": e.page, "quote": bounded(e.quote, MAX_QUOTE_CHARS)}
+            for e in result.evidence[:MAX_EVIDENCE]
+        ],
+        "basis": basis,
+        "ref": result.ref,
+    }
+
+
+def _has_unapplied_answer(store: StorageFacade, decision_id: str, decision_type: str) -> bool:
+    try:
+        conflicts = check_pending_conflicts(
+            store,
+            decision_id=decision_id,
+            decision_type=answerable_as(decision_type) or decision_type,
+        )
+    except storage.AccessDenied:
+        raise
+    except Exception as exc:  # noqa: BLE001 - unknown means leave the item alone
+        log.warning(
+            "triage: cannot tell whether %s is answered (%s): %s",
+            decision_id,
+            type(exc).__name__,
+            exc,
+        )
+        return True
+    return bool(conflicts)
+
+
+def _set_recommendation(
+    store: StorageFacade, decision_id: str, recommendation: dict[str, Any] | None
+) -> bool:
+    """Put *recommendation* on the stored presentation of *decision_id*.
+
+    Starts from the STORED record, never the listed item: framing has already
+    saved it at the digest every reader matches on. ``False`` when there is no
+    record or the write failed.
+    """
+    stored = load_presentations(store)
+    record = stored.get(decision_id)
+    if record is None:
+        return False
+    presentation = {**record["presentation"], "recommendation": recommendation}
+    update = {"state_digest": record["state_digest"], "presentation": presentation}
+    return save_presentations(
+        store, stored, {decision_id: update}, prune=False, live_ids=set()
+    )
+
+
+def _cached_recommendation(
+    store: StorageFacade, decision_id: str, state_digest: str
+) -> dict[str, Any] | None:
+    """The newest ledger recommendation for this item state, if its pages are unchanged."""
+    for row in reversed(read_recommendations(store.directory("wiki"))):
+        if row["id"] == decision_id and row.get("state_digest") == state_digest:
+            if row.get("erased") or not _basis_is_current(store, row):
+                return None
+            return {
+                key: row[key]
+                for key in ("value", "confidence", "rationale", "evidence", "basis", "ref")
+                if key in row
+            }
+    return None
+
+
+def _purge_missing_pages(store: StorageFacade) -> None:
+    """Clear recommendations resting on a page that is no longer there.
+
+    :func:`athenaeum.erasure.erase_pages_and_commit` clears them at once; this
+    covers every other way a page goes away.
+    """
+    wiki_dir = store.directory("wiki")
+    recommendations = [r["presentation"].get("recommendation") for r in
+                       load_presentations(store).values()]
+    recommendations += read_recommendations(wiki_dir)
+    missing = {
+        b.get("file", "")
+        for rec in recommendations
+        for b in basis_of(rec)
+        if _find_page_path_by_id(store, b.get("page", "")) is None
+    }
+    if missing:
+        purge_page_recommendations(wiki_dir, files=missing)
+
+
+def _withdraw_stale(store: StorageFacade, items: list[dict[str, Any]]) -> bool:
+    """Withdraw every stored recommendation whose basis pages changed."""
+    stored = load_presentations(store)
+    changed = False
+    for item in items:
+        decision_id = str(item.get("id") or "")
+        record = stored.get(decision_id)
+        recommendation = record["presentation"].get("recommendation") if record else None
+        if not recommendation or not basis_of(recommendation):
+            continue
+        if _basis_is_current(store, recommendation):
+            continue
+        if _has_unapplied_answer(store, decision_id, str(item.get("type") or "")):
+            continue
+        template = template_presentation(item)["recommendation"]
+        changed = _set_recommendation(store, decision_id, template) or changed
+    return changed
+
+
 def run_triage(
     store: StorageFacade,
     *,
@@ -718,14 +936,17 @@ def run_triage(
     dry_run: bool = False,
 ) -> TriageReport:
     """Walk the unified decision queue once; prepare authority items, offer
-    competence ``question``/``coordinate`` items to *researcher*, submit
-    what it resolves.
+    competence items in :data:`RECOMMENDABLE` to *researcher*, then submit
+    what it resolves or store what it recommends.
 
     ``researcher`` defaults to :func:`coordinate_request_researcher`.
-    ``dry_run=True`` runs the researcher and records what WOULD be
-    submitted (:data:`ACTION_ABSORBED_DRY_RUN`) without calling
-    :func:`submit_answer` or :func:`athenaeum.calibration.sample_triage_decision` —
-    nothing is written to disk.
+    ``dry_run=True`` runs the researcher and records what WOULD happen
+    (:data:`ACTION_ABSORBED_DRY_RUN`, :data:`ACTION_RECOMMENDED_DRY_RUN`)
+    without submitting, sampling, storing or withdrawing anything.
+
+    A :class:`TriageResolution` is submitted only for
+    :data:`RESEARCHABLE_DECISION_TYPES`; for any other type it is refused.
+    One item's researcher failure never stops the pass.
 
     Routing is read from the item's own already-framed ``routing`` field
     (every item from :func:`athenaeum.decisions.list_pending_decisions` has
@@ -733,7 +954,21 @@ def run_triage(
     for a hand-built item dict in a test that omits it.
     """
     active_researcher = researcher or coordinate_request_researcher
-    items = list_pending_decisions(store)
+
+    def listing() -> list[dict[str, Any]]:
+        # The same caps the CLI listings use: a different cap changes a merge
+        # item's payload, and with it the digest a recommendation is stored at.
+        return list_pending_decisions(
+            store,
+            max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
+            max_item_context_tokens=resolve_decisions_max_item_context_tokens(config),
+        )
+
+    if not dry_run:
+        _purge_missing_pages(store)
+    items = listing()
+    if not dry_run and _withdraw_stale(store, items):
+        items = listing()  # fingerprints changed; answer against the new ones
     report = TriageReport()
 
     for item in items:
@@ -741,26 +976,77 @@ def run_triage(
         decision_type = str(item.get("type") or "")
         routing = str(item.get("routing") or routing_for(decision_type))
 
-        if routing != ROUTING_COMPETENCE:
+        def record(action: str, **extra: Any) -> None:
             report.outcomes.append(
-                TriageOutcome(decision_id, decision_type, routing, ACTION_PREPARED)
+                TriageOutcome(decision_id, decision_type, routing, action, **extra)
             )
+
+        if routing != ROUTING_COMPETENCE:
+            record(ACTION_PREPARED)
+            continue
+
+        if decision_type not in RECOMMENDABLE:
+            # ``audit`` above all: see the module docstring.
+            record(ACTION_ESCALATED)
+            continue
+
+        if _has_unapplied_answer(store, decision_id, decision_type):
+            record(ACTION_SKIPPED)
+            continue
+
+        stored = load_presentations(store).get(decision_id)
+        state_digest = stored["state_digest"] if stored else ""
+        cached = _cached_recommendation(store, decision_id, state_digest)
+        if cached is not None:
+            if dry_run:
+                record(ACTION_RECOMMENDED_DRY_RUN)
+            elif _set_recommendation(store, decision_id, cached):
+                record(ACTION_RECOMMENDED)
+            else:
+                record(ACTION_FAILED, error_code="recommendation_not_stored")
+            continue
+
+        recommendation: dict[str, Any] | None = None
+        try:
+            resolution = active_researcher(item, store, config=config)
+            if isinstance(resolution, TriageRecommendation):
+                recommendation = _recommendation_record(item, store, resolution)
+        except storage.AccessDenied:
+            raise
+        except Exception as exc:  # noqa: BLE001 - one bad item must not stop the pass
+            log.warning(
+                "triage: researcher failed on %s (%s): %s", decision_id, type(exc).__name__, exc
+            )
+            record(ACTION_FAILED, error_code="researcher_error")
+            continue
+
+        if resolution is None:
+            record(ACTION_ESCALATED)
+            continue
+
+        if isinstance(resolution, TriageRecommendation):
+            assert recommendation is not None  # built above, or the item failed
+            if dry_run:
+                record(ACTION_RECOMMENDED_DRY_RUN)
+            elif not _set_recommendation(store, decision_id, recommendation):
+                record(ACTION_FAILED, error_code="recommendation_not_stored")
+            else:
+                append_recommendation(
+                    store.directory("wiki"),
+                    {
+                        "at": now_iso(),
+                        "id": decision_id,
+                        "type": decision_type,
+                        "state_digest": state_digest,
+                        **recommendation,
+                    },
+                )
+                record(ACTION_RECOMMENDED)
             continue
 
         if decision_type not in RESEARCHABLE_DECISION_TYPES:
-            # Competence-routed and (for merge/audit) even answerable, but
-            # deliberately never offered to a researcher — see module
-            # docstring, "Why only `question`/`coordinate`".
-            report.outcomes.append(
-                TriageOutcome(decision_id, decision_type, routing, ACTION_ESCALATED)
-            )
-            continue
-
-        resolution = active_researcher(item, store, config=config)
-        if resolution is None:
-            report.outcomes.append(
-                TriageOutcome(decision_id, decision_type, routing, ACTION_ESCALATED)
-            )
+            log.warning("triage: a %s item is never answered by triage", decision_type)
+            record(ACTION_REFUSED, error_code="type_not_absorbable")
             continue
 
         decided_by = f"{TRIAGE_DECIDED_BY_PREFIX}{resolution.ref}"
@@ -830,11 +1116,18 @@ def run_triage(
 __all__ = [
     "TRIAGE_DECIDED_BY_PREFIX",
     "RESEARCHABLE_DECISION_TYPES",
+    "RECOMMENDABLE",
     "ACTION_PREPARED",
     "ACTION_ABSORBED",
     "ACTION_ABSORBED_DRY_RUN",
     "ACTION_ESCALATED",
     "ACTION_REFUSED",
+    "ACTION_RECOMMENDED",
+    "ACTION_RECOMMENDED_DRY_RUN",
+    "ACTION_FAILED",
+    "ACTION_SKIPPED",
+    "TriageEvidence",
+    "TriageRecommendation",
     "TriageResolution",
     "TriageResearcher",
     "TriageSubmission",
