@@ -107,10 +107,11 @@ explicit reading of AC2 this rests on.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -313,6 +314,8 @@ class SubjectResolver:
         if store is not None:
             self.wiki_root = store.directory("wiki", location=location)
         self._merges: dict[str, list[str]] | None = None
+        self._names: list[str] | None = None
+        self._name_set: set[str] = set()
 
     def page(self, source: str) -> dict:
         """Subject for a page path (title from frontmatter ``name:``)."""
@@ -324,22 +327,47 @@ class SubjectResolver:
             "resolved": storage.local.probe(Path(source).expanduser()).is_file,
         }
 
+    def _page_names(self) -> list[str]:
+        """The wiki directory's ``*.md`` filenames, sorted, listed once per
+        resolver (athenaeum#4162: a listing per lookup made the queue cost grow
+        with pending questions times wiki size)."""
+        if self._names is None:
+            names: list[str] = []
+            if self.wiki_root is not None:
+                view = storage.dir_view(self.wiki_root)
+                if view.present():
+                    try:
+                        names = sorted(
+                            m.key.name
+                            for m in view.files.list("", recursive=False, pattern="*.md")
+                        )
+                    except OSError:
+                        names = []
+            self._names = names
+            self._name_set = set(names)
+        return self._names
+
     def _find(self, patterns: list[str]) -> Path | None:
+        """First name, in pattern order then sorted, matching one of *patterns*."""
+        names = self._page_names()
         if self.wiki_root is None:
             return None
-        view = storage.dir_view(self.wiki_root)
-        if not view.present():
-            return None
         for pattern in patterns:
-            try:
-                hits = sorted(
-                    m.key.name for m in view.files.list("", recursive=False, pattern=pattern)
-                )
-            except OSError:
-                continue
-            if hits:
-                return self.wiki_root / hits[0]
+            hit = next(self._matches(names, pattern), None)
+            if hit is not None:
+                return self.wiki_root / hit
         return None
+
+    def _matches(self, names: list[str], pattern: str) -> Iterator[str]:
+        # The literal and leading-``*`` shapes skip fnmatch, which over a large
+        # wiki, once per queue item, is slow by itself.
+        if not any(c in pattern for c in "*?["):
+            if pattern in self._name_set:
+                yield pattern
+        elif pattern.startswith("*") and not any(c in pattern[1:] for c in "*?["):
+            yield from (n for n in names if n.endswith(pattern[1:]))
+        else:
+            yield from (n for n in names if fnmatch.fnmatchcase(n, pattern))
 
     def uid(self, uid: str) -> dict:
         """Subject for an entity uid (full or prefix): the page whose filename
@@ -1529,6 +1557,7 @@ def collect_unframed_decisions(
         location=location,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
+        resolver=resolver,
     )
     migrated = (
         load_migrated_queue(store, location=location) if report.persisted else report.records
@@ -1844,6 +1873,7 @@ def migrate_legacy_queues(
     location: str | None = None,
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
+    resolver: SubjectResolver | None = None,
 ) -> MigrationReport:
     """Migrate every legacy merge + question + audit record into the unified schema.
 
@@ -1924,7 +1954,7 @@ def migrate_legacy_queues(
     wiki_root = store.directory("wiki", location=location)
     merges_path = wiki_root / "_pending_merges.md"
     questions_path = wiki_root / "_pending_questions.md"
-    resolver = SubjectResolver(store, location=location)
+    resolver = resolver or SubjectResolver(store, location=location)
 
     by_id: dict[str, str] = {}
     records: list[dict] = []
