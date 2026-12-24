@@ -289,6 +289,11 @@ COEXIST_SEPARATOR = "content:coexist"
 #: this module writes.
 DECIDED_BY = "comparator"
 
+#: ``comparator_version`` of a verdict an operator ruled (athenaeum#4158). Outside
+#: every ``v1.gate*`` branch, so a comparator change never re-opens a human ruling;
+#: a change to either page does (:func:`_is_outdated_human_ruling`).
+HUMAN_RULING_VERSION = "human"
+
 
 # ---------------------------------------------------------------------------
 # Pages
@@ -1143,6 +1148,16 @@ def _is_declared_rejection_verdict(entry: Any) -> bool:
     return bool(entry is not None and (entry.separator or []) == ["declared-merge-rejection"])
 
 
+def _is_outdated_human_ruling(entry: Any, page_a: ComparatorPage, page_b: ComparatorPage) -> bool:
+    """True for an operator's ruling on a pair one of whose pages has since changed."""
+    return bool(
+        entry is not None
+        and entry.basis.comparator_version == HUMAN_RULING_VERSION
+        and sorted(entry.basis.content_hashes, key=str)
+        != sorted((content_hash(page_a.text), content_hash(page_b.text)), key=str)
+    )
+
+
 def ledger_outcome(
     store: storage.StorageFacade,
     page_a: ComparatorPage,
@@ -1155,6 +1170,7 @@ def ledger_outcome(
     registry_epoch: int | None = None,
     tree_epoch: int | None = None,
     coord_origins: dict[str, str] | None = None,
+    decided_by: str = DECIDED_BY,
     location: str | None = None,
 ) -> None:
     """Append *outcome* (``verdict`` not ``None``) to the verdict ledger.
@@ -1184,7 +1200,7 @@ def ledger_outcome(
         separator=outcome.separator,
         missing=outcome.missing,
         assumed=outcome.assumed,
-        decided_by=DECIDED_BY,
+        decided_by=decided_by,
     )
     append_verdict(store, entry, lock=lock, location=location)
 
@@ -1268,6 +1284,10 @@ def record_comparison(
             and _is_declared_rejection_verdict(lookup_pair(store, pair_key, location=location))
         ):
             reopened = "lapsed-merge-rejection"
+        elif _is_outdated_human_ruling(
+            lookup_pair(store, pair_key, location=location), page_a, page_b
+        ):
+            reopened = "page-changed-since-human-ruling"
         else:
             return {
                 "ok": True,
