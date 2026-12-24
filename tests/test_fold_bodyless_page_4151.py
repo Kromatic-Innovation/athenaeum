@@ -1,0 +1,250 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Folding a page that has no body keeps the surviving page readable (athenaeum#4151)."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import storage
+from athenaeum._cmd_repair import add_repair_subparser
+from athenaeum.models import (
+    has_unreadable_frontmatter,
+    parse_frontmatter,
+    parse_frontmatter_selective,
+)
+from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
+from athenaeum.request_context import RequestContext, acting_as
+from athenaeum.unfold import UNFOLD_DIRECT, UNFOLD_QUEUED, unfold_page
+from tests.conftest import init_git_repo
+
+CANONICAL = "---\nuid: aa11\ntype: person\nname: Ada Example\nrole: analyst\n---\n"
+SRC_A = "---\nuid: bb22\ntype: person\nname: Ada A Example\n---\n"
+SRC_B = "---\nuid: cc33\ntype: person\nname: Ada B Example\n---\n"
+DRAFT = CANONICAL.rstrip("\n")
+
+
+@pytest.fixture(autouse=True)
+def _owner() -> Any:
+    with acting_as(RequestContext.system("cli")):
+        yield
+
+
+def _setup(tmp_path: Path, *, canonical: str = CANONICAL) -> tuple[Any, Path]:
+    root = tmp_path / "knowledge"
+    wiki = root / "wiki"
+    wiki.mkdir(parents=True)
+    (wiki / "ada-example.md").write_text(canonical, encoding="utf-8")
+    (wiki / "src-a.md").write_text(SRC_A, encoding="utf-8")
+    (wiki / "src-b.md").write_text(SRC_B, encoding="utf-8")
+    init_git_repo(root)
+    return storage.facade_for(root), wiki
+
+
+def _approve(store: Any, wiki: Path, draft: str) -> dict[str, Any]:
+    merges = wiki / "_pending_merges.md"
+    write_pending_merge(
+        merges,
+        merge_target_name="Ada Example",
+        sources=[str(wiki / "src-a.md"), str(wiki / "src-b.md")],
+        rationale="same person",
+        draft_merged_body=draft,
+        confidence=0.9,
+        write_kind="fold-into-existing",
+        store=store,
+    )
+    pm_id = parse_pending_merges(merges)[0].id
+    return resolve_merge(merges, pm_id, "approve", store=store)
+
+
+def _delimiters(text: str) -> int:
+    return sum(1 for line in text.splitlines() if line == "---")
+
+
+@pytest.mark.parametrize(
+    ("canonical", "draft"),
+    [
+        (CANONICAL, DRAFT),
+        (CANONICAL, DRAFT + "\n"),
+        (CANONICAL + "Prose about Ada.\n", CANONICAL + "Prose about Ada."),
+    ],
+    ids=["no-line-break", "one-line-break", "with-body"],
+)
+def test_fold_keeps_one_readable_frontmatter_block(
+    tmp_path: Path, canonical: str, draft: str
+) -> None:
+    store, wiki = _setup(tmp_path, canonical=canonical)
+
+    result = _approve(store, wiki, draft)
+
+    assert result["ok"], result
+    text = (wiki / "ada-example.md").read_text(encoding="utf-8")
+    meta, body = parse_frontmatter(text)
+    assert {"uid", "type", "name", "role", "aliases"} <= set(meta)
+    assert meta["uid"] == "aa11"
+    assert _delimiters(text) == 2
+    assert not body.lstrip().startswith("---")
+
+
+@pytest.mark.parametrize(
+    "draft",
+    [
+        "---\nuid: aa11\nname: [unclosed\n---\n",
+        "---\nuid: aa11\nname: never closed\n",
+        "---\naliases:\n- x\n---\n---\nuid: aa11\n---\n",
+    ],
+    ids=["bad-yaml", "unterminated", "already-stacked"],
+)
+def test_fold_refuses_an_unreadable_draft_and_writes_nothing(tmp_path: Path, draft: str) -> None:
+    store, wiki = _setup(tmp_path)
+    before = {p.name: p.read_bytes() for p in wiki.glob("[!_]*.md")}
+
+    result = _approve(store, wiki, draft)
+
+    assert not result["ok"]
+    assert result["error_code"] == "fold_unreadable_frontmatter", result
+    assert {p.name: p.read_bytes() for p in wiki.glob("[!_]*.md")} == before
+
+
+def test_unfolding_two_sources_one_at_a_time_restores_the_surviving_page(tmp_path: Path) -> None:
+    store, wiki = _setup(tmp_path)
+    canonical = wiki / "ada-example.md"
+    assert _approve(store, wiki, DRAFT)["ok"]
+
+    first = unfold_page(wiki / "src-a.md", store=store)
+
+    assert first.action == UNFOLD_DIRECT, first
+    meta, _ = parse_frontmatter(canonical.read_text(encoding="utf-8"))
+    assert meta["aliases"] == ["src-b"]
+    assert meta["uid"] == "aa11"
+
+    second = unfold_page(wiki / "src-b.md", store=store)
+
+    assert second.action == UNFOLD_DIRECT, second
+    assert canonical.read_text(encoding="utf-8") == CANONICAL
+    for name, text in (("src-a.md", SRC_A), ("src-b.md", SRC_B)):
+        assert parse_frontmatter((wiki / name).read_text("utf-8"))[0] == parse_frontmatter(text)[0]
+
+
+def test_an_edit_between_two_unfolds_queues_the_second_and_keeps_the_edit(
+    tmp_path: Path,
+) -> None:
+    store, wiki = _setup(tmp_path)
+    canonical = wiki / "ada-example.md"
+    assert _approve(store, wiki, DRAFT)["ok"]
+    assert unfold_page(wiki / "src-a.md", store=store).action == UNFOLD_DIRECT
+    edited = canonical.read_text(encoding="utf-8") + "A later note.\n"
+    canonical.write_text(edited, encoding="utf-8")
+
+    second = unfold_page(wiki / "src-b.md", store=store)
+
+    assert second.action == UNFOLD_QUEUED, second
+    assert canonical.read_text(encoding="utf-8") == edited
+
+
+def test_an_alias_added_by_hand_is_not_mistaken_for_an_untouched_page(tmp_path: Path) -> None:
+    store, wiki = _setup(tmp_path)
+    canonical = wiki / "ada-example.md"
+    assert _approve(store, wiki, DRAFT)["ok"]
+    edited = canonical.read_text(encoding="utf-8").replace("- src-a\n", "- src-a\n- by-hand\n")
+    canonical.write_text(edited, encoding="utf-8")
+
+    assert unfold_page(wiki / "src-a.md", store=store).action == UNFOLD_QUEUED
+    assert canonical.read_text(encoding="utf-8") == edited
+
+
+def test_last_unfold_without_a_pre_image_still_drops_the_aliases(tmp_path: Path) -> None:
+    from athenaeum.config import resolve_cache_dir
+    from athenaeum.provenance import read_merge_provenance
+
+    store, wiki = _setup(tmp_path)
+    canonical = wiki / "ada-example.md"
+    assert _approve(store, wiki, DRAFT)["ok"]
+    record = read_merge_provenance(wiki)[-1]
+    (resolve_cache_dir(None) / "undo" / f"{record['canonical_pre_fold_undo']}.undo").unlink()
+
+    unfold_page(wiki / "src-a.md", store=store)
+    unfold_page(wiki / "src-b.md", store=store)
+
+    meta, _ = parse_frontmatter(canonical.read_text(encoding="utf-8"))
+    assert "aliases" not in meta
+    assert meta["uid"] == "aa11"
+
+
+@pytest.mark.parametrize("text", ["---\nuid: aa11\n---", "---\r\nuid: aa11\r\n---  "])
+def test_frontmatter_that_ends_the_file_parses(text: str) -> None:
+    assert parse_frontmatter(text) == ({"uid": "aa11"}, "")
+    assert parse_frontmatter_selective(text, ["uid"]) == ({"uid": "aa11"}, "")
+
+
+def test_a_block_pushed_down_by_blank_lines_counts_as_unreadable() -> None:
+    assert has_unreadable_frontmatter("\n\n---\nuid: aa11\n---\n")
+
+
+def test_a_closing_line_with_more_text_is_still_not_a_delimiter() -> None:
+    text = "---\nuid: aa11\n---x"
+    assert parse_frontmatter(text) == ({}, text)
+
+
+STACKED = (
+    "---\naliases:\n- src-a\n- src-b\nmerge_rejected_with:\n- other\n---\n"
+    "---\nuid: aa11\ntype: person\nname: Ada Example\naliases:\n- ada\n---"
+)
+
+
+def _repair(wiki: Path, *extra: str) -> int:
+    parser = argparse.ArgumentParser()
+    add_repair_subparser(parser.add_subparsers())
+    args = parser.parse_args(
+        [
+            "repair",
+            "--stacked-frontmatter",
+            "--knowledge-root",
+            str(wiki.parent),
+            "--wiki-root",
+            str(wiki),
+            *extra,
+        ]
+    )
+    return args.func(args)
+
+
+def test_repair_stacked_frontmatter_is_a_dry_run_by_default_then_merges(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _store, wiki = _setup(tmp_path, canonical=STACKED)
+    page = wiki / "ada-example.md"
+
+    assert _repair(wiki) == 2
+    assert page.read_text(encoding="utf-8") == STACKED
+    assert "ada-example.md" in capsys.readouterr().out
+
+    assert _repair(wiki, "--apply") == 0
+    text = page.read_text(encoding="utf-8")
+    meta, body = parse_frontmatter(text)
+    assert meta == {
+        "uid": "aa11",
+        "type": "person",
+        "name": "Ada Example",
+        "aliases": ["ada", "src-a", "src-b"],
+        "merge_rejected_with": ["other"],
+    }
+    assert body == ""
+    assert _delimiters(text) == 2
+    assert (wiki / "src-a.md").read_text(encoding="utf-8") == SRC_A
+    assert _repair(wiki) == 0
+
+
+def test_repair_reports_and_leaves_a_stack_it_does_not_recognise(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    other = "---\nuid: zz\nname: Outer\n---\n---\nuid: aa11\nname: Inner\n---\n"
+    _store, wiki = _setup(tmp_path, canonical=other)
+
+    assert _repair(wiki, "--apply") == 0
+
+    assert (wiki / "ada-example.md").read_text(encoding="utf-8") == other
+    assert "ada-example.md" in capsys.readouterr().err
