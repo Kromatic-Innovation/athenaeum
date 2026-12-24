@@ -9,6 +9,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import textwrap
 from collections.abc import Iterator
@@ -314,6 +315,24 @@ def _isolated_git_config_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
     cfg = root / "gitconfig"
     cfg.write_text(f"[core]\n\thooksPath = {hooks}\n")
     return cfg
+
+
+@pytest.fixture(autouse=True)
+def _reset_unlogged_access_decisions() -> Iterator[None]:
+    """Keep the unlogged-decision counts from crossing tests (athenaeum#4160).
+
+    The authorizer warns once per process about an unwritable decision log and
+    reports the count at exit. Without a reset, one test silences the next one's
+    warning and the count prints after the pytest summary.
+    """
+
+    def reset() -> None:
+        module = sys.modules.get("athenaeum.access.authorization")
+        getattr(module, "_UNLOGGED", {}).clear()
+
+    reset()
+    yield
+    reset()
 
 
 @pytest.fixture(autouse=True)
