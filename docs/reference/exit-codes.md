@@ -259,9 +259,18 @@ handle, and a later run applies them without submitting the same requests
 again. If only the entity phase's runtime share is spent, the loops stop the
 same way, later phases still run and the exit code is not `75`.
 
+An entity-share stop reports `reason=batch-in-flight` on the entity segment
+and exits `0`.
+
+Results a later run applies from such a handle were booked and settled by the
+run that first read them. The later run's per-run spend ceiling does not see
+their cost. Its per-day ceiling sees it only through the earlier run's
+spend-ledger row, for the day that row was written; a run that was hard-killed
+wrote no row.
+
 A delivered SIGTERM or SIGINT still exits `124`. Once the deadline clock has
 started, the run writes its summary first, with `reason=interrupted` and the
-signal number; during the entity phase it also commits partial progress. A
+signal number; during the entity phase it then commits partial progress. A
 signal that arrives during set-up writes no summary.
 
 The entity runtime share does not bound how many files a batch claims: every

@@ -9,6 +9,7 @@ The clock is faked: a "slow" step advances it and nothing sleeps.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import signal
@@ -20,7 +21,7 @@ from typing import Any
 import anthropic as anthropic_mod
 import pytest
 
-from athenaeum import batch, batch_state, librarian
+from athenaeum import batch, batch_state, librarian, spend
 from athenaeum.batch import collect_pending_batches, process_batch_run
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import FALLBACK_ACCESS, FALLBACK_TAGS, run
@@ -41,19 +42,18 @@ _CONTENTS = [f"Standalone fact about Widget{x} gadget.\n" for x in "ABCDE"]
 
 
 class _Clock:
-    """``time.monotonic`` plus an offset the test moves."""
+    """A ``time.monotonic`` that moves only when the test moves it."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.offset = 0.0
-        real = time.monotonic
-        monkeypatch.setattr(time, "monotonic", lambda: real() + self.offset)
+        self.now = 1000.0
+        monkeypatch.setattr(time, "monotonic", lambda: self.now)
 
     def slow(self, monkeypatch: pytest.MonkeyPatch, name: str, seconds: float) -> None:
         """Make every call to ``athenaeum.batch.<name>`` take *seconds*."""
         real = getattr(batch, name)
 
         def step(*args: Any, **kwargs: Any) -> Any:
-            self.offset += seconds
+            self.now += seconds
             return real(*args, **kwargs)
 
         monkeypatch.setattr(batch, name, step)
@@ -427,7 +427,7 @@ def test_trip_during_collect_claims_nothing_new(
 
     assert len(_requests(client, "t2-")) == 5  # the new file was not submitted
     assert len(_raws(root)) == 4  # one more kept file applied, plus the new one
-    assert _porcelain(root) in ("", "?? raw/sessions/20240420T120000Z-ffffffff.md\n")
+    assert _porcelain(root) == ""
 
 
 def test_sigterm_writes_a_summary_and_counts_the_finished_files(
@@ -503,3 +503,257 @@ def test_bare_stderr_warnings_carry_a_timestamp(capsys: pytest.CaptureFixture[st
 
     lines = [x for x in capsys.readouterr().err.splitlines() if "[warn]" in x]
     assert lines and all(x[:4].isdigit() and x[10] == "T" for x in lines)
+
+
+# ---------------------------------------------------------------------------
+# Booking, the run() parse trip, a drifted anchor, a signal during collect
+# ---------------------------------------------------------------------------
+
+
+def _spilled_then_collected(
+    root: Path, monkeypatch: pytest.MonkeyPatch, content_reader: Any, *, trip: bool
+) -> tuple[float, float, float]:
+    """Run 1 spills the classify batch; later runs collect. Returns booked spend."""
+    clock = _Clock(monkeypatch)
+    client = _FakeClient(_scripted_responder, allow_sync=False, never_end=True)
+    first = TokenUsage()
+    _apply(root, client, first, content_reader, deadline=clock.now - 1)
+    client.batches._never_end = False
+    if trip:
+        clock.slow(monkeypatch, "parse_tier2_entities", 10.0)
+    later = []
+    for deadline_in in (15.0 if trip else None, None, None):
+        usage = TokenUsage()
+        _collect(
+            root,
+            client,
+            usage,
+            content_reader,
+            deadline=None if deadline_in is None else clock.now + deadline_in,
+        )
+        later.append(usage)
+    assert _raws(root) == []
+    usages = [first, *later]
+    return (
+        sum(u.input_tokens for u in usages),
+        sum(u.output_tokens for u in usages),
+        sum(u.estimated_cost_usd for u in usages),
+    )
+
+
+def test_a_spilled_batch_collected_across_a_trip_is_booked_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+) -> None:
+    booked = {}
+    for name, trip in (("plain", False), ("trip", True)):
+        with monkeypatch.context() as patch:
+            _patch_uids(patch)
+            patch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / f"{name}-cache"))
+            root = _seed_root(tmp_path, name, _CONTENTS)
+            booked[name] = _spilled_then_collected(root, patch, content_reader, trip=trip)
+            records = spend.read_reservation_ledger(_store_over(root))
+            settled = [r["batch_id"] for r in records if r["state"] == "settled"]
+            reserved = [r["batch_id"] for r in records if r["state"] == "reserved"]
+            assert sorted(settled) == sorted(reserved)  # each settled exactly once
+            assert spend.outstanding_reservations(_store_over(root)) == []
+
+    assert booked["trip"] == pytest.approx(booked["plain"])
+    assert booked["plain"][0] > 0 and booked["plain"][2] > 0
+
+
+@pytest.mark.parametrize(
+    ("share", "seconds", "expected"),
+    [(None, 2000.0, librarian.EXIT_GRACEFUL_PARTIAL), (0.5, 600.0, 0)],
+    ids=["run-deadline", "entity-share"],
+)
+def test_a_parse_loop_trip_through_run_costs_no_extra_requests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    share: float | None,
+    seconds: float,
+    expected: int,
+) -> None:
+    root, clock, client = _run_setup(tmp_path, monkeypatch)
+    if share is not None:
+        monkeypatch.setattr(librarian, "librarian_entity_runtime_share", lambda c=None: share)
+    real = batch.parse_tier2_entities
+    clock.slow(monkeypatch, "parse_tier2_entities", seconds)
+
+    with caplog.at_level(logging.INFO):
+        rc = _run(root, max_runtime=1000)
+
+    assert rc == expected
+    reason = "reason=deadline" if share is None else "reason=batch-in-flight"
+    assert reason in _summaries(caplog)[0]
+    monkeypatch.setattr(batch, "parse_tier2_entities", real)
+
+    assert _run(root, max_runtime=1000) == 0
+    assert _raws(root) == []
+    # The totals of a run with no trip: one request per file in each tier.
+    assert len(_requests(client, "t2-")) == 5
+    assert len(_requests(client, "t3-")) == 5
+
+
+_MERGE_ANCHOR = "Original body line."
+
+
+def _anchored_responder(params: dict[str, Any]) -> str:
+    """The scripted responder, with an anchored op for the patch merge."""
+    user = params["messages"][0]["content"]
+    if "## Existing page content" in user:
+        if "Return a JSON object of anchored edit operations" not in user:
+            return "# Acme Corp\n\nRewritten overnight line.\n\nMerged by full merge."
+        return json.dumps(
+            {"ops": [{"op": "insert_after", "anchor": _MERGE_ANCHOR, "text": " Merged."}]}
+        )
+    return _scripted_responder(params)
+
+
+@pytest.mark.parametrize("sync_available", [True, False], ids=["full-merge", "no-sync"])
+def test_an_anchor_that_no_longer_matches_takes_the_full_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader, sync_available: bool
+) -> None:
+    _patch_uids(monkeypatch)
+    root = _seed_root(
+        tmp_path, "a", ["Acme Corp shipped a WidgetZ gadget.\n"], with_acme=True
+    )
+    client = _FakeClient(_anchored_responder, allow_sync=sync_available)
+    writer = _FakeClient(_anchored_responder, allow_sync=sync_available, never_end=True)
+    writer.batches.submitted.append([])
+    _apply(
+        root,
+        client,
+        TokenUsage(),
+        content_reader,
+        deadline=time.monotonic() - 1,
+        write_client=writer,
+    )
+    writer.batches._never_end = False
+    acme = root / "wiki" / "acme1234-acme-corp.md"
+    acme.write_text(
+        acme.read_text(encoding="utf-8").replace(_MERGE_ANCHOR, "Rewritten overnight line."),
+        encoding="utf-8",
+    )
+    edited = acme.read_text(encoding="utf-8")
+
+    out = _collect(root, client, TokenUsage(), content_reader, write_client=writer)
+
+    if sync_available:
+        (call,) = writer.sync_calls
+        assert "Rewritten overnight line." in call["messages"][0]["content"]
+        assert "Merged by full merge." in acme.read_text(encoding="utf-8")
+        assert _raws(root) == []
+    else:
+        assert len(out.failed_refs) == 1
+        assert acme.read_text(encoding="utf-8") == edited
+        assert len(_raws(root)) == 1
+        assert _widget_pages(root) == []
+
+
+def test_sigterm_during_the_collect_keeps_the_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, clock, client = _run_setup(tmp_path, monkeypatch)
+    real = batch.remove_file
+    clock.slow(monkeypatch, "remove_file", 2000.0)
+    assert _run(root, max_runtime=1000) == librarian.EXIT_GRACEFUL_PARTIAL
+    calls: list[Path] = []
+
+    def interrupted(path: Path) -> None:
+        calls.append(path)
+        if len(calls) == 2:
+            os.kill(os.getpid(), signal.SIGTERM)
+        real(path)
+
+    monkeypatch.setattr(batch, "remove_file", interrupted)
+
+    # The summary must already be written when the snapshot starts.
+    at_snapshot: list[int] = []
+    real_open = librarian.open_store
+
+    def watching_open(*args: Any, **kwargs: Any) -> Any:
+        opened = real_open(*args, **kwargs)
+
+        class _Watched:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(opened, name)
+
+            def snapshot(self, message: str) -> Any:
+                if "interrupted" in message:
+                    at_snapshot.append(len(_summaries(caplog)))
+                return opened.snapshot(message)
+
+        return _Watched()
+
+    monkeypatch.setattr(librarian, "open_store", watching_open)
+
+    def _sentinel(signum: int, frame: object) -> None:
+        raise AssertionError("run() installed no handler")
+
+    prev = signal.signal(signal.SIGTERM, _sentinel)
+    caplog.clear()
+    try:
+        with caplog.at_level(logging.INFO), pytest.raises(SystemExit) as excinfo:
+            _run(root, install_signal_handlers=True)
+    finally:
+        signal.signal(signal.SIGTERM, prev)
+
+    assert excinfo.value.code == librarian.EXIT_EXTERNAL_KILL
+    (summary,) = _summaries(caplog)
+    assert "reason=interrupted signal=15" in summary
+    assert at_snapshot == [1]
+    (handle,) = batch_state.load(_cache()).values()
+    assert len(handle.refs) == 2  # four were held: one done, one mid-write
+    assert len(_requests(client, "t2-")) == 5
+
+
+def test_totals_from_the_collect_phase_are_added_to_the_new_cohort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, _clock, _client = _run_setup(tmp_path, monkeypatch)
+    batch_state.record_handle(
+        _cache(), batch_id="b-old", knob="classify", refs={}
+    )
+    counts = ("degraded", "truncated", "oversize_log_demoted", "type_rejected")
+    monkeypatch.setattr(
+        batch,
+        "collect_pending_batches",
+        lambda *a, **k: batch.BatchCollectResult(**{n: 1 for n in counts}),
+    )
+    monkeypatch.setattr(
+        batch,
+        "process_batch_run",
+        lambda *a, **k: batch.BatchRunResult(**{n: 2 for n in counts}),
+    )
+
+    with caplog.at_level(logging.INFO):
+        _run(root)
+
+    (summary,) = _summaries(caplog)
+    for name in counts:
+        assert f" {name}=3 " in summary
+
+
+def test_the_finalize_pass_reads_the_store_once_and_writes_once_per_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+) -> None:
+    root, _clock = _setup(tmp_path, monkeypatch)
+    client = _FakeClient(_scripted_responder, allow_sync=False)
+    reads: list[int] = []
+    writes: list[int] = []
+    for name, seen in (("load", reads), ("_save", writes)):
+        real = getattr(batch_state, name)
+
+        def counted(*args: Any, _real: Any = real, _seen: list[int] = seen) -> Any:
+            _seen.append(1)
+            return _real(*args)
+
+        monkeypatch.setattr(batch_state, name, counted)
+
+    _apply(root, client, TokenUsage(), content_reader, deadline=None)
+
+    # Fixed cost: two records (one per batch), the narrowing of the classify
+    # handle once tier-3 holds the files, and the one read of the pass.
+    assert len(reads) == 4
+    assert len(writes) == 3 + len(_CONTENTS)

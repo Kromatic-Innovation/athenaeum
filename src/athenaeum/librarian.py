@@ -11480,12 +11480,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     ctx.total_skipped = _base_skipped + outcome.skipped
                     if outcome.deadline_tripped:
                         ctx.note_batch_deadline_trip()
-                    ctx.total_degraded = outcome.degraded
-                    ctx.total_truncated = outcome.truncated  # issue athenaeum#476
-                    ctx.total_oversize_log_demoted = (
+                    ctx.total_degraded += outcome.degraded
+                    ctx.total_truncated += outcome.truncated  # issue athenaeum#476
+                    ctx.total_oversize_log_demoted += (
                         outcome.oversize_log_demoted
                     )  # issue athenaeum#1248
-                    ctx.total_type_rejected = (
+                    ctx.total_type_rejected += (
                         outcome.type_rejected
                     )  # issue athenaeum#1196
                     ctx.failed_files.extend(outcome.failed_refs)
@@ -14529,8 +14529,9 @@ def _install_interrupt_guard(ctx: RunContext) -> None:
     A wall-clock ``timeout`` sends SIGTERM. The handler emits the run summary
     with ``reason=interrupted`` and exits :data:`EXIT_EXTERNAL_KILL` (124, not 75:
     the stop was requested from outside). While ``ctx.interrupt_commit`` is set
-    (the entity phase and its batch collect) it first records the spend and
-    commits the partial progress. :func:`run` restores the previous handlers.
+    (the entity phase and its batch collect) it records the spend before the
+    summary and commits the partial progress after it. :func:`run` restores the
+    previous handlers.
     """
     previous: list[tuple[int, Any]] = []
 
@@ -14556,13 +14557,6 @@ def _install_interrupt_guard(ctx: RunContext) -> None:
                 default_provider=ctx.provider,
                 files_processed=ctx.processed_count,
             )
-            open_store(ctx.config, ctx.knowledge_root).snapshot(
-                f"librarian: partial run (interrupted after {ctx.processed_count} "
-                f"file(s), {ctx.total_created}C {ctx.total_updated}U "
-                f"{ctx.total_escalated}E {len(ctx.failed_files)}F "
-                # athenaeum#1982 AC4: ``B`` is the uid-bound merge count.
-                f"{ctx.total_uid_bound}B)",
-            )
             ctx.run_profile.append(
                 (
                     "entity",
@@ -14579,6 +14573,16 @@ def _install_interrupt_guard(ctx: RunContext) -> None:
             ("interrupted", 0.0, {"reason": "interrupted", "signal": signum})
         )
         ctx.emit_run_summary()
+        # athenaeum#4159: the summary is written first -- it is quick, and the
+        # snapshot of a large store can outlast the grace before a hard kill.
+        if ctx.interrupt_commit:
+            open_store(ctx.config, ctx.knowledge_root).snapshot(
+                f"librarian: partial run (interrupted after {ctx.processed_count} "
+                f"file(s), {ctx.total_created}C {ctx.total_updated}U "
+                f"{ctx.total_escalated}E {len(ctx.failed_files)}F "
+                # athenaeum#1982 AC4: ``B`` is the uid-bound merge count.
+                f"{ctx.total_uid_bound}B)",
+            )
         sys.exit(EXIT_EXTERNAL_KILL)
 
     try:

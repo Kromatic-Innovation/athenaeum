@@ -1750,8 +1750,12 @@ def process_batch_run(
     # refusing one that is not happening would defer every collected file
     # instead of applying results already paid for. The tier-3 gate below is
     # NOT skipped: a resumed classify handle can still submit a new tier-3
-    # batch, and that submit must face the ceiling with the collected cost
-    # already booked into ``usage`` (athenaeum#1145 AC1, reason 1).
+    # batch, and that submit faces the ceiling. A handle first read by this run
+    # has its cost booked into ``usage`` (athenaeum#1145 AC1, reason 1). A
+    # ``collected`` handle does not (athenaeum#4159): an earlier run booked and
+    # settled it, so the per-run ceiling here does not see that cost. The
+    # per-day ceiling sees it only through the earlier run's spend-ledger row,
+    # on the day it was written; its settled reservation no longer counts.
     t2_ceiling = (
         None
         if resume is not None
@@ -2460,16 +2464,12 @@ def process_batch_run(
     )
     deferred_now: list[str] = []
     sync_merges_started = False
-
-    def _release(ref: str) -> None:
-        """Drop *ref* from the handles.
-
-        Called before a file's first page write, once its model calls have all
-        succeeded: a kill during the writes then re-claims the file instead of
-        replaying its creates and merges a second time (athenaeum#4159).
-        """
-        batch_state.drop_refs(effective_cache_dir, t2_batch_id, {ref})
-        batch_state.drop_refs(effective_cache_dir, t3_batch_id, {ref})
+    # athenaeum#4159: a file is released from the handles just before its first
+    # page write, once its model calls have all succeeded: a kill during the
+    # writes then re-claims it instead of replaying its creates and merges.
+    # Every handle of this pass is recorded by now.
+    held_by = batch_state.Narrower(effective_cache_dir, (t2_batch_id, t3_batch_id))
+    _release = held_by.drop
 
     def _in_order() -> Iterator[_FileState]:
         """Yield each state; after its loop body, release it from the handles."""
