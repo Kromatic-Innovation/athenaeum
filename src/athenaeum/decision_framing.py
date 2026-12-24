@@ -412,6 +412,11 @@ def _page_recompile_schema() -> dict[str, Any]:
     }
 
 
+#: The merge answer that approves AND accepts losing the values the draft leaves
+#: out (athenaeum#4152).
+ACCEPT_LOSS_VERDICT = "approve-drop-values"
+
+
 def _merge_verdict_schema(*, description: str) -> dict[str, Any]:
     """The ``merge`` decision type's three-token answer schema.
 
@@ -431,7 +436,13 @@ def _merge_verdict_schema(*, description: str) -> dict[str, Any]:
         "properties": {
             "verdict": {
                 "type": "string",
-                "enum": ["approve", "attach-as-subpage", "already-merged", "reject"],
+                "enum": [
+                    "approve",
+                    "attach-as-subpage",
+                    "already-merged",
+                    "reject",
+                    ACCEPT_LOSS_VERDICT,
+                ],
                 "description": description,
             },
             "note": _NOTE_PROPERTY,
@@ -992,6 +1003,10 @@ def response_schema_for_item(item: dict[str, Any]) -> dict[str, Any]:
     decision_type = str(item.get("type") or "")
     schema = response_schema_for(decision_type)
     payload = item.get("payload")
+    if decision_type == "merge" and not _dropped_fields_of(item):
+        # Offered only when there is something to lose (athenaeum#4152).
+        verdict = schema["properties"]["verdict"]
+        verdict["enum"] = [v for v in verdict["enum"] if v != ACCEPT_LOSS_VERDICT]
     if decision_type == "question" and isinstance(payload, dict):
         conflict_type = str(payload.get("conflict_type") or "")
         if conflict_type == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
@@ -1507,16 +1522,9 @@ DROPPED_FIELDS_MARKER = "Approving would drop values of:"
 
 
 def _dropped_fields_of(item: dict[str, Any]) -> list[str]:
-    """Field names the merge item's rationale says approving would drop."""
+    """Field names a merge item says approving would drop (athenaeum#4152)."""
     payload = item.get("payload")
-    rationale = str(payload.get("rationale") or "") if isinstance(payload, dict) else ""
-    _, found, tail = rationale.partition(DROPPED_FIELDS_MARKER)
-    if not found:
-        return []
-    try:
-        names, _end = json.JSONDecoder().raw_decode(tail.lstrip())
-    except ValueError:
-        return []
+    names = payload.get("dropped_fields") if isinstance(payload, dict) else None
     return [str(n) for n in names] if isinstance(names, list) else []
 
 
@@ -1559,8 +1567,11 @@ def template_presentation(
             (decision_type, value), _GENERIC_OPTION.get(value, (value, [], []))
         )
         if dropped and value == "approve":
-            label = "Merge the pages and drop some values"
-            cons = [f"The merged page loses values of: {', '.join(dropped)}.", *cons]
+            cons = [f"Refused: the draft drops values of: {', '.join(dropped)}.", *cons]
+        if value == ACCEPT_LOSS_VERDICT:
+            label = "Merge and lose some values"
+            pros = ["One page for recall to return."]
+            cons = [f"The merged page loses values of: {', '.join(dropped)}."]
         options.append({"value": value, "label": label, "pros": list(pros), "cons": list(cons)})
     payload = item.get("payload")
     signal = payload.get("recommended_verdict") if isinstance(payload, dict) else None

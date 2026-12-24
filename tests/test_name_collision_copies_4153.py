@@ -155,7 +155,7 @@ def test_superseded_proposal_does_not_bind_a_group_that_shrinks_back(tmp_path: P
 
 
 def test_superseded_subset_stays_ruled_while_the_larger_proposal_is_open(tmp_path: Path) -> None:
-    from athenaeum.pending_merges import write_pending_merge
+    from athenaeum.pending_merges import NAME_COLLISION_RATIONALE_PREFIX, write_pending_merge
     from athenaeum.prior_rulings import load_prior_rulings, match_rulings
 
     wiki = tmp_path / "wiki"
@@ -165,7 +165,7 @@ def test_superseded_subset_stays_ruled_while_the_larger_proposal_is_open(tmp_pat
         wiki / "_pending_merges.md",
         merge_target_name=one.stem,
         sources=[str(one), str(two)],
-        rationale="proposed by another scan",
+        rationale=f"{NAME_COLLISION_RATIONALE_PREFIX}: an earlier, smaller group",
         draft_merged_body=one.read_text(encoding="utf-8"),
         confidence=0.5,
     )

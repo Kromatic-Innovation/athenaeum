@@ -443,6 +443,10 @@ def _resolve_fold_question(
                     f"merge {merge_id} already resolved"
                 )
             detail = f"{error_code}: {result.get('message')}"
+            if error_code == "fold_drops_values":
+                # athenaeum#4152: the proposal stays open so a person can
+                # accept the loss or correct the draft.
+                return "held", detail
             # Issue athenaeum#2518 review finding (MEDIUM): `resolve_merge`
             # refuses most safety checks (`no_git_repo`, `fold_target_missing`,
             # `fold_widen_impossible`, `fold_narrows_coordinate`, ...) by

@@ -126,6 +126,7 @@ from athenaeum.decision_presentations import (
     stored_presentation,
 )
 from athenaeum.dimension_proposals import list_pending_dimension_proposals
+from athenaeum.merge_drop_guard import item_drops
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
 from athenaeum.pagination import paginate
@@ -466,6 +467,7 @@ def merge_to_decision(
     else:
         shown_sources = all_sources
         omitted = 0
+    drops = item_drops(pm)  # athenaeum#4152
     return {
         "type": "merge",
         "id": rich["id"],
@@ -477,6 +479,7 @@ def merge_to_decision(
             "rationale": rich["rationale"],
             "sources": shown_sources,
             "sources_omitted": omitted,
+            **({"dropped_fields": drops} if drops else {}),
         },
     }
 

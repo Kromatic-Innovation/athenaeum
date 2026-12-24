@@ -1734,27 +1734,21 @@ def write_pending_merge(
 def _replace_open_block(text: str, block_id: str, block: str) -> str | None:
     """*text* with the open name-collision block *block_id* replaced by *block*.
 
-    ``None`` when there is nothing to replace: no such open block, or it already
-    says the same thing.
+    ``None`` when there is nothing to replace: no open block the scan wrote and
+    nobody edited, or it already says the same thing.
     """
-    from athenaeum.audit import AUDIT_BOOKKEEPING_KEYS
-
-    def content(pm: PendingMerge) -> tuple[object, ...]:
-        # The stored draft has no trailing line break; restore it to parse.
-        meta, body = parse_frontmatter(pm.draft_merged_body.strip() + "\n")
-        kept = {k: v for k, v in meta.items() if k not in AUDIT_BOOKKEEPING_KEYS}
-        return (pm.rationale.strip(), kept, body.strip())
+    from athenaeum.merge_drop_guard import may_replace
 
     new = _parse_block(block)
     blocks = _split_blocks(text)
     for index, old_block in enumerate(blocks):
         old = _parse_block(old_block)
-        if old is None or old.id != block_id or old.resolved or new is None:
+        if old is None or old.id != block_id or new is None:
             continue
         if not old.rationale.startswith(NAME_COLLISION_RATIONALE_PREFIX):
             return None
-        if content(old) == content(new):
-            return None
+        if not may_replace(old, new):
+            continue
         blocks[index] = block.replace(f"## [{new.created_at}]", f"## [{old.created_at}]", 1)
         return "\n\n---\n\n".join(["# Pending Merges", *blocks]) + "\n"
     return None
@@ -3746,9 +3740,9 @@ def supersede_pending_merges(
 ) -> list[str]:
     """Archive every open proposal that the open proposal *keep_id* covers.
 
-    Covered (athenaeum#4153): its source pages are a strict subset of *keep_id*'s,
-    or it is a name-collision proposal over the same pages under another target.
-    Returns the archived ids.
+    Covered (athenaeum#4153): a proposal the name-collision scan wrote, whose
+    source paths are a subset of *keep_id*'s. Another writer's proposal is never
+    archived. Returns the archived ids.
     """
     text, _version = _read_text_versioned(merges_path)
     if text is None:
@@ -3757,16 +3751,15 @@ def supersede_pending_merges(
     keep = next((pm for _b, pm in parsed if pm is not None and pm.id == keep_id), None)
     if keep is None or keep.resolved:
         return []
-    covering = {Path(s).name for s in keep.sources}
+    covering = {str(Path(s)) for s in keep.sources}
     archived: list[str] = []
     for block, pm in parsed:
         if pm is None or pm.resolved or pm.id == keep_id:
             continue
-        names = {Path(s).name for s in pm.sources}
-        same_group = names == covering and pm.rationale.startswith(
-            NAME_COLLISION_RATIONALE_PREFIX
-        )
-        if not names or not (names < covering or same_group):
+        if not pm.rationale.startswith(NAME_COLLISION_RATIONALE_PREFIX):
+            continue
+        paths = {str(Path(s)) for s in pm.sources}
+        if not paths or not paths <= covering:
             continue
         _archive_stale_merge_block(
             merges_path,
@@ -3796,6 +3789,7 @@ def resolve_merge(
     search_backend: str | None = None,
     embedding_model: str | None = None,
     auto_applied: bool = False,
+    accept_loss: bool = False,
     registry: DimensionRegistry = DEFAULT_REGISTRY,
     answered_at: str | None = None,
     rejection_cooldown_lapsed: bool = False,
@@ -4161,6 +4155,17 @@ def resolve_merge(
                     ),
                     "resolved_block": None,
                 }
+            from athenaeum.merge_drop_guard import drop_refusal
+
+            _fold_sources = [
+                resolve_source_path(s, store=store, location=location) or Path(s)
+                for s in target_pm.sources
+            ]
+            # Issue athenaeum#4152: no writer's draft drops a value unasked.
+            if refusal := drop_refusal(
+                target_pm, resolved_target, _fold_sources, accept_loss=accept_loss
+            ):
+                return refusal
             # Issue athenaeum#947 once refused this fold with ``no_git_repo`` on a store
             # with no git history. athenaeum#3790 replaced that gate: every page the
             # fold replaces (the canonical page, each tombstoned source, each

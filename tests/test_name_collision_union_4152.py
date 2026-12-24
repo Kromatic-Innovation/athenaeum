@@ -113,7 +113,11 @@ def test_conflicting_scalar_keeps_canonical_and_is_named(tmp_path: Path) -> None
     item = list_pending_decisions(_store(wiki))[0]
     approve = next(o for o in item["presentation"]["options"] if o["value"] == "approve")
     assert "industry" in " ".join(approve["cons"])
-    assert approve["label"] != "Merge the pages"
+    accept = next(
+        o for o in item["presentation"]["options"] if o["value"] == "approve-drop-values"
+    )
+    assert "industry" in " ".join(accept["cons"])
+    assert "approve-drop-values" in item["response_schema"]["properties"]["verdict"]["enum"]
     assert "industry" in item["presentation"]["context"]
 
 

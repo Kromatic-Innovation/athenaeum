@@ -2485,7 +2485,9 @@ class TestFoldGraphInvariants:
             merge_target_name="Page C",
             sources=[str(page_b)],
             rationale="r",
-            draft_merged_body="merged bc\n",
+            # B holds A's slug as an alias; a draft without it would drop
+            # that value and be refused (athenaeum#4152).
+            draft_merged_body="---\nname: Page C\naliases:\n- page-a\n---\nmerged bc\n",
             confidence=0.9,
             write_kind="fold-into-existing",
         )

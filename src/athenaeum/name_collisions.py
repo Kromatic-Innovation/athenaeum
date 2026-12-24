@@ -44,6 +44,19 @@ from athenaeum.config import (
     resolve_reversible_verdict_auto_apply_enabled,
 )
 from athenaeum.decision_framing import DROPPED_FIELDS_MARKER
+from athenaeum.merge_drop_guard import (
+    CANONICAL_ONLY_KEYS,
+    EMAIL_KEYS,
+    FOLD_WIDENED_KEYS,
+    VISIBILITY_KEYS,
+    digest_sentence,
+    draft_was_edited,
+    dropped_fields,
+    is_empty,
+    listed,
+    value_key,
+    withheld_addresses,
+)
 from athenaeum.models import (
     is_tombstone,
     parse_frontmatter,
@@ -109,40 +122,6 @@ _IGNORED_FRONTMATTER_KEYS = AUDIT_BOOKKEEPING_KEYS | {
 }
 
 
-#: Keys the merged draft always takes from the canonical page, and that are never
-#: reported as lost (athenaeum#4152): page identity, per-page provenance and
-#: engine bookkeeping. ``merge_rejected_with`` is left to the fold, which carries
-#: it and strips self-references.
-_CANONICAL_ONLY_KEYS = AUDIT_BOOKKEEPING_KEYS | {
-    "uid",
-    "name",
-    "type",
-    "created",
-    "updated",
-    "source",
-    "field_sources",
-    "merge_rejected_with",
-}
-
-#: Keys that decide who may see a page. Never merged; a page whose values here
-#: differ from the canonical page's contributes nothing to the draft.
-_VISIBILITY_KEYS = ("access", "audience", "embedded")
-
-#: Separator coordinates. The fold widens these itself; adding one to the draft
-#: could narrow the canonical page's claim, so they are only ever reported.
-_FOLD_WIDENED_KEYS = frozenset(
-    {
-        "valid_from",
-        "valid_until",
-        "claimed_scope",
-        "subject",
-        "memory_class",
-        "recorded_at",
-        "observed_at",
-    }
-)
-
-
 @dataclass(frozen=True)
 class _MergedDraft:
     """The draft a name-collision proposal stores, and what it leaves out."""
@@ -152,20 +131,6 @@ class _MergedDraft:
     conflicts: tuple[str, ...]
     #: Fields holding a value on some source page that the draft does not carry.
     dropped: tuple[str, ...]
-
-
-def _is_empty(value: object) -> bool:
-    return value is None or value == "" or value == [] or value == {}
-
-
-def _value_key(value: object) -> str:
-    return json.dumps(value, sort_keys=True, default=str)
-
-
-def _listed(value: object) -> list[object]:
-    if _is_empty(value):
-        return []
-    return value if isinstance(value, list) else [value]
 
 
 def _field_source(meta: dict[str, Any], key: str) -> object:
@@ -180,13 +145,13 @@ def _item_sources(meta: dict[str, Any], key: str) -> dict[str, object]:
     entry = _field_source(meta, key)
     if isinstance(entry, list):
         return {
-            _value_key(record["value"]): record["source"]
+            value_key(record["value"]): record["source"]
             for record in entry
             if isinstance(record, dict) and "value" in record and "source" in record
         }
     if entry is None:
         return {}
-    return {_value_key(item): entry for item in _listed(meta.get(key))}
+    return {value_key(item): entry for item in listed(meta.get(key))}
 
 
 def _union_metas(
@@ -205,24 +170,21 @@ def _union_metas(
     sources_changed = False
     contributors = [canonical]
     for meta in others:
-        if any(meta.get(k) != canonical.get(k) for k in _VISIBILITY_KEYS):
+        if any(meta.get(k) != canonical.get(k) for k in VISIBILITY_KEYS):
             continue
         for key, value in meta.items():
-            if key in _CANONICAL_ONLY_KEYS or key in _FOLD_WIDENED_KEYS:
-                if key in _FOLD_WIDENED_KEYS and not _is_empty(value):
-                    if merged.get(key) != value:
-                        conflicts.add(key)
+            if key in CANONICAL_ONLY_KEYS or key in FOLD_WIDENED_KEYS:
                 continue
-            if key in _VISIBILITY_KEYS or _is_empty(value):
+            if key in VISIBILITY_KEYS or is_empty(value):
                 continue
             held = merged.get(key)
             if isinstance(value, list) or isinstance(held, list):
-                items = list(_listed(held))
-                have = {_value_key(item) for item in items}
+                items = list(listed(held))
+                have = {value_key(item) for item in items}
                 added = []
-                for item in _listed(value):
-                    if _value_key(item) not in have:
-                        have.add(_value_key(item))
+                for item in listed(value):
+                    if value_key(item) not in have:
+                        have.add(value_key(item))
                         added.append(item)
                 if not added:
                     continue
@@ -233,12 +195,12 @@ def _union_metas(
                         records.setdefault(item_key, source)
                 if records:
                     field_sources[key] = [
-                        {"value": item, "source": records[_value_key(item)]}
+                        {"value": item, "source": records[value_key(item)]}
                         for item in merged[key]
-                        if _value_key(item) in records
+                        if value_key(item) in records
                     ]
                     sources_changed = True
-            elif _is_empty(held):
+            elif is_empty(held):
                 merged[key] = value
                 source = _field_source(meta, key)
                 if source is not None and source != _field_source(canonical, key):
@@ -252,25 +214,29 @@ def _union_metas(
     return merged, conflicts
 
 
-def _dropped_fields(draft: dict[str, Any], sources: list[dict[str, Any]]) -> set[str]:
-    """Fields with a value on some source page that *draft* does not carry."""
-    dropped: set[str] = set()
-    for meta in sources:
-        for key, value in meta.items():
-            if key in _CANONICAL_ONLY_KEYS or _is_empty(value):
-                continue
-            held = draft.get(key)
-            if held == value:
-                continue
-            if isinstance(value, list) or isinstance(held, list):
-                have = {_value_key(item) for item in _listed(held)}
-                if all(_value_key(item) in have for item in _listed(value)):
-                    continue
-            dropped.add(key)
-    return dropped
+def _withhold_addresses(meta: dict[str, Any], withheld: set[str]) -> None:
+    """Remove the owner's addresses from the draft *meta* (athenaeum#1739)."""
+    for key in EMAIL_KEYS:
+        values = listed(meta.get(key))
+        kept = [v for v in values if str(v).strip().lower() not in withheld]
+        if len(kept) == len(values):
+            continue
+        meta[key] = kept
+        per_field = meta.get("field_sources")
+        if isinstance(per_field, dict) and isinstance(per_field.get(key), list):
+            records = [
+                r
+                for r in per_field[key]
+                if str(r.get("value", "")).strip().lower() not in withheld
+            ]
+            meta["field_sources"] = {**per_field, key: records}
 
 
-def _merged_draft(collision: NameCollision, canonical: CollisionPage) -> _MergedDraft:
+def _merged_draft(
+    collision: NameCollision,
+    canonical: CollisionPage,
+    config: dict[str, Any] | None,
+) -> _MergedDraft:
     """Build the proposal draft: canonical body, union of every page's fields.
 
     When nothing is added the draft is the canonical page's own text, verbatim,
@@ -292,7 +258,9 @@ def _merged_draft(collision: NameCollision, canonical: CollisionPage) -> _Merged
         else:
             others.append(other)
     merged, conflicts = _union_metas(meta, others)
-    dropped = _dropped_fields(merged, others) | conflicts
+    withheld = withheld_addresses(meta, config)
+    _withhold_addresses(merged, withheld)
+    dropped = dropped_fields(merged, others, withheld=withheld) | conflicts
     if unreadable:
         dropped.add("(unreadable page)")
     if merged != meta:
@@ -554,7 +522,7 @@ def _shared_identity_keys(collision: NameCollision) -> tuple[str, ...]:
     handles = [collect_handles(meta) for meta in metas if meta is not None]
     shared = []
     for key in identity_handle_keys(collision.type):
-        values = [set(_listed(h.get(key))) for h in handles]
+        values = [set(listed(h.get(key))) for h in handles]
         held = [v for v in values if v]
         if any(a.isdisjoint(b) for a in held for b in held):
             return ()
@@ -905,6 +873,7 @@ def resolve_name_collisions(
     ambiguous = 0
     merged = 0
     ruled_out = 0
+    edited_left = 0
 
     # Issue athenaeum#2514 AC1: the third proposer now consults the same
     # prior-ruling record the qualified-name scan
@@ -937,7 +906,7 @@ def resolve_name_collisions(
                 store,
                 collision,
                 canonical,
-                _merged_draft(collision, canonical),
+                _merged_draft(collision, canonical, config),
                 location=location,
             )
             if verdict == "unambiguous":
@@ -989,7 +958,7 @@ def resolve_name_collisions(
         # Issue athenaeum#4152: the draft is the union of every page's fields,
         # canonical page first. Anything it cannot carry is named, by field
         # name only, so approving never removes a value nobody was told about.
-        draft = _merged_draft(collision, canonical)
+        draft = _merged_draft(collision, canonical, config)
         verdict = _verdict_for(store, collision, canonical, draft, location=location)
         type_note = f" (type: {collision.type})" if collision.type else " (type: unknown)"
         rationale = (
@@ -1010,6 +979,7 @@ def resolve_name_collisions(
             )
         if draft.dropped:
             rationale += f" {DROPPED_FIELDS_MARKER} {json.dumps(list(draft.dropped))}."
+        rationale += digest_sentence(draft.text)
         if matched.expired is not None:
             # Issue athenaeum#2514 AC1: the cooldown lapsed (or a source page
             # changed since the archive), so this is a fresh question -- but
@@ -1070,10 +1040,23 @@ def resolve_name_collisions(
         current_id = _find_open_merge_id(merges_path, sources, canonical.path.stem)
         if current_id is not None:
             supersede_pending_merges(merges_path, current_id, store=store, location=location)
+        # A draft somebody edited is theirs: never rewritten, never applied here.
+        edited = any(
+            pm.id == current_id and not pm.resolved and draft_was_edited(pm)
+            for pm in parse_pending_merges(merges_path)
+        )
+        if edited:
+            edited_left += 1
+            log.warning(
+                "name-collision-draft-edited name=%r id=%s — the queued draft was "
+                "edited; left as it is and not applied",
+                collision.name,
+                current_id,
+            )
         merged_this_collision = False
         if verdict == "unambiguous":
             unambiguous += 1
-            if auto_merge:
+            if auto_merge and not edited:
                 merge_id = _find_open_merge_id(merges_path, sources, canonical.path.stem)
                 if merge_id is not None:
                     result = resolve_merge(
@@ -1145,6 +1128,7 @@ def resolve_name_collisions(
             and confidence == 1.0
             # Never apply unattended a draft that leaves a field value out.
             and not draft.dropped
+            and not edited
             and resolve_reversible_verdict_auto_apply_enabled(config)
         ):
             merge_id = _find_open_merge_id(merges_path, sources, canonical.path.stem)
@@ -1202,4 +1186,5 @@ def resolve_name_collisions(
         "vanished": vanished,
         "ruled_out": ruled_out,
         "queued": len(collisions) - merged - vanished - ruled_out,
+        **({"edited_left": edited_left} if edited_left else {}),
     }
