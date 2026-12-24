@@ -135,6 +135,9 @@ from athenaeum.models import (
     is_tombstone,
     parse_frontmatter,
     render_frontmatter,
+    UnreadableFrontmatterError,
+    has_stacked_frontmatter,
+    has_unreadable_frontmatter,
     slugify,
     stamp_tombstone,
     tombstone_target,
@@ -2005,6 +2008,9 @@ def _add_merge_rejection_declaration(
     target_slug = slugify(other_name)
 
     def declare(current: str) -> str | None:
+        if has_unreadable_frontmatter(current):
+            log.warning("pending_merges: unreadable frontmatter, not stamping %s", source_path)
+            return None
         meta, body = parse_frontmatter(current)
         if not isinstance(meta, dict):
             meta = {}
@@ -2793,6 +2799,25 @@ def _apply_fold_into_existing(
             Path(src), target_path
         )
 
+    # athenaeum#4151: the merge queue stores a draft without its trailing line break.
+    # Put it back before the draft is parsed or written, and refuse a draft no reader
+    # could parse: writing it, or adding aliases on top of it, would turn the page's
+    # own fields into body text. Checked before anything is written.
+    draft_text = pm.draft_merged_body
+    if draft_text and not draft_text.endswith("\n"):
+        draft_text += "\n"
+    if has_unreadable_frontmatter(draft_text) or has_stacked_frontmatter(draft_text):
+        return {
+            "ok": False,
+            "error_code": "fold_unreadable_frontmatter",
+            "message": (
+                f"fold refused: the draft for {target_slug!r} opens with '---' but does "
+                "not read as one frontmatter block (athenaeum#4151). Nothing was "
+                "written. Fix the proposal's draft and re-approve."
+            ),
+            "resolved_block": None,
+        }
+
     all_source_slugs = _source_slugs(pm.sources)
     canonical_slugs = {
         slugify(Path(src).stem) for src in pm.sources if _is_canonical(src)
@@ -2970,7 +2995,7 @@ def _apply_fold_into_existing(
     # pre-athenaeum#2069 narrowing refusal below, unchanged.
     is_name_collision_fold = pm.rationale.startswith(NAME_COLLISION_RATIONALE_PREFIX)
     widen_path_eligible = human_approved or is_name_collision_fold
-    draft_meta, draft_body_text = parse_frontmatter(pm.draft_merged_body)
+    draft_meta, draft_body_text = parse_frontmatter(draft_text)
     if not isinstance(draft_meta, dict):
         draft_meta = {}
     widened_draft_meta = dict(draft_meta)
@@ -3285,7 +3310,7 @@ def _apply_fold_into_existing(
             else draft_body_text
         )
     else:
-        effective_draft_body = pm.draft_merged_body
+        effective_draft_body = draft_text
 
     # --- Commit A: provenance snapshot, BEFORE any write below (issue
     # athenaeum#947). Stages exactly the target page (about to be
@@ -3332,6 +3357,20 @@ def _apply_fold_into_existing(
                     f"{exc}. Refusing to fold: the page's body must reach the undo "
                     "area before the tombstone replaces it. Nothing was written."
                 ),
+                "resolved_block": None,
+            }
+
+    # athenaeum#4151: file the surviving page's pre-image too, so unfolding the last
+    # folded page can put it back exactly as it was.
+    canonical_pre_fold_undo: str | None = None
+    if folded_sources and not bare_wiki_store and _is_file(target_path):
+        try:
+            canonical_pre_fold_undo = _stash_fold_source(store, target_path, cache_dir)
+        except FoldBodyUndoError as exc:
+            return {
+                "ok": False,
+                "error_code": "fold_undo_unwritable",
+                "message": f"{exc}. Refusing to fold. Nothing was written.",
                 "resolved_block": None,
             }
 
@@ -3395,6 +3434,11 @@ def _apply_fold_into_existing(
 
     def _with_aliases(current_text: str) -> str:
         """*current_text* with the fold's aliases and carried rejections merged in."""
+        if has_unreadable_frontmatter(current_text):
+            raise UnreadableFrontmatterError(
+                f"{target_path} opens with '---' but has no readable frontmatter; "
+                "refusing to stack a second block on it (athenaeum#4151)"
+            )
         current_meta, current_body = parse_frontmatter(current_text)
         if not isinstance(current_meta, dict):
             current_meta = {}
@@ -3451,6 +3495,10 @@ def _apply_fold_into_existing(
     stored_target_text, _ = _read_text_versioned(target_path)
     canonical_content_hash = content_hash(
         final_target_text if stored_target_text is None else stored_target_text
+    )
+    written_aliases = parse_frontmatter(final_target_text)[0].get("aliases")
+    canonical_aliases = (
+        [str(a) for a in written_aliases] if isinstance(written_aliases, list) else []
     )
 
     # Step 4 — rewrite inbound wikilinks pointing at any folded slug.
@@ -3520,6 +3568,10 @@ def _apply_fold_into_existing(
             def restamp(
                 current: str, _src: Path = src_path, _had_stub: bool = stub_id is not None
             ) -> str | None:
+                if has_unreadable_frontmatter(current):
+                    raise UnreadableFrontmatterError(
+                        f"{_src} opens with '---' but has no readable frontmatter"
+                    )
                 # The source changed since the preflight read: stamp the tombstone
                 # onto the page as it is now (a page folded away meanwhile stays).
                 fresh_meta, fresh_body = parse_frontmatter(current)
@@ -3548,7 +3600,7 @@ def _apply_fold_into_existing(
             )
             tombstone_staged_rel.append(rel_src)
             tombstoned_paths.append(src)
-        except OSError as exc:
+        except (OSError, UnreadableFrontmatterError) as exc:
             log.warning(
                 "pending_merges: could not tombstone folded source %s: %s",
                 src_path,
@@ -3613,6 +3665,8 @@ def _apply_fold_into_existing(
         "folded_sources": tombstoned_paths,
         "link_details": link_details,
         "canonical_content_hash": canonical_content_hash,
+        "canonical_aliases": canonical_aliases,
+        "canonical_pre_fold_undo": canonical_pre_fold_undo,
         "coordinates_widened": coordinates_widened,
         "widen_answers": {d: qid for d, (_v, qid) in answered_dimensions.items()},
         "coordinates_kept": kept_dimensions,
@@ -4216,6 +4270,8 @@ def resolve_merge(
                 "aliases_added": fold_result["aliases_added"],
                 "links_rewritten": fold_result["link_details"],
                 "canonical_content_hash": fold_result["canonical_content_hash"],
+                "canonical_aliases": fold_result["canonical_aliases"],
+                "canonical_pre_fold_undo": fold_result["canonical_pre_fold_undo"],
                 "coordinates_widened": fold_result["coordinates_widened"],
                 "widen_answers": fold_result["widen_answers"],
                 "coordinates_kept": fold_result["coordinates_kept"],

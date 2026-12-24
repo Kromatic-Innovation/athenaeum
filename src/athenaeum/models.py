@@ -504,7 +504,10 @@ def slugify(name: str) -> str:
 
 # --- Frontmatter parsing ---
 
-_FM_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
+# The closing delimiter is followed by a line break, or ends the text (athenaeum#4151).
+_FM_RE = re.compile(
+    r"^---\s*\r?\n(.*?)\r?\n---(?:\s*\r?\n|[^\S\r\n]*\Z)", re.DOTALL
+)
 
 #: The libyaml-backed safe loader, when this PyYAML build ships one (issue
 #: athenaeum#1194). :func:`parse_frontmatter` is the hottest function in the
@@ -593,6 +596,37 @@ def parse_frontmatter(text: str) -> tuple[dict[str, object], str]:
                 meta[_k] = str(_v)
     body = text[m.end() :]
     return meta, body
+
+
+class UnreadableFrontmatterError(ValueError):
+    """Text that opens with ``---`` but has no readable frontmatter block (athenaeum#4151).
+
+    A writer that adds a block on top of such text turns the page's own fields into
+    body text, so it must refuse instead.
+    """
+
+
+def has_unreadable_frontmatter(text: str) -> bool:
+    """Whether *text* starts with a frontmatter delimiter that does not parse to a block."""
+    if not text.lstrip("\ufeff \t\r\n").startswith("---"):
+        return False
+    m = _FM_RE.match(text)
+    if not m:
+        return True
+    try:
+        meta = _safe_load_frontmatter(m.group(1))
+    except yaml.YAMLError:
+        return True
+    return not (meta is None or isinstance(meta, dict))
+
+
+def has_stacked_frontmatter(text: str) -> bool:
+    """Whether the first frontmatter block is immediately followed by a second one."""
+    m = _FM_RE.match(text)
+    if not m:
+        return False
+    meta, _ = parse_frontmatter(text[m.end() :].lstrip())
+    return isinstance(meta, dict) and bool(meta)
 
 
 def _construct_selective_mapping(block: str, wanted: frozenset[str]) -> dict[str, object]:
