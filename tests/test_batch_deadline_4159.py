@@ -123,6 +123,20 @@ def _collect(
     )
 
 
+def _widget_pages(root: Path) -> list[Path]:
+    return list((root / "wiki").glob("*widget*"))
+
+
+def _porcelain(root: Path) -> str:
+    return subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
 def _raws(root: Path) -> list[Path]:
     return sorted((root / "raw" / "sessions").glob("*.md"))
 
@@ -182,13 +196,68 @@ class TestFinalizeLoop:
             _apply(root, client, TokenUsage(), content_reader, deadline=None)
         monkeypatch.setattr(batch, "remove_file", real)
         (handle,) = batch_state.load(_cache()).values()
-        assert len(handle.refs) == 2
+        # The file killed during its writes is re-claimed, not replayed.
+        assert len(handle.refs) == 1
 
         out = _collect(root, client, TokenUsage(), content_reader)
 
-        assert len(out.collected_refs) == 2
-        assert _raws(root) == []
+        assert len(out.collected_refs) == 1
+        assert len(_raws(root)) == 1
+        assert len(_widget_pages(root)) == 5  # no page created twice
         assert len(_requests(client, "t2-")) == 5
+
+    def test_interrupt_before_a_write_keeps_that_result(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
+        root, _clock = _setup(tmp_path, monkeypatch)
+        client = _FakeClient(_scripted_responder, allow_sync=False)
+        real = batch.tier3_entity_from_response
+        calls: list[int] = []
+
+        def killed(*args: Any, **kwargs: Any) -> Any:
+            calls.append(1)
+            if len(calls) == 3:
+                raise SystemExit(124)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(batch, "tier3_entity_from_response", killed)
+        with pytest.raises(SystemExit):
+            _apply(root, client, TokenUsage(), content_reader, deadline=None)
+        monkeypatch.setattr(batch, "tier3_entity_from_response", real)
+        (handle,) = batch_state.load(_cache()).values()
+        assert len(handle.refs) == 3
+
+        _collect(root, client, TokenUsage(), content_reader)
+
+        assert _raws(root) == []
+        assert len(_widget_pages(root)) == 5
+
+    def test_a_page_edited_before_the_collect_keeps_the_edit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
+    ) -> None:
+        _patch_uids(monkeypatch)
+        root = _seed_root(
+            tmp_path,
+            "m",
+            [_CONTENTS[0], "Acme Corp shipped a WidgetZ gadget.\n"],
+            with_acme=True,
+        )
+        clock = _Clock(monkeypatch)
+        client = _FakeClient(_scripted_responder, allow_sync=False)
+        clock.slow(monkeypatch, "remove_file", 100.0)
+        result = _apply(
+            root, client, TokenUsage(), content_reader, deadline=time.monotonic() + 50
+        )
+        assert result.files_done == 1 and len(result.in_flight_refs) == 1
+        acme = root / "wiki" / "acme1234-acme-corp.md"
+        acme.write_text(
+            acme.read_text(encoding="utf-8") + "\nEdited overnight.\n", encoding="utf-8"
+        )
+
+        _collect(root, client, TokenUsage(), content_reader)
+
+        text = acme.read_text(encoding="utf-8")
+        assert "Edited overnight." in text and "Merged note from" in text
 
 
 class TestParseLoop:
@@ -323,6 +392,7 @@ def test_run_deadline_trip_exits_75_and_the_next_run_finishes(
 
     monkeypatch.setattr(batch, "remove_file", real_remove)
     assert _run(root, max_runtime=1000) == 0
+    assert _porcelain(root) == ""  # what the collect applied is committed
     assert _raws(root) == []
     assert batch_state.load(_cache()) == {}
     assert len(_requests(client, "t2-")) == 5
@@ -357,6 +427,7 @@ def test_trip_during_collect_claims_nothing_new(
 
     assert len(_requests(client, "t2-")) == 5  # the new file was not submitted
     assert len(_raws(root)) == 4  # one more kept file applied, plus the new one
+    assert _porcelain(root) in ("", "?? raw/sessions/20240420T120000Z-ffffffff.md\n")
 
 
 def test_sigterm_writes_a_summary_and_counts_the_finished_files(
@@ -396,7 +467,7 @@ def test_sigterm_writes_a_summary_and_counts_the_finished_files(
     ).stdout
     assert subject.startswith("librarian: partial run (interrupted after 2 file(s)")
     (handle,) = batch_state.load(_cache()).values()
-    assert len(handle.refs) == 3
+    assert len(handle.refs) == 2  # the file being written is re-claimed
 
 
 def test_pre_phase_work_is_timed_and_reported_apart_from_the_deadline(
@@ -415,7 +486,13 @@ def test_pre_phase_work_is_timed_and_reported_apart_from_the_deadline(
 
     messages = [r.getMessage() for r in caplog.records]
     phases = [m.split()[1] for m in messages if m.startswith("phase ") and " done: " in m]
-    assert phases[:4] == ["startup_checks", "lock_wait", "startup", "preconditions"]
+    assert phases[:5] == [
+        "startup_checks",
+        "lock_wait",
+        "startup",
+        "preconditions",
+        "run_config",
+    ]
     assert " pre_deadline_secs=" in _summaries(caplog)[0]
 
 

@@ -407,6 +407,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         default_wait=RUN_DEFAULT_LOCK_WAIT_SECONDS,
     )
     log_phase_done("lock_wait", lock_wait)
+    startup = phase_clock()
     if isinstance(lock, int):
         return lock
     try:
@@ -442,6 +443,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             # librarian.verdict_ledger_enabled is on.
             lock=lock,
             started_monotonic=started,
+            startup_clock=startup,
         )
         refresh_index_after_run(storage.as_store(knowledge_root), cache_dir, wiki=wiki_root)
         _purge_undo_area(storage.as_store(knowledge_root), cache_dir)

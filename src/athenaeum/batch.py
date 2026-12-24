@@ -1428,14 +1428,14 @@ def process_batch_run(
     :class:`TypeError`. The librarian run passes it.
 
     Issue athenaeum#4159: *deadline* is also checked between files once results
-    are in hand — in the loop that parses tier-2 results, the tier-3 assembly
-    loop, and the finalize loop. Each loop always handles one file first (so a
-    run makes progress), so the stop is bounded by one file's work per loop,
-    plus the tier-3 assembly and submit of the files already parsed. Those are
-    still submitted: the expired deadline leaves that batch for a later run to
-    collect, so their parsing is not repeated. Collected results are written
+    are in hand — in the loop that parses tier-2 results and in the finalize
+    loop. Each always handles one file first (so a run makes progress), so the
+    stop is bounded by one file's work per loop, plus the tier-3 assembly and
+    submit of the files already parsed. Those are still submitted: the expired
+    deadline leaves that batch for a later run to collect, so their parsing is not repeated. Collected results are written
     to a handle before any per-file work and the handle is narrowed as files
-    finish, so a trip or a kill loses no paid result.
+    finish, so a trip or a kill loses no paid result. A file leaves the handle
+    just before its first page write, so a kill during its writes re-claims it.
 
     *on_file_done* is called as ``(raw, created, updated, escalated)`` after
     each file is fully finalized, with that file's own counts.
@@ -2171,21 +2171,9 @@ def process_batch_run(
     # manifest; its tier-2 spend is wasted — acceptable, the next run
     # re-classifies it.
     phase2_spent = False
-    assembled_any = False
-    assembly_tripped = False
     for i, st in enumerate(states):
         if st.failed or st.done or st.deferred or st.in_flight:
             continue
-        # athenaeum#4159: not after a parse trip — the parsed files must reach
-        # tier-3, or every later run would parse the same ones again.
-        if not parse_tripped and assembled_any and (assembly_tripped or _expired()):
-            assembly_tripped = result.deadline_tripped = True
-            if t2_batch_id and st.t2_id is not None:
-                st.in_flight = True
-            else:
-                st.deferred = True
-            continue
-        assembled_any = True
         if phase2_spent and usage.api_calls >= max_api_calls:
             log.warning(
                 "API call budget exhausted (%d/%d) at phase-2 assembly — "
@@ -2472,6 +2460,16 @@ def process_batch_run(
     deferred_now: list[str] = []
     sync_merges_started = False
 
+    def _release(ref: str) -> None:
+        """Drop *ref* from the handles.
+
+        Called before a file's first page write, once its model calls have all
+        succeeded: a kill during the writes then re-claims the file instead of
+        replaying its creates and merges a second time (athenaeum#4159).
+        """
+        batch_state.drop_refs(effective_cache_dir, t2_batch_id, {ref})
+        batch_state.drop_refs(effective_cache_dir, t3_batch_id, {ref})
+
     def _in_order() -> Iterator[_FileState]:
         """Yield each state; after its loop body, release it from the handles."""
         for st in states:
@@ -2480,8 +2478,7 @@ def process_batch_run(
             ref = st.raw.ref
             if ref in result.in_flight_refs:
                 continue  # still held for a later run
-            batch_state.drop_refs(effective_cache_dir, t2_batch_id, {ref})
-            batch_state.drop_refs(effective_cache_dir, t3_batch_id, {ref})
+            _release(ref)
             if ref in result.failed_refs or ref in deferred_now:
                 continue
             result.files_done += 1
@@ -2534,6 +2531,7 @@ def process_batch_run(
             deferred_now.append(st.raw.ref)
             continue
         if st.done:
+            _release(st.raw.ref)
             result.created += len(st.created)
             result.skipped += len(st.skipped)
             if st.address_escalations:
@@ -2834,6 +2832,7 @@ def process_batch_run(
             # `excluded_index=None` here, as everywhere else in this module:
             # the resolution falls back to an unindexed surface scan, which
             # is correct, just unamortized.
+            _release(st.raw.ref)
             _route = classify_route(
                 correspondent_uid=resolved_correspondent_uid(
                     st.raw,
@@ -3348,9 +3347,14 @@ def _states_for_write_handle(
                     continue
                 # ``meta`` is re-parsed from the page rather than restored from
                 # the handle, so no YAML scalar has to survive a JSON round
-                # trip. The BODY is the stored one: the merge ops were anchored
-                # against it.
-                meta, _current_body = parse_frontmatter(page_text)
+                # trip. The BODY is the stored one, which the merge ops were
+                # anchored against -- unless the page changed since
+                # (athenaeum#4159). Then the current body is used, so the edit
+                # survives: ops that no longer apply take the full-merge fallback.
+                meta, current_body = parse_frontmatter(page_text)
+                stored_body = existing_body if isinstance(existing_body, str) else ""
+                if current_body.strip() != stored_body.strip():
+                    stored_body = current_body
                 if spec.get("needs_split") is True:
                     meta["needs_split"] = True
                 st.merge_ids.append(
@@ -3359,7 +3363,7 @@ def _states_for_write_handle(
                         action,
                         page,
                         meta,
-                        existing_body if isinstance(existing_body, str) else "",
+                        stored_body,
                     )
                 )
         states.append(st)

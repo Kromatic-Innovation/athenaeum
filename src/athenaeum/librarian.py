@@ -11015,7 +11015,11 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.total_created = _base[0] + outcome.created
     ctx.total_updated = _base[1] + outcome.updated
     ctx.total_escalated = _base[2] + outcome.escalated
-    if outcome.deadline_tripped:
+    # The last file may finish past the deadline with no check left to flag it.
+    if outcome.deadline_tripped or (
+        outcome.collected_refs
+        and (ctx.deadline_exceeded() or ctx.entity_budget_exceeded())
+    ):
         ctx.note_batch_deadline_trip()
     ctx.total_skipped += outcome.skipped
     ctx.total_degraded += outcome.degraded
@@ -11051,11 +11055,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
     for ``cluster_only`` (``merge_only`` already returned before this phase
     is ever reached).
 
-    Installs (opt-in, CLI-only) the SIGTERM/SIGINT partial-commit handler
-    for the duration of the per-file writing loop and restores the prior
-    handlers in a ``finally`` on every exit path — the install/removal
-    timing is UNCHANGED from the original inline code, just moved into this
-    function unchanged. Mutates ``ctx`` accumulators
+    Sets ``ctx.interrupt_commit`` so a signal arriving in this phase commits
+    partial progress (see :func:`_install_interrupt_guard`). Mutates ``ctx`` accumulators
     (``total_created``/... /``processed_count``/``deadline_tripped``/
     ``raw_files``) that the finalize phase and (on a deadline trip) the
     caller's early-return both read.
@@ -11186,6 +11187,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
                 _sweep_pending_batch_leases()
             log.info("No raw files to process. Nothing to do.")
+            # athenaeum#4159: commit what the collect phase applied.
+            if ctx.collected_refs and not ctx.dry_run:
+                _cwiki = _wiki_res(ctx)
+                if ctx.total_created or ctx.total_updated:
+                    rebuild_index(_cwiki.store, config=ctx.config, location=_cwiki.location)
+                open_store(ctx.config, ctx.knowledge_root).snapshot(
+                    f"librarian: collected {len(ctx.collected_refs)} batch file(s) "
+                    f"({ctx.total_created}C {ctx.total_updated}U {ctx.total_escalated}E)"
+                )
             ctx.interrupt_commit = False
         else:
             n_candidates = len(ctx.raw_files)
@@ -11389,15 +11399,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     )
                     # Issue athenaeum#236: phased fan-out via the Messages Batch API.
                     # The synchronous loop below is untouched when the flag
-                    # is off. Issue athenaeum#337 note: `processed_count` is
-                    # incremented only by the synchronous loop, so an
-                    # interrupt during a BATCH run reports "0 file(s)" in
-                    # the partial-commit message even though any pages
-                    # already written are still committed by the handler's
-                    # `git_snapshot` (git add -A) — the tree stays clean.
-                    # Accurate batch-interrupt accounting is athenaeum#236-adjacent
-                    # and out of scope for athenaeum#337 (batch mode is API-only and
-                    # off for the nightly run).
+                    # is off.
                     from athenaeum.batch import BatchRunResult, process_batch_run
                     from athenaeum.store_decisions import open_store_scope
 
@@ -14529,10 +14531,11 @@ def _install_interrupt_guard(ctx: RunContext) -> None:
 
     def _on_signal(signum: int, _frame: Any) -> None:
         log.warning(
-            "librarian: interrupted by signal %d after %d file(s) — "
-            "committing partial progress (issue athenaeum#337)",
+            "librarian: interrupted by signal %d after %d file(s) — %s "
+            "(issue athenaeum#337)",
             signum,
             ctx.processed_count,
+            "committing partial progress" if ctx.interrupt_commit else "stopping",
         )
         # Restore first so a second signal during the commit can't recurse.
         for _s, _prev in previous:
@@ -14660,6 +14663,7 @@ def run(
     spend_max_usd_per_run_override: float | None = None,
     spend_drain_budget: bool = False,
     started_monotonic: float | None = None,
+    startup_clock: tuple[float, float] | None = None,
 ) -> int:
     """Run the librarian pipeline. Returns 0 on success, 1 on error,
     EXIT_GRACEFUL_PARTIAL (75) on its own internal deadline trip (issue
@@ -14879,6 +14883,7 @@ def run(
             targeted=targeted,
             cache_dir=cache_dir,
             started_monotonic=started_monotonic,
+            startup_clock=startup_clock,
         )
 
 
@@ -14927,11 +14932,12 @@ def _run_pipeline(
     targeted: bool = False,
     cache_dir: Path | None = None,
     started_monotonic: float | None = None,
+    startup_clock: tuple[float, float] | None = None,
 ) -> int:
     """The body of :func:`run`: the ordered phases, with run-scoped overrides already held."""
     if started_monotonic is None:
         started_monotonic = time.monotonic()
-    startup = phase_clock()
+    startup = startup_clock or phase_clock()
     # athenaeum#3919: a root given as a store is kept, so the phases hand callees the
     # store; a root given as a path stays a path all the way down.
     raw_res = _given_store_res(raw_store, "raw_root")
@@ -15078,7 +15084,9 @@ def _run_pipeline(
     _rc = _timed_phase(ctx, "preconditions", _run_preconditions)
     if _rc is not None:
         return _rc
+    config_clock = phase_clock()
     _rc = _resolve_run_config(ctx)
+    log_phase_done("run_config", config_clock)
     if _rc is not None:
         return _rc
 

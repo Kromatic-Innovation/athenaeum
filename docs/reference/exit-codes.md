@@ -248,8 +248,8 @@ run-lock wait, the preconditions and the git pull are logged as their own
 on the summary line as `pre_deadline_secs=`.
 
 With `--batch-mode` the deadline is checked while waiting on a batch and between
-files in the loops that apply its results. Each loop handles one file before it
-first checks, so a trip is bounded by one file's work per loop, plus the
+files while parsing and writing its results. Each of those loops handles one file
+before it first checks, so a trip is bounded by one file's work per loop, plus the
 assembly and submit of the tier-3 requests for files already classified. A
 single very slow file is not interrupted.
 
