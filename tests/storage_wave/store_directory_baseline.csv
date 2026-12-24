@@ -182,7 +182,6 @@ fold_target_repair,repair_dangling_fold_targets,1
 identity_resolution,_locate_page,1
 identity_resolution,_wiki_of,1
 identity_resolution,resolve_person_mention,1
-init,check_copy_destination,1
 intake,_raise_if_knowledge_root_is_actually_raw_root,1
 intake,_raise_if_raw_root_is_actually_knowledge_root,1
 intake,_raw_view,1
@@ -199,7 +198,6 @@ intake_audit,raise_unclaimed_files,1
 intake_audit,run_intake_audit,1
 intake_check,load_vocabulary,1
 intake_destination,resolve_destination,1
-layout_migrate,cache_dir_inside_store_message,1
 layout_migrate,open_context,1
 layout_migrate,refuse_if_migration_pending,1
 librarian,_root_arg,3

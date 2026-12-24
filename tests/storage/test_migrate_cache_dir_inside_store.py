@@ -60,7 +60,8 @@ def test_run_refuses_and_does_not_start(
 
 
 def test_cache_dir_outside_is_not_flagged(
-    knowledge: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, open_test_store
+    knowledge: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "elsewhere"))
-    assert layout_migrate.cache_dir_inside_store_message(open_test_store(knowledge)) is None
+    # The check runs before any store opens, so it takes the folder (athenaeum#3919).
+    assert layout_migrate.cache_dir_inside_store_message(knowledge) is None

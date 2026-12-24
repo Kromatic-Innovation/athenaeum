@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
-from athenaeum.storage import as_store, facade_for
+from athenaeum.storage import facade_for
 from athenaeum.storage import local as _local_storage
 
 
@@ -347,7 +347,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     ):
         if wanted and flag:
             check_copy_destination(
-                _resolved(Path(flag).expanduser()), as_store(knowledge_root), what=kind
+                _resolved(Path(flag).expanduser()), knowledge_root, what=kind
             )
 
     no_history = bool(getattr(args, "no_history", False))
@@ -586,8 +586,9 @@ def cmd_spend(args: argparse.Namespace) -> int:
     target = _resolved(args.path.expanduser())
     config = load_config(target) if _local_storage.probe(target).exists else None
     # The store the reservation reader takes: the opened one over an existing knowledge
-    # root, else a detached store over the directory (nothing is opened or registered).
-    reservation_store = as_store(target) if config is None else facade_for(target, config)
+    # root. A root that does not exist has no store, and the reader reads the
+    # cache-dir ledger alone (athenaeum#3919).
+    reservation_store = None if config is None else facade_for(target, config)
 
     if args.ledger is not None:
         ledger_path = _resolved(args.ledger.expanduser())

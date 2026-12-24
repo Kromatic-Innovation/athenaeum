@@ -565,13 +565,19 @@ def cmd_recall(args: argparse.Namespace) -> int:
     from athenaeum.storage import resolve_indexed_surfaces
 
     indexed_roots = resolve_indexed_surfaces(knowledge_root, cfg)
-    # athenaeum#3919: recall only reads, so its readers get the root's store, or the
-    # paths as before when the storage configuration is invalid.
-    # A ``--cache-dir`` inside the knowledge root keeps the paths: an opened store
-    # refuses a machine-local index inside its location, and recall worked with such a
-    # cache before.
-    store = None if cache_dir.is_relative_to(knowledge_root) else facade_for(knowledge_root, cfg)
-    view_store = storage.as_store(knowledge_root) if store is None else store
+    # athenaeum#3919: recall's readers get the root's store. An opened store refuses a
+    # machine-local index inside its location, so a ``--cache-dir`` inside the knowledge
+    # root is refused here with one line, as ``run`` and ``storage migrate`` refuse such
+    # a cache dir (athenaeum#3680), instead of failing with a storage traceback.
+    if cache_dir.is_relative_to(knowledge_root):
+        print(
+            f"error: `recall` cache dir {cache_dir} is inside the knowledge root "
+            f"{knowledge_root}; the cache dir must be outside the knowledge root "
+            "(pass --cache-dir or set ATHENAEUM_CACHE_DIR to a directory elsewhere).",
+            file=sys.stderr,
+        )
+        return 1
+    view_store = facade_for(knowledge_root, cfg)
 
     # Issue athenaeum#532: enforce the storage-adapter ``recallable`` policy at render
     # only when a non-default storage policy is configured (strict no-op else).

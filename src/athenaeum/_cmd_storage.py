@@ -575,7 +575,7 @@ def _cmd_storage_migrate(args: argparse.Namespace) -> int:
         print("storage migrate: nothing to do (no migrate step in this release).")
         return 0
     # Nothing is opened for the check: it must run before the store is (athenaeum#3680).
-    misplaced = layout_migrate.cache_dir_inside_store_message(storage.as_store(knowledge_root))
+    misplaced = layout_migrate.cache_dir_inside_store_message(knowledge_root)
     if misplaced is not None:
         print(misplaced, file=sys.stderr)
         return layout_migrate.EXIT_CONFIG_ERROR

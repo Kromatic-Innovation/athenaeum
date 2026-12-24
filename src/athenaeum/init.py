@@ -324,20 +324,22 @@ def _refuse_unaddressable(store: StorageFacade, dest: Path, names: list[str], wh
 
 def check_copy_destination(
     dest: Path,
-    store: StorageFacade,
+    knowledge_dir: Path,
     *,
     what: str = "templates",
 ) -> None:
     """Refuse a templates or rules destination the knowledge directory cannot hold.
 
     For a caller to run BEFORE :func:`init_knowledge_dir`: nothing is read from or
-    written to disk, so a refused destination leaves nothing behind. A destination
-    outside the store's directory is always accepted. *what* names the destination in the
-    message (``"templates"`` or ``"rules"``).
+    written to disk, so a refused destination leaves nothing behind. *knowledge_dir* is
+    the folder ``init`` is about to make a store of, so it is a folder and not a store
+    (athenaeum#3919): no store exists over it yet. A destination outside it is always
+    accepted. *what* names the destination in the message (``"templates"`` or
+    ``"rules"``).
     """
     from athenaeum.storage import local, open_facade
 
-    root = local.probe(store.directory().expanduser()).resolved
+    root = local.probe(Path(knowledge_dir).expanduser()).resolved
     dest = local.probe(dest.expanduser()).resolved
     if not dest.is_relative_to(root):
         return

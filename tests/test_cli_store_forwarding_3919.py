@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 
 from athenaeum.cli import main
-from athenaeum.storage import StorageFacade, as_store
+from athenaeum.storage import StorageFacade
 from tests.store_support import root_store
 
 #: command argv -> the readers it calls, by dotted name, and the wiki-or-root it hands
@@ -366,30 +366,21 @@ def test_test_mcp_hands_the_scratch_store_to_remember_and_recall(
     assert len(recalled) == 1 and isinstance(recalled[0][0], StorageFacade)
 
 
-def test_recall_with_a_cache_dir_inside_the_root_keeps_the_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_recall_with_a_cache_dir_inside_the_root_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A ``--cache-dir`` inside the knowledge root still works (athenaeum#3919).
+    """A ``--cache-dir`` inside the knowledge root is refused with one line (athenaeum#3919).
 
-    An opened store refuses a machine-local index inside its location, so ``recall``
-    keeps handing the paths, as before, when the cache is there.
+    An opened store refuses a machine-local index inside its location, and ``recall``
+    reads through the root's store, so it says so on stderr and exits 1 before any
+    index is read or built, as ``run`` refuses a cache dir inside the root.
     """
-    from athenaeum.search import get_backend
-    from athenaeum.storage import load_config, resolve_indexed_surfaces
-
     root = _root(tmp_path)
     cache = root / ".cache"
-    cfg = load_config(root)
-    get_backend("fts5").build_index(
-        as_store(root), cache, indexed_roots=resolve_indexed_surfaces(root, cfg), config=cfg
-    )
-    seen = _record_args(monkeypatch, "athenaeum.mcp_server._drop_vanished_hits")
     argv = ["recall", "compilers", "--path", str(root), "--cache-dir", str(cache)]
-    assert main([*argv, "--backend", "fts5"]) == 0
-    assert "ada" in capsys.readouterr().out.lower()
-    # The reader takes a store, so the command hands one detached over the root
-    # (its wiki is the root's own), not the opened store (athenaeum#3919).
-    assert seen and all(
-        isinstance(a[1], StorageFacade) and a[1].directory("wiki") == root.resolve() / "wiki"
-        for a in seen
-    )
+    assert main([*argv, "--backend", "fts5"]) == 1
+    err = capsys.readouterr().err
+    assert "is inside the knowledge root" in err
+    assert str(cache.resolve()) in err
+    assert "Traceback" not in err
+    assert not cache.exists()
