@@ -1584,6 +1584,7 @@ def write_pending_merge(
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
     store: storage.StorageFacade | None = _MISSING,
+    replace_open: bool = False,
 ) -> str:
     """Append one merge-proposal block to ``_pending_merges.md``.
 
@@ -1606,6 +1607,11 @@ def write_pending_merge(
     Creates the file lazily with a ``# Pending Merges`` header. Idempotent:
     if a block with the same id already exists in the file (resolved or
     not), nothing is appended.
+
+    ``replace_open`` (athenaeum#4152): when an UNRESOLVED name-collision block
+    with the same id already exists and its rationale or draft differs, rewrite
+    it in place (keeping its date) instead of skipping. Draft differences in
+    engine bookkeeping keys alone do not count.
 
     Issue athenaeum#421: ``write_kind`` carries the slug-collision
     classification (``create-merged`` | ``fold-into-existing``).
@@ -1714,14 +1720,44 @@ def write_pending_merge(
         if text is None:
             return "# Pending Merges\n\n" + block + "\n"
         if block_id in {pm.id for pm in parse_pending_merges_text(text)}:
-            already_present = True
-            return None
+            replaced = _replace_open_block(text, block_id, block) if replace_open else None
+            already_present = replaced is None
+            return replaced
         return text.rstrip() + "\n\n---\n\n" + block + "\n"
 
     _cas_rewrite(merges_path, append_block)
     if already_present:
         log.info("pending_merges: id %s already present; skipping", block_id)
     return block
+
+
+def _replace_open_block(text: str, block_id: str, block: str) -> str | None:
+    """*text* with the open name-collision block *block_id* replaced by *block*.
+
+    ``None`` when there is nothing to replace: no such open block, or it already
+    says the same thing.
+    """
+    from athenaeum.audit import AUDIT_BOOKKEEPING_KEYS
+
+    def content(pm: PendingMerge) -> tuple[object, ...]:
+        # The stored draft has no trailing line break; restore it to parse.
+        meta, body = parse_frontmatter(pm.draft_merged_body.strip() + "\n")
+        kept = {k: v for k, v in meta.items() if k not in AUDIT_BOOKKEEPING_KEYS}
+        return (pm.rationale.strip(), kept, body.strip())
+
+    new = _parse_block(block)
+    blocks = _split_blocks(text)
+    for index, old_block in enumerate(blocks):
+        old = _parse_block(old_block)
+        if old is None or old.id != block_id or old.resolved or new is None:
+            continue
+        if not old.rationale.startswith(NAME_COLLISION_RATIONALE_PREFIX):
+            return None
+        if content(old) == content(new):
+            return None
+        blocks[index] = block.replace(f"## [{new.created_at}]", f"## [{old.created_at}]", 1)
+        return "\n\n---\n\n".join(["# Pending Merges", *blocks]) + "\n"
+    return None
 
 
 def _audit_pending_merge_sources(

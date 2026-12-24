@@ -1496,6 +1496,14 @@ def _advance_schema_version(meta: dict[str, Any], findings: dict[str, str]) -> i
     return reached
 
 
+#: Every frontmatter key :func:`apply_verdict_to_meta` writes for the engine's
+#: own bookkeeping (coordinate fills are page content, not bookkeeping). Two
+#: copies of a page that differ only here are still copies (athenaeum#4153).
+AUDIT_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
+    {"last_audited", "audit_version", "schema_version", "audit_findings"}
+)
+
+
 def apply_verdict_to_meta(meta: dict[str, Any], verdict: AuditVerdict) -> tuple[int, int]:
     """Stamp ONE verdict onto an already-parsed ``meta`` dict, in place.
 
@@ -1646,6 +1654,7 @@ def _apply_verdict(
 
 
 __all__ = [
+    "AUDIT_BOOKKEEPING_KEYS",
     "AUDIT_SYSTEM",
     "AUDIT_USER_TEMPLATE",
     "AUDIT_VERSION",

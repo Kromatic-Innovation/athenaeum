@@ -1501,6 +1501,25 @@ def _option_values(schema: dict[str, Any]) -> list[str]:
     return [v for v in enum if isinstance(v, str)] if isinstance(enum, list) else []
 
 
+#: Rationale sentence naming the fields a merge draft leaves out, followed by a
+#: JSON array of field names (athenaeum#4152).
+DROPPED_FIELDS_MARKER = "Approving would drop values of:"
+
+
+def _dropped_fields_of(item: dict[str, Any]) -> list[str]:
+    """Field names the merge item's rationale says approving would drop."""
+    payload = item.get("payload")
+    rationale = str(payload.get("rationale") or "") if isinstance(payload, dict) else ""
+    _, found, tail = rationale.partition(DROPPED_FIELDS_MARKER)
+    if not found:
+        return []
+    try:
+        names, _end = json.JSONDecoder().raw_decode(tail.lstrip())
+    except ValueError:
+        return []
+    return [str(n) for n in names] if isinstance(names, list) else []
+
+
 def _presentation_context(item: dict[str, Any], rationale: str) -> str:
     parts = [str(item.get("summary") or "").strip()]
     subjects = subjects_for(item)
@@ -1533,11 +1552,15 @@ def template_presentation(
 
     decision_type = str(item.get("type") or "")
     values = _option_values(response_schema_for_item(item))
+    dropped = _dropped_fields_of(item) if decision_type == "merge" else []
     options = []
     for value in values:
         label, pros, cons = _OPTION_COPY.get(
             (decision_type, value), _GENERIC_OPTION.get(value, (value, [], []))
         )
+        if dropped and value == "approve":
+            label = "Merge the pages and drop some values"
+            cons = [f"The merged page loses values of: {', '.join(dropped)}.", *cons]
         options.append({"value": value, "label": label, "pros": list(pros), "cons": list(cons)})
     payload = item.get("payload")
     signal = payload.get("recommended_verdict") if isinstance(payload, dict) else None
@@ -1547,8 +1570,11 @@ def template_presentation(
             "value": signal,
             "rationale": "The step that raised this item named this as its recommended answer.",
         }
+    context = _presentation_context(item, escalation_rationale_for(item))
+    if dropped:
+        context = f"Approving would drop values of: {', '.join(dropped)}. {context}"
     return {
-        "context": _presentation_context(item, escalation_rationale_for(item)),
+        "context": context,
         "job": _JOB.get(decision_type, _JOB_UNKNOWN),
         "options": options,
         "recommendation": recommendation,
