@@ -107,6 +107,35 @@ Two cases still build at session end. A first build, when there is no
 index yet, builds there as before. `athenaeum session-end --full` is an
 explicit request for a full rebuild and is honoured.
 
+## I want intake compiled during the day
+
+`athenaeum ingest --if-triggered` evaluates the reasoning triggers
+(`librarian.reasoning_triggers.*`) and compiles only when one fired. Run it on
+a timer. These two command lines are the supported entry points for trigger
+evaluation; a launcher needs nothing else, and must not import athenaeum
+modules (they move between releases).
+
+```bash
+athenaeum ingest --if-triggered    # evaluate, compile on a fire
+athenaeum ingest --evaluate-only   # evaluate only: no lock, never compiles
+```
+
+`--evaluate-only` prints one JSON line:
+
+| Key | Meaning |
+|---|---|
+| `fired` | whether a compile should run |
+| `trigger` | `backlog-files`, `backlog-bytes`, `interval`, `nightly-backstop`, `quiesced` or `none` |
+| `backlog_files`, `backlog_bytes` | the pending raw intake it measured |
+| `seconds_since_last_run` | time since the last completed triggered run, or `null` |
+| `exit_code` | `2` fired, `0` not fired, `1` the evaluation failed |
+
+A failed evaluation exits `1`, puts `error` in the JSON line and writes the
+cause to stderr; keep stderr in your log. A usage error (a misspelled flag)
+also exits `2`, so read `fired`, not the exit code alone. With compilation
+disabled the line is `{"noop": true, "reason": "disabled", ...}` with no
+`fired` key.
+
 ## I want to find claims restated across different wiki entities
 
 Read-only. Scans the wiki, embeds each claim, and prints a YAML report

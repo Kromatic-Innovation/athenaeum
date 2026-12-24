@@ -83,6 +83,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ## [Unreleased]
 
+### Added
+
+- `athenaeum ingest --evaluate-only` is the documented entry point for trigger
+  evaluation: its JSON line now also carries `backlog_files`, `backlog_bytes`
+  and `seconds_since_last_run`, and tests pin its keys and exit codes
+  (athenaeum#4161).
+
+### Fixed
+
+- A trigger evaluation that raises now writes its cause to stderr and exits 1,
+  in both `ingest --evaluate-only` (which printed it only on stdout) and
+  `ingest --if-triggered` (athenaeum#4161).
+
 ### Changed
 
 - **BREAKING:** `storage.as_ref(store, ref)` takes only a `Ref`; a path raises `TypeError` naming the replacement (athenaeum#3919). Name store content with `store.<namespace>.ref(name)`, or copy a file named by its path into the undo area with `storage.put_undo_for_path` and find its entries with `storage.find_undo_for_path`.
