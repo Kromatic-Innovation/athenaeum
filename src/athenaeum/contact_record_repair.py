@@ -98,7 +98,6 @@ class _WikiFacts:
     merged_into: dict[str, set[str]] = field(default_factory=dict)  # absorbed -> canonicals
     slug_to_uid: dict[str, str] = field(default_factory=dict)
     provenance_folds: list[tuple[str, str]] = field(default_factory=list)  # (stem, slug)
-    wiki_root: Path | None = None
     #: The store whose default wiki this is, which :func:`resolve_target_page` reads
     #: (athenaeum#3919).
     wiki: Any = None
@@ -118,15 +117,8 @@ class _WikiFacts:
         if slug in self._slug_cache:
             return self._slug_cache[slug]
         uid: str | None = None
-        has_wiki = self.wiki is not None or self.wiki_root is not None
-        if has_wiki and self.reader is not None and slug:
-            # A facts record built with only *wiki_root* reads that folder, as before.
-            wiki_res = (
-                storage.Resolved(self.wiki, None)
-                if self.wiki is not None
-                else storage.resolve_store_arg(self.wiki_root, "wiki_root")
-            )
-            page = resolve_target_page(slug, wiki_res.store, location=wiki_res.location)
+        if self.wiki is not None and self.reader is not None and slug:
+            page = resolve_target_page(slug, self.wiki, location=None)
             if page is not None:
                 parsed = EntityIndex.read_page_record(page, reader=self.reader)
                 if parsed is not None and str(parsed[0].uid or "").strip():
@@ -147,7 +139,7 @@ def _read_wiki_facts(store: storage.StorageFacade) -> _WikiFacts:
     """
     wiki_root = store.directory("wiki")
     reader = content_reader_for(wiki_root.parent)
-    facts = _WikiFacts(wiki_root=wiki_root, wiki=store, reader=reader)
+    facts = _WikiFacts(wiki=store, reader=reader)
     if not local.probe(wiki_root).is_dir:
         return facts
     names = sorted(

@@ -17,9 +17,7 @@ answers,ingest_answers,as_store,1
 answers,ingest_answers,resolve_store_arg,1
 batch,collect_pending_batches,as_store,1
 batch,process_batch_run,as_store,3
-contact_record_repair,_WikiFacts.uid_for_slug,resolve_store_arg,1
 decision_answers,_apply_short_name_escalated_answer,resolve_store_arg,1
-decisions,collect_unframed_decisions,as_store,1
 dedupe,merge_duplicate_persons,as_store,1
 intake,discover_raw_files,as_store,1
 intake,discover_shape_rule_extra_intake_files,as_store,1

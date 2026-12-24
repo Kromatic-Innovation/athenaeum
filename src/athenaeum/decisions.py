@@ -1507,7 +1507,6 @@ def collect_unframed_decisions(
         raise TypeError("a store is required (athenaeum#3940)")
     wiki_root = store.directory("wiki", location=location)
     wiki_arg = _wiki_arg(store, location, wiki_root)
-    knowledge_root = wiki_root.parent
     resolver = SubjectResolver(store, location=location)
 
     # Issue athenaeum#1992: sync the unified store to the CURRENT legacy-file
@@ -1640,14 +1639,15 @@ def collect_unframed_decisions(
     # per-store queues of every store on which the owner holds ``answer``
     # (a store without it contributes nothing). Owner-only like the
     # proposal types above: a restricted caller sees no store's queue.
-    # A store whose own wiki is this one is passed on. A wiki path (or the old keyword)
-    # with no store open resolves to a temporary store rooted at the wiki directory, which
-    # would read the config and the mounted stores from there, so the knowledge root stays
-    # the path as on develop (athenaeum#3919).
-    owns_wiki = wiki_root == store.directory().joinpath("wiki")
-    decisions += _store_decisions(
-        store if owns_wiki and wiki_arg is store else storage.as_store(knowledge_root)
+    # athenaeum#3919: *store*'s own configuration names the other stores, so they are
+    # joined through *store*, for its default wiki and for a surface alike. A store made
+    # over a bare wiki folder (its default wiki folder is its root; it has no surface) has
+    # no knowledge root whose configuration could name any, so it contributes nothing.
+    bare_wiki_store = (
+        location in (None, storage.DEFAULT_ADAPTER_NAME) and wiki_root == store.directory()
     )
+    if not bare_wiki_store:
+        decisions += _store_decisions(store)
     return decisions
 
 
