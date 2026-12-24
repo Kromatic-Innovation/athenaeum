@@ -24,7 +24,8 @@ One check, in order
    answer is returned, so before any backend is touched. Under an ``access:``
    block a row that cannot be written denies (``audit-unwritable``). A
    single-user install keeps today's answer when its log is unwritable, and a
-   warning names the failure: no right it holds today depends on the log.
+   warning names the failure: no right it holds today depends on the log. The
+   warning is written once per process, and the count once at exit.
 
 An agent is a ``(person, host)`` pair (``docs/design/access.md``): it is known
 and active exactly when its person resolves. A client the principal registry
@@ -48,9 +49,11 @@ the access package's own modules.
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import logging
 import re
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -77,6 +80,38 @@ from athenaeum.storage import (
 from athenaeum.storage import AuthzDecision as Decision
 
 _LOGGER = logging.getLogger(__name__)
+
+#: Decisions not logged in this process, by ``(cache dir, failure)``. Each key is
+#: warned about once and counted after that (athenaeum#4159, athenaeum#4160).
+_UNLOGGED: dict[tuple[str, str], int] = {}
+_UNLOGGED_LOCK = threading.Lock()
+
+
+def _warn_unlogged(cache_dir: Path | str | None, exc: AuditUnwritable) -> None:
+    """Count one decision the log could not take; warn at the first one only."""
+    key = (str(cache_dir), str(exc))
+    with _UNLOGGED_LOCK:
+        count = _UNLOGGED[key] = _UNLOGGED.get(key, 0) + 1
+    if count == 1:
+        _LOGGER.warning(
+            "access decision not logged: %s. Run `athenaeum access log verify` to "
+            "check the log. Later decisions lost the same way are counted and "
+            "reported at exit.",
+            exc,
+        )
+
+
+def _report_unlogged() -> None:
+    """Warn with the final count of each failure; runs at interpreter exit."""
+    with _UNLOGGED_LOCK:
+        counted = list(_UNLOGGED.items())
+        _UNLOGGED.clear()
+    for (_, problem), count in counted:
+        if count > 1:
+            _LOGGER.warning("%d access decisions were not logged: %s", count, problem)
+
+
+atexit.register(_report_unlogged)
 
 #: ``(caller, location) -> bool``: the per-caller vault read predicate, as storage takes it.
 VaultReadCheck = Callable[[RequestContext, str], bool]
@@ -670,7 +705,7 @@ class AccessAuthorizer:
         except AuditUnwritable as exc:
             if self.single_user:
                 # Today's answer stands: a single-user install keeps every right.
-                _LOGGER.warning("access decision not logged: %s", exc)
+                _warn_unlogged(self._cache_dir, exc)
                 return decision
             return Decision.deny(Reason.AUDIT_UNWRITABLE.value)
         return decision
