@@ -9,10 +9,14 @@ the suite is deterministic and dependency-free.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
+
+from tests.conflict_fakes import conflict_client
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -156,13 +160,7 @@ _COMPARATOR_CONFIG = {"librarian": {}}
 def _fake_llm_client(payload_json: str):
     """A MagicMock mirroring the Anthropic SDK's ``messages.create`` response
     shape — the same convention ``tests/test_comparator.py`` uses."""
-    from unittest.mock import MagicMock
-
-    client = MagicMock()
-    response = MagicMock()
-    response.content = [MagicMock(text=payload_json)]
-    client.messages.create.return_value = response
-    return client
+    return conflict_client(payload_json)
 
 
 def _content_payload(relation: str, *, passages: list[str] | None = None) -> str:
@@ -1577,7 +1575,7 @@ class TestAthenaeum2080ConfidenceFloor:
         text = page.read_text()
         page.write_text(text.replace("---\n", "---\nstatus: folded\nfolded_into: low-y\n", 1))
         before = self._queue_artifacts(knowledge_root)
-        client = _fake_llm_client(_content_payload("conflicting", passages=["p"]))
+        client = _fake_llm_client(_content_payload("conflicting"))
         runs = [self._run(knowledge_root, config=low, client=client) for _ in range(2)]
         assert runs == [[], []]
         assert client.messages.create.call_count == 1
@@ -1833,3 +1831,30 @@ class TestGate2CallsCountAgainstTheRunBudget:
         # must still agree — ``add`` delegates to ``add_tokens``, so this is
         # an addition to the accounting, never a substitution.
         assert usage.succeeded_calls == gate2_calls
+
+
+def test_an_unsubstantiated_conflict_is_not_queued_and_is_counted(
+    duplicate_topic_wiki: Path,
+) -> None:
+    """athenaeum#4158: ``conflicting`` with no statement of why is dropped."""
+    from athenaeum.storage.runlock import RunLock
+    from athenaeum.wiki_dedupe import propose_wiki_page_merges
+
+    reply = {"content_relation": "conflicting", "claim_a": "", "conflicting_passages": []}
+    response = MagicMock(content=[MagicMock(text=json.dumps(reply))])
+    client = MagicMock()
+    client.messages.create.return_value = response
+    stop: dict[str, Any] = {}
+    with RunLock(duplicate_topic_wiki) as lock:
+        propose_wiki_page_merges(
+            _store(duplicate_topic_wiki),
+            config=_COMPARATOR_CONFIG,
+            threshold=0.8,
+            embedding_provider=_fake_embed,
+            client=client,
+            lock=lock,
+            out_stop=stop,
+        )
+
+    assert stop["conflicts_dropped"] == 3
+    assert not (duplicate_topic_wiki / "wiki" / "_pending_questions.md").exists()

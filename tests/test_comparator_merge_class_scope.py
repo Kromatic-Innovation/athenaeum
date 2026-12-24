@@ -61,6 +61,7 @@ from athenaeum.comparator import (
     page_from_text,
 )
 
+from tests.conflict_fakes import conflict_client
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _PROBE_MODULE_PATH = _REPO_ROOT / "tests" / "evals" / "data" / "probe_subject_scope_containment.py"
 
@@ -105,11 +106,8 @@ def _page(
 
 
 def _fake_client(payload_json: str) -> MagicMock:
-    client = MagicMock()
-    response = MagicMock()
-    response.content = [MagicMock(text=payload_json)]
-    client.messages.create.return_value = response
-    return client
+    """A MagicMock mirroring the Anthropic SDK's ``messages.create`` response shape."""
+    return conflict_client(payload_json)
 
 
 def _content_payload(relation: str, *, passages: list[str] | None = None) -> str:
@@ -148,7 +146,7 @@ class TestEqualClaimedScopeFallsThroughToContradiction:
             body=_DOCS_TOOL_EXCEPTION_BODY,
         )
         client = _fake_client(
-            _content_payload(ContentRelation.CONFLICTING, passages=["a", "b"])
+            _content_payload(ContentRelation.CONFLICTING)
         )
         outcome = compare_pages(page_a, page_b, client=client)
         assert outcome.verdict == VERDICT_CONTRADICTION
@@ -168,7 +166,7 @@ class TestEqualClaimedScopeFallsThroughToContradiction:
             body=_TICKETS_EXCEPTION_BODY,
         )
         client = _fake_client(
-            _content_payload(ContentRelation.CONFLICTING, passages=["a", "b"])
+            _content_payload(ContentRelation.CONFLICTING)
         )
         outcome = compare_pages(page_a, page_b, client=client)
         assert outcome.verdict == VERDICT_CONTRADICTION
@@ -195,7 +193,7 @@ class TestContainingClaimedScopeReachesSpecialization:
             body=_DOCS_TOOL_EXCEPTION_BODY,
         )
         client = _fake_client(
-            _content_payload(ContentRelation.CONFLICTING, passages=["a", "b"])
+            _content_payload(ContentRelation.CONFLICTING)
         )
         outcome = compare_pages(page_a, page_b, client=client)
         assert outcome.verdict == VERDICT_SPECIALIZATION
@@ -214,7 +212,7 @@ class TestContainingClaimedScopeReachesSpecialization:
             body=_TICKETS_EXCEPTION_BODY,
         )
         client = _fake_client(
-            _content_payload(ContentRelation.CONFLICTING, passages=["a", "b"])
+            _content_payload(ContentRelation.CONFLICTING)
         )
         outcome = compare_pages(page_a, page_b, client=client)
         assert outcome.verdict == VERDICT_SPECIALIZATION
@@ -236,7 +234,7 @@ class TestContainingClaimedScopeReachesSpecialization:
             body=_DOCS_TOOL_EXCEPTION_BODY,
         )
         client = _fake_client(
-            _content_payload(ContentRelation.CONFLICTING, passages=["a", "b"])
+            _content_payload(ContentRelation.CONFLICTING)
         )
         outcome = compare_pages(page_specific, page_general, client=client)
         assert outcome.verdict == VERDICT_SPECIALIZATION

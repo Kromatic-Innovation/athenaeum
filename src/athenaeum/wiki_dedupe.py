@@ -167,6 +167,7 @@ from athenaeum.clusters import (
     resolve_cluster_threshold,
 )
 from athenaeum.comparator import (
+    CONFLICT_UNSUBSTANTIATED,
     VERDICT_DUPLICATE,
     VERDICT_UNDERDETERMINED,
     ComparatorPage,
@@ -1305,6 +1306,7 @@ def propose_wiki_page_merges(
         if _n_members >= 2:
             total_pairs += _n_members * (_n_members - 1) // 2
     pairs_examined = 0
+    conflicts_dropped = 0  # athenaeum#4158
     stop_reason = STOP_REASON_COMPLETED
 
     def _publish_stop() -> None:
@@ -1317,6 +1319,8 @@ def propose_wiki_page_merges(
         out_stop["reason"] = stop_reason
         out_stop["pairs_examined"] = pairs_examined
         out_stop["pairs_remaining"] = max(total_pairs - pairs_examined, 0)
+        if conflicts_dropped:
+            out_stop["conflicts_dropped"] = conflicts_dropped
 
     def _exhausted() -> str | None:
         """The run-level budget/deadline check applied BETWEEN pairs (issue
@@ -1656,6 +1660,10 @@ def propose_wiki_page_merges(
                     lock=lock,
                     reopen_declared_rejection=matched.expired is not None,
                 )
+                if record.get("reason") == CONFLICT_UNSUBSTANTIATED or getattr(
+                    record.get("outcome"), "dropped_conflict", ""
+                ):
+                    conflicts_dropped += 1
                 if not record["ok"]:
                     # ``record_comparison``'s own docstring says "nothing
                     # ledgered" here: Gate 2 unavailable, or Gate 1 could not

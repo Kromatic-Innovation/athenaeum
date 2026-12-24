@@ -163,6 +163,7 @@ the caller that wires it into a pipeline phase.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -659,6 +660,12 @@ class ContentRelationResult:
     #: reads it back.
     predicate_instrument: list[str | None] = field(default_factory=lambda: [None, None])
     rationale: str = ""
+    #: athenaeum#4158: what a ``conflicting`` verdict must state before it is
+    #: believed (:func:`_conflict_drop_reason`).
+    claim_a: str = ""
+    claim_b: str = ""
+    why_incompatible: str = ""
+    both_can_be_true: bool = False
 
 
 # Content-relation output budget: a short JSON verdict, same order of
@@ -684,8 +691,12 @@ imitate; decide from the two pages' text alone.
 Return exactly one of:
 - "equivalent": the two pages assert the SAME claim (paraphrase, different
   wording, same fact/guidance).
-- "conflicting": the two pages assert claims that CANNOT both be true/followed
-  about the same territory (a factual disagreement or opposing guidance).
+- "conflicting": one page asserts what the other denies, for the same scope, so
+  the two claims CANNOT both be true/followed (a factual disagreement or
+  opposing guidance). The same rules listed in a different order are not a
+  conflict unless the order is itself the claim. One policy stated as a
+  requirement ("X must happen") and as a prohibited/permitted pair ("not without
+  X; with X it is allowed") is not a conflict.
 - "compatible": the two pages answer DIFFERENT QUESTIONS about a shared
   subject -- neither restates nor contradicts the other (e.g. "the API's
   timeout is 30s" and "the API requires an API key" are compatible: both true,
@@ -704,6 +715,10 @@ Return STRICT JSON with this shape. No markdown fence, no prose:
 {
   "content_relation": "equivalent" | "conflicting" | "compatible",
   "conflicting_passages": ["<exact snippet from Page A>", "<exact snippet from Page B>"],
+  "claim_a": "<the claim Page A makes that Page B denies>",
+  "claim_b": "<the claim Page B makes that Page A denies>",
+  "why_incompatible": "<why both cannot be true for the same scope>",
+  "both_can_be_true": true | false,
   "predicate_a": "<one short phrase: the question Page A answers>",
   "predicate_b": "<one short phrase: the question Page B answers>",
   "rationale": "<one sentence>"
@@ -711,7 +726,9 @@ Return STRICT JSON with this shape. No markdown fence, no prose:
 
 "conflicting_passages" is required (non-empty) only when content_relation is
 "conflicting" -- the EXACT located text from each side that disagrees, not a
-paraphrase. Leave it [] for "equivalent"/"compatible"."""
+paraphrase. Leave it [] for "equivalent"/"compatible". So are "claim_a",
+"claim_b" and "why_incompatible": if you cannot state why both cannot be true,
+the pages are not "conflicting". Leave those three "" for the other relations."""
 
 
 def _build_content_relation_messages(page_a: ComparatorPage, page_b: ComparatorPage) -> str:
@@ -768,7 +785,59 @@ def _parse_content_relation_response(text: str) -> ContentRelationResult:
         conflicting_passages=passages,
         predicate_instrument=predicate_instrument,
         rationale=str(payload.get("rationale", "") or ""),
+        claim_a=str(payload.get("claim_a") or "").strip(),
+        claim_b=str(payload.get("claim_b") or "").strip(),
+        why_incompatible=str(payload.get("why_incompatible") or "").strip(),
+        both_can_be_true=payload.get("both_can_be_true") is True,
     )
+
+
+#: ``CompareOutcome.reason`` for a ``conflicting`` verdict that did not show a
+#: conflict: no verdict is reached, so the pair is compared again later.
+CONFLICT_UNSUBSTANTIATED = "conflict-unsubstantiated"
+
+# Unordered markers only: a numbered list states a sequence, so its order is a claim.
+_BULLET_RE = re.compile(r"^\s*[-*+]\s+(?P<item>.+)$")
+_MARKUP_RE = re.compile(r"[*_`\"\u201c\u201d]")
+
+
+def _normalize_quote(text: str) -> str:
+    return " ".join(_MARKUP_RE.sub("", text).split()).lower()
+
+
+def _bullet_items(passage: str) -> list[str]:
+    """The items of a passage that is wholly a bulleted list, else ``[]``."""
+    matches = [_BULLET_RE.match(line) for line in passage.splitlines() if line.strip()]
+    if len(matches) < 2 or not all(matches):
+        return []
+    return [_normalize_quote(m.group("item")).rstrip(".;,") for m in matches if m]
+
+
+def _conflict_drop_reason(
+    content: ContentRelationResult, page_a: ComparatorPage, page_b: ComparatorPage
+) -> str:
+    """Why a ``conflicting`` verdict is not an actual incompatibility (athenaeum#4158).
+
+    ``""`` means it stands. :data:`CONFLICT_UNSUBSTANTIATED` means the model did
+    not show one; any other value names a demonstrated non-conflict. No check
+    here reads meaning: whether two different sentences are incompatible is
+    still the model's judgement.
+    """
+    passages = content.conflicting_passages
+    if len(passages) == 2:
+        items_a, items_b = _bullet_items(passages[0]), _bullet_items(passages[1])
+        if items_a and sorted(items_a) == sorted(items_b):
+            return "same-items-reordered"
+    if content.both_can_be_true:
+        return "both-can-be-true"
+    if not (content.claim_a and content.claim_b and content.why_incompatible):
+        return CONFLICT_UNSUBSTANTIATED
+    if len(passages) != 2 or any(
+        _normalize_quote(passage) not in _normalize_quote(page.body)
+        for passage, page in zip(passages, (page_a, page_b))
+    ):
+        return CONFLICT_UNSUBSTANTIATED
+    return ""
 
 
 def content_relation(
@@ -1004,6 +1073,9 @@ class CompareOutcome:
     # :data:`~athenaeum.models.ConflictType` value straight into that
     # differently-shaped free-form field.
     conflict_type: ConflictType | None = None
+    #: athenaeum#4158: set on a ``distinct`` that a ``conflicting`` answer was
+    #: downgraded to, naming the check that showed there was no conflict.
+    dropped_conflict: str = ""
 
 
 def compare_pages(
@@ -1080,6 +1152,23 @@ def compare_pages(
         )
 
     # content.relation == ContentRelation.CONFLICTING from here on.
+    drop_reason = _conflict_drop_reason(content, page_a, page_b)
+    if drop_reason == CONFLICT_UNSUBSTANTIATED:
+        log.info(
+            "comparator: pair %s reported conflicting without showing a conflict; "
+            "no verdict",
+            make_pair_key(page_a.id, page_b.id),
+        )
+        return CompareOutcome(verdict=None, reason=CONFLICT_UNSUBSTANTIATED)
+    if drop_reason:
+        return CompareOutcome(
+            verdict=VERDICT_DISTINCT,
+            separator=[COEXIST_SEPARATOR],
+            predicate_instrument=content.predicate_instrument,
+            comparator_version=COMPARATOR_VERSION_GATE2,
+            dropped_conflict=drop_reason,
+        )
+
     if unknown_dims:
         return CompareOutcome(
             verdict=VERDICT_UNDERDETERMINED,
