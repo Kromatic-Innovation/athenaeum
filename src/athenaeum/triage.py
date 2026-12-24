@@ -160,6 +160,10 @@ module's ``_apply_question_answer``). So :func:`_stamp_decided_by` appends
 ``(decided_by: agent:<ref>)`` directly onto a ``question`` answer's
 ``verdict`` text before submission — the one place the attribution is
 guaranteed to survive into that type's durable, human-readable record.
+The exception is a ``question`` with a CLOSED answer (a widen option set, or
+a short-name notice answered with a bare page uid): the applier reads that
+verdict back as a value, so it is submitted verbatim and the answer record's
+``answerer`` carries the attribution (athenaeum#4155).
 
 A ``coordinate`` answer's ``verdict`` is instead a JSON-encoded payload
 the applier parses and discards after writing (see
@@ -245,7 +249,9 @@ from athenaeum.decision_answers import (
 from athenaeum.decision_framing import (
     ROUTING_CLASSES,
     ROUTING_COMPETENCE,
+    SHORT_NAME_ESCALATED_CONFLICT_TYPE,
     answerable_as,
+    response_schema_for_item,
     routing_for,
     validate_answer,
 )
@@ -423,19 +429,36 @@ def _stamp_decided_by(verdict: str, decided_by: str) -> str:
     return f"{verdict} (decided_by: {decided_by})"
 
 
+def _has_closed_answer(item: dict[str, Any]) -> bool:
+    """True when the applier reads this item's verdict back as a value.
+
+    A closed option set (widen), or a short-name notice (a bare page uid or
+    ``dismiss``): any appended text makes the answer unrecognisable
+    (athenaeum#4155).
+    """
+    payload = item.get("payload")
+    if isinstance(payload, dict):
+        if payload.get("conflict_type") == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
+            return True
+    verdict = response_schema_for_item(item)["properties"].get("verdict") or {}
+    return "enum" in verdict
+
+
 def _verdict_text_for_submission(
-    decision_type: str, resolution: TriageResolution, decided_by: str
+    item: dict[str, Any], resolution: TriageResolution, decided_by: str
 ) -> str:
-    """The exact text submitted as ``verdict`` for *decision_type*.
+    """The exact text submitted as ``verdict`` for *item*.
 
     A structured type's verdict (currently only ``coordinate``) is a
     machine-parsed payload — submitted VERBATIM, since appending anything
     would corrupt it and be refused as ``malformed_verdict_json`` by the
-    applier. Every other (free-text) type gets the ``decided_by`` stamp
-    appended, since that is the only durable channel for it. See module
-    docstring, "decided_by stamping".
+    applier. So is a closed answer (:func:`_has_closed_answer`). Every other
+    free-text answer gets the ``decided_by`` stamp appended, since that is
+    the only durable channel for it. See module docstring, "decided_by
+    stamping".
     """
-    if decision_type in _STRUCTURED_VERDICT_TYPES:
+    decision_type = str(item.get("type") or "")
+    if decision_type in _STRUCTURED_VERDICT_TYPES or _has_closed_answer(item):
         return resolution.verdict
     return _stamp_decided_by(resolution.verdict, decided_by)
 
@@ -741,7 +764,7 @@ def run_triage(
             continue
 
         decided_by = f"{TRIAGE_DECIDED_BY_PREFIX}{resolution.ref}"
-        verdict_to_submit = _verdict_text_for_submission(decision_type, resolution, decided_by)
+        verdict_to_submit = _verdict_text_for_submission(item, resolution, decided_by)
 
         if dry_run:
             report.outcomes.append(

@@ -31,6 +31,7 @@ from typing import Any
 import pytest
 
 from athenaeum import storage
+from athenaeum.answers import render_observation_field
 from athenaeum.calibration import (
     TRIAGE_TIER_NAME,
     read_calibration_ledger,
@@ -46,6 +47,7 @@ from athenaeum.decision_framing import (
     ROUTING_AUTHORITY,
     ROUTING_COMPETENCE,
     ROUTING_SCHEDULED_REVIEW,
+    WIDEN_CANDIDATES_LABEL,
 )
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.request_context import RequestContext
@@ -989,3 +991,79 @@ class TestEngineNamedPages:
         assert [o.action for o in report.outcomes] == [ACTION_ABSORBED]
         with RunLock(knowledge_root) as lock:
             assert apply_decision_answers(kstore, lock=lock).applied == 1
+
+
+class _Fixed:
+    """A researcher that answers every offered item with one verdict."""
+
+    def __init__(self, verdict: str) -> None:
+        self.verdict = verdict
+
+    def __call__(
+        self, item: dict[str, Any], store: Any, *, config: dict[str, Any] | None = None
+    ) -> TriageResolution:
+        return TriageResolution(verdict=self.verdict, ref="fixed")
+
+
+class TestClosedAnswersCarryNoStamp:
+    def test_widen_answer_is_submitted_verbatim_and_applies(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        wiki_root = knowledge_root / "wiki"
+        (wiki_root / "_pending_questions.md").write_text(
+            "# Pending Questions\n\n"
+            '## [2026-04-20] Entity: "Acme Corp" (from sessions/x.md)\n'
+            "- [ ] Which value?\n"
+            "**Conflict type**: duplicate\n"
+            f'**Description**: {WIDEN_CANDIDATES_LABEL}["public", "private"]\n',
+            encoding="utf-8",
+        )
+
+        report = run_triage(
+            kstore, researcher=_Fixed("private"), config=_SAMPLE_NONE_TRIAGE_CONFIG
+        )
+
+        answer_path = report.outcomes[0].answer_path
+        assert answer_path is not None
+        assert "decided_by" not in answer_path.read_text(encoding="utf-8")
+        applied = apply_decision_answers(kstore)
+        assert (applied.applied, applied.skipped) == (1, 0)
+
+    def test_short_name_answer_is_a_bare_uid_and_applies(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        wiki_root = knowledge_root / "wiki"
+        (wiki_root / "_pending_questions.md").write_text(
+            "# Pending Questions\n\n"
+            '## [2026-04-20] Entity: "cwc" (from sessions/x.md)\n'
+            "- [ ] create suppressed for a short, generic name?\n"
+            "**Conflict type**: short_name_escalated\n"
+            "**Description**: Create for 'cwc' was suppressed.\n"
+            f"{render_observation_field('cwc is a short name.')}\n",
+            encoding="utf-8",
+        )
+        (wiki_root / "page0001.md").write_text(
+            "---\nuid: page0001\ntype: company\nname: Acme\n---\nBody.\n",
+            encoding="utf-8",
+        )
+
+        report = run_triage(
+            kstore, researcher=_Fixed("page0001"), config=_SAMPLE_NONE_TRIAGE_CONFIG
+        )
+
+        assert report.outcomes[0].action == ACTION_ABSORBED
+        applied = apply_decision_answers(kstore)
+        assert (applied.applied, applied.skipped) == (1, 0)
+
+    def test_free_text_question_keeps_the_stamp(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        _write_plain_question(knowledge_root / "wiki")
+
+        report = run_triage(
+            kstore, researcher=_Fixed("Acme it is."), config=_SAMPLE_NONE_TRIAGE_CONFIG
+        )
+
+        answer_path = report.outcomes[0].answer_path
+        assert answer_path is not None
+        assert "(decided_by: agent:fixed)" in answer_path.read_text(encoding="utf-8")
