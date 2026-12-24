@@ -123,7 +123,9 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
         action="store_true",
         help="Merge an `aliases:`-only block stacked on top of a page's own frontmatter "
         "(left by folding a page with no body) back into it. Other stacked shapes are "
-        "reported, never touched. Not included in --all.",
+        "reported, never touched, and make the exit code non-zero. An applied rewrite "
+        "re-renders the block (YAML comments dropped, quoting normalised, CRLF becomes "
+        "LF) and is not committed. Not included in --all.",
     )
     repair_mode.add_argument(
         "--trailing-prose",
@@ -705,6 +707,8 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
             print(f"  ERR {name}: {err}", file=sys.stderr)
         if report.errors:
             return 1
+        if getattr(args, "stacked_frontmatter", False) and report.unresolved:
+            return 1 if args.apply else 2
         if not args.apply and report.actionable:
             return 2
         return 0

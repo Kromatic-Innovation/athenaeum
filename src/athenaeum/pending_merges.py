@@ -3392,6 +3392,9 @@ def _apply_fold_into_existing(
             f"librarian: fold provenance snapshot ({target_slug}) (athenaeum#947)",
         )
 
+    # athenaeum#4151: the bytes to put back if the alias step below refuses.
+    prior_target_bytes = None if prior_target_version is None else _read_bytes(target_path)
+
     # Step 1 — write the merged (coordinate-widened) draft body to the
     # canonical target.
     # The write replaces only the version the aliases above were read from: a page
@@ -3467,20 +3470,43 @@ def _apply_fold_into_existing(
             return render_frontmatter(merged_meta) + current_body
         return current_text
 
-    target_text, target_version = _read_text_versioned(target_path)
-    if target_text is None:
-        raise FileNotFoundError(2, "No such file or directory", str(target_path))
-    final_target_text = _with_aliases(target_text)
-    if final_target_text != target_text:
+    step_one_bytes = _read_bytes(target_path)
+    try:
+        target_text, target_version = _read_text_versioned(target_path)
+        if target_text is None:
+            raise FileNotFoundError(2, "No such file or directory", str(target_path))
+        final_target_text = _with_aliases(target_text)
+        if final_target_text != target_text:
 
-        def _replan_aliases(current_text: str) -> str | None:
-            # The page changed since step 1: merge the aliases into it as it is now.
-            nonlocal final_target_text
-            replanned = _with_aliases(current_text)
-            final_target_text = replanned
-            return None if replanned == current_text else replanned
+            def _replan_aliases(current_text: str) -> str | None:
+                # The page changed since step 1: merge the aliases into it as it is now.
+                nonlocal final_target_text
+                replanned = _with_aliases(current_text)
+                final_target_text = replanned
+                return None if replanned == current_text else replanned
 
-        _write_or_replan(target_path, final_target_text, target_version, _replan_aliases)
+            _write_or_replan(target_path, final_target_text, target_version, _replan_aliases)
+    except UnreadableFrontmatterError as exc:
+        # athenaeum#4151: the page as stored cannot take the aliases. Put the
+        # canonical back, unless someone else has edited it since step 1.
+        _, current_version = _read_text_versioned(target_path)
+        restored = prior_target_bytes is not None and _read_bytes(target_path) == step_one_bytes
+        if restored:
+            door, name = _door(target_path)
+            door.put(name, prior_target_bytes, expect=current_version)
+        return {
+            "ok": False,
+            "error_code": "fold_unreadable_frontmatter",
+            "message": (
+                f"fold refused: {exc}. "
+                + (
+                    "The canonical page was put back as it was."
+                    if restored
+                    else "The canonical page was left as it is; check it."
+                )
+            ),
+            "resolved_block": None,
+        }
     aliases_added = [
         s for s in folded_slugs + identity_aliases if s not in existing_alias_slugs
     ]
@@ -3667,6 +3693,7 @@ def _apply_fold_into_existing(
         "canonical_content_hash": canonical_content_hash,
         "canonical_aliases": canonical_aliases,
         "canonical_pre_fold_undo": canonical_pre_fold_undo,
+        "canonical_text_sha256": hashlib.sha256(_read_bytes(target_path)).hexdigest(),
         "coordinates_widened": coordinates_widened,
         "widen_answers": {d: qid for d, (_v, qid) in answered_dimensions.items()},
         "coordinates_kept": kept_dimensions,
@@ -4272,6 +4299,7 @@ def resolve_merge(
                 "canonical_content_hash": fold_result["canonical_content_hash"],
                 "canonical_aliases": fold_result["canonical_aliases"],
                 "canonical_pre_fold_undo": fold_result["canonical_pre_fold_undo"],
+                "canonical_text_sha256": fold_result["canonical_text_sha256"],
                 "coordinates_widened": fold_result["coordinates_widened"],
                 "widen_answers": fold_result["widen_answers"],
                 "coordinates_kept": fold_result["coordinates_kept"],

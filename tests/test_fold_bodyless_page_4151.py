@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import storage
+from athenaeum import pending_merges, storage
 from athenaeum._cmd_repair import add_repair_subparser
 from athenaeum.models import (
     has_unreadable_frontmatter,
@@ -17,6 +17,7 @@ from athenaeum.models import (
     parse_frontmatter_selective,
 )
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge, write_pending_merge
+from athenaeum.provenance import read_merge_provenance
 from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.unfold import UNFOLD_DIRECT, UNFOLD_QUEUED, unfold_page
 from tests.conftest import init_git_repo
@@ -87,6 +88,86 @@ def test_fold_keeps_one_readable_frontmatter_block(
     assert meta["uid"] == "aa11"
     assert _delimiters(text) == 2
     assert not body.lstrip().startswith("---")
+    assert text.endswith("\n")
+
+
+BROKEN = "---\nuid: aa11\nname: [unclosed\n---\n"
+
+
+def test_the_rejection_stamp_is_not_stacked_on_an_unreadable_page(tmp_path: Path) -> None:
+    _store, wiki = _setup(tmp_path, canonical=BROKEN)
+    page = wiki / "ada-example.md"
+
+    assert not pending_merges._add_merge_rejection_declaration(page, "Other", wiki)
+    assert page.read_text(encoding="utf-8") == BROKEN
+
+
+def test_a_page_stored_unreadable_refuses_the_fold_and_puts_the_canonical_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, wiki = _setup(tmp_path)
+    canonical = wiki / "ada-example.md"
+    real = pending_merges._write_text
+    armed = [True]
+
+    def stores_other_bytes(path: Path, text: str, **kwargs: Any) -> str:
+        if Path(path) == canonical and armed.pop() if armed else False:
+            text = BROKEN
+        return real(path, text, **kwargs)
+
+    monkeypatch.setattr(pending_merges, "_write_text", stores_other_bytes)
+
+    result = _approve(store, wiki, DRAFT)
+
+    assert not result["ok"] and result["error_code"] == "fold_unreadable_frontmatter", result
+    assert canonical.read_text(encoding="utf-8") == CANONICAL
+    assert (wiki / "src-a.md").read_text(encoding="utf-8") == SRC_A
+    assert not read_merge_provenance(wiki)
+
+
+def test_a_source_made_unreadable_mid_fold_is_not_tombstoned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, wiki = _setup(tmp_path)
+    real = pending_merges._rewrite_inbound_wikilinks
+
+    def edit_then_rewrite(*args: Any, **kwargs: Any) -> Any:
+        (wiki / "src-a.md").write_text(BROKEN, encoding="utf-8")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pending_merges, "_rewrite_inbound_wikilinks", edit_then_rewrite)
+
+    result = _approve(store, wiki, DRAFT)
+
+    assert result["ok"], result
+    assert (wiki / "src-a.md").read_text(encoding="utf-8") == BROKEN
+    assert result["folded_sources"] == [str(wiki / "src-b.md")]
+
+
+@pytest.mark.parametrize(
+    "edit",
+    [("role: analyst", "role:   'analyst'"), ("\n---\n", "\n---\n\n")],
+    ids=["quoting", "blank-line"],
+)
+@pytest.mark.parametrize("after_first", [True, False], ids=["between", "before"])
+def test_a_formatting_edit_is_never_overwritten(
+    tmp_path: Path, edit: tuple[str, str], after_first: bool
+) -> None:
+    store, wiki = _setup(tmp_path)
+    canonical = wiki / "ada-example.md"
+    assert _approve(store, wiki, DRAFT)["ok"]
+    if after_first:
+        unfold_page(wiki / "src-a.md", store=store)
+    text = canonical.read_text(encoding="utf-8")
+    head, sep, tail = text.rpartition(edit[0])
+    assert sep
+    canonical.write_text(head + edit[1] + tail, encoding="utf-8")
+
+    if not after_first:
+        unfold_page(wiki / "src-a.md", store=store)
+    unfold_page(wiki / "src-b.md", store=store)
+
+    assert edit[1] in canonical.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -244,7 +325,32 @@ def test_repair_reports_and_leaves_a_stack_it_does_not_recognise(
     other = "---\nuid: zz\nname: Outer\n---\n---\nuid: aa11\nname: Inner\n---\n"
     _store, wiki = _setup(tmp_path, canonical=other)
 
-    assert _repair(wiki, "--apply") == 0
+    assert _repair(wiki) == 2
+    assert _repair(wiki, "--apply") == 1
 
     assert (wiki / "ada-example.md").read_text(encoding="utf-8") == other
     assert "ada-example.md" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "---\naliases:\n- x\n---\n---\nNote: not a page\n---\n",
+        "---\ntags:\n- a\n---\n---\nuid: aa11\n---\n",
+    ],
+    ids=["inner-has-no-identity", "outer-has-another-key"],
+)
+def test_repair_leaves_a_shape_a_fold_never_wrote(tmp_path: Path, page: str) -> None:
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 1
+    assert (wiki / "ada-example.md").read_text(encoding="utf-8") == page
+
+
+def test_repair_writes_lf(tmp_path: Path) -> None:
+    _store, wiki = _setup(tmp_path)
+    page = wiki / "ada-example.md"
+    page.write_bytes(STACKED.replace("\n", "\r\n").encode() + b"\r\nBody.\r\n")
+
+    assert _repair(wiki, "--apply") == 0
+    assert b"\r" not in page.read_bytes()

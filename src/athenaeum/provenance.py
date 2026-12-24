@@ -486,6 +486,7 @@ def build_merge_provenance_record(
     error_code: str | None = None,
     canonical_aliases: list[str] | None = None,
     canonical_pre_fold_undo: str | None = None,
+    canonical_text_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Build one merge-provenance record.
 
@@ -571,6 +572,8 @@ def build_merge_provenance_record(
         record["canonical_aliases"] = list(canonical_aliases)
     if canonical_pre_fold_undo is not None:
         record["canonical_pre_fold_undo"] = canonical_pre_fold_undo
+    if canonical_text_sha256 is not None:
+        record["canonical_text_sha256"] = canonical_text_sha256
     if not applied:
         record["applied"] = False
         if error_code is not None:
@@ -626,6 +629,7 @@ def record_merge_provenance(
     error_code: str | None = None,
     canonical_aliases: list[str] | None = None,
     canonical_pre_fold_undo: str | None = None,
+    canonical_text_sha256: str | None = None,
 ) -> bool:
     """Append one provenance record for an executed merge. Best-effort.
 
@@ -670,6 +674,7 @@ def record_merge_provenance(
             error_code=error_code,
             canonical_aliases=canonical_aliases,
             canonical_pre_fold_undo=canonical_pre_fold_undo,
+            canonical_text_sha256=canonical_text_sha256,
         )
         target = (
             provenance_path

@@ -160,7 +160,8 @@ _STACKED_KEYS = ("aliases", "merge_rejected_with")
 
 def _unstack(text: str) -> str | None:
     """*text* with each stacked block merged into the one below it, or ``None`` when
-    the stack is not the shape a fold left."""
+    the stack is not the shape a fold left. Line breaks come out as LF."""
+    text = text.replace("\r\n", "\n")
     meta, body = parse_frontmatter(text)
     carried: dict[str, list] = {}
     while has_stacked_frontmatter(text):

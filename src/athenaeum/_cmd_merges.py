@@ -54,7 +54,6 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
-import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -69,6 +68,7 @@ from athenaeum._cli_shared import (
     exit_when_compile_disabled,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.models import _FM_RE
 from athenaeum.pending_merges import (
     _is_file,
     _list_files,
@@ -83,16 +83,6 @@ from athenaeum.storage import BackendKeyError, facade_for, load_config, local
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
 
-#: Same shape as ``models._FM_RE``, re-declared rather than imported per the
-#: established convention in ``memory_class_backfill`` / ``page_description`` /
-#: ``schema_migrate``. It is needed here for a reason ``parse_frontmatter``
-#: cannot serve: that function returns the PARSED mapping plus the body, so a
-#: page with no frontmatter and a page whose frontmatter block failed to load
-#: are indistinguishable (both come back as ``({}, text)``). ``propose-fold``
-#: has to tell those apart to decide whether a ``--draft-file`` is a body-only
-#: override or a full page (issue athenaeum#2125).
-_FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
-
 
 def _frontmatter_block(text: str) -> str | None:
     """The leading ``---`` frontmatter block of *text* VERBATIM, or ``None``.
@@ -102,7 +92,7 @@ def _frontmatter_block(text: str) -> str | None:
     carries no leading frontmatter block at all — the body-only shape
     (issue athenaeum#2125).
     """
-    match = _FRONTMATTER_RE.match(text)
+    match = _FM_RE.match(text)
     return None if match is None else text[: match.end()]
 
 
@@ -499,6 +489,8 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
             # the `or ""` keeps that an inheritance of nothing rather than a
             # second refusal path nothing can reach.
             canonical_block = _frontmatter_block(canonical_text) or ""
+            if canonical_block and not canonical_block.endswith("\n"):
+                canonical_block += "\n"
             draft_merged_body = canonical_block + draft_text
             draft_source = f"{draft_path} — body-only (canonical frontmatter inherited)"
         else:

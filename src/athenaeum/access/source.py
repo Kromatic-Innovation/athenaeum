@@ -69,7 +69,7 @@ import yaml
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.signing import sign_record
 from athenaeum.access.vocab import AsserterKind, Authorship
-from athenaeum.models import asserter_identity_key, parse_frontmatter, render_frontmatter
+from athenaeum.models import _FM_RE, asserter_identity_key, parse_frontmatter, render_frontmatter
 from athenaeum.provenance import declared_claims
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import DEFAULT_ADAPTER_NAME
@@ -99,7 +99,6 @@ _OWNER_ID = "owner"
 #: The authorship values this epic produces. Never a member of ``Authorship.RESERVED``.
 _PRODUCED = (Authorship.UNKNOWN, Authorship.DECLARED, Authorship.LOCAL_ACCOUNT)
 
-_FRONTMATTER = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
 _LABEL_KEY_LINE = re.compile(
     r"""\A(?:athenaeum_source|"athenaeum_source"|'athenaeum_source')\s*:"""
 )
@@ -155,7 +154,7 @@ def _drop_key_lines(fm: str) -> str:
 
 
 def _strip_markdown(text: str) -> tuple[str, bool]:
-    match = _FRONTMATTER.match(text)
+    match = _FM_RE.match(text)
     if match is None or LABEL_KEY not in parse_frontmatter(text)[0]:
         return text, False
     remaining = _drop_key_lines(match.group(1))
@@ -208,7 +207,7 @@ def _body(text: str, jsonl: bool) -> str:
     """The part of a label-free item its ``content_digest`` covers: everything after the header."""
     if jsonl:
         return _first_line(text)[1]
-    match = _FRONTMATTER.match(text)
+    match = _FM_RE.match(text)
     return text[match.end() :] if match else text
 
 
@@ -232,7 +231,7 @@ def _insert_markdown(text: str, label: dict[str, Any]) -> str:
     block = yaml.safe_dump(
         {LABEL_KEY: label}, default_flow_style=False, sort_keys=False, allow_unicode=True
     ).rstrip("\n")
-    match = _FRONTMATTER.match(text)
+    match = _FM_RE.match(text)
     if match is None:
         return f"---\n{block}\n---\n\n{text}"
     newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
