@@ -2810,6 +2810,7 @@ def _record_correspondent_contact(
     config: dict[str, object] | None,
     excluded_index: ExcludedRecordIndex | None,
     location: str | None = None,
+    knowledge_store: _storage.StorageFacade | None = None,
 ) -> None:
     """Record the correspondent's address on a page this compile just created.
 
@@ -2872,9 +2873,15 @@ def _record_correspondent_contact(
     :func:`~athenaeum.compile_routing.resolve_correspondent_page` already
     catches internally — belt and suspenders, since this function must never
     propagate.
+
+    *knowledge_store* is the store of the knowledge root the wiki sits in, which the
+    correspondent lookup and the attribution check read the contacts surface through;
+    :func:`_apply_tier3_results` passes the store it runs under. ``None`` reads it
+    through *store*, which is then the knowledge root (athenaeum#3919).
     """
     if raw is None:
         return
+    identity_store = knowledge_store if knowledge_store is not None else store
     try:
         wiki_root = _root_arg(store, "wiki_root", location=location)
     except Exception:  # fail-open: a refused argument records nothing
@@ -2896,7 +2903,7 @@ def _record_correspondent_contact(
         resolved_page = resolve_correspondent_page(
             ref,
             index=index,
-            store=_storage.as_store(wiki_root.parent),
+            store=identity_store,
             config=config,
             excluded_index=excluded_index,
         )
@@ -2994,7 +3001,7 @@ def _record_correspondent_contact(
         # from person pages this compile just made), so `target_type` is
         # hardcoded rather than threaded through from a page read.
         attribution_context = pii_attribution.build_attribution_context(
-            _storage.as_store(wiki_root.parent),
+            identity_store,
             config,
             excluded_index=excluded_index,
             entity_index=index,
@@ -3112,6 +3119,10 @@ def _under_open_store(fn: Callable[_P, _R]) -> Callable[_P, _R]:
     from the run and directly; the store is opened with the call's own ``config`` so a
     config-file warning is not repeated (athenaeum#3860). Where a store is already open
     on the root the call opens one more, as every block-scoped store does.
+
+    A wrapped function with a ``knowledge_store`` parameter that the call leaves unset is
+    handed the store the block holds, so it reads the knowledge root through that store
+    instead of turning the wiki's parent back into one (athenaeum#3919).
     """
     signature = inspect.signature(fn)
 
@@ -3123,7 +3134,9 @@ def _under_open_store(fn: Callable[_P, _R]) -> Callable[_P, _R]:
         # The wiki directory comes as the ``store`` argument: a store, or the wiki's
         # path (athenaeum#3917, athenaeum#3919).
         wiki_root = _root_arg(given.get("store", _MISSING), "wiki_root")
-        with open_store_scope(wiki_root.parent, given.get("config")):
+        with open_store_scope(wiki_root.parent, given.get("config")) as opened:
+            if "knowledge_store" in signature.parameters and given.get("knowledge_store") is None:
+                kwargs["knowledge_store"] = opened
             return fn(*args, **kwargs)
 
     return wrapper
@@ -3143,13 +3156,16 @@ def _apply_tier3_results(
     incoming_handles: dict[str, object] | None = None,
     raw: RawFile | None = None,
     excluded_index: ExcludedRecordIndex | None = None,
+    knowledge_store: _storage.StorageFacade | None = None,
 ) -> None:
     """Write a Tier-3 result set to disk and fold it into *result* in place.
 
     Runs under an open store of the knowledge root, the parent of the wiki *store* names
     (:func:`_under_open_store`, athenaeum#3860): the merge and create writes and the
     field-constraint and type guards' parked copies and ledgers are gated and screened
-    by it.
+    by it. *knowledge_store* is that store unless the call names one: a new page's
+    destination and the correspondent's contact record are resolved through it, not
+    through a store rebuilt from the wiki's parent folder (athenaeum#3919).
 
     Shared by :func:`process_one`'s clean-completion path and its
     over-budget partial-progress path (issue athenaeum#994) so both apply the
@@ -3197,6 +3213,8 @@ def _apply_tier3_results(
     """
     _wres = _root_res(store, "wiki_root")
     wiki_root = _root_arg(store, "wiki_root")
+    # Filled by _under_open_store with the store it holds over the wiki's parent.
+    assert knowledge_store is not None
     if incoming_handles:
         _written_metas: list[dict[str, object]] = []
         for _, _pending_content in pending_updates:
@@ -3367,9 +3385,7 @@ def _apply_tier3_results(
     _create_vaults: list[str | None] = []
     for _e in new_entities:
         try:
-            _dest = destination_for_new_entity(
-                _e, _page_config, _storage.as_store(wiki_root.parent)
-            )
+            _dest = destination_for_new_entity(_e, _page_config, knowledge_store)
             _create_roots.append(_dest.root)
             # athenaeum#3174: a page of a type routed to a vault is looked up
             # in that vault only; a name already held there is an update, not
@@ -3504,6 +3520,7 @@ def _apply_tier3_results(
         escalations=escalations,
         store=_wres.store,
         location=_wres.location,
+        knowledge_store=knowledge_store,
         index=index,
         config=config,
         excluded_index=excluded_index,
@@ -3590,13 +3607,16 @@ def process_one(
     relevance_policy: RelevancePolicy | None = None,
     person_registry: PersonRegistry | None = None,
     audit_hook: "Callable[[str, Path, dict[str, Any], str], object] | None" = None,
+    knowledge_store: _storage.StorageFacade | None = None,
 ) -> ProcessingResult:
     """Process a single raw file through all tiers.
 
     Runs under an open store of the knowledge root, the parent of the wiki *store* names
     (:func:`_under_open_store`, athenaeum#3860): the Tier 0 passthrough, upsert and
     bounce writes, the raw move, the amendment proposals and the Tier-3 page writes are
-    gated and screened by it.
+    gated and screened by it. *knowledge_store* is that store unless the call names one:
+    the address-named-page gate (for a wiki given as a bare folder) and the per-file
+    attribution context read the knowledge root through it (athenaeum#3919).
 
     ``audit_hook`` (issue athenaeum#1627): passed straight through to
     :func:`~athenaeum.tiers.tier3_derive_actions`, which calls it for an
@@ -3675,6 +3695,8 @@ def process_one(
     )
     _wres = _root_res(store, "wiki_root")
     wiki_root = _root_arg(store, "wiki_root")
+    # Filled by _under_open_store with the store it holds over the wiki's parent.
+    assert knowledge_store is not None
     effective_write_client = write_client if write_client is not None else client
     result = ProcessingResult(raw_file=raw)
 
@@ -3839,11 +3861,10 @@ def process_one(
                 # the on-disk proposal ledger or create a visible pending
                 # decision, mirroring every other side-effecting write this
                 # function already guards the same way.
-                misfit_res = _storage.resolve_store_arg(_fwd(store, wiki_root), "wiki_root")
                 record_field_group_misfits(
                     su_outcome.field_group_misfits,
-                    store=misfit_res.store,
-                    location=misfit_res.location,
+                    store=_wres.store,
+                    location=_wres.location,
                     uid=su_outcome.uid,
                 )
         elif su_outcome.status == STRUCTURED_UPSERT_APPLIED:
@@ -4278,14 +4299,15 @@ def process_one(
         # candidate. See docs/design/librarian-email-gate-index-coherence.md.
         # athenaeum#3919: the gate reads the knowledge root's identity records beside the
         # wiki, so it needs the store over the wiki's parent. A wiki given as a bare folder is
-        # a detached store rooted at the wiki itself, so the knowledge root stays its parent.
+        # a detached store rooted at the wiki itself, so the gate reads through
+        # *knowledge_store*, the store this call runs under over that parent.
         _addr_store, _addr_location = _wres.store, _wres.location
         if (
             _addr_location in _DEFAULT_LOCATIONS
             and _storage_local.probe(_addr_store.directory()).resolved
             != _storage_local.probe(wiki_root.parent).resolved
         ):
-            _addr_store, _addr_location = _storage.as_store(wiki_root.parent), None
+            _addr_store, _addr_location = knowledge_store, None
         address_outcome = resolve_address_named_classifications(
             classified,
             store=_addr_store,
@@ -4500,7 +4522,7 @@ def process_one(
     # (and tier3_create/tier3_merge below it) only scrub when given a real
     # context.
     attribution_context = pii_attribution.build_attribution_context(
-        _storage.as_store(wiki_root.parent),
+        knowledge_store,
         config,
         excluded_index=excluded_index,
         entity_index=index,
