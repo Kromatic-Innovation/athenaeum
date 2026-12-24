@@ -14883,7 +14883,7 @@ def run(
 
 
 @contextlib.contextmanager
-def _restoring_signals(saved: list[tuple[int, Any]]) -> Iterator[None]:
+def _restoring_signals(saved: Sequence[tuple[int, Any]]) -> Iterator[None]:
     try:
         yield
     finally:

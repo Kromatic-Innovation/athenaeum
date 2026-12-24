@@ -25,9 +25,10 @@ from athenaeum.batch import collect_pending_batches, process_batch_run
 from athenaeum.intake import discover_raw_files
 from athenaeum.librarian import FALLBACK_ACCESS, FALLBACK_TAGS, run
 from athenaeum.models import TokenUsage
+from tests.store_support import wiki_index
 from tests.test_batch_mode import (
-    _clean_env,
     FALLBACK_TYPES,
+    _clean_env,
     _FakeClient,
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _patch_uids,
@@ -35,7 +36,6 @@ from tests.test_batch_mode import (
     _seed_root,
     _store_over,
 )
-from tests.store_support import wiki_index
 
 _CONTENTS = [f"Standalone fact about Widget{x} gadget.\n" for x in "ABCDE"]
 

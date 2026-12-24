@@ -102,12 +102,13 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
             "releases the lock, and exits 75 (EXIT_GRACEFUL_PARTIAL, resumable; 124 is reserved "
             "for an external kill, e.g. coreutils timeout, and is never returned by this internal "
             "check) — bounding the WHOLE run incl. the post-compile phases, not just the per-file "
-            "loop. The clock starts after the run's set-up: the startup checks, the run-lock wait, "
-            "preconditions and the git pull do not count, and the run summary reports their total "
-            "as pre_deadline_secs. In batch mode the deadline is checked while waiting on a batch "
-            "and between files while applying its results. Default: ATHENAEUM_MAX_RUNTIME env, then athenaeum.yaml librarian.max_runtime, "
-            "then 3600. Pass 0 (or a negative value) to disable the deadline (unbounded run). Full "
-            f"exit-code contract: {DOCS_URL}reference/exit-codes.md."
+            "loop. The clock starts after the run's set-up: the startup checks, the run-lock "
+            "wait, preconditions and the git pull do not count, and the run summary reports "
+            "their total as pre_deadline_secs. In batch mode the deadline is checked while "
+            "waiting on a batch and between files while applying its results. Default: "
+            "ATHENAEUM_MAX_RUNTIME env, then athenaeum.yaml librarian.max_runtime, "
+            "then 3600. Pass 0 (or a negative value) to disable the deadline (unbounded run). "
+            f"Full exit-code contract: {DOCS_URL}reference/exit-codes.md."
         ),
     )
     run_parser.add_argument(
@@ -139,8 +140,9 @@ def add_run_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Submit tier-2/tier-3 LLM calls via the Anthropic Messages Batch API at a 50%% token "
         "discount. Latency-tolerant: most batches finish within an hour, 24h worst case — "
-        "intended for the nightly run. Results collected but not applied when the run is stopped "
-        "are applied by a later run without being paid for again. --no-batch-mode forces the synchronous path even when "
+        "intended for the nightly run. Results collected but not applied when the run is "
+        "stopped are applied by a later run without being paid for again. --no-batch-mode "
+        "forces the synchronous path even when "
         "the env/yaml default is on. Default: ATHENAEUM_BATCH_MODE env, then athenaeum.yaml "
         "librarian.batch_mode, then off.",
     )
