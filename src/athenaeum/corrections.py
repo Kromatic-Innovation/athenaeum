@@ -876,6 +876,29 @@ def resolve_target(
     return None
 
 
+def target_needs_index(target: Any, registry_entities: dict[str, Any]) -> bool:
+    """Whether resolving *target* can depend on the entity index (athenaeum#4184).
+
+    ``False`` for a handle target that ``registry.json`` alone rules out (not
+    exactly one match, or a handle shape :func:`resolve_target` refuses):
+    :func:`resolve_target_for_apply` then answers the same for any index, so an
+    empty one will do.
+    """
+    if not isinstance(target, dict):
+        return False
+    if target.get("uid") is not None or target.get("name") is not None:
+        return True
+    handle = target.get("handle")
+    if not isinstance(handle, dict) or len(handle) != 1:
+        return False
+    (key, value), = handle.items()
+    if key == EMAIL_HANDLE_KEY:
+        return True  # joins through the contacts surface to a uid
+    if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
+        return False
+    return len(_handle_matches(registry_entities, key, value.strip())) == 1
+
+
 def _handle_matches(registry_entities: dict[str, Any], key: str, value: str) -> list[str]:
     """The registry uids whose ``handles.<key>`` carries *value* — shared by
     :func:`resolve_target` and :func:`resolve_target_for_apply` so the two
@@ -1752,7 +1775,7 @@ def _process_correction_record(
     otherwise unchanged (design ``docs/design/attribution-verification.md``
     §9.1). :func:`process_correction_batch` and :func:`retry_parked_corrections`
     build one context per batch and thread it through; a caller processing a
-    single ratified correction (:mod:`athenaeum.answers`) builds its own.
+    single ratified correction (:mod:`athenaeum.answers`) shares one per pass.
 
     ``dry_run_pages`` (issue athenaeum#873) is the per-run dry-run page overlay
     — see :data:`DryRunPageOverlay`. Optional and defaulting to ``None`` so
