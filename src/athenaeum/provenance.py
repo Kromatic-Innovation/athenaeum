@@ -484,6 +484,8 @@ def build_merge_provenance_record(
     coordinates_kept: dict[str, Any] | None = None,
     applied: bool = True,
     error_code: str | None = None,
+    canonical_aliases: list[str] | None = None,
+    canonical_pre_fold_undo: str | None = None,
 ) -> dict[str, Any]:
     """Build one merge-provenance record.
 
@@ -563,6 +565,12 @@ def build_merge_provenance_record(
         record["links_rewritten"] = list(links_rewritten)
     if canonical_content_hash is not None:
         record["canonical_content_hash"] = canonical_content_hash
+    # athenaeum#4151: what unfold needs to take a fold's aliases back off the
+    # canonical, and to restore it from its pre-image.
+    if canonical_aliases is not None:
+        record["canonical_aliases"] = list(canonical_aliases)
+    if canonical_pre_fold_undo is not None:
+        record["canonical_pre_fold_undo"] = canonical_pre_fold_undo
     if not applied:
         record["applied"] = False
         if error_code is not None:
@@ -616,6 +624,8 @@ def record_merge_provenance(
     coordinates_kept: dict[str, Any] | None = None,
     applied: bool = True,
     error_code: str | None = None,
+    canonical_aliases: list[str] | None = None,
+    canonical_pre_fold_undo: str | None = None,
 ) -> bool:
     """Append one provenance record for an executed merge. Best-effort.
 
@@ -658,6 +668,8 @@ def record_merge_provenance(
             coordinates_kept=coordinates_kept,
             applied=applied,
             error_code=error_code,
+            canonical_aliases=canonical_aliases,
+            canonical_pre_fold_undo=canonical_pre_fold_undo,
         )
         target = (
             provenance_path
