@@ -216,7 +216,7 @@ mcp_server,_refresh_extra_root_index,1
 mcp_server,_resolve_hit_path,1
 mcp_server,create_server,4
 mcp_server,entity_read,1
-mcp_server,recall_search,2
+mcp_server,recall_search,1
 mcp_server,remember_write,5
 memory_class_backfill,discover_wiki_pages,1
 merge,_off_corpus_erasure_class_slugs,1

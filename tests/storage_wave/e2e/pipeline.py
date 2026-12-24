@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.storage_wave.support import Guard, run_entry
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 RAW = "raw"
 WIKI = "wiki"
@@ -161,7 +161,9 @@ def recall(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
 
     def go() -> None:
         with acting_as(_caller()):
-            recall_search(root / WIKI, "Riley", config=config, cache_dir=root.parent / "cache")
+            recall_search(
+                wiki_store(root / WIKI), "Riley", config=config, cache_dir=root.parent / "cache"
+            )
 
     with _held(root, config), guard.active():
         return run_entry(go)

@@ -64,15 +64,9 @@ librarian,session_end,param:raw_store,1
 librarian,session_end,param:store,1
 librarian,session_end,param:wiki_store,1
 librarian,session_end,resolve_store_arg,2
-mcp_server,_recall_via_backend,as_store,1
 mcp_server,create_server,param:store,1
 mcp_server,create_server,param:wiki_store,1
 mcp_server,create_server,resolve_store_arg,3
-mcp_server,entity_read,param:store,1
-mcp_server,entity_read,resolve_store_arg,1
-mcp_server,recall_search,as_store,1
-mcp_server,recall_search,param:store,1
-mcp_server,recall_search,resolve_store_arg,1
 mcp_server,remember_write,param:knowledge_store,1
 mcp_server,remember_write,param:store,1
 mcp_server,remember_write,param:wiki_store,1

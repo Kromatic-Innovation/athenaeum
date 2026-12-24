@@ -858,8 +858,23 @@ def active_tool_use_id() -> str | None:
         return None
 
 
+def _required_store(store: object, function: str) -> storage.StorageFacade:
+    """*store* when it is a :class:`StorageFacade`; a path raises ``TypeError``.
+
+    athenaeum#3919: the recall and entity-read entry points take the store, never the
+    folder of its wiki or knowledge root.
+    """
+    if isinstance(store, StorageFacade):
+        return store
+    raise TypeError(
+        f"{function}() takes a StorageFacade, not {type(store).__name__} "
+        f"{store!r}: open the store with storage.facade_for(<knowledge root>) and "
+        "pass it (athenaeum#3919)"
+    )
+
+
 def recall_search(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     query: str,
     top_k: int = 5,
     *,
@@ -881,9 +896,11 @@ def recall_search(
     """Search the knowledge wiki for pages relevant to *query*.
 
     Args:
-        store: The store, or the path of its wiki directory.
+        store: The store whose wiki is searched. A path is refused with
+            ``TypeError`` (athenaeum#3919): open the store first
+            (``storage.facade_for``).
         location: The surface of *store* whose wiki is searched; ``None`` is its
-            default wiki. Ignored when *store* is a path, which names its own wiki.
+            default wiki.
         query: Search query string.
         top_k: Maximum results to return.
         search_backend: ``"keyword"`` (in-memory), ``"fts5"``, or ``"vector"``.
@@ -996,9 +1013,8 @@ def recall_search(
     Returns a formatted string of matching wiki pages with relevance scores
     and content snippets.
     """
-    res = storage.resolve_store_arg(store, "wiki_root")
-    wiki_store = res.store
-    wiki_location = location if isinstance(store, StorageFacade) else res.location
+    wiki_store = _required_store(store, "recall_search")
+    wiki_location = location
     wiki_path = wiki_store.directory("wiki", location=wiki_location)
     top_k = min(top_k, _MAX_TOP_K)
 
@@ -1012,13 +1028,10 @@ def recall_search(
     # query's output below is untouched by this branch existing.
     from athenaeum import identity_resolution, pii
 
-    # athenaeum#3919: the store for its default wiki, and for the root that wiki sits
-    # in; a surface's wiki is the same store read at that location.
-    default_wiki = wiki_location in (None, storage.DEFAULT_ADAPTER_NAME)
+    # athenaeum#3919: the store is the knowledge root for its default wiki and for
+    # every surface; a surface's wiki is the same store read at that location.
     handle_resolution = identity_resolution.resolve_handle_query(
-        wiki_store
-        if default_wiki and wiki_store.directory() == wiki_path.parent
-        else storage.as_store(wiki_path.parent),
+        wiki_store,
         wiki_store,
         query,
         location=wiki_location,
@@ -1065,7 +1078,7 @@ def recall_search(
 
 
 def entity_read(
-    store: storage.StoreArg,
+    store: storage.StorageFacade,
     uid: str,
     *,
     page_class: str,
@@ -1137,8 +1150,8 @@ def entity_read(
         pointer in the page body is replaced by its value when the caller may
         read it (``store.vault.resolve``, the one place a pointer becomes a value).
     """
-    res = storage.resolve_store_arg(store, "knowledge_root")
-    knowledge_path = res.store.directory()
+    knowledge_store = _required_store(store, "entity_read")
+    knowledge_path = knowledge_store.directory()
     store_config = config  # the config the store at this root is opened with
     from athenaeum import pii
 
@@ -1157,7 +1170,7 @@ def entity_read(
     # The same uid on two surfaces is refused by name rather than first-matched.
     try:
         entity_index = entity_index_for_uid(
-            res.store,
+            knowledge_store,
             uid,
             cache_dir=cache_dir,
             surfaces=resolve_locator_surfaces(knowledge_path, config),
@@ -1186,7 +1199,7 @@ def entity_read(
     # pii.read_entity finds it by uid in the vault itself.
     # Keyed on the vault page's own type, not on *page_class*'s surface class,
     # which can differ from the type (``person`` is on ``pii``).
-    _vault_page = pii.vault_page_holder(res.store, config, uid) if page_path is None else None
+    _vault_page = pii.vault_page_holder(knowledge_store, config, uid) if page_path is None else None
     _vault_read = _vault_page is not None
     if page_path is None and not _vault_read:
         return json.dumps(
@@ -1210,7 +1223,7 @@ def entity_read(
             usage_classes = None
 
     result = pii.read_entity(
-        res.store,
+        knowledge_store,
         config,
         uid,
         reader=content_reader_for(knowledge_path, store_config),
@@ -2250,10 +2263,11 @@ def _recall_via_backend(
     from athenaeum import off_corpus
 
     try:
-        # athenaeum#3919: the reader takes a store; the wiki's parent stands for it.
+        # athenaeum#3919: the reader takes the knowledge-root store, which is *store*
+        # for its default wiki and for every surface.
         off_corpus_result = off_corpus.query_off_corpus(
             config,
-            storage.as_store(wiki_path.parent),
+            store,
             effective_cache,
             query,
             backend_name=backend_name,
@@ -4814,7 +4828,9 @@ def create_server(
             _new_vault_gate("recall") if include_sensitive_value and not withheld else None
         )
         rendered = recall_search(
-            wiki_res.store,
+            # athenaeum#3919: this server's store when the wiki is its default wiki, so
+            # the knowledge root a handle lookup reads is the one the server holds.
+            _wiki_store_arg,
             query,
             top_k,
             search_backend=search_backend,
@@ -4824,7 +4840,7 @@ def create_server(
             with_pii=False if withheld else include_sensitive_value,
             history=history,
             type_filter=type,
-            location=wiki_res.location,
+            location=_wiki_location,
             tool_use_id=active_tool_use_id(),
             session_resolver=_session_resolver,
             vault_read_allowed=vault_gate,
@@ -5981,7 +5997,8 @@ def create_server(
         # byte-identical to before (pinned by
         # ``tests/test_recall_tool_schema_parity.py``).
         return entity_read(
-            wiki_path.parent,
+            # athenaeum#3919: the store this server holds on the knowledge root.
+            _server_store,
             uid,
             page_class=entity_class,
             include_excluded=include_sensitive_value,

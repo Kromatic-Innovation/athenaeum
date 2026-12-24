@@ -38,6 +38,7 @@ import yaml
 from athenaeum.config import RECALL_CAP_CEILING_DEFAULT, resolve_recall_cap_ceiling
 from athenaeum.mcp_server import recall_search
 from athenaeum.search import FTS5Backend, apply_relevance_cap
+from tests.store_support import wiki_store
 
 _OPENER = None
 
@@ -227,7 +228,9 @@ def test_mcp_floor_only_all_hits_emitted_no_overflow(tmp_path: Path) -> None:
     cache = tmp_path.with_name(tmp_path.name + "-cache")
     FTS5Backend().build_index(_real_store(wiki.parent), cache)
 
-    text = recall_search(wiki, "ceilingprobe", top_k=5, search_backend="fts5", cache_dir=cache)
+    text = recall_search(
+        wiki_store(wiki), "ceilingprobe", top_k=5, search_backend="fts5", cache_dir=cache
+    )
     assert "Page A" in text
     assert "Page B" in text
     assert "relevance cap" not in text
@@ -249,7 +252,7 @@ def test_mcp_ceiling_hit_caps_at_top_k_and_adds_overflow_line(tmp_path: Path) ->
 
     top_k = 3
     text = recall_search(
-        wiki, "ceilingprobe", top_k=top_k, search_backend="fts5", cache_dir=cache
+        wiki_store(wiki), "ceilingprobe", top_k=top_k, search_backend="fts5", cache_dir=cache
     )
     pushed = sum(1 for i in range(total) if f"Page {i}" in text)
     assert pushed == top_k, f"expected exactly {top_k} pushed hits, got {pushed}:\n{text}"
@@ -273,7 +276,12 @@ def test_mcp_empty_no_hits_no_overflow_line(tmp_path: Path) -> None:
 
     config = {"recall": {"relevance_floor": {"fts5": -999.0}}}
     text = recall_search(
-        wiki, "ceilingprobe", top_k=5, search_backend="fts5", cache_dir=cache, config=config
+        wiki_store(wiki),
+        "ceilingprobe",
+        top_k=5,
+        search_backend="fts5",
+        cache_dir=cache,
+        config=config,
     )
     assert "No wiki pages matched" in text
     assert "relevance cap" not in text
@@ -289,11 +297,11 @@ def test_mcp_overflow_line_marks_lower_bound_when_window_exhausted(tmp_path: Pat
     # initial fetch itself is exhausted, not just the post-cap tail.
     total = 20
     for i in range(total):
-        _write_page(
-            wiki, f"p{i}.md", name=f"Page {i}", page_type="person", body="ceilingprobe"
-        )
+        _write_page(wiki, f"p{i}.md", name=f"Page {i}", page_type="person", body="ceilingprobe")
     cache = tmp_path.with_name(tmp_path.name + "-cache")
     FTS5Backend().build_index(_real_store(wiki.parent), cache)
 
-    text = recall_search(wiki, "ceilingprobe", top_k=3, search_backend="fts5", cache_dir=cache)
+    text = recall_search(
+        wiki_store(wiki), "ceilingprobe", top_k=3, search_backend="fts5", cache_dir=cache
+    )
     assert "at least" in text, f"expected a lower-bound overflow line:\n{text}"

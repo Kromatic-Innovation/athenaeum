@@ -28,6 +28,7 @@ from athenaeum.config import (
 )
 from athenaeum.remote_policy import RemotePolicyError
 from athenaeum.storage.value_routing import _route_values
+from tests.store_support import root_store
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -373,12 +374,12 @@ class TestPointerResolution:
 
         self._page_with_pointer(tmp_path)
         withheld = json.loads(
-            entity_read(tmp_path, "carol", page_class="person", config=self.ROUTING)
+            entity_read(root_store(tmp_path), "carol", page_class="person", config=self.ROUTING)
         )
         assert EMAIL not in withheld["body"]
         shown = json.loads(
             entity_read(
-                tmp_path,
+                root_store(tmp_path),
                 "carol",
                 page_class="person",
                 config=self.ROUTING,
@@ -393,7 +394,7 @@ class TestPointerResolution:
         self._page_with_pointer(tmp_path)
         pinned = json.loads(
             entity_read(
-                tmp_path,
+                root_store(tmp_path),
                 "carol",
                 page_class="person",
                 config=self.ROUTING,

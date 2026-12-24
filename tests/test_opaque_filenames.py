@@ -39,7 +39,7 @@ from athenaeum.storage import (
     store_opaque_filenames,
 )
 from athenaeum.uid_collision_lint import scan_uid_collisions
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 UID = "a1b2c3d4"
 NAME = "Jane Example"
@@ -208,7 +208,7 @@ class TestRoundTrip:
             open_test_store(tmp_path), cache, indexed_roots=roots, config=cfg
         )
         rendered = recall_search(
-            tmp_path / "wiki", "quokkamarker", top_k=3, search_backend="fts5",
+            wiki_store(tmp_path / "wiki"), "quokkamarker", top_k=3, search_backend="fts5",
             cache_dir=cache, indexed_roots=roots, config=cfg,
         )
         assert "quokkamarker" in rendered.lower()

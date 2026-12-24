@@ -24,6 +24,7 @@ from athenaeum.cli import main
 from athenaeum.librarian import RawTargetError, ingest, resolve_raw_targets
 from athenaeum.models import RawFile
 from tests.conftest import disable_git_background_work
+from tests.store_support import wiki_store
 
 # ---------------------------------------------------------------------------
 # fixtures / helpers
@@ -703,7 +704,7 @@ class TestIndexRefresh:
 
         def recall() -> str:
             return recall_search(
-                root / "wiki",
+                wiki_store(root / "wiki"),
                 "Zanzibar Quimby",
                 top_k=5,
                 search_backend="fts5",

@@ -26,7 +26,7 @@ from athenaeum.screening import (
     more_restrictive,
     screen_intake,
 )
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 LABEL_RESTRICT = {"medical": {"action": "label_restrict", "access": "personal"}}
 
@@ -289,5 +289,5 @@ class TestScreenerAccessPropagation:
         # personal is authoritative and stuck.
         assert page_meta.get("access") == "personal"
 
-        owner_view = recall_search(wiki_root, "diabetes health status")
+        owner_view = recall_search(wiki_store(wiki_root), "diabetes health status")
         assert "Owner health status" in owner_view

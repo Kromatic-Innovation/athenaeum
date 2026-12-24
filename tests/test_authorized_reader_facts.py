@@ -44,6 +44,7 @@ import pytest
 from athenaeum import pii
 from athenaeum.mcp_server import recall_search
 from athenaeum.storage import content_reader_for
+from tests.store_support import wiki_store
 
 
 def _store(root: Path) -> Any:
@@ -887,7 +888,7 @@ class TestRecallRendersStructuredFacts:
         )
 
         result = recall_search(
-            knowledge / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True
+            wiki_store(knowledge / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=True
         )
 
         # The human line survives unchanged.
@@ -916,7 +917,7 @@ class TestRecallRendersStructuredFacts:
         )
 
         result = recall_search(
-            knowledge / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True
+            wiki_store(knowledge / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=True
         )
 
         assert "**do_not_email:** marked" in result
@@ -944,7 +945,7 @@ class TestRecallRendersStructuredFacts:
         )
 
         result = recall_search(
-            knowledge / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True
+            wiki_store(knowledge / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=True
         )
 
         assert "**do_not_email:** marked" in result
@@ -970,7 +971,7 @@ class TestRecallRendersStructuredFacts:
         )
 
         result = recall_search(
-            knowledge / "wiki", "widget", config=EXCLUDED_CONFIG, with_pii=True
+            wiki_store(knowledge / "wiki"), "widget", config=EXCLUDED_CONFIG, with_pii=True
         )
 
         assert "Alex Widget" in result
@@ -987,7 +988,7 @@ class TestRecallRendersStructuredFacts:
             fields=_BOUNCED_RECORD,
         )
 
-        result = recall_search(knowledge / "wiki", "widget", config=EXCLUDED_CONFIG)
+        result = recall_search(wiki_store(knowledge / "wiki"), "widget", config=EXCLUDED_CONFIG)
 
         assert "athenaeum-excluded-facts" not in result
         assert "alex@example.org" not in result

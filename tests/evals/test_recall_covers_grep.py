@@ -133,7 +133,7 @@ from tests.evals.rollout import (
     resolve_user_prompt_hook,
     user_prompt_hook_argv,
 )
-from tests.store_support import scratch_store
+from tests.store_support import scratch_store, wiki_store
 
 try:
     import chromadb  # noqa: F401
@@ -226,7 +226,7 @@ def _recall_ranked_uids(
     unset -- see the table test's ``monkeypatch.delenv`` call.)
     """
     text = recall_search(
-        wiki_root,
+        wiki_store(wiki_root),
         query,
         top_k=_TOP_K,
         search_backend=search_backend,

@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import mcp_server, push_metrics
+from tests.store_support import wiki_store
 
 # The id frozen into the server process at spawn — the WRONG answer.
 STALE_ENV_ID = "848ad5c9-a056-4d0d-b1a7-60c462111b01"
@@ -419,9 +420,11 @@ def _recall(tmp_path: Path, projects_root: Path, tool_use_id: str | None) -> tup
     """Run one `recall` exactly as the MCP tool does, returning the roots the
     ledger resolves behind (issue athenaeum#980 AC4 puts it under the wiki
     root, so both are needed to read it back)."""
-    wiki = tmp_path / "wiki"
+    # The store is opened over ``kb``, so the machine-local cache beside it is not inside
+    # a store location (athenaeum#3919).
+    wiki = tmp_path / "kb" / "wiki"
     if not wiki.exists():
-        wiki.mkdir()
+        wiki.mkdir(parents=True)
         (wiki / "deploy_target.md").write_text(
             "---\nname: Deploy target\ntype: principle\n---\n\n"
             "The deploy target is the staging cluster.\n",
@@ -430,7 +433,7 @@ def _recall(tmp_path: Path, projects_root: Path, tool_use_id: str | None) -> tup
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir(exist_ok=True)
     out = mcp_server.recall_search(
-        wiki,
+        wiki_store(wiki),
         "deploy target",
         cache_dir=cache_dir,
         tool_use_id=tool_use_id,
@@ -472,8 +475,8 @@ class TestLedgerRow:
         how the viewer classifies push rows. Such a caller attempts no
         attribution and writes no key: absent already means "provenance
         unknown"."""
-        wiki = tmp_path / "wiki"
-        wiki.mkdir()
+        wiki = tmp_path / "kb" / "wiki"  # the cache below sits beside the store
+        wiki.mkdir(parents=True)
         (wiki / "deploy_target.md").write_text(
             "---\nname: Deploy target\ntype: principle\n---\n\n"
             "The deploy target is the staging cluster.\n",
@@ -482,7 +485,7 @@ class TestLedgerRow:
         cache_dir = tmp_path / "cache"
         cache_dir.mkdir()
 
-        mcp_server.recall_search(wiki, "deploy target", cache_dir=cache_dir)
+        mcp_server.recall_search(wiki_store(wiki), "deploy target", cache_dir=cache_dir)
 
         [row] = push_metrics.read_push_records(cache_dir)
         assert row["session_id"] == STALE_ENV_ID

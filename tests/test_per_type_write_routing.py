@@ -35,7 +35,7 @@ from athenaeum.storage import (
     page_write_root_for_class,
     resolve_indexed_surfaces,
 )
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -171,7 +171,7 @@ class TestEntityCreation:
             _wiki_store(tmp_path / "wiki"), cache, indexed_roots=roots, config=RECIPES_CFG
         )
         rendered = recall_search(
-            tmp_path / "wiki",
+            wiki_store(tmp_path / "wiki"),
             "zephyrmarker",
             top_k=3,
             search_backend="fts5",

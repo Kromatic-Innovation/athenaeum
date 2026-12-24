@@ -20,6 +20,7 @@ from athenaeum import librarian, storage, store_rights
 from athenaeum.mcp_server import entity_read, recall_search
 from athenaeum.search import get_backend
 from athenaeum.storage import StorageConfigError, resolve_indexed_surfaces, resolve_locator_surfaces
+from tests.store_support import root_store, wiki_store
 
 ISS = "https://git.example.net"
 ME = {"iss": ISS, "sub": "1"}
@@ -97,7 +98,7 @@ def _recall(kr: Path, config: dict) -> str:
         _store_over(kr, config), cache, indexed_roots=surfaces, config=config
     )
     return recall_search(
-        kr / "wiki", "zephyrloaf", top_k=5, search_backend="fts5",
+        wiki_store(kr / "wiki"), "zephyrloaf", top_k=5, search_backend="fts5",
         cache_dir=cache, indexed_roots=[*surfaces], config=config,
     )
 
@@ -116,7 +117,7 @@ def test_a_declared_store_without_read_is_not_indexed_or_recalled(
     assert _prefixes(kr, config) == []
     assert resolve_locator_surfaces(kr, config) == []
     assert "Pistachio Loaf" not in _recall(kr, config)
-    out = json.loads(entity_read(kr, "recipe-loaf", page_class="recipe", config=config))
+    out = json.loads(entity_read(root_store(kr), "recipe-loaf", page_class="recipe", config=config))
     assert out.get("ok") is False or not out.get("content"), out
 
 

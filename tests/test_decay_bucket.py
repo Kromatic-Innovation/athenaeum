@@ -56,7 +56,7 @@ from athenaeum.models import (
     validity_bound_str,
 )
 from athenaeum.rules import CorrectionSpec, build_correction_record
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 # ---------------------------------------------------------------------------
 # AC1 (boundary primitives): coerce_bucket / parse_bucket
@@ -553,7 +553,7 @@ class TestRecallCurrencyIntegration:
         (wiki / "status_fresh.md").write_text(
             "---\nname: Status fresh\n---\n\nwidget pipeline\n"
         )
-        result = recall_search(wiki, "widget pipeline", top_k=2)
+        result = recall_search(wiki_store(wiki), "widget pipeline", top_k=2)
         fresh_pos = result.index("Status fresh")
         stale_pos = result.index("Status stale")
         assert fresh_pos < stale_pos
@@ -571,7 +571,7 @@ class TestRecallCurrencyIntegration:
         # With the higher-relevance page being the stale one (more keyword
         # hits), history=True must return it FIRST -- currency ranking must
         # not apply when the caller explicitly asked for history.
-        result = recall_search(wiki, "widget pipeline", top_k=2, history=True)
+        result = recall_search(wiki_store(wiki), "widget pipeline", top_k=2, history=True)
         stale_pos = result.index("Status stale")
         fresh_pos = result.index("Status fresh")
         assert stale_pos < fresh_pos

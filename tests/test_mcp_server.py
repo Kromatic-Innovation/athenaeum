@@ -16,6 +16,7 @@ from athenaeum.mcp_server import (
     remember_write,
 )
 from athenaeum.search import score_keyword_page, tokenize_keyword_query
+from tests.store_support import wiki_store
 
 _OPENER = None
 
@@ -134,20 +135,20 @@ class TestSnippet:
 
 class TestRecall:
     def test_recall_finds_matching_page(self, wiki_dir: Path) -> None:
-        result = recall_search(wiki_dir, "Acme")
+        result = recall_search(wiki_store(wiki_dir), "Acme")
         assert "Acme Corp" in result
         assert "score:" in result
 
     def test_recall_no_match(self, wiki_dir: Path) -> None:
-        result = recall_search(wiki_dir, "xyznonexistent")
+        result = recall_search(wiki_store(wiki_dir), "xyznonexistent")
         assert "No wiki pages matched" in result
 
     def test_recall_missing_dir(self, tmp_path: Path) -> None:
-        result = recall_search(tmp_path / "nonexistent", "test")
+        result = recall_search(wiki_store(tmp_path / "nonexistent" / "wiki"), "test")
         assert "not found" in result
 
     def test_recall_short_query(self, wiki_dir: Path) -> None:
-        result = recall_search(wiki_dir, "a")
+        result = recall_search(wiki_store(wiki_dir), "a")
         assert "too short" in result.lower()
 
     def test_recall_skips_underscore_files(self, wiki_dir: Path) -> None:
@@ -159,23 +160,23 @@ class TestRecall:
         # MEMORY.md is intentionally not skipped by the search backend —
         # only underscore-prefixed files are filtered. EntityIndex (a
         # different consumer) skips MEMORY.md separately.
-        result = recall_search(wiki_dir, "Index")
+        result = recall_search(wiki_store(wiki_dir), "Index")
         assert "_index.md" not in result
 
     def test_recall_top_k(self, wiki_dir: Path) -> None:
-        result = recall_search(wiki_dir, "knowledge architecture", top_k=1)
+        result = recall_search(wiki_store(wiki_dir), "knowledge architecture", top_k=1)
         # After the v0.2.1 backend unification the keyword path no longer
         # reports total-matched; top_k is enforced via a single result block.
         assert result.count("### ") == 1
         assert "Found 1 matching pages" in result
 
     def test_recall_shows_tags(self, wiki_dir: Path) -> None:
-        result = recall_search(wiki_dir, "Acme fintech")
+        result = recall_search(wiki_store(wiki_dir), "Acme fintech")
         assert "fintech" in result
 
     def test_recall_top_k_capped(self, wiki_dir: Path) -> None:
         # top_k > _MAX_TOP_K should be silently capped
-        result = recall_search(wiki_dir, "Acme", top_k=1_000_000)
+        result = recall_search(wiki_store(wiki_dir), "Acme", top_k=1_000_000)
         assert "Acme Corp" in result
 
 
@@ -186,22 +187,22 @@ class TestRecall:
 
 class TestRecallTypeFilter:
     def test_no_filter_is_byte_identical(self, wiki_dir: Path) -> None:
-        before = recall_search(wiki_dir, "Acme fintech")
-        after = recall_search(wiki_dir, "Acme fintech", type_filter=None)
+        before = recall_search(wiki_store(wiki_dir), "Acme fintech")
+        after = recall_search(wiki_store(wiki_dir), "Acme fintech", type_filter=None)
         assert before == after
 
     def test_matching_type_filters_in(self, wiki_dir: Path) -> None:
-        result = recall_search(wiki_dir, "Acme fintech", type_filter="company")
+        result = recall_search(wiki_store(wiki_dir), "Acme fintech", type_filter="company")
         assert "Acme Corp" in result
 
     def test_non_matching_type_filters_out(self, wiki_dir: Path) -> None:
-        result = recall_search(wiki_dir, "Acme fintech", type_filter="person")
+        result = recall_search(wiki_store(wiki_dir), "Acme fintech", type_filter="person")
         assert "Acme Corp" not in result
 
     def test_unrecognized_type_names_known_classes_not_silent(
         self, wiki_dir: Path
     ) -> None:
-        result = recall_search(wiki_dir, "Acme fintech", type_filter="no-such-class")
+        result = recall_search(wiki_store(wiki_dir), "Acme fintech", type_filter="no-such-class")
         assert "No wiki pages matched" in result
         assert "not a recognized entity class" in result
         # The deployment's real classes (company/feedback, from the wiki_dir
@@ -210,11 +211,11 @@ class TestRecallTypeFilter:
 
     def test_unrecognized_type_is_not_an_error(self, wiki_dir: Path) -> None:
         # Must return a string result, never raise.
-        result = recall_search(wiki_dir, "Acme fintech", type_filter="bogus")
+        result = recall_search(wiki_store(wiki_dir), "Acme fintech", type_filter="bogus")
         assert isinstance(result, str)
 
     def test_hit_includes_uid_and_type(self, wiki_dir: Path) -> None:
-        result = recall_search(wiki_dir, "Acme fintech")
+        result = recall_search(wiki_store(wiki_dir), "Acme fintech")
         assert "**Uid:** a1b2c3d4" in result
         assert "**Type:** company" in result
 
@@ -225,7 +226,7 @@ class TestRecallTypeFilter:
             "---\nuid: u1\ntype: person\nname: Alice\n---\n\n"
             "Alice knows [[bob-page]] and cites [[carol-page|Carol]].\n"
         )
-        result = recall_search(wiki, "Alice")
+        result = recall_search(wiki_store(wiki), "Alice")
         assert "**Links:** bob-page, carol-page" in result
 
     def test_hit_omits_links_line_when_none(self, tmp_path: Path) -> None:
@@ -234,7 +235,7 @@ class TestRecallTypeFilter:
         (wiki / "a.md").write_text(
             "---\nuid: u1\ntype: person\nname: Alice\n---\n\nNo links here.\n"
         )
-        result = recall_search(wiki, "Alice")
+        result = recall_search(wiki_store(wiki), "Alice")
         assert "**Links:**" not in result
 
 
@@ -280,7 +281,7 @@ class TestOutboundLinkNames:
             "---\nuid: person-bob\ntype: person\nname: Bob Stone\n---\n\n"
             "Bob runs the retainer desk.\n"
         )
-        result = recall_search(wiki, "Alice")
+        result = recall_search(wiki_store(wiki), "Alice")
         assert _links_line(result) == "**Links:** person-bob — Bob Stone"
 
     def test_name_is_read_from_the_target_not_the_source(self, tmp_path: Path) -> None:
@@ -297,7 +298,7 @@ class TestOutboundLinkNames:
             "---\nuid: person-bob\ntype: person\nname: Bob Stone\n---\n\n"
             "Bob runs the retainer desk.\n"
         )
-        result = recall_search(wiki, "Alice")
+        result = recall_search(wiki_store(wiki), "Alice")
         assert "Bob Stone" in _links_line(result)
         assert "Alice" not in _links_line(result)
 
@@ -315,7 +316,7 @@ class TestOutboundLinkNames:
             "---\nuid: c1d2\ntype: person\nname: Carol Vance\n---\n\n"
             "Carol chairs the board.\n"
         )
-        result = recall_search(wiki, "Alice")
+        result = recall_search(wiki_store(wiki), "Alice")
         assert _links_line(result) == "**Links:** c1d2 — Carol Vance"
 
     def test_prefix_candidate_with_a_different_uid_is_not_accepted(
@@ -335,7 +336,7 @@ class TestOutboundLinkNames:
             "---\nuid: person-dara-holt\ntype: person\nname: Dara Holt\n---\n\n"
             "Dara leads engagements.\n"
         )
-        result = recall_search(wiki, "Alice")
+        result = recall_search(wiki_store(wiki), "Alice")
         assert _links_line(result) == "**Links:** person-dara"
 
     def test_unresolvable_target_renders_the_bare_uid(self, tmp_path: Path) -> None:
@@ -350,7 +351,7 @@ class TestOutboundLinkNames:
             "---\nuid: person-bob\ntype: person\nname: Bob Stone\n---\n\n"
             "Bob runs the retainer desk.\n"
         )
-        result = recall_search(wiki, "Alice")
+        result = recall_search(wiki_store(wiki), "Alice")
         assert (
             _links_line(result)
             == "**Links:** person-bob — Bob Stone, no-such-page"
@@ -366,7 +367,7 @@ class TestOutboundLinkNames:
         (wiki / "thing-nameless.md").write_text(
             "---\nuid: thing-nameless\ntype: note\n---\n\nNo name field here.\n"
         )
-        result = recall_search(wiki, "Alice")
+        result = recall_search(wiki_store(wiki), "Alice")
         assert _links_line(result) == "**Links:** thing-nameless"
         assert "—" not in _links_line(result)
 
@@ -383,7 +384,7 @@ class TestOutboundLinkNames:
             "---\nuid: person-bob\ntype: person\nname: Bob Stone\n---\n\n"
             "Bob runs the retainer desk.\n"
         )
-        result = recall_search(wiki, "Alice")
+        result = recall_search(wiki_store(wiki), "Alice")
         assert "**Links:**" not in result
 
     def test_alias_half_of_a_piped_wikilink_is_not_the_target(
@@ -402,7 +403,7 @@ class TestOutboundLinkNames:
             "---\nuid: person-bob\ntype: person\nname: Bob Stone\n---\n\n"
             "Bob runs the retainer desk.\n"
         )
-        result = recall_search(wiki, "Alice")
+        result = recall_search(wiki_store(wiki), "Alice")
         assert _links_line(result) == "**Links:** person-bob — Bob Stone"
 
 
@@ -448,20 +449,20 @@ class TestOutboundLinkNamesDoNotAffectRanking:
         self, tmp_path: Path
     ) -> None:
         resolvable = recall_search(
-            self._build(tmp_path / "a", resolvable=True), "retainer client"
+            wiki_store(self._build(tmp_path / "a", resolvable=True)), "retainer client"
         )
         unresolvable = recall_search(
-            self._build(tmp_path / "b", resolvable=False), "retainer client"
+            wiki_store(self._build(tmp_path / "b", resolvable=False)), "retainer client"
         )
         assert _ranked_hits(resolvable) == _ranked_hits(unresolvable)
         assert _ranked_hits(resolvable) != []
 
     def test_only_the_links_line_differs(self, tmp_path: Path) -> None:
         resolvable = recall_search(
-            self._build(tmp_path / "a", resolvable=True), "retainer client"
+            wiki_store(self._build(tmp_path / "a", resolvable=True)), "retainer client"
         )
         unresolvable = recall_search(
-            self._build(tmp_path / "b", resolvable=False), "retainer client"
+            wiki_store(self._build(tmp_path / "b", resolvable=False)), "retainer client"
         )
         assert resolvable != unresolvable
         differing = [
@@ -480,7 +481,7 @@ class TestOutboundLinkNamesDoNotAffectRanking:
         """Resolving a target's NAME must not make that target rank -- the
         ``must_not_rank`` half of the invariant."""
         result = recall_search(
-            self._build(tmp_path / "a", resolvable=True), "retainer client"
+            wiki_store(self._build(tmp_path / "a", resolvable=True)), "retainer client"
         )
         assert "**Uid:** person-dara" not in result
         assert "**Uid:** person-milo" not in result
@@ -584,7 +585,7 @@ class TestRecallHeaderRendering:
             "---\n\n"
             "The deploy target is the staging cluster.\n"
         )
-        result = recall_search(wiki, "deploy target")
+        result = recall_search(wiki_store(wiki), "deploy target")
         assert "**Valid:** 2026-04-01 → 2026-12-31" in result
 
     def test_contradiction_flagged_status_rendered(self, tmp_path: Path) -> None:
@@ -597,7 +598,7 @@ class TestRecallHeaderRendering:
             "---\n\n"
             "This disputed fact has two conflicting sides.\n"
         )
-        result = recall_search(wiki, "disputed fact")
+        result = recall_search(wiki_store(wiki), "disputed fact")
         assert "**Status:** contradiction-flagged (see _pending_questions.md)" in result
 
     def test_plain_page_no_spurious_metadata(self, tmp_path: Path) -> None:
@@ -612,7 +613,7 @@ class TestRecallHeaderRendering:
             "---\n\n"
             "A plain note about the widget pipeline.\n"
         )
-        result = recall_search(wiki, "widget pipeline")
+        result = recall_search(wiki_store(wiki), "widget pipeline")
         assert "**Updated:** 2024-04-06" in result
         assert "**Source:**" not in result
         assert "**Valid:**" not in result
@@ -630,7 +631,7 @@ class TestRecallHeaderRendering:
             "---\n\n"
             "A user-stated fact about the roadmap.\n"
         )
-        result = recall_search(wiki, "roadmap fact")
+        result = recall_search(wiki_store(wiki), "roadmap fact")
         assert "**Source:** user-stated (2026-04-10)" in result
 
     def test_bare_page_matches_pre_325_shape(self, tmp_path: Path) -> None:
@@ -650,7 +651,7 @@ class TestRecallHeaderRendering:
             "---\n\n"
             "A terse page about migrations.\n"
         )
-        result = recall_search(wiki, "migrations terse")
+        result = recall_search(wiki_store(wiki), "migrations terse")
         assert "**Tags:** plain\n**Uid:** —\n**Type:** —\n\n" in result
         assert "**Tier:**" not in result
 
@@ -679,7 +680,7 @@ class TestRecallTierAndPushBudget:
             "---\nname: A rule\ntype: principle\nmemory_class: guideline\n---\n\n"
             "Always validate input.\n"
         )
-        result = recall_search(wiki, "validate input")
+        result = recall_search(wiki_store(wiki), "validate input")
         assert "A rule" in result, "the page must still be found"
         assert "**Tier:**" not in result
 
@@ -688,7 +689,7 @@ class TestRecallTierAndPushBudget:
         (wiki / "p.md").write_text(
             "---\nuid: u1\nname: Alice\ntype: person\n---\n\nAlice works here.\n"
         )
-        result = recall_search(wiki, "Alice works")
+        result = recall_search(wiki_store(wiki), "Alice works")
         assert "Alice" in result, "the page must still be found"
         assert "**Tier:**" not in result
 
@@ -698,10 +699,10 @@ class TestRecallTierAndPushBudget:
             "---\nname: Scoped note\ntype: feedback\nclaimed_scope: org/team\n---\n\n"
             "A scoped note about the rollout.\n"
         )
-        without = recall_search(wiki, "scoped rollout")
+        without = recall_search(wiki_store(wiki), "scoped rollout")
         assert "**Scope:**" not in without
 
-        withit = recall_search(wiki, "scoped rollout", session_scope="org/team")
+        withit = recall_search(wiki_store(wiki), "scoped rollout", session_scope="org/team")
         assert "**Scope:** equal" in withit
 
     def test_unprompted_default_false_is_byte_identical(self, tmp_path: Path) -> None:
@@ -709,8 +710,8 @@ class TestRecallTierAndPushBudget:
         (wiki / "p.md").write_text(
             "---\nname: Plain\ntype: feedback\n---\n\nA plain note about widgets.\n"
         )
-        default_call = recall_search(wiki, "plain widgets")
-        explicit_false = recall_search(wiki, "plain widgets", unprompted=False)
+        default_call = recall_search(wiki_store(wiki), "plain widgets")
+        explicit_false = recall_search(wiki_store(wiki), "plain widgets", unprompted=False)
         assert default_call == explicit_false
 
     def test_unprompted_includes_warm_tier(self, tmp_path: Path) -> None:
@@ -725,10 +726,10 @@ class TestRecallTierAndPushBudget:
         (wiki / "p.md").write_text(
             "---\nuid: u1\nname: Alice\ntype: person\n---\n\nAlice knows about widgets.\n"
         )
-        prompted = recall_search(wiki, "Alice widgets")
+        prompted = recall_search(wiki_store(wiki), "Alice widgets")
         assert "Alice" in prompted
 
-        unprompted = recall_search(wiki, "Alice widgets", unprompted=True)
+        unprompted = recall_search(wiki_store(wiki), "Alice widgets", unprompted=True)
         assert "Alice" in unprompted
 
     def test_unprompted_includes_hot_tier(self, tmp_path: Path) -> None:
@@ -737,7 +738,7 @@ class TestRecallTierAndPushBudget:
             "---\nname: A rule\ntype: principle\nmemory_class: guideline\n---\n\n"
             "Always validate widgets on input.\n"
         )
-        result = recall_search(wiki, "validate widgets", unprompted=True)
+        result = recall_search(wiki_store(wiki), "validate widgets", unprompted=True)
         assert "A rule" in result
 
     @staticmethod
@@ -765,7 +766,7 @@ class TestRecallTierAndPushBudget:
         )
         # A generous budget admits the one hot hit.
         monkeypatch.delenv("ATHENAEUM_PUSH_TOKEN_BUDGET", raising=False)
-        admitted = recall_search(wiki, query, unprompted=True)
+        admitted = recall_search(wiki_store(wiki), query, unprompted=True)
         assert "Rule widget one" in admitted
 
         # Compute the EXACT token cost of the FULLY RENDERED block --
@@ -782,12 +783,12 @@ class TestRecallTierAndPushBudget:
 
         # Exactly at the rendered block's token cost: still admitted (`<=` budget).
         monkeypatch.setenv("ATHENAEUM_PUSH_TOKEN_BUDGET", str(block_tokens))
-        at_boundary = recall_search(wiki, query, unprompted=True)
+        at_boundary = recall_search(wiki_store(wiki), query, unprompted=True)
         assert "Rule widget one" in at_boundary
 
         # One token under: excluded -- the boundary itself.
         monkeypatch.setenv("ATHENAEUM_PUSH_TOKEN_BUDGET", str(block_tokens - 1))
-        under_boundary = recall_search(wiki, query, unprompted=True)
+        under_boundary = recall_search(wiki_store(wiki), query, unprompted=True)
         assert "No wiki pages matched" in under_boundary
 
     def test_unprompted_budget_meters_full_block_not_just_snippet(
@@ -822,7 +823,7 @@ class TestRecallTierAndPushBudget:
         )
         monkeypatch.delenv("ATHENAEUM_PUSH_TOKEN_BUDGET", raising=False)
         admitted = recall_search(
-            wiki, query, unprompted=True, session_scope="org/team/project/subproject"
+            wiki_store(wiki), query, unprompted=True, session_scope="org/team/project/subproject"
         )
         assert "Heavy header widget page" in admitted
 
@@ -842,7 +843,7 @@ class TestRecallTierAndPushBudget:
         # emitted content is more than double that.
         monkeypatch.setenv("ATHENAEUM_PUSH_TOKEN_BUDGET", str(snippet_only_tokens))
         under_real_cost = recall_search(
-            wiki, query, unprompted=True, session_scope="org/team/project/subproject"
+            wiki_store(wiki), query, unprompted=True, session_scope="org/team/project/subproject"
         )
         assert "No wiki pages matched" in under_real_cost
 
@@ -1371,7 +1372,7 @@ class TestEntitySchemaToolAndConfigDerivedSchema:
         assert by_name["auto-memory"]["declared"] is False
         assert by_name["auto-memory"]["observed"] is True
 
-        recall_result = recall_search(wiki, "widgets", type_filter="auto-memory")
+        recall_result = recall_search(wiki_store(wiki), "widgets", type_filter="auto-memory")
         assert "Auto Memory Page" in recall_result
 
 
@@ -1555,7 +1556,7 @@ class TestRecallSearchExtraRoots:
         FTS5Backend().build_index(_store_over(wiki.parent), cache, indexed_roots=[auto_memory])
 
         result = recall_search(
-            wiki,
+            wiki_store(wiki),
             "develop first flow",
             top_k=3,
             search_backend="fts5",
@@ -1624,7 +1625,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         )
         indexed_roots = resolve_extra_intake_roots(knowledge)
         out = recall_search(
-            wiki,
+            wiki_store(wiki),
             "Zephyr launch code",
             top_k=5,
             search_backend=search_backend,
@@ -1667,7 +1668,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         assert asyncio.run(_remember()).startswith("Saved to")
         assert not (raw / "manual").exists()
         out = recall_search(
-            wiki,
+            wiki_store(wiki),
             "Zephyr launch code",
             top_k=5,
             search_backend="fts5",
@@ -1708,7 +1709,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         remember_write(raw, "Zephyr status note.", sources="user-stated:test")
         indexed_roots = resolve_extra_intake_roots(knowledge)
         out = recall_search(
-            wiki,
+            wiki_store(wiki),
             "Zephyr status",
             top_k=5,
             search_backend="keyword",
@@ -1752,7 +1753,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         assert raw_hits[0][1] != "Project Overview"
 
         out = recall_search(
-            wiki,
+            wiki_store(wiki),
             "zephyr launch code",
             top_k=5,
             search_backend="fts5",
@@ -1785,7 +1786,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         )
         indexed_roots = resolve_extra_intake_roots(knowledge)
         before = recall_search(
-            wiki,
+            wiki_store(wiki),
             "Zilch widget launch",
             top_k=5,
             search_backend="fts5",
@@ -1804,7 +1805,7 @@ class TestRecallUncompiledClaudeSessionNotes:
         )
 
         after = recall_search(
-            wiki,
+            wiki_store(wiki),
             "Zilch widget launch",
             top_k=5,
             search_backend="fts5",
@@ -1827,7 +1828,7 @@ class TestRecallUncompiledClaudeSessionNotes:
 
         FTS5Backend().build_index(_store_over(wiki.parent), cache, indexed_roots=[])
         out = recall_search(
-            wiki,
+            wiki_store(wiki),
             "zephyr",
             top_k=5,
             search_backend="fts5",
@@ -1965,6 +1966,10 @@ class TestRecallPushMetricsInstrumentation:
     """recall_search is the single point recall assembles a push payload into
     a session (_recall_via_backend's ``blocks`` loop). Instrumentation hooked
     there must record a push AND must never alter what recall renders.
+
+    The search is read through the real store over ``tmp_path`` (athenaeum#3919), so the
+    machine-local cache goes beside it (``tmp_path.parent``): a cache inside a store
+    location is refused, and the push record with it.
     """
 
     def test_instrumentation_writes_a_record_from_the_real_env_var(
@@ -1980,9 +1985,9 @@ class TestRecallPushMetricsInstrumentation:
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "test-session-734")
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
         monkeypatch.delenv("ATHENAEUM_PUSH_METRICS_ENABLED", raising=False)
-        cache_dir = tmp_path / "cache"
+        cache_dir = tmp_path.parent / "cache"
 
-        recall_search(wiki_dir, "Acme", search_backend="keyword", cache_dir=cache_dir)
+        recall_search(wiki_store(wiki_dir), "Acme", search_backend="keyword", cache_dir=cache_dir)
 
         # Issue athenaeum#980 AC4: record_push's production call site now passes
         # wiki_root=, so the record lands behind the seam, not in cache_dir —
@@ -2011,9 +2016,9 @@ class TestRecallPushMetricsInstrumentation:
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "win-code")
         monkeypatch.setenv("CLAUDE_SESSION_ID", "lose-legacy")
         monkeypatch.delenv("ATHENAEUM_PUSH_METRICS_ENABLED", raising=False)
-        cache_dir = tmp_path / "cache"
+        cache_dir = tmp_path.parent / "cache"
 
-        recall_search(wiki_dir, "Acme", search_backend="keyword", cache_dir=cache_dir)
+        recall_search(wiki_store(wiki_dir), "Acme", search_backend="keyword", cache_dir=cache_dir)
 
         rows = push_metrics.read_push_records(cache_dir=cache_dir)
         assert len(rows) == 1
@@ -2028,9 +2033,9 @@ class TestRecallPushMetricsInstrumentation:
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.setenv("CLAUDE_SESSION_ID", "legacy-fallback")
         monkeypatch.delenv("ATHENAEUM_PUSH_METRICS_ENABLED", raising=False)
-        cache_dir = tmp_path / "cache"
+        cache_dir = tmp_path.parent / "cache"
 
-        recall_search(wiki_dir, "Acme", search_backend="keyword", cache_dir=cache_dir)
+        recall_search(wiki_store(wiki_dir), "Acme", search_backend="keyword", cache_dir=cache_dir)
 
         rows = push_metrics.read_push_records(cache_dir=cache_dir)
         assert len(rows) == 1
@@ -2050,17 +2055,17 @@ class TestRecallPushMetricsInstrumentation:
         # (both share the one `wiki_dir` fixture). Run the DISABLED case
         # first and assert its empty ledger before the ENABLED case writes
         # anything into that shared wiki_root.
-        cache_off = tmp_path / "cache_off"
+        cache_off = tmp_path.parent / "cache_off"
         monkeypatch.setenv("ATHENAEUM_PUSH_METRICS_ENABLED", "0")
         out_off = recall_search(
-            wiki_dir, "Acme", search_backend="keyword", cache_dir=cache_off
+            wiki_store(wiki_dir), "Acme", search_backend="keyword", cache_dir=cache_off
         )
         assert push_metrics.read_push_records(cache_dir=cache_off) == []
 
-        cache_on = tmp_path / "cache_on"
+        cache_on = tmp_path.parent / "cache_on"
         monkeypatch.delenv("ATHENAEUM_PUSH_METRICS_ENABLED", raising=False)
         out_on = recall_search(
-            wiki_dir, "Acme", search_backend="keyword", cache_dir=cache_on
+            wiki_store(wiki_dir), "Acme", search_backend="keyword", cache_dir=cache_on
         )
 
         assert out_on == out_off
@@ -2075,8 +2080,8 @@ class TestRecallPushMetricsInstrumentation:
 
         monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
-        cache_dir = tmp_path / "cache"
-        recall_search(wiki_dir, "Acme", search_backend="keyword", cache_dir=cache_dir)
+        cache_dir = tmp_path.parent / "cache"
+        recall_search(wiki_store(wiki_dir), "Acme", search_backend="keyword", cache_dir=cache_dir)
         assert push_metrics.read_push_records(cache_dir=cache_dir) == []
 
     def test_no_push_record_on_no_hits(
@@ -2086,9 +2091,12 @@ class TestRecallPushMetricsInstrumentation:
 
         monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-nohits")
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
-        cache_dir = tmp_path / "cache"
+        cache_dir = tmp_path.parent / "cache"
         recall_search(
-            wiki_dir, "xyznonexistentquery", search_backend="keyword", cache_dir=cache_dir
+            wiki_store(wiki_dir),
+            "xyznonexistentquery",
+            search_backend="keyword",
+            cache_dir=cache_dir,
         )
         assert push_metrics.read_push_records(cache_dir=cache_dir) == []
 
@@ -2105,7 +2113,10 @@ class TestRecallPushMetricsInstrumentation:
         monkeypatch.setattr(push_metrics, "record_push", _boom)
         # Must not raise despite the instrumentation call failing internally.
         result = recall_search(
-            wiki_dir, "Acme", search_backend="keyword", cache_dir=tmp_path / "cache"
+            wiki_store(wiki_dir),
+            "Acme",
+            search_backend="keyword",
+            cache_dir=tmp_path.parent / "cache",
         )
         assert "Acme Corp" in result
 
@@ -2141,8 +2152,9 @@ class TestRecallPushMetricsInstrumentation:
         monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
         monkeypatch.delenv("ATHENAEUM_PUSH_METRICS_ENABLED", raising=False)
 
-        wiki = tmp_path / "wiki-1567"
-        wiki.mkdir()
+        # The store is opened over ``kb-1567``; the caches sit beside it (athenaeum#3919).
+        wiki = tmp_path / "kb-1567" / "wiki"
+        wiki.mkdir(parents=True)
         short_body = "Widgetronic1567short is a brief note about a widget.\n"
         long_body = "Widgetronic1567long " + (
             "padding prose to blow well past the four hundred character "
@@ -2162,11 +2174,14 @@ class TestRecallPushMetricsInstrumentation:
 
         cache_short = tmp_path / "cache-short"
         short_result = recall_search(
-            wiki, "widgetronic1567short", search_backend="keyword", cache_dir=cache_short
+            wiki_store(wiki),
+            "widgetronic1567short",
+            search_backend="keyword",
+            cache_dir=cache_short,
         )
         cache_long = tmp_path / "cache-long"
         long_result = recall_search(
-            wiki, "widgetronic1567long", search_backend="keyword", cache_dir=cache_long
+            wiki_store(wiki), "widgetronic1567long", search_backend="keyword", cache_dir=cache_long
         )
 
         short_block = TestRecallTierAndPushBudget._extract_single_block(short_result)
@@ -2768,10 +2783,10 @@ class TestRecallSearchFts5ByteIdentical:
         FTS5Backend().build_index(_store_over(wiki.parent), cache)
 
         hybrid_on = recall_search(
-            wiki, "Acme", top_k=5, search_backend="fts5", cache_dir=cache, config=None
+            wiki_store(wiki), "Acme", top_k=5, search_backend="fts5", cache_dir=cache, config=None
         )
         hybrid_off = recall_search(
-            wiki,
+            wiki_store(wiki),
             "Acme",
             top_k=5,
             search_backend="fts5",
@@ -2793,9 +2808,11 @@ class TestRecallSearchFts5ByteIdentical:
         cache = tmp_path.with_name(tmp_path.name + "-cache")
         FTS5Backend().build_index(_store_over(wiki.parent), cache)
 
-        before = recall_search(wiki, "Acme", top_k=5, search_backend="fts5", cache_dir=cache)
+        before = recall_search(
+            wiki_store(wiki), "Acme", top_k=5, search_backend="fts5", cache_dir=cache
+        )
         after = recall_search(
-            wiki,
+            wiki_store(wiki),
             "Acme",
             top_k=5,
             search_backend="fts5",
@@ -2859,7 +2876,7 @@ class TestRecallSearchHybridFloorBeforeFusion:
         monkeypatch.setattr(FTS5Backend, "query", fake_fts5_query)
 
         result = recall_search(
-            wiki,
+            wiki_store(wiki),
             "irrelevant query text",
             top_k=5,
             search_backend="vector",
@@ -2917,7 +2934,7 @@ class TestRecallSearchHybridFloorBeforeFusion:
         monkeypatch.setattr(VectorBackend, "query", fake_vector_query)
 
         result = recall_search(
-            wiki,
+            wiki_store(wiki),
             "irrelevant query text",
             top_k=5,
             search_backend="vector",
@@ -2995,7 +3012,7 @@ class TestRecallSearchHybridOffCorpusInteraction:
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):
             result = recall_search(
-                wiki_root,
+                wiki_store(wiki_root),
                 "Zephyrwidgets",
                 search_backend="vector",
                 cache_dir=cache_dir,
@@ -3033,7 +3050,7 @@ class TestRecallSearchVectorHybridDispatch:
         assert not (cache / "wiki-index.db").is_file()  # no FTS5 index here
 
         result = recall_search(
-            wiki,
+            wiki_store(wiki),
             "Acme",
             top_k=5,
             search_backend="vector",
@@ -3061,7 +3078,7 @@ class TestRecallSearchVectorHybridDispatch:
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.mcp_server"):
             result = recall_search(
-                wiki, "Acme", top_k=5, search_backend="vector", cache_dir=cache
+                wiki_store(wiki), "Acme", top_k=5, search_backend="vector", cache_dir=cache
             )
         assert "Acme Corp" in result
         assert any(
@@ -3115,7 +3132,7 @@ class TestRecallSearchVectorHybridDispatch:
         VectorBackend().build_index(_store_over(wiki.parent), cache)
 
         vector_only = recall_search(
-            wiki,
+            wiki_store(wiki),
             query,
             top_k=5,
             search_backend="vector",
@@ -3129,7 +3146,7 @@ class TestRecallSearchVectorHybridDispatch:
         )
 
         hybrid_result = recall_search(
-            wiki,
+            wiki_store(wiki),
             query,
             top_k=5,
             search_backend="vector",
@@ -3174,7 +3191,9 @@ class TestRecallSearchChromadbMissing:
         monkeypatch.setitem(sys.modules, "chromadb", None)
 
         with caplog.at_level(logging.WARNING, logger="athenaeum.search"):
-            result = recall_search(wiki, "Acme", top_k=5, search_backend="vector", cache_dir=cache)
+            result = recall_search(
+                wiki_store(wiki), "Acme", top_k=5, search_backend="vector", cache_dir=cache
+            )
 
         assert "Acme Corp" in result
         warnings = [r for r in caplog.records if r.levelname == "WARNING"]
@@ -3233,7 +3252,7 @@ class TestParentAndSubPagesLines:
         _write_parent_and_children(
             wiki, children=[("company-acme-finance", "Acme Finance", None)]
         )
-        result = recall_search(wiki, "Acme Finance sub-page")
+        result = recall_search(wiki_store(wiki), "Acme Finance sub-page")
         assert (
             _relation_line(result, "Parent")
             == "**Parent:** company-acme — Acme Corp"
@@ -3249,7 +3268,7 @@ class TestParentAndSubPagesLines:
                 ("company-acme-ops", "Acme Ops", None),
             ],
         )
-        result = recall_search(wiki, "Acme Corp company")
+        result = recall_search(wiki_store(wiki), "Acme Corp company")
         line = _relation_line(result, "Sub-pages")
         assert "company-acme-finance — Acme Finance" in line
         assert "company-acme-ops — Acme Ops" in line
@@ -3263,7 +3282,7 @@ class TestParentAndSubPagesLines:
         ]
         _write_parent_and_children(wiki, children=children)
         result = recall_search(
-            wiki, "Acme Corp company", config={"recall": {"sub_pages_cap": 2}}
+            wiki_store(wiki), "Acme Corp company", config={"recall": {"sub_pages_cap": 2}}
         )
         line = _relation_line(result, "Sub-pages")
         assert "(+1 more)" in line
@@ -3277,7 +3296,7 @@ class TestParentAndSubPagesLines:
             "---\nuid: lonely\ntype: company\nname: Lonely Co\n---\n\n"
             "Lonely Co has no relation at all.\n"
         )
-        result = recall_search(wiki, "Lonely Co")
+        result = recall_search(wiki_store(wiki), "Lonely Co")
         assert "**Parent:**" not in result
         assert "**Sub-pages:**" not in result
 
@@ -3299,7 +3318,7 @@ class TestParentAndSubPagesLines:
         (wiki / "other-page.md").write_text(
             "---\nuid: other-page\ntype: reference\nname: Other Page\n---\n\nOther.\n"
         )
-        result = recall_search(wiki, "Acme Corp company")
+        result = recall_search(wiki_store(wiki), "Acme Corp company")
         sub_pages_line = _relation_line(result, "Sub-pages")
         links_line = _links_line(result)
         assert "company-acme-finance" in sub_pages_line
@@ -3335,7 +3354,7 @@ class TestParentSubPagesOwnerView:
 
     def test_owner_sees_both_children(self, tmp_path: Path) -> None:
         wiki = self._wiki(tmp_path)
-        result = recall_search(wiki, "Acme Corp company")
+        result = recall_search(wiki_store(wiki), "Acme Corp company")
         line = _relation_line(result, "Sub-pages")
         assert "Acme Visible" in line
         assert "Acme Restricted" in line
@@ -3377,10 +3396,10 @@ class TestParentSubPagesRankingUnchanged:
         self, tmp_path: Path
     ) -> None:
         without_relation = recall_search(
-            self._build(tmp_path / "a", with_relation=False), "retainer client"
+            wiki_store(self._build(tmp_path / "a", with_relation=False)), "retainer client"
         )
         with_relation = recall_search(
-            self._build(tmp_path / "b", with_relation=True), "retainer client"
+            wiki_store(self._build(tmp_path / "b", with_relation=True)), "retainer client"
         )
         assert _ranked_hits(without_relation) == _ranked_hits(with_relation)
         assert _ranked_hits(without_relation) != []
@@ -3404,10 +3423,10 @@ class TestParentSubPagesRankingUnchanged:
         after." Asserted on the ordered uid LIST (would fail under a
         reorder), never a set (which would not)."""
         without_relation = recall_search(
-            self._build(tmp_path / "a", with_relation=False), "retainer client"
+            wiki_store(self._build(tmp_path / "a", with_relation=False)), "retainer client"
         )
         with_relation = recall_search(
-            self._build(tmp_path / "b", with_relation=True), "retainer client"
+            wiki_store(self._build(tmp_path / "b", with_relation=True)), "retainer client"
         )
         without_uids = self._ordered_uids(without_relation)
         with_uids = self._ordered_uids(with_relation)
@@ -3430,10 +3449,10 @@ class TestParentSubPagesRankingUnchanged:
         # counts -- strip the relation lines from both and compare what's
         # left, rather than a positional zip.
         without_relation = recall_search(
-            self._build(tmp_path / "a", with_relation=False), "retainer client"
+            wiki_store(self._build(tmp_path / "a", with_relation=False)), "retainer client"
         )
         with_relation = recall_search(
-            self._build(tmp_path / "b", with_relation=True), "retainer client"
+            wiki_store(self._build(tmp_path / "b", with_relation=True)), "retainer client"
         )
         assert without_relation != with_relation
         assert self._without_relation_lines(without_relation) == self._without_relation_lines(
@@ -3473,7 +3492,7 @@ class TestParentSubPagesLaziness:
             return original(self, uid)
 
         monkeypatch.setattr(mcp_server._LinkNameIndex, "meta_for", _spy)
-        result = recall_search(wiki, "Lonely Co")
+        result = recall_search(wiki_store(wiki), "Lonely Co")
         assert "Lonely Co" in result
         assert calls == []
 
@@ -3496,7 +3515,7 @@ class TestParentSubPagesLaziness:
             return original(self, uid)
 
         monkeypatch.setattr(mcp_server._LinkNameIndex, "meta_for", _spy)
-        recall_search(wiki, "Acme Finance sub-page")
+        recall_search(wiki_store(wiki), "Acme Finance sub-page")
         assert calls  # the child hit's Parent line resolved at least one uid
 
 

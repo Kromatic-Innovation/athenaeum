@@ -118,7 +118,8 @@ class StoreOpener:
         self._opened.clear()
 
 
-#: Stores :func:`wiki_index` opened, closed after each test by ``tests/conftest.py``.
+#: Stores :func:`wiki_index` and :func:`root_store` opened, closed after each test by
+#: ``tests/conftest.py``.
 _INDEX_STORES: list[StorageFacade] = []
 
 
@@ -150,15 +151,39 @@ def wiki_index(
     and closed when the test ends. The index carries that store, as one built by
     production code does.
     """
-    root = location_root(Path(wiki))
-    store = _live_store_over(root)
+    return storage.load_entity_index(  # type: ignore[arg-type]
+        wiki_store(wiki), surfaces, reader=reader
+    )
+
+
+def root_store(root: Path) -> StorageFacade:
+    """The store over the knowledge root *root* a test built (athenaeum#3919).
+
+    The one the test already holds open there (the ``store`` fixture, or a store the
+    code under test opened), else a real test store opened with :func:`open_test_store`
+    and closed when the test ends. For an entry point that takes the store, never the
+    folder (``mcp_server.entity_read``).
+    """
+    store = _live_store_over(Path(root))
     if store is None:
-        store = open_test_store(root)
+        store = open_test_store(Path(root))
         _INDEX_STORES.append(store)
-    return storage.load_entity_index(store, surfaces, reader=reader)  # type: ignore[arg-type]
+    return store
+
+
+def wiki_store(wiki: Path) -> StorageFacade:
+    """:func:`root_store` for the ``<root>/wiki`` folder a test laid pages out in.
+
+    For an entry point that takes the store whose default wiki holds the pages, never
+    the wiki folder (``mcp_server.recall_search``).
+    """
+    return root_store(location_root(Path(wiki)))
 
 
 def close_index_stores() -> None:
-    """Close every store :func:`wiki_index` opened (``tests/conftest.py`` runs it per test)."""
+    """Close every store :func:`wiki_index` and :func:`root_store` opened.
+
+    ``tests/conftest.py`` runs it after each test.
+    """
     while _INDEX_STORES:
         storage.close_facade(_INDEX_STORES.pop())
