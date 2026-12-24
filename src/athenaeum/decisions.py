@@ -136,6 +136,7 @@ from athenaeum.policy_pack_edit_proposals import (
     list_pending_policy_pack_edit_proposals,
 )
 from athenaeum.quarantine import list_pending_quarantine
+from athenaeum.queue_tombstones import hidden_item_ids
 from athenaeum.relevance_policy_edit import (
     list_pending_proposals as list_pending_relevance_policy_edits,
 )
@@ -1563,9 +1564,12 @@ def collect_unframed_decisions(
         load_migrated_queue(store, location=location) if report.persisted else report.records
     )
 
+    # athenaeum#4154: an item whose every pair names a page that is no longer
+    # live is never listed, whether or not a sweep has archived it yet.
+    hidden = hidden_item_ids(wiki_root, names=resolver._page_names())
     decisions: list[dict] = []
     for rec in migrated:
-        if rec.get("disposition") != "pending":
+        if rec.get("disposition") != "pending" or rec.get("id") in hidden:
             continue
         decisions.append({**rec["item"], "store_id": PERSONAL_STORE_ID})
 

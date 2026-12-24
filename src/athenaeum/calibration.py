@@ -67,6 +67,7 @@ from typing import Any
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.storage import local as _local_storage
+from athenaeum.tombstone_sources import tombstoned_sources
 
 log = logging.getLogger(__name__)
 
@@ -346,6 +347,8 @@ def sample_tier_decision(
 
     if verdict not in _WATCHED_VERDICT.get(tier, frozenset()):
         return None
+    if sources and tombstoned_sources(sources):
+        return None  # athenaeum#4154: nothing for a reviewer to confirm
     if tier == "T1":
         rate = resolve_audit_sample_rate_t1_rejects(config)
     elif tier == "T2":

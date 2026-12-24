@@ -2388,11 +2388,7 @@ class TestFoldGraphInvariants:
         other_target = wiki / "other.md"
         _write_wiki_page(other_target, name="Other", body="o\n")
         src_a = wiki / "already-folded-elsewhere.md"
-        _write_tombstone_page(
-            src_a, name="Already Folded Elsewhere", folded_into="other", body="a\n"
-        )
-
-        init_git_repo(wiki)
+        _write_wiki_page(src_a, name="Already Folded Elsewhere", body="a\n")
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
             merges_path,
@@ -2404,6 +2400,12 @@ class TestFoldGraphInvariants:
             confidence=0.9,
             write_kind="fold-into-existing",
         )
+        # Folded elsewhere after it was proposed (athenaeum#4154 keeps a
+        # tombstoned source from being proposed at all).
+        _write_tombstone_page(
+            src_a, name="Already Folded Elsewhere", folded_into="other", body="a\n"
+        )
+        init_git_repo(wiki)
         pm_id = parse_pending_merges(merges_path)[0].id
         result = resolve_merge(merges_path, pm_id, "approve", store=_wiki_store(wiki))
 

@@ -14320,6 +14320,25 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     except Exception as exc:  # noqa: BLE001 — guardrail must never break a run
         log.warning("page-size guardrail check failed (non-fatal): %s", exc)
 
+    # athenaeum#4154: after this run's folds, retire the coordinate items and
+    # comparator questions that now name a tombstone. Unlike the merge advisor
+    # below this applies: the page state alone settles each one.
+    if not ctx.dry_run:
+        try:
+            from athenaeum.queue_tombstones import retire_tombstoned_items
+
+            _swept = retire_tombstoned_items(ctx.wiki_root, apply=True)
+            log.info(
+                "queue items retired for tombstoned pages: %s",
+                ", ".join(f"{k}={v}" for k, v in _swept.counts().items()),
+            )
+            if _swept.applied:
+                open_store(ctx.config, ctx.knowledge_root).snapshot(
+                    "librarian: retire queue items for tombstoned pages"
+                )
+        except Exception as exc:  # noqa: BLE001 — a sweep must never break a run
+            log.warning("tombstoned queue-item sweep failed (non-fatal): %s", exc)
+
     # Issue athenaeum#481: pending-merge revalidation advisor. athenaeum#480 stopped NEW
     # degenerate over-cluster proposals from being written; this surfaces
     # entries queued BEFORE the athenaeum#400/#421 gate tightened that the pipeline

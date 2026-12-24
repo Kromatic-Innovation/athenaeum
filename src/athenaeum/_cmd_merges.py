@@ -735,6 +735,7 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
     and writes nothing unless ``--apply`` is passed.
     """
     from athenaeum.pending_merges import revalidate_pending_merges
+    from athenaeum.queue_tombstones import retire_tombstoned_items
 
     knowledge_root = _resolved((getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser())
     merges_path = knowledge_root / "wiki" / "_pending_merges.md"
@@ -742,6 +743,9 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
     apply = getattr(args, "apply", False)
 
     result = revalidate_pending_merges(merges_path, config=config, apply=apply)
+    # athenaeum#4154: the same question for coordinate batches and
+    # comparator-raised questions.
+    queue = retire_tombstoned_items(knowledge_root / "wiki", apply=apply)
 
     if args.json:
         sys.stdout.write(
@@ -773,11 +777,28 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
                         }
                         for s in result.satisfied
                     ],
+                    "retired_items": [
+                        {"id": i.id, "type": i.type, "reason": i.reason} for i in queue.retired
+                    ],
+                    "trimmed_items": [
+                        {"id": i.id, "removed_pairs": list(i.removed), "reason": i.reason}
+                        for i in queue.trimmed
+                    ],
+                    "items_applied": queue.applied,
                 }
             )
             + "\n"
         )
         return 0
+
+    verb = "Retired" if queue.applied else "Would retire"
+    for item in queue.retired:
+        print(f"{verb} {item.type} item {item.id}: {item.reason}")
+    for item in queue.trimmed:
+        print(
+            f"{verb} {len(item.removed)} pair(s) from coordinate item {item.id}: "
+            f"{item.reason}"
+        )
 
     if not result.retired and not result.satisfied:
         print("0 stale proposals — nothing to retire against the current gate")
@@ -1243,7 +1264,8 @@ def _add_revalidate_subparser(sub: argparse._SubParsersAction) -> argparse.Argum
         "revalidate",
         help=(
             "Re-validate existing unresolved merge proposals against the CURRENT suppression gate "
-            "and archive stale ones. Dry-run by default; pass --apply to write."
+            "and archive stale ones, and retire coordinate items and comparator questions that "
+            "name a tombstone. Dry-run by default; pass --apply to write."
         ),
     )
     add_path_json_args(revalidate_p)
@@ -1251,8 +1273,8 @@ def _add_revalidate_subparser(sub: argparse._SubParsersAction) -> argparse.Argum
         "--apply",
         action="store_true",
         help=(
-            "Archive proposals the current gate would suppress. Default: "
-            "dry-run — report only, write nothing."
+            "Archive proposals the current gate would suppress, and the queue items that "
+            "name a tombstone. Default: dry-run — report only, write nothing."
         ),
     )
     return revalidate_p

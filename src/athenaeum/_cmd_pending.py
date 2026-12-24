@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Literal
 from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.tombstone_sources import tombstoned_sources
 
 if TYPE_CHECKING:
     from athenaeum.answers import PendingQuestion
@@ -314,6 +315,10 @@ def _resolve_fold_question(
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b
             return "held", f"fold page {missing!r} not found under {wiki_dir}"
+
+        if tombstoned_sources([str(path_a), str(path_b)]):
+            # athenaeum#4154: neither answer writes anything for such a pair.
+            return "refused", "a page of this pair is already a tombstone; nothing to fold"
 
         match = _FOLD_CANONICAL_RE.search(pq.description)
         canonical_id = match.group("id") if match else id_a

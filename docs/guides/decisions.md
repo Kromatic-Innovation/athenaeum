@@ -125,6 +125,20 @@ filesystem:
   body under it. It does not archive on its own.
 - `list_pending_decisions()` returns the unified queue described above.
 
+## Items about pages that are no longer live
+
+A `coordinate` item and a comparator-raised question (fold or contradiction)
+names pairs of pages. A pair needs no decision once either page is folded, or
+both are tombstones. A pair of one `retired` page and one live page stays
+pending. An item with no live pair is never listed, and `athenaeum decisions
+revalidate --apply` and the nightly run archive it to
+`_pending_questions_archive.md` with a `**Retired**:` reason. Nothing is
+answered: no fold is attempted and no `merge_rejected_with` is written. A
+`coordinate` item that still holds a live pair keeps its id and loses only the
+settled pairs. Unfolding a page does not restore a retired item; the comparator
+raises the pair again if it still applies. No merge proposal is written,
+screened or sampled for audit when one of its sources is a tombstone.
+
 ## I want to work through the merge-proposal queue
 
 `athenaeum decisions` carries every mode the removed `athenaeum merges`
@@ -135,6 +149,7 @@ athenaeum decisions list  [--limit N] [--json]        # all unresolved proposals
 athenaeum decisions next  [--json]                     # the oldest unresolved proposal
 athenaeum decisions count [--json]                     # "N unresolved (oldest: <iso-date>)"
 athenaeum decisions revalidate [--apply] [--json]      # re-check the queue against the CURRENT gate
+                                                    # and retire items about folded pages
 athenaeum decisions recompare [--apply] [--limit N] [--json]
                                                     # re-run the five-verdict comparator over every
                                                     # unresolved proposal and ledger a verdict per
