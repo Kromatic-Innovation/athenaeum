@@ -32,8 +32,10 @@ from athenaeum import storage
 from athenaeum.answers import PendingQuestion, _parse_block, _split_blocks
 from athenaeum.clock import now_iso
 from athenaeum.models import is_tombstone, parse_frontmatter, slugify, tombstone_target
+from athenaeum.storage.local import LocalRefusal
+from athenaeum.storage.runlock import RunLock
 from athenaeum.verdict_effects import parse_coordinate_batch_members
-from athenaeum.verdicts import page_id_for_path
+from athenaeum.verdicts import mark_pairs_stale, page_id_for_path
 
 log = logging.getLogger(__name__)
 
@@ -94,7 +96,7 @@ class PageStates:
                 try:
                     raw = self._view.files.read(name)
                     meta = parse_frontmatter(raw.decode("utf-8"))[0] if raw else {}
-                except (OSError, ValueError, storage.BackendKeyError):
+                except (OSError, ValueError, storage.BackendKeyError, LocalRefusal):
                     meta = {}
                 folded = bool(
                     meta
@@ -153,6 +155,7 @@ class QueueItemRetirement:
     type: str  # "coordinate" | "fold" | "question"
     reason: str
     removed: tuple[str, ...] = ()
+    pairs: tuple[str, ...] = ()  # the settled pair keys
 
 
 @dataclass
@@ -183,15 +186,17 @@ def judge(
         if not reasons:
             return None, None
         reason = "; ".join(dict.fromkeys(reasons.values()))
-        item = QueueItemRetirement(pq.id, "coordinate", reason, tuple(reasons))
-        return (item, None) if len(reasons) == len(pairs) else (None, item)
+        settled_pairs = tuple(reasons)
+        item = QueueItemRetirement(pq.id, "coordinate", reason, settled_pairs, settled_pairs)
+        return (item, None) if all(p in reasons for p in pairs) else (None, item)
     if not pq.source.startswith(_PAIR_PREFIX):
         return None, None
-    settled = states.settled(pq.source.removeprefix(_PAIR_PREFIX).strip())
+    pair = pq.source.removeprefix(_PAIR_PREFIX).strip()
+    settled = states.settled(pair)
     if settled is None:
         return None, None
     kind = "fold" if pq.conflict_type == "duplicate" else "question"
-    return QueueItemRetirement(pq.id, kind, settled), None
+    return QueueItemRetirement(pq.id, kind, settled, pairs=(pair,)), None
 
 
 def _trim(block: str, item: QueueItemRetirement) -> str:
@@ -325,6 +330,27 @@ def _sweep(
     result.applied = True
     log.info("queue: retired tombstoned items: %s", result.counts())
     return result
+
+
+def reopen_pairs(
+    store: storage.StorageFacade,
+    result: QueueRetirementResult,
+    *,
+    lock: RunLock,
+    location: str | None = None,
+) -> int:
+    """Stale-mark the ledgered verdicts of every pair *result* settled.
+
+    A fresh verdict is never re-compared, so without this an unfolded page's
+    pair would not be raised again (athenaeum#4154). The comparator skips
+    tombstones, so the mark has no effect while the page stays folded.
+    """
+    reasons = {
+        pair: f"queue item retired: {item.reason}"
+        for item in (*result.retired, *result.trimmed)
+        for pair in item.pairs
+    }
+    return mark_pairs_stale(store, reasons, lock=lock, location=location)
 
 
 def hidden_item_ids(wiki_dir: Path, *, names: Iterable[str] | None = None) -> set[str]:

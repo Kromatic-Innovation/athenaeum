@@ -16,15 +16,18 @@ from athenaeum.answers import (
 )
 from athenaeum.calibration import sample_tier_decision
 from athenaeum.cli import main
+from athenaeum.comparator import page_from_text, record_comparison
 from athenaeum.decision_digest import queue_digest
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import _run_finalize_phase
 from athenaeum.pending_merges import write_pending_merge
 from athenaeum.queue_tombstones import retire_tombstoned_items
 from athenaeum.reasoning_screens import t1_screen_rejects_merge_proposal
+from athenaeum.storage import RunLock
 from athenaeum.verdict_effects import _queue, parse_coordinate_batch_members, queue_coordinate_batch
 from tests.conftest import init_git_repo
 from tests.store_support import open_test_store
+from tests.test_coordinate_answer_loop import _conflicting_client
 from tests.test_librarian_retire_finalize_open_store import _finalize_ctx
 
 
@@ -352,4 +355,28 @@ def test_nightly_finalize_retires_and_counts_by_type(
     _run_finalize_phase(ctx)
 
     assert _pending(root) == []
-    assert "coordinate=1, fold=1, question=0, coordinate_pairs=0" in caplog.text
+    summary = next(
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("librarian-run-summary")
+    )
+    assert "queue-retire secs=0.000 coordinate=1 fold=1 question=0 coordinate_pairs=0" in summary
+
+
+def test_unfolded_pair_is_compared_again(root: Path) -> None:
+    store = open_test_store(root)
+    text = "---\nname: {0}\n---\nbody {0}\n"
+    pages = [page_from_text(i, text.format(i)) for i in ("live-a", "live-b")]
+    client = _conflicting_client()
+    with RunLock(root) as lock:
+        first = record_comparison(store, *pages, client=client, lock=lock)
+        assert first["ok"] and first["skipped"] is None
+        assert record_comparison(store, *pages, client=client, lock=lock)["skipped"] == "fresh"
+    _ask(root, "live-a", "live-b")
+    _folded(root, "live-a", "canon-x")
+    assert _revalidate(root, "--apply") == 0
+    _page(root, "live-a")
+
+    with RunLock(root) as lock:
+        assert record_comparison(store, *pages, client=client, lock=lock)["skipped"] is None
+

@@ -735,7 +735,7 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
     and writes nothing unless ``--apply`` is passed.
     """
     from athenaeum.pending_merges import revalidate_pending_merges
-    from athenaeum.queue_tombstones import retire_tombstoned_items
+    from athenaeum.queue_tombstones import reopen_pairs, retire_tombstoned_items
 
     knowledge_root = _resolved((getattr(args, "path", None) or DEFAULT_KNOWLEDGE_ROOT).expanduser())
     merges_path = knowledge_root / "wiki" / "_pending_merges.md"
@@ -745,7 +745,17 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
     result = revalidate_pending_merges(merges_path, config=config, apply=apply)
     # athenaeum#4154: the same question for coordinate batches and
     # comparator-raised questions.
-    queue = retire_tombstoned_items(knowledge_root / "wiki", apply=apply)
+    queue = retire_tombstoned_items(knowledge_root / "wiki")
+    if apply and (queue.retired or queue.trimmed):
+        opened = storage.facade_for(knowledge_root)
+        lock = _acquire_or_exit(opened, args, config)
+        if isinstance(lock, int):
+            return lock
+        try:
+            queue = retire_tombstoned_items(knowledge_root / "wiki", apply=True)
+            reopen_pairs(opened, queue, lock=lock)
+        finally:
+            lock.release()
 
     if args.json:
         sys.stdout.write(
@@ -801,7 +811,8 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
         )
 
     if not result.retired and not result.satisfied:
-        print("0 stale proposals — nothing to retire against the current gate")
+        if not (queue.retired or queue.trimmed):
+            print("0 stale proposals — nothing to retire against the current gate")
         return 0
 
     if result.satisfied:

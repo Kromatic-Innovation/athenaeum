@@ -14222,6 +14222,25 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                     _zy_alert_threshold,
                 )
 
+    # athenaeum#4154: after this run's folds, retire the coordinate items and
+    # comparator questions that now name a tombstone (the page state alone
+    # settles each one). Before the notifier and the push, which both see it.
+    if not ctx.dry_run:
+        try:
+            from athenaeum.queue_tombstones import reopen_pairs, retire_tombstoned_items
+
+            _swept = retire_tombstoned_items(ctx.wiki_root, apply=True)
+            ctx.run_profile.append(
+                ("queue-retire", 0.0, {**_swept.counts(), "reason": "completed"})
+            )
+            if _swept.applied:
+                _swept_store = open_store(ctx.config, ctx.knowledge_root)
+                if ctx.lock is not None:
+                    reopen_pairs(_knowledge_store(ctx), _swept, lock=ctx.lock)
+                _swept_store.snapshot("librarian: retire queue items for tombstoned pages")
+        except Exception as exc:  # noqa: BLE001 — a sweep must never break a run
+            log.warning("tombstoned queue-item sweep failed (non-fatal): %s", exc)
+
     # Issue athenaeum#2533: optional decision-queue push (per-user command
     # notifier; off unless the user's notify config opts in). After every
     # phase that can change the queue; never raises, skipped on dry-run.
@@ -14319,25 +14338,6 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             )
     except Exception as exc:  # noqa: BLE001 — guardrail must never break a run
         log.warning("page-size guardrail check failed (non-fatal): %s", exc)
-
-    # athenaeum#4154: after this run's folds, retire the coordinate items and
-    # comparator questions that now name a tombstone. Unlike the merge advisor
-    # below this applies: the page state alone settles each one.
-    if not ctx.dry_run:
-        try:
-            from athenaeum.queue_tombstones import retire_tombstoned_items
-
-            _swept = retire_tombstoned_items(ctx.wiki_root, apply=True)
-            log.info(
-                "queue items retired for tombstoned pages: %s",
-                ", ".join(f"{k}={v}" for k, v in _swept.counts().items()),
-            )
-            if _swept.applied:
-                open_store(ctx.config, ctx.knowledge_root).snapshot(
-                    "librarian: retire queue items for tombstoned pages"
-                )
-        except Exception as exc:  # noqa: BLE001 — a sweep must never break a run
-            log.warning("tombstoned queue-item sweep failed (non-fatal): %s", exc)
 
     # Issue athenaeum#481: pending-merge revalidation advisor. athenaeum#480 stopped NEW
     # degenerate over-cluster proposals from being written; this surfaces
