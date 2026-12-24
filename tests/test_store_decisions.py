@@ -299,3 +299,47 @@ def test_listing_shows_the_other_store_page_readable_under_a_store_opened_above_
     items = [i for i in list_pending_decisions(kstore) if i["type"] == "store-decision"]
     assert [i["summary"] for i in items] == ["q"]
     assert items[0]["payload"]["other_pages"][0]["readable"] is True
+
+
+def test_listing_at_a_surface_outside_the_root_joins_the_stores_its_store_names(
+    tmp_path: Path,
+) -> None:
+    """athenaeum#3919: the other stores come from the given store's own configuration,
+    for a surface location as for its default wiki. A surface outside the knowledge root
+    used to read them from the surface folder's parent, which names none."""
+    root = tmp_path / "knowledge"
+    _build_root(root)
+    config = yaml.safe_load((root / "athenaeum.yaml").read_text(encoding="utf-8"))
+    (tmp_path / "outside").mkdir()
+    config["storage"]["adapters"]["s-outside"] = {
+        "backing_store": "markdown",
+        "surface_root": str(tmp_path / "outside"),
+    }
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+    with sd.open_store_scope(root):
+        store = storage.facade_for(root)
+        file_decision(store, store_id=ALPHA, question="alpha q", created_at="2026-01-01T00:00:00Z")
+        for location in (None, "s-alpha", "s-outside"):
+            items = list_pending_decisions(store, location=location)
+            assert [i["summary"] for i in items if i["type"] == "store-decision"] == [
+                "alpha q"
+            ], location
+
+
+def test_a_store_over_a_bare_wiki_folder_lists_no_other_stores(tmp_path: Path) -> None:
+    """athenaeum#3919: a store made over a wiki folder alone (no store open on its
+    parent) has no knowledge root whose configuration names other stores, so it adds no
+    store-decision items. It used to read the configuration of the folder's parent."""
+    root = tmp_path / "knowledge"
+    _build_root(root)
+    with sd.open_store_scope(root):
+        file_decision(
+            storage.facade_for(root),
+            store_id=ALPHA,
+            question="alpha q",
+            created_at="2026-01-01T00:00:00Z",
+        )
+    bare = storage.resolve_store_arg(root / "wiki", "wiki_root").store
+    assert bare.directory("wiki") == bare.directory()
+    items = list_pending_decisions(bare)
+    assert [i for i in items if i["type"] == "store-decision"] == []
