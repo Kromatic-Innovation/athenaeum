@@ -782,7 +782,9 @@ def install(
     return InstallResult(plat, (), result.returncode, result.output, bin_path)
 
 
-def _remove_logs(home: Path, plat: Platform) -> tuple[Path, ...]:
+def _remove_logs(
+    home: Path, plat: Platform, *, keep_marker: bool = False
+) -> tuple[Path, ...]:
     """Delete the run log(s) ``install`` / the scheduled run created
     (athenaeum#2596). Only athenaeum's own files are touched: the specific log
     path (and the no-prior-crontab marker), then the Linux log directory only
@@ -793,10 +795,11 @@ def _remove_logs(home: Path, plat: Platform) -> tuple[Path, ...]:
         candidates = [(_launchd_log_path(home), "schedule_launchd_log")]
         log_dir = None
     else:
-        candidates = [
-            (_state_log_path(home), "schedule_run_log"),
-            (_no_prior_crontab_marker_path(home), "schedule_no_prior_crontab"),
-        ]
+        candidates = [(_state_log_path(home), "schedule_run_log")]
+        if not keep_marker:
+            candidates.append(
+                (_no_prior_crontab_marker_path(home), "schedule_no_prior_crontab")
+            )
         log_dir = _state_log_path(home).parent
     for path, kind in candidates:
         if _unlink_if_present(_host_file(kind, home)):
@@ -904,14 +907,19 @@ def remove(
     else:
         new_text = "\n".join(filtered) + ("\n" if filtered else "")
         result = loader_fn(["crontab", "-"], new_text)
+    # The interval unit (athenaeum#4163) shares the marker: keep it while that
+    # line remains, so removing it later can still delete the emptied crontab.
+    from athenaeum.schedule_interval import CRON_TAG as interval_tag
+
+    keep_marker = any(interval_tag in line for line in filtered)
     if keep_logs:
         # The marker is athenaeum's own bookkeeping, not a log: once the
         # schedule is gone it is stale either way.
-        if _is_file(marker):
+        if _is_file(marker) and not keep_marker:
             marker.remove()
         logs = ()
     else:
-        logs = _remove_logs(resolved_home, plat)
+        logs = _remove_logs(resolved_home, plat, keep_marker=keep_marker)
     return RemoveResult(plat, (), result.returncode, result.output, True, logs, delete_crontab)
 
 

@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -299,6 +300,22 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "evaluation also writes its cause to stderr. This is the supported entry point for an "
         "external scheduler: read the JSON `fired` field, since a usage error also exits 2. "
         "Cannot be combined with --if-triggered.",
+    )
+    key_group = ingest_parser.add_argument_group(
+        "key source for a scheduled --if-triggered tick (athenaeum#4163)",
+        "Read only when a trigger fired and ANTHROPIC_API_KEY is not already set.",
+    )
+    key_source = key_group.add_mutually_exclusive_group()
+    key_source.add_argument(
+        "--key-command",
+        metavar="COMMAND",
+        default=None,
+        help="Run COMMAND (no shell) and use its output as the API key.",
+    )
+    key_source.add_argument(
+        "--key-from-cache",
+        action="store_true",
+        help="Use the ANTHROPIC_API_KEY cached in <cache-dir>/config.env.",
     )
     ingest_parser.add_argument(
         "--verbose",
@@ -846,6 +863,15 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         )
         return 1
 
+    if (
+        getattr(args, "key_command", None) or getattr(args, "key_from_cache", False)
+    ) and not getattr(args, "if_triggered", False):
+        print(
+            "error: --key-command and --key-from-cache require --if-triggered",
+            file=sys.stderr,
+        )
+        return 1
+
     try:
         cfg = load_config(knowledge_root)
     except Exception as exc:
@@ -939,6 +965,21 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         # else (same precedence as every other librarian run type).
         run_type = librarian_run_type(cfg, default=RUN_TYPE_LIBRARIAN_TRIGGERED)
 
+    # athenaeum#4163: a scheduled tick reads the LLM key only here, after a
+    # trigger fired, and before the lock so a slow key command never holds it.
+    tick_key: str | None = None
+    key_command = getattr(args, "key_command", None)
+    if (key_command or getattr(args, "key_from_cache", False)) and not os.environ.get(
+        "ANTHROPIC_API_KEY"
+    ):
+        from athenaeum.schedule_interval import KeyResolutionError, resolve_tick_key
+
+        try:
+            tick_key = resolve_tick_key(args.cache_dir, key_command)
+        except KeyResolutionError as exc:
+            print(f"athenaeum ingest: error: {exc}", file=sys.stderr)
+            return 1
+
     from athenaeum.storage import LockHeld
 
     # Issue athenaeum#309 single-flight: a real compile mutates wiki/ and shares the
@@ -949,6 +990,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         if isinstance(lock, int):
             return lock
     try:
+        if tick_key is not None:
+            os.environ["ANTHROPIC_API_KEY"] = tick_key
         result = ingest(
             raw_store=raw_root,
             wiki_store=wiki_root,
@@ -1000,6 +1043,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         )
         return 1
     finally:
+        if tick_key is not None:
+            os.environ.pop("ANTHROPIC_API_KEY", None)
         if lock is not None and not isinstance(lock, int):
             lock.release()
 

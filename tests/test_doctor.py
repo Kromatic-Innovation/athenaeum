@@ -221,6 +221,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "index_rebuild",
         "last_compile",
         "schedule",
+        "interval_schedule",
         "page_relations",
         "merge_rejected_with_targets",
         "page_dedup",

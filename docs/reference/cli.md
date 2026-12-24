@@ -1192,6 +1192,8 @@ Compile new/changed raw intake into the wiki on demand. --incremental (default) 
 | `--full` | off (flag absent) | — | Recompile all pending raw intake, ignoring the ingest stamp. |
 | `--if-triggered` | off (flag absent) | — | Additive control signal: before compiling, evaluate the configured reasoning-tier triggers (backlog file count / bytes, elapsed interval, nightly backstop — librarian.reasoning_triggers.*) against LIVE state. When none fired, does NOT compile — prints the same one-line JSON summary carrying trigger="none" and exits 0 (cheap, side-effect-free: no lock taken). When one fired but today's spend already meets a per-day spending limit, it does not compile either: it prints the same summary carrying trigger="per-day-spend-limit" and the limit reached, exits 0 without taking the lock or calling a model, and logs a WARNING once per accounting day (the next accounting day runs normally). When one fired and there is room to spend, runs the normal incremental ingest exactly as without this flag, with the firing trigger's name in the summary, and — on a clean non-dry-run completion — advances the reasoning-trigger last-run stamp used by the elapsed-interval and nightly-backstop checks. This adds a control signal to the existing on-demand poke; it is not a second way for data to enter, and it never forces a full recompile (always --incremental's budgeted, resumable path). |
 | `--incremental` | off (flag absent) | — | Compile only raw files new/changed since the last successful ingest (tracked via a content-hash stamp). This is the DEFAULT. |
+| `--key-command` | — | — | Run COMMAND (no shell) and use its output as the API key. |
+| `--key-from-cache` | off (flag absent) | — | Use the ANTHROPIC_API_KEY cached in <cache-dir>/config.env. |
 | `--path`, `--knowledge-root` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). --knowledge-root is an alias, matching `run`. |
 | `--raw` | — | — | Targeted compile: compile ONLY these raw files, given as paths or globs resolved against the raw root (<knowledge-root>/raw); repeatable. A path outside the raw root is refused with a non-zero exit. Any other pending raw file is left untouched and unstamped, and the corpus-wide phases (wiki-dedupe, name-collision, auto-memory, page recompile and the other late phases) are skipped. Prints an outcome per named file (created, updated, retained, dropped, failed, deferred, held, not-found, not-entity-intake), then refreshes the search index so `recall` finds the result. With --dry-run it runs the compile in no-write mode (no wiki page, raw deletion, stamp or index write) and reports the same outcomes; a file that needs an LLM tier reports would-reach-tier2-3. Cannot be combined with --session, --full, --incremental, --if-triggered or --evaluate-only. |
 | `--session` | — | — | Scope the new/changed detection to one originSessionId (the SessionEnd use-case). |
@@ -2071,10 +2073,15 @@ Generate the platform's unit, write it, and load it. Refuses (exit 1) if no LLM 
 |---|---|---|---|
 | `--backend` | — | launchd, systemd, cron | Force a backend instead of auto-detecting from the platform (macOS is always launchd; Linux auto-detects systemd when `systemctl` is on PATH, else cron). |
 | `--cache-dir` | — | — | Cache directory to read a cached ANTHROPIC_API_KEY from (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum). When it is not the default, `install` also sets ATHENAEUM_CACHE_DIR in the generated unit, so the scheduled run uses this same cache directory. |
+| `--every-minutes` | — | — | Minutes between ticks (default: 30). |
 | `--home` | — | — | Home directory the unit is written under / read from (default: the real home directory). Mainly for testing an unusual HOME layout. |
 | `--hour` | — | — | Hour (0-23, local time) to run at (default: 3). |
+| `--interval` | off (flag absent) | — | Install the periodic triggered-ingest unit instead of the nightly one. |
+| `--key-command` | — | — | Command whose output is the API key, run without a shell by a tick that compiles. The unit stores the command, never the key. |
+| `--max-runtime` | — | — | Deadline for a tick's ingest (default: 2700, below the hour the nightly run waits for the lock). 0 leaves it to the configuration. |
 | `--minute` | — | — | Minute (0-59) to run at (default: 0). |
 | `--path` | `~/knowledge` | — | Knowledge directory the generated unit runs `athenaeum run` against (default: ~/knowledge) |
+| `--unit-name` | — | — | launchd label, or systemd/cron unit name (default: com.athenaeum.ingest on macOS, athenaeum-ingest elsewhere). An existing unit of this name is replaced. |
 
 ## `athenaeum schedule remove`
 
@@ -2085,6 +2092,7 @@ Unload and delete everything `install` wrote, plus the run log(s) the schedule c
 | `--backend` | — | launchd, systemd, cron | Force a backend instead of auto-detecting from the platform (macOS is always launchd; Linux auto-detects systemd when `systemctl` is on PATH, else cron). |
 | `--cache-dir` | — | — | Cache directory to read a cached ANTHROPIC_API_KEY from (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum). When it is not the default, `install` also sets ATHENAEUM_CACHE_DIR in the generated unit, so the scheduled run uses this same cache directory. |
 | `--home` | — | — | Home directory the unit is written under / read from (default: the real home directory). Mainly for testing an unusual HOME layout. |
+| `--interval` | off (flag absent) | — | Remove only the interval unit; the default removes both. |
 | `--keep-logs` | off (flag absent) | — | Keep the scheduled run's log file(s) instead of deleting them. |
 | `--path` | `~/knowledge` | — | Knowledge directory the generated unit runs `athenaeum run` against (default: ~/knowledge) |
 
