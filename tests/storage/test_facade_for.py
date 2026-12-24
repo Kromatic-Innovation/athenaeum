@@ -177,6 +177,14 @@ def test_location_of_a_surface_root_is_that_surface(tmp_path: Path) -> None:
     assert store.directory("wiki", location=location) == (tmp_path / "excluded").resolve()
 
 
+def test_a_surface_root_is_not_a_raw_location(tmp_path: Path) -> None:
+    """A surface holds pages only, so its root never stands for a raw/ folder."""
+    store = _location_store(tmp_path)
+    assert storage.location_of(store, tmp_path / "excluded", "wiki")
+    with pytest.raises(TypeError, match="raw/ folder"):
+        storage.location_of(store, tmp_path / "excluded", "raw")
+
+
 @pytest.mark.parametrize(
     "folder,namespace",
     [

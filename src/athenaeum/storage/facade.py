@@ -1310,6 +1310,10 @@ def facade_for(
         return opened
 
 
+#: The layout namespace a location must hold to stand for a ``wiki/`` or ``raw/`` folder.
+_CONTENT: dict[str, str] = {"wiki": "pages", "raw": "raw"}
+
+
 def location_of(
     store: StorageFacade,
     folder: str | os.PathLike[str],
@@ -1318,10 +1322,12 @@ def location_of(
     """The location of *store* whose *namespace* folder *folder* is (athenaeum#3919).
 
     *folder* is the ``wiki/`` (``raw/``) directory of *store*'s default location, which
-    gives ``DEFAULT_ADAPTER_NAME``, or the root of one of *store*'s other locations (a
-    surface or an intake root), which gives that location's name. It is compared by
-    identity (device and inode, any spelling of it), never by text prefix, and only
-    *store* is searched: this never opens a store or makes one over the folder.
+    gives ``DEFAULT_ADAPTER_NAME`` (as ``resolve_store_arg`` did for that folder), or
+    the root of another location of *store* whose layout holds *namespace*'s content,
+    which gives that location's name. A surface holds pages at its top, so its root is
+    a ``"wiki"`` location and never a ``"raw"`` one. The folder is compared by identity
+    (device and inode, any spelling of it), never by text prefix, and only *store* is
+    searched: this never opens a store or makes one over the folder.
 
     This is how a command turns a ``--wiki-root`` / ``--raw-root`` folder the user
     names into a location of the store it opened. Any other folder (one inside the
@@ -1342,7 +1348,7 @@ def location_of(
         if name == DEFAULT_ADAPTER_NAME:
             if relative == [namespace]:
                 return name
-        elif relative == []:
+        elif relative == [] and loc.layout is not None and _CONTENT[namespace] in loc.layout:
             return name
     raise TypeError(
         f"{path!r} is not the {namespace}/ folder of the store at "

@@ -191,12 +191,13 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
         (args.wiki_root or Path("~/knowledge/wiki")).expanduser()
     ).resolved
     # athenaeum#3919: the store opened below is the one at ``wiki_root.parent``, and the
-    # merge reads and writes that store's own wiki. A folder with another name is not
-    # its wiki, and no store is made over a bare folder any more.
+    # merge reads and writes that store's own wiki. A folder with another name (after
+    # symlinks are resolved, so a default wiki linked elsewhere too) is not its wiki,
+    # and no store is made over a bare folder any more.
     if wiki_root.name != "wiki":
         print(
-            f"error: `dedupe persons` --wiki-root {wiki_root} is not a store's wiki/ "
-            "folder: pass <knowledge-root>/wiki.",
+            f"error: `dedupe persons` wiki folder {wiki_root} is not a store's wiki/ "
+            "folder: pass --wiki-root <knowledge-root>/wiki.",
             file=sys.stderr,
         )
         return 1
