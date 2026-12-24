@@ -160,7 +160,9 @@ def _signature_problems(
             if keyword.arg is None:
                 keys = _splat_keys(keyword.value, tree)
                 if keys is None:
-                    problems.append(f"{where}: cannot read **{ast.unparse(keyword.value)}")
+                    problems.append(
+                        f"{where}: cannot read **{ast.unparse(keyword.value)}"
+                    )
                 keywords += keys or []
                 partial = True
         positional = [None for a in node.args if not isinstance(a, ast.Starred)]
