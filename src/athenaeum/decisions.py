@@ -1461,6 +1461,12 @@ def _resolve_value_refs(
     from athenaeum.storage import load_config
 
     knowledge_root = store.directory("wiki", location=location).parent
+    # The values are read through *store*: the store is the knowledge root, for its
+    # default wiki and for a surface's wiki alike (athenaeum#3919). A store over a
+    # bare wiki folder (a wiki path resolved while no store owned it) has no knowledge
+    # root and so no vault to read from: its listing shows the redaction marker.
+    if store.directory("wiki") == store.directory():
+        include_sensitive = False
     config = None
     for position, item in enumerate(items):
         payload = item.get("payload")
@@ -1471,7 +1477,7 @@ def _resolve_value_refs(
             config = load_config(knowledge_root)
         views = description_value_views(
             description,
-            storage.as_store(knowledge_root),
+            store,
             config,
             include_sensitive=include_sensitive,
             vault_read_allowed=vault_read_allowed,

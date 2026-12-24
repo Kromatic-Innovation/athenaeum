@@ -305,6 +305,22 @@ class TestPageRecompile:
         assert next(wiki.glob(f"{outcome.created_uids[0]}*.md"))
         assert not (wiki.parent / "recipes").exists()
 
+    def test_a_bare_wiki_store_refuses_the_new_page_as_a_plan_issue(self, tmp_path: Path) -> None:
+        """athenaeum#3919: a new page's destination resolves against the given store as
+        the knowledge root. A store over a bare wiki folder (a wiki path resolved while
+        no store owned it) is not one, so the new page is refused and nothing written."""
+        from athenaeum.storage import close_facade, facade_for, resolve_store_arg
+
+        wiki = self._setup(tmp_path, "reference")
+        close_facade(facade_for(wiki.parent))  # the plan is recorded; no store owns it now
+        bare = resolve_store_arg(wiki, "wiki_root").store
+        assert bare.directory("wiki") == bare.directory() == wiki
+        before = sorted(p.name for p in wiki.iterdir())
+        outcome = write_apply(bare, uid="page0001", client=None, config=_cfg("other", "recipes"))
+        assert not outcome.ok
+        assert any(i.code == "bare-wiki-store" for i in outcome.issues)
+        assert sorted(p.name for p in wiki.iterdir()) == before
+
 
 def _body() -> str:
     from tests.test_page_recompile_apply import _BODY

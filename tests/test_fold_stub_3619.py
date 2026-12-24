@@ -232,6 +232,28 @@ def test_a_failed_undo_copy_refuses_the_fold_and_touches_nothing(
     }
 
 
+def test_a_bare_wiki_store_refuses_the_fold_and_touches_nothing(tmp_path: Path) -> None:
+    """athenaeum#3919: the undo copies go to the given store's undo area, the store being
+    the knowledge root. A store over a bare wiki folder (a wiki path resolved while no
+    store owned it) has none, so the fold is refused before anything is written."""
+    from athenaeum import storage
+
+    _, root, wiki = _store(tmp_path, "plain", open_store=False)
+    bare = storage.resolve_store_arg(wiki, "wiki_root").store
+    assert bare.directory("wiki") == bare.directory() == wiki
+    before = {p.name: p.read_text(encoding="utf-8") for p in wiki.glob("*.md")}
+
+    result = _fold(bare, root, wiki)
+
+    assert result["ok"] is False
+    assert result["error_code"] == "fold_undo_unwritable"
+    assert "bare wiki folder" in result["message"]
+    after = {p.name: p.read_text(encoding="utf-8") for p in wiki.glob("*.md")}
+    assert {k: v for k, v in after.items() if k != "_pending_merges.md"} == {
+        k: v for k, v in before.items() if k != "_pending_merges.md"
+    }
+
+
 # -- AC2: an archived merge block carries no draft body --------------------------------------
 
 

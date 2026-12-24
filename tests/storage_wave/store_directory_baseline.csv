@@ -126,7 +126,7 @@ decision_notify,maybe_notify,1
 decision_presentations,load_presentations,1
 decision_presentations,save_presentations,1
 decisions,SubjectResolver.__init__,1
-decisions,_resolve_value_refs,1
+decisions,_resolve_value_refs,3
 decisions,_store_decisions,1
 decisions,collect_unframed_decisions,2
 decisions,load_migrated_queue,1
@@ -248,7 +248,7 @@ page_recompile,find_recompile_candidates,1
 page_recompile_apply,_archive_oversize_notices_for_applied_plan,1
 page_recompile_apply,_remove_journal,1
 page_recompile_apply,_write_journal,1
-page_recompile_apply,compute_apply,1
+page_recompile_apply,compute_apply,3
 page_recompile_apply,rollback_stale_journal,1
 page_recompile_apply,write_apply,1
 page_recompile_nightly,run_nightly_page_recompile,1
@@ -265,7 +265,7 @@ page_relations,set_relation,1
 parked_recovery,_history,1
 parked_recovery,_raw_present,1
 parked_recovery,_write_raw,1
-pending_merges,_apply_fold_into_existing,1
+pending_merges,_apply_fold_into_existing,3
 pending_merges,_find_git_repo,1
 pending_merges,_rewrite_inbound_wikilinks,1
 pending_merges,find_identity_pages,1

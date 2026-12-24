@@ -3306,13 +3306,24 @@ def _apply_fold_into_existing(
     # copy). A source that is not a regular file (it is never tombstoned) has nothing to
     # copy.
     fold_undo_ids: dict[str, str] = {}
-    fold_store = storage.as_store(wiki_path.parent)
+    # The undo copies go to *store*'s undo area: the store is the knowledge root, for
+    # its default wiki and for a surface's wiki alike (athenaeum#3919). A store over a
+    # bare wiki folder (a wiki path resolved while no store owned it) has no knowledge
+    # root and so no undo area of its own: the fold is refused here, with nothing
+    # written, as when a copy cannot be written.
+    bare_wiki_store = store.directory("wiki") == store.directory()
     for src in folded_sources:
         src_file = Path(src)
         if _same_file(src_file, target_path) or not _is_file(src_file):
             continue
         try:
-            fold_undo_ids[src] = _stash_fold_source(fold_store, src_file, cache_dir)
+            if bare_wiki_store:
+                raise FoldBodyUndoError(
+                    f"could not write the undo copy of {src_file.name} (the store is over "
+                    "a bare wiki folder, not a knowledge root; open the knowledge root's "
+                    "store with storage.facade_for)"
+                )
+            fold_undo_ids[src] = _stash_fold_source(store, src_file, cache_dir)
         except FoldBodyUndoError as exc:
             return {
                 "ok": False,
@@ -3522,7 +3533,7 @@ def _apply_fold_into_existing(
                     # copy the page as it is now; if that fails, keep its body.
                     try:
                         tombstone = _fold_stub_meta(
-                            tombstone, _stash_fold_source(fold_store, _src, cache_dir)
+                            tombstone, _stash_fold_source(store, _src, cache_dir)
                         )
                         fresh_body = ""
                     except FoldBodyUndoError as exc:
@@ -4264,8 +4275,12 @@ def resolve_merge(
             # not in the recall index, so nothing here rebuilds it.
             from athenaeum.contact_record_fold import fold_contact_records_after_merge
 
+            # The records fold against *store* as the knowledge root (athenaeum#3919).
+            # Only a fold-into-existing collects pairs, and that fold is refused on a
+            # store over a bare wiki folder before anything is written, so a store
+            # that reaches here is a knowledge root's.
             contact_fold = fold_contact_records_after_merge(
-                storage.as_store(root.parent),
+                store,
                 contact_fold_pairs,
                 absorbed_page_types=contact_fold_types,
             )
