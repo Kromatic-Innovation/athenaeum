@@ -964,6 +964,53 @@ STARVATION_FIELD = "starved"
 #: the segment is present.
 REASON_SKIPPED_DEADLINE = "skipped-deadline"
 
+#: A triggered ``ingest`` tick did not re-run a proposal-only maintenance scan:
+#: it already ran within ``librarian.maintenance_scan_interval_hours``, or the
+#: store has not changed since its last completed pass.
+REASON_SKIPPED_INTERVAL = "skipped-interval"
+REASON_SKIPPED_UNCHANGED = "skipped-unchanged"
+
+#: ``reason`` values of a phase entry that mean the phase did no work that run.
+_PHASE_DID_NOT_RUN_REASONS = frozenset({"failed", "off", "deadline-tripped"})
+
+
+def last_phase_pass(
+    history: "list[dict[str, Any]]", phase: str
+) -> "tuple[datetime | None, dict[str, Any]] | None":
+    """The newest record in which *phase* did work: ``(when, its fields)``.
+
+    A record where the phase was skipped (any ``skipped-...`` reason), switched
+    off, or failed is not a pass. ``when`` is ``None`` if that record's ``ts``
+    cannot be read. ``None`` when *history* holds no pass at all.
+    """
+    for record in reversed(history):
+        phases = record.get("phases")
+        entry = phases.get(phase) if isinstance(phases, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        reason = str(entry.get("reason") or "")
+        if not reason or reason.startswith("skipped") or reason in _PHASE_DID_NOT_RUN_REASONS:
+            continue
+        when: datetime | None = None
+        raw_ts = record.get("ts")
+        if isinstance(raw_ts, str):
+            try:
+                when = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            except ValueError:
+                when = None
+        return when, entry
+    return None
+
+
+def read_run_summary_history(cache_dir: Path | None = None) -> "list[dict[str, Any]]":
+    """Every readable record of the durable ledger, oldest first. Best-effort: never raises."""
+    try:
+        return read_run_summary_ledger(default_run_summary_ledger_path(cache_dir))
+    except Exception as exc:  # noqa: BLE001 — observability must never raise
+        log.debug("run-summary: history read skipped: %s", exc)
+        return []
+
+
 #: K in "K consecutive runs with pending intake and zero slots" -- the streak
 #: at which a source is named in the run summary's head segment and a WARNING
 #: fires. Three is the smallest streak that is unambiguously not a one-off

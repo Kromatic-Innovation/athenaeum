@@ -142,3 +142,50 @@ class PhaseHeartbeat:
             self.start()
         self._done_emitted = True
         self._emit("done", None)
+
+
+class DeadlineWatch:
+    """A stop check for one phase's long loop, with a progress line a minute.
+
+    Call it once per unit of work, before starting that unit. It returns
+    ``True`` once *deadline* (a :func:`time.monotonic` instant, or ``None``
+    for no deadline) has passed, and from then on :attr:`stopped` is true. Each
+    call also ticks a :class:`PhaseHeartbeat`, so a phase that is still working
+    logs a ``librarian-heartbeat`` line at least every *interval_s* seconds.
+
+    Usage::
+
+        stop = DeadlineWatch("signal-mining", deadline, total=len(entries))
+        for entry in entries:
+            if stop():
+                break
+            ...
+        stop.done()
+    """
+
+    def __init__(
+        self,
+        phase: str,
+        deadline: float | None,
+        *,
+        total: int | None = None,
+        interval_s: float = 60.0,
+        logger: logging.Logger | None = None,
+    ) -> None:
+        self.deadline = deadline
+        self.stopped = False
+        self._heartbeat = PhaseHeartbeat(phase, total=total, interval_s=interval_s, logger=logger)
+        self._heartbeat.start()
+
+    def __call__(self) -> bool:
+        if self.stopped:
+            return True
+        if self.deadline is not None and time.monotonic() >= self.deadline:
+            self.stopped = True
+            return True
+        self._heartbeat.tick()
+        return False
+
+    def done(self) -> None:
+        """Log the phase's final heartbeat line."""
+        self._heartbeat.done()

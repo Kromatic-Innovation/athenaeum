@@ -542,12 +542,12 @@ def test_phase_durations_reach_the_summary_when_the_run_stops_early(
         "Notes about Ada Quill.\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(lib, "_run_wiki_dedup_phase", lambda ctx: 75)
+    monkeypatch.setattr(lib, "_run_auto_memory_phase", lambda ctx: 75)
     result = _ingest(root, _env)
     assert result.exit_code == 75
     durations = result.summary()["phase_durations"]
-    assert "wiki_dedup" in durations and "preconditions" in durations
-    assert "entity_tier" not in durations  # never reached
+    assert "auto_memory" in durations and "preconditions" in durations
+    assert "finalize" not in durations  # never reached
 
 
 def test_timed_phase_mirrors_into_out_run_stats() -> None:

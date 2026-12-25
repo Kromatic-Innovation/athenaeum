@@ -32,7 +32,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from athenaeum.config import (
     resolve_signal_mining_threshold,
@@ -183,6 +183,7 @@ def mine_underdetermined_shapes(
     *,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> list[MinedShape]:
     """AC1's detector: recurring typed shapes among the live ``underdetermined``
     verdict-ledger entries, over :func:`athenaeum.config.resolve_signal_mining_window_days`.
@@ -193,6 +194,11 @@ def mine_underdetermined_shapes(
     a caller bounded by an ask/draft budget (a later Plan step) drains the
     highest-value shapes first; :attr:`MinedShape.triggered` tells the
     caller which ones actually crossed :func:`athenaeum.config.resolve_signal_mining_threshold`.
+
+    *should_stop* is asked before each ledger entry is resolved (one entry can
+    cost a walk of the whole wiki). Once it returns true the loop ends, and the
+    shapes returned are counted over only the entries reached: a caller that
+    passes it must discard the result when it stopped the loop.
     """
     now = now or datetime.now(timezone.utc)
     threshold = resolve_signal_mining_threshold(config)
@@ -207,6 +213,8 @@ def mine_underdetermined_shapes(
     cache: dict[str, dict[str, Any] | None] = {}
     grouped: dict[ShapeKey, list[dict[str, Any]]] = {}
     for entry in entries:
+        if should_stop is not None and should_stop():
+            break
         key = shape_key_for_entry(entry, store=store, cache=cache)
         grouped.setdefault(key, []).append(entry)
 

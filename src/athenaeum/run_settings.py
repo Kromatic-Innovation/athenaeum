@@ -442,6 +442,53 @@ def resolve_drain_warn_days(config: dict[str, Any] | None) -> int:
     return default
 
 
+def resolve_pre_entity_runtime_share(config: dict[str, Any] | None) -> float:
+    """Resolve ``librarian.pre_entity_runtime_share`` (default ``0.3``).
+
+    The most of ``max_runtime`` that the phases ahead of the entity tier (the
+    shape-rule and field-correction passes) may spend TOGETHER on a run that
+    has raw intake waiting, counted from the moment the run deadline starts.
+    Their own shares (``librarian.shape_rules.runtime_share``,
+    ``librarian.corrections.runtime_share``) still apply, but neither can run
+    past this limit, so the entity tier always starts with most of the run
+    left whatever those shares are set to. A run with no raw intake waiting
+    is not held to it.
+
+    Only ``0 < share < 1`` is usable; anything else (a bool, a non-number, a
+    value outside the range) resolves to the default, because there is no
+    setting under which compiling the backlog may be starved.
+    """
+    default = 0.3
+    if isinstance(config, dict):
+        cfg = config.get("librarian")
+        if isinstance(cfg, dict):
+            raw = cfg.get("pre_entity_runtime_share")
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool) and 0.0 < raw < 1.0:
+                return float(raw)
+    return default
+
+
+def resolve_maintenance_scan_interval_hours(config: dict[str, Any] | None) -> float:
+    """Resolve ``librarian.maintenance_scan_interval_hours`` (default ``24``).
+
+    How often a triggered ``ingest`` tick re-runs each proposal-only
+    maintenance scan (name collisions, qualified names, wiki dedup, signal
+    mining with its dimension proposals, tier-movement proposals). A tick
+    skips a scan that already ran within this many hours, and records the skip
+    in the run summary. The nightly ``run`` is not affected: it runs every
+    scan. ``0`` or a negative number turns the skip off, so every tick runs
+    every scan; a bool or a non-number resolves to the default.
+    """
+    default = 24.0
+    if isinstance(config, dict):
+        cfg = config.get("librarian")
+        if isinstance(cfg, dict):
+            raw = cfg.get("maintenance_scan_interval_hours")
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                return float(raw) if raw > 0 else 0.0
+    return default
+
+
 def resolve_lock_timeout(config: dict[str, Any] | None, *, default: float = 0.0) -> float:
     """Resolve the default run-lock wait (seconds) from env > yaml > 0 (athenaeum#309).
 

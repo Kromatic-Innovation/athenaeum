@@ -91,7 +91,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 from athenaeum import storage
 from athenaeum.config import (
@@ -634,8 +634,13 @@ def propose_qualified_name_merges(
     config: dict[str, Any] | None = None,
     dry_run: bool = False,
     location: str | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict[str, int]:
     """Scan for qualified-name splits and QUEUE each as a pending merge.
+
+    *should_stop* is asked before each split is proposed. Once it returns true
+    the loop ends; the splits not reached are counted as ``not_reached`` and
+    found again by the next scan.
 
     Every hit is appended to ``<wiki>/_pending_merges.md`` via
     :func:`athenaeum.pending_merges.write_pending_merge` — which is already
@@ -692,7 +697,11 @@ def propose_qualified_name_merges(
     queued = 0
     unfoldable = 0
     ruled_out = 0
-    for split in splits:
+    not_reached = 0
+    for position, split in enumerate(splits):
+        if should_stop is not None and should_stop():
+            not_reached = len(splits) - position
+            break
         bare = by_path.get(split.bare_path)
         qualified = by_path.get(split.qualified_path)
         if bare is None or qualified is None:  # pragma: no cover - raced deletion
@@ -791,6 +800,7 @@ def propose_qualified_name_merges(
         "queued": queued,
         "unfoldable": unfoldable,
         "ruled_out": ruled_out,
+        **({"not_reached": not_reached} if not_reached else {}),
     }
 
 

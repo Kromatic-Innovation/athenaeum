@@ -571,19 +571,10 @@ class TestDeadlineExitSummary:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """Reuses the athenaeum#396 wiki-dedup-phase-boundary trip: the deadline blows
-        immediately after the athenaeum#290 wiki-dedup pass, so the summary must
-        contain `wiki-dedup`, and must report `entity` / `auto-memory` as
-        STARVED by that trip rather than as phases that merely completed.
-
-        Issue athenaeum#2132 changed what "they never ran" looks like on this
-        line. Before it, the two phases were simply ABSENT, and this test
-        asserted that absence — which is exactly the silence that issue was
-        filed to end: a reader could not tell a starved night from a disabled
-        phase or from a summary schema predating it. The intent of the test is
-        unchanged (the entity phase did NOT do any work here); what it now
-        pins is the positive evidence of that, `reason=skipped-deadline` with
-        zero seconds, instead of a missing segment."""
+        """The deadline blows inside the athenaeum#290 wiki-dedup pass. That
+        pass runs after the compile phases, so the summary must show the
+        entity phase's work AND the pass, and must report the phases after it
+        as not started for the deadline rather than as phases that completed."""
         root = _seed_knowledge_root(tmp_path, n_files=1)
         monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
         monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
@@ -591,8 +582,18 @@ class TestDeadlineExitSummary:
         clock = _FakeClock(start=0.0)
         monkeypatch.setattr("athenaeum.librarian.time.monotonic", clock.monotonic)
 
-        def _slow_dedup(*_a, **_k) -> None:
+        def fake_process_one(raw, index, wiki_root_arg, client, *args, **kwargs):
+            page = root / "wiki" / "entity-1.md"
+            page.write_text("# Entity 1\n", encoding="utf-8")
+            return SimpleNamespace(
+                created=[page.name], updated=[], escalated=[], skipped=[]
+            )
+
+        monkeypatch.setattr("athenaeum.librarian.process_one", fake_process_one)
+
+        def _slow_dedup(*_a, **_k) -> list:
             clock.now = 5000.0
+            return []
 
         monkeypatch.setattr(
             "athenaeum.wiki_dedupe.propose_wiki_page_merges", _slow_dedup
@@ -611,19 +612,15 @@ class TestDeadlineExitSummary:
         lines = _summary_lines(caplog)
         assert len(lines) == 1, "exactly one summary line must be emitted on a 75 exit"
         line = lines[0]
-        assert "wiki-dedup secs=" in line
+        assert "wiki-dedup secs=5000.000" in line
         # Assert on the phase SEGMENT, not a bare "entity" substring: issue athenaeum#567
         # adds a `schema_fragments=…,_entity-template:…` attribution token to the
         # head, so "entity" now legitimately appears there.
-        #
-        # Issue athenaeum#2132: a starved phase is NAMED, at zero seconds, with
-        # its own reason — so the thing to assert is that segment's exact
-        # shape, not its absence. An `entity secs=<non-zero>` or an `entity
-        # ... reason=completed` would still be the regression this line has
-        # always guarded against.
-        assert "entity secs=0.000 reason=skipped-deadline" in line
-        assert "auto-memory secs=0.000 reason=skipped-deadline" in line
-        assert "reason=completed" not in line.split("| entity ", 1)[1]
+        entity_segment = line.split("| entity ", 1)[1].split(" | ", 1)[0]
+        assert "created=1" in entity_segment
+        assert line.index("| entity ") < line.index("| wiki-dedup ")
+        # The phase after the pass never started.
+        assert "page-recompile secs=0.000 reason=deadline-tripped" in line
 
     def test_entity_loop_deadline_trip_summary_has_entity_not_automemory(
         self,
