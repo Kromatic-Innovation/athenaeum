@@ -871,6 +871,10 @@ def _parse_block(
             if who.startswith("agent:"):
                 answered_by_agent = who.removeprefix("agent:")
             continue
+        if stripped.startswith(_SUPERSEDED_ANSWER_PREFIX):
+            # athenaeum#4194: history only, never part of the answer.
+            in_description = False
+            continue
         if stripped.startswith(_PAGES_AS_ASKED_PREFIX):
             in_description = False
             pages_as_asked = stripped.removeprefix(_PAGES_AS_ASKED_PREFIX).strip()
@@ -2530,6 +2534,47 @@ def _write_new_answer_note(
     raise storage.ConflictError(f"no free answer note name under {answers_dir}")
 
 
+_SUPERSEDED_ANSWER_PREFIX = "**Superseded answer**:"
+
+
+def _with_pages_as_asked(raw_block: str, value: str, *, note: str = "") -> str:
+    """*raw_block* with a ``**Pages as asked**:`` line (and *note*) added."""
+    added = [f"{_PAGES_AS_ASKED_PREFIX} {value}", *([note] if note else [])]
+    lines = raw_block.split("\n")
+    at = next(
+        (i for i, line in enumerate(lines) if line.startswith("**Conflict type**:")),
+        len(lines),
+    )
+    return "\n".join([*lines[:at], *added, *lines[at:]])
+
+
+def _asked_again(pq: PendingQuestion, pages_line: str) -> str:
+    """*pq* as an open question again, its answer kept as superseded."""
+    lines = pq.raw_block.split("\n")
+    remaining = list(pq.answer_lines)
+    for i in range(len(lines) - 1, -1, -1):
+        if remaining and lines[i] == remaining[-1]:
+            remaining.pop()
+            del lines[i]
+    dropped = (
+        _ANSWERED_AT_PREFIX,
+        _ANSWERED_BY_PREFIX,
+        _PAGES_AS_ASKED_PREFIX,
+        "**Write-back**:",
+    )
+    kept = [line for line in lines if not line.strip().startswith(dropped)]
+    for i, line in enumerate(kept):
+        if _CHECKBOX_RE.match(line):
+            kept[i] = f"- [ ] {pq.question}"
+            break
+    answer = " ".join(_answer_body(pq).split())
+    note = (
+        f"{_SUPERSEDED_ANSWER_PREFIX} {answer} -- not applied: the pages could not be "
+        "shown to read as they did when this was asked, so please answer again"
+    )
+    return _with_pages_as_asked("\n".join(kept).rstrip("\n"), pages_line, note=note) + "\n"
+
+
 def _rewrite_primary_after_conflict(
     pending_path: Path, archived: set[str], held_rewrites: dict[str, str]
 ) -> None:
@@ -2571,6 +2616,7 @@ def ingest_answers(
     report: IngestAnswersReport | None = None,
     fold_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
     comparator_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
+    comparator_stamper: "Callable[[PendingQuestion], str] | None" = None,
     edit: Any = None,
 ) -> int:
     """Parse resolved items from ``pending_path``, write raw intake, archive.
@@ -2819,6 +2865,13 @@ def ingest_answers(
             continue
 
         if not pq.answered:
+            # athenaeum#4194: a direction question queued without its pages.
+            if comparator_stamper is not None and not pq.pages_as_asked:
+                if value := comparator_stamper(pq):
+                    stamped = _with_pages_as_asked(pq.raw_block, value)
+                    held_rewrites[pq.raw_block] = stamped
+                    primary_dirty = True
+                    pq = replace(pq, raw_block=stamped, pages_as_asked=value)
             unanswered.append(pq)
             continue
 
@@ -2938,6 +2991,17 @@ def ingest_answers(
                 ruling_outcome = ("held", "no comparator applier wired into this run")
             else:
                 ruling_outcome = comparator_applier(pq)
+            if ruling_outcome[0] == "reask":
+                asked = _asked_again(pq, ruling_outcome[1])
+                held_rewrites[pq.raw_block] = asked
+                primary_dirty = True
+                unanswered.append(replace(pq, raw_block=asked, answered=False, answer_lines=[]))
+                if report is not None:
+                    report.could_not_apply.append(
+                        f"{pq.id}: the pages' state when it was asked is unknown, so the "
+                        "question is open again"
+                    )
+                continue
             if ruling_outcome[0] == "held":
                 will_hold = True
                 if report is not None:

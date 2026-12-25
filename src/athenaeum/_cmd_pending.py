@@ -685,7 +685,10 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     function.
     """
     from athenaeum.answers import IngestAnswersReport, ingest_answers
-    from athenaeum.comparator_answers import apply_comparator_answer
+    from athenaeum.comparator_answers import (
+        apply_comparator_answer,
+        direction_pages_as_asked,
+    )
     from athenaeum.decision_answers import apply_decision_answers
     from athenaeum.logconf import configure_logging
     from athenaeum.pii_attribution import deciding_enforced_classes_once
@@ -832,6 +835,9 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
                 # Issue athenaeum#4158: the ledger append needs the lock held here.
                 comparator_applier=lambda pq: apply_comparator_answer(
                     pq, store, pending_path=pending_path, lock=lock, pages=fold_pages
+                ),
+                comparator_stamper=lambda pq: direction_pages_as_asked(
+                    pq, pending_path=pending_path, pages=fold_pages
                 ),
             )
         finally:

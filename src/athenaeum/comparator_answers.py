@@ -22,6 +22,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, replace
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -51,7 +52,13 @@ from athenaeum.verdict_effects import (
     _rewrite_frontmatter,
     write_refines_declaration,
 )
-from athenaeum.verdicts import page_id_for_path
+from athenaeum.verdicts import (
+    content_hash,
+    iter_live_entries,
+    make_pair_key,
+    page_id_for_path,
+    read_history_entries,
+)
 
 log = logging.getLogger(__name__)
 
@@ -80,6 +87,8 @@ _DIRECTION_RE = re.compile(
 _CONFIRM_RE = re.compile(r"^(?:ratify|approve|yes|done|added)[.!]?$")
 # The tag triage appended to a free-text verdict (athenaeum#1995).
 _AGENT_TAG_RE = re.compile(r"\s*\(decided_by: agent:(?P<agent>[^)\n]+)\)\s*$")
+# A guard result, not a reason: the question has to be put again.
+_ASK_AGAIN = "ask-again"
 _ONE_LINE_REASON = "answer on one line only; a second line may qualify or withdraw the first"
 
 
@@ -148,27 +157,68 @@ def _is_direction_write(description: str) -> bool:
     )
 
 
-def _state_guard(pq: PendingQuestion, sides: list[_Side]) -> str:
+def _pages_now(sides: list[_Side]) -> str:
+    """The ``**Pages as asked**:`` value for *sides* as they read now."""
+    pages = sorted((s.page for s in sides if s.page is not None), key=lambda p: p.id)
+    return " ".join(f"{page.id}={ruling_hash(page)}" for page in pages)
+
+
+def _unchanged_since_asked(
+    pq: PendingQuestion,
+    pages: list[ComparatorPage],
+    store: storage.StorageFacade,
+    location: str | None,
+) -> bool:
+    """Whether the verdict ledger shows both pages as they read when *pq* was asked.
+
+    The comparison that raised a question ledgers both content hashes first.
+    Every entry for the pair from that day on (a day earlier too: the ledger and
+    the header may count days differently) has to match the pages as they are.
+    No entry there proves nothing.
+    """
+    try:
+        since = (date.fromisoformat(pq.created_at) - timedelta(days=1)).isoformat()
+    except ValueError:
+        return False
+    key = make_pair_key(pages[0].id, pages[1].id)
+    entries = [e for _, e in iter_live_entries(store, location=location)]
+    entries += read_history_entries(store, location=location)
+    recent = [e for e in entries if e.pair == key and e.at >= since]
+    now = {
+        ruled: sorted(ruling_hash(p) if ruled else content_hash(p.text) for p in pages)
+        for ruled in (False, True)
+    }
+    return bool(recent) and all(
+        sorted(e.basis.content_hashes, key=str)
+        == now[e.basis.comparator_version in (HUMAN_RULING_VERSION, AGENT_RULING_VERSION)]
+        for e in recent
+    )
+
+
+def _state_guard(
+    pq: PendingQuestion,
+    sides: list[_Side],
+    store: storage.StorageFacade,
+    location: str | None,
+) -> str:
     """Why a direction answer no longer holds for these pages, or ``""``."""
     if not _is_direction_write(pq.description):
         return ""
-    live = [side for side in sides if side.page is not None]
-    now = {side.page_id: ruling_hash(side.page) for side in live if side.page is not None}
+    pages = [side.page for side in sides if side.page is not None]
     asked = dict(part.partition("=")[::2] for part in pq.pages_as_asked.split())
     if not asked:
-        line = " ".join(f"{page_id}={value}" for page_id, value in sorted(now.items()))
-        return (
-            "raised before the pages' state was recorded, so a change since then "
-            "cannot be ruled out; if both pages still read as you judged them, add "
-            f"the line `**Pages as asked**: {line}` above this question's "
-            '"**Conflict type**" line'
-        )
-    if any(asked.get(page_id) != value for page_id, value in now.items()):
+        return "" if _unchanged_since_asked(pq, pages, store, location) else _ASK_AGAIN
+    if any(asked.get(page.id) != ruling_hash(page) for page in pages):
         return "page changed since the question was raised"
     return ""
 
 
-def _guard(pq: PendingQuestion, sides: list[_Side]) -> str:
+def _guard(
+    pq: PendingQuestion,
+    sides: list[_Side],
+    store: storage.StorageFacade,
+    location: str | None,
+) -> str:
     """Why a ruling must not touch these two live pages, or ``""``."""
     pages = [side.page for side in sides]
     assert pages[0] is not None and pages[1] is not None
@@ -180,7 +230,41 @@ def _guard(pq: PendingQuestion, sides: list[_Side]) -> str:
     passages = _passages(pq.description)
     if passages and not passages_located(passages, pages[0].body, pages[1].body):
         return "page changed since the question was raised"
-    return _state_guard(pq, sides)
+    return _state_guard(pq, sides, store, location)
+
+
+def _refused(reason: str, sides: list[_Side]) -> tuple[str, str]:
+    """What a guard's *reason* does to the answer."""
+    if reason == _ASK_AGAIN:
+        return "reask", _pages_now(sides)
+    return "held", reason
+
+
+def direction_pages_as_asked(
+    pq: PendingQuestion, *, pending_path: Path, pages: _PageNames | None = None
+) -> str:
+    """The ``**Pages as asked**:`` value to add to an open direction question.
+
+    For one queued before the line existed. An answer given from here on is
+    about the pages as they read from here on. ``""`` when there is nothing to
+    add: another kind of question, a page gone, or an erasure-class page.
+    """
+    ids = pq.source.removeprefix(_PREFIX).strip().split("+")
+    if not (
+        pq.source.startswith(_PREFIX)
+        and _is_direction_write(pq.description)
+        and len(ids) == 2
+        and all(ids)
+    ):
+        return ""
+    try:
+        sides = _find_sides(pending_path, ids, pages)
+        if any(s.page is None or is_pii_flagged(s.page.meta) for s in sides):
+            return ""
+        return _pages_now(sides)
+    except Exception:  # a page that cannot be read is tried again next run
+        log.warning("comparator question %s: could not read its pages", pq.id, exc_info=True)
+        return ""
 
 
 def _clear_contested(pq: PendingQuestion, sides: list[_Side], pending_path: Path) -> None:
@@ -247,7 +331,9 @@ def apply_comparator_answer(
 ) -> tuple[str, str]:
     """Apply one answered comparator question. Never raises.
 
-    Returns ``("applied", what_was_done)`` or ``("held", why_not)``.
+    Returns ``("applied", what_was_done)``, ``("held", why_not)``, or
+    ``("reask", pages_line)`` for a direction question queued without a record of
+    its pages that cannot be shown to be about them as they read now.
     """
     try:
         return _apply(
@@ -305,8 +391,8 @@ def _apply(
             return "applied", f"no conflict; {', '.join(missing)} is gone, so nothing to record"
         if not one_line:
             return "held", _ONE_LINE_REASON
-        if reason := _guard(pq, sides):
-            return "held", reason
+        if reason := _guard(pq, sides, store, location):
+            return _refused(reason, sides)
         _clear_contested(pq, sides, pending_path)
         _record(
             store,
@@ -343,8 +429,8 @@ def _apply(
         return "held", _ONE_LINE_REASON
     if missing:
         return "held", f"page {', '.join(missing)} no longer exists"
-    if reason := _guard(pq, sides):
-        return "held", reason
+    if reason := _guard(pq, sides, store, location):
+        return _refused(reason, sides)
 
     if specific is not None:
         general_side = sides[1 - specific]

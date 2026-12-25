@@ -92,9 +92,12 @@ def test_held_fold_answers_leave_the_index_built_once(
     assert len(reads.builds) == 1
 
 
-@pytest.mark.parametrize("code", ["fold_drops_values", "fold_widen_impossible"])
+@pytest.mark.parametrize(
+    ("code", "counts"),
+    [("fold_drops_values", (1, 0)), ("fold_widen_impossible", (0, 1))],
+)
 def test_a_fold_refused_by_the_merge_path_keeps_the_index(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, counts: tuple[int, int]
 ) -> None:
     wiki = _seed(tmp_path)
 
@@ -111,7 +114,7 @@ def test_a_fold_refused_by_the_merge_path_keeps_the_index(
         _block(3, {"uid": "p3"}),
     )
 
-    assert report.held + report.folds_refused == 1
+    assert (report.held, report.folds_refused) == counts
     assert _title(wiki, 3) == "VP"
     assert len(reads.builds) == 1
 
@@ -152,9 +155,7 @@ def test_a_fold_that_writes_drops_the_index(
     # Only the pages written since the first build are read again: the first
     # correction's and the fold's two.
     assert len(reads.builds[0]) == CORPUS
-    changed = {"p0-person-0.md", "p1-person-1.md", "p2-person-2.md"}
-    assert set(reads.builds[1]) <= changed
-    assert "p2-person-2.md" in reads.builds[1] or "p1-person-1.md" in reads.builds[1]
+    assert sorted(reads.builds[1]) == ["p0-person-0.md", "p1-person-1.md", "p2-person-2.md"]
 
 
 def test_a_rebuild_reads_only_changed_pages_for_the_attribution_context_too(

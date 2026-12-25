@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 
 from athenaeum import storage
-from athenaeum.answers import parse_pending_questions
-from athenaeum.comparator import CompareOutcome
+from athenaeum.answers import PendingQuestion, parse_pending_questions, resolve_by_id
+from athenaeum.comparator import CompareOutcome, ledger_outcome, page_from_path, ruling_hash
 from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
 from athenaeum.storage import RunLock
 from athenaeum.triage import _verdict_text_for_submission
@@ -90,7 +90,6 @@ def test_the_engines_own_edits_do_not_hold_a_direction_answer(
 def test_a_confirm_question_without_a_path_is_bound_too(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from athenaeum.comparator import page_from_path
     from athenaeum.verdict_effects import apply_verdict_effect
     from tests.test_comparator_question_answers import _pair
 
@@ -110,31 +109,139 @@ def test_a_confirm_question_without_a_path_is_bound_too(
     assert "page changed since the question was raised" in _held(kb)
 
 
-def test_a_question_with_no_recorded_page_state_is_held_until_it_is_added(
-    kb: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    a, b = _direction(kb)
+def _ledger(kb: Path, a: Path, b: Path) -> None:
+    """What the comparison that raises a question records first."""
+    with RunLock(kb) as lock:
+        ledger_outcome(
+            storage.facade_for(kb),
+            page_from_path(a),
+            page_from_path(b),
+            CompareOutcome(verdict="specialization", separator=["scope"]),
+            lock=lock,
+        )
+
+
+def _make_legacy(kb: Path) -> None:
+    """Remove the line a question queued before athenaeum#4194 does not have."""
     pending = _pending(kb)
     text = pending.read_text(encoding="utf-8")
     stripped = re.sub(r"^\*\*Pages as asked\*\*:.*\n", "", text, flags=re.MULTILINE)
     assert stripped != text
     pending.write_text(stripped, encoding="utf-8")
+
+
+def _only(kb: Path) -> PendingQuestion:
+    [pq] = parse_pending_questions(_pending(kb))
+    return pq
+
+
+def _asked(a: Path, b: Path) -> str:
+    pages = sorted((page_from_path(a), page_from_path(b)), key=lambda p: p.id)
+    return " ".join(f"{p.id}={ruling_hash(p)}" for p in pages)
+
+
+@pytest.mark.parametrize("changed_first", [False, True], ids=["unchanged", "changed"])
+def test_an_open_question_with_no_page_state_is_stamped_on_the_next_pass(
+    kb: Path, capsys: pytest.CaptureFixture[str], changed_first: bool
+) -> None:
+    a, b = _direction(kb)
+    before = _only(kb)
+    _make_legacy(kb)
+    if changed_first:  # between the question and the stamp
+        _append(a, "Changed before the next pass.")
+
+    _ingest(kb, capsys)
+
+    stamped = _only(kb)
+    assert stamped.pages_as_asked == _asked(a, b)
+    assert (stamped.id, stamped.answered, stamped.answer_lines) == (before.id, False, [])
+    once = _pending(kb).read_bytes()
+    _ingest(kb, capsys)
+    assert _pending(kb).read_bytes() == once
+
+    # Answered from here on, it is about the pages as they read at the stamp.
+    _answer(kb, "A")
+    _ingest(kb, capsys)
+    assert _meta(a)["refines"] == ["alpha-page"]
+
+
+def test_a_stamped_question_is_held_after_a_later_edit(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, _b = _direction(kb)
+    _make_legacy(kb)
+    _ingest(kb, capsys)
+    _append(a, "Changed after the stamp.")
     _answer(kb, "A")
 
     _ingest(kb, capsys)
 
     assert "refines" not in _meta(a)
-    line = _held(kb)
-    assert "raised before the pages' state was recorded" in line
-    # The documented way forward: add the line the hold reason quotes.
-    quoted = re.search(r"`(\*\*Pages as asked\*\*: [^`]+)`", line)
-    assert quoted is not None
-    held = pending.read_text(encoding="utf-8")
-    pending.write_text(
-        held.replace("**Conflict type**:", f"{quoted.group(1)}\n**Conflict type**:", 1),
-        encoding="utf-8",
-    )
+    assert "page changed since the question was raised" in _held(kb)
 
+
+@pytest.mark.parametrize("answer", ["A", "no conflict"])
+def test_an_answered_question_with_no_page_state_is_applied_when_the_ledger_proves_it(
+    kb: Path, capsys: pytest.CaptureFixture[str], answer: str
+) -> None:
+    a, b = _direction(kb)
+    _ledger(kb, a, b)
+    _make_legacy(kb)
+    _answer(kb, answer)
+
+    _ingest(kb, capsys)
+
+    assert parse_pending_questions(_pending(kb)) == []
+    assert ("refines" in _meta(a)) is (answer == "A")
+
+
+@pytest.mark.parametrize(
+    "unproven", ["page_changed", "no_ledger_entry", "held_already", "agent_answer"]
+)
+def test_an_unprovable_answer_is_superseded_and_the_question_put_again(
+    kb: Path, capsys: pytest.CaptureFixture[str], unproven: str
+) -> None:
+    a, b = _direction(kb)
+    if unproven != "no_ledger_entry":
+        _ledger(kb, a, b)
+    before = _only(kb)
+    _make_legacy(kb)
+    if unproven != "no_ledger_entry":
+        _append(b, "Changed after the question was raised.")
+    if unproven == "agent_answer":
+        assert resolve_by_id(_pending(kb), before.id, "A", agent="triage-bot")["ok"]
+    else:
+        _answer(kb, "A")
+    if unproven == "held_already":
+        _append(_pending(kb), "**Write-back**: held \u2014 an earlier reason as of then")
+    pages = [a.read_bytes(), b.read_bytes()]
+
+    _ingest(kb, capsys)
+
+    again = _only(kb)
+    assert [a.read_bytes(), b.read_bytes()] == pages
+    assert (again.id, again.answered, again.answer_lines) == (before.id, False, [])
+    assert again.pages_as_asked == _asked(a, b)
+    assert again.answered_by_agent == ""
+    assert "**Superseded answer**: A -- not applied" in again.raw_block
+    assert "**Write-back**" not in again.raw_block
+    assert _archive(kb) == ""
+
+    _answer(kb, "A")
+    _ingest(kb, capsys)
+    assert _meta(a)["refines"] == ["alpha-page"]
+
+
+def test_a_question_put_again_takes_an_answer_from_the_decision_queue(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = _direction(kb)
+    _make_legacy(kb)
+    _answer(kb, "A")
+    _ingest(kb, capsys)
+    decision_id = _only(kb).id
+
+    _submit(kb, decision_id, "question", "A", "human")
     _ingest(kb, capsys)
 
     assert _meta(a)["refines"] == ["alpha-page"]
