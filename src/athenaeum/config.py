@@ -343,6 +343,7 @@ from athenaeum.run_settings import (  # noqa: F401
     DEFAULT_LIBRARIAN_MAX_FILES,
     DEFAULT_LIVE_SESSION_GUARD_QUIET_WINDOW_SECONDS,
     _resolve_librarian_budget,
+    resolve_batch_failure_report_after,
     resolve_batch_lease_seconds,
     resolve_batch_mode,
     resolve_delta_max_affected_clusters,

@@ -85,6 +85,7 @@ from athenaeum.config import (
 from athenaeum.config import resolve_model as _resolve_model_knob
 from athenaeum.decision_provider import DecisionBackend as _DecisionBackend
 from athenaeum.env_flags import env_bool
+from athenaeum.footnote_markers import merge_drops_most_of_page
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
     OPINION_CLAIM_KIND,
@@ -109,6 +110,7 @@ from athenaeum.provider import (
     response_text,
 )
 from athenaeum.scoped_claims import ScopeTree, ScopeVerdict, scope_comparison
+from athenaeum.sidecar_blocks import escape_block_text, one_line
 from athenaeum.transcript_receipts import (
     classify_for_correct_gate,
     member_claim_and_origin,
@@ -2330,10 +2332,10 @@ def render_proposal_block(proposal: ResolutionProposal) -> str:
         return ""
     precedence = " ; ".join(proposal.source_precedence_used) or "(unspecified)"
     return (
-        f"**Proposed resolution**: {proposal.action}\n"
+        f"**Proposed resolution**: {one_line(proposal.action)}\n"
         f"**Confidence**: {proposal.confidence:.2f}\n"
-        f"**Rationale**: {proposal.rationale or '(none provided)'}\n"
-        f"**Source precedence**: {precedence}"
+        f"**Rationale**: {escape_block_text(proposal.rationale or '(none provided)')}\n"
+        f"**Source precedence**: {one_line(precedence)}"
     )
 
 
@@ -2387,7 +2389,7 @@ def apply_auto_resolution(
 
     model_id = model or _get_model()
     answer_block = (
-        f"**Answer:** {proposal.rationale or '(none provided)'}\n"
+        f"**Answer:** {escape_block_text(proposal.rationale or '(none provided)')}\n"
         f"**Auto-resolved**: true\n"
         f"**Resolver model**: {model_id}\n"
         f"**Resolver confidence**: {proposal.confidence:.2f}"
@@ -3400,7 +3402,9 @@ def propose_freetext_source_edits(
         orig_path, orig_body = original_by_str[path_str]
         if new_body == orig_body:
             continue
-        if not _new_body_size_ok(orig_body, new_body):
+        if not _new_body_size_ok(orig_body, new_body) or merge_drops_most_of_page(
+            orig_body, new_body
+        ):
             # Audit H8: a proposed body wildly out of line with the original is
             # rejected (not written) and logged — the caller falls back to
             # annotation rather than overwriting a page with a truncated or
