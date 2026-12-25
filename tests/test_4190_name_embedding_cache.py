@@ -7,6 +7,7 @@ The embedder is a counting stub; no real model is loaded.
 from __future__ import annotations
 
 import hashlib
+import logging
 import sqlite3
 import subprocess
 import sys
@@ -31,8 +32,9 @@ from athenaeum.entity_resolution import (
     _near_threshold,
     resolve_same_subject,
 )
-from athenaeum.librarian import run
-from athenaeum.name_embeddings import KIND, NameVectorCache
+from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, run
+from athenaeum.models import ClassifiedEntity
+from athenaeum.name_embeddings import KIND, NameCheckStopped, NameVectorCache
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import local
 from athenaeum.tiers import (
@@ -332,7 +334,7 @@ class TestFailures:
         assert cache.embedder(lambda _texts: [[1.0]])(["a", "b"]) is None
 
     def test_an_interrupted_fill_keeps_its_committed_batches(self, tmp_path: Path) -> None:
-        texts = [f"name {i}" for i in range(1200)]
+        texts = [f"name {i}" for i in range(150)]
         calls: list[int] = []
 
         def stops(batch: list[str]) -> list[list[float]]:
@@ -343,8 +345,79 @@ class TestFailures:
 
         with pytest.raises(KeyboardInterrupt):
             _stored(tmp_path).embedder(stops)(texts)
-        assert calls == [512, 512, 176]
-        assert _rows(tmp_path) == 1024
+        assert calls == [64, 64, 22]
+        assert _rows(tmp_path) == 128
+
+
+class Clock:
+    """A monotonic clock that only the embedder moves."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class SlowEmbedder(Embedder):
+    def __init__(self, clock: Clock, seconds: float, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.clock = clock
+        self.seconds = seconds
+        self.batches = 0
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        self.batches += 1
+        self.clock.now += self.seconds
+        return super().__call__(texts)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    fake = Clock()
+    monkeypatch.setattr("time.monotonic", fake)
+    return fake
+
+
+class TestDeadlines:
+    TEXTS = [f"name {i}" for i in range(300)]
+
+    @pytest.mark.parametrize("bound", ["run", "file"])
+    def test_a_fill_stops_within_one_batch_and_resumes(
+        self, tmp_path: Path, clock: Clock, bound: str
+    ) -> None:
+        slow = SlowEmbedder(clock, 40)
+        cache = _stored(tmp_path)
+        cache.stop_at(**{bound: clock.now + 50})
+        with pytest.raises(NameCheckStopped) as stopped:
+            cache.embedder(slow)(self.TEXTS)
+        assert stopped.value.bound == bound
+        assert slow.batches == 2
+        assert _rows(tmp_path) == 128
+
+        rest = Embedder()
+        assert len(_stored(tmp_path).embedder(rest)(self.TEXTS)) == 300
+        assert sum(rest.seen.values()) == 300 - 128
+
+    def test_the_file_limit_leaves_a_warm_check_alone(self, clock: Clock) -> None:
+        cache = NameVectorCache()
+        embed = cache.embedder(Embedder())
+        embed(["a", "b"])
+        cache.stop_at(file=clock.now - 1)
+        assert embed(["new", "a", "b"]) is not None
+        cache.stop_at(run=clock.now - 1)
+        with pytest.raises(NameCheckStopped):
+            embed(["newer", "a", "b"])
+
+    def test_a_long_fill_says_how_far_it_is(
+        self, clock: Clock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO, logger="athenaeum")
+        NameVectorCache().embedder(SlowEmbedder(clock, 40))(self.TEXTS)
+        lines = [r.getMessage() for r in caplog.records if "name-embeddings" in r.getMessage()]
+        assert [line.split("status=tick ")[1] for line in lines] == [
+            f"done={n} total=300" for n in (64, 128, 192, 256)
+        ]
 
 
 class TestEviction:
@@ -467,6 +540,104 @@ class TestSameResults:
             resolve_same_subject("Delta", pages, embedder=embedder, confirm=confirm)
         assert seen[0] == pytest.approx(seen[1], abs=1e-12)
         assert seen[0]
+
+
+def _knowledge(tmp_path: Path, pages: list[str]) -> Path:
+    """A committed knowledge root with those person pages and no raw files yet."""
+    root = tmp_path / "knowledge"
+    for i, name in enumerate(pages):
+        _write_page(root / "wiki", f"uid{i:05d}", name)
+    (root / "raw" / "sessions").mkdir(parents=True)
+    (root / "raw" / "sessions" / ".gitkeep").write_text("")
+    for args in (
+        ["init", "-q", "-b", "test-branch"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test Runner"],
+        ["add", "-A"],
+        ["commit", "-q", "-m", "seed"],
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True)
+    return root
+
+
+@pytest.mark.parametrize("bound", ["run", "file"])
+def test_a_compile_run_cut_in_the_fill_writes_nothing_and_the_next_one_decides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, bound: str
+) -> None:
+    """athenaeum#4190: a deadline met while embedding defers the file, whole.
+
+    The new name matches an existing page, so a comparison cut short and read as
+    "no duplicate" would create a second page for it.
+    """
+    existing = [f"Existing Person {i}" for i in range(200)]
+    slow = SlowEmbedder(clock, 100, same={"delta person": "existing person 199"})
+    monkeypatch.setattr(search, "_EF", slow)
+    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(
+        "athenaeum.librarian.effective_raw_file_runtime_limit",
+        lambda *_a, **_k: 150.0 if bound == "file" else 100_000.0,
+    )
+    root = _knowledge(tmp_path, existing)
+    raw = root / "raw" / "sessions" / "20240410T120000Z-aabbccd0.md"
+    raw.write_text("Met Delta Person.\n")
+    monkeypatch.setattr(
+        "athenaeum.librarian.tier2_classify",
+        lambda *_a, **_k: [
+            ClassifiedEntity(
+                name="Delta Person",
+                entity_type="person",
+                tags=[],
+                access="internal",
+                is_new=True,
+                existing_uid=None,
+                observations="Met.",
+            )
+        ],
+    )
+    decided: list[str] = []
+    real_resolve = resolve_same_subject
+
+    def resolve(*args: Any, **kwargs: Any) -> Any:
+        result = real_resolve(*args, **{**kwargs, "confirm": lambda _c, top: Match(top[0][0].uid)})
+        decided.append(type(result).__name__ + " " + getattr(result, "uid", ""))
+        raise _Decided
+
+    class _Decided(Exception):
+        """Stops the file once the name is decided: the writes are not under test."""
+
+    monkeypatch.setattr("athenaeum.tiers.resolve_same_subject", resolve)
+
+    def compile_once(**kwargs: Any) -> int:
+        kstore = storage.open_facade(storage.load_config(root), root)
+        with storage.acting_as(RequestContext.system("cli")):
+            return run(raw_store=kstore, wiki_store=kstore, store=kstore, **kwargs)
+
+    def pages() -> dict[str, str]:
+        return {
+            p.name: p.read_text()
+            for p in (root / "wiki").glob("*.md")
+            if not p.name.startswith("_")
+        }
+
+    before = pages()
+    cut = compile_once(max_runtime=150) if bound == "run" else compile_once()
+    assert cut == (EXIT_GRACEFUL_PARTIAL if bound == "run" else 0)
+    assert decided == []
+    assert slow.batches == 2
+    assert pages() == before
+    assert raw.exists()
+    assert _rows(tmp_path / "cache") == 128
+
+    monkeypatch.setattr(
+        "athenaeum.librarian.effective_raw_file_runtime_limit", lambda *_a, **_k: 100_000.0
+    )
+    slow.seen.clear()
+    compile_once()
+    assert decided == ["Match uid00199"]
+    assert slow.seen["existing person 0"] == 0
+    assert slow.seen["existing person 199"] == 1
 
 
 def test_a_compile_run_keeps_name_vectors_for_the_next_run(

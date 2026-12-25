@@ -13,6 +13,11 @@ identity and the text, so a renamed page is a new key and a different embedder r
 none of the old rows. The file holds no names, only hashes and vectors. It is a cache:
 any failure to read or write it means the text is embedded, never a failed check.
 
+Filling the cache for a large type can take longer than a run has left, so the fill
+stops at the deadlines set with :meth:`NameVectorCache.stop_at`, raising
+:class:`NameCheckStopped`: an unfinished comparison has no result, and must never
+be read as "no duplicate". What was embedded stays cached for the next run.
+
 Layering: L3, beside :mod:`athenaeum.search`.
 """
 
@@ -49,12 +54,29 @@ _DEFAULT_DIM = 384
 _COLUMNS = ("key", "embedder", "used", "dim", "vec")
 
 #: Texts embedded between two commits, so a run stopped part way keeps what it did.
-_BATCH = 512
+#: Also how often the deadlines are looked at, so a small number.
+_BATCH = 64
+
+#: Seconds between two progress lines of a long fill (at least one a minute).
+_HEARTBEAT_SECONDS = 30.0
 
 #: Keys per ``IN (...)`` lookup, under SQLite's bound-parameter limit.
 _LOOKUP = 500
 
 EmbedFn = Callable[["list[str]"], "Sequence[Sequence[float]] | None"]
+
+
+class NameCheckStopped(Exception):
+    """A deadline arrived before every name was embedded, so the check has no result.
+
+    ``bound`` is ``"run"`` (the run deadline) or ``"file"`` (the per-file time limit).
+    """
+
+    def __init__(self, bound: str, done: int, total: int) -> None:
+        self.bound = bound
+        super().__init__(
+            f"name check stopped at the {bound} deadline with {done} of {total} names embedded"
+        )
 
 
 def _key(embedder_id: str, text: str) -> str:
@@ -104,7 +126,27 @@ class NameVectorCache:
         self._memory: dict[Any, dict[str, array[float]]] = {}
         self._started = int(time.time())
         self._off = False
+        self._run_deadline: float | None = None
+        self._file_deadline: float | None = None
         self._purged: set[str] = set()
+
+    def stop_at(self, *, run: float | None = None, file: float | None = None) -> None:
+        """Set the :func:`time.monotonic` instants at which a fill stops.
+
+        *run* stops any embedding. *file*, the current file's limit, stops only a
+        fill of more than the new name itself: with the page names cached the
+        check costs next to nothing, and the file's own limit is enforced where
+        it writes.
+        """
+        self._run_deadline = run
+        self._file_deadline = file
+
+    def _check_deadlines(self, wanted: int, done: int) -> None:
+        now = time.monotonic()
+        if self._run_deadline is not None and now >= self._run_deadline:
+            raise NameCheckStopped("run", done, wanted)
+        if wanted > 1 and self._file_deadline is not None and now >= self._file_deadline:
+            raise NameCheckStopped("file", done, wanted)
 
     def embedder(self, embed: EmbedFn) -> EmbedFn:
         """*embed*, answering from the cache for every text it has seen.
@@ -144,7 +186,16 @@ class NameVectorCache:
         if ident is not None and read_stored:
             known.update(self._load(ident, wanted))
             wanted = [t for t in wanted if t not in known]
+        reported = time.monotonic()
         for start in range(0, len(wanted), _BATCH):
+            self._check_deadlines(len(wanted), start)
+            if time.monotonic() - reported >= _HEARTBEAT_SECONDS:
+                reported = time.monotonic()
+                log.info(
+                    "librarian-heartbeat phase=name-embeddings status=tick done=%d total=%d",
+                    start,
+                    len(wanted),
+                )
             batch = wanted[start : start + _BATCH]
             vectors = embed(batch)
             if vectors is None or len(vectors) != len(batch):

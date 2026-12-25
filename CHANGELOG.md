@@ -204,8 +204,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   reused for the run and kept across runs in `name-embeddings.sqlite` in the
   cache dir (names as hashes; rebuilt when missing or damaged, and not reused
   across a chromadb version change). Where numpy is installed, the comparison
-  with every page is one computation instead of a Python loop. Match results and
-  model requests are unchanged.
+  with every page is one computation instead of a Python loop. Embedding page
+  names now stops at the run deadline and the per-file time limit, with a
+  progress line at least once a minute: the file is deferred with nothing
+  written, never treated as having no duplicate, and the names embedded so far
+  are kept. Match results and model requests are unchanged.
 - Approving a queued name-collision merge no longer drops the other pages' field values (athenaeum#4152). The proposal's draft is now the union of the group's frontmatter, canonical page first, with per-value sources where pages record them. Conflicting fields, and fields the draft cannot carry (a page with different `access`/`audience`/`embedded`), are named in the rationale. Every fold is now checked where it is applied, whoever queued it: a draft that would drop a field value is refused (`fold_drops_values`) and the proposal stays open, unless a person answers the new verdict `approve-drop-values`. An unedited scan draft is rewritten in place on the next scan; an edited one is left alone. Owner addresses are not unioned onto other people's pages. The qualified-name scan builds its draft with the same union, so folding the qualified page keeps its fields (tags among them).
 - `athenaeum schedule install` on the cron backend now stops, writing nothing,
   when `crontab -l` fails for any reason other than "no crontab for user"; it

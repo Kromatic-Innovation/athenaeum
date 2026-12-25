@@ -259,7 +259,7 @@ from athenaeum.models import (
     render_frontmatter,
 )
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
-from athenaeum.name_embeddings import NameVectorCache
+from athenaeum.name_embeddings import NameCheckStopped, NameVectorCache
 from athenaeum.name_structure import collect_create_name_variant_candidates
 from athenaeum.never_ingest import (
     NEVER_INGEST_TIER_ENTITY,
@@ -12273,6 +12273,14 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # passing real bound values here is harmless either way.
                         _file_calls_before = ctx.usage.api_calls
                         _file_start = time.monotonic()
+                        # The create-name check stops at the run deadline and this
+                        # file's limit (athenaeum#4190).
+                        index.name_vectors.stop_at(
+                            run=ctx.run_deadline,
+                            file=None
+                            if raw_file_max_runtime_seconds is None
+                            else _file_start + raw_file_max_runtime_seconds,
+                        )
                         try:
                             result = process_one(
                                 raw,
@@ -12396,6 +12404,21 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     used=exc.used,
                                     limit=exc.limit,
                                 )
+                            continue
+                        except NameCheckStopped as exc:
+                            # athenaeum#4190: the check had no result, so nothing of
+                            # this file is written and nothing counts against it.
+                            # The names embedded so far are cached; a later attempt
+                            # carries on from there.
+                            log.warning("librarian: %s; deferring %s", exc, raw.ref)
+                            entity_heartbeat.tick(raw.ref)
+                            if exc.bound == "run":
+                                ctx.deferred_refs = [r.ref for r in ctx.raw_files[i:]]
+                                for _d in ctx.raw_files[i:]:
+                                    ctx.note_outcome(_d, "deferred", "deadline")
+                                ctx.deadline_tripped = True
+                                break
+                            ctx.note_outcome(raw, "deferred", "name-check-time-limit")
                             continue
                         except TransientAPIError as exc:
                             # Issue athenaeum#193: the Anthropic API was overloaded
