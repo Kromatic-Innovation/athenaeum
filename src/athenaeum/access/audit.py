@@ -620,10 +620,15 @@ class _Lines:
 
 
 def _repaired_tail(
-    chain: str, cache_dir: Path | str | None, torn: _Torn, record: tuple[int, str] | None
+    chain: str,
+    cache_dir: Path | str | None,
+    torn: _Torn,
+    record: tuple[int, str] | None,
+    seen: dict[str, Any],
 ) -> tuple[tuple[int, str] | None, str | None]:
     """``(tail, None)`` as the log would end once *torn*'s bytes are gone, or
-    ``(None, why)`` when removing them would hide something."""
+    ``(None, why)`` when removing them would hide something. *seen* is
+    :func:`_walk_back`'s."""
     log = Segments(cache_dir, chain)
     lines = _Lines(torn.rows, log)
     before = next(lines.older(), None)
@@ -644,7 +649,7 @@ def _repaired_tail(
         return None, "the head record is unreadable"
     if seq < record[0]:
         return None, "without the torn bytes the log is shorter than its head record"
-    if _walk_back(lines, record) is None:
+    if (seq, digest) != record and _walk_back(lines, record, seen) is None:
         return None, _NO_CHAIN
     return (seq, digest), None
 
@@ -680,6 +685,12 @@ def _repair_torn(
         store_id=f"removed:sha256:{digest}",
     )
     led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+    if record is None:
+        # First: a stop after the replace must leave a row one past a head record,
+        # not a row with none, which nothing can repair.
+        local.state("access_decision_head", cache_dir=cache_dir, key=chain).put(
+            {"seq": 0, "hash": GENESIS}, expect=local.ANY
+        )
     rows = (*torn.rows, _canonical(marker).encode("ascii"))
     led.rewrite(b"".join(row + b"\n" for row in rows), keep=torn.offset)
     # Rows that were unsealed stay so: the head moves only over a sealed log.
@@ -1745,7 +1756,8 @@ def reseal_chain(
             record = _record(chain, cache_dir)
             torn = _torn(chain, cache_dir)
             if torn is not None:
-                after, refusal = _repaired_tail(chain, cache_dir, torn, record)
+                waiting: dict[str, Any] = {}
+                after, refusal = _repaired_tail(chain, cache_dir, torn, record, waiting)
                 if after is None:
                     return Reseal(chain, False, problem=refusal, torn=True)
                 repaired = {"torn": True, "torn_bytes": len(torn.removed)}
@@ -1757,6 +1769,9 @@ def reseal_chain(
                         behind if behind >= 2 else 0,
                         after[0] - behind + 1,
                         after[0],
+                        first=waiting.get("first"),
+                        last=waiting.get("last"),
+                        supersedes=waiting.get("marker"),
                         **repaired,
                     )
                 repaired["saved_to"] = _repair_torn(chain, cache_dir, torn, after, record, who)

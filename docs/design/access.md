@@ -764,8 +764,9 @@ A complete row is never removed: one that does not chain makes the repair refuse
 as does a log that would end before its head record without the torn bytes. Rows
 that were unsealed stay unsealed until the re-seal that the same `--apply` then
 performs. A last row that is complete and only lacks its newline is a row; the
-next append puts the newline in. Every other append-only file gets the same
-newline, so a fragment there no longer swallows the record after it. A segment an
+next append puts the newline in. The other append-only files in the cache
+directory get the same newline, so a fragment there no longer swallows the
+record after it; files written inside a knowledge store do not. A segment an
 older release had already closed with a torn line in it is reported, not repaired.
 
 ### What an unsealed stretch does to tamper evidence

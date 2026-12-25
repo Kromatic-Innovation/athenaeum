@@ -227,25 +227,37 @@ def test_unsealed_rows_and_a_torn_line_are_both_dealt_with(
         fh.write(FRAGMENT)
     dry = reseal_chain(cache_dir=cache)
     assert dry.ok and dry.torn and (dry.rows, dry.first_seq, dry.last_seq) == (2, 2, 3)
+    assert dry.first is not None and dry.first["seq"] == 2
+    assert dry.last is not None and dry.last["principal"] == "person:alice"
     done = reseal_chain(cache_dir=cache, apply=True)
     assert done.applied and done.torn_bytes == len(FRAGMENT) and done.rows == 3
     assert [r["resource"] for r in _rows(cache)[-2:]] == ["access-log:repair", "access-log:reseal"]
     assert verify_chain(cache_dir=cache).ok and _head_seq(cache) == 5
 
 
+@pytest.mark.parametrize("rows", [2, 0], ids=["sealed-rows", "first-ever"])
 @pytest.mark.parametrize("step", ["side file", "log", "head"])
 def test_a_stop_at_each_step_of_the_repair_is_safe(
-    cache: Path, monkeypatch: pytest.MonkeyPatch, step: str
+    cache: Path, monkeypatch: pytest.MonkeyPatch, step: str, rows: int
 ) -> None:
-    before = _tear(cache)
+    before = _tear(cache, rows=rows)
+    real_save = audit_mod._save_head
     real = local.Ledger.rewrite
 
     def stop(*_a: Any, **_k: Any) -> None:
         raise OSError("stopped")
 
     with monkeypatch.context() as m:
-        if step == "head":
-            m.setattr(audit_mod, "_save_head", stop)
+        if step == "head":  # the save after the log was replaced
+            m.setattr(
+                audit_mod,
+                "_save_head",
+                lambda chain, where, row, **k: (
+                    stop()
+                    if row.get("resource") == "access-log:repair"
+                    else real_save(chain, where, row, **k)
+                ),
+            )
         else:
             suffix = ".removed" if step == "side file" else ".jsonl"
             m.setattr(
@@ -258,12 +270,12 @@ def test_a_stop_at_each_step_of_the_repair_is_safe(
         with pytest.raises(AuditUnwritable):
             reseal_chain(cache_dir=cache, apply=True)
     if step == "head":
-        assert _rows(cache)[-1]["resource"] == "access-log:repair" and _head_seq(cache) == 2
+        assert _rows(cache)[-1]["resource"] == "access-log:repair" and _head_seq(cache) == rows
     else:
         assert _file(cache).read_bytes() == before
         assert reseal_chain(cache_dir=cache, apply=True).applied
     assert _removed(cache) == [FRAGMENT]
-    assert _row(cache)["seq"] == 4 and verify_chain(cache_dir=cache).ok
+    assert _row(cache)["seq"] == rows + 2 and verify_chain(cache_dir=cache).ok
 
 
 def test_a_reader_holding_the_old_file_reads_it_whole(cache: Path) -> None:
@@ -314,6 +326,30 @@ def test_a_fragment_alone_in_a_just_rotated_log(cache: Path) -> None:
     _tear(cache, rows=0)
     assert reseal_chain(cache_dir=cache, apply=True).applied
     assert [r["seq"] for r in _rows(cache)] == [3] and verify_chain(cache_dir=cache).ok
+
+
+@pytest.mark.parametrize("cut", [True, False], ids=["fragment", "only-no-newline"])
+def test_a_closed_segment_that_ends_in_a_fragment_is_reported(cache: Path, cut: bool) -> None:
+    for _ in range(2):
+        _row(cache)
+    rows = _rows(cache)
+    log = Segments(cache, "main")
+    log.rotate(
+        {
+            "name": log.name(1),
+            "first_seq": 1,
+            "start_hash": rows[0]["prev"],
+            "last_seq": 2,
+            "last_hash": audit_mod._hash(rows[1]),
+            "newest": rows[1]["ts"],
+        }
+    )
+    segment = log.closed()[0][1].path
+    segment.write_bytes(segment.read_bytes() + FRAGMENT if cut else segment.read_bytes()[:-1])
+    before = segment.read_bytes()
+    done = reseal_chain(cache_dir=cache, apply=True)
+    assert done.ok is not cut and segment.read_bytes() == before
+    assert (log.name(1) in str(done.problem)) is cut
 
 
 def test_doctor_names_a_torn_line(cache: Path) -> None:
