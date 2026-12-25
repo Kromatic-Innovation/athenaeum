@@ -512,6 +512,7 @@ def cmd_registry(args: argparse.Namespace) -> int:
     from athenaeum.registry import (
         BODY_EMAIL_INDEX_NAME,
         body_email_index_state,
+        body_email_retry_state,
         build_body_email_index,
         build_registry,
         render_registry,
@@ -561,7 +562,17 @@ def cmd_registry(args: argparse.Namespace) -> int:
                 "the body-address index now lives in the cache"
             )
     sidecar = body_email_index_state(knowledge_root / "wiki")
-    sidecar.put(build_body_email_index(store), expect=local.ANY)
+    refused: list[str] = []
+    built = build_body_email_index(store, refused)
+    if refused:
+        print(
+            f"warning: {len(refused)} page(s) were refused; the body-address index "
+            "was not rewritten",
+            file=sys.stderr,
+        )
+    else:
+        sidecar.put(built, expect=local.ANY)
+        body_email_retry_state(knowledge_root / "wiki").delete()
     # The unkeyed file of an older version may still name erased people. It stays,
     # emptied, as the mark that tells another root on this machine to build its own.
     unkeyed = local.state("body_email_index_unkeyed")
@@ -882,13 +893,6 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             raise
         return _trigger_evaluation_failed("if-triggered", exc)
 
-    # athenaeum#4046: an upgraded machine gets its body-address index from this
-    # command or a scheduled tick, fired or not.
-    if not getattr(args, "dry_run", False):
-        from athenaeum.registry import upgrade_body_email_index
-
-        upgrade_body_email_index(facade_for(knowledge_root, cfg))
-
     # Issue athenaeum#909: on-demand (no --if-triggered, the pre-existing default
     # behaviour, UNCHANGED) always compiles. With --if-triggered, evaluate the
     # configured triggers against LIVE state FIRST — cheap (one directory
@@ -1000,6 +1004,16 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     try:
         if tick_key is not None:
             os.environ["ANTHROPIC_API_KEY"] = tick_key
+        # athenaeum#4046: an upgraded machine gets its body-address index from a run
+        # that compiles. A store is opened only when the index has to be built.
+        if not args.dry_run:
+            from athenaeum.registry import (
+                body_email_index_needs_build,
+                upgrade_body_email_index,
+            )
+
+            if body_email_index_needs_build(wiki_root):
+                upgrade_body_email_index(facade_for(knowledge_root, cfg), wiki_root)
         result = ingest(
             poll_due=trigger_reason == "batch-poll",
             raw_store=raw_root,

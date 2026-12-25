@@ -589,3 +589,20 @@ def test_a_refresh_takes_its_log_handler_away_again(cache: Path, tmp_path: Path)
     before = list(logging.getLogger("athenaeum.context").handlers)
     assert _run(cache, tmp_path / "o.md", backend="fts5") == 0
     assert logging.getLogger("athenaeum.context").handlers == before
+
+
+def test_a_refusal_by_the_access_layer_does_not_keep_the_snapshot(
+    cache: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import codex_adapter
+    from athenaeum.storage import AccessDenied
+
+    out = tmp_path / "o.md"
+    assert _run(cache, out, backend="fts5") == 0
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AccessDenied("read", "wiki", "no")
+
+    monkeypatch.setattr(codex_adapter, "build_context", refuse)
+    assert _run(cache, out, backend="fts5") == 1
+    assert "- status: refresh-failed" in out.read_text()

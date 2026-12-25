@@ -416,7 +416,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     try:
         _record_intake_roots(store)
         # athenaeum#4046: so no server has to rebuild the index on every lookup.
-        upgrade_body_email_index(store)
+        upgrade_body_email_index(store, knowledge_root / "wiki")
         rc = run(
             raw_store=raw_root,
             wiki_store=wiki_root,

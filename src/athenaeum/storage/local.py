@@ -743,12 +743,19 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
 register_kind(
     "body_email_index", private=True, relpath="registry-body-emails-{key}.json", apis=("state",)
 )
-# The one file every root shared before. Only its presence is read: an older version may
-# still use it, so nothing here writes or deletes it.
+# The one file every root shared before. Only its presence is read; ``athenaeum registry``
+# empties it, so it stops naming people since removed.
 register_kind(
     "body_email_index_unkeyed",
     private=True,
     relpath="registry-body-emails.json",
+    apis=("state",),
+)
+# When a tick last failed to save a root's body-address index, so it waits a day.
+register_kind(
+    "body_email_index_retry",
+    private=True,
+    relpath="registry-body-emails-{key}.retry.json",
     apis=("state",),
 )
 # Private: its writer (``atomic_write_text``) created the file ``0600`` (athenaeum#3253).
