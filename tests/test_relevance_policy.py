@@ -433,3 +433,24 @@ def test_wiki_nested_under_an_open_store_reads_as_with_no_store_open(store, tmp_
     assert policy_hash_token(nested) is not None
     sibling = storage.resolve_store_arg(tmp_path / "wiki", "wiki_root").store
     assert not load_relevance_policy(sibling).present
+
+
+def test_non_utf8_policy_is_a_policy_error_naming_the_file(tmp_path):
+    # athenaeum#4045: a policy saved as cp1252 was a UnicodeDecodeError traceback.
+    wiki = _wiki(tmp_path)
+    text = _table("| never | person | active | |") + "caf\u00e9\n"
+    (wiki / "_schema" / POLICY_FILENAME).write_bytes(text.encode("cp1252"))
+    with pytest.raises(RelevancePolicyError) as err:
+        load_relevance_policy(_store(tmp_path))
+    assert POLICY_FILENAME in str(err.value)
+    assert "UTF-8" in str(err.value)
+    assert policy_hash_token(_store(tmp_path)) == "invalid"
+
+
+def test_non_utf8_vocabulary_file_does_not_make_the_hash_token_raise(tmp_path):
+    wiki = _wiki(tmp_path, _table("| never | person | active | |"))
+    (wiki / "_schema" / "types.md").write_bytes("caf\u00e9\n".encode("cp1252"))
+    with pytest.raises(RelevancePolicyError) as err:
+        load_relevance_policy(_store(tmp_path))
+    assert "types.md" in str(err.value)
+    assert policy_hash_token(_store(tmp_path)) == "invalid"
