@@ -765,3 +765,28 @@ class TestAUidLookupWithNoKey:
         assert dropped is True
         assert '"zed.md"' not in cic.cache_path(contacts_root, cache).read_text(encoding="utf-8")
         assert not (cache / "_erasure_hmac_key").exists()
+
+    def test_a_key_that_fails_to_load_leaves_the_cache_as_it_was(
+        self, contacts_root: Path, tmp_path: Path
+    ) -> None:
+        record = _record(contacts_root, "zed.md", "u1", ["a@example.org"])
+        cache = tmp_path / "cache"
+        cic.load_with_stats(contacts_root, cache)
+        stored = cic.cache_path(contacts_root, cache).read_bytes()
+        _record(contacts_root, "new.md", "u2", ["b@example.org"])
+        (cache / "_erasure_hmac_key").write_text("not a key", encoding="utf-8")
+
+        index, stats = cic.load_with_stats(contacts_root, cache, uid_only=True)
+
+        assert index.by_uid("u1") == record
+        assert (stats.key_unavailable, stats.wrote) == (True, False)
+        assert cic.cache_path(contacts_root, cache).read_bytes() == stored
+
+    def test_the_index_it_answers_with_refuses_an_identifier_lookup(
+        self, contacts_root: Path, tmp_path: Path
+    ) -> None:
+        _record(contacts_root, "zed.md", "u1", ["a@example.org"])
+        index, _ = cic.load_with_stats(contacts_root, tmp_path / "cache", uid_only=True)
+
+        with pytest.raises(RuntimeError):
+            index.by_identifier("a@example.org")

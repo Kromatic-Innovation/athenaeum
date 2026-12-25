@@ -648,3 +648,67 @@ def test_a_read_of_unchanged_records_loads_no_erasure_key(
     _call(app, issuer, "read_entity", **args)
 
     assert (first, len(loads)) == (1, 1)
+
+
+# -- what the memo must never stand in for (athenaeum#4229) -----------------------------
+
+
+def _remote_reader(subject: str) -> Any:
+    return access.context.http((_ISSUER, subject), "client", request_id="r1")
+
+
+def _excluded_store(tmp_path: Path) -> tuple[Any, Path]:
+    config = _config()
+    config["access"]["roles"]["remote"] = ["read"]
+    config["access"]["grants"].append(
+        {"to": "person:me-remote", "role": "remote", "on": [EXCLUDED]}
+    )
+    return _store(tmp_path, config), _records(tmp_path)
+
+
+@pytest.mark.parametrize("face", ["view", "keyed"])
+def test_a_check_for_one_caller_does_not_answer_for_another_of_the_same_request(
+    tmp_path: Path, face: str
+) -> None:
+    store, records = _excluded_store(tmp_path)
+
+    def read(name: str) -> None:
+        if face == "view":
+            dir_view(records).pages.read(name)
+        else:
+            store.content_reader().read(records / name)
+
+    once: dict[Any, Any] = {}
+    with scan_checks(once):
+        with acting_as(_remote_reader(ALLOWED_SUBJECT)):
+            read("a.md")
+        with acting_as(_remote_reader("somebody-else")), pytest.raises(AccessDenied):
+            read("b.md")
+
+
+@pytest.mark.parametrize("op", ["put", "append", "delete"])
+def test_only_a_keyed_read_is_answered_from_the_scan(tmp_path: Path, op: str) -> None:
+    store, records = _excluded_store(tmp_path)
+    ref = store.content_reader()._ref(records / "a.md")
+
+    once: dict[Any, Any] = {}
+    with acting_as(access.context.cli(request_id="r1")), scan_checks(once):
+        store._plan(op, ref, None)
+        store._plan(op, ref, None)
+
+    assert [r["outcome"] for r in _audit(tmp_path)] == ["granted", "granted"]
+    assert once == {}
+
+
+def test_a_counted_keyed_read_is_counted_every_time(tmp_path: Path) -> None:
+    store = _store(tmp_path, _config())
+    records = _records(tmp_path)
+
+    once: dict[Any, Any] = {}
+    with acting_as(access.context.cli()), scan_checks(once):
+        for name in ("a.md", "b.md", "c.md"):
+            store.content_reader().read(records / name)
+    ledger_bounds.flush()
+
+    assert [r["count"] for r in _counted(_audit(tmp_path))] == [3]
+    assert once == {}
