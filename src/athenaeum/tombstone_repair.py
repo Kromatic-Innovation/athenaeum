@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -72,7 +73,8 @@ class TombstoneRepairReport:
     #: Pairs with a live file: reported, never removed. Each is the file names.
     live_pairs: list[tuple[str, ...]] = field(default_factory=list)
     #: Shared-uid groups this pass will not touch (genuine collisions, divergent
-    #: targets, or an unfamiliar shape): (uid, file names).
+    #: targets, or an unfamiliar shape): (uid, file names). Stacked mode puts the
+    #: reason the page was refused where the uid goes.
     unresolved: list[tuple[str, tuple[str, ...]]] = field(default_factory=list)
     ledger_records_updated: int = 0
     #: Stacked mode: pages merged back into one block (or that would be).
@@ -109,8 +111,8 @@ def repair_tombstone_status(
 ) -> TombstoneRepairReport:
     """Restore ``status: folded`` on every page with ``folded_into:`` but another status.
 
-    With *stacked*, the same walk instead merges an ``aliases:``-only block stacked on a
-    page back into the page's own block (athenaeum#4151).
+    With *stacked*, the same walk instead merges a block stacked on a page back into
+    the page's own block where nothing would be lost (athenaeum#4151, athenaeum#4198).
     """
     report = TombstoneRepairReport()
     wiki_path = store.directory("wiki")
@@ -130,9 +132,9 @@ def repair_tombstone_status(
                 text = raw.decode("utf-8")
                 if not has_stacked_frontmatter(text):
                     break
-                fixed = _unstack(text)
+                fixed, reason = _unstack(text)
                 if fixed is None:
-                    report.unresolved.append(("stacked", (name,)))
+                    report.unresolved.append((reason, (name,)))
                     break
                 done: list = report.unstacked
                 change: object = name
@@ -168,34 +170,66 @@ def repair_tombstone_status(
     return report
 
 
-#: The only keys a fold ever stacked on top of a page (athenaeum#4151).
+#: The keys a fold stacked on top of a page (athenaeum#4151). Both hold names.
 _STACKED_KEYS = ("aliases", "merge_rejected_with")
 
 
-def _unstack(text: str) -> str | None:
-    """*text* with each stacked block merged into the one below it, or ``None`` when
-    the stack is not the shape a fold left. Line breaks come out as LF."""
+def _as_names(value: object) -> list[str] | None:
+    """*value* of a names key as text, a single value being a list of one, or ``None``
+    when an item cannot be kept as text (a mapping, a list, a boolean, a date-time)."""
+    items = value if isinstance(value, list) else [] if value is None else [value]
+    if any(type(item) not in (str, int, float, date) for item in items):
+        return None
+    return [str(item) for item in items]
+
+
+def _same(a: object, b: object) -> bool:
+    """Equal and of one type, so ``1`` is not ``true``."""
+    return type(a) is type(b) and a == b
+
+
+def _unstack(text: str) -> tuple[str | None, str]:
+    """*text* with each stacked block merged into the one below it, as
+    ``(merged, "")``, or ``(None, reason)`` when a merge could lose or invent
+    something. Line breaks come out as LF.
+
+    Two blocks are merged when they share a key and every shared key holds equal
+    values or lists (which are unioned), or when the upper block holds only the
+    names a fold stacks and the page below has an identity (athenaeum#4151,
+    athenaeum#4198).
+    """
     text = text.replace("\r\n", "\n")
     meta, body = parse_frontmatter(text)
-    carried: dict[str, list] = {}
+    uppers: list[dict] = []
     while has_stacked_frontmatter(text):
-        if not meta or set(meta) - set(_STACKED_KEYS):
-            return None
-        for key, value in meta.items():
-            if not isinstance(value, list):
-                return None
-            carried.setdefault(key, []).extend(value)
+        if not isinstance(meta, dict) or not meta:
+            return None, "a stacked block is empty or not a readable mapping"
+        uppers.append(meta)
         text = body.lstrip()
         meta, body = parse_frontmatter(text)
-    if not carried or not any(k in meta for k in ("uid", "type", "name")):
-        return None
+    has_identity = any(key in meta for key in ("uid", "type", "name"))
     merged = dict(meta)
-    for key, values in carried.items():
-        existing = merged.get(key)
-        items = list(existing) if isinstance(existing, list) else []
-        items += [v for v in values if v not in items]
-        merged[key] = items
-    return render_frontmatter(merged) + body
+    for upper in uppers:
+        fold_shape = has_identity and set(upper) <= set(_STACKED_KEYS)
+        if not fold_shape and not set(upper) & set(merged):
+            return None, "no key is shared between the stacked blocks"
+        for key, value in upper.items():
+            if key in _STACKED_KEYS:
+                below, above = _as_names(merged.get(key)), _as_names(value)
+                if below is None or above is None:
+                    return None, f"{key!r} holds a value that is not a name"
+                merged[key] = list(dict.fromkeys(below + above))
+            elif key not in merged:
+                merged[key] = value
+            elif isinstance(merged[key], list) and isinstance(value, list):
+                kept = list(merged[key])
+                for item in value:
+                    if not any(_same(item, other) for other in kept):
+                        kept.append(item)
+                merged[key] = kept
+            elif not _same(merged[key], value):
+                return None, f"differing values for shared key {key!r}"
+    return render_frontmatter(merged) + body, ""
 
 
 def _target_key(target: str | None, uids: set[str]) -> str | None:

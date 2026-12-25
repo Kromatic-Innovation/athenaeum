@@ -529,3 +529,106 @@ def test_repair_writes_lf(tmp_path: Path) -> None:
 
     assert _repair(wiki, "--apply") == 0
     assert b"\r" not in page.read_bytes()
+
+
+# athenaeum#4198: stacks a lossless merge exists for, and why a page is refused.
+
+
+def _block(text: str) -> str:
+    return "---\n" + text + "---\n"
+
+
+@pytest.mark.parametrize(
+    "lower",
+    ["", "uid: aa11\nname: Ada Example\ntype: person\n"],
+    ids=["lower-without-identity", "lower-with-identity"],
+)
+def test_repair_merges_blocks_with_equal_shared_keys(tmp_path: Path, lower: str) -> None:
+    page = (
+        _block(
+            "subject: ada\nmemory_class: fact\nvalid_from: 2026-01-02\n"
+            "aliases:\n- ada\n- a-one\n"
+        )
+        + _block(lower + "subject: ada\naliases:\n- a-two\n- ada\nsources:\n- s1\n")
+        + "\nBody.\n"
+    )
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 0
+    text = (wiki / "ada-example.md").read_text(encoding="utf-8")
+    meta, body = parse_frontmatter(text)
+    assert meta.pop("aliases") == ["a-two", "ada", "a-one"]
+    assert meta.pop("subject") == "ada"
+    assert meta.pop("memory_class") == "fact"
+    assert str(meta.pop("valid_from")) == "2026-01-02"
+    assert meta.pop("sources") == ["s1"]
+    assert meta == parse_frontmatter(_block(lower))[0]
+    assert body == "Body.\n"
+    assert _delimiters(text) == 2
+
+
+@pytest.mark.parametrize(
+    "upper", ["aliases:\n- src-a\n", "aliases: src-a\n"], ids=["list", "scalar"]
+)
+@pytest.mark.parametrize("own", ["ada", "2024"], ids=["word", "digits"])
+def test_repair_keeps_a_single_value_aliases(tmp_path: Path, upper: str, own: str) -> None:
+    page = _block(upper) + _block(f"uid: aa11\nname: Ada Example\naliases: {own}\n")
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 0
+    meta, _ = parse_frontmatter((wiki / "ada-example.md").read_text(encoding="utf-8"))
+    assert meta["aliases"] == [own, "src-a"]
+
+
+@pytest.mark.parametrize(
+    ("page", "reason"),
+    [
+        (
+            _block("subject: ada\naliases:\n- x\n") + _block("uid: aa11\nsubject: bea\n"),
+            "differing values for shared key 'subject'",
+        ),
+        (
+            _block("subject: 1\n") + _block("uid: aa11\nsubject: true\n"),
+            "differing values for shared key 'subject'",
+        ),
+        (
+            _block("subject: ada\ntags:\n- a\n") + _block("uid: aa11\nsubject: ada\ntags: a\n"),
+            "differing values for shared key 'tags'",
+        ),
+        (
+            _block("aliases:\n  k: v\n") + _block("uid: aa11\naliases:\n- a\n"),
+            "'aliases' holds a value that is not a name",
+        ),
+        (
+            _block("tags:\n- a\n") + _block("uid: aa11\n"),
+            "no key is shared",
+        ),
+        (
+            _block("- a\n") + _block("uid: aa11\n"),
+            "not a readable mapping",
+        ),
+    ],
+    ids=["scalar", "number-vs-bool", "list-vs-scalar", "alias-map", "unrelated", "not-a-map"],
+)
+def test_repair_names_why_it_refuses_a_page(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], page: str, reason: str
+) -> None:
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 1
+    assert (wiki / "ada-example.md").read_text(encoding="utf-8") == page
+    line = next(x for x in capsys.readouterr().err.splitlines() if "ada-example.md" in x)
+    assert reason in line
+
+
+def test_repair_reports_every_unresolved_page(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    refused = _block("tags:\n- a\n") + _block("uid: aa11\n")
+    _store, wiki = _setup(tmp_path)
+    for n in range(25):
+        (wiki / f"refused-{n:02d}.md").write_text(refused, encoding="utf-8")
+
+    assert _repair(wiki) == 2
+    lines = [x for x in capsys.readouterr().err.splitlines() if "no key is shared" in x]
+    assert len(lines) == 25

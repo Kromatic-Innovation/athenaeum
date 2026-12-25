@@ -121,9 +121,10 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
     repair_mode.add_argument(
         "--stacked-frontmatter",
         action="store_true",
-        help="Merge an `aliases:`-only block stacked on top of a page's own frontmatter "
-        "(left by folding a page with no body) back into it. Other stacked shapes are "
-        "reported, never touched, and make the exit code non-zero. An applied rewrite "
+        help="Merge a block stacked on top of a page's own frontmatter back into it: an "
+        "`aliases:` block left by folding a page with no body, or a block whose shared "
+        "keys hold equal values or lists. Every other stack is reported with its reason, "
+        "never touched, and makes the exit code non-zero. An applied rewrite "
         "re-renders the block (YAML comments dropped, quoting normalised, CRLF becomes "
         "LF) and is not committed. Not included in --all.",
     )
@@ -676,8 +677,8 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
             print(f"  unresolved:    {len(report.unresolved)} (reported, never touched)")
             for name in report.unstacked[:20]:
                 print(f"    {name}")
-            for _kind, files in report.unresolved[:20]:
-                print(f"  UNRESOLVED: {', '.join(files)}", file=sys.stderr)
+            for reason, files in report.unresolved:
+                print(f"  UNRESOLVED: {', '.join(files)}: {reason}", file=sys.stderr)
         elif getattr(args, "tombstone_status", False):
             report = repair_tombstone_status(wiki, apply=args.apply)
             print(f"=== repair tombstone-status ({mode}) ===")
