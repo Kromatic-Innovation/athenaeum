@@ -2563,5 +2563,4 @@ def test_second_tries_are_taken_before_changed_pairs(tmp_path: Path) -> None:
 
     entries = [e for _, e in iter_live_entries(_store(root))]
     retried = [e for e in entries if e.pair == "page-c+page-d" and not e.stale]
-    print([(e.pair, e.verdict, e.stale, e.stale_reason, e.basis.content_hashes[0][:7]) for e in entries])
     assert retried
