@@ -1,4 +1,4 @@
-"""Two clusters outside the wiki with the same file names keep their own verdicts (athenaeum#3919)."""
+"""Clusters outside the wiki with the same file names keep their own verdicts (athenaeum#3919)."""
 
 from __future__ import annotations
 
