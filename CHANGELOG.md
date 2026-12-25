@@ -145,8 +145,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - `athenaeum ingest-answers` builds the entity index and the attribution
   context once per pass instead of once per field correction, and only when a
-  correction's target needs them; a held correction no longer costs a read of the
-  whole wiki on each pass. Fold questions share one page listing. The summary
+  correction's target needs them; they are rebuilt only after a write in the
+  same pass changes what they were built from. A held correction no longer costs
+  a read of the whole wiki on each pass. Fold questions share one page listing. The summary
   ends with a `Timing:` line, and without `--quiet` a progress line is printed to
   stderr at least once a minute (athenaeum#4184).
 - The live-API merge eval calls `tier3_merge` with a store again: it still passed the removed `wiki_root=` keyword (athenaeum#3919), so its per-type guidance cases failed with a `TypeError`. Normal CI now runs that eval's call against a fake client and checks the keywords every `-m eval` module passes to athenaeum callables, so a removed parameter no longer waits for a paid dispatch to show up. Tests only.
