@@ -16,7 +16,6 @@ fingerprint::record_resolution:1
 live_session_guard::record_session_end:1
 memory_discovery::discover_project_memories:1
 memory_discovery::discover_project_memories:2
-name_collisions::_fold_target_matches_canonical:1
 name_structure::fold_target_resolves:1
 owner_memory_bridge::bridge_owner_memories:1
 pending_merges::_find_git_repo:1
