@@ -2402,13 +2402,23 @@ def check_access_log(cache_dir: Path) -> CheckResult:
     """The access decision log: WARN when unsealed, FAIL when it refuses appends.
 
     Reads the head record and every row after it, ignoring the saved append cursor,
-    and holds the writers' lock while it does. A sealed log costs one row however
-    large it is. ``athenaeum access log verify`` walks the whole chain
-    (athenaeum#4160).
+    and holds the writers' lock while it does. It also reads the closed segments,
+    outside the lock, and the sealed rows of the active file for a torn line.
+    ``athenaeum access log verify`` walks the whole chain (athenaeum#4160).
     """
     from athenaeum.access import UNSEALED_CAUTION, log_status
+    from athenaeum.access.audit import TORN
 
     status = log_status(cache_dir=cache_dir, use_cursor=False)
+    if status.torn and status.state != "broken":
+        return CheckResult(
+            "access_log",
+            "warn",
+            f"the access decision log is unsealed: {TORN}. It keeps recording; "
+            f"{status.unsealed} unsealed row(s) after seq {status.sealed}",
+            fix=f"{UNSEALED_CAUTION} `athenaeum access log reseal` shows what would be "
+            "removed and sealed; `athenaeum access log reseal --apply` does it",
+        )
     if status.state == "broken":
         return CheckResult(
             "access_log",
