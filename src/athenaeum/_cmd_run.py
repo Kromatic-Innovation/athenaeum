@@ -336,7 +336,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     if is_disabled("compile", cache_dir=cache_dir):
         return disabled_noop("run", cache_dir)
 
-    knowledge_root = args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT
+    knowledge_root = (args.knowledge_root or DEFAULT_KNOWLEDGE_ROOT).expanduser()
     # athenaeum#3646: one store owns one wiki; refuse before any config read or write.
     refused_wiki = _refuse_external_wiki_root("run", args.wiki_root, knowledge_root)
     if refused_wiki is not None:
@@ -447,6 +447,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             started_monotonic=started,
             startup_clock=startup,
         )
+        # Asked for again: this run may have recorded linked intake folders, which a
+        # store opened before that does not read.
+        store = storage.facade_for(knowledge_root)
         refresh_index_after_run(store, cache_dir, wiki=wiki_root)
         _purge_undo_area(store, cache_dir)
         return rc
