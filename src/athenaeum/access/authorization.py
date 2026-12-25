@@ -379,8 +379,11 @@ class AccessAuthorizer:
             registry = load_principals(path) if stamp is not None else None
             if stamp is None:
                 problem = "the file is gone"
-        except (PrincipalsError, OSError) as exc:
-            registry, problem = None, str(exc)
+        except Exception as exc:  # noqa: BLE001 - whatever stops the read, nobody resolves
+            # Not only a parse or OS error: a file replaced by a link out of the
+            # knowledge root is refused by the store with its own error. Any
+            # failure must end the old registry, never leave it resolving.
+            registry, problem = None, f"{type(exc).__name__}: {exc}"
         with _PRELOADED_LOCK:
             previous = _PRELOADED.get(str(path))
             _PRELOADED[str(path)] = _Preloaded(registry, stamp, time.monotonic(), as_operator)

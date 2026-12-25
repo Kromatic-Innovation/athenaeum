@@ -1066,3 +1066,64 @@ def test_a_remote_reader_is_not_told_that_the_log_is_why(
     monkeypatch.setattr(authorization, "log_decision", _unwritable)
     error, text = world.call(ALLOWED_SUBJECT, "recall", query="widget")
     assert error and text == NOT_PERMITTED
+
+
+def test_a_registry_replaced_by_a_link_out_of_the_store_resolves_nobody(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from athenaeum.access import authorization
+
+    authz = _preloaded_authorizer(tmp_path, config_with(GRANTS), PRINCIPALS)
+    assert authz.check(_alice(), "read", MAIN).allowed
+    outside = tmp_path / "outside.yaml"
+    outside.write_text(yaml.safe_dump(PRINCIPALS), encoding="utf-8")
+    path = tmp_path / "knowledge" / "principals.yaml"
+    path.unlink()
+    path.symlink_to(outside)
+    monkeypatch.setattr(authorization, "REGISTRY_RECHECK_SECONDS", 0.0)
+    with caplog.at_level("WARNING", logger=authorization.__name__):
+        assert not authz.check(_alice(), "read", MAIN).allowed
+    assert "can no longer be read" in caplog.text
+
+
+def test_any_failure_to_reread_the_registry_resolves_nobody(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.access import authorization, principals
+
+    authz = _preloaded_authorizer(tmp_path, config_with(GRANTS), PRINCIPALS)
+    assert authz.check(_alice(), "read", MAIN).allowed
+    _write_principals(tmp_path, {**PRINCIPALS, "people": PRINCIPALS["people"] + [{"id": "z"}]})
+
+    def boom(_path: Any) -> Any:
+        raise RuntimeError("an error nobody planned for")
+
+    monkeypatch.setattr(principals, "load_principals", boom)
+    monkeypatch.setattr(authorization, "REGISTRY_RECHECK_SECONDS", 0.0)
+    assert not authz.check(_alice(), "read", MAIN).allowed
+
+
+@pytest.mark.parametrize(
+    ("principal", "operator", "same"),
+    [
+        ("person:me", "me", True),
+        ("service:me", "me", True),
+        ("person:me", "person:me", True),
+        ("me", "me", True),
+        # A bare operator matches only the two registry kinds.
+        ("x:me", "me", False),
+        ("group:me", "me", False),
+        ("agent:me", "me", False),
+        # A spelled-out kind is exact.
+        ("service:me", "person:me", False),
+        ("person:me", "service:me", False),
+        ("me", "person:me", False),
+        ("person:me2", "me", False),
+        (None, "me", False),
+        ("", "me", False),
+    ],
+)
+def test_which_principal_an_operator_spelling_names(
+    principal: str | None, operator: str, same: bool
+) -> None:
+    assert access.names_operator(principal, operator) is same
