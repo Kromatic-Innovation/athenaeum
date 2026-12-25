@@ -4203,6 +4203,14 @@ def create_server(
     # ``anyone`` nothing stopped the server from starting at all. The block
     # ends here: a request never inherits it, each tool call runs as its own
     # caller (``_ActingAsRequestPrincipal`` below).
+    #
+    # What is read here does reach callers in one way: the declared class
+    # names (``person``, ``company``, whatever ``types.md`` lists) are written
+    # into the descriptions of the read tools. Over HTTP under a policy those
+    # tools are listed only to a caller who holds ``read`` on some store
+    # (``_ListByCallerRights``), so a caller who reads nothing is not shown
+    # them. A caller who holds ``read`` on another store only does see the
+    # names of this wiki's classes; they are schema names, never page content.
     from athenaeum.request_context import acting_as as _acting_as_operator
 
     def _as_operator(work: Callable[[], None]) -> None:
@@ -6197,9 +6205,11 @@ def create_server(
 
         ``page_path`` and the other ``*_path`` values name the server's own
         directories, which a remote caller has no use for and should not learn.
-        A local caller keeps them.
+        A local caller keeps them, and so does an install with no ``access:``
+        policy, whose answers are left exactly as they were.
         """
-        if not _over_http():
+        caller = _current_caller()
+        if caller is None or not _answers_remote_uniformly(caller):
             return rendered
         try:
             payload = json.loads(rendered)

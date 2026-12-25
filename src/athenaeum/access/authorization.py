@@ -410,7 +410,9 @@ class AccessAuthorizer:
         read again when it changed, so removing or revoking an identity takes
         effect within that time. *as_operator* runs that later read as the
         operator: the entry point passes it, because only an entry point may
-        start work as a system caller.
+        start work as a system caller. Without it the later read runs as
+        whoever is calling then, and a caller who may not read the store makes
+        the registry resolve nobody.
         """
         self._reload(self._principals_path(), as_operator)
 

@@ -93,6 +93,39 @@ What it says:
   `--sensitive-reads off` on the server (the `remote` profile sets it), so no
   sensitive value reaches a remote caller.
 
+To end the remote sign-in, remove its entry from `identities:` or add
+`revoked_at:` with a past time to it. A running server looks at
+`principals.yaml` again at most every five seconds and reads it again when it
+has changed, so the identity stops resolving within that time, with no restart.
+If the file is deleted or no longer parses, nobody resolves until it is fixed,
+and the server log says so. An identity whose `valid_from:` is in the future
+does not resolve yet.
+
+### What the remote sign-in can and cannot do with `write`
+
+`write` lets it add notes with `remember`. It does not let it say how much a
+note should be believed. Whatever `sources` it declares (`user`, `witnessed`, an
+API or a site) is recorded as its declaration and the note ranks as any remote
+note does; `explicit_request`, which exempts a note from your `never` capture
+rules, is ignored. Both need `compile`. This recipe does not give the remote
+sign-in `compile`, on purpose: `compile` lets a caller change pages.
+
+### If you want the remote sign-in to be you
+
+Set `operator:` in the policy to the registry id, written either way:
+
+```yaml
+access:
+  operator: me-remote        # or: person:me-remote
+```
+
+A caller signed in as that registry person is then the install's owner over
+HTTP and holds everything `owner` is granted there, including `compile`. Acts
+(answering a decision queue, changing the policy) are still accepted only from
+the machine that holds the store. With no `operator:` line the owner is the
+local account only, whatever ids the registry uses. `athenaeum doctor` shows who
+the operator resolves to in its `access_operator` row.
+
 What changes locally once the file has an `access:` block, even though you are
 still the only user:
 
@@ -111,6 +144,9 @@ still the only user:
 
 To check it, sign in from the remote client and call `recall`; then call it with a
 second account the registry does not list, which must answer `not-permitted`.
+That is the whole answer a remote caller gets from any tool it may not use: it
+names no location and no path, and it does not say whether the registry lists
+the caller.
 
 ## How today's settings map
 
