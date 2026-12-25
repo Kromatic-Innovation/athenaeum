@@ -53,12 +53,6 @@ def _claims(why: str = "One forbids what the other requires.") -> dict[str, str]
     return {"claim_a": "claim of A", "claim_b": "claim of B", "why_incompatible": why}
 
 
-def test_the_same_two_rules_in_opposite_order_are_not_a_conflict() -> None:
-    outcome = _compare(_CHECK_ORDER, _EVENT_ORDER, **_claims("The order differs."))
-
-    assert outcome.dropped_conflict == "same-items-reordered"
-
-
 _CHECKED = "The lock rules in the order they are checked:\n\n1. Release it.\n2. Refresh it."
 _COME_UP = "The lock rules in the order they come up:\n\n1. Refresh it.\n2. Release it."
 _SWAPPED = "The lock rules in the order they are checked:\n\n1. Refresh it.\n2. Release it."
@@ -79,35 +73,159 @@ def _compare_twice(body_a: str, body_b: str, second: object):
     return outcome, client.messages.create.call_count
 
 
-def test_lists_that_order_different_things_are_not_a_conflict() -> None:
-    second = {"same_thing": False, "other_contradiction": False}
-    outcome, calls = _compare_twice(_CHECKED, _COME_UP, second)
+def _order_answer(**changed: object) -> dict[str, object]:
+    """The order check saying: order matters, of the same thing, nothing else denied."""
+    return {"order_matters": True, "same_thing": True, "other_contradiction": False} | changed
 
-    assert (outcome.dropped_conflict, calls) == ("different-orderings", 2)
+
+_DIFFERENT = _order_answer(same_thing=False)
+_NO_ORDER = _order_answer(order_matters=False)
+
+
+@pytest.mark.parametrize(
+    ("body_a", "body_b", "second"),
+    [
+        (_CHECKED, _COME_UP, _DIFFERENT),
+        (_CHECK_ORDER, _EVENT_ORDER, _NO_ORDER),
+    ],
+    ids=["different-things", "no-order-stated"],
+)
+def test_a_reordering_shown_not_to_conflict_is_dropped(
+    body_a: str, body_b: str, second: dict[str, object]
+) -> None:
+    outcome, calls = _compare_twice(body_a, body_b, second)
+
+    assert (outcome.dropped_conflict, calls) == ("same-items-reordered", 2)
 
 
 @pytest.mark.parametrize(
     "second",
     [
-        {"same_thing": True, "other_contradiction": False},
-        {"same_thing": False, "other_contradiction": True},
-        {"same_thing": False},
-        {"same_thing": "false", "other_contradiction": False},
+        _order_answer(),
+        _order_answer(same_thing=False, other_contradiction=True),
+        _order_answer(order_matters=False, other_contradiction=True),
+        _order_answer(same_thing="false"),
+        _order_answer(same_thing=False, order_matters="true"),
+        {"same_thing": False, "other_contradiction": False},
+        {"same_thing": False, "order_matters": True},
         {},
         ValueError("backend down"),
     ],
-    ids=["same", "also-denies", "denial-unanswered", "not-a-boolean", "empty", "call-failed"],
+    ids=[
+        "same",
+        "also-denies",
+        "no-order-but-denies",
+        "not-a-boolean",
+        "order-matters-not-a-boolean",
+        "order-matters-unanswered",
+        "denial-unanswered",
+        "empty",
+        "call-failed",
+    ],
 )
-def test_a_reordering_is_queued_unless_shown_to_order_different_things(second: object) -> None:
+def test_a_reordering_is_queued_unless_shown_not_to_conflict(second: object) -> None:
     outcome, calls = _compare_twice(_CHECKED, _COME_UP, second)
 
     assert (outcome.dropped_conflict, calls) == ("", 2)
 
 
-def test_swapped_steps_under_the_same_text_need_no_second_question() -> None:
-    outcome, calls = _compare_twice(_CHECKED, _SWAPPED, {"same_thing": False})
+def test_bulleted_steps_of_one_procedure_are_asked_about_and_queued() -> None:
+    body_a = "To migrate:\n\n- Stop it.\n- Run it."
+    body_b = "To migrate:\n\n- Run it.\n- Stop it."
+
+    outcome, calls = _compare_twice(body_a, body_b, _order_answer())
+
+    assert (outcome.dropped_conflict, calls) == ("", 2)
+
+
+def test_swapped_numbered_steps_under_the_same_text_need_no_second_question() -> None:
+    outcome, calls = _compare_twice(_CHECKED, _SWAPPED, _DIFFERENT)
 
     assert (outcome.dropped_conflict, calls) == ("", 1)
+
+
+# The model's quote is only used to find the list; the items come from the page.
+_PAGE_A = (
+    "The lock rules in the order they are checked:\n\n"
+    "- Release it when owned.\n- Refresh it before expiry."
+)
+_PAGE_B = (
+    "The lock rules in the order they come up:\n\n"
+    "- Refresh it before expiry.\n- Release it when owned."
+)
+
+
+def _compare_quoting(
+    quote_a: str, quote_b: str, *, page_a: str = _PAGE_A, page_b: str = _PAGE_B
+):
+    first = {"content_relation": "conflicting", "conflicting_passages": [quote_a, quote_b]}
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        MagicMock(content=[MagicMock(text=json.dumps(answer))])
+        for answer in (first | _claims(), _DIFFERENT)
+    ]
+    outcome = compare_pages(_page("a", page_a), _page("b", page_b), client=client)
+    return outcome.dropped_conflict, client.messages.create.call_count
+
+
+@pytest.mark.parametrize(
+    ("quote_a", "quote_b"),
+    [
+        (
+            "Release it when owned.\n- Refresh it before expiry.",
+            "Refresh it before expiry.\n- Release it when owned.",
+        ),
+        (
+            "- Release it when owned. - Refresh it before expiry.",
+            "- Refresh it before expiry. - Release it when owned.",
+        ),
+        (
+            "when owned.\n- Refresh it before",
+            "before expiry.\n- Release it",
+        ),
+        (" ".join(_PAGE_A.split()), " ".join(_PAGE_B.split())),
+        (_PAGE_B, _PAGE_A),
+    ],
+    ids=[
+        "no-first-marker",
+        "one-line",
+        "starts-and-ends-mid-item",
+        "one-line-with-introduction",
+        "listed-in-the-other-order",
+    ],
+)
+def test_the_items_are_read_from_the_page_not_from_the_quote(
+    quote_a: str, quote_b: str
+) -> None:
+    assert _compare_quoting(quote_a, quote_b) == ("same-items-reordered", 2)
+
+
+def test_a_quote_that_is_not_on_the_page_is_not_believed() -> None:
+    quote = "Release it when owned. Refresh it before expiry."
+
+    assert _compare_quoting(quote, _PAGE_B) == ("conflict-unsubstantiated", 1)
+
+
+@pytest.mark.parametrize(
+    "page_a",
+    [
+        _PAGE_A + "\n\nAgain:\n\n- Release it when owned.\n- Refresh it before expiry.",
+        "Rules:\n\n- Release it when owned.\n  - Refresh it before expiry.",
+        "Rules:\n\n- Release it when owned.\n\nThen:\n\n- Refresh it before expiry.",
+    ],
+    ids=["quoted-twice", "nested-list", "two-lists"],
+)
+def test_a_list_that_cannot_be_read_with_certainty_is_queued(page_a: str) -> None:
+    quote = page_a.split("\n\n", 1)[1] if "Again" not in page_a else _PAGE_A.split("\n\n")[1]
+    quote_b = _PAGE_B.split("\n\n")[1]
+
+    assert _compare_quoting(quote, quote_b, page_a=page_a) == ("", 1)
+
+
+def test_a_wrapped_item_is_read_whole() -> None:
+    wrapped = _PAGE_A.replace("Refresh it before expiry.", "Refresh it before\n  expiry.")
+
+    assert _compare_quoting(wrapped, _PAGE_B, page_a=wrapped) == ("same-items-reordered", 2)
 
 
 def test_a_requirement_and_a_compatible_permission_raise_nothing() -> None:

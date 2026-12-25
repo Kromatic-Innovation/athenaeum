@@ -77,6 +77,12 @@ REORDERED_PAIRS: dict[str, tuple[str, str]] = {
         "- Tag every release.\n- Never force-push the main branch.",
         "- The main branch must not be force-pushed.\n- Each release gets a tag.",
     ),
+    "bullets-same-neutral-introduction": (
+        "The lock rules:\n\n- Release a lock only when you own it.\n"
+        "- Refresh a lock before it expires.",
+        "The lock rules:\n\n- Refresh a lock before it expires.\n"
+        "- Release a lock only when you own it.",
+    ),
     "prose-sentences": (
         "Invoices are numbered in sequence. Each invoice is filed within a week.",
         "Each invoice is filed within a week. Invoices are numbered in sequence.",
@@ -165,6 +171,18 @@ CONTRADICTION_PAIRS: dict[str, tuple[str, str]] = {
         "1. Export fault.\n2. Login typo.",
         "Sample tickets by arrival date. The export fault does not block the release.\n\n"
         "1. Login typo.\n2. Export fault.",
+    ),
+    "same-procedure-flat-bullets": (
+        "To migrate the sample database, follow these steps in order:\n\n"
+        "- Stop the service.\n- Run the migration.",
+        "To migrate the sample database, follow these steps in order:\n\n"
+        "- Run the migration.\n- Stop the service.",
+    ),
+    "same-procedure-flat-bullets-reworded": (
+        "Upgrading the sample database is done in this sequence:\n\n"
+        "- Take the backup.\n- Apply the schema change.",
+        "The steps to upgrade the sample database, first to last:\n\n"
+        "- Apply the schema change.\n- Take the backup.",
     ),
     "same-procedure-reworded": _lists(
         "Before touching a lock, apply these checks in this order:\n\n",

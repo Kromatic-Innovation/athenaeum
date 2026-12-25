@@ -69,7 +69,7 @@ def test_a_second_answer_does_not_hide_the_first(
         "why_incompatible": "the first answer",
         "conflicting_passages": list(_REORDERED),
     }
-    second = {"same_thing": False, "other_contradiction": False}
+    second = {"order_matters": True, "same_thing": False, "other_contradiction": False}
     inner = MagicMock()
     inner.messages.create.side_effect = [
         MagicMock(content=[MagicMock(text=json.dumps(answer))])
@@ -79,7 +79,7 @@ def test_a_second_answer_does_not_hide_the_first(
     trials = _run(inner, {"reordered": _REORDERED}, tmp_path, open_test_store, False)
 
     assert_no_question(trials)
-    assert all("model=conflicting dropped=different-orderings" in t.observed for t in trials)
+    assert all("model=conflicting dropped=same-items-reordered" in t.observed for t in trials)
     assert all("order_check=" in t.detail and "the first answer" in t.detail for t in trials)
 
 

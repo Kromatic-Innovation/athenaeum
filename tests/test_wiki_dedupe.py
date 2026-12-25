@@ -1894,7 +1894,12 @@ def test_only_an_actual_incompatibility_is_queued_as_principled(
         (root / "wiki" / f"{name}.md").write_text(
             f"---\nname: {name}\ntype: concept\n{coords}---\n\n{body}\n", encoding="utf-8"
         )
-    client = _fake_llm_client(_content_payload("conflicting"))
+    # The one fake answer serves both calls: the order check, made only for
+    # the reordered lists, reads its own three fields from it.
+    no_order = {"order_matters": False, "same_thing": False, "other_contradiction": False}
+    client = _fake_llm_client(
+        json.dumps(json.loads(_content_payload("conflicting")) | no_order)
+    )
     with RunLock(root) as lock:
         propose_wiki_page_merges(
             _store(root),
@@ -1905,7 +1910,7 @@ def test_only_an_actual_incompatibility_is_queued_as_principled(
             lock=lock,
         )
 
-    client.messages.create.assert_called_once()
+    assert client.messages.create.call_count == (1 if queued else 2)
     entry = lookup_pair(_store(root), "page-a+page-b")
     assert entry is not None
     assert entry.verdict == ("contradiction" if queued else "distinct")
