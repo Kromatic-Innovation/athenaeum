@@ -14,6 +14,7 @@ from athenaeum.answers import (
     _answer_body,
     _block_source_refs,
     _parse_block,
+    _ratifies_a_field_correction,
     _rewrite_block_as_answered,
     _split_blocks,
     held_reason,
@@ -463,3 +464,18 @@ def test_a_quoted_notice_text_does_not_close_a_question_as_moot(tmp_path: Path) 
 
     assert close_moot_notices(pending) == 0
     assert len(parse_pending_questions(pending)) == 1
+
+
+@pytest.mark.parametrize("quoted", ["**Write-back**: waived", "**Write-back**: folded"])
+def test_a_quoted_stamp_does_not_stop_a_field_correction(quoted: str) -> None:
+    block = (
+        '## [2026-01-02] Entity: "Sample" (from sessions/x.md)\n'
+        "- [x] Apply it?\n\n"
+        "**Conflict type**: field-correction\n"
+        "**Description**: A correction.\n\n"
+        f"ratify\n\n```\n{quoted}\n```\n"
+    )
+
+    assert _ratifies_a_field_correction([block])
+    own = block + "**Write-back**: waived\n"
+    assert not _ratifies_a_field_correction([own])
