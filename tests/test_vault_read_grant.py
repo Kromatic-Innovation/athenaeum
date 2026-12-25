@@ -411,7 +411,9 @@ class TestAuditLog:
         assert (alice, "vault_a", "granted") in by
         assert (alice, "vault_b", "denied") in by
         assert ("anonymous", "vault_a", "denied") in by
-        assert all(set(r) == {"at", "principal", "op", "location", "outcome"} for r in records)
+        # a row made while serving a request also carries its id (athenaeum#4171)
+        fields = {"at", "principal", "op", "location", "outcome"}
+        assert all(set(r) - {"request_id"} == fields for r in records)
         text = served.ledger._path.read_text(encoding="utf-8")
         assert not any(v in text for v in ALL_VALUES)
         # one decision, one ledger: the server's own log carries no vault row

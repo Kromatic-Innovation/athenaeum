@@ -47,10 +47,13 @@ or one outside the corpus). Any other read is logged when the store's
 ``audit_reads`` says so; it defaults to true under an ``access:`` block and to
 false for a single-user install, whose ordinary reads stay unlogged.
 
-On a single-user install the engine's own granted reads that would be logged are
-counted and written as one summary row per location and operation
-(:mod:`athenaeum.storage.ledger_bounds`, athenaeum#4171). Every other decision is
-a row of its own, as before.
+The engine's own granted reads that would be logged are counted and written as
+one summary row per location and operation
+(:mod:`athenaeum.storage.ledger_bounds`, athenaeum#4171): on a single-user
+install, and under an ``access:`` block when the caller is the local owner and
+the store does not write ``audit_reads: true``
+(:meth:`AccessAuthorizer.summarises_own_read`). Every other decision is a row of
+its own.
 
 The module is named ``authorization`` so that its name does not shadow the
 facade function ``athenaeum.access.authorizer``, which lives here.
@@ -939,6 +942,41 @@ class AccessAuthorizer:
                 return value
         return True
 
+    def _rows_asked(self, location: str) -> bool:
+        """Whether the policy asks for a row per read of *location*.
+
+        Only an ``audit_reads: true`` that is written counts: unset records the
+        read, as a count where the read may be counted.
+        """
+        policy = self.policy
+        if not isinstance(policy, Policy):
+            return True
+        return any(
+            block.get("location") == location and block.get("audit_reads") is True
+            for block in policy.stores.values()
+        )
+
+    def summarises_own_read(self, caller: RequestContext, op: str, location: str) -> bool:
+        """Whether *caller*'s granted *op* on *location* may be recorded in a count.
+
+        One answer for both ledgers (athenaeum#4171): the decision log asks it
+        here and the storage facade asks it for ``access_audit``. True only for
+        the engine's own read (:func:`athenaeum.storage.is_own_read`) on a
+        single-user install, or, under a policy, made by the local owner
+        (:func:`_local_owner`) under an ordinary grant on a location that does not
+        ask for rows. A break-glass read and a read with an advisory are rows.
+        """
+        if not self._counts or not is_own_read(caller, op) or OP_RIGHTS.get(op) is not Right.READ:
+            return False
+        if self.single_user:
+            return True
+        resolved = self.resolve_caller(caller)
+        if resolved is None or not _local_owner(resolved) or self._rows_asked(location):
+            return False
+        ctx, _ = self._with_break_glass(resolved.ctx, Right.READ)
+        verdict = decide(ctx, Right.READ, f"loc:{location}")
+        return verdict.allowed and verdict.reason is Reason.GRANTED and not verdict.advisories
+
     def _log(
         self,
         caller: RequestContext,
@@ -987,19 +1025,17 @@ class AccessAuthorizer:
             "channel": channel,
         }
         # athenaeum#4171: the engine's own granted reads are counted, not written one
-        # by one. Single-user only: under an ``access:`` block a caller other than
-        # the local owner is refused when its row cannot be written, which a count
-        # cannot do.
+        # by one. Under an ``access:`` block only the local owner's: it keeps its
+        # answer when a row cannot be written. Anyone else is refused then, which a
+        # count cannot do.
         if (
             op is not None
-            and self._counts
-            and self.single_user
             and decision.allowed
             and right is Right.READ
             and reason is Reason.GRANTED
             and not advisories
             and reason_ref is None
-            and is_own_read(caller, op)
+            and self.summarises_own_read(caller, op, location)
             and countable_read(Segments(self._cache_dir, DEFAULT_CHAIN).id)
             and should_log(
                 right, "granted", vault=vault, sensitive=sensitive, audit_reads=audit_reads

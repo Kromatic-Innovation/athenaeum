@@ -132,6 +132,12 @@ still the only user:
 - **The decision log is kept.** Every write, every act, every refusal and every
   read of a sensitive location is recorded in the access decision log. Ordinary
   reads are recorded too, unless a store sets `audit_reads: false`.
+- **Your own batch reads are counted, not listed.** The reads the command line, a
+  scheduled job and the nightly run make for themselves are written as a count per
+  location and operation. Your remote sign-in, hooks, a local MCP client, every
+  refusal and every write get a row each. To have a row for each of your own
+  reads too, set `access_ledgers: {own_reads: rows}`, or write
+  `audit_reads: true` on a store.
 - **Your own local work does not depend on that log.** If a row cannot be written,
   the owner working from this machine keeps the answer and a warning says so
   once. A remote caller is refused until the log is writable again; run
