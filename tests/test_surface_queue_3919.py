@@ -12,6 +12,7 @@ import pytest
 
 from athenaeum import storage
 from athenaeum.cli import main
+from athenaeum.config_core import StorageConfigError
 from tests.conftest import init_git_repo
 
 _SETTINGS = (
@@ -208,7 +209,11 @@ def test_command_reads_the_storage_settings(
         "storage:\n  adapters:\n    x:\n      backing_store: bogus\n      surface_root: x\n",
         encoding="utf-8",
     )
-    rc = main([*argv, "--path", str(root)])
+    try:
+        rc = main([*argv, "--path", str(root)])
+    except StorageConfigError as exc:  # raised out of main, as for any command
+        assert "bogus" in str(exc)
+        return
     out = capsys.readouterr()
     assert rc != 0
     assert "bogus" in out.out + out.err
