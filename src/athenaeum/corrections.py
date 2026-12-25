@@ -818,12 +818,14 @@ class _LivePage:
 
     ``path`` is ``None`` when nothing may be written; ``reason`` then says why
     where there is more to say than "no match". ``followed`` names both pages
-    when ``path`` is not the page the target named.
+    when ``path`` is not the page the target named. ``named`` is that dead page,
+    set whether or not its pointers led anywhere.
     """
 
     path: Path | None = None
     reason: str | None = None
     followed: str | None = None
+    named: Path | None = None
 
 
 def _dead_page(path: Path, dry_run_pages: DryRunPageOverlay | None) -> tuple[str, str] | None:
@@ -922,18 +924,21 @@ def _follow_dead_page(
 
     walk(start, ())
     head = f"target page {start.name} is {first[0]}"
-    if not cycle and len(live) == 1:
+    # The live pages decide. Several dead pages sharing one bare pointer point
+    # back at each other, so a loop only explains why none was reached.
+    if len(live) == 1:
         (end,) = live
-        return _LivePage(path=end, followed=f"{head}; followed to surviving page {end.name}")
-    through = ", ".join(p.name for p in seen)
-    if cycle:
-        why = f"its pointers form a cycle (pages: {through})"
-    elif live:
+        return _LivePage(
+            path=end, followed=f"{head}; followed to surviving page {end.name}", named=start
+        )
+    if live:
         ends = ", ".join(sorted(p.name for p in live))
         why = f"its pointers end at more than one live page ({ends})"
+    elif cycle:
+        why = f"its pointers form a cycle (pages: {', '.join(p.name for p in seen)})"
     else:
         why = f"its pointer chain ends nowhere ({'; '.join(unresolved)})"
-    return _LivePage(reason=f"{head} and {why}; nothing was written")
+    return _LivePage(reason=f"{head} and {why}; nothing was written", named=start)
 
 
 def _resolve_live_page(
@@ -989,8 +994,9 @@ def _resolve_live_page(
             # why it cannot be a registry handle key. Checked BEFORE the
             # SOURCE_HANDLE_KEYS allowlist below, which it is deliberately
             # not a member of.
-            if not isinstance(value, str) or not value.strip():
-                return _LivePage()
+            # A blank address is looked up as "", for the reason it gives.
+            if not isinstance(value, str):
+                value = ""
             found = _resolve_email_handle(
                 value.strip(),
                 index=index,
@@ -1027,16 +1033,28 @@ def _resolve_live_page(
         # page and the pages folded into it (athenaeum#4196).
         if len(landed_all) > 1:
             ends = {found.path for found in landed_all}
+            if ends == {None}:
+                return landed_all[0]
             if len(ends) != 1 or None in ends:
                 return _LivePage()
         landed = next((f for f in landed_all if f.followed), landed_all[0])
         if landed.path is not None and isinstance(etype, str) and etype.strip():
             guarded = _cross_type_guard(landed.path, etype.strip(), dry_run_pages=dry_run_pages)
             if guarded is None:
-                return _LivePage()
+                return _wrong_type(landed, etype.strip())
         return landed
 
     return _LivePage()
+
+
+def _wrong_type(landed: _LivePage, declared_type: str) -> _LivePage:
+    """The held outcome for *landed*, whose page is not of *declared_type*."""
+    if landed.followed is None:
+        return _LivePage()
+    return _LivePage(
+        reason=f"{landed.followed}, which is not of type {declared_type!r}; nothing was written",
+        named=landed.named,
+    )
 
 
 def _follow_typed(
@@ -1049,7 +1067,7 @@ def _follow_typed(
     """Follow *path*, then apply the cross-type guard to where it landed."""
     landed = _follow_dead_page(path, index=index, dry_run_pages=dry_run_pages)
     if landed.path is not None and _cross_type_guard(landed.path, declared_type) is None:
-        return _LivePage()
+        return _wrong_type(landed, declared_type)
     return landed
 
 
@@ -1206,7 +1224,7 @@ def resolve_target_for_apply(
     if key == EMAIL_HANDLE_KEY:
         # THE CARVE-OUT (issue athenaeum#884). Never creatable, notwithstanding
         # athenaeum#865 — see this function's docstring for why. A non-resolving
-        # email handle always carries its reason, returned above.
+        # email handle's reason is returned above.
         return TargetResolution(kind="unresolvable")
     if key not in SOURCE_HANDLE_KEYS:
         return TargetResolution(kind="unresolvable")
@@ -3572,15 +3590,15 @@ def _withheld_target_uid(
         landed = _follow_dead_page(named, index=index, dry_run_pages=None)
         if landed.followed is None:
             return uid.strip()
-        target = {"uid": uid}
     try:
-        path = resolve_target(
+        found_page = _resolve_live_page(
             target,
             index=index,
             registry_entities=registry_entities,
             store=store,
             config=config,
         )
+        path = found_page.path or found_page.named
         if path is None:
             return None
         meta, _ = parse_frontmatter(_read_text(path))

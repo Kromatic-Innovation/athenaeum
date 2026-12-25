@@ -19,6 +19,7 @@ from athenaeum.supersession import (
     SupersessionDecision,
     enact_supersession,
 )
+from athenaeum.verdicts import page_id_for_path
 from tests.test_corrections_pending_value_ref import VALUE as VAULT_VALUE
 from tests.test_corrections_pending_value_ref import (
     _answer,
@@ -253,6 +254,30 @@ def test_a_bare_slug_pointer_skips_the_page_it_is_on(tmp_path: Path) -> None:
     assert _title(live) == "VP" and _title(dead) is None
 
 
+def test_folded_pages_sharing_a_bare_pointer_reach_the_one_live_page(tmp_path: Path) -> None:
+    wiki = _wiki(tmp_path)
+    one, live, three = (_write(wiki, s) for s in ("u1-jane", "u2-jane", "u3-jane"))
+    _fold(one, "jane")
+    _fold(three, "jane")
+    before = (one.read_bytes(), three.read_bytes())
+
+    assert _ratify(tmp_path, {"uid": "u1"}).corrections_applied == 1
+    assert (one.read_bytes(), three.read_bytes()) == before
+    assert _title(live) == "VP"
+
+
+def test_the_comparator_supersession_id_of_a_long_filename_is_followed(tmp_path: Path) -> None:
+    wiki = _wiki(tmp_path)
+    dead = _write(wiki, DEAD)
+    live = _write(wiki, "u2-" + "a-very-long-page-name-" * 4 + "end")
+    winner_id = page_id_for_path(live)
+    assert winner_id != live.stem
+    _supersede(tmp_path, dead, winner_id)
+
+    assert _ratify(tmp_path, {"uid": "u1"}).corrections_applied == 1
+    assert _title(live) == "VP"
+
+
 def test_a_superseded_by_name_pointer_is_followed(tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
     dead = _write(wiki, DEAD)
@@ -272,6 +297,8 @@ def test_a_survivor_of_another_type_is_held(tmp_path: Path) -> None:
 
     assert _ratify(tmp_path, {"type": "person", "name": DEAD}).held == 1
     assert (dead.read_bytes(), live.read_bytes()) == before
+    reason = _held_reason(tmp_path, {"type": "person", "name": DEAD})
+    assert f"{DEAD}.md" in reason and f"{LIVE}.md" in reason
 
 
 def test_two_blocks_in_one_pass_both_land_on_the_survivor(tmp_path: Path) -> None:
@@ -381,6 +408,42 @@ def test_a_withheld_value_for_a_folded_uid_is_kept_with_the_survivor(tmp_path: P
         )
 
     assert (uid_for("u1"), uid_for("u2"), uid_for("vault-only")) == ("u2", "u2", "vault-only")
+
+
+def test_a_withheld_value_for_a_retired_name_target_keeps_its_uid(tmp_path: Path) -> None:
+    _pair(tmp_path, "retired")
+    store = facade_for(tmp_path, {})
+    index = load_entity_index(store, reader=content_reader_for(tmp_path, {}))
+
+    assert corrections._withheld_target_uid(
+        {"type": "person", "name": DEAD},
+        index=index,
+        registry_entities={},
+        store=store,
+        config={},
+    ) == "u1"
+
+
+def test_a_vault_value_asked_after_the_fold_is_applied_to_the_survivor(tmp_path: Path) -> None:
+    _seed_vault(tmp_path)
+    _write(tmp_path / "wiki", LIVE)
+    (tmp_path / "vault" / "u2.md").write_text(
+        "---\nuid: u2\ncurrent_title: CTO\nfield_sources:\n  current_title: 'api:apollo'\n---\n",
+        encoding="utf-8",
+    )
+    dead = tmp_path / "wiki" / "a.md"
+    _fold(dead, LIVE)
+    before = (dead.read_bytes(), (tmp_path / "vault" / "person-a.md").read_bytes())
+    _batch_file(tmp_path, {"uid": "person-a"})
+    cfg = _vault_config()
+    assert VAULT_VALUE not in _escalate(tmp_path, cfg)
+
+    assert _answer(tmp_path, cfg, "ratify", facade_for(tmp_path, cfg)) == 1
+
+    assert (dead.read_bytes(), (tmp_path / "vault" / "person-a.md").read_bytes()) == before
+    vault, _ = parse_frontmatter((tmp_path / "vault" / "u2.md").read_text(encoding="utf-8"))
+    assert vault["current_title"] == VAULT_VALUE
+    assert not (vault.get("sections") or {}).get("pending_corrections")
 
 
 def test_a_vault_value_asked_before_the_fold_is_applied_to_the_survivor(
