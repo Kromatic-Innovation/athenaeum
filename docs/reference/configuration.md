@@ -2020,6 +2020,24 @@ Precedence: ``ATHENAEUM_LOCK_WARN_STALE_AFTER`` env, then
 and non-numeric values fall through to the default. A value ``<= 0``
 disables the warning entirely (returns ``None``).
 
+### `resolve_maintenance_scan_interval_hours`
+
+- **YAML path:** `librarian.maintenance_scan_interval_hours`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `24.0`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``librarian.maintenance_scan_interval_hours`` (default ``24``).
+
+How often a triggered ``ingest`` tick re-runs each proposal-only
+maintenance scan (name collisions, qualified names, wiki dedup, signal
+mining with its dimension proposals, tier-movement proposals). A tick
+skips a scan that already ran within this many hours, and records the skip
+in the run summary. The nightly ``run`` is not affected: it runs every
+scan. ``0`` or a negative number turns the skip off, so every tick runs
+every scan; a bool or a non-number resolves to the default.
+
 ### `resolve_max_api_calls`
 
 - **YAML path:** `librarian.max_api_calls`
@@ -2552,6 +2570,29 @@ Read ``athenaeum status``'s chars-based page-recompile backlog block
 longer prints the ``Oversized pages (warn/flag)`` line or the
 ``pages_warn`` / ``pages_flag`` keys; the nightly run's
 log warning and ``correct-notes`` still read this knob.
+
+### `resolve_pre_entity_runtime_share`
+
+- **YAML path:** `librarian.pre_entity_runtime_share`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `0.3`
+- **Precedence:** `athenaeum.yaml` > code default
+
+Resolve ``librarian.pre_entity_runtime_share`` (default ``0.3``).
+
+The most of ``max_runtime`` that the phases ahead of the entity tier (the
+shape-rule and field-correction passes) may spend TOGETHER on a run that
+has raw intake waiting, counted from the moment the run deadline starts.
+Their own shares (``librarian.shape_rules.runtime_share``,
+``librarian.corrections.runtime_share``) still apply, but neither can run
+past this limit, so the entity tier always starts with most of the run
+left whatever those shares are set to. A run with no raw intake waiting
+is not held to it.
+
+Only ``0 < share < 1`` is usable; anything else (a bool, a non-number, a
+value outside the range) resolves to the default, because there is no
+setting under which compiling the backlog may be starved.
 
 ### `resolve_preserved_log_adapter`
 
