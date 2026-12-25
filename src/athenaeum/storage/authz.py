@@ -54,7 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
-from athenaeum.request_context import RequestContext
+from athenaeum.request_context import AccessDenied, RequestContext
 from athenaeum.storage.routing import (
     StorageAdapter,
     available_adapters,
@@ -131,17 +131,6 @@ class Decision:
 
 #: :class:`Decision` under the name ``athenaeum.storage`` exports it by (athenaeum#3292).
 AuthzDecision = Decision
-
-
-class AccessDenied(PermissionError):
-    """The authorizer refused an operation; no backend was called."""
-
-    def __init__(self, op: str, location: str, reason: str | None) -> None:
-        detail = f": {reason}" if reason else ""
-        super().__init__(f"{op} refused on location {location!r}{detail}")
-        self.op = op
-        self.location = location
-        self.reason = reason
 
 
 @runtime_checkable
