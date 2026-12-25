@@ -1101,6 +1101,29 @@ Env ``ATHENAEUM_AUTO_SUPERSESSION_ENABLED``
 ``librarian.auto_supersession_enabled`` > default ``False``. No seed in
 ``_DEFAULTS``.
 
+### `resolve_batch_failure_report_after`
+
+- **YAML path:** `librarian.batch_failure_report_after`
+- **Environment variable:** `ATHENAEUM_BATCH_FAILURE_REPORT_AFTER`
+- **CLI flag:** —
+- **Default:** `5`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Failed attempts on one batch before the run reports it.
+
+At that count the run summary names the batch. A batch with that many
+failures about itself, the first at least three days ago, is retired, so its
+files are classified again:
+```
+librarian:
+  batch_failure_report_after: 5
+```
+
+Precedence: ``ATHENAEUM_BATCH_FAILURE_REPORT_AFTER`` env, then
+``librarian.batch_failure_report_after`` yaml, then
+`DEFAULT_BATCH_FAILURE_REPORT_AFTER` (5). ``bool``, non-numeric and
+``<= 0`` values fall through to the default.
+
 ### `resolve_batch_lease_seconds`
 
 - **YAML path:** `librarian.batch_lease_seconds`
