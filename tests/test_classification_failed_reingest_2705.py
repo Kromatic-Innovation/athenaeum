@@ -25,6 +25,7 @@ from athenaeum.answers import (
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import EscalationItem, parse_frontmatter
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 STATEMENT = (
     "Dana Example wrote from dana@example.com about the Q3 pilot.\n"
@@ -71,7 +72,7 @@ def _raise_question(pending: Path, raw: Path) -> str:
             f"text follows so the fact is not lost:\n\n{note.read_text()[:2000]}"
         ),
     )
-    tier4_escalate([item], pending)
+    tier4_escalate([item], pending, store=queue_store(pending))
     (pq,) = parse_pending_questions(pending)
     assert pq.conflict_type == "classification_failed"
     # AC1: the content needed to apply an answer is retained in the record.
