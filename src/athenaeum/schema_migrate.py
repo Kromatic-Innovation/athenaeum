@@ -36,23 +36,15 @@ own factoring rule.
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from athenaeum import schema_migrations, storage
 from athenaeum.ledger_records import count_by_reason
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import _FM_RE, parse_frontmatter
 
 log = logging.getLogger(__name__)
-
-#: Same shape as ``models._FM_RE`` but re-declared rather than imported —
-#: this module needs the MATCH SPAN (to insert lines inside the block
-#: without re-rendering it), which ``parse_frontmatter`` does not return.
-#: Mirrors ``memory_class_backfill.py``'s own re-declaration for the same
-#: reason (see that module's docstring).
-_FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
 
 
 def _is_populated(value: Any) -> bool:
@@ -223,7 +215,7 @@ def build_migrate_report(
             continue
         report.scanned += 1
 
-        match = _FRONTMATTER_RE.match(text)
+        match = _FM_RE.match(text)
         if match is None:
             report.record(PageOutcome(path, None, {}, "no-frontmatter"))
             continue
@@ -257,7 +249,7 @@ def insert_schema_fields(text: str, to_version: int, fields: dict[str, Any]) -> 
     same discipline (issue athenaeum#1628 Plan item 4: "byte-level frontmatter
     insertion").
     """
-    match = _FRONTMATTER_RE.match(text)
+    match = _FM_RE.match(text)
     if match is None:
         return None
     end = match.end(1)

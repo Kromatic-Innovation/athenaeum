@@ -19,6 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum import librarian
+from athenaeum.cli import main as cli_main
 from athenaeum.contact_record_fold import fold_duplicate_record
 from athenaeum.contact_record_repair import ContactRepairPlan, apply_contact_record_repair
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
@@ -44,6 +45,7 @@ from athenaeum.storage import (
 )
 from athenaeum.storage.filestore import StoreKey
 from athenaeum.storage_migrate import NameEmailRenamePlan, apply_name_email_rename
+from athenaeum.tombstone_repair import repair_tombstone_status
 from tests.store_support import root_store, wiki_index, wiki_store
 
 
@@ -397,6 +399,26 @@ class TestEveryWritePathRefuses:
         before = page.read_bytes()
         with pytest.raises(ReadOnlySurfaceError):
             repair_tag_indent(facade_for(kb), apply=True)
+        assert page.read_bytes() == before
+
+    @pytest.mark.parametrize("cli", [False, True], ids=["call", "cli-wiki-root"])
+    def test_stacked_frontmatter_repair(self, kb: Path, cli: bool) -> None:
+        cfg = _config(root="wiki")
+        (kb / "athenaeum.yaml").write_text(json.dumps(cfg), encoding="utf-8")
+        page = kb / "wiki" / "p.md"
+        page.write_text(
+            "---\naliases:\n- x\n---\n---\nuid: a\nname: P\n---", encoding="utf-8"
+        )
+        before = page.read_bytes()
+        # The page is listed once although two adapters are rooted at its folder.
+        assert repair_tombstone_status(facade_for(kb), stacked=True).unstacked == ["p.md"]
+        with pytest.raises(ReadOnlySurfaceError):
+            if cli:
+                argv = ["repair", "--stacked-frontmatter", "--apply"]
+                argv += ["--knowledge-root", str(kb), "--wiki-root", str(kb / "wiki")]
+                cli_main(argv)
+            else:
+                repair_tombstone_status(facade_for(kb), apply=True, stacked=True)
         assert page.read_bytes() == before
 
     def test_fold_target_repair(self, kb: Path) -> None:

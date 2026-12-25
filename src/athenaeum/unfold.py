@@ -101,6 +101,7 @@ issue); this module only ever READS its provenance ledger via
 from __future__ import annotations
 
 import difflib
+import hashlib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -117,6 +118,8 @@ from athenaeum.fold_bodies import (
     restore_page,
 )
 from athenaeum.models import (
+    alias_key,
+    aliases_of,
     is_tombstone,
     parse_frontmatter,
     render_frontmatter,
@@ -126,8 +129,10 @@ from athenaeum.models import (
 from athenaeum.storage import (
     BackendKeyError,
     ConflictError,
+    UndoError,
     dir_view,
     local,
+    read_undo,
 )
 from athenaeum.verdicts import content_hash_for_path
 
@@ -369,9 +374,148 @@ def can_unfold_directly(
     current_hash = content_hash_for_path(canonical_path)
     if current_hash is None:
         return False, "canonical_unreadable"
-    if current_hash != canonical_hash:
+    if current_hash != canonical_hash and _untouched_version(record, canonical_path) is None:
         return False, "canonical_modified_since_fold"
     return True, "fresh"
+
+
+# ---------------------------------------------------------------------------
+# Taking a fold back off the canonical (athenaeum#4151)
+# ---------------------------------------------------------------------------
+
+
+def _unfolded_slugs(record: dict[str, Any], view: Any) -> tuple[set[str], int]:
+    """``(alias keys the live-again sources take back, how many are still folded)``.
+
+    A source takes back its own slug and its own ``aliases:``, except a name a still
+    folded source also carries. A source that cannot be read counts as still folded.
+    """
+    canonical_slug = record.get("canonical_slug")
+    live: set[str] = set()
+    held: set[str] = set()
+    folded = 0
+    for raw in record.get("folded_sources") or []:
+        path = Path(str(raw))
+        if not path.is_absolute():
+            path = view.root / path
+        try:
+            meta, _ = parse_frontmatter(_read_text_versioned(path)[0])
+        except (*_READ_ERRORS, UnicodeDecodeError):
+            folded += 1
+            continue
+        names = {_page_slug(path)} | {alias_key(a) for a in aliases_of(meta)}
+        if is_tombstone(meta) and tombstone_target(meta) == canonical_slug:
+            folded += 1
+            held |= names
+        else:
+            live |= names
+    return live - held, folded
+
+
+def _without_unfolded(
+    aliases: list[str], record: dict[str, Any], unfolded: set[str]
+) -> list[str]:
+    """*aliases* minus those the fold added for a source that is live again."""
+    added = {str(a) for a in record.get("aliases_added") or []}
+    return [a for a in aliases if not (a in added and alias_key(a) in unfolded)]
+
+
+def _with_alias_list(meta: dict[str, object], body: str, aliases: list[str]) -> str:
+    out = dict(meta)
+    if aliases:
+        out["aliases"] = aliases
+    else:
+        out.pop("aliases", None)
+    return render_frontmatter(out) + body
+
+
+def _text_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _untouched_version(record: dict[str, Any], canonical_path: Path) -> str | None:
+    """The canonical's version when nothing but earlier unfolds of this fold changed it.
+
+    Compares the raw text, so a formatting-only edit counts as an edit. The page must be
+    byte for byte what the fold wrote, or the rendering earlier unfolds leave: its alias
+    list exactly theirs, and putting the fold's list back gives the fold's bytes. A
+    record without ``canonical_text_sha256`` predates athenaeum#4151: ``None``.
+    """
+    wanted = record.get("canonical_text_sha256")
+    fold_aliases = record.get("canonical_aliases")
+    if not isinstance(wanted, str) or not isinstance(fold_aliases, list):
+        return None
+    try:
+        text, version = _read_text_versioned(canonical_path)
+    except (*_READ_ERRORS, UnicodeDecodeError):
+        return None
+    if _text_sha256(text) == wanted:
+        return version
+    meta, body = parse_frontmatter(text)
+    unfolded, _ = _unfolded_slugs(record, dir_view(canonical_path.parent))
+    if (
+        aliases_of(meta) != _without_unfolded(fold_aliases, record, unfolded)
+        or render_frontmatter(meta) + body != text
+    ):
+        return None
+    rebuilt = _with_alias_list(meta, body, list(fold_aliases))
+    return version if _text_sha256(rebuilt) == wanted else None
+
+
+def _without_alias_lines(text: str, kept: list[str]) -> str | None:
+    """*text* with only the dropped ``aliases:`` items removed, every other byte as it
+    was; ``None`` when the list is not in the block form this can edit."""
+    lines = text.split("\n")
+    try:
+        head = next(i for i, line in enumerate(lines) if line.rstrip() == "aliases:")
+    except StopIteration:
+        return None
+    end = head + 1
+    while end < len(lines) and lines[end].startswith("- "):
+        end += 1
+    wanted = [f"- {alias}" for alias in kept]
+    items = [line for line in lines[head + 1 : end] if line.rstrip() in wanted]
+    lines[head:end] = [lines[head], *items] if items else []
+    out = "\n".join(lines)
+    return out if aliases_of(parse_frontmatter(out)[0]) == kept else None
+
+
+def _release_canonical(
+    record: dict[str, Any],
+    canonical_path: Path,
+    cache_dir: Path | None,
+    untouched: str | None,
+) -> str | None:
+    """After a direct unfold, take the unfolded page back off the canonical.
+
+    Returns ``"restored"`` when the last folded page was unfolded and the canonical was
+    put back from its pre-image, ``"aliases_removed"`` when only its aliases changed,
+    else ``None``. *untouched* is :func:`_untouched_version` from before the unfold: the
+    pre-image is written only over that version, so no edit is ever overwritten.
+    """
+    if not isinstance(record.get("canonical_aliases"), list):
+        return None
+    view = dir_view(canonical_path.parent)
+    unfolded, still_folded = _unfolded_slugs(record, view)
+    undo_id = record.get("canonical_pre_fold_undo")
+    if not still_folded and isinstance(undo_id, str) and untouched is not None:
+        try:
+            before = read_undo(undo_id, cache_dir=cache_dir)
+            view.pages.put(canonical_path.name, before, expect=untouched)
+            return "restored"
+        except (UndoError, ConflictError):
+            pass  # aged out, or edited just now: only the aliases come off
+
+    def release(text: str) -> str:
+        meta, body = parse_frontmatter(text)
+        current = aliases_of(meta)
+        kept = _without_unfolded(current, record, unfolded)
+        if kept == current:
+            return text
+        edited = _without_alias_lines(text, kept)
+        return edited if edited is not None else _with_alias_list(meta, body, kept)
+
+    return "aliases_removed" if _rewrite_page(view, canonical_path.name, release) else None
 
 
 # ---------------------------------------------------------------------------
@@ -775,6 +919,10 @@ def unfold_page(
     if ok:
         assert record is not None  # narrows for mypy; can_unfold_directly guarantees it
         links_rewritten = record.get("links_rewritten") or []
+        assert canonical_path is not None  # can_unfold_directly checked it
+        # Read while this page is still a tombstone (restoring its body makes it live):
+        # it decides whether the canonical's pre-image may be written back.
+        untouched = _untouched_version(record, canonical_path)
         if is_body_stripped(meta, body):
             # Restore the body first: an aged-out entry refuses here, with nothing changed.
             restore_page(store, str(meta[FOLD_BODY_UNDO_FIELD]), cache_dir)
@@ -789,6 +937,9 @@ def unfold_page(
         }
         if skipped:
             details["links_skipped_ambiguous"] = skipped
+        released = _release_canonical(record, canonical_path, cache_dir, untouched)
+        if released:
+            details["canonical"] = released
         _record_unfold_outcome(cache_dir, direct=True)
         return UnfoldResult(
             action=UNFOLD_DIRECT,

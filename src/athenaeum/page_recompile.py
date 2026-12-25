@@ -78,7 +78,7 @@ from athenaeum.footnote_markers import (
     INLINE_MARKER_RE,
     parse_footnote_definitions,
 )
-from athenaeum.models import parse_frontmatter, validity_bound_str
+from athenaeum.models import _FM_RE, parse_frontmatter, validity_bound_str
 from athenaeum.page_relations import is_inactive_relation_target
 from athenaeum.storage import AccessDenied, dir_view
 
@@ -96,20 +96,6 @@ NEEDS_SPLIT_KEY = "needs_split"
 # ---------------------------------------------------------------------------
 # AC1 / AC2 / AC3: candidate scan.
 # ---------------------------------------------------------------------------
-
-#: Same frontmatter-fence SHAPE `models._FM_RE` matches, duplicated here
-#: deliberately as a narrow, LOCAL positive-signal check rather than
-#: reaching into that private regex. `models.parse_frontmatter` fails OPEN
-#: on a `yaml.YAMLError` -- returns `({}, text)`, the SAME shape it returns
-#: for "no frontmatter at all" and for a genuinely empty frontmatter block
-#: (own docstring: "every caller's existing `except yaml.YAMLError`
-#: handling is unchanged") -- so a caller cannot tell "unparseable" apart
-#: from "absent"/"empty" just by looking at the collapsed `({}, text)`
-#: result. `models.py` exposes no public primitive that makes this
-#: distinction (checked: `is_tombstone`, `parse_superseded_by`, etc. all
-#: operate on an already-parsed `meta` dict), so this module keeps its own
-#: check instead of guessing.
-_FRONTMATTER_BLOCK_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
 
 
 def _frontmatter_block_is_malformed(text: str) -> bool:
@@ -131,7 +117,7 @@ def _frontmatter_block_is_malformed(text: str) -> bool:
     see :func:`find_recompile_candidates`'s own comment for where that
     case is deliberately routed instead.
     """
-    match = _FRONTMATTER_BLOCK_RE.match(text)
+    match = _FM_RE.match(text)
     if match is None:
         return False
     try:
