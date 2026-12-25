@@ -281,7 +281,7 @@ def _build_record(fpath: Path, key: bytes) -> _CachedRecord:
     discipline :func:`athenaeum.pii.identifiers_on_record` callers rely on.
     """
     meta = pii.read_bounce_record(fpath)
-    uid = str(meta.get("uid", "")).strip() or None
+    uid = pii._normalize_frontmatter_uid(meta.get("uid")) or None
     digests: list[str] = []
     seen: set[str] = set()
     for identifier in pii.identifiers_on_record(meta):

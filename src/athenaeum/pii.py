@@ -3086,7 +3086,7 @@ class ExcludedRecordIndex:
     def _record_keys(meta: dict[str, Any]) -> list[tuple[bool, str]]:
         """``(is_uid_key, key)`` for every key a record with *meta* is indexed under."""
         keys: list[tuple[bool, str]] = []
-        uid = str(meta.get("uid", "")).strip()
+        uid = _normalize_frontmatter_uid(meta.get("uid"))
         if uid:
             keys.append((True, uid))
         for identifier in identifiers_on_record(meta):

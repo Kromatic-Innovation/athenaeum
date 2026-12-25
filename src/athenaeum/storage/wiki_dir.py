@@ -1161,13 +1161,13 @@ def _rekeyed(metas: Sequence[Meta], namespace: str, strip: int = 0) -> list[Meta
 
 
 #: The memory of the scan in progress: who has been answered about which location.
-_SCAN_CHECKS: ContextVar[dict[tuple[Any, int, str], Any] | None] = ContextVar(
+_SCAN_CHECKS: ContextVar[dict[tuple[Any, str, int, str], Any] | None] = ContextVar(
     "athenaeum_scan_checks", default=None
 )
 
 
 @contextmanager
-def scan_checks(memo: dict[tuple[Any, int, str], Any]) -> Iterator[None]:
+def scan_checks(memo: dict[tuple[Any, str, int, str], Any]) -> Iterator[None]:
     """Reads inside the block are part of one scan of many records.
 
     A scan keeps one *memo* and enters this around each of its reads, so each location
@@ -1475,8 +1475,8 @@ class DirView:
         external roots let a symlinked directory be followed, the view's own directory.
         Facades reopened to answer are appended to *alive* (see :meth:`_owners`).
 
-        Inside :func:`scan_checks` a location that has already answered this caller is
-        not asked again.
+        Inside :func:`scan_checks` a location that has already answered this caller for
+        this operation is not asked again.
         """
         root = os.fspath(self._root)
         what = f"{name!r} under {root!r}" if name else f"a directory view over {root!r}"
@@ -1514,7 +1514,7 @@ class DirView:
         once = _SCAN_CHECKS.get()
         for key in sorted(asked):
             store, location = asked[key]
-            mark = (current_caller(), *key)
+            mark = (current_caller(), op, *key)
             checked = None if once is None else once.get(mark)
             if checked is None:
                 checked = store._view_gate(op, location.name)  # one refusal refuses the call

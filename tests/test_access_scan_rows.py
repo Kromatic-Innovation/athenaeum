@@ -31,6 +31,7 @@ from tests.test_access_own_reads_policy_4171 import (
     _store,
 )
 from tests.test_mcp_oauth_resource_server import ALLOWED_SUBJECT, _FakeIssuer
+from tests.test_mcp_oauth_resource_server import ISSUER as _ISSUER
 from tests.test_mcp_oauth_resource_server import (
     _no_ambient_serve_auth_env as _env_fixture,
 )
@@ -267,3 +268,34 @@ def test_a_refusal_is_not_remembered(tmp_path: Path) -> None:
 
     assert store is not None
     assert [r["outcome"] for r in _audit(tmp_path)] == ["denied", "denied"]
+
+
+def test_a_check_for_one_operation_does_not_answer_for_another(tmp_path: Path) -> None:
+    config = _config()
+    config["access"]["roles"]["remote"] = ["read"]
+    config["access"]["grants"].append(
+        {"to": "person:me-remote", "role": "remote", "on": [EXCLUDED]}
+    )
+    store = _store(tmp_path, config)
+    records = _records(tmp_path)
+    remote = access.context.http((_ISSUER, ALLOWED_SUBJECT), "client", request_id="r1")
+    once: dict[Any, Any] = {}
+    with acting_as(remote):
+        with scan_checks(once):
+            dir_view(records).pages.read("a.md")
+        with scan_checks(once), pytest.raises(AccessDenied):
+            dir_view(records).pages.put("a.md", b"changed")
+
+    assert store is not None
+    assert [r["outcome"] for r in _audit(tmp_path)] == ["granted", "denied"]
+    assert (records / "a.md").read_bytes() != b"changed"
+
+
+def test_a_record_with_no_uid_value_is_not_indexed_as_the_word_none(tmp_path: Path) -> None:
+    records = tmp_path / "records"
+    records.mkdir()
+    (records / "a.md").write_text("---\nuid:\nemails:\n  - a@example.org\n---\n", encoding="utf-8")
+
+    assert pii.ExcludedRecordIndex(records).by_uid("None") is None
+    assert pii.resolve_contact_record_for_uid(records, "None") is None
+
