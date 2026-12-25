@@ -507,6 +507,37 @@ class DecisionAnswer:
         return self.channel.get("host", "")
 
 
+def _agent_of(answer: DecisionAnswer) -> str:
+    """The id of the agent that answered, or ``""`` (athenaeum#4194)."""
+    if answer.answerer_kind != ANSWERER_AGENT:
+        return ""
+    return answer.answerer.get("id", "")
+
+
+def _unidentified(answer: DecisionAnswer) -> bool:
+    """Whether an answerer is recorded and is neither a person nor an agent.
+
+    No answerer at all is the operator's own answer.
+    """
+    return bool(answer.answerer) and answer.answerer_kind == ANSWERER_UNKNOWN
+
+
+def _batch_authority(answer: DecisionAnswer) -> str:
+    """``authority_basis`` for a coordinate answer's verdict."""
+    who = "agent" if _agent_of(answer) else "unknown" if _unidentified(answer) else "human"
+    return f"{who}-batch:{answer.decision_id}"
+
+
+def _batch_decided_by(answer: DecisionAnswer) -> str:
+    """``decided_by`` for a coordinate answer's verdict (athenaeum#4194)."""
+    from athenaeum.comparator import DECIDED_BY
+
+    agent = _agent_of(answer)
+    if _unidentified(answer):
+        return f"unknown:{answer.answerer.get('id', '')}"
+    return f"agent:{agent}" if agent else DECIDED_BY
+
+
 def _decided_by(answer: DecisionAnswer, fallback: str) -> str:
     """The ``decided_by`` stamp for an applied answer.
 
@@ -554,6 +585,8 @@ class DecisionAnswerOutcome:
     #: this same ``decision_id`` and was applied in this file's place.
     #: Empty for every other outcome.
     superseded_by: str = ""
+    #: Already reported when the question was put again: not reported again.
+    quiet: bool = False
     #: Issue athenaeum#2530: the evidence strength the answer was applied
     #: with (see :attr:`DecisionAnswer.evidence_strength`). Set on every
     #: outcome that reached the preflight; empty otherwise.
@@ -923,7 +956,7 @@ class LiveQueue:
     def _view(self, with_proposal: bool) -> dict[tuple[str, str], dict[str, Any]]:
         if with_proposal not in self._views:
             from athenaeum.config import resolve_decisions_max_sources_per_merge
-            from athenaeum.decision_framing import answerable_as
+            from athenaeum.decision_framing import STATE_HELD, answerable_as
             from athenaeum.decisions import collect_unframed_decisions
 
             items = collect_unframed_decisions(
@@ -931,11 +964,15 @@ class LiveQueue:
                 location=self._location,
                 with_proposal=with_proposal,
                 max_sources_per_merge=resolve_decisions_max_sources_per_merge(self._config),
+                include_held=True,
             )
             view: dict[tuple[str, str], dict[str, Any]] = {}
             for item in items:
                 applier = answerable_as(str(item.get("type") or ""))
                 item_id = item.get("id")
+                # A held fold's merge proposal is still open; a held question is not.
+                if item.get("state") == STATE_HELD and item.get("type") != "merge":
+                    continue
                 if applier is not None and isinstance(item_id, str):
                     view[(applier, item_id)] = item
             self._views[with_proposal] = view
@@ -1181,6 +1218,19 @@ def _decision_is_open(
     return True
 
 
+def answer_file_names(store: StorageFacade, decision_id: str) -> list[str]:
+    """The names of the answer files on disk for *decision_id*."""
+    names = []
+    for path in _answer_md_files(store) if _answers_present(store) else []:
+        try:
+            answer = _load_decision_answer(path)
+        except MalformedDecisionAnswer:
+            continue
+        if answer is not None and answer.decision_id == decision_id:
+            names.append(path.name)
+    return names
+
+
 def scan_unapplied_answers(
     store: StorageFacade,
     *,
@@ -1253,6 +1303,19 @@ def scan_unapplied_answers(
             return False
         return False
 
+    from athenaeum.answers import answer_predates_reopening, parse_pending_questions
+
+    pending_path = wiki_dir / "_pending_questions.md"
+    reopened = (
+        {
+            pq.id: pq
+            for pq in parse_pending_questions(pending_path)
+            if pq.reopened_at and not pq.answered
+        }
+        if _file_present(pending_path)
+        else {}
+    )
+
     out: list[UnappliedAnswerRecord] = []
     for path in _answer_md_files(store):
         try:
@@ -1266,6 +1329,9 @@ def scan_unapplied_answers(
                 continue
         elif not _matches_page(answer):
             continue
+        asked = reopened.get(answer.decision_id)
+        if asked and answer_predates_reopening(asked, path.name, answer.resolved_at):
+            continue  # never applied: the question was put again after it
         if not _decision_is_open(
             store, answer.decision_type, answer.decision_id, location=location
         ):
@@ -1524,7 +1590,12 @@ def _apply_question_answer(
     *store* is the store whose wiki holds *pending_path* (athenaeum#3919); the
     short-name applier reads and renames pages through it.
     """
-    from athenaeum.answers import parse_pending_questions, resolve_by_id
+    from athenaeum.answers import (
+        answer_predates_reopening,
+        note_refused_answer,
+        parse_pending_questions,
+        resolve_by_id,
+    )
     from athenaeum.decision_framing import match_widen_candidate, widen_candidates
 
     # Issue athenaeum#2115: a widen question has a closed answer set; free
@@ -1535,6 +1606,20 @@ def _apply_question_answer(
         for pq in parse_pending_questions(pending_path):
             if pq.id != answer.decision_id or pq.answered:
                 continue
+            if answer_predates_reopening(pq, answer.path.name, answer.resolved_at):
+                if answer.path.name not in pq.refused_answers:
+                    note_refused_answer(pending_path, pq.id, answer.path.name)
+                return DecisionAnswerOutcome(
+                    path=answer.path,
+                    decision_id=answer.decision_id,
+                    decision_type=answer.decision_type,
+                    applied=False,
+                    error_code="superseded",
+                    message=(
+                        "given before the question was put again; answer it again"
+                    ),
+                    quiet=answer.path.name in pq.refused_answers,
+                )
             matched_pq = pq
             candidates = widen_candidates(pq.description)
             if candidates and match_widen_candidate(answer.verdict, candidates) is None:
@@ -1560,7 +1645,13 @@ def _apply_question_answer(
     if matched_pq is not None and matched_pq.conflict_type == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
         return _apply_short_name_escalated_answer(pending_path, matched_pq, answer, store=store)
 
-    result = resolve_by_id(pending_path, answer.decision_id, answer.verdict)
+    result = resolve_by_id(
+        pending_path,
+        answer.decision_id,
+        answer.verdict,
+        agent=_agent_of(answer),
+        unidentified=_unidentified(answer),
+    )
     if result["ok"]:
         return DecisionAnswerOutcome(
             path=answer.path,
@@ -1664,7 +1755,9 @@ def _apply_short_name_escalated_answer(
         dismissal = "dismissed (out of scope); no page attached"
         if answer.note.strip():
             dismissal += f": {answer.note.strip()}"
-        result = resolve_by_id(pending_path, answer.decision_id, dismissal)
+        result = resolve_by_id(
+            pending_path, answer.decision_id, dismissal, agent=_agent_of(answer)
+        )
         return DecisionAnswerOutcome(
             path=answer.path,
             decision_id=answer.decision_id,
@@ -1722,7 +1815,7 @@ def _apply_short_name_escalated_answer(
     note = f"attached to page uid={target_uid}"
     if new_name:
         note += f"; page renamed to {new_name!r}"
-    result = resolve_by_id(pending_path, answer.decision_id, note)
+    result = resolve_by_id(pending_path, answer.decision_id, note, agent=_agent_of(answer))
     if result["ok"]:
         return DecisionAnswerOutcome(
             path=answer.path,
@@ -3461,7 +3554,9 @@ def _apply_coordinate_answer(
         dismissal = "dismissed (out of scope); no coordinate written"
         if answer.note.strip():
             dismissal += f": {answer.note.strip()}"
-        dismissed = resolve_by_id(pending_path, answer.decision_id, dismissal)
+        dismissed = resolve_by_id(
+            pending_path, answer.decision_id, dismissal, agent=_agent_of(answer)
+        )
         if not dismissed.get("ok"):
             return _refuse(
                 dismissed.get("error_code") or "resolve_failed",
@@ -3622,7 +3717,8 @@ def _apply_coordinate_answer(
                 ),
                 registry=registry,
                 lock=lock,
-                authority_basis=f"human-batch:{answer.decision_id}",
+                authority_basis=_batch_authority(answer),
+                decided_by=_batch_decided_by(answer),
                 coord_origins={
                     dim_name: answer.decision_id
                     for dim_name in dims_for_pair
@@ -3666,7 +3762,8 @@ def _apply_coordinate_answer(
             client=None,
             config=config,
             lock=lock,
-            authority_basis=f"human-batch:{answer.decision_id}",
+            authority_basis=_batch_authority(answer),
+                decided_by=_batch_decided_by(answer),
             coord_origins=pair_coord_origins,
             # Issue athenaeum#1993: Gate 1's ``subject`` (IDENTITY-kind)
             # comparator refuses to separate on anything but ratified
@@ -3699,6 +3796,7 @@ def _apply_coordinate_answer(
         pending_path,
         answer.decision_id,
         f"Coordinate(s) recorded. Re-compare: {answer_summary}",
+        agent=_agent_of(answer),
     )
     if not resolve_result.get("ok"):
         return _refuse(
@@ -4631,6 +4729,8 @@ def apply_decision_answers(
             live=live,
         )
 
+        if outcome.quiet:
+            continue
         report.outcomes.append(outcome)
         if outcome.applied:
             live.invalidate()

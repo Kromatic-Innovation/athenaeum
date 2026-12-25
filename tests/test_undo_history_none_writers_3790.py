@@ -29,7 +29,7 @@ from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage.facade import StorageFacade, open_store
 from athenaeum.storage.undo import read_undo, restore_undo
 from tests.storage.facade_support import _store_locations  # noqa: F401
-from tests.store_support import wiki_index
+from tests.store_support import queue_store, wiki_index
 
 CONFIG: dict[str, Any] = {"storage": {"history": "none"}}
 
@@ -180,7 +180,7 @@ def test_resolve_merge_fold_without_git_files_undo(tmp_path: Path) -> None:
     src, old_src = _page(wiki, "old-a.md", "---\nname: Old A\ntype: concept\n---\na body\n")
     merges = wiki / "_pending_merges.md"
     write_pending_merge(
-        merges,
+        merges, store=queue_store(merges),
         merge_target_name="Canonical",
         sources=[str(src)],
         rationale="r",

@@ -162,6 +162,8 @@ the caller that wires it into a pipeline phase.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
 from dataclasses import dataclass, field, replace
@@ -188,6 +190,11 @@ from athenaeum.dimensions import (
 )
 from athenaeum.dimensions import compare_dimension as _compare_dimension
 from athenaeum.json_utils import extract_json_object
+from athenaeum.merge_drop_guard import (
+    AUDIT_BOOKKEEPING_KEYS,
+    FOLD_CARRIED_KEYS,
+    PAGE_TIMESTAMP_KEYS,
+)
 from athenaeum.models import (
     ConflictType,
     TokenUsage,
@@ -197,6 +204,7 @@ from athenaeum.models import (
     parse_refines,
     parse_supersedes,
     render_frontmatter,
+    slugify,
 )
 from athenaeum.pii import is_pii_flagged
 from athenaeum.prompt_safety import fence_untrusted
@@ -296,6 +304,10 @@ DECIDED_BY = "comparator"
 #: every ``v1.gate*`` branch, so a comparator change never re-opens a human ruling;
 #: a change to either page does (:func:`_is_outdated_human_ruling`).
 HUMAN_RULING_VERSION = "human"
+#: The same for a verdict an agent ruled (athenaeum#4194): it lapses like a
+#: human ruling, and is never recorded as one.
+AGENT_RULING_VERSION = "agent"
+_RULING_VERSIONS = (HUMAN_RULING_VERSION, AGENT_RULING_VERSION)
 
 
 # ---------------------------------------------------------------------------
@@ -1542,19 +1554,92 @@ _ENGINE_EDITED_KEYS = frozenset(
 )
 
 
-def _ruling_hash(page: ComparatorPage) -> str:
+def ruling_hash(page: ComparatorPage) -> str:
+    """Hash of *page* as a ruling judges it: without the keys the engine edits."""
     meta, body = parse_frontmatter(page.text)
     kept = {k: v for k, v in (meta or {}).items() if k not in _ENGINE_EDITED_KEYS}
     return content_hash(render_frontmatter(kept) + body)
+
+
+#: Frontmatter a question is not about: the engine's own edits, bookkeeping,
+#: provenance and timestamps, and what a fold of another page adds. ``status``
+#: is handled apart, as a person sets it too.
+_NOT_ASKED_ABOUT_KEYS = (
+    (_ENGINE_EDITED_KEYS - {"status"})
+    | AUDIT_BOOKKEEPING_KEYS
+    | PAGE_TIMESTAMP_KEYS
+    | FOLD_CARRIED_KEYS
+    | {"merged_from", "merged_from_sources", "needs_split", "retraction_cascade"}
+    | {"access", "sources", "field_sources", "related", "supersedes"}
+)
+_ASKED_LINK_RE = re.compile(r"\[\[([^\[\]|\n]+?)(\|[^\[\]\n]*)?\]\]")
+
+
+def _string_keyed(value: Any) -> Any:
+    """*value* with every mapping key a string, so it sorts and serialises.
+
+    YAML keys can be numbers, booleans or dates beside strings. A non-string key
+    is tagged with its type, so ``1`` and ``"1"`` stay different.
+    """
+    if isinstance(value, dict):
+        return {
+            k if isinstance(k, str) else f"\x00{type(k).__name__}:{k!r}": _string_keyed(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_string_keyed(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((_string_keyed(v) for v in value), key=repr)
+    return value
+
+
+def asked_fingerprint(page: ComparatorPage) -> str:
+    """What a question about *page* is about, as ``<hash>[:<link>,<link>...]``.
+
+    The frontmatter that carries meaning and the body, whatever its spacing.
+    Link targets are left out of the hash and listed, so a caller can accept one
+    that a fold has since renamed (athenaeum#4194).
+    """
+    try:
+        return _asked_fingerprint(page)
+    except Exception:  # one page must never abort a pass
+        # The whole text: any change then asks again.
+        log.warning("comparator: could not fingerprint page %s", page.id, exc_info=True)
+        return hashlib.sha256(page.text.encode("utf-8")).hexdigest()
+
+
+def _asked_fingerprint(page: ComparatorPage) -> str:
+    meta, body = parse_frontmatter(page.text)
+    kept = {
+        k: v
+        for k, v in (meta or {}).items()
+        if k not in _NOT_ASKED_ABOUT_KEYS
+        # An added empty key says nothing.
+        and v not in (None, "", [], {})
+        and not (k == "status" and v == "contradiction-flagged")
+    }
+    links: list[str] = []
+
+    def _mask(match: "re.Match[str]") -> str:
+        target = slugify(match.group(1).strip())
+        if not target:
+            return match.group(0)
+        links.append(target)
+        return f"[[{match.group(2) or ''}]]"
+
+    text = json.dumps(_string_keyed(kept), sort_keys=True, default=str)
+    text += "\n" + " ".join(body.split())
+    digest = content_hash(_ASKED_LINK_RE.sub(_mask, text))
+    return f"{digest}:{','.join(links)}" if links else digest
 
 
 def _is_outdated_human_ruling(entry: Any, page_a: ComparatorPage, page_b: ComparatorPage) -> bool:
     """True for an operator's ruling on a pair one of whose pages has since changed."""
     return bool(
         entry is not None
-        and entry.basis.comparator_version == HUMAN_RULING_VERSION
+        and entry.basis.comparator_version in _RULING_VERSIONS
         and sorted(entry.basis.content_hashes, key=str)
-        != sorted((_ruling_hash(page_a), _ruling_hash(page_b)), key=str)
+        != sorted((ruling_hash(page_a), ruling_hash(page_b)), key=str)
     )
 
 
@@ -1744,9 +1829,9 @@ def ledger_outcome(
     entry for a pair wins (:func:`athenaeum.verdicts.lookup_pair`).
     """
     assert outcome.verdict is not None
-    ruled = outcome.comparator_version == HUMAN_RULING_VERSION
+    ruled = outcome.comparator_version in _RULING_VERSIONS
     hashes: list[str | None] = [
-        _ruling_hash(page) if ruled else content_hash(page.body) for page in (page_a, page_b)
+        ruling_hash(page) if ruled else content_hash(page.body) for page in (page_a, page_b)
     ]
     basis = Basis(
         content_hashes=hashes,
@@ -1799,6 +1884,7 @@ def record_comparison(
     may_reopen_changed: bool = True,
     may_retry_unshown: bool = True,
     index: LedgerIndex | None = None,
+    decided_by: str = DECIDED_BY,
     location: str | None = None,
 ) -> dict[str, Any]:
     """Compare *page_a*/*page_b*, memoized via the ledger, and append the
@@ -1999,6 +2085,7 @@ def record_comparison(
         registry_epoch=registry_epoch,
         tree_epoch=tree_epoch,
         coord_origins=coord_origins,
+        decided_by=decided_by,
         location=location,
     )
     return {

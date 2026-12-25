@@ -194,7 +194,6 @@ from athenaeum.models import (
     AutoMemoryFile,
     ContentReader,
     TokenUsage,
-    is_retired,
     is_tombstone,
     parse_frontmatter,
     parse_merge_rejected_with,
@@ -215,6 +214,7 @@ from athenaeum.storage import (
     local,
 )
 from athenaeum.store_boundary import locator_for, same_surface, surface_name_of
+from athenaeum.tombstone_sources import tombstoned_sources
 from athenaeum.vecmath import cosine, mean_pool
 from athenaeum.verdict_effects import (
     CONFLICT_DROPPED_ACTION,
@@ -535,9 +535,9 @@ def discover_wiki_dedupe_candidates(
         page_type = str(meta.get("type") or "")
         if page_type not in DEDUPE_CANDIDATE_TYPES:
             continue
-        # athenaeum#3560: a reversibly retired page is out of scope for every
-        # comparator pass, whatever its type.
-        if is_retired(meta):
+        # athenaeum#3560, athenaeum#4193: a tombstone (retired, or folded into
+        # another page) is out of scope for every comparator pass.
+        if is_tombstone(meta):
             continue
         # athenaeum#429: honor the storage-adapter corpus policy — a class routed to a
         # non-merge-eligible surface is dropped (fail-closed). No-op by default
@@ -1455,6 +1455,8 @@ def propose_wiki_page_merges(
     unshown_first_tries: set[str] = set()  # their second try is a later pass's
     stop_reason = STOP_REASON_COMPLETED
 
+    t1_rescreen_pending = False
+
     def _publish_stop() -> None:
         """Issue athenaeum#2132 (AC2): hand the caller this pass's exit reason
         and what it left behind. Called from the ``finally`` below (and the
@@ -1463,6 +1465,8 @@ def propose_wiki_page_merges(
         if out_stop is None:
             return
         out_stop["reason"] = stop_reason
+        if t1_rescreen_pending:  # athenaeum#4193
+            out_stop["t1_rescreen_pending"] = True
         out_stop["pairs_examined"] = pairs_examined
         out_stop["pairs_remaining"] = max(total_pairs - pairs_examined, 0)
         if conflicts_dropped:
@@ -1622,9 +1626,12 @@ def propose_wiki_page_merges(
     t1_screen: ClusterScreenContext | None = None
     t1_manifest: Any = None
     t1_known_rejects: set[str] = set()
+    t1_old_rejects: set[str] = set()
     if resolve_reasoning_tier_auditing_enabled(resolved_config):
         from athenaeum.reasoning_tiers import (
+            T1_SCREEN_VERSION,
             T1_TIER_NAME,
+            answers_current_screen,
             load_authority_manifest_for_pipeline,
             read_reasoning_tier_decisions,
         )
@@ -1639,16 +1646,26 @@ def propose_wiki_page_merges(
             client=None,
             dry_run=dry_run,
         )
-        t1_manifest = load_authority_manifest_for_pipeline(store)
+        t1_manifest = load_authority_manifest_for_pipeline(store, config=resolved_config)
         # A pair T1 already rejected stays a ledgered ``duplicate`` with no
         # fold evidence, so it would look "fresh and unenacted" on every run
         # and re-spend a Gate 2 redo plus a T1 call each time. The decision
         # log is the memo: skip the redo for a pair it already rejected.
+        t1_log = read_reasoning_tier_decisions(wiki, tier=T1_TIER_NAME)
+        # athenaeum#4193: a reject made under earlier rules is screened again,
+        # and stands until that screen answers.
+        t1_answered = {
+            str(r.get("proposal_id")) for r in t1_log if answers_current_screen(r)
+        }
         t1_known_rejects = {
             str(r.get("proposal_id"))
-            for r in read_reasoning_tier_decisions(wiki, tier=T1_TIER_NAME)
+            for r in t1_log
             if r.get("decision") == "reject"
+            and r.get("screen_version") == T1_SCREEN_VERSION
         }
+        t1_old_rejects = {
+            str(r.get("proposal_id")) for r in t1_log if r.get("decision") == "reject"
+        } - t1_answered
 
     results: list[dict[str, Any]] = []
 
@@ -2112,12 +2129,32 @@ def propose_wiki_page_merges(
                             type(exc).__name__,
                             exc,
                         )
+                if (
+                    t1_screen is not None
+                    and not t1_rejected
+                    and fresh_unenacted_duplicate
+                    and t1_pair_proposal_id(sources, t1_target) in t1_old_rejects
+                    and not any(
+                        answers_current_screen(r)
+                        and str(r.get("proposal_id"))
+                        == t1_pair_proposal_id(sources, t1_target)
+                        for r in read_reasoning_tier_decisions(wiki, tier=T1_TIER_NAME)
+                    )
+                ):
+                    # No answer (a failed call, the spend ceiling): keep the old
+                    # reject and screen again on a later run.
+                    t1_rescreen_pending = True
+                    continue
                 if t1_rejected:
                     results.append(
                         {
                             "pair": record["pair"],
                             "verdict": record["verdict"],
-                            "action": "t1-rejected",
+                            # athenaeum#4193: a page folded since discovery is
+                            # dropped by the screen before any model call.
+                            "action": "tombstone-dropped"
+                            if tombstoned_sources(sources)
+                            else "t1-rejected",
                             "confidence": pair_confidence,
                             "sources": sources,
                         }

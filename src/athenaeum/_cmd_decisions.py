@@ -15,7 +15,7 @@ decision type is added.
 
 Three modes mirror ``questions`` / ``merges``:
 
-- ``list``   all pending decisions, oldest first (optionally ``--limit``,
+- ``list``   all pending decisions, oldest first, held answers last (optionally ``--limit``,
                ``--with-proposal``, ``--json``)
 - ``next``   the OLDEST pending decision (one block)
 - ``count``  ``N decisions pending (Q questions, M merges; oldest Xd)``
@@ -85,6 +85,8 @@ def _format_block(decision: dict) -> str:
         f"  id: {decision['id']}",
         f"  question: {decision['summary']}",
     ]
+    if decision.get("hold_reason"):
+        lines.append(f"  held: {decision.get('hold_reason') or ''}")
     payload = decision.get("payload", {})
     if decision["type"] == "merge":
         for src in payload.get("sources", []):
@@ -735,6 +737,8 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
         include_sensitive=bool(getattr(args, "include_sensitive", False)),
+        # athenaeum#4195: only the listing shows held answers.
+        include_held=sub == "list",
     )
 
     if sub == "count":
@@ -1288,7 +1292,7 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
                 ),
             )
 
-    list_p = d_sub.add_parser("list", help="List all pending decisions, oldest first.")
+    list_p = d_sub.add_parser("list", help="List pending decisions, oldest first; held ones last.")
     _add_common(list_p, with_proposal=True)
     list_p.add_argument(
         "--limit",

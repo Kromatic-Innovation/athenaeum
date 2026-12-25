@@ -29,6 +29,7 @@ from athenaeum.storage.runlock import (
     read_holder,
 )
 from tests.env_contract import require
+from tests.store_support import queue_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -1435,9 +1436,10 @@ class TestAtomicSidecarAppends:
             write_pending_merge,
         )
 
-        merges_path = tmp_path / "_pending_merges.md"
+        merges_path = tmp_path / "wiki" / "_pending_merges.md"
+        merges_path.parent.mkdir()
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Topic A",
             sources=["wiki/a.md", "wiki/b.md"],
             rationale="dupes A",
@@ -1445,7 +1447,7 @@ class TestAtomicSidecarAppends:
             confidence=0.9,
         )
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Topic C",
             sources=["wiki/c.md", "wiki/d.md"],
             rationale="dupes C",

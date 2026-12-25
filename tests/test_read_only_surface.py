@@ -46,7 +46,7 @@ from athenaeum.storage import (
 from athenaeum.storage.filestore import StoreKey
 from athenaeum.storage_migrate import NameEmailRenamePlan, apply_name_email_rename
 from athenaeum.tombstone_repair import repair_tombstone_status
-from tests.store_support import root_store, wiki_index, wiki_store
+from tests.store_support import queue_store, root_store, wiki_index, wiki_store
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -811,7 +811,7 @@ class TestCrossSurfaceWritePathsRespectReadOnly:
         before = (soup.read_bytes(), stew.read_bytes())
         merges = kb / "wiki" / "_pending_merges.md"
         write_pending_merge(
-            merges,
+            merges, store=queue_store(merges),
             merge_target_name="Soup",
             sources=[str(soup), str(stew)],
             rationale="same",

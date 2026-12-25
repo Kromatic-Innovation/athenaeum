@@ -26,6 +26,7 @@ from athenaeum.retire_tombstone import restore_text, retire_text
 from athenaeum.search import FTS5Backend, query_fts5_index
 from athenaeum.storage.runlock import RunLock
 from athenaeum.uid_collision_lint import scan_uid_collisions
+from tests.store_support import queue_store
 from tests.test_coordinate_answer_loop import _seed_underdetermined_coordinate_item
 
 
@@ -171,7 +172,7 @@ class TestRetireCommand:
         wiki = kroot / "wiki"
         merges = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges,
+            merges, store=queue_store(merges),
             sources=[str(wiki / "nofold.md"), str(wiki / "keeper.md")],
             merge_target_name="Nofold",
             rationale="dup",
@@ -179,7 +180,7 @@ class TestRetireCommand:
             confidence=0.9,
         )
         write_pending_merge(
-            merges,
+            merges, store=queue_store(merges),
             sources=[str(wiki / "keeper.md")],
             merge_target_name="Keeper Two",
             rationale="dup",
@@ -250,7 +251,7 @@ class TestSurfacesHonourRetirement:
     def test_decisions_list_drops_items_naming_it(self, kroot: Path) -> None:
         wiki = kroot / "wiki"
         write_pending_merge(
-            wiki / "_pending_merges.md",
+            wiki / "_pending_merges.md", store=queue_store(wiki / "_pending_merges.md"),
             sources=[str(wiki / "nofold.md"), str(wiki / "keeper.md")],
             merge_target_name="Nofold",
             rationale="dup",

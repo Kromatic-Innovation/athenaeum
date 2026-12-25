@@ -18,6 +18,7 @@ import pytest
 
 from athenaeum.verdicts import lookup_pair
 from tests.conflict_fakes import conflict_client
+from tests.store_support import queue_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -685,9 +686,10 @@ class TestEmbedderAttributionOnProposals:
         field existed -- no ``**Embedder**:`` line, empty string on parse."""
         from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 
-        merges_path = tmp_path / "_pending_merges.md"
+        merges_path = tmp_path / "wiki" / "_pending_merges.md"
+        merges_path.parent.mkdir()
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="some-topic",
             sources=[str(tmp_path / "a.md"), str(tmp_path / "b.md")],
             rationale="test",
@@ -1534,7 +1536,9 @@ class TestAthenaeum2080ConfidenceFloor:
             for p in knowledge_root.rglob(name)
         )
 
-    def test_redo_non_duplicate_on_tombstone_is_ledgered_not_enacted(self, tmp_path: Path) -> None:
+    def test_redo_non_duplicate_on_tombstone_is_ledgered_not_enacted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Review fix: a folded page is never re-flagged by the redo's effect.
 
         ``_content_payload("conflicting")`` on these coordinate-less pages
@@ -1549,8 +1553,22 @@ class TestAthenaeum2080ConfidenceFloor:
         self._run(knowledge_root, config=high)
         page = next(wiki_root.glob("low-x*.md"))
         text = page.read_text()
-        page.write_text(text.replace("---\n", "---\nstatus: folded\nfolded_into: low-y\n", 1))
         before = self._queue_artifacts(knowledge_root)
+        # Folded after discovery: a page already folded is no candidate at all
+        # (athenaeum#4193).
+        from athenaeum import wiki_dedupe
+
+        cluster = wiki_dedupe.find_wiki_page_clusters
+
+        def fold_after(*args, **kwargs):
+            found = cluster(*args, **kwargs)
+            if "status: folded" not in page.read_text():
+                page.write_text(
+                    text.replace("---\n", "---\nstatus: folded\nfolded_into: low-y\n", 1)
+                )
+            return found
+
+        monkeypatch.setattr(wiki_dedupe, "find_wiki_page_clusters", fold_after)
         client = _fake_llm_client(_content_payload("conflicting"))
         runs = [self._run(knowledge_root, config=low, client=client) for _ in range(2)]
         assert runs == [[], []]
@@ -2564,3 +2582,35 @@ def test_second_tries_are_taken_before_changed_pairs(tmp_path: Path) -> None:
     entries = [e for _, e in iter_live_entries(_store(root))]
     retried = [e for e in entries if e.pair == "page-c+page-d" and not e.stale]
     assert retried
+
+
+@pytest.mark.parametrize("stems", [("Acme Page", "Beta Page"), ("acme", "beta")])
+def test_an_auto_apply_pair_is_compared_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stems: tuple[str, str]
+) -> None:
+    """athenaeum#4047: a pair the fold cannot take is queued once and remembered."""
+    from athenaeum import comparator
+    from athenaeum.comparator import VERDICT_DUPLICATE, CompareOutcome
+    from tests.conftest import init_git_repo
+
+    wiki = tmp_path / "knowledge" / "wiki"
+    for stem in stems:
+        _write_page(wiki, f"{stem}.md", body="Shared identical body text for this fixture.")
+    init_git_repo(wiki)
+    calls = [0]
+
+    def compare(*_a, **_kw):
+        calls[0] += 1
+        return CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={})
+
+    monkeypatch.setattr(comparator, "compare_pages", compare)
+    config = {"librarian": {"reversible_verdict_auto_apply_enabled": True}}
+
+    for _run in range(4):
+        _run_pass(wiki.parent, config=config)
+
+    assert calls[0] == 1
+    queued = wiki / "_pending_questions.md"
+    if " " in stems[0]:
+        assert queued.read_text(encoding="utf-8").count("Acme Page") >= 1
+        assert not (wiki / "_pending_merges.md").exists()

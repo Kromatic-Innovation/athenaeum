@@ -110,13 +110,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.comparator import VERDICT_DUPLICATE, ComparatorPage, CompareOutcome
 from athenaeum.models import is_tombstone
 from athenaeum.pending_merges import (
-    _MISSING,
+    _same_file,
     parse_pending_merges,
     resolve_merge,
+    resolve_target_page,
     write_pending_merge,
 )
 from athenaeum.prior_rulings import rejection_still_binds
@@ -237,7 +237,6 @@ def enact_verdict_effect(
     :func:`athenaeum.verdict_effects.apply_verdict_effect`.
     """
     wiki_path = store.directory("wiki", location=location)
-    is_default_wiki = location in (None, storage.DEFAULT_ADAPTER_NAME)
 
     if outcome.verdict != VERDICT_DUPLICATE:
         # Auto-apply only ever arms fold-on-duplicate (module docstring) —
@@ -265,7 +264,8 @@ def enact_verdict_effect(
         effort_budget_breach=effort_budget_breach,
     )
 
-    if not authorized or path_a is None or path_b is None:
+    def _not_applied(blocked_reason: str | None) -> EffectResult:
+        """The unattended fold does not run: record and queue the pair as usual."""
         effect = apply_verdict_effect(
             page_a,
             page_b,
@@ -280,15 +280,18 @@ def enact_verdict_effect(
             effort_budget_breach=effort_budget_breach,
             earlier_ruling=earlier_ruling,
         )
-        if authorized:
-            # Authorized, but this caller cannot name a real on-disk path
-            # for one or both sides — there is no file to read a verbatim
-            # body from or tombstone. Named loudly rather than silently
-            # indistinguishable from "not authorized".
-            details = dict(effect.details)
-            details["auto_apply_blocked_reason"] = "no_on_disk_path_known"
-            effect = dataclasses.replace(effect, details=details)
-        return effect
+        if blocked_reason is None:
+            return effect
+        details = dict(effect.details)
+        details["auto_apply_blocked_reason"] = blocked_reason
+        return dataclasses.replace(effect, details=details)
+
+    if not authorized or path_a is None or path_b is None:
+        # Authorized, but this caller cannot name a real on-disk path for one
+        # or both sides: there is no file to read a verbatim body from or to
+        # tombstone. Named loudly rather than indistinguishable from "not
+        # authorized".
+        return _not_applied("no_on_disk_path_known" if authorized else None)
 
     path_a, path_b = Path(path_a), Path(path_b)
     side, rule, _rows = _canonical_side(page_a, page_b, outcome)
@@ -307,6 +310,15 @@ def enact_verdict_effect(
         details["auto_apply_blocked_reason"] = "source_already_tombstoned"
         return EffectResult(verdict=VERDICT_DUPLICATE, action="noop", details=details)
 
+    # Approval folds into the page that owns the target name. When that is not
+    # the canonical page itself (a filename that is not a valid slug), it would
+    # create a third page, so the pair is queued for a person instead
+    # (athenaeum#4047). Decided before anything is proposed: a proposal left
+    # behind without fold evidence is compared again, at a cost, on every run.
+    target = resolve_target_page(canonical_path.stem, store, location=location)
+    if target is None or not _same_file(target, canonical_path):
+        return _not_applied("fold_target_mismatch")
+
     merges_path = wiki_path / "_pending_merges.md"
     sources = [str(path_a), str(path_b)]
     target_name = canonical_path.stem
@@ -324,7 +336,8 @@ def enact_verdict_effect(
         draft_merged_body=canonical_page.text,
         confidence=1.0,
         write_kind=None,
-        store=store if is_default_wiki else _MISSING,
+        store=store,
+        location=location,
     )
     merge_id = _find_open_merge_id(merges_path, sources, target_name)
     if merge_id is None:

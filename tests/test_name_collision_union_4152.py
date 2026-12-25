@@ -11,6 +11,7 @@ from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.name_collisions import resolve_name_collisions
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge
 from tests.conftest import init_git_repo
+from tests.store_support import queue_store
 
 _NAME = "Example Record"
 
@@ -170,7 +171,7 @@ def test_queued_canonical_only_draft_is_refreshed_in_place(tmp_path: Path) -> No
     one, two = _split_record(wiki)
     merges = wiki / "_pending_merges.md"
     write_pending_merge(
-        merges,
+        merges, store=queue_store(merges),
         merge_target_name=one.stem,
         sources=[str(one), str(two)],
         rationale=f"{NAME_COLLISION_RATIONALE_PREFIX}: queued before the union draft.",
