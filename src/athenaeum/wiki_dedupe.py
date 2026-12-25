@@ -190,7 +190,6 @@ from athenaeum.models import (
     AutoMemoryFile,
     ContentReader,
     TokenUsage,
-    is_retired,
     is_tombstone,
     parse_frontmatter,
     parse_merge_rejected_with,
@@ -211,6 +210,7 @@ from athenaeum.storage import (
     local,
 )
 from athenaeum.store_boundary import locator_for, same_surface, surface_name_of
+from athenaeum.tombstone_sources import tombstoned_sources
 from athenaeum.vecmath import cosine, mean_pool
 from athenaeum.verdict_effects import (
     CONFLICT_DROPPED_ACTION,
@@ -520,9 +520,9 @@ def discover_wiki_dedupe_candidates(
         page_type = str(meta.get("type") or "")
         if page_type not in DEDUPE_CANDIDATE_TYPES:
             continue
-        # athenaeum#3560: a reversibly retired page is out of scope for every
-        # comparator pass, whatever its type.
-        if is_retired(meta):
+        # athenaeum#3560, athenaeum#4193: a tombstone (retired, or folded into
+        # another page) is out of scope for every comparator pass.
+        if is_tombstone(meta):
             continue
         # athenaeum#429: honor the storage-adapter corpus policy — a class routed to a
         # non-merge-eligible surface is dropped (fail-closed). No-op by default
@@ -1530,6 +1530,7 @@ def propose_wiki_page_merges(
     if resolve_reasoning_tier_auditing_enabled(resolved_config):
         from athenaeum.provider import ProviderConfigError, resolve_provider
         from athenaeum.reasoning_tiers import (
+            T1_SCREEN_VERSION,
             T1_TIER_NAME,
             load_authority_manifest_for_pipeline,
             read_reasoning_tier_decisions,
@@ -1545,7 +1546,7 @@ def propose_wiki_page_merges(
             client=None,
             dry_run=dry_run,
         )
-        t1_manifest = load_authority_manifest_for_pipeline(store)
+        t1_manifest = load_authority_manifest_for_pipeline(store, config=resolved_config)
         # A pair T1 already rejected stays a ledgered ``duplicate`` with no
         # fold evidence, so it would look "fresh and unenacted" on every run
         # and re-spend a Gate 2 redo plus a T1 call each time. The decision
@@ -1554,6 +1555,8 @@ def propose_wiki_page_merges(
             str(r.get("proposal_id"))
             for r in read_reasoning_tier_decisions(wiki, tier=T1_TIER_NAME)
             if r.get("decision") == "reject"
+            # athenaeum#4193: one made under earlier rules is screened again.
+            and r.get("screen_version") == T1_SCREEN_VERSION
         }
 
     results: list[dict[str, Any]] = []
@@ -1867,7 +1870,11 @@ def propose_wiki_page_merges(
                         {
                             "pair": record["pair"],
                             "verdict": record["verdict"],
-                            "action": "t1-rejected",
+                            # athenaeum#4193: a page folded since discovery is
+                            # dropped by the screen before any model call.
+                            "action": "tombstone-dropped"
+                            if tombstoned_sources(sources)
+                            else "t1-rejected",
                             "confidence": pair_confidence,
                             "sources": sources,
                         }

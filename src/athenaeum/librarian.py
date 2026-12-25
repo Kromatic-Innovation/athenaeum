@@ -10672,6 +10672,11 @@ def _phase_inputs(ctx: RunContext, phase: str | None) -> str:
     found unchanged.
     """
     base = _wiki_inputs(ctx)
+    if phase == "wiki-dedup":
+        # athenaeum#4193: new screen rules reopen old rejects, so scan again.
+        from athenaeum.reasoning_tiers import T1_SCREEN_VERSION
+
+        return f"{base}-t1v{T1_SCREEN_VERSION}"
     if phase != "tier-movement-proposals":
         return base
     from athenaeum.push_metrics import PUSH_RECORDS_FILENAME, REFERENCE_RECORDS_FILENAME
@@ -11118,7 +11123,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
     """
     if _path_is_dir(ctx.wiki_root) and not _skip_maintenance_scan(ctx, "wiki-dedup"):
         _wiki_dedup_start = time.monotonic()
-        _dedup_inputs = _scan_inputs(ctx)
+        _dedup_inputs = _scan_inputs(ctx, phase="wiki-dedup")
         # Issue athenaeum#2132 (AC2): declared OUTSIDE the ``try`` so the
         # ``finally`` below can read whatever the pass published even when it
         # raised. Left EMPTY by a pass that never entered its pair loop

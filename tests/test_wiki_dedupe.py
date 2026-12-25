@@ -1557,7 +1557,7 @@ class TestAthenaeum2080ConfidenceFloor:
         )
 
     def test_redo_non_duplicate_on_tombstone_is_ledgered_not_enacted(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Review fix: a folded page is never re-flagged by the redo's effect.
 
@@ -1573,8 +1573,22 @@ class TestAthenaeum2080ConfidenceFloor:
         self._run(knowledge_root, config=high)
         page = next(wiki_root.glob("low-x*.md"))
         text = page.read_text()
-        page.write_text(text.replace("---\n", "---\nstatus: folded\nfolded_into: low-y\n", 1))
         before = self._queue_artifacts(knowledge_root)
+        # Folded after discovery: a page already folded is no candidate at all
+        # (athenaeum#4193).
+        from athenaeum import wiki_dedupe
+
+        cluster = wiki_dedupe.find_wiki_page_clusters
+
+        def fold_after(*args, **kwargs):
+            found = cluster(*args, **kwargs)
+            if "status: folded" not in page.read_text():
+                page.write_text(
+                    text.replace("---\n", "---\nstatus: folded\nfolded_into: low-y\n", 1)
+                )
+            return found
+
+        monkeypatch.setattr(wiki_dedupe, "find_wiki_page_clusters", fold_after)
         client = _fake_llm_client(_content_payload("conflicting"))
         runs = [self._run(knowledge_root, config=low, client=client) for _ in range(2)]
         assert runs == [[], []]
