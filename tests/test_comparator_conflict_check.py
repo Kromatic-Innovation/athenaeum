@@ -80,15 +80,23 @@ def _compare_twice(body_a: str, body_b: str, second: object):
 
 
 def test_lists_that_order_different_things_are_not_a_conflict() -> None:
-    outcome, calls = _compare_twice(_CHECKED, _COME_UP, {"same_thing": False})
+    second = {"same_thing": False, "other_contradiction": False}
+    outcome, calls = _compare_twice(_CHECKED, _COME_UP, second)
 
     assert (outcome.dropped_conflict, calls) == ("different-orderings", 2)
 
 
 @pytest.mark.parametrize(
     "second",
-    [{"same_thing": True}, {"same_thing": "false"}, {}, ValueError("backend down")],
-    ids=["same", "not-a-boolean", "empty", "call-failed"],
+    [
+        {"same_thing": True, "other_contradiction": False},
+        {"same_thing": False, "other_contradiction": True},
+        {"same_thing": False},
+        {"same_thing": "false", "other_contradiction": False},
+        {},
+        ValueError("backend down"),
+    ],
+    ids=["same", "also-denies", "denial-unanswered", "not-a-boolean", "empty", "call-failed"],
 )
 def test_a_reordering_is_queued_unless_shown_to_order_different_things(second: object) -> None:
     outcome, calls = _compare_twice(_CHECKED, _COME_UP, second)

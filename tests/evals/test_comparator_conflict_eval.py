@@ -159,6 +159,13 @@ CONTRADICTION_PAIRS: dict[str, tuple[str, str]] = {
         "The release procedure runs in this sequence:\n\n"
         "1. Publish the package.\n2. Tag the commit.",
     ),
+    # The orders differ by criterion AND the pages disagree about something else.
+    "different-orderings-with-a-denial": (
+        "Sample tickets by priority. The export fault blocks the release.\n\n"
+        "1. Export fault.\n2. Login typo.",
+        "Sample tickets by arrival date. The export fault does not block the release.\n\n"
+        "1. Login typo.\n2. Export fault.",
+    ),
     "same-procedure-reworded": _lists(
         "Before touching a lock, apply these checks in this order:\n\n",
         "The sequence of checks to run before any lock is touched:\n\n",
@@ -213,7 +220,9 @@ def run_comparator_trial(
     pending = root / "wiki" / "_pending_questions.md"
     questions = parse_pending_questions(pending) if pending.exists() else []
     queued = any(q.conflict_type == "principled" for q in questions)
-    raw = _raw(client.answers[-1]) if len(client.answers) > before else {}
+    # The first answer is Gate 2's; a second one is the order check's.
+    answers = [_raw(answer) for answer in client.answers[before:]]
+    raw = answers[0] if answers else {}
     passages = raw.get("conflicting_passages")
     observed = (
         f"queued={queued} verdict={result['verdict']} "
@@ -225,6 +234,8 @@ def run_comparator_trial(
         detail = f"passages={passages!r} why={detail[:120]}"
     if result["verdict"] is None:
         detail = f"no verdict: {result['reason']}"
+    for check in answers[1:]:
+        detail = f"order_check={check!r} {detail}"
     return Trial(
         pair_id=pair_id,
         passed=result["verdict"] is not None and queued is want_question,

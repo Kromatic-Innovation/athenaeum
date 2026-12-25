@@ -17,7 +17,7 @@ import pytest
 from tests.conflict_fakes import conflict_client
 from tests.conftest import FakeLLMClient
 from tests.evals.harness import EvalSession
-from tests.evals.live_probe import ProbeClient, Trial
+from tests.evals.live_probe import TRIALS_PER_PAIR, ProbeClient, Trial
 from tests.evals.test_comparator_conflict_eval import (
     CONTRADICTION_PAIRS,
     PERMISSION_PAIRS,
@@ -28,6 +28,10 @@ from tests.evals.test_comparator_conflict_eval import (
 
 _CONFLICTING = json.dumps({"content_relation": "conflicting"})
 _COMPATIBLE = json.dumps({"content_relation": "compatible"})
+_REORDERED = (
+    "By priority.\n\n1. Export fault.\n2. Login typo.",
+    "By arrival date.\n\n1. Login typo.\n2. Export fault.",
+)
 
 
 def _run(inner: Any, pairs: Any, tmp_path: Path, opener: Any, want: bool) -> list[Trial]:
@@ -53,6 +57,30 @@ def test_a_model_that_always_finds_a_conflict_fails_the_agreeing_group(
     )
     with pytest.raises(AssertionError):
         assert_no_question(trials)
+
+
+def test_a_second_answer_does_not_hide_the_first(
+    tmp_path: Path, open_test_store: Any
+) -> None:
+    first = {
+        "content_relation": "conflicting",
+        "claim_a": "a",
+        "claim_b": "b",
+        "why_incompatible": "the first answer",
+        "conflicting_passages": list(_REORDERED),
+    }
+    second = {"same_thing": False, "other_contradiction": False}
+    inner = MagicMock()
+    inner.messages.create.side_effect = [
+        MagicMock(content=[MagicMock(text=json.dumps(answer))])
+        for _ in range(TRIALS_PER_PAIR)
+        for answer in (first, second)
+    ]
+    trials = _run(inner, {"reordered": _REORDERED}, tmp_path, open_test_store, False)
+
+    assert_no_question(trials)
+    assert all("model=conflicting dropped=different-orderings" in t.observed for t in trials)
+    assert all("order_check=" in t.detail and "the first answer" in t.detail for t in trials)
 
 
 def test_a_model_that_never_finds_a_conflict_fails_the_contradiction_group(
