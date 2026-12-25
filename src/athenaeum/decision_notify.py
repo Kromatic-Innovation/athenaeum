@@ -24,7 +24,7 @@ Rules this module holds to:
   bodies. ``payload: counts`` additionally strips each offered item's summary.
 * **Dedupe and throttle.** Sent state lives in ``decision-notify-state.json``
   in the cache directory, keyed per wiki root. ``digest_change`` fires only
-  when ``digest_id`` differs from the last one sent; ``daily`` fires once per
+  when ``digest_id`` differs from the last one sent to that command; ``daily`` fires once per
   local day at or after ``daily_at``. ``quiet_hours`` suppresses a send
   (it is deferred, not dropped) and ``min_interval_minutes`` spaces attempts.
 * **Failures never loop.** A failing command is logged, counted as an attempt,
@@ -51,6 +51,7 @@ import yaml
 from athenaeum import storage
 from athenaeum.clock import parse_ts_utc as _parse_ts
 from athenaeum.config import resolve_cache_dir, resolve_decisions_notify
+from athenaeum.content_hashing import content_hash
 from athenaeum.decision_digest import queue_digest
 from athenaeum.storage import local
 
@@ -345,31 +346,46 @@ def maybe_notify(
         if not digest.get("actionable_now"):
             return NotifyResult("nothing-to-send")
 
-        changed = digest["digest_id"] != state.get("last_sent_digest_id")
-        due_daily = (
-            local.time() >= cfg.daily_at
-            and state.get("last_daily_date") != local.date().isoformat()
-        )
-        fire_change = cfg.trigger in ("digest_change", "both") and changed
-        fire_daily = cfg.trigger in ("daily", "both") and due_daily
-        if not (fire_change or fire_daily):
+        # What each command has been sent. A state file from before this was
+        # kept per command has one id and date, which apply to every command.
+        kept = state.get("commands")
+        legacy = {
+            "digest_id": state.get("last_sent_digest_id"),
+            "daily_date": state.get("last_daily_date"),
+        }
+        today = local.date().isoformat()
+        sent_to: dict[str, dict[str, Any]] = {}
+        due: list[tuple[list[str], str, bool]] = []
+        for argv in cfg.commands:
+            key = content_hash(json.dumps(argv))
+            last = kept.get(key, {}) if isinstance(kept, dict) else legacy
+            sent_to[key] = dict(last)
+            changed = digest["digest_id"] != last.get("digest_id")
+            due_daily = local.time() >= cfg.daily_at and last.get("daily_date") != today
+            fire_change = cfg.trigger in ("digest_change", "both") and changed
+            fire_daily = cfg.trigger in ("daily", "both") and due_daily
+            if fire_change or fire_daily:
+                due.append((argv, key, fire_daily))
+        if not due:
             return NotifyResult("deduped")
 
         payload = build_payload(digest, cfg.payload)
-        sent = [run_command(argv, payload) for argv in cfg.commands]
         entry = dict(state)
         entry["last_attempt_at"] = when.isoformat()
-        if any(sent):
+        entry["commands"] = sent_to
+        entry["last_status"] = "failed"
+        for argv, key, fire_daily in due:
+            if not run_command(argv, payload):
+                continue
+            sent_to[key]["digest_id"] = digest["digest_id"]
             entry["last_status"] = "sent"
             entry["last_sent_digest_id"] = digest["digest_id"]
             entry["last_sent_at"] = when.isoformat()
             if fire_daily:
-                entry["last_daily_date"] = local.date().isoformat()
-            _save_state(wiki_key, entry)
-            return NotifyResult("sent")
-        entry["last_status"] = "failed"
+                sent_to[key]["daily_date"] = today
+                entry["last_daily_date"] = today
         _save_state(wiki_key, entry)
-        return NotifyResult("failed")
+        return NotifyResult(entry["last_status"])
     except Exception as exc:  # noqa: BLE001 - a notifier must never break the tick
         log.warning("decision notify: skipped after unexpected error: %s", exc)
         return NotifyResult("failed", str(exc))
