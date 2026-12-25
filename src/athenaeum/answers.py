@@ -702,7 +702,7 @@ def _parse_block(
         # fixed/archived) so the SAME malformed block warns at most once per
         # process, while two genuinely different malformed blocks — distinct
         # content, distinct hash — each still get their own warning.
-        block_key = hashlib.sha1(block_text.encode("utf-8")).hexdigest()[:12]
+        block_key = hashlib.sha256(block_text.encode("utf-8")).hexdigest()[:12]
         already_warned = block_key in _MALFORMED_BLOCK_WARNED
         _MALFORMED_BLOCK_WARNED.add(block_key)
         location = f"block #{block_index}" if block_index is not None else "block"
@@ -745,7 +745,7 @@ def _parse_block(
         synthesized = _synthesize_checkbox_block(lines)
         if synthesized is None:
             # athenaeum#4164: once, like the malformed header above.
-            block_key = hashlib.sha1(block_text.encode("utf-8")).hexdigest()[:12]
+            block_key = hashlib.sha256(block_text.encode("utf-8")).hexdigest()[:12]
             if block_key in _MALFORMED_BLOCK_WARNED:
                 return None
             _MALFORMED_BLOCK_WARNED.add(block_key)
@@ -3103,11 +3103,11 @@ def ingest_answers(
             if ruling_outcome is not None and _UNRESOLVED_HOLD_RE.search(pq.raw_block):
                 line = f"**Write-back**: held — {ruling_outcome[1]} as of {iso_ts}"
                 restamped = _UNRESOLVED_HOLD_RE.sub(lambda _: line, pq.raw_block)
-            elif outcome := ruling_outcome or fold_outcome:
+            elif shown := ruling_outcome or fold_outcome:
                 # athenaeum#4195: the reason shown is the current one. The date
                 # alone moving rewrites nothing.
-                if f"held — {outcome[1]} as of " not in pq.raw_block:
-                    line = _held_outcome_line(writeback_class, outcome[1], iso_ts)
+                if f"held — {shown[1]} as of " not in pq.raw_block:
+                    line = _held_outcome_line(writeback_class, shown[1], iso_ts)
                     restamped = _HELD_LINE_RE.sub(lambda _: line, pq.raw_block)
             if restamped != pq.raw_block:
                 held_rewrites[pq.raw_block] = restamped
