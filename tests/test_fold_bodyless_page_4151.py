@@ -632,3 +632,18 @@ def test_repair_reports_every_unresolved_page(
     assert _repair(wiki) == 2
     lines = [x for x in capsys.readouterr().err.splitlines() if "no key is shared" in x]
     assert len(lines) == 25
+
+
+@pytest.mark.parametrize(
+    "rest",
+    ["\nBody.\n", "\n\n\nBody.\n", "Body.\n", "\n", ""],
+    ids=["one-blank-line", "three-blank-lines", "none", "blank-only", "ends-at-delimiter"],
+)
+def test_repair_keeps_the_body_exactly(tmp_path: Path, rest: str) -> None:
+    page = _block("aliases:\n- x\n") + _block("uid: aa11\nname: Ada Example\n") + rest
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 0
+    text = (wiki / "ada-example.md").read_text(encoding="utf-8")
+    assert _delimiters(text) == 2
+    assert text.split("\n---\n", 1)[1] == rest

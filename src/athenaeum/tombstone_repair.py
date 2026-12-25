@@ -229,7 +229,10 @@ def _unstack(text: str) -> tuple[str | None, str]:
                 merged[key] = kept
             elif not _same(merged[key], value):
                 return None, f"differing values for shared key {key!r}"
-    return render_frontmatter(merged) + body, ""
+    # The parser drops the blank lines under the last block: put them back.
+    head = text[: len(text) - len(body)]
+    gap = head[len(head.rstrip()) :].partition("\n")[2]
+    return render_frontmatter(merged) + gap + body, ""
 
 
 def _target_key(target: str | None, uids: set[str]) -> str | None:
