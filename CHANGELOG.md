@@ -211,10 +211,17 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   The comparator reads both lists from the pages, at the place the model
   quoted, and asks the model whether either page means the order, whether both
   order the same thing, and whether they disagree about anything else. The
-  question is dropped only on an explicit answer that shows no conflict.
-  Numbered lists under identical text are queued without asking. Flat bulleted
-  lists are no longer dropped on their shape alone, so two pages ordering the
-  steps of one procedure differently now raise the question.
+  question is dropped only on an explicit answer that shows no conflict; for a
+  numbered list that means the two orders are of different things. Numbered
+  lists under identical text, and numbers that do not count from 1, are queued
+  without asking. Flat bulleted lists are no longer dropped on their shape
+  alone, so two pages ordering the steps of one procedure differently now raise
+  the question. A dropped pair is compared again once either page changes. A
+  conflict the model does not show is asked about at most twice for the same
+  pages: a misquoted one is then queued, and one with no stated claims is set
+  aside until a page changes. A failed second call records nothing, automatic
+  supersession never acts on a dropped or unlocated conflict, and
+  `recompare --apply` records the drop instead of a contradiction.
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - The push guard no longer refuses a push because an unpushed commit only deletes a held path; a deletion sends no content to the remote, so a retired raw file that is back on disk unscreened no longer blocks every later push. A commit that adds or changes a held path is still refused, even when a later commit deletes it (athenaeum#4134).
 - A failed refresh of the vector index is no longer treated as fresh, and no longer drops the page that changed. The session-start hook judged freshness by the index files' modification times, which a failed build also advances, so the edit stayed out of semantic recall until another page changed. Freshness now rests on a time only a successful build records (an index built before this release is rebuilt once), and the build notes which pages it is rewriting before it touches them, so a failed or killed build redoes exactly those.

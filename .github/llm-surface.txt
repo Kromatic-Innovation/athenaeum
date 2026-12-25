@@ -387,3 +387,4 @@ src/athenaeum/comparator.py::_quoted_list
 src/athenaeum/comparator.py::_lines_quoted
 src/athenaeum/comparator.py::_list_blocks
 src/athenaeum/comparator.py::_contradiction_drop_reason
+src/athenaeum/comparator.py::_item_text

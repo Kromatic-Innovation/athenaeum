@@ -296,9 +296,7 @@ class TestProposeWikiPageMerges:
         assert not (wiki_root / "_verdicts").exists()
         assert not (wiki_root / FOLD_EVIDENCE_DIRNAME).exists()
 
-    def test_no_lock_and_not_dry_run_skips_pass_entirely(
-        self, duplicate_topic_wiki: Path
-    ) -> None:
+    def test_no_lock_and_not_dry_run_skips_pass_entirely(self, duplicate_topic_wiki: Path) -> None:
         """A real (non-dry-run) comparison requires the caller's lock — see
         ``athenaeum.verdicts``' single-appender contract. Without one this
         pass logs and skips rather than comparing unsafely."""
@@ -361,9 +359,7 @@ class TestProposeWikiPageMerges:
         )
         assert results == []
 
-    def test_cross_class_pair_skipped_before_any_llm_call(
-        self, tmp_path: Path
-    ) -> None:
+    def test_cross_class_pair_skipped_before_any_llm_call(self, tmp_path: Path) -> None:
         """Issue athenaeum#715: the comparator's own MEMORY_CLASS dimension is not
         yet ENFORCED, so ``cross_class_precheck`` survives as a pre-comparator
         filter (see module docstring) — a cross-class pair must never reach
@@ -373,7 +369,10 @@ class TestProposeWikiPageMerges:
 
         wiki_root = tmp_path / "knowledge" / "wiki"
         _write_page(
-            wiki_root, "policy-a.md", page_type="concept", body=_BODY_A,
+            wiki_root,
+            "policy-a.md",
+            page_type="concept",
+            body=_BODY_A,
         )
         # A second page in the same near-duplicate embedding neighborhood
         # but a DIFFERENT declared memory_class.
@@ -408,10 +407,7 @@ class TestProposeWikiPageMerges:
 
 def _chain_bodies(n: int) -> list[str]:
     """*n* distinct page bodies for the single-linkage chain fixture below."""
-    return [
-        f"Chain page number {i} of the athenaeum#803 regression fixture."
-        for i in range(n)
-    ]
+    return [f"Chain page number {i} of the athenaeum#803 regression fixture." for i in range(n)]
 
 
 def _circle_provider(bodies: list[str], degrees: float = 20.0):
@@ -463,9 +459,7 @@ class TestResolveWikiEmbeddingsObservability:
         files = discover_wiki_dedupe_candidates(_wiki_store(wiki_root), reader=content_reader)
 
         caplog.set_level(logging.WARNING, logger="athenaeum.wiki_dedupe")
-        embeddings, sources = _resolve_wiki_embeddings(
-            files, embedding_provider=_fake_embed
-        )
+        embeddings, sources = _resolve_wiki_embeddings(files, embedding_provider=_fake_embed)
         assert set(embeddings) == {str(am.path) for am in files}
         assert set(sources.values()) == {EMBEDDER_CHROMADB_DEFAULT}
         assert not caplog.records
@@ -544,9 +538,7 @@ class TestWikiClusterFormationIsCompleteLinkage:
         assert all(len(c.member_paths) < 5 for c in clusters)
         assert clusters, "the chain's adjacent pairs must still cluster"
 
-    def test_min_pairwise_score_recorded_not_just_centroid(
-        self, tmp_path: Path
-    ) -> None:
+    def test_min_pairwise_score_recorded_not_just_centroid(self, tmp_path: Path) -> None:
         """Every multi-member wiki cluster is a clique whose MINIMUM pairwise
         cosine clears the threshold, not merely its centroid (mean)."""
         from athenaeum.wiki_dedupe import find_wiki_page_clusters
@@ -565,9 +557,7 @@ class TestWikiClusterFormationIsCompleteLinkage:
         for c in multi:
             assert c.min_pairwise_score >= 0.9
 
-    def test_no_legitimate_pair_lost_once_comparator_decides_each_one(
-        self, tmp_path: Path
-    ) -> None:
+    def test_no_legitimate_pair_lost_once_comparator_decides_each_one(self, tmp_path: Path) -> None:
         """A 7-page chain that WOULD have been one 7-source single-linkage
         component (the loss mode issue athenaeum#681's AC3 was written to
         detect on the raw-source clusterer) forms multiple small cliques
@@ -640,8 +630,7 @@ class TestRejectedPairSplitFromCluster:
         for cluster in clusters:
             names = {Path(p).stem for p in cluster.member_paths}
             assert not {"venture-a", "venture-b"} <= names, (
-                f"rejected pair A/B both present in cluster {cluster.cluster_id}: "
-                f"{names}"
+                f"rejected pair A/B both present in cluster {cluster.cluster_id}: {names}"
             )
         # The pair is split, not the whole candidate group refused: C still
         # clusters with whichever of A/B survived the split.
@@ -688,9 +677,7 @@ class TestRejectedPairSplitFromCluster:
 class TestEmbedderAttributionOnProposals:
     """Blast-radius guard for the raw-intake proposal write path."""
 
-    def test_raw_intake_write_path_unaffected_no_embedder_line(
-        self, tmp_path: Path
-    ) -> None:
+    def test_raw_intake_write_path_unaffected_no_embedder_line(self, tmp_path: Path) -> None:
         """Blast-radius guard: ``write_pending_merge`` called without
         ``embedder=`` (both of ``merge.py``'s raw-intake call sites, neither
         modified by athenaeum#1142) renders byte-identical to before this
@@ -776,9 +763,7 @@ _PAGE_A_CONTENT = _SHARED_LEDE + _DIVERGENT_BODY_A
 _PAGE_B_CONTENT = _SHARED_LEDE + _DIVERGENT_BODY_B
 
 
-def _build_chunk_vector_map(
-    chunks_a: list[str], chunks_b: list[str]
-) -> dict[str, list[float]]:
+def _build_chunk_vector_map(chunks_a: list[str], chunks_b: list[str]) -> dict[str, list[float]]:
     """Map every chunk to one of three orthogonal vectors.
 
     A chunk shared verbatim between both pages' chunk lists (there is at
@@ -825,9 +810,7 @@ class TestChunkAndMeanPoolFixesTruncationCollapse:
         truncated_a = _PAGE_A_CONTENT[:900]
         truncated_b = _PAGE_B_CONTENT[:900]
         old_style_vectors = {truncated_a: _LEDE_VEC}  # same key for both
-        cos_old = cosine(
-            old_style_vectors[truncated_a], old_style_vectors[truncated_b]
-        )
+        cos_old = cosine(old_style_vectors[truncated_a], old_style_vectors[truncated_b])
         assert cos_old == 1.0
 
     def test_chunk_and_mean_pool_representation_stays_below_threshold(
@@ -857,9 +840,7 @@ class TestChunkAndMeanPoolFixesTruncationCollapse:
 
         files = discover_wiki_dedupe_candidates(_wiki_store(wiki_root), reader=content_reader)
         by_name = {am.path.name: am for am in files}
-        embeddings, sources = _resolve_wiki_embeddings(
-            files, embedding_provider=stub_provider
-        )
+        embeddings, sources = _resolve_wiki_embeddings(files, embedding_provider=stub_provider)
         vec_a = embeddings[str(by_name[path_a.name].path)]
         vec_b = embeddings[str(by_name[path_b.name].path)]
         cos_new = vec_cosine(vec_a, vec_b)
@@ -979,9 +960,7 @@ class TestWikiDedupeMinBodyCharsKnob:
         # No config at all (existing call sites) ...
         names = {
             c.path.name
-            for c in discover_wiki_dedupe_candidates(
-                _wiki_store(wiki_root), reader=content_reader
-            )
+            for c in discover_wiki_dedupe_candidates(_wiki_store(wiki_root), reader=content_reader)
         }
         assert names == {"short.md", "long.md"}
 
@@ -1279,9 +1258,9 @@ class TestCoordinateBatchingReplacesPerPairQueueing:
         # batch-ref field is named `batch_ref`, not the generic question
         # fallback's `source`.
         underdetermined_items = [
-            d for d in decisions if str(d["payload"].get("batch_ref", "")).startswith(
-                "coordinate-batch:"
-            )
+            d
+            for d in decisions
+            if str(d["payload"].get("batch_ref", "")).startswith("coordinate-batch:")
         ]
         assert len(underdetermined_items) == 1, (
             "3 undecided pairs in one cluster must collapse into ONE "
@@ -1315,9 +1294,7 @@ class TestCoordinateBatchingReplacesPerPairQueueing:
         page_a = page_from_path(pages[0])
         page_b = page_from_path(pages[1])
         direct_outcome = CompareOutcome(verdict=VERDICT_UNDERDETERMINED, missing=["scope"])
-        apply_verdict_effect(
-            page_a, page_b, direct_outcome, store=_wiki_store(wiki_root)
-        )
+        apply_verdict_effect(page_a, page_b, direct_outcome, store=_wiki_store(wiki_root))
 
         decisions = list_pending_decisions(_wiki_store(wiki_root))
         # Issue athenaeum#1993: see the comment in the sibling test above --
@@ -1364,9 +1341,9 @@ class TestCoordinateBatchingReplacesPerPairQueueing:
         # Issue athenaeum#1993: see the comment in
         # test_multi_pair_cluster_produces_exactly_one_queued_item above.
         batched = [
-            d for d in decisions if str(d["payload"].get("batch_ref", "")).startswith(
-                "coordinate-batch:"
-            )
+            d
+            for d in decisions
+            if str(d["payload"].get("batch_ref", "")).startswith("coordinate-batch:")
         ]
         assert len(batched) == 1, "the 2 pairs decided before the raise must still be queued"
         assert "Members:" in str(batched[0]["payload"].get("description", ""))
@@ -1556,9 +1533,7 @@ class TestAthenaeum2080ConfidenceFloor:
             for p in knowledge_root.rglob(name)
         )
 
-    def test_redo_non_duplicate_on_tombstone_is_ledgered_not_enacted(
-        self, tmp_path: Path
-    ) -> None:
+    def test_redo_non_duplicate_on_tombstone_is_ledgered_not_enacted(self, tmp_path: Path) -> None:
         """Review fix: a folded page is never re-flagged by the redo's effect.
 
         ``_content_payload("conflicting")`` on these coordinate-less pages
@@ -1616,15 +1591,11 @@ class TestAthenaeum2080ConfidenceFloor:
 
     def test_non_duplicate_verdicts_are_not_gated(self, tmp_path: Path) -> None:
         knowledge_root = _seed_low_cosine_pair(tmp_path)
-        results = self._run(
-            knowledge_root, client=_fake_llm_client(_content_payload("compatible"))
-        )
+        results = self._run(knowledge_root, client=_fake_llm_client(_content_payload("compatible")))
         assert results[0]["verdict"] == "distinct"
         assert results[0]["action"] != "archived-below-confidence-floor"
 
-    def test_fallback_embedder_cosines_are_recorded_but_never_gated(
-        self, tmp_path: Path
-    ) -> None:
+    def test_fallback_embedder_cosines_are_recorded_but_never_gated(self, tmp_path: Path) -> None:
         knowledge_root = _seed_low_cosine_pair(tmp_path)
         results = self._run(knowledge_root, embedding_provider=lambda texts: None)
         for r in results:
@@ -1659,9 +1630,7 @@ class TestRunLevelCapsBoundThePairLoop:
 
         return TokenUsage(api_calls=api_calls)
 
-    def test_budget_already_exhausted_examines_zero_pairs(
-        self, duplicate_topic_wiki: Path
-    ) -> None:
+    def test_budget_already_exhausted_examines_zero_pairs(self, duplicate_topic_wiki: Path) -> None:
         """AC4, first half: a pass handed a ``TokenUsage`` already at the cap
         must spend NOTHING — not even the one pair a check placed after the
         comparator call would have let through."""
@@ -1692,9 +1661,7 @@ class TestRunLevelCapsBoundThePairLoop:
         # run — undecided, not force-decided (AC1).
         assert stop["pairs_remaining"] == 3
 
-    def test_expired_deadline_examines_zero_pairs(
-        self, duplicate_topic_wiki: Path
-    ) -> None:
+    def test_expired_deadline_examines_zero_pairs(self, duplicate_topic_wiki: Path) -> None:
         """AC4, second half: same shape for the wall clock. Before this issue
         the caller's only deadline check ran AFTER this whole pass returned,
         which is why the live incident's trip was logged as "exceeded during
@@ -1803,9 +1770,7 @@ class TestGate2CallsCountAgainstTheRunBudget:
     ceiling could not have bound this phase no matter where it was checked.
     """
 
-    def test_each_gate2_call_increments_api_calls(
-        self, duplicate_topic_wiki: Path
-    ) -> None:
+    def test_each_gate2_call_increments_api_calls(self, duplicate_topic_wiki: Path) -> None:
         from athenaeum.models import TokenUsage
         from athenaeum.storage.runlock import RunLock
         from athenaeum.wiki_dedupe import propose_wiki_page_merges
@@ -1868,6 +1833,42 @@ def test_an_unsubstantiated_conflict_is_not_queued_and_is_counted(tmp_path: Path
     assert not (root / "wiki" / "_pending_questions.md").exists()
 
 
+def test_a_dropped_reordering_is_reopened_by_the_pass_after_a_rewrite(
+    tmp_path: Path,
+) -> None:
+    """athenaeum#4158: the dropped pair comes back once a page really conflicts."""
+    from athenaeum.verdicts import lookup_pair
+
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    coords = "subject: locks\nclaimed_scope: engineering\nvalid_from: '2026-01-01'\n"
+
+    def _write(name: str, body: str) -> None:
+        (root / "wiki" / f"{name}.md").write_text(
+            f"---\nname: {name}\ntype: concept\n{coords}---\n\n{body}\n", encoding="utf-8"
+        )
+
+    _write("page-a", "- Release a lock.\n- Refresh a lock.")
+    _write("page-b", "- Refresh a lock.\n- Release a lock.")
+    no_order = {"order_matters": False, "same_thing": False, "other_contradiction": False}
+    client = conflict_client(json.dumps({"content_relation": "conflicting"} | no_order))
+    kw: dict[str, Any] = {
+        "config": {"librarian": {"wiki_dedupe_min_body_chars": 0}},
+        "client": client,
+    }
+
+    _run_pass(root, **kw)
+    _run_pass(root, **kw)
+    assert client.messages.create.call_count == 2
+    assert lookup_pair(_store(root), "page-a+page-b").verdict == "distinct"
+
+    _write("page-b", "Never release a lock.")
+    _run_pass(root, **kw)
+
+    assert lookup_pair(_store(root), "page-a+page-b").verdict == "contradiction"
+    assert (root / "wiki" / "_pending_questions.md").exists()
+
+
 @pytest.mark.parametrize(
     ("body_a", "body_b", "queued"),
     [
@@ -1897,9 +1898,7 @@ def test_only_an_actual_incompatibility_is_queued_as_principled(
     # The one fake answer serves both calls: the order check, made only for
     # the reordered lists, reads its own three fields from it.
     no_order = {"order_matters": False, "same_thing": False, "other_contradiction": False}
-    client = _fake_llm_client(
-        json.dumps(json.loads(_content_payload("conflicting")) | no_order)
-    )
+    client = _fake_llm_client(json.dumps(json.loads(_content_payload("conflicting")) | no_order))
     with RunLock(root) as lock:
         propose_wiki_page_merges(
             _store(root),

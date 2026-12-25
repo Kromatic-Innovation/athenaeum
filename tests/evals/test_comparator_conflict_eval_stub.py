@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum.comparator import _ORDER_CHECK_SYSTEM
 from tests.conflict_fakes import conflict_client
 from tests.conftest import FakeLLMClient
 from tests.evals.harness import EvalSession
@@ -24,6 +25,7 @@ from tests.evals.test_comparator_conflict_eval import (
     assert_no_question,
     assert_question,
     run_comparator_group,
+    run_supplied_group,
 )
 
 _CONFLICTING = json.dumps({"content_relation": "conflicting"})
@@ -32,6 +34,23 @@ _REORDERED = (
     "By priority.\n\n1. Export fault.\n2. Login typo.",
     "By arrival date.\n\n1. Login typo.\n2. Export fault.",
 )
+
+
+def _finds_conflicts(order_check: str) -> MagicMock:
+    """Always ``conflicting``; answers the order check with *order_check*."""
+    first = conflict_client(_CONFLICTING)
+
+    def _create(**kwargs: Any) -> Any:
+        if kwargs["system"][0]["text"] == _ORDER_CHECK_SYSTEM:
+            return MagicMock(content=[MagicMock(text=order_check)])
+        return first.messages.create(**kwargs)
+
+    client = MagicMock()
+    client.messages.create.side_effect = _create
+    return client
+
+
+_CONFLICTS = json.dumps({"order_matters": True, "same_thing": True, "other_contradiction": True})
 
 
 def _run(inner: Any, pairs: Any, tmp_path: Path, opener: Any, want: bool) -> list[Trial]:
@@ -59,9 +78,7 @@ def test_a_model_that_always_finds_a_conflict_fails_the_agreeing_group(
         assert_no_question(trials)
 
 
-def test_a_second_answer_does_not_hide_the_first(
-    tmp_path: Path, open_test_store: Any
-) -> None:
+def test_a_second_answer_does_not_hide_the_first(tmp_path: Path, open_test_store: Any) -> None:
     first = {
         "content_relation": "conflicting",
         "claim_a": "a",
@@ -104,7 +121,7 @@ def test_a_failed_call_is_not_a_pass(tmp_path: Path, open_test_store: Any) -> No
     ("inner", "pairs", "want", "check"),
     [
         (FakeLLMClient(text=_COMPATIBLE), PERMISSION_PAIRS, False, assert_no_question),
-        (conflict_client(_CONFLICTING), CONTRADICTION_PAIRS, True, assert_question),
+        (_finds_conflicts(_CONFLICTS), CONTRADICTION_PAIRS, True, assert_question),
     ],
     ids=["agreeing", "contradiction"],
 )
@@ -117,3 +134,43 @@ def test_the_wanted_answers_pass(
     open_test_store: Any,
 ) -> None:
     check(_run(inner, pairs, tmp_path, open_test_store, want))
+
+
+@pytest.mark.parametrize(
+    ("inner", "pairs"),
+    [
+        # Queued, but the second answer could not be read.
+        (_finds_conflicts("{}"), {"x": CONTRADICTION_PAIRS["same-procedure-reworded"]}),
+        # Queued, but a pair meant to reach the second question never did.
+        (
+            _finds_conflicts(_CONFLICTS),
+            {"same-procedure-reworded": CONTRADICTION_PAIRS["timeout-value"]},
+        ),
+    ],
+    ids=["unparsed", "never-asked"],
+)
+def test_a_trial_without_a_readable_order_check_fails(
+    inner: Any, pairs: Any, tmp_path: Path, open_test_store: Any
+) -> None:
+    trials = _run(inner, pairs, tmp_path, open_test_store, True)
+    with pytest.raises(AssertionError):
+        assert_question(trials)
+
+
+@pytest.mark.parametrize(
+    ("order_check", "passes"),
+    [(_CONFLICTS, True), ("{}", False), ("not json", False)],
+    ids=["read", "empty", "not-json"],
+)
+def test_the_supplied_first_answer_reaches_the_order_check(
+    order_check: str, passes: bool, tmp_path: Path, open_test_store: Any
+) -> None:
+    roots = iter(range(1000))
+    trials = run_supplied_group(
+        client=ProbeClient(_finds_conflicts(order_check), EvalSession()),
+        new_root=lambda: tmp_path / f"kb{next(roots)}",
+        open_store=open_test_store,
+    )
+
+    assert all(t.passed is passes for t in trials)
+    assert all("order_check=" in t.detail for t in trials)
