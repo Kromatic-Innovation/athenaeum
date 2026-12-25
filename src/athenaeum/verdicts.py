@@ -696,38 +696,6 @@ class LedgerIndex:
         return None if best is None else VerdictEntry.from_dict(best[1])
 
 
-#: Comparisons of already decided pairs that got no verdict. Not a partition:
-#: the name is not ``*.jsonl``.
-FAILED_ATTEMPTS_FILENAME = "_failed_attempts.log"
-
-
-def append_failed_attempt(
-    store: storage.StorageFacade | None,
-    pair_key: str,
-    content_hashes: list[str],
-    *,
-    lock: RunLock,
-    location: str | None = None,
-) -> None:
-    """Record that comparing *pair_key* again gave no verdict."""
-    _require_lock(lock)
-    record = {
-        "pair": pair_key,
-        "content_hashes": sorted(content_hashes),
-        "at": datetime.now(timezone.utc).isoformat(),
-    }
-    line = json.dumps(record, separators=(",", ":")) + "\n"
-    _append_jsonl_line(store, _name(FAILED_ATTEMPTS_FILENAME), line, location=location)
-
-
-def read_failed_attempts(
-    store: storage.StorageFacade | None, *, location: str | None = None
-) -> dict[str, tuple[str, list[str]]]:
-    """``pair -> (when, content hashes)`` of the last failed comparison of each."""
-    rows = _read_jsonl_tolerant(store, _name(FAILED_ATTEMPTS_FILENAME), location=location)
-    return {str(r.get("pair")): (str(r.get("at")), r.get("content_hashes") or []) for r in rows}
-
-
 def get_verdict_status(
     store: storage.StorageFacade | None = None,
     pair_key: str = _MISSING,

@@ -21,7 +21,6 @@ from athenaeum.verdicts import (
     Basis,
     build_verdict_entry,
     lookup_pair,
-    read_failed_attempts,
     select_stale_for_changed_page,
 )
 from tests.conflict_fakes import conflict_client
@@ -323,39 +322,6 @@ def test_a_pair_gate_1_can_now_settle_is_not_held_back(
     assert again["verdict"] == "distinct"
     assert client.messages.create.call_count == 0
     assert _entry(tmp_path).stale is False
-
-
-@pytest.mark.parametrize("may_retry", [True, False])
-def test_a_failed_comparison_of_a_decided_pair_is_recorded(
-    tmp_path: Path, may_retry: bool
-) -> None:
-    a = _page("page-a", _A)
-    _record(tmp_path, a, _page("page-b", _B), _client(_COMPATIBLE))
-    client = _client(_CONFLICTING)
-    client.messages.create.side_effect = None
-    client.messages.create.return_value = SimpleNamespace(
-        content=[SimpleNamespace(text="no verdict")]
-    )
-    b = _page("page-b", _B_REWRITTEN)
-
-    failed = _record(tmp_path, a, b, client)
-
-    assert failed["ok"] is False
-    ((pair, (_, hashes)),) = read_failed_attempts(facade_for(tmp_path)).items()
-    assert pair == "page-a+page-b"
-    assert hashes == sorted((content_hash(a.body), content_hash(b.body)))
-    # The verdict itself is untouched.
-    assert _entry(tmp_path).verdict == "distinct"
-    assert _entry(tmp_path).stale is False
-
-
-def test_no_failure_is_recorded_without_a_backend(tmp_path: Path) -> None:
-    a = _page("page-a", _A)
-    _record(tmp_path, a, _page("page-b", _B), _client(_COMPATIBLE))
-
-    _record(tmp_path, a, _page("page-b", _B_REWRITTEN), None)
-
-    assert read_failed_attempts(facade_for(tmp_path)) == {}
 
 
 @pytest.mark.parametrize(

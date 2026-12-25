@@ -1778,20 +1778,6 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
-        name="verdicts-failed-attempts-ledger",
-        persistence_class="operational",
-        operational_scope="store-durable",
-        location="wiki root",
-        source_ref="verdicts.py FAILED_ATTEMPTS_FILENAME",
-        face="store",
-        namespace="ledgers",
-        anchor="knowledge-root",
-        path="wiki/_verdicts/_failed_attempts.log",
-        owners=(
-            "verdicts.py:FAILED_ATTEMPTS_FILENAME",
-        ),
-    ),
-    ArtifactDeclaration(
         name="verdict-epoch-registry",
         persistence_class="operational",
         operational_scope="store-durable",
@@ -2893,6 +2879,21 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
         owners=(
             "witness_readout.py:HOOK_ERROR_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
+        name="failed-comparisons-state",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="wiki_dedupe.py FAILED_COMPARISONS_FILENAME",
+        face="local",
+        kind="failed_comparisons",
+        anchor="cache",
+        path="failed-comparisons.json",
+        private=False,
+        owners=(
+            "wiki_dedupe.py:FAILED_COMPARISONS_FILENAME",
         ),
     ),
     ArtifactDeclaration(

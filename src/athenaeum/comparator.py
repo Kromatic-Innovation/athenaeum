@@ -206,7 +206,6 @@ from athenaeum.verdicts import (
     VERDICT_VALUES,
     Basis,
     LedgerIndex,
-    append_failed_attempt,
     append_verdict,
     build_verdict_entry,
     lookup_pair,
@@ -1970,14 +1969,6 @@ def record_comparison(
         subject_ratified=subject_ratified,
     )
     if outcome.verdict is None:
-        if previous is not None and client is not None:
-            append_failed_attempt(
-                store,
-                pair_key,
-                [content_hash(page_a.body), content_hash(page_b.body)],
-                lock=lock,
-                location=location,
-            )
         return {
             "ok": False,
             "pair": pair_key,

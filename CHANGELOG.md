@@ -253,9 +253,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   second tries of conflicts the model did not show, when it reaches them: a
   quarter of each, and of the pass's call and time limits, goes to them before
   other pairs, the rest after. Pairs whose bodies are known or dated to have
-  changed go first. A comparison that gives no verdict is recorded in
-  `_verdicts/_failed_attempts.log`, and such pairs go behind the rest, at most 5
-  to a pass. The run summary reports the backlog as `pairs_waiting` and pairs
+  changed go first. A comparison that gives no verdict is recorded in the cache
+  (`failed-comparisons.json`), and such pairs go behind the rest, at most 5 to a
+  pass plus the room the other queues leave unused. Five provider failures in a
+  row end the pass with `reason=provider-errors`. The run summary reports the backlog as `pairs_waiting` and pairs
   set aside for want of stated claims as `pairs_set_aside`. A row written by an
   earlier version cannot always show that a body is unchanged, so on an existing
   ledger the backlog can be large: at 50 a pass, 5,000 waiting pairs take 100

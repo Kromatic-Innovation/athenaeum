@@ -146,6 +146,7 @@ import struct
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
+from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -220,7 +221,7 @@ from athenaeum.verdict_effects import (
     FOLD_EVIDENCE_DIRNAME,
     queue_coordinate_batch,
 )
-from athenaeum.verdicts import LedgerIndex, make_pair_key, read_failed_attempts
+from athenaeum.verdicts import LedgerIndex, make_pair_key
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from athenaeum.provider import LLMBackend
@@ -255,6 +256,7 @@ STOP_REASON_COMPLETED = "completed"
 STOP_REASON_BUDGET = "budget"
 STOP_REASON_DEADLINE = "deadline"
 STOP_REASON_SPEND = "spend-ceiling"  # athenaeum#4228
+STOP_REASON_PROVIDER = "provider-errors"  # athenaeum#4226
 #: athenaeum#4226: how many decided pairs one pass compares again because a page
 #: changed. A large rewrite drains over several passes instead of all at once.
 #: athenaeum#4226: pairs whose last comparison gave no verdict, taken after all
@@ -1204,6 +1206,35 @@ def _queue_cross_store_question(
         log.warning("wiki-page dedup: cross-store question not queued (%s)", type(exc).__name__)
 
 
+#: The pairs whose last comparison gave no verdict. Retry order only, so it lives in
+#: the cache: losing it costs one early second try (athenaeum#4226).
+FAILED_COMPARISONS_FILENAME = "failed-comparisons.json"
+#: This many provider failures in a row, not all on one page, end the pass.
+PROVIDER_ERRORS_END_PASS = 5
+
+
+def _read_failed_comparisons(cache_dir: Path | None) -> dict[str, dict[str, Any]]:
+    """``pair -> {"at", "content_hashes"}``; empty when the record cannot be read."""
+    try:
+        stored = local.state("failed_comparisons", cache_dir=cache_dir).get()
+    except (OSError, ValueError, local.LocalRefusal) as exc:
+        log.warning("wiki-page dedup: %s unreadable (%s)", FAILED_COMPARISONS_FILENAME, exc)
+        return {}
+    value = None if stored is None else stored.value
+    if not isinstance(value, dict):
+        return {}
+    return {str(k): v for k, v in value.items() if isinstance(v, dict)}
+
+
+def _write_failed_comparisons(
+    cache_dir: Path | None, records: dict[str, dict[str, Any]]
+) -> None:
+    try:
+        local.state("failed_comparisons", cache_dir=cache_dir).put(records, expect=local.ANY)
+    except (OSError, local.LocalRefusal) as exc:
+        log.warning("wiki-page dedup: %s not written (%s)", FAILED_COMPARISONS_FILENAME, exc)
+
+
 def propose_wiki_page_merges(
     store: storage.StorageFacade,
     *,
@@ -1301,7 +1332,9 @@ def propose_wiki_page_merges(
     bodies are known or dated to have changed, then oldest verdict first.
     :data:`RESERVED_SHARE` of them is taken before any other pair, the rest
     after. Pairs whose last comparison of these pages gave no verdict come last,
-    at most :data:`FAILED_PAIRS_PER_PASS`. ``out_stop["pairs_waiting"]`` counts
+    at most :data:`FAILED_PAIRS_PER_PASS` plus the room the other two queues left
+    unused. :data:`PROVIDER_ERRORS_END_PASS` provider failures in a row end the
+    pass with :data:`STOP_REASON_PROVIDER`. ``out_stop["pairs_waiting"]`` counts
     those left, and ``out_stop["pairs_set_aside"]`` the pairs neither try
     stated claims for.
 
@@ -1643,11 +1676,12 @@ def propose_wiki_page_merges(
         return [by_relpath[rp] for rp in cluster.member_paths if rp in by_relpath]
 
     ledger = LedgerIndex(store)
+    failed_before = {} if dry_run else _read_failed_comparisons(cache_dir)
+    provider_failures: list[set[str]] = []  # the pages of each, since the last answer
 
     def _owed_queues() -> tuple[list[_Owed], list[_Owed], list[_Owed]]:
         """Second tries, changed pairs, and those that failed before: each in
         the order to take them, cut to its cap for this pass. Nothing is called."""
-        failed_before = read_failed_attempts(store)
         read: dict[Path, ComparatorPage | None] = {}
 
         def _page(path: Path) -> ComparatorPage | None:
@@ -1698,20 +1732,24 @@ def propose_wiki_page_merges(
                 owed_pairs.add(key)
                 failure = failed_before.get(key)
                 hashes = sorted((content_hash(page_a.body), content_hash(page_b.body)))
-                if failure is not None and failure[1] == hashes:
-                    found["failed"].append(((failure[0], key), (cluster, am_a, am_b)))
+                if failure is not None and failure.get("content_hashes") == hashes:
+                    order_failed = (str(failure.get("at")), key)
+                    found["failed"].append((order_failed, (cluster, am_a, am_b)))
                     continue
                 order = (backlog_rank(previous, page_a, page_b), previous.at, key)
                 found[why].append((order, (cluster, am_a, am_b)))
         retry, changed, failed = (
-            [owed for _, owed in sorted(found[name], key=lambda item: item[0])][:cap]
-            for name, cap in (
-                ("retry", RETRY_UNSHOWN_PAIRS_PER_PASS),
-                ("changed", REOPEN_PAIRS_PER_PASS),
-                ("failed", FAILED_PAIRS_PER_PASS),
-            )
+            [owed for _, owed in sorted(found[name], key=lambda item: item[0])]
+            for name in ("retry", "changed", "failed")
         )
-        return retry, changed, failed
+        retry = retry[:RETRY_UNSHOWN_PAIRS_PER_PASS]
+        changed = changed[:REOPEN_PAIRS_PER_PASS]
+        # Pairs that failed also get the room the untried queues leave unused,
+        # so they come back quickly once a provider outage ends.
+        unused = (RETRY_UNSHOWN_PAIRS_PER_PASS - len(retry)) + (
+            REOPEN_PAIRS_PER_PASS - len(changed)
+        )
+        return retry, changed, failed[: FAILED_PAIRS_PER_PASS + unused]
 
     def _work() -> Iterator[tuple[Any, Any, bool]]:
         retry, changed, failed = ([], [], []) if dry_run else _owed_queues()
@@ -1879,6 +1917,7 @@ def propose_wiki_page_merges(
                     continue
 
                 assert lock is not None  # guarded above
+                calls_before = usage.api_calls
                 record = record_comparison(
                     store,
                     page_a,
@@ -1892,6 +1931,34 @@ def propose_wiki_page_merges(
                     may_retry_unshown=reopening,
                     index=ledger,
                 )
+                if reopening and client is not None:
+                    key = record["pair"]
+                    if not record["ok"]:
+                        failed_before[key] = {
+                            "at": datetime.now(timezone.utc).isoformat(),
+                            "content_hashes": sorted(
+                                (content_hash(page_a.body), content_hash(page_b.body))
+                            ),
+                        }
+                        _write_failed_comparisons(cache_dir, failed_before)
+                    elif record.get("skipped") is None and failed_before.pop(key, None):
+                        _write_failed_comparisons(cache_dir, failed_before)
+                if client is not None and record.get("reason") == "llm-unavailable":
+                    provider_failures.append({page_a.id, page_b.id})
+                    recent = provider_failures[-PROVIDER_ERRORS_END_PASS:]
+                    # Failures that all involve one page say nothing about the provider.
+                    if len(recent) >= PROVIDER_ERRORS_END_PASS and not set.intersection(
+                        *recent
+                    ):
+                        stop_reason = STOP_REASON_PROVIDER
+                        log.error(
+                            "wiki-page dedup: %d comparisons in a row got no answer from "
+                            "the provider — stopping early; the rest wait for the next run",
+                            len(recent),
+                        )
+                        break
+                elif usage.api_calls > calls_before:
+                    provider_failures.clear()
                 if record.get("skipped") == "waiting":
                     owed_pairs.add(record["pair"])
                     continue

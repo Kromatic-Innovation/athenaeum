@@ -2292,44 +2292,119 @@ def _failing_first(root: Path, failures: int) -> MagicMock:
     return client
 
 
+def _failures(cache: Path) -> dict[str, Any]:
+    record = cache / "failed-comparisons.json"
+    return json.loads(record.read_text("utf-8")) if record.exists() else {}
+
+
 def test_pairs_that_keep_failing_go_behind_the_rest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 2)
     monkeypatch.setattr("athenaeum.wiki_dedupe.FAILED_PAIRS_PER_PASS", 1)
+    monkeypatch.setattr("athenaeum.wiki_dedupe.RETRY_UNSHOWN_PAIRS_PER_PASS", 0)
     root = _rewritten_after_a_compatible_pass(tmp_path)
+    cache = tmp_path / "cache"
     failing = _failing_first(root, failures=1000)
 
     stop: dict[str, Any] = {}
-    _run_pass(root, client=failing, out_stop=stop)
+    _run_pass(root, client=failing, out_stop=stop, cache_dir=cache)
     # Both failures still wait.
     assert stop["pairs_waiting"] == 6
     assert failing.messages.create.call_count == 2
-    _run_pass(root, client=failing)
+    assert len(_failures(cache)) == 2
+    _run_pass(root, client=failing, cache_dir=cache)
     # Two not yet tried, and one of those that failed.
     assert failing.messages.create.call_count == 5
 
     client = _billed_client(_COMPATIBLE, input_tokens=1)
-    _run_pass(root, client=client)
+    _run_pass(root, client=client, cache_dir=cache)
 
-    untried = [p for p in _rows(root) if _paid(root, p)]
-    assert len(untried) == 3  # the last two never failed, then one that did
+    # The two never tried, then one of those that failed.
     assert client.messages.create.call_count == 3
+    assert len(_failures(cache)) == 3
+    for _ in range(2):
+        _run_pass(root, client=client, cache_dir=cache)
+    assert all(_paid(root, p) for p in _rows(root))
+    # One record a pair while it fails, and none once it is decided.
+    assert _failures(cache) == {}
+
+
+class _Outage(Exception):
+    pass
+
+
+def _down_client() -> MagicMock:
+    client = MagicMock()
+    client.messages.create.side_effect = _Outage("provider unreachable")
+    return client
+
+
+def test_a_long_outage_ends_each_pass_early_and_is_made_up_afterwards(
+    tmp_path: Path,
+) -> None:
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    cache = tmp_path / "cache"
+    down = _down_client()
+
+    for passes in range(1, 4):
+        stop: dict[str, Any] = {}
+        _run_pass(root, client=down, out_stop=stop, cache_dir=cache)
+        assert stop["reason"] == "provider-errors"
+        assert down.messages.create.call_count == 5 * passes
+
+    assert len(_failures(cache)) == 6  # one record a pair, not one a failure
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    done: dict[str, Any] = {}
+    _run_pass(root, client=client, out_stop=done, cache_dir=cache)
+
+    # All six at once, although only five failed pairs have a queue of their own.
+    assert client.messages.create.call_count == 6
+    assert done["reason"] == "completed"
+    assert "pairs_waiting" not in done
+    assert _failures(cache) == {}
+
+
+def test_failures_all_on_one_page_do_not_end_the_pass(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    for name in "abcdefg":
+        _write_page(root / "wiki", f"page-{name}.md", body=_BODY_A)
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    good = client.messages.create.return_value
+    calls: list[int] = []
+
+    def _create(**kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) <= 6:  # page-a's six pairs, the first six compared
+            raise _Outage("this page is refused")
+        return good
+
+    client.messages.create.side_effect = _create
+    stop: dict[str, Any] = {}
+
+    _run_pass(root, client=client, out_stop=stop)
+
+    assert stop["reason"] == "completed"
+    assert len(calls) == 21
 
 
 def test_a_failure_on_earlier_bodies_does_not_hold_a_pair_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("athenaeum.wiki_dedupe.FAILED_PAIRS_PER_PASS", 0)
+    for name, cap in (("REOPEN", 1), ("RETRY_UNSHOWN", 0), ("FAILED", 0)):
+        monkeypatch.setattr(f"athenaeum.wiki_dedupe.{name}_PAIRS_PER_PASS", cap)
     root = _rewritten_after_a_compatible_pass(tmp_path)
-    _run_pass(root, client=_failing_first(root, failures=1000))
+    _date_rows(root, {"page-b+page-c": "2020-01-01"})
+    cache = tmp_path / "cache"
+    _run_pass(root, client=_failing_first(root, failures=1000), cache_dir=cache)
+    assert list(_failures(cache)) == ["page-b+page-c"]
     for name in ("page-a", "page-b", "page-c", "page-d"):
         _write_page(root / "wiki", f"{name}.md", body=_BODY_A + " Again.")
 
-    client = _billed_client(_COMPATIBLE, input_tokens=1)
-    _run_pass(root, client=client)
+    _run_pass(root, client=_billed_client(_COMPATIBLE, input_tokens=1), cache_dir=cache)
 
-    assert client.messages.create.call_count == 6
+    # Still the oldest of the untried pairs: its failure was on other bodies.
+    assert [p for p in _rows(root) if _paid(root, p)] == ["page-b+page-c"]
 
 
 def test_the_ledger_is_read_once_a_pass_and_sees_another_appender(
@@ -2448,17 +2523,19 @@ def test_second_tries_that_keep_failing_leave_room_for_others(
             "conflicting_passages": ["not on a page", "not on a page either"],
         }
     )
-    _run_pass(root, client=_billed_client(misquoted, input_tokens=1))
+    cache = tmp_path / "cache"
+    _run_pass(root, client=_billed_client(misquoted, input_tokens=1), cache_dir=cache)
     stop: dict[str, Any] = {}
-    _run_pass(root, client=_failing_first(root, failures=1000), out_stop=stop)
+    failing = _failing_first(root, failures=1000)
+    _run_pass(root, client=failing, out_stop=stop, cache_dir=cache)
     assert stop["pairs_waiting"] == 6
 
     client = _billed_client(_COMPATIBLE, input_tokens=1)
-    _run_pass(root, client=client, out_stop=stop)
+    _run_pass(root, client=client, out_stop=stop, cache_dir=cache)
 
-    # Two never tried, then one of the two that failed.
-    assert client.messages.create.call_count == 3
-    assert stop["pairs_waiting"] == 3
+    # Two never tried, then the two that failed, in the room the changed queue left.
+    assert client.messages.create.call_count == 4
+    assert stop["pairs_waiting"] == 2
 
 
 def test_second_tries_are_taken_before_changed_pairs(tmp_path: Path) -> None:

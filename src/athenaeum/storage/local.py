@@ -728,6 +728,8 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("store_access_evidence", "store_access_evidence.json"),
     # Per-note content-class answers for auto-memory intake (athenaeum#3560).
     ("relevance_class_cache", "relevance_class_cache.json"),
+    # Wiki-dedup comparisons that gave no verdict, one record per pair (athenaeum#4226).
+    ("failed_comparisons", "failed-comparisons.json"),
 )
 # The body-address index (athenaeum#3477): a hash of every address in a wiki page
 # body, recomputed by ``athenaeum registry`` on each machine, so a private cache file.
