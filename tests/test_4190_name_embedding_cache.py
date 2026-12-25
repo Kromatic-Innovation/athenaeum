@@ -1487,12 +1487,15 @@ def test_a_model_down_over_an_empty_wiki_defers_the_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
 ) -> None:
     root, _slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False, pages=0)
+    (root / "wiki").mkdir(exist_ok=True)
     calls = _counted_classify(monkeypatch)
+    stats: dict[str, Any] = {}
 
-    _compile(root)
+    _compile(root, out_run_stats=stats)
 
     assert calls[0] == 0
     assert raws[0].exists()
+    assert len(stats["deferred_refs"]) == 1
 
 
 def test_a_structured_record_after_the_model_died_is_not_noted(
