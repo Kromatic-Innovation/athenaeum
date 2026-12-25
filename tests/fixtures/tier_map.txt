@@ -157,6 +157,7 @@ cluster_comparator 6 routines
 clusters 6 routines
 codex_adapter 8 surfaces
 comparator 6 routines
+comparator_answers 6 routines
 compile_routing 6 routines
 compiled_exempt 2 policy
 config 1 settings

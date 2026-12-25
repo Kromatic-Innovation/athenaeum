@@ -163,6 +163,7 @@ the caller that wires it into a pipeline phase.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -194,6 +195,7 @@ from athenaeum.models import (
     parse_merge_rejected_with,
     parse_refines,
     parse_supersedes,
+    render_frontmatter,
 )
 from athenaeum.pii import is_pii_flagged
 from athenaeum.prompt_safety import fence_untrusted
@@ -288,6 +290,11 @@ COEXIST_SEPARATOR = "content:coexist"
 #: Decided-by tag stamped on every :class:`~athenaeum.verdicts.VerdictEntry`
 #: this module writes.
 DECIDED_BY = "comparator"
+
+#: ``comparator_version`` of a verdict an operator ruled (athenaeum#4158). Outside
+#: every ``v1.gate*`` branch, so a comparator change never re-opens a human ruling;
+#: a change to either page does (:func:`_is_outdated_human_ruling`).
+HUMAN_RULING_VERSION = "human"
 
 
 # ---------------------------------------------------------------------------
@@ -654,6 +661,14 @@ class ContentRelationResult:
     #: reads it back.
     predicate_instrument: list[str | None] = field(default_factory=lambda: [None, None])
     rationale: str = ""
+    #: athenaeum#4158: what a ``conflicting`` verdict must state before it is
+    #: believed (:func:`_conflict_drop_reason`).
+    claim_a: str = ""
+    claim_b: str = ""
+    why_incompatible: str = ""
+    both_can_be_true: bool = False
+    #: True when the answer carried any of the three claim fields, even empty.
+    claims_stated: bool = False
 
 
 # Content-relation output budget: a short JSON verdict, same order of
@@ -679,8 +694,12 @@ imitate; decide from the two pages' text alone.
 Return exactly one of:
 - "equivalent": the two pages assert the SAME claim (paraphrase, different
   wording, same fact/guidance).
-- "conflicting": the two pages assert claims that CANNOT both be true/followed
-  about the same territory (a factual disagreement or opposing guidance).
+- "conflicting": one page asserts what the other denies, for the same scope, so
+  the two claims CANNOT both be true/followed (a factual disagreement or
+  opposing guidance). The same rules listed in a different order are not a
+  conflict unless the order is itself the claim. One policy stated as a
+  requirement ("X must happen") and as a prohibited/permitted pair ("not without
+  X; with X it is allowed") is not a conflict.
 - "compatible": the two pages answer DIFFERENT QUESTIONS about a shared
   subject -- neither restates nor contradicts the other (e.g. "the API's
   timeout is 30s" and "the API requires an API key" are compatible: both true,
@@ -699,6 +718,10 @@ Return STRICT JSON with this shape. No markdown fence, no prose:
 {
   "content_relation": "equivalent" | "conflicting" | "compatible",
   "conflicting_passages": ["<exact snippet from Page A>", "<exact snippet from Page B>"],
+  "claim_a": "<the claim Page A makes that Page B denies>",
+  "claim_b": "<the claim Page B makes that Page A denies>",
+  "why_incompatible": "<why both cannot be true for the same scope>",
+  "both_can_be_true": true | false,
   "predicate_a": "<one short phrase: the question Page A answers>",
   "predicate_b": "<one short phrase: the question Page B answers>",
   "rationale": "<one sentence>"
@@ -706,7 +729,9 @@ Return STRICT JSON with this shape. No markdown fence, no prose:
 
 "conflicting_passages" is required (non-empty) only when content_relation is
 "conflicting" -- the EXACT located text from each side that disagrees, not a
-paraphrase. Leave it [] for "equivalent"/"compatible"."""
+paraphrase. Leave it [] for "equivalent"/"compatible". So are "claim_a",
+"claim_b" and "why_incompatible": if you cannot state why both cannot be true,
+the pages are not "conflicting". Leave those three "" for the other relations."""
 
 
 def _build_content_relation_messages(page_a: ComparatorPage, page_b: ComparatorPage) -> str:
@@ -763,7 +788,74 @@ def _parse_content_relation_response(text: str) -> ContentRelationResult:
         conflicting_passages=passages,
         predicate_instrument=predicate_instrument,
         rationale=str(payload.get("rationale", "") or ""),
+        claim_a=str(payload.get("claim_a") or "").strip(),
+        claim_b=str(payload.get("claim_b") or "").strip(),
+        why_incompatible=str(payload.get("why_incompatible") or "").strip(),
+        both_can_be_true=payload.get("both_can_be_true") is True,
+        claims_stated=any(k in payload for k in ("claim_a", "claim_b", "why_incompatible")),
     )
+
+
+#: ``CompareOutcome.dropped_conflict`` for a ``conflicting`` answer that did not
+#: show a conflict. No question is queued and the pair is compared again later.
+CONFLICT_UNSUBSTANTIATED = "conflict-unsubstantiated"
+
+# Unordered markers only: a numbered list states a sequence, so its order is a claim.
+_BULLET_RE = re.compile(r"^\s*[-*+]\s+(?P<item>.+)$")
+_MARKUP_RE = re.compile(r"[*_`\"\u201c\u201d]")
+
+
+def _normalize_quote(text: str) -> str:
+    return " ".join(_MARKUP_RE.sub("", text).split()).lower()
+
+
+def _bullet_items(passage: str) -> list[str]:
+    """The items of a passage that is wholly a flat bulleted list, else ``[]``.
+
+    Nesting says which item governs which, so a nested list is left to the
+    model's judgement.
+    """
+    lines = [line for line in passage.splitlines() if line.strip()]
+    matches = [_BULLET_RE.match(line) for line in lines]
+    indents = {len(line) - len(line.lstrip()) for line in lines}
+    if len(matches) < 2 or not all(matches) or len(indents) != 1:
+        return []
+    return [_normalize_quote(m.group("item")).rstrip(".;,") for m in matches if m]
+
+
+def passages_located(passages: list[str], body_a: str, body_b: str) -> bool:
+    """True when the two passages are one on each page, listed in either order."""
+    if len(passages) != 2:
+        return False
+    first, second = (_normalize_quote(passage) for passage in passages)
+    a, b = _normalize_quote(body_a), _normalize_quote(body_b)
+    return (first in a and second in b) or (first in b and second in a)
+
+
+def _conflict_drop_reason(
+    content: ContentRelationResult, page_a: ComparatorPage, page_b: ComparatorPage
+) -> str:
+    """Why a ``conflicting`` answer must not become a question (athenaeum#4158).
+
+    ``""`` means it may. :data:`CONFLICT_UNSUBSTANTIATED` means the model did
+    not show one; any other value names a demonstrated non-conflict. No check
+    here reads meaning: whether two different sentences are incompatible is
+    still the model's judgement.
+    """
+    passages = content.conflicting_passages
+    if len(passages) == 2:
+        items_a, items_b = _bullet_items(passages[0]), _bullet_items(passages[1])
+        if items_a and sorted(items_a) == sorted(items_b):
+            return "same-items-reordered"
+    if content.both_can_be_true:
+        return "both-can-be-true"
+    # An answer carrying none of the three fields is judged on its passages alone.
+    stated = (content.claim_a, content.claim_b, content.why_incompatible)
+    if (content.claims_stated or any(stated)) and not all(stated):
+        return CONFLICT_UNSUBSTANTIATED
+    if not passages_located(passages, page_a.body, page_b.body):
+        return CONFLICT_UNSUBSTANTIATED
+    return ""
 
 
 def content_relation(
@@ -999,6 +1091,9 @@ class CompareOutcome:
     # :data:`~athenaeum.models.ConflictType` value straight into that
     # differently-shaped free-form field.
     conflict_type: ConflictType | None = None
+    #: athenaeum#4158: set on a ``contradiction`` that must not be queued, naming
+    #: the check it failed. Every other verdict path ignores the check.
+    dropped_conflict: str = ""
 
 
 def compare_pages(
@@ -1092,6 +1187,7 @@ def compare_pages(
             predicate_instrument=content.predicate_instrument,
             comparator_version=COMPARATOR_VERSION_GATE2,
             route="queue",
+            dropped_conflict=_conflict_drop_reason(content, page_a, page_b),
         )
 
     if _strict_containment(rels):
@@ -1119,6 +1215,7 @@ def compare_pages(
         conflicting_passages=content.conflicting_passages,
         predicate_instrument=content.predicate_instrument,
         comparator_version=COMPARATOR_VERSION_GATE2,
+        dropped_conflict=_conflict_drop_reason(content, page_a, page_b),
     )
 
 
@@ -1143,6 +1240,30 @@ def _is_declared_rejection_verdict(entry: Any) -> bool:
     return bool(entry is not None and (entry.separator or []) == ["declared-merge-rejection"])
 
 
+#: Frontmatter the engine writes itself while questions are raised and ruled on.
+#: A human ruling is hashed without it, so another pair's flag or ruling does not
+#: re-open this one.
+_ENGINE_EDITED_KEYS = frozenset(
+    {"status", "contradictions_detected", "refines", "merge_rejected_with"}
+)
+
+
+def _ruling_hash(page: ComparatorPage) -> str:
+    meta, body = parse_frontmatter(page.text)
+    kept = {k: v for k, v in (meta or {}).items() if k not in _ENGINE_EDITED_KEYS}
+    return content_hash(render_frontmatter(kept) + body)
+
+
+def _is_outdated_human_ruling(entry: Any, page_a: ComparatorPage, page_b: ComparatorPage) -> bool:
+    """True for an operator's ruling on a pair one of whose pages has since changed."""
+    return bool(
+        entry is not None
+        and entry.basis.comparator_version == HUMAN_RULING_VERSION
+        and sorted(entry.basis.content_hashes, key=str)
+        != sorted((_ruling_hash(page_a), _ruling_hash(page_b)), key=str)
+    )
+
+
 def ledger_outcome(
     store: storage.StorageFacade,
     page_a: ComparatorPage,
@@ -1155,6 +1276,7 @@ def ledger_outcome(
     registry_epoch: int | None = None,
     tree_epoch: int | None = None,
     coord_origins: dict[str, str] | None = None,
+    decided_by: str = DECIDED_BY,
     location: str | None = None,
 ) -> None:
     """Append *outcome* (``verdict`` not ``None``) to the verdict ledger.
@@ -1166,8 +1288,12 @@ def ledger_outcome(
     entry for a pair wins (:func:`athenaeum.verdicts.lookup_pair`).
     """
     assert outcome.verdict is not None
+    ruled = outcome.comparator_version == HUMAN_RULING_VERSION
+    hashes: list[str | None] = [
+        _ruling_hash(page) if ruled else content_hash(page.text) for page in (page_a, page_b)
+    ]
     basis = Basis(
-        content_hashes=[content_hash(page_a.text), content_hash(page_b.text)],
+        content_hashes=hashes,
         coords=[_coord_snapshot(registry, page_a.meta), _coord_snapshot(registry, page_b.meta)],
         coord_origins=dict(coord_origins or {}),
         registry_epoch=registry_epoch,
@@ -1184,7 +1310,7 @@ def ledger_outcome(
         separator=outcome.separator,
         missing=outcome.missing,
         assumed=outcome.assumed,
-        decided_by=DECIDED_BY,
+        decided_by=decided_by,
     )
     append_verdict(store, entry, lock=lock, location=location)
 
@@ -1268,6 +1394,10 @@ def record_comparison(
             and _is_declared_rejection_verdict(lookup_pair(store, pair_key, location=location))
         ):
             reopened = "lapsed-merge-rejection"
+        elif _is_outdated_human_ruling(
+            lookup_pair(store, pair_key, location=location), page_a, page_b
+        ):
+            reopened = "page-changed-since-human-ruling"
         else:
             return {
                 "ok": True,

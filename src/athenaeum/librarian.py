@@ -10582,7 +10582,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             if _dedup_reason == "deadline" and _phase_limit_binds:
                 _dedup_reason = "phase-limit"
             _fields: dict[str, Any] = {"reason": _dedup_reason}
-            for _key in ("pairs_examined", "pairs_remaining"):
+            for _key in ("pairs_examined", "pairs_remaining", "conflicts_dropped"):
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
             ctx.run_profile.append(
