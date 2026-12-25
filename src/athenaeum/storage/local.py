@@ -1798,6 +1798,29 @@ class Ledger:
             for line in fh:
                 yield line.removesuffix(b"\n")
 
+    def snapshot_lines(self) -> Iterator[bytes]:
+        """The raw lines the ledger holds now, without their newline (athenaeum#4171).
+
+        The file is opened and measured before this returns, so a later rename or
+        append changes nothing that is read.
+        """
+        try:
+            fh = self._path.open("rb")
+        except FileNotFoundError:
+            return iter(())
+        size = os.fstat(fh.fileno()).st_size
+
+        def lines() -> Iterator[bytes]:
+            left = size
+            with fh:
+                for line in fh:
+                    if left <= 0:
+                        return
+                    left -= len(line)
+                    yield line.removesuffix(b"\n")
+
+        return lines()
+
     def remove(self) -> None:
         """Delete the ledger's file; a missing one is not an error."""
         _guard(self._k, self._path)

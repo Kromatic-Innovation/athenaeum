@@ -2015,6 +2015,7 @@ class StorageFacade:
                         },
                         cache_dir=cache_root,
                         bounds=bounds,
+                        archive=False,
                     )
 
                 ledger_bounds.count((ledger_id, row["principal"], op, location), write)

@@ -84,7 +84,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -94,6 +94,7 @@ from athenaeum.clock import now_iso
 from athenaeum.storage import (
     Bounds,
     Segments,
+    defer_archive,
     flush_counts,
     holding_ledger_lock,
     local,
@@ -381,9 +382,9 @@ UNSEALED_CAUTION = (
 )
 
 
-def _count(key: str) -> None:
+def _count(key: str, n: int = 1) -> None:
     with _TALLY_LOCK:
-        _TALLY[key] += 1
+        _TALLY[key] += n
 
 
 def _strict_row(line: bytes) -> dict[str, Any] | None:
@@ -597,11 +598,13 @@ def append_decision(
     cache_dir: Path | str | None = None,
     stands_unsealed: bool = False,
     bounds: Bounds | None = None,
+    archive: bool = True,
 ) -> dict[str, Any]:
     """Append one decision row to *chain* and return it. Always writes.
 
     With *bounds* the chain is also rotated and archived (athenaeum#4171); neither
-    can fail the append or change the row.
+    can fail the append or change the row. With *archive* false (a summary row)
+    nothing is compressed here; the interval timer is asked to do it.
 
     Raises :class:`AuditRefused` (an :class:`AuditUnwritable` and a
     :class:`ValueError`) for a field that is not a vocabulary member or an
@@ -692,8 +695,13 @@ def append_decision(
         raise AuditUnwritable(
             f"the access decision log is unwritable: {type(exc).__name__}"
         ) from exc
-    if bounds is not None:
+    if bounds is not None and archive:
         _archive_after_append(chain, cache_dir, bounds, rotated)
+    elif bounds is not None:
+        defer_archive(
+            Segments(cache_dir, chain).id,
+            lambda: archive_due(chain, cache_dir=cache_dir, bounds=bounds),
+        )
     return row
 
 
@@ -766,8 +774,8 @@ def archive_due(
     lock = local.try_lock("access_ledger_archive_lock", cache_dir=cache_dir)
     with holding_ledger_lock(), lock as mine:
         while mine and (entry := log.due_archive(bounds)) is not None:
-            if bounds.at_limit != "drop":
-                log.compress(entry)
+            if not _may_retire(log, entry, bounds):
+                return
             with local.lock("access_decision_lock", cache_dir=cache_dir):
                 tail, record, problem = _check_tail(chain, cache_dir)
                 if problem is not None or tail != record:
@@ -780,6 +788,58 @@ def archive_due(
                 log.active().append_line(_canonical(row) + "\n")
                 _save_head(chain, cache_dir, row)
                 log.retire(entry, bounds.at_limit)
+
+
+def _segment_rows(
+    lines: Iterable[bytes], seq: int, digest: str, entry: Mapping[str, Any]
+) -> tuple[int, int | None]:
+    """Walk a closed segment from the anchor before it: ``(rows, bad seq)``.
+
+    ``bad seq`` is ``None`` when every row chains and the last is the one *entry*
+    recorded.
+    """
+    rows = 0
+    for line in lines:
+        row = _strict_row(line)
+        if row is None or (row["seq"], row["prev"]) != (seq + 1, digest):
+            return rows, seq + 1
+        seq, digest = row["seq"], _hash(row)
+        rows += 1
+    ended = (seq, digest) == (entry["last_seq"], entry["last_hash"])
+    return rows, None if ended else seq + 1
+
+
+def _may_retire(log: Segments, entry: dict[str, Any], bounds: Bounds) -> bool:
+    """Whether *entry* still is what the chain says, so removing it hides nothing.
+
+    It must be the first listed segment, follow the start anchor and walk to the
+    hash recorded when it was closed. In archive mode the compressed copy is made
+    here and is what gets walked. Otherwise nothing is removed and
+    :func:`verify_chain` goes on reporting it.
+    """
+    manifest = log.manifest()
+    seq, digest = manifest["start"]
+    bad: int | None = seq + 1
+    if manifest["segments"][0] == entry and (entry["first_seq"], entry["start_hash"]) == (
+        seq + 1,
+        digest,
+    ):
+        if bounds.at_limit == "drop":
+            lines = log.segment(entry["name"]).iter_lines_from(0)
+        else:
+            log.compress(entry)
+            lines = log.archive(entry["name"]).iter_gzip_lines()
+        _, bad = _segment_rows(lines, seq, digest, entry)
+        if bad is not None and bounds.at_limit != "drop":
+            log.archive(entry["name"]).remove()
+    if bad is None:
+        return True
+    _LOGGER.warning(
+        "access decision log not archived: it breaks at seq %d; run `athenaeum access "
+        "log verify`",
+        bad,
+    )
+    return False
 
 
 def _archive_after_append(
@@ -838,16 +898,15 @@ def verify_archives(
             packed = log.archive(name)
             if not packed.present():
                 return result(False, f"archive {name} is not there")
-            for line in packed.iter_gzip_lines():
-                row = _strict_row(line)
-                if row is None or (row["seq"], row["prev"]) != (seq + 1, digest):
-                    return result(False, f"archive {name} breaks at seq {seq + 1}")
-                seq, digest = row["seq"], _hash(row)
-                rows += 1
-            if (seq, digest) != (entry["last_seq"], entry["last_hash"]):
+            found, bad = _segment_rows(packed.iter_gzip_lines(), seq, digest, entry)
+            if bad is not None:
                 return result(
-                    False, f"archive {name} does not end where it did when it was archived"
+                    False,
+                    f"archive {name} breaks at seq {bad}, or does not end where it did "
+                    "when it was archived",
                 )
+            seq, digest = entry["last_seq"], entry["last_hash"]
+            rows += found
             segments += 1
         if [seq, digest] != manifest["start"]:
             return result(False, "the archives do not reach the start of the live chain")
@@ -926,27 +985,30 @@ def verify_chain(
     """
     _check_chain(chain)
     log = Segments(cache_dir, chain)
-    # The rows and the head record are read under the append lock, so a concurrent
-    # append or rotation is never seen half done.
-    with holding_ledger_lock(), local.lock("access_decision_lock", cache_dir=cache_dir):
-        try:
-            start_seq, start_hash = log.manifest()["start"]
-        except (OSError, ValueError):
-            return ChainVerification(
-                chain, False, 0, GENESIS, 1, "the segment manifest cannot be read"
-            )
-        return _walk_chain(chain, cache_dir, log, (start_seq, start_hash), expect_head)
+    # The head record, the start anchor and the extent of the rows are taken under
+    # the append lock, so a concurrent append or rotation is never seen half done;
+    # the walk runs outside it. The archive lock keeps the segments in place.
+    with holding_ledger_lock(), local.lock("access_ledger_archive_lock", cache_dir=cache_dir):
+        with local.lock("access_decision_lock", cache_dir=cache_dir):
+            try:
+                start_seq, start_hash = log.manifest()["start"]
+            except (OSError, ValueError):
+                return ChainVerification(
+                    chain, False, 0, GENESIS, 1, "the segment manifest cannot be read"
+                )
+            lines = log.snapshot_lines()
+            record = _record(chain, cache_dir)
+        return _walk_chain(chain, lines, record, (start_seq, start_hash), expect_head)
 
 
 def _walk_chain(
     chain: str,
-    cache_dir: Path | str | None,
-    log: Segments,
+    lines: Iterable[bytes],
+    record: tuple[int, str] | None,
     start: tuple[int, str],
     expect_head: str | None,
 ) -> ChainVerification:
-    """:func:`verify_chain` from the *start* anchor. Call under the append lock."""
-    record = _record(chain, cache_dir)
+    """:func:`verify_chain` over *lines* from the *start* anchor."""
     sealed = max(record[0], 0) if record is not None else 0
     start_seq, prev = start
     last = start_seq
@@ -976,7 +1038,7 @@ def _walk_chain(
             why = f"{why} (after seq {sealed}, the last sealed row)"
         return result(False, seq, why)
 
-    for raw in log.iter_lines():
+    for raw in lines:
         if not raw:
             continue
         line = raw.decode("utf-8", errors="replace")
@@ -1070,6 +1132,11 @@ def log_status(
         return LogStatus("broken", sealed, problem=problem)
     behind = _unsealed_rows(tail, record)
     return LogStatus("unsealed" if behind >= 2 else "sealed", sealed, behind)
+
+
+def note_unlogged(reads: int) -> None:
+    """Add *reads* (may be negative) to the run's tally of unlogged decisions."""
+    _count("unlogged", reads)
 
 
 def run_log_report(*, cache_dir: Path | str | None = None) -> dict[str, object] | None:

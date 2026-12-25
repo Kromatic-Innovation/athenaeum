@@ -293,6 +293,7 @@ def test_a_long_lived_process_flushes_on_a_budget_and_on_a_timer(
         store._gate(CLI, "read", ["vault"])
     assert [r["count"] for r in _audit_rows(cache)] == [5]
 
+    ledger_bounds._reset()
     monkeypatch.setattr(ledger_bounds, "FLUSH_SECONDS", 0.05)
     store._gate(CLI, "read", ["vault"])  # no further call: the timer writes it
     deadline = time.monotonic() + 10
@@ -658,3 +659,95 @@ def test_bound_settings() -> None:
     assert read(
         {"access_ledgers": {"max_bytes": 0, "max_age_days": "x", "at_limit": "drop"}}
     ) == ledger_bounds.Bounds(max_bytes=0, max_age_days=90, at_limit="drop")
+
+
+@pytest.mark.parametrize("mode", ["archive", "drop"])
+@pytest.mark.parametrize("damage", ["delete-oldest", "delete-middle", "edit-oldest"])
+def test_archiving_never_turns_a_damaged_chain_green(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, damage: str, mode: str
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 16, ROTATE)
+    assert len(_closed(cache)) >= 3
+    log = ledger_bounds.Segments(cache, "main")
+    entry = _closed(cache)[1 if damage == "delete-middle" else 0]
+    path = log.segment(entry["name"]).path
+    if damage == "edit-oldest":
+        path.write_text(path.read_text().replace("person:alice", "person:malry", 1))
+    else:
+        path.unlink()
+    assert not verify_chain(cache_dir=cache).ok
+    access.archive_due(
+        cache_dir=cache, bounds=ledger_bounds.Bounds(max_bytes=1, max_age_days=0, at_limit=mode)
+    )
+    assert not verify_chain(cache_dir=cache).ok
+    if damage != "delete-middle":
+        assert log.manifest()["start"] == [0, "0" * 64]
+
+
+def test_writing_counts_never_compresses(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch, 1)
+    store = _store(tmp_path, cache, _config({"max_bytes": 1}))
+    for _ in range(3):
+        store._gate(RequestContext.system("hook"), "read", ["vault"])
+    packed: list[int] = []
+    monkeypatch.setattr(local.Ledger, "compress_to", lambda *a, **k: packed.append(1))
+    ledger_bounds._CHECKED.clear()
+    store._gate(CLI, "read", ["vault"])
+    access.run_log_report(cache_dir=cache)
+    assert ledger_bounds.pending() == 0 and packed == []
+    assert ledger_bounds._DEFERRED  # left for the timer
+
+
+def test_the_timer_archives_what_writing_counts_left(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch, 1)
+    monkeypatch.setattr(ledger_bounds, "FLUSH_SECONDS", 0.05)
+    store = _store(tmp_path, cache, _config({"max_bytes": 1}))
+    for _ in range(2):
+        store._gate(CLI, "read", ["vault"])
+        ledger_bounds.flush()
+    deadline = time.monotonic() + 10
+    archive = cache / "access-decision-archive"
+    while not list(archive.glob("*.gz")) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert list(archive.glob("*.gz"))
+    assert verify_chain(cache_dir=cache).ok
+
+
+def test_an_unwritable_decision_log_goes_back_to_one_attempt_per_read(
+    tmp_path: Path, cache: Path
+) -> None:
+    store = _store(tmp_path, cache, _config())
+    (cache / "access-decisions" / "main.jsonl").mkdir(parents=True)
+    for _ in range(5):
+        store._gate(CLI, "read", ["vault"])  # a single-user install keeps its answer
+    for _ in range(2):
+        ledger_bounds.flush()  # a retry does not tally the same reads again
+    assert access.run_log_report(cache_dir=cache)["unlogged"] == 5
+    store._gate(CLI, "read", ["vault"])
+    assert access.run_log_report(cache_dir=cache)["unlogged"] == 1
+
+
+def test_a_flush_that_fails_at_exit_does_not_raise(tmp_path: Path, cache: Path) -> None:
+    repo = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(repo / "src"), str(repo)])}
+    child = _CHILD + (
+        "from athenaeum.storage import local\n"
+        "def full(*a, **k):\n    raise OSError('disk full')\n"
+        "local._append_bytes = full\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", child, str(tmp_path), str(cache), "exit"],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    assert "not yet recorded" in done.stderr
+    assert "Traceback" not in done.stderr

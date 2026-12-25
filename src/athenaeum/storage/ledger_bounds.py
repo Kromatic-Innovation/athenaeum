@@ -53,6 +53,7 @@ __all__ = [
     "busy",
     "count",
     "countable",
+    "defer_archive",
     "flush",
     "is_own_read",
     "pending",
@@ -115,6 +116,7 @@ class _Pending:
 
 
 _PENDING: dict[Hashable, _Pending] = {}
+_DEFERRED: dict[Hashable, Callable[[], None]] = {}
 #: Ledgers that could not take a summary row (or could not be opened): their reads
 #: are written one by one again, so a broken ledger fails as it did before.
 _FAILED: set[Hashable] = set()
@@ -159,10 +161,13 @@ def countable(ledger_id: Hashable, probe: Callable[[], bool] | None = None) -> b
 def _arm() -> None:
     """Start the interval timer. Call with :data:`_MUTEX` held."""
     global _TIMER
-    if _TIMER is None and _PENDING:
+    if _TIMER is None and (_PENDING or _DEFERRED):
         _TIMER = threading.Timer(FLUSH_SECONDS, _on_timer)
         _TIMER.daemon = True
-        _TIMER.start()
+        try:
+            _TIMER.start()
+        except RuntimeError:  # no new threads once the interpreter is shutting down
+            _TIMER = None
 
 
 def _on_timer() -> None:
@@ -170,7 +175,23 @@ def _on_timer() -> None:
     with _MUTEX:
         _TIMER = None
     flush()
+    # Compression happens here with no counter lock held, so nobody waits on it.
     with _MUTEX:
+        deferred = list(_DEFERRED.values())
+        _DEFERRED.clear()
+    for archive in deferred:
+        try:
+            archive()
+        except Exception as exc:  # noqa: BLE001 - the next append tries again
+            _LOGGER.warning("access ledger not archived: %s", type(exc).__name__)
+    with _MUTEX:
+        _arm()
+
+
+def defer_archive(ledger_id: Hashable, archive: Callable[[], None]) -> None:
+    """Have the interval timer run *archive*: a summary row never archives itself."""
+    with busy(), _MUTEX:
+        _DEFERRED[ledger_id] = archive
         _arm()
 
 
@@ -207,7 +228,8 @@ def flush() -> int:
             keys = list(_PENDING)
             _TOTAL = 0
             _PROBED.clear()
-            if _TIMER is not None:
+            # a waiting archive keeps its timer, so frequent flushes cannot put it off
+            if _TIMER is not None and not _DEFERRED:
                 _TIMER.cancel()
                 _TIMER = None
         for key in keys:
@@ -255,6 +277,7 @@ def _reset() -> None:
     _MUTEX = threading.Lock()
     _FLUSHING = threading.Lock()
     _PENDING.clear()
+    _DEFERRED.clear()
     _FAILED.clear()
     _PROBED.clear()
     _CHECKED.clear()
@@ -391,6 +414,21 @@ class Segments:
             yield from ledger.iter_lines_from(0)
         yield from self.active().iter_lines_from(0)
 
+    def snapshot_lines(self) -> Iterator[bytes]:
+        """The rows there are now. Call under the writers' lock, read after it.
+
+        The caller holds the archive lock, so no listed segment is removed meanwhile.
+        """
+        closed = [ledger for _, ledger in self.closed()]
+        active = self.active().snapshot_lines()
+
+        def lines() -> Iterator[bytes]:
+            for ledger in closed:
+                yield from ledger.iter_lines_from(0)
+            yield from active
+
+        return lines()
+
     def iter_lines_reversed(self) -> Iterator[bytes]:
         yield from self.active().iter_lines_reversed()
         for _, ledger in reversed(self.closed()):
@@ -517,9 +555,17 @@ class Segments:
 
 
 def append_audit(
-    record: dict[str, Any], *, cache_dir: Path | str | None = None, bounds: Bounds | None = None
+    record: dict[str, Any],
+    *,
+    cache_dir: Path | str | None = None,
+    bounds: Bounds | None = None,
+    archive: bool = True,
 ) -> None:
-    """Append one ``access_audit`` row, rotating and archiving when *bounds* is given."""
+    """Append one ``access_audit`` row, rotating and archiving when *bounds* is given.
+
+    With *archive* false (a summary row) nothing is compressed here; the interval
+    timer is asked to do it.
+    """
     log = Segments(cache_dir)
     rotated = False
     with busy(), local.lock("access_audit_lock", cache_dir=cache_dir):
@@ -534,7 +580,9 @@ def append_audit(
             except Exception as exc:  # noqa: BLE001 - the row is appended whatever happens
                 _LOGGER.warning("access audit ledger not rotated: %s", type(exc).__name__)
         log.active().append(record)
-    if bounds is not None:
+    if bounds is not None and not archive:
+        defer_archive(log.id, lambda: archive_due_audit(cache_dir=cache_dir, bounds=bounds))
+    elif bounds is not None:
         try:
             if log.check_due(rotated=rotated, clock=_now().timestamp()):
                 archive_due_audit(cache_dir=cache_dir, bounds=bounds)

@@ -802,8 +802,10 @@ both. athenaeum#4171 bounds both.
 On an install with no `access:` block, a **granted read by the engine itself** is
 not written as a row. The engine itself is a system caller named `cli`,
 `scheduled` or `librarian` with no request id, no client, no session and no person
-it acts for. It is counted in memory and written as one summary row per location
-and operation:
+it acts for. That includes a person running the command line, and the internal
+listings an MCP request makes, because both are recorded as `system:cli` today.
+The read is counted in memory and written later as a summary row per location and
+operation (a long run writes one per flush):
 
 - `access-audit.jsonl`: the usual fields plus `count` and `since`; `at` is when the
   summary was written.
@@ -817,16 +819,20 @@ break-glass read, every decision carrying an advisory, and every other caller
 **What a count does not record:** the time and order of the individual reads. A
 summary says how many reads happened between `since` and the time it was written.
 
-Counts are written after 10,000 counted reads, 60 seconds after the first pending
+Counts are written after 10,000 counted reads (a read of a sensitive location
+counts once in each ledger), 60 seconds after the first pending
 one (so an idle server writes them too), when the librarian reports its run and
 when the process exits. A process killed without running its exit handlers (a
 hard kill, or a `SIGTERM` outside a librarian run) loses the counts it had not
 written: at most 60 seconds' worth. If a summary row cannot be written the count
 is kept and tried again, and reads go back to one row each.
 
-A ledger that cannot be opened is found at the first counted read of each window.
-One that becomes unwritable later in the window is found when the counts are
-written.
+This changes when a broken `access-audit.jsonl` is noticed. A row per read made a
+sensitive read fail when its row could not be written. A counted read fails only
+when the ledger cannot be opened, checked at the first read of each window; on a
+full disk, or a ledger that becomes unwritable inside a window, reads are granted
+until the counts fail to write, and then each needs its row again. Allow and deny
+under an `access:` block are unchanged.
 
 **Under an `access:` block every read is a row**, and `own_reads` has no effect
 there. Such an install refuses a read whose row cannot be written; a count would
@@ -835,9 +841,10 @@ grant it.
 ### Segments, bounds and archives
 
 A ledger is its active file, at the path it has always had, plus closed segments.
-The active file is closed once it reaches one eighth of the size bound or its
-first row is a quarter of the age bound old. A ledger written by an earlier
-release becomes the first segment unchanged.
+The active file is closed, only while the log is sealed, once it reaches one
+eighth of the size bound or its first row is a quarter of the age bound old. A ledger written by an earlier
+release becomes the first segment unchanged. An earlier release reads only the
+active file, so its `verify` reports a rotated chain as broken.
 
 Defaults, per ledger (the decision log: per chain), under `access_ledgers:`:
 
@@ -853,7 +860,9 @@ With `at_limit: drop` it is deleted. A segment leaves for age when its newest ro
 is older than `max_age_days`, so in a busy ledger a row stays live for about that
 long and at most a quarter longer; the size bound can take it sooner. Bounds are
 applied by appends (and looked at hourly in a long-running process), so an idle
-ledger is not touched until the next row. The
+ledger is not touched until the next row. Nothing is compressed while counts are
+being written at the end of a run: that is left to the next ordinary row or to the
+interval timer. The
 archive itself is not bounded; `athenaeum doctor` reports its size. The first
 archive of a very large existing ledger compresses it in the appending process,
 once.
@@ -867,6 +876,9 @@ For the decision log:
   row, or when a segment in the middle is missing.
 - `verify --archived` also checks each archive against the seq and hash recorded
   when it was made, and that the archives follow one another up to the live chain.
+- A segment is removed only if it is the oldest listed one, follows the start of
+  the retained chain and still walks to the hash it was closed with. Otherwise it
+  stays, a warning names the seq, and `verify` goes on failing.
 - A segment is closed or removed only while the log is sealed. An unsealed stretch
   stays in the active file, however large, until it is re-sealed (section 12).
 

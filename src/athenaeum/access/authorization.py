@@ -75,6 +75,7 @@ from athenaeum.access.audit import (
     AuditUnwritable,
     append_decision,
     log_decision,
+    note_unlogged,
     should_log,
 )
 from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, decide
@@ -92,6 +93,7 @@ from athenaeum.storage import (
     StorageAdapter,
     available_adapters,
     count_read,
+    countable_read,
     flush_counts,
     is_own_read,
     using_authorizer,
@@ -830,6 +832,7 @@ class AccessAuthorizer:
             and not advisories
             and reason_ref is None
             and is_own_read(caller, op)
+            and countable_read(Segments(self._cache_dir, DEFAULT_CHAIN).id)
             and should_log(
                 right, "granted", vault=vault, sensitive=sensitive, audit_reads=audit_reads
             )
@@ -855,7 +858,10 @@ class AccessAuthorizer:
         ledger = Segments(self._cache_dir, DEFAULT_CHAIN)
         cache_root, bounds = ledger.id[1], self._bounds
 
+        noted = 0  # reads already in the run's unlogged tally
+
         def write(count: int, since: str) -> None:
+            nonlocal noted
             try:
                 append_decision(
                     **fields,
@@ -863,12 +869,17 @@ class AccessAuthorizer:
                     cache_dir=cache_root,
                     stands_unsealed=True,
                     bounds=bounds,
+                    archive=False,
                 )
             except AuditUnsealed as exc:  # the row is on disk
                 _warn_unlogged(cache_root, exc)
             except AuditUnwritable as exc:
+                # append_decision tallied one; the tally is of reads, each once
+                note_unlogged(count - noted - 1)
+                noted = count
                 _warn_unlogged(cache_root, exc)
                 raise
+            noted = 0
 
         key = tuple(str(fields[name]) for name in sorted(fields))
         count_read((ledger.id, op, *key), write)

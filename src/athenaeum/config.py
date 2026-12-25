@@ -1616,8 +1616,9 @@ def _access_ledger_number(config: dict[str, Any] | None, key: str, default: floa
 def resolve_access_own_reads(config: dict[str, Any] | None = None) -> str:
     """How the engine's own granted reads are recorded in the access ledgers.
 
-    Reads ``access_ledgers.own_reads``: ``counts`` (one summary row per location
-    and operation per run) or ``rows`` (one row per read). An install with an
+    Reads ``access_ledgers.own_reads``: ``counts`` (summary rows with a count per
+    location and operation, written at intervals and at the end of a run) or
+    ``rows`` (one row per read). An install with an
     ``access:`` block always records rows: under one a read is refused when its
     row cannot be written, which a count cannot do. Any other value means
     ``counts``.
