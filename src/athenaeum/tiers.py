@@ -4619,12 +4619,84 @@ def attach_contradiction_writeback_copy(
     except ValueError:
         rel = str(existing_path)
     escalation.compiled_page = rel
+    unapplied = escalation.conflicting_claims
     escalation.conflicting_claims = (
         f"New claim (raw source {escalation.raw_ref}):\n"
         f"{observations.strip()[:MAX_CONFLICTING_CLAIMS_CHARS]}\n\n"
         f"Existing compiled page body (before this merge attempt):\n"
         f"{existing_body.strip()[:MAX_CONFLICTING_CLAIMS_CHARS]}"
     )
+    if unapplied:
+        escalation.conflicting_claims += f"\n\n{unapplied}"
+
+
+#: A merge that would leave less than this share of a page's text is refused and queued.
+_MERGE_MIN_KEPT_SHARE = 0.5
+#: Below this many characters a page is too short for the share to say anything.
+_MERGE_SHRINK_GUARD_MIN_CHARS = 200
+
+_UNAPPLIED_TEXT_LABEL = "Model text returned by the merge, NOT applied to the page:"
+
+
+def _merge_drops_most_of_page(existing_body: str, new_body: str) -> bool:
+    """True when writing *new_body* would lose most of *existing_body*."""
+    old = len(existing_body.strip())
+    return (
+        old >= _MERGE_SHRINK_GUARD_MIN_CHARS
+        and len(new_body.strip()) < old * _MERGE_MIN_KEPT_SHARE
+    )
+
+
+def _keep_unapplied_text(escalation: EscalationItem, text: str) -> None:
+    """Carry model text that was not written to the page in the queue block."""
+    if text.strip():
+        escalation.conflicting_claims = f"{_UNAPPLIED_TEXT_LABEL}\n{text.strip()}"
+
+
+def refuse_merge_that_drops_page(
+    current_page: str | None,
+    new_page: str,
+    *,
+    source_ref: str,
+    source_text: str,
+    page_name: str,
+) -> EscalationItem | None:
+    """The last guard before a merge overwrites a page (both transports).
+
+    Returns ``None`` when the write may go ahead. Otherwise returns the queue item to
+    raise instead: the raw file is consumed on the usual schedule, so the item carries
+    the whole raw text and the refused result.
+    """
+    if current_page is None:
+        return None
+    meta, current_body = parse_frontmatter(current_page)
+    _, new_body = parse_frontmatter(new_page)
+    if not _merge_drops_most_of_page(current_body, new_body):
+        return None
+    log.warning(
+        "tier3-merge-shrink-refused page=%s source=%s — the merge result is %d "
+        "characters against %d on the page; page left unchanged and queued",
+        page_name,
+        source_ref,
+        len(new_body.strip()),
+        len(current_body.strip()),
+    )
+    escalation = EscalationItem(
+        raw_ref=source_ref,
+        entity_name=str((meta or {}).get("name") or page_name),
+        conflict_type="principled",
+        description=(
+            f"A merge would have cut this page from {len(current_body.strip())} to "
+            f"{len(new_body.strip())} characters, so it was not written. The page "
+            "is unchanged."
+        ),
+    )
+    escalation.compiled_page = page_name
+    escalation.conflicting_claims = (
+        f"New information (raw source {source_ref}):\n{source_text.strip()}\n\n"
+        f"{_UNAPPLIED_TEXT_LABEL}\n{new_body.strip()}"
+    )
+    return escalation
 
 
 def _scrub_prose_compile_body(
@@ -6313,9 +6385,10 @@ def parse_merge_ops_response(
     needed" reply is NEVER silently no-op'd, so no merge is dropped.
 
     An ``ESCALATE:`` response is handled INLINE (no fallback call needed), so
-    escalation works identically on the sync and batch transports: the
-    description, and an optional full merged body after a ``---`` separator,
-    are parsed exactly as the full-echo parser does. On success returns
+    escalation works identically on the sync and batch transports. It never
+    yields a page body: a patch-mode request may have shown the model one
+    section only, so text after a ``---`` separator is not the page. That text
+    is kept in the queue block. On success returns
     ``(applied_body, None, False)`` — including the dedup no-op case (an
     empty ops list leaves the body unchanged).
     """
@@ -6339,16 +6412,17 @@ def parse_merge_ops_response(
             conflict_type="principled",
             description=parts[0].replace("ESCALATE:", "").strip(),
         )
-        body = parts[1].strip() if len(parts) > 1 else None
-        body = _scrub_prose_compile_body(
-            body,
-            subject_uid=action.existing_uid or "",
-            target_name=action.name,
-            target_type=target_type,
-            source_ref=source_ref,
-            attribution_context=attribution_context,
-        )
-        return body, escalation, False
+        if len(parts) > 1:
+            returned = _scrub_prose_compile_body(
+                parts[1].strip(),
+                subject_uid=action.existing_uid or "",
+                target_name=action.name,
+                target_type=target_type,
+                source_ref=source_ref,
+                attribution_context=attribution_context,
+            )
+            _keep_unapplied_text(escalation, returned or "")
+        return None, escalation, False
 
     obj = extract_json_object(stripped)
 
@@ -7119,6 +7193,9 @@ def parse_tier3_merge(
             text = parts[1].strip()
         else:
             return None, escalation
+        if _merge_drops_most_of_page(existing_body, text):
+            _keep_unapplied_text(escalation, text)
+            return None, escalation
 
     # Issue athenaeum#2739: no body left at all (e.g. a bare ``ADDS_NEW_CLAIM:
     # true`` line) and not an explicit false / NO_MERGE / ESCALATE-only reply.
@@ -7157,6 +7234,8 @@ def parse_tier3_merge(
             MERGE_FULL_RESP_PREFIX_CHARS,
             redacted_prefix,
         )
+        if escalation is not None:
+            _keep_unapplied_text(escalation, text)
         return None, escalation
 
     if usage is not None:

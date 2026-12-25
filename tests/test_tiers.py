@@ -1445,7 +1445,8 @@ class TestTier3Merge:
         desc = esc.description.lower()
         assert "fintech" in desc
         assert "pivot" in desc
-        assert body is not None  # still returns merged body after separator
+        assert body is None  # an escalation never yields a page body
+        assert "may have pivoted" in esc.conflicting_claims
 
     def test_escalation_only_when_no_separator(self) -> None:
         action = EntityAction(
@@ -4388,7 +4389,8 @@ class TestTier3MergePatchOps:
             self._action(), "# Acme Corp\n\nFintech.", "ref", client
         )
         assert esc is not None and esc.conflict_type == "principled"
-        assert body == "# Acme Corp\n\nFintech (disputed)."
+        assert body is None
+        assert "Fintech (disputed)." in esc.conflicting_claims
         assert client.messages.create.call_count == 1
 
     def test_live_shape_patch_output_is_small(self) -> None:

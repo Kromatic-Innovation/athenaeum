@@ -414,6 +414,7 @@ from athenaeum.tiers import (
     Tier2ParseStats,
     gate_create_name_classifications,
     partition_code_artifact_classifications,
+    refuse_merge_that_drops_page,
     resolve_address_named_classifications,
     schema_fragment_state,
     tier1_programmatic_match,
@@ -3323,6 +3324,19 @@ def _apply_tier3_results(
         )
         if not _update_admitted:
             result.field_constraint_rejected += 1
+            continue
+        _current = _storage.dir_view(_update_path.parent).pages.read(_update_path.name)
+        _shrunk = refuse_merge_that_drops_page(
+            None if _current is None else _current.decode("utf-8"),
+            _update_content,
+            source_ref=raw.ref if raw else "",
+            source_text=raw.content if raw else "",
+            page_name=_update_path.name,
+        )
+        if _shrunk is not None:
+            escalations.append(_shrunk)
+            if raw is None:
+                result.retain_raw = True
             continue
         _field_admitted.append(_update_idx)
 
