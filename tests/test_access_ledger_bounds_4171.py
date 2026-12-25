@@ -981,6 +981,31 @@ def test_an_unsealed_chain_is_not_archived(cache: Path, monkeypatch: pytest.Monk
     )
 
 
+def test_a_chain_unsealed_while_a_segment_was_compressed_is_not_archived(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 16, ROTATE)
+    real = audit_mod._prepare_retire
+
+    def boom(self: Any, *a: Any, **k: Any) -> str:
+        raise OSError("crash")
+
+    def then_unseal(*a: Any, **k: Any) -> Any:
+        made = real(*a, **k)
+        with monkeypatch.context() as m:
+            m.setattr(local.State, "put", boom)
+            for _ in range(2):
+                with pytest.raises(access.AuditUnwritable):
+                    _row(cache, stands_unsealed=True)
+        return made
+
+    monkeypatch.setattr(audit_mod, "_prepare_retire", then_unseal)
+    closed = len(_closed(cache))
+    access.archive_due(cache_dir=cache, bounds=ledger_bounds.Bounds(max_bytes=1, max_age_days=0))
+    assert len(_closed(cache)) == closed
+
+
 def test_an_own_read_that_is_not_sensitive_writes_nothing(tmp_path: Path, cache: Path) -> None:
     store = _store(tmp_path, cache, _config())
     for _ in range(3):
@@ -1063,11 +1088,15 @@ def test_reads_made_by_an_mcp_tool_call_are_rows(tmp_path: Path, cache: Path) ->
     async def go() -> None:
         async with Client(server) as client:
             await client.call_tool("recall", {"query": "alex@example.org"})
+            seen.append(len(_audit_rows(cache)))
+            await client.call_tool("read_entity", {"entity_class": "pii", "uid": "alex"})
 
+    seen: list[int] = []
     with acting_as(access.context.serve()):
         asyncio.run(go())
     assert ledger_bounds.pending() == 0
-    assert _audit_rows(cache), "the tool call read the sensitive surface"
+    assert seen[0], "recall read the sensitive surface"
+    assert len(_audit_rows(cache)) > seen[0], "read_entity read it too, as rows"
 
 
 _HANG = """

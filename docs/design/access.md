@@ -825,8 +825,9 @@ summary says how many reads happened between `since` and the time it was written
 Counts are written after 10,000 counted reads (a read of a sensitive location
 counts once in each ledger), 60 seconds after the first pending
 one (so an idle server writes them too), when the librarian reports its run and
-when the process exits. A command (`serve` included) that receives a plain
-`SIGTERM` writes its counts and then dies of the signal. `SIGKILL`, a power loss,
+when the process exits. A command that receives a plain `SIGTERM`, and handles
+it in no other way, writes its counts and then dies of the signal. (A server
+counts little: what it reads for a request is a row.) `SIGKILL`, a power loss,
 a `SIGTERM` that lands while the process is inside a ledger write, or one in a
 process that embeds athenaeum without the command line, loses the counts not yet
 written: at most 60 seconds' worth. If a summary row cannot be written the count
