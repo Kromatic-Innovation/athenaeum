@@ -449,3 +449,34 @@ def test_a_fold_held_on_dropped_values_is_listed_once(
     [item] = items
     assert item["type"] == "merge" and item["answerable"] is True
     assert item["hold_reason"].startswith("fold_drops_values")
+
+
+@pytest.mark.parametrize("kind", ["agent", "human"])
+def test_an_enacting_verdict_on_a_source_names_who_ratified_it(
+    kb: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    rationales: list[str] = []
+    monkeypatch.setattr(
+        "athenaeum.resolutions.enact_resolution",
+        lambda proposal, paths: rationales.append(proposal.rationale),
+    )
+    _pending(kb).write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-02] Entity: "Thing" (from notes/a.md)\n'
+        "- [ ] Which is right?\n\n"
+        "**Conflict type**: principled\n"
+        "**Description**: two claims\n",
+        encoding="utf-8",
+    )
+    source = kb / "raw" / "notes" / "a.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("---\nname: a\n---\n\none\n", encoding="utf-8")
+    _submit(kb, _only(kb).id, "question", "keep_a", kind)
+
+    _ingest(kb, capsys)
+
+    [rationale] = rationales
+    assert rationale.startswith("answered by agent:triage-bot") is (kind == "agent")
