@@ -362,10 +362,25 @@ def _reset_unlogged_access_decisions() -> Iterator[None]:
     def reset() -> None:
         module = sys.modules.get("athenaeum.access.authorization")
         getattr(module, "_UNLOGGED", {}).clear()
+        audit = sys.modules.get("athenaeum.access.audit")
+        getattr(sys.modules.get("athenaeum.storage.ledger_bounds"), "_reset", lambda: None)()
+        getattr(audit, "_CURSORS", {}).clear()
+        getattr(audit, "_UNCHAINED", {}).clear()
+        for name in ("_TALLY", "_REPORTED"):
+            counts = getattr(audit, name, {})
+            counts.update(dict.fromkeys(counts, 0))
 
     reset()
     yield
     reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_preloaded_principals() -> Iterator[None]:
+    """A principals registry a server read at start-up belongs to that server's test."""
+    yield
+    module = sys.modules.get("athenaeum.access.authorization")
+    getattr(module, "_PRELOADED", {}).clear()
 
 
 @pytest.fixture(autouse=True)

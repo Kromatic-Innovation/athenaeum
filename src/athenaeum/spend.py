@@ -123,9 +123,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterator
 
 from athenaeum import run_overrides
 from athenaeum.clock import now_iso
@@ -784,6 +786,10 @@ def build_record(
         "estimated_cost_usd": usd,
         "notional_usd": round(usage.notional_cost_usd, 6),
     }
+    if usage.batch_ids:
+        # athenaeum#4188: which batches this row accounts for, so an
+        # interrupted run's cost is booked exactly once.
+        record["batch_ids"] = sorted(usage.batch_ids)
     if files_processed is not None:
         record["files_processed"] = int(files_processed)
     if account is not None:
@@ -799,6 +805,42 @@ def _append_line(path: Path, line: str) -> None:
     local.ledger("spend_ledger", override=path).append_line(line)
 
 
+#: Set while this thread holds the ledger lock: a signal handler that records
+#: spend meanwhile must not wait on a lock its own thread holds.
+_ledger_lock_held = threading.local()
+
+
+@contextmanager
+def _once_per_batch(
+    usage: "TokenUsage", target: Path, config: dict[str, Any] | None
+) -> Iterator["TokenUsage"]:
+    """Yield *usage* without the batches *target* already names, holding its lock."""
+    from athenaeum.config import resolve_spend_ledger_enabled
+
+    if not usage.batch_ids or not resolve_spend_ledger_enabled(config):
+        yield usage  # nothing to dedupe, or the append writes nothing
+        return
+
+    def unbooked() -> "TokenUsage":
+        named = {
+            batch_id
+            for row in read_ledger(target)
+            for batch_id in row.get("batch_ids") or []
+        }
+        duplicates = set(usage.batch_ids) & named
+        return usage.without_batches(duplicates) if duplicates else usage
+
+    if getattr(_ledger_lock_held, "value", False):
+        yield unbooked()
+        return
+    _ledger_lock_held.value = True
+    try:
+        with local.lock("spend_ledger_lock", override=f"{target}.lock"):
+            yield unbooked()
+    finally:
+        _ledger_lock_held.value = False
+
+
 def record_spend(
     usage: "TokenUsage",
     *,
@@ -810,8 +852,14 @@ def record_spend(
     cache_dir: Path | None = None,
     store: StorageFacade | None = None,
     ledger_path: Path | None = None,
+    ts: datetime | None = None,
+    late: bool = False,
 ) -> bool:
     """Append one spend record for a finished pipeline run. Best-effort.
+
+    A collected batch that a row in the ledger already names is left out, under
+    a lock on the ledger, so each batch is booked once (athenaeum#4188). *late*
+    marks a row written for a run that stopped before writing its own.
 
     No-ops (returns ``False``) when the ledger is disabled or *usage* recorded
     nothing (no calls and no tokens). Every failure is swallowed and logged at
@@ -823,6 +871,50 @@ def record_spend(
     removed the stranded-ledger warning it used to feed); it never changes
     where this write lands. Resolution is the cache dir either way.
     """
+    try:
+        target = (
+            ledger_path
+            if ledger_path is not None
+            else resolve_ledger_path(config, cache_dir=cache_dir, store=store)
+        )
+        with _once_per_batch(usage, target, config) as unbooked:
+            return _append_spend(
+                unbooked,
+                run_type=run_type,
+                provider=provider,
+                session_id=session_id,
+                files_processed=files_processed,
+                config=config,
+                cache_dir=cache_dir,
+                store=store,
+                ledger_path=target,
+                ts=ts,
+                late=late,
+            )
+    except Exception as exc:  # noqa: BLE001 — ledger must never break a run
+        log.warning(
+            "spend ledger write FAILED (%s): %s",
+            type(exc).__name__,
+            exc,
+        )
+        return False
+
+
+def _append_spend(
+    usage: "TokenUsage",
+    *,
+    run_type: str,
+    provider: str,
+    session_id: str | None = None,
+    files_processed: int | None = None,
+    config: dict[str, Any] | None = None,
+    cache_dir: Path | None = None,
+    store: StorageFacade | None = None,
+    ledger_path: Path | None = None,
+    ts: datetime | None = None,
+    late: bool = False,
+) -> bool:
+    """The unlocked append behind :func:`record_spend`."""
     try:
         from athenaeum.config import resolve_spend_account, resolve_spend_ledger_enabled
 
@@ -847,7 +939,11 @@ def record_spend(
             # row through this function, so a split run carries the SAME
             # label on its api and subscription rows alike.
             account=resolve_spend_account(config),
+            ts=ts,
         )
+        if late:
+            # athenaeum#4188: written after the run that collected it.
+            record["booked_late"] = True
         target = (
             ledger_path
             if ledger_path is not None
@@ -952,6 +1048,52 @@ def record_spend_per_knob_provider(
             ledger_path=ledger_path,
         )
 
+    try:
+        target = (
+            ledger_path
+            if ledger_path is not None
+            else resolve_ledger_path(config, cache_dir=cache_dir, store=store)
+        )
+        with _once_per_batch(usage, target, config) as unbooked:
+            return _append_split(
+                unbooked,
+                knob_providers,
+                knob_models,
+                providers_used,
+                run_type=run_type,
+                default_provider=default_provider,
+                session_id=session_id,
+                files_processed=files_processed,
+                config=config,
+                cache_dir=cache_dir,
+                store=store,
+                ledger_path=target,
+            )
+    except Exception as exc:  # noqa: BLE001 — ledger must never break a run
+        log.warning(
+            "spend ledger write FAILED (%s): %s",
+            type(exc).__name__,
+            exc,
+        )
+        return False
+
+
+def _append_split(
+    usage: "TokenUsage",
+    knob_providers: dict[str, str],
+    knob_models: dict[str, str],
+    providers_used: set[str],
+    *,
+    run_type: str,
+    default_provider: str,
+    session_id: str | None,
+    files_processed: int | None,
+    config: dict[str, Any] | None,
+    cache_dir: Path | None,
+    store: StorageFacade | None,
+    ledger_path: Path,
+) -> bool:
+    """One row per provider, under the lock :func:`record_spend_per_knob_provider` holds."""
     from athenaeum.models import TokenUsage as _TokenUsage
 
     _KEYS = (
@@ -972,6 +1114,9 @@ def record_spend_per_knob_provider(
         for knob, bucket in usage.per_knob.items():
             if knob_providers.get(knob, default_provider) != provider:
                 continue
+            sub.batch_ids.update(
+                {b: k for b, k in usage.batch_ids.items() if k == knob}
+            )
             # ``add_tokens`` (not ``add``) — ``api_calls`` is set explicitly
             # below from *usage*'s own counter, not incremented once per
             # knob tagged into this row.
@@ -1002,7 +1147,7 @@ def record_spend_per_knob_provider(
                     0,
                 ),
             )
-        wrote = record_spend(
+        wrote = _append_spend(
             sub,
             run_type=run_type,
             provider=provider,
@@ -2312,6 +2457,10 @@ RESERVATION_LEDGER_VERSION = 1
 #: Ledger filename, mirroring :data:`LEDGER_FILENAME`'s convention.
 RESERVATION_LEDGER_FILENAME = "batch_reservations.jsonl"
 
+#: Days the Batch API retains a batch's results. A batch older than this cannot
+#: be collected (issue athenaeum#1146 AC3).
+BATCH_RETENTION_DAYS: float = 29.0
+
 #: The two states a reservation record can carry. A ``settled`` record
 #: SUPERSEDES the ``reserved`` one for the same batch id; both are kept,
 #: because the estimate-vs-actual delta is the whole point of keeping a
@@ -2408,6 +2557,7 @@ def record_reservation(
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
     now: datetime | None = None,
+    orphan: dict[str, Any] | None = None,
 ) -> bool:
     """Record a batch's committed-but-unbilled cost at SUBMIT time (AC2).
 
@@ -2424,9 +2574,7 @@ def record_reservation(
     if not batch_id:
         return False
     stamp = now or datetime.now(timezone.utc)
-    return _append_reservation_record(
-        store,
-        {
+    record: dict[str, Any] = {
             "v": RESERVATION_LEDGER_VERSION,
             "state": RESERVATION_STATE_RESERVED,
             "ts": stamp.astimezone(timezone.utc).isoformat(),
@@ -2438,9 +2586,12 @@ def record_reservation(
             "est_input_tokens": int(est_input_tokens),
             "est_output_tokens": int(est_output_tokens),
             "est_usd": round(float(est_usd), 6),
-        },
-        cache_dir=cache_dir,
-    )
+    }
+    if orphan is not None:
+        # athenaeum#4188: the handle could not be written, so this record is
+        # what a later run finds the batch and its files by.
+        record["orphan"] = orphan
+    return _append_reservation_record(store, record, cache_dir=cache_dir)
 
 
 def record_settlement(
@@ -2454,6 +2605,7 @@ def record_settlement(
     est_usd: float | None = None,
     reason: str = "collected",
     actual_source: str = "measured",
+    booking: dict[str, Any] | None = None,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
     now: datetime | None = None,
@@ -2497,6 +2649,10 @@ def record_settlement(
     if est_usd is not None:
         record["est_usd"] = round(float(est_usd), 6)
         record["delta_usd"] = round(float(actual_usd) - float(est_usd), 6)
+    if booking is not None:
+        # athenaeum#4188: enough to write the spend-ledger row if the run
+        # that collected the batch stops before writing it.
+        record["booking"] = booking
     return _append_reservation_record(store, record, cache_dir=cache_dir)
 
 
@@ -2571,14 +2727,42 @@ def outstanding_reservations(
     return [r for batch_id, r in sorted(reserved.items()) if batch_id not in settled]
 
 
+def _past_retention(record: dict[str, Any]) -> bool:
+    """Whether *record*'s batch is too old to collect; an unreadable stamp is not."""
+    try:
+        stamp = datetime.fromisoformat(str(record.get("ts")))
+        age = datetime.now(timezone.utc) - stamp
+    except (TypeError, ValueError):
+        return False
+    return age.total_seconds() > BATCH_RETENTION_DAYS * 86400
+
+
+def counted_reservations(
+    store: StorageFacade | None = None,
+    *,
+    cache_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Outstanding reservations that still count as committed, in-flight spend.
+
+    A reservation past the batch retention window counts against no ceiling
+    (athenaeum#4188): nothing can collect it, so it must not block a run. The
+    next run closes it and says so.
+    """
+    return [
+        record
+        for record in outstanding_reservations(store, cache_dir=cache_dir)
+        if not _past_retention(record)
+    ]
+
+
 def outstanding_reservation_usd(
     store: StorageFacade | None = None,
     *,
     cache_dir: Path | None = None,
 ) -> float:
-    """Total committed-but-unbilled dollars across outstanding reservations."""
+    """Total committed-but-unbilled dollars across counted reservations."""
     total = 0.0
-    for record in outstanding_reservations(store, cache_dir=cache_dir):
+    for record in counted_reservations(store, cache_dir=cache_dir):
         try:
             total += float(record.get("est_usd") or 0.0)
         except (TypeError, ValueError):

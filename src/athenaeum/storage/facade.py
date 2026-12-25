@@ -54,7 +54,7 @@ from athenaeum.request_context import (
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import intake_roots as _intake_roots
 from athenaeum.storage import lease as _lease
-from athenaeum.storage import local
+from athenaeum.storage import ledger_bounds, local
 from athenaeum.storage import paths as _paths
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
@@ -1232,11 +1232,12 @@ def _revive(description: _Description) -> StorageFacade:
 def _audit_ledgers() -> list[Path]:
     """The access-audit ledger of every live facade that has a cache directory of its own."""
     relpath = local.kind("access_audit").relpath
-    found = {
-        local.cache_root(facade._cache_dir) / relpath
-        for facade in list(_OPEN_FACADES)
-        if facade._cache_dir is not None
+    caches = {
+        facade._cache_dir for facade in list(_OPEN_FACADES) if facade._cache_dir is not None
     }
+    found = {local.cache_root(cache) / relpath for cache in caches}
+    for cache in caches:
+        found.update(ledger_bounds.Segments(cache).paths())
     return sorted(found)
 
 
@@ -1992,14 +1993,46 @@ class StorageFacade:
 
     def _audit(self, caller: RequestContext, op: str, location: str, decision: Decision) -> None:
         # Called through the module so a test can make it fail; never a key or value.
-        local.ledger("access_audit", cache_dir=self._cache_dir).append(
-            {
-                "at": datetime.now(timezone.utc).isoformat(),
-                "principal": caller.label(),
-                "op": op,
-                "location": location,
-                "outcome": "granted" if decision.allowed else "denied",
-            }
+        bounds, counts = self._ledger_settings()
+        row: dict[str, Any] = {
+            "principal": caller.label(),
+            "op": op,
+            "location": location,
+            "outcome": "granted" if decision.allowed else "denied",
+        }
+        if counts and decision.allowed and ledger_bounds.is_own_read(caller, op):
+            log = ledger_bounds.Segments(self._cache_dir)
+            ledger_id, cache_root = log.id, log.id[1]
+            if ledger_bounds.countable(ledger_id, lambda: log.active().ensure_writable()):
+
+                def write(count: int, since: str) -> None:
+                    ledger_bounds.append_audit(
+                        {
+                            "at": datetime.now(timezone.utc).isoformat(),
+                            **row,
+                            "count": count,
+                            "since": since,
+                        },
+                        cache_dir=cache_root,
+                        bounds=bounds,
+                        archive=False,
+                    )
+
+                ledger_bounds.count((ledger_id, row["principal"], op, location), write)
+                return
+        ledger_bounds.append_audit(
+            {"at": datetime.now(timezone.utc).isoformat(), **row},
+            cache_dir=self._cache_dir,
+            bounds=bounds,
+        )
+
+    def _ledger_settings(self) -> tuple[ledger_bounds.Bounds, bool]:
+        """The access ledgers' bounds, and whether the engine's own reads are counted."""
+        from athenaeum.config import resolve_access_own_reads
+
+        return (
+            ledger_bounds.Bounds.from_config(self._config),
+            resolve_access_own_reads(self._config) == "counts",
         )
 
     def _gate(
@@ -2009,12 +2042,27 @@ class StorageFacade:
         locations: Sequence[str],
         *,
         drop_denied: bool = False,
+        intake: bool = False,
     ) -> list[str]:
-        """Check every location, audit the sensitive ones, raise on a denial (or drop it)."""
+        """Check every location, audit the sensitive ones, raise on a denial (or drop it).
+
+        *intake* marks the creation of a new raw item. An authorizer may define
+        ``check_intake(caller, location)`` to decide that separately from any other
+        ``put``; one that does not is asked about the ``put`` as before.
+        """
         for name in locations:
             if name not in self._locations:
                 raise AccessDenied(op, name, "unknown location")
-        decisions = [(name, self._authorizer.check(caller, op, name)) for name in locations]
+        check_intake = getattr(self._authorizer, "check_intake", None) if intake else None
+        decisions = [
+            (
+                name,
+                check_intake(caller, name)
+                if check_intake is not None
+                else self._authorizer.check(caller, op, name),
+            )
+            for name in locations
+        ]
         for name, decision in decisions:
             if self._sensitive(name):
                 self._audit(caller, op, name, decision)
@@ -2031,6 +2079,21 @@ class StorageFacade:
             self._created_marker = _mark_store_root(self._locations)
             self._marker_tried = True
         return allowed
+
+    def read_refusal(self, location: str | None = None) -> str | None:
+        """Why the ambient caller may not read *location* (the default one), or ``None``.
+
+        The authorizer's own answer, logged as any read is. For a surface that
+        has to tell "you may not read this store" from "nothing matched": a
+        listing or a search of a location the caller may not read is empty, not
+        an error.
+        """
+        name = DEFAULT_ADAPTER_NAME if location is None else location
+        try:
+            self._gate(self._caller(), "read", [name])
+        except AccessDenied as exc:
+            return exc.reason or "not-permitted"
+        return None
 
     def _view_gate(self, op: str, location: str) -> RequestContext:
         """The check and the audit for a directory view call (athenaeum#3517).
@@ -2200,7 +2263,9 @@ class StorageFacade:
                 note_discard(targets.rule)
             return {}
         job = self._screen_job(ref, data, [loc for loc, _ in targets])
-        self._gate(caller, op, [loc for loc, _ in targets])
+        # A put that must create its raw item is new intake, not a change to the store.
+        intake = op == "put" and ref.namespace == "raw" and expect is None
+        self._gate(caller, op, [loc for loc, _ in targets], intake=intake)
         data = self._screen_apply(caller, ref, data, job)
         stamped: dict[str, bytes] = {}
         if ref.namespace == "raw":

@@ -26,7 +26,7 @@ from __future__ import annotations
 import contextvars
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 __all__ = [
     "Caller",
@@ -130,6 +130,16 @@ def internal_listing() -> Iterator[RequestContext]:
     store; this keeps exactly that. Wrap ONLY the listing call, never a read that
     returns a value: the tool's gate, not this block, decides what leaves the tool.
     """
-    with acting_as(RequestContext.system("cli")) as caller:
+    outer = current_caller()
+    listing = RequestContext.system("cli")
+    if outer is not None and outer.system_name == "hook":
+        listing = replace(listing, request_id="hook-request")
+    elif outer is not None and outer.system_name not in ("cli", "scheduled", "librarian"):
+        # athenaeum#4171: made for a request (or a hook), so it is not one of the
+        # engine's own reads: the access ledgers write it as a row, not a count.
+        listing = replace(listing, request_id=outer.request_id or "served-request")
+    elif outer is not None and outer.request_id:
+        listing = replace(listing, request_id=outer.request_id)
+    with acting_as(listing) as caller:
         assert caller is not None
         yield caller

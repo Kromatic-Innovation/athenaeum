@@ -157,7 +157,8 @@ def test_the_default_stamper_is_a_no_op_and_an_injected_one_is_called(tmp_path: 
 def test_audit_is_written_before_a_sensitive_read_and_its_failure_fails_the_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = facade(tmp_path, VAULT_CONFIG)
+    # athenaeum#4171: this asserts a row per read, so ask for rows, not per-run counts.
+    store = facade(tmp_path, {**VAULT_CONFIG, "access_ledgers": {"own_reads": "rows"}})
     store.pages.put("s.md", b"secret", page_type="secret")
     events: list[str] = []
     owner = acting_as(Caller.system("cli"))
@@ -409,6 +410,8 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "transaction",
         "sweep_vault",
         "requeue_journal",
+        # Asks the authorizer whether the caller may read a location; returns the reason.
+        "read_refusal",
     }
     store = facade(tmp_path, VAULT_CONFIG, authorizer=RecordingAuthorizer(deny_all=True))
     public = {n for n in dir(store) if not n.startswith("_")}
@@ -453,6 +456,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
             attempt()
     assert store.list("pages") == []
     assert store.recall("q") == []
+    assert store.read_refusal() is not None and store.read_refusal("vault") is not None
     assert calls == []
     # an unknown name is not forwarded to the legacy store
     with pytest.raises(AttributeError):

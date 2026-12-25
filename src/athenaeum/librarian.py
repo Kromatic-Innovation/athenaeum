@@ -6212,6 +6212,8 @@ def _apply_pending_batch_leases(ctx: "RunContext") -> None:
     if not ctx.dry_run:
         _sweep_pending_batch_leases()
     leased = batch_state.leased_refs(cache_dir)
+    # athenaeum#4188: a batch only its reservation names holds its files too.
+    leased |= getattr(ctx, "orphaned_refs", set())
     if not leased:
         return
     kept = [raw for raw in ctx.raw_files if raw.ref not in leased]
@@ -7128,6 +7130,8 @@ class RunContext:
     #: They are not in this run's window, so they are not subtracted from it.
     collect_failed: int = 0
     collect_in_flight: int = 0
+    #: athenaeum#4188: files of a batch only its reservation record names.
+    orphaned_refs: set[str] = field(default_factory=set)
     #: athenaeum#4159: True while a delivered signal should commit partial work
     #: (the entity phase, including the pending-batch collect).
     interrupt_commit: bool = False
@@ -7745,6 +7749,17 @@ class RunContext:
                 )
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: vault page counts skipped: %s", exc)
+        # athenaeum#4160: an unsealed or unwritable access decision log; omitted when sealed.
+        try:
+            from athenaeum.access import run_log_report
+
+            _access_log = run_log_report(cache_dir=_resolve_cache_dir(self.cache_dir))
+            if _access_log:
+                self.run_profile.append(
+                    ("access-log", 0.0, {"reason": "completed", **_access_log})
+                )
+        except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
+            log.debug("run-summary: access log report skipped: %s", exc)
         # Issue athenaeum#2615: per-surface git pull/push outcomes (omitted
         # entirely when no extra git-backed surface took part, so a run with
         # no extra surfaces keeps an unchanged run_profile).
@@ -8851,6 +8866,7 @@ def _arm_run_deadline(ctx: RunContext) -> None:
     # increment the counter; the entity-tier loop below is the enforcement
     # point that defers remaining intake when the budget is spent.
     ctx.usage = TokenUsage()
+    ctx.usage.run_type = ctx.run_type or spend.RUN_TYPE_LIBRARIAN
     if ctx.provider == "claude-cli":
         # Subscription pays for the tokens (issue athenaeum#330): counts still
         # accumulate and appear in the run summary, but estimated_cost_usd
@@ -11417,6 +11433,47 @@ def _resolve_schema_lists(
     return valid_types, valid_tags, valid_access
 
 
+def _reconcile_batch_spend(ctx: "RunContext") -> None:
+    """Finish spend records an interrupted batch run left (athenaeum#4188).
+
+    Before the run's first ceiling check, whether or not this run batches.
+    """
+    if ctx.dry_run:
+        return
+    from athenaeum.batch import orphaned_refs, reconcile_batch_spend
+
+    try:
+        reconcile_batch_spend(_wiki_res(ctx).store, config=ctx.config)
+        ctx.orphaned_refs = orphaned_refs(_wiki_res(ctx).store)
+    except Exception:  # bookkeeping must never stop a run
+        log.exception("could not reconcile the batch spend records")
+
+
+def _in_flight_handles(ctx: "RunContext") -> dict[str, str]:
+    """The run-summary field for batches this run leaves in flight."""
+    if not ctx.in_flight_refs:
+        return {}
+    held = ",".join(
+        f"{h.batch_id}:{h.runs_in_flight}@{h.submitted_at}"
+        for h in batch_state.load(batch_state.resolve_cache_dir()).values()
+        if h.runs_in_flight
+    )
+    return {"in_flight_batches": held} if held else {}
+
+
+def _stopped_on_a_failed_poll(ctx: "RunContext") -> bool:
+    """Nothing compiled, and a batch is still out after a failed or timed-out poll."""
+    return (
+        not ctx.dry_run
+        and bool(ctx.in_flight_refs)
+        and ctx.files_processed_count == 0
+        and any(
+            handle.poll_failed
+            for handle in batch_state.load(batch_state.resolve_cache_dir()).values()
+        )
+    )
+
+
 def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     """Collect prior runs' outstanding batches, BEFORE this run claims anything.
 
@@ -13258,6 +13315,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         if ctx.in_flight_refs
                         else {}
                     ),
+                    # athenaeum#4188: per batch, the runs it has been in flight
+                    # and since when (``id:runs@submitted``).
+                    **_in_flight_handles(ctx),
                     # athenaeum#1145: files applied from a PRIOR run's batch. Rendered
                     # only when non-zero, matching the convention above.
                     **(
@@ -14536,6 +14596,46 @@ def _maybe_run_nightly_witness_readout(ctx: "RunContext") -> None:
         log.warning("witness readout failed (non-fatal): %s", exc)
 
 
+def _run_access_archive(ctx: RunContext) -> None:
+    """athenaeum#4171: archive the access ledgers past their bounds.
+
+    An ordinary append leaves a large segment alone; this run has the time, unless
+    its deadline is near, and then it defers and says so.
+    """
+    if ctx.dry_run:
+        return
+    try:
+        from athenaeum.access import run_archive
+        from athenaeum.storage import Bounds
+
+        def seconds_left() -> float | None:
+            if ctx.run_deadline is None:
+                return None
+            return ctx.run_deadline - time.monotonic()
+
+        results = run_archive(
+            cache_dir=_resolve_cache_dir(ctx.cache_dir),
+            bounds=Bounds.from_config(ctx.config),
+            seconds_left=seconds_left,
+            progress=log.info,
+        )
+        for result in results:
+            if result.refused or result.deferred:
+                log.warning("%s", result.describe())
+        applied = sum(r.bytes for r in results if r.applied)
+        waiting = sum(1 for r in results if r.refused or r.deferred)
+        if applied or waiting:
+            ctx.run_profile.append(
+                (
+                    "access-archive",
+                    0.0,
+                    {"reason": "completed", "archived_bytes": applied, "waiting": waiting},
+                )
+            )
+    except Exception as exc:  # noqa: BLE001 - maintenance never fails a run
+        log.warning("access ledger archiving skipped: %s", type(exc).__name__)
+
+
 def _run_finalize_phase(ctx: RunContext) -> int:
     """Finalize: run-level spend summary + athenaeum#378 ledger write, the
     athenaeum#2040 witness-anchor step, post-run push, the athenaeum#310
@@ -14924,6 +15024,9 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # `_stop_on_deadline` above already emits on its own early-return paths —
     # those paths `return` before reaching here, so in practice this only ever
     # fires once per run.
+    # athenaeum#4171: last before the summary (which reports it), so a signal
+    # during a long archive costs neither the spend record nor the push.
+    _run_access_archive(ctx)
     ctx.emit_run_summary()
 
     # Issue athenaeum#470: backlog-drain ETA advisor. At the end of any real run that
@@ -15040,6 +15143,17 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             "Failed files (will retry next run): %s", ", ".join(ctx.failed_files)
         )
         return 1
+
+    # athenaeum#4188: the work is left for a later run, so this is a graceful
+    # partial, not success. Failed files (above) still exit 1.
+    if _stopped_on_a_failed_poll(ctx):
+        log.warning(
+            "librarian: compiled nothing — %d file(s) are in a batch whose poll "
+            "failed or timed out (batch-in-flight); exiting %d",
+            len(ctx.in_flight_refs),
+            EXIT_GRACEFUL_PARTIAL,
+        )
+        return EXIT_GRACEFUL_PARTIAL
 
     # Issue athenaeum#227: opt-in strict mode for exit-code-based alerting. The
     # default stays 0 (a trip is not a crash — the next run picks the
@@ -15708,6 +15822,7 @@ def _run_pipeline(
     ctx.pre_deadline_secs = time.monotonic() - started_monotonic
     if install_signal_handlers and not dry_run:
         _install_interrupt_guard(ctx)
+    _reconcile_batch_spend(ctx)  # athenaeum#4188: before any ceiling check
 
     # Phase: shape-rule engine (issue athenaeum#901) -- deterministic, LLM-free,
     # own runtime share. Ordered BEFORE the field-correction phase (next):

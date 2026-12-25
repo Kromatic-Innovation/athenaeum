@@ -447,6 +447,7 @@ def find_refusing_removed_config_keys(config: dict[str, Any]) -> list[tuple[str,
 KNOWN_CONFIG_SECTIONS: frozenset[str] = frozenset(
     {
         "access",
+        "access_ledgers",
         "audit",
         "auto_recall",
         "contradiction",

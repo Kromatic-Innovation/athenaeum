@@ -1602,3 +1602,61 @@ def resolve_create_name_escalate_max_chars(config: dict[str, Any] | None = None)
             if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
                 return raw
     return DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS
+
+
+def _resolve_access_ledgers(config: dict[str, Any] | None) -> dict[str, Any]:
+    block = (config or {}).get("access_ledgers")
+    return block if isinstance(block, dict) else {}
+
+
+def _resolve_access_ledger_number(
+    config: dict[str, Any] | None, key: str, default: float, floor: float
+) -> float:
+    # read here, not through the helper above: the resolver parity check follows
+    # one level of ``_resolve*`` helpers to find the section a key is read from
+    block = (config or {}).get("access_ledgers")
+    value = block.get(key, default) if isinstance(block, dict) else default
+    valid = isinstance(value, (int, float)) and not isinstance(value, bool)
+    return value if valid and (value == 0 or value >= floor) else default
+
+
+def resolve_access_own_reads(config: dict[str, Any] | None = None) -> str:
+    """How the engine's own granted reads are recorded in the access ledgers.
+
+    Reads ``access_ledgers.own_reads``: ``counts`` (summary rows with a count per
+    location and operation, written at intervals and at the end of a run) or
+    ``rows`` (one row per read). An install with an
+    ``access:`` block always records rows: under one a caller other than the local
+    owner is refused when its row cannot be written, which a count cannot do. Any other value means
+    ``counts``.
+    """
+    if (config or {}).get("access") is not None:
+        return "rows"
+    return "rows" if _resolve_access_ledgers(config).get("own_reads") == "rows" else "counts"
+
+
+def resolve_access_max_bytes(config: dict[str, Any] | None = None) -> int:
+    """The most live bytes each access ledger keeps before its oldest segment leaves.
+
+    Reads ``access_ledgers.max_bytes``. ``0`` switches the size bound off; a value
+    that is not a number, or is under 1048576 (1 MiB), keeps the default.
+    """
+    return int(_resolve_access_ledger_number(config, "max_bytes", 256 * 1024 * 1024, 1024 * 1024))
+
+
+def resolve_access_max_age_days(config: dict[str, Any] | None = None) -> float:
+    """The age past which a segment of an access ledger leaves it.
+
+    Reads ``access_ledgers.max_age_days``. ``0`` switches the age bound off; a
+    value that is not a number, or is under one day, keeps the default.
+    """
+    return _resolve_access_ledger_number(config, "max_age_days", 90.0, 1)
+
+
+def resolve_access_at_limit(config: dict[str, Any] | None = None) -> str:
+    """What happens to the oldest segment of an access ledger at a bound.
+
+    Reads ``access_ledgers.at_limit``: ``archive`` (compress and move it to the
+    archive) or ``drop`` (delete it). Any other value means ``archive``.
+    """
+    return "drop" if _resolve_access_ledgers(config).get("at_limit") == "drop" else "archive"

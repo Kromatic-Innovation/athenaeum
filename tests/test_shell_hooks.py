@@ -639,18 +639,21 @@ class TestSessionStartRecall:
         ~3k-page wiki). A stub ``stat`` first on PATH stands in for each
         flavor: ``gnu`` accepts only ``-c %Y`` and fails on ``-f``;
         ``bsd`` accepts only ``-f %m`` and fails on ``-c``. Either way
-        an index newer than every wiki page must be reported fresh.
+        an index built after every wiki page changed must be reported fresh.
         """
         knowledge_yaml = Path(hook_env["KNOWLEDGE_ROOT"]) / "athenaeum.yaml"
         knowledge_yaml.write_text("auto_recall: true\nsearch_backend: vector\n")
 
-        # Wiki pages an hour old; an index file written just now.
+        # Wiki pages an hour old; a successful build recorded just now.
         old = time.time() - 3600
         for page in (Path(hook_env["KNOWLEDGE_ROOT"]) / "wiki").glob("*.md"):
             os.utime(page, (old, old))
         vector_dir = tmp_path / ".cache" / "athenaeum" / "wiki-vectors"
         vector_dir.mkdir(parents=True)
         (vector_dir / "index.bin").write_bytes(b"x")
+        (vector_dir.parent / "vector-manifest.json").write_text(
+            json.dumps({"built_at": time.time()}), encoding="utf-8"
+        )
 
         accepted, rejected = ("-c", "-f") if flavor == "gnu" else ("-f", "-c")
         stub_dir = tmp_path / f"stat-{flavor}-bin"

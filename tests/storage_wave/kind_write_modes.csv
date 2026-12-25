@@ -3,6 +3,15 @@ access_audit,private,baseline
 access_decision_log,private,born in access (athenaeum#3291: no pre-storage writer)
 access_decision_head,private,born in access (athenaeum#3291: no pre-storage writer)
 access_decision_lock,private,born in access (athenaeum#3291: no pre-storage writer)
+access_decision_cursor,private,born in access (athenaeum#4160: no pre-storage writer)
+access_audit_segment,private,born in access (athenaeum#4171: no pre-storage writer)
+access_audit_manifest,private,born in access (athenaeum#4171: no pre-storage writer)
+access_audit_archive,private,born in access (athenaeum#4171: no pre-storage writer)
+access_audit_lock,private,born in access (athenaeum#4171: no pre-storage writer)
+access_decision_segment,private,born in access (athenaeum#4171: no pre-storage writer)
+access_decision_manifest,private,born in access (athenaeum#4171: no pre-storage writer)
+access_decision_archive,private,born in access (athenaeum#4171: no pre-storage writer)
+access_ledger_archive_lock,private,born in access (athenaeum#4171: no pre-storage writer)
 access_break_glass,private,born in access (athenaeum#3298: no pre-storage writer)
 access_break_glass_reason,private,born in access (athenaeum#3298: no pre-storage writer)
 access_notices,private,born in access (athenaeum#3304: no pre-storage writer)
@@ -72,6 +81,7 @@ schedule_systemd_timer,umask,baseline
 signal_mining_progress,umask,born in storage (resumable signal-mining pass)
 spend_ledger,umask,baseline
 spend_limit_notice,umask,baseline
+spend_ledger_lock,umask,born in athenaeum.spend (athenaeum#4188: no pre-storage writer)
 stopwords_cache,umask,baseline
 storage_moves,private,baseline
 store_access_evidence,umask,baseline
@@ -79,6 +89,7 @@ store_intake_dispatch,umask,baseline
 subject_population_reports,umask,baseline
 topics_trace,private,baseline
 undo_area,private,athenaeum.storage.undo.put_undo (athenaeum#3617: born in storage; no pre-storage writer)
+vector_failures,umask,born as a state file (no pre-storage writer)
 vector_manifest,umask,baseline
 vector_write_lock,private,baseline
 view_privacy_audit,private,athenaeum.storage.wiki_dir._privacy_audit (athenaeum#3522: born in storage; no pre-storage writer)
@@ -102,3 +113,5 @@ schedule_interval_log,umask,born in schedule_interval (athenaeum#4163: no pre-st
 schedule_interval_record,umask,born in schedule_interval (athenaeum#4163: no pre-storage writer)
 schedule_interval_systemd_service,private,born in schedule_interval (athenaeum#4163: no pre-storage writer)
 schedule_interval_systemd_timer,umask,born in schedule_interval (athenaeum#4163: no pre-storage writer)
+service_units_launchd,umask,read only (doctor.check_service_unit_flags: no writer)
+service_units_systemd,umask,read only (doctor.check_service_unit_flags: no writer)

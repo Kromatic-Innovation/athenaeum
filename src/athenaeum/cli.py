@@ -705,6 +705,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+    if args.command == "doctor":
+        # doctor asks which flags each subcommand accepts (its service-unit check).
+        # Only this module can build the whole parser, and nothing below it may
+        # import it, so the builder is handed down.
+        args.full_parser = build_parser
 
     try:
         # athenaeum#3237: a command runs as the install's command-line caller; the
@@ -714,9 +719,11 @@ def main(argv: list[str] | None = None) -> int:
         # command opens, and the caller carries the full command-line context.
         from athenaeum import access
         from athenaeum.request_context import acting_as
+        from athenaeum.storage import flush_on_sigterm
 
         caller = access.context.serve() if args.command == "serve" else access.context.cli()
-        with acting_as(caller), access.authorizing():
+        # athenaeum#4171: a plain SIGTERM still writes the run's pending read counts.
+        with flush_on_sigterm(), acting_as(caller), access.authorizing():
             return args.func(args)
     except DisabledError:
         # Backstop for a command that builds a model client but has no entry

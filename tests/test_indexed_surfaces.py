@@ -72,11 +72,12 @@ def _names(cache: Path, backend: str = "fts5-manifest.json") -> set[str]:
 
 
 def _stable_manifest_bytes(path: Path) -> bytes:
-    """The manifest bytes minus the wall-clock ``last_full_rehash_at`` stamp."""
+    """The manifest bytes minus the wall-clock ``last_full_rehash_at`` and ``built_at`` stamps."""
     import json
 
     data = json.loads(path.read_text())
     data.pop("last_full_rehash_at", None)
+    data.pop("built_at", None)
     return json.dumps(data, sort_keys=False).encode()
 
 

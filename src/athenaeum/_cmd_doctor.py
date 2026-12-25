@@ -87,6 +87,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         cache_dir=args.cache_dir,
         claude_config_dir=args.claude_config_dir,
         home=args.home,
+        cli_parser=getattr(args, "full_parser", None),
     )
     print(doctor.format_report(results))
     return doctor.exit_code(results)
