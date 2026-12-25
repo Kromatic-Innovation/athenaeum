@@ -344,3 +344,24 @@ def test_write_pending_merge_classifies_against_its_surface(tmp_path: Path) -> N
 
     (proposal,) = parse_pending_merges(queue)
     assert proposal.write_kind == "fold-into-existing"
+
+
+def test_propose_fold_on_a_wiki_linked_out_of_the_root_is_one_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, out = tmp_path / "kb", tmp_path / "elsewhere"
+    root.mkdir()
+    out.mkdir()
+    (root / "athenaeum.yaml").write_text("storage:\n  history: none\n", encoding="utf-8")
+    (root / "wiki").symlink_to(out)
+    for uid in ("11111111", "22222222"):
+        (out / f"{uid}-acme.md").write_text(
+            f"---\nuid: {uid}\ntype: concept\nname: Acme\n---\nSame body.\n", encoding="utf-8"
+        )
+    argv = ["decisions", "propose-fold", "--into", "11111111-acme"]
+    argv += ["--source", "22222222-acme", "--apply", "--path", str(root)]
+
+    assert main(argv) == 2
+
+    assert "does not belong to the store" in capsys.readouterr().err
+    assert not (out / "_pending_merges.md").exists()
