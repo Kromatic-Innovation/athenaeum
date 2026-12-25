@@ -103,8 +103,8 @@ from athenaeum.storage import local, remove_file, scan_checks
 log = logging.getLogger(__name__)
 
 #: Bump when the on-disk shape changes, so an old cache is discarded instead
-#: of being read under new rules.
-CACHE_FORMAT = 1
+#: of being read under new rules. 2: a valueless ``uid`` is kept as absent.
+CACHE_FORMAT = 2
 
 #: Subdirectory of the athenaeum cache dir that holds the cache files.
 CACHE_SUBDIR = "contact-index"

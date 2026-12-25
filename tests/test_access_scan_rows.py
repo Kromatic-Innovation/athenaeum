@@ -80,7 +80,11 @@ def _people(tmp_path: Path, count: int) -> Path:
     return knowledge
 
 
-def _server(tmp_path: Path, knowledge: Path, issuer: _FakeIssuer | None) -> Any:
+def _server(
+    tmp_path: Path,
+    knowledge: Path,
+    issuer: _FakeIssuer | None,
+) -> Any:
     from athenaeum.mcp_server import create_server
     from tests.test_mcp_oauth_resource_server import _serve_auth
 
@@ -168,6 +172,34 @@ def test_each_page_a_listing_returns_has_its_own_row(
     five, _, _ = _rows_of(
         tmp_path, lambda: _call(app, issuer, "enumerate_entities", limit=5, **args)
     )
+
+    assert len(five) - len(one) == 4
+
+
+def test_each_sensitive_record_a_recall_returns_has_its_own_row(tmp_path: Path) -> None:
+    from athenaeum.mcp_server import recall_search
+
+    config = _person_config()
+    _people(tmp_path, MANY)
+    store = _store(tmp_path, config)
+
+    def recall(top_k: int) -> list[dict[str, Any]]:
+        with acting_as(access.context.cli(request_id=f"r{top_k}")):
+            _, audit, text = _rows_of(
+                tmp_path,
+                lambda: recall_search(
+                    store,
+                    "Person Notes",
+                    top_k,
+                    search_backend="keyword",
+                    config=config,
+                    with_pii=True,
+                ),
+            )
+        assert text.count("**emails:**") == top_k, text
+        return [r for r in audit if r["location"] == EXCLUDED]
+
+    one, five = recall(1), recall(5)
 
     assert len(five) - len(one) == 4
 

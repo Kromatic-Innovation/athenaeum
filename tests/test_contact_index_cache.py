@@ -574,3 +574,23 @@ class TestRefusalStopsTheBuild:
             cic.load_with_stats(contacts_root, cache_dir)
         with pytest.raises(local.LocalRefusal):
             cic.invalidate_cached_record(contacts_root, cache_dir, next(contacts_root.iterdir()))
+
+
+def test_a_cache_that_kept_a_valueless_uid_as_the_word_none_is_rebuilt(tmp_path: Path) -> None:
+    records, cache = tmp_path / "records", tmp_path / "cache"
+    records.mkdir()
+    cache.mkdir()
+    (records / "a.md").write_text(
+        "---\nuid:\nemails:\n  - a@example.org\n---\n", encoding="utf-8"
+    )
+    cic.load_with_stats(records, cache)
+    path = cic.cache_path(records, cache)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    stored["format"] = 1
+    stored["records"]["a.md"][1] = "None"
+    path.write_text(json.dumps(stored), encoding="utf-8")
+
+    index, _ = cic.load_with_stats(records, cache)
+
+    assert index.by_uid("None") is None
+
