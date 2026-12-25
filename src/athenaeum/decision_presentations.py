@@ -91,6 +91,12 @@ def stored_presentation(
     return None
 
 
+def _recommended(entry: dict[str, Any]) -> bool:
+    """Whether *entry* holds a triage recommendation (it names its basis pages)."""
+    recommendation = entry["presentation"].get("recommendation")
+    return isinstance(recommendation, dict) and bool(recommendation.get("basis"))
+
+
 def save_presentations(
     store: storage.StorageFacade,
     stored: dict[str, dict[str, Any]],
@@ -99,8 +105,14 @@ def save_presentations(
     prune: bool,
     live_ids: set[str],
     location: str | None = None,
+    keep_recommendations: bool = True,
 ) -> bool:
     """Merge ``updates`` into ``stored`` and rewrite the sidecar if it changed.
+
+    An entry holding a triage recommendation is not replaced by a listing's
+    framing (athenaeum#4155): another view of the item (``with_proposal``,
+    other caps) would drop the recommendation and change the fingerprint a
+    human was shown. Only the triage pass passes ``keep_recommendations=False``.
 
     ``prune`` drops entries whose id is not in ``live_ids`` (only safe when the
     caller saw the whole queue). Returns ``True`` when the file is current,
@@ -122,7 +134,11 @@ def save_presentations(
             meta, raw, read_failed = None, None, True
         current = _parse(raw.decode("utf-8")) if raw is not None else dict(stored)
         merged = dict(current)
-        merged.update(updates)
+        merged.update(
+            (k, v)
+            for k, v in updates.items()
+            if not (keep_recommendations and k in current and _recommended(current[k]))
+        )
         if prune:
             merged = {k: v for k, v in merged.items() if k in live_ids}
         if merged == current:

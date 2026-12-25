@@ -73,6 +73,35 @@ SCALAR_HANDLE_KEYS: tuple[str, ...] = (
 #: sync.
 SOURCE_HANDLE_KEYS: tuple[str, ...] = LIST_HANDLE_KEYS + SCALAR_HANDLE_KEYS
 
+#: Handle keys that do not by themselves say two pages are one record: a
+#: verification date, and handles that other entities legitimately share.
+_NON_IDENTITY_HANDLE_KEYS = frozenset(
+    {
+        "handles_verified",
+        "partner_domains",
+        "slack_channels",
+        "slack_user_ids",
+        "drive_folder_ids",
+        "mural_board_ids",
+    }
+)
+
+
+def identity_handle_keys(page_type: str | None) -> tuple[str, ...]:
+    """The registered source-handle keys that identify one record of *page_type*.
+
+    Registration is not per type (every key in :data:`SOURCE_HANDLE_KEYS` applies
+    to any typed page), except that a ``person`` page's ``slack_user_ids`` are
+    that person's own. An untyped page has none (athenaeum#4153).
+    """
+    if page_type is None:
+        return ()
+    own = {"slack_user_ids"} if page_type == "person" else set()
+    return tuple(
+        key for key in SOURCE_HANDLE_KEYS if key in own or key not in _NON_IDENTITY_HANDLE_KEYS
+    )
+
+
 #: registry.json schema version. Bump when the on-disk shape changes so
 #: adapters can detect an incompatible index.
 REGISTRY_VERSION = 1

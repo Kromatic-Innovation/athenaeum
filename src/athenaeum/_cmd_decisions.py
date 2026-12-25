@@ -73,6 +73,7 @@ from athenaeum.config import (
 )
 from athenaeum.decisions import age_days, list_pending_decisions
 from athenaeum.storage import facade_for, load_config, records_root_for_read
+from athenaeum.triage_recommendations import printable
 
 
 def _format_block(decision: dict) -> str:
@@ -126,6 +127,17 @@ def _format_block(decision: dict) -> str:
             lines.append("  proposal:")
             for p_line in proposal.splitlines():
                 lines.append(f"    {p_line}")
+    recommendation = (decision.get("presentation") or {}).get("recommendation")
+    if isinstance(recommendation, dict) and recommendation.get("confidence"):
+        # Researcher and page text: one line each, no control characters.
+        lines.append(
+            f"  recommendation: {printable(recommendation.get('value', ''))} "
+            f"({printable(recommendation['confidence'])} confidence)"
+        )
+        lines.append(f"    {printable(recommendation.get('rationale', ''))}")
+        for evidence in recommendation.get("evidence") or []:
+            if evidence.get("quote"):
+                lines.append(f"    quote: {printable(evidence['quote'])}")
     return "\n".join(lines)
 
 
@@ -475,7 +487,7 @@ def _review_render(item: dict, position: int, total: int) -> list[dict]:
         for con in option.get("cons") or []:
             print(f"       - {con}")
     if isinstance(recommendation, dict) and recommendation.get("rationale"):
-        print(f"Recommended because: {recommendation['rationale']}")
+        print(f"Recommended because: {printable(recommendation['rationale'])}")
     return options
 
 

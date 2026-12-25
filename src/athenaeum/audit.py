@@ -132,6 +132,7 @@ from typing import Any, Callable
 
 from athenaeum import schema_migrations, storage
 from athenaeum.clock import now_iso
+from athenaeum.merge_drop_guard import AUDIT_BOOKKEEPING_KEYS
 from athenaeum.models import TokenUsage, cache_usage_counts, parse_frontmatter, render_frontmatter
 from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
@@ -1646,6 +1647,7 @@ def _apply_verdict(
 
 
 __all__ = [
+    "AUDIT_BOOKKEEPING_KEYS",
     "AUDIT_SYSTEM",
     "AUDIT_USER_TEMPLATE",
     "AUDIT_VERSION",

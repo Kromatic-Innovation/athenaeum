@@ -127,6 +127,7 @@ from athenaeum.decision_presentations import (
     stored_presentation,
 )
 from athenaeum.dimension_proposals import list_pending_dimension_proposals
+from athenaeum.merge_drop_guard import bodies_only, item_drops
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
 from athenaeum.pagination import paginate
@@ -149,6 +150,7 @@ from athenaeum.tier_movement_proposals import (
     TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME,
     list_pending_tier_movement_proposals,
 )
+from athenaeum.triage_recommendations import with_quotes
 
 log = logging.getLogger(__name__)
 
@@ -495,6 +497,7 @@ def merge_to_decision(
     else:
         shown_sources = all_sources
         omitted = 0
+    drops, unmerged = item_drops(pm), bodies_only(pm)  # athenaeum#4152
     return {
         "type": "merge",
         "id": rich["id"],
@@ -506,6 +509,8 @@ def merge_to_decision(
             "rationale": rich["rationale"],
             "sources": shown_sources,
             "sources_omitted": omitted,
+            **({"dropped_fields": drops} if drops else {}),
+            **({"body_only_sources": unmerged} if unmerged else {}),
         },
     }
 
@@ -1463,7 +1468,10 @@ def _list_pending_decisions_unresolved(
         location=location,
     )
     decisions.sort(key=lambda d: d["created_at"] or "")
-    return paginate(decisions, offset=offset, limit=limit)["items"]
+    # athenaeum#4155: recommendation quotes are read from the live pages here,
+    # after the save and the fingerprint, so neither holds page text.
+    page = paginate(decisions, offset=offset, limit=limit)["items"]
+    return [with_quotes(store, d, location=location) for d in page]
 
 
 def _replace_in_strings(node: object, views: dict[str, str]) -> object:

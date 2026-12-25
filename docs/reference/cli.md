@@ -183,7 +183,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum test-mcp`](#athenaeum-test-mcp) (command) — Smoke-test MCP remember/recall against a synthetic knowledge dir
 - [`athenaeum triage`](#athenaeum-triage) (group) — Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report.
 - [`athenaeum triage report`](#athenaeum-triage-report) (command) — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state.
-- [`athenaeum triage run`](#athenaeum-triage-run) (command) — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves for a competence question item.
+- [`athenaeum triage run`](#athenaeum-triage-run) (command) — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
 - [`athenaeum uid-collision-lint`](#athenaeum-uid-collision-lint) (command) — Read-only: list every uid carried by more than one page inside a single surface (tombstones count). The same uid on two different surfaces is not reported. Exits 2 when any collision is found.
 - [`athenaeum usage-report`](#athenaeum-usage-report) (command) — Per-claim usage report (pushed / referenced / last-referenced) computed from the push-metrics ledgers — ids-only, no content.
 - [`athenaeum verdicts`](#athenaeum-verdicts) (group) — Inspect the verdict ledger (`wiki/_verdicts/`) — pairwise comparison verdicts with their justification basis. Four modes: count, list-by-verdict, show-one-pair, show-stale.
@@ -2378,7 +2378,7 @@ Agent triage lane over the unified decision queue: prepares authority items for 
 Subcommands:
 
 - `athenaeum triage report` — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state.
-- `athenaeum triage run` — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves for a competence question item.
+- `athenaeum triage run` — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
 
 ## `athenaeum triage report`
 
@@ -2391,11 +2391,11 @@ Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-r
 
 ## `athenaeum triage run`
 
-Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves for a competence question item.
+Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--dry-run` | off (flag absent) | — | Report what would be absorbed without submitting or sampling anything. |
+| `--dry-run` | off (flag absent) | — | Report what would happen without submitting, sampling or storing anything. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 
