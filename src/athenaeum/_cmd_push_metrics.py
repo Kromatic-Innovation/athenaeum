@@ -170,7 +170,7 @@ def cmd_push_metrics(args: argparse.Namespace) -> int:
         result = push_metrics.check_sidecar_liveness(
             cache_dir=args.cache_dir,
             window=window,
-            running_version=args.running_version,
+            running_version=args.running_version or None,
         )
         if args.json:
             sys.stdout.write(json.dumps(result.to_dict()) + "\n")

@@ -29,6 +29,7 @@ from athenaeum._cli_shared import (
     refresh_index_after_run,
 )
 from athenaeum.logconf import configure_logging
+from athenaeum.registry import upgrade_body_email_index
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -412,6 +413,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         return lock
     try:
         _record_intake_roots(storage.as_store(knowledge_root))
+        # athenaeum#4046: so no server has to rebuild the index on every lookup.
+        upgrade_body_email_index(storage.facade_for(knowledge_root))
         rc = run(
             raw_store=raw_root,
             wiki_store=wiki_root,

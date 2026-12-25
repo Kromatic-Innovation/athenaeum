@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import json
+import logging
 import re
 import sqlite3
 import stat
@@ -556,9 +557,35 @@ def test_the_kill_switch_still_clears_the_snapshot_without_an_index(
     assert "- status: disabled" in out.read_text()
 
 
-def test_a_vector_only_index_is_not_called_missing(cache: Path, tmp_path: Path) -> None:
+def test_vectors_without_the_index_file_are_called_missing(cache: Path, tmp_path: Path) -> None:
     (cache / "wiki-index.db").unlink()
     (cache / "wiki-vectors").mkdir()
     out = tmp_path / "o.md"
-    assert refresh(SEED, cache_dir=cache, output=out, backend="vector", now=_clock) == 0
-    assert "- status: empty" in out.read_text()
+    assert refresh(SEED, cache_dir=cache, output=out, backend="vector", now=_clock) == 1
+    assert "- status: refresh-failed" in out.read_text()
+
+
+def test_an_unreadable_index_keeps_the_good_snapshot(cache: Path, tmp_path: Path) -> None:
+    out = tmp_path / "o.md"
+    assert _run(cache, out, backend="fts5") == 0
+    good = out.read_bytes()
+    (cache / "wiki-index.db").chmod(0)
+    try:
+        assert _run(cache, out, backend="fts5") == 1
+    finally:
+        (cache / "wiki-index.db").chmod(0o600)
+    assert out.read_bytes() == good
+
+
+def test_the_tombstone_is_stale_at_once(cache: Path, tmp_path: Path) -> None:
+    (cache / "wiki-index.db").unlink()
+    out = tmp_path / "o.md"
+    assert _run(cache, out, backend="fts5") == 1
+    text = out.read_text()
+    assert _ts(text, "stale_after") == _ts(text, "generated_at")
+
+
+def test_a_refresh_takes_its_log_handler_away_again(cache: Path, tmp_path: Path) -> None:
+    before = list(logging.getLogger("athenaeum.context").handlers)
+    assert _run(cache, tmp_path / "o.md", backend="fts5") == 0
+    assert logging.getLogger("athenaeum.context").handlers == before

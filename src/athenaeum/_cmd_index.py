@@ -561,6 +561,11 @@ def cmd_registry(args: argparse.Namespace) -> int:
             )
     sidecar = body_email_index_state(knowledge_root / "wiki")
     sidecar.put(build_body_email_index(store), expect=local.ANY)
+    # The unkeyed file of an older version may still name erased people. It stays,
+    # emptied, as the mark that tells another root on this machine to build its own.
+    unkeyed = local.state("body_email_index_unkeyed")
+    if local.probe(unkeyed.path).is_file:
+        unkeyed.put({"version": 1, "addresses": {}}, expect=local.ANY)
     print(
         f"Wrote {registry['entity_count']} entit"
         f"{'y' if registry['entity_count'] == 1 else 'ies'} with source handles "
@@ -889,6 +894,13 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         if not getattr(args, "if_triggered", False):
             raise
         return _trigger_evaluation_failed("if-triggered", exc)
+
+    # athenaeum#4046: an upgraded machine gets its body-address index from this
+    # command or a scheduled tick, fired or not.
+    if not getattr(args, "dry_run", False):
+        from athenaeum.registry import upgrade_body_email_index
+
+        upgrade_body_email_index(facade_for(knowledge_root, cfg))
 
     # Issue athenaeum#909: on-demand (no --if-triggered, the pre-existing default
     # behaviour, UNCHANGED) always compiles. With --if-triggered, evaluate the

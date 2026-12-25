@@ -358,6 +358,16 @@ def body_email_index_state(wiki: Path) -> local.State:
     return local.state("body_email_index", key=key)
 
 
+_SAVES_BODY_EMAIL_INDEX = ("cli", "hook", "librarian", "scheduled")
+
+
+def upgrade_body_email_index(store: storage.StorageFacade) -> None:
+    """Build this root's body-address index where only the unkeyed one exists
+    (athenaeum#4046), so a long-running server does not rebuild it on every lookup."""
+    # A lookup of an address nobody has: it builds and saves the index if it must.
+    lookup_body_email(store, "nobody@example.invalid")
+
+
 def _load_body_email_addresses(store: storage.StorageFacade, wiki: Path) -> object:
     """The ``addresses`` map for this root, or ``None`` when no index was ever built.
 
@@ -373,9 +383,10 @@ def _load_body_email_addresses(store: storage.StorageFacade, wiki: Path) -> obje
         return None
     built = build_body_email_index(store)
     # Saved only when the whole wiki was listed: by the owner's own command line or
-    # hook. A narrower caller's view would be kept as the index for everyone.
+    # hook, or a scheduled or librarian run. A narrower caller's view would be kept
+    # as the index for everyone.
     caller = current_caller()
-    if caller is not None and caller.system_name in ("cli", "hook"):
+    if caller is not None and caller.system_name in _SAVES_BODY_EMAIL_INDEX:
         try:
             state.put(built, expect=local.ANY)
         except (OSError, local.LocalRefusal):

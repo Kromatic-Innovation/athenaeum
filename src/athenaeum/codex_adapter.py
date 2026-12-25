@@ -158,11 +158,9 @@ class _QueryFailures(logging.Handler):
             self.reasons.append(message.rpartition(": ")[2])
 
 
-def _missing_index(cache_dir: Path, backend: str) -> str | None:
+def _missing_index(cache_dir: Path) -> str | None:
     """Why there is nothing to search, or ``None`` when an index is there."""
     if local.probe(cache_dir / "wiki-index.db").is_file:
-        return None
-    if backend == "vector" and local.dir_info("wiki_vectors", cache_dir=cache_dir).exists:
         return None
     return f"no wiki-index.db in {cache_dir}"
 
@@ -248,7 +246,7 @@ def refresh(
         )
         status = _classify(envelope, cache_dir)
         if status == STATUS_EMPTY:
-            unavailable = _missing_index(cache_dir, backend) or next(iter(failures.reasons), None)
+            unavailable = _missing_index(cache_dir) or next(iter(failures.reasons), None)
         if unavailable is not None:
             code = 1
             status = STATUS_FAILED
@@ -264,7 +262,7 @@ def refresh(
         print(f"codex-context: refresh failed: {type(exc).__name__}", file=sys.stderr)
         # A database error is the index refusing to be read (athenaeum#4046); this
         # module may not import sqlite3, so it goes by the exception's home.
-        if type(exc).__module__.startswith("sqlite3"):
+        if type(exc).__module__.startswith("sqlite3") or isinstance(exc, PermissionError):
             unavailable = str(exc)
         code = 1
         text = render_snapshot(
