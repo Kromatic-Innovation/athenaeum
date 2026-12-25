@@ -1628,6 +1628,7 @@ def propose_wiki_page_merges(
     t1_known_rejects: set[str] = set()
     t1_old_rejects: set[str] = set()
     if resolve_reasoning_tier_auditing_enabled(resolved_config):
+        from athenaeum.provider import ProviderConfigError, resolve_provider
         from athenaeum.reasoning_tiers import (
             T1_SCREEN_VERSION,
             T1_TIER_NAME,
