@@ -233,6 +233,24 @@ def test_a_refused_local_sensitive_read_is_recorded_and_does_not_grow_with_the_s
     assert (len(many), len(many_audit)) == (len(few), len(few_audit))
 
 
+def test_an_unchanged_surface_still_refuses_a_caller_who_may_not_list_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.contact_index_cache import load_with_stats
+
+    records = pii.contacts_surface_root(_people(tmp_path, FEW), _person_config())
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    load_with_stats(records, cache)
+    # As `athenaeum serve` does, a second store is open on the root, without the
+    # policy's authorizer: it refuses a local agent the excluded location.
+    other = storage.facade_for(tmp_path / "knowledge", {"storage": _person_config()["storage"]})
+    assert other is not None
+
+    with acting_as(access.context.serve()), pytest.raises(AccessDenied):
+        load_with_stats(records, cache)
+
+
 # -- the scan's memory of a decision ----------------------------------------------------
 
 

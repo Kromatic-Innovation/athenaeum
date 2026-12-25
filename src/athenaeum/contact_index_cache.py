@@ -48,7 +48,9 @@ it:
   atomic (temp file + ``os.replace``, via :func:`athenaeum.storage.filestore.atomic_write_text`);
   records are applied in :func:`athenaeum.pii.iter_contact_records`'s own
   sorted order, preserving first-match-wins. The cache can only cost a
-  re-parse, never change an answer (AC1).
+  re-parse, never change an answer (AC1). Examining the surface is one ``stat``
+  per file and nothing else; it is listed record by record only when it holds a
+  symlink (athenaeum#4229).
 - **Modes at least as tight as the PII store it caches.** ``0600`` inside a
   ``0700`` directory, on create AND on rewrite (the rewrite path narrows an
   unexpectedly-wide existing file before replacing it — see :func:`_write_cache`
@@ -87,6 +89,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -173,6 +176,25 @@ def _stamp(path: Path) -> _Stamp | None:
     assert found.mtime_ns is not None and found.ctime_ns is not None
     assert found.size is not None and found.ino is not None
     return (found.mtime_ns, found.ctime_ns, found.size, found.ino)
+
+
+def _examined(contacts_root: Path) -> Iterator[tuple[Path, str, _Stamp]]:
+    """``(path, cache key, stamp)`` of each record, in the order the full scan reads them.
+
+    One ``stat`` per file (:func:`athenaeum.pii.contact_record_stamps`). A surface a
+    ``stat`` cannot answer for (a symlink in it) is listed and examined file by file.
+    """
+    stamps = pii.contact_record_stamps(contacts_root)
+    if stamps is not None:
+        for fpath, name in sorted((contacts_root / name, name) for name in stamps):
+            yield fpath, name, stamps[name]
+        return
+    for fpath in pii.iter_contact_records(contacts_root):
+        stamp = _stamp(fpath)
+        # Unstat-able (broken symlink, racing delete): the full scan's read would
+        # fail too and skip it. Not cached, retried next load.
+        if stamp is not None:
+            yield fpath, _record_key(contacts_root, fpath), stamp
 
 
 def _key_fingerprint(key: bytes) -> str:
@@ -426,13 +448,7 @@ def load_with_stats(
     by_digest: dict[str, list[Path]] = {}
     reparsed = 0
     once: dict[Any, Any] = {}  # the records to re-parse are one scan of the surface
-    for fpath in pii.iter_contact_records(contacts_root):
-        rel = _record_key(contacts_root, fpath)
-        stamp = _stamp(fpath)
-        if stamp is None:
-            # Unstat-able (broken symlink, racing delete): the full scan's
-            # read would fail too and skip it. Not cached, retried next load.
-            continue
+    for fpath, rel, stamp in _examined(contacts_root):
         prior = old.get(rel)
         if prior is not None and prior[0] == stamp:
             record = prior[1]
