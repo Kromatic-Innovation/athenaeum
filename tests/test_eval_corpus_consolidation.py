@@ -47,6 +47,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum.models import parse_frontmatter
 from athenaeum.name_structure import (
     QUALIFIED_NAME_CONFIDENCE,
     build_draft_body,
@@ -468,6 +469,10 @@ class TestRetrievalAfterTheVerdictIsEnacted:
         get_backend("fts5").build_index(_wiki_store(small_wiki), cache)
         after = _retrieved(small_wiki, probe_query)
         assert BARE in after, "the consolidated page must still rank"
+        tags = parse_frontmatter((small_wiki / f"{BARE}.md").read_text(encoding="utf-8"))[0]["tags"]
+        assert {"programme", "active", "cutover", "training"} <= set(tags), (
+            "the fold dropped the qualified page's tags (athenaeum#4152)"
+        )
         consolidated = (small_wiki / f"{BARE}.md").read_text(encoding="utf-8")
         assert _ROLLOUT_ONLY_FACT in consolidated, (
             "the fold dropped the qualified page's facts -- consolidation that "

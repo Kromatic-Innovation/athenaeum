@@ -83,6 +83,35 @@ two legacy sidecar files, with every id and disposition carried over unchanged â
 useful for anything that wants to read the whole queue in one shape without
 re-deriving it from two different file formats.
 
+## Recommendations from the triage lane
+
+`athenaeum triage run` walks the queue once. Besides answering an item or
+leaving it to you, a researcher plugged into it may **recommend** an answer to a
+`merge`, `question` or `coordinate` item: a value, a confidence band (`high`,
+`medium` or `low`), a rationale and quotes from the pages it read. The
+researcher that ships recommends nothing.
+
+The lane submits no answer for a `merge` item or for a fold question (a
+`question` with conflict type `duplicate`); it can only recommend on them.
+That is the whole guarantee: a `coordinate` answer it does submit re-runs the
+comparator, and a widen answer can complete a fold you had already approved.
+
+- `decisions list` and `decisions review` show a recommendation, and the digest
+  offers items with none, or a `low` one, first. A `--with-proposal` view of a
+  question that carries a proposed resolution does not show it.
+- Storing one changes the item's fingerprint, so list the item again before
+  answering it. A later listing does not change it again.
+- While an answer that could still apply is waiting, nothing is stored or
+  withdrawn. An answer file `ingest-answers` would refuse does not count.
+- It is withdrawn on the next `triage run` after the item or a page it rests on
+  changes. Renaming an entity rewrites its page, so it counts as a change.
+- No page text is stored. A quote is kept as a position in the page plus the
+  page's content hash, and is read from the live page when listed; a changed,
+  folded or removed page shows no quote. A quote that is not verbatim page text
+  is dropped. The value and rationale are the researcher's own words and are
+  kept in `wiki/_decision_presentations.jsonl` and
+  `wiki/_triage_recommendations.jsonl`.
+
 ## I want to answer a contradiction question
 
 When the resolver can't settle an ambiguity or a principled contradiction,

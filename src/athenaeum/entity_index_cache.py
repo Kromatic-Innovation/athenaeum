@@ -72,7 +72,9 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -373,6 +375,30 @@ def locate_entity_page(
     return page_path
 
 
+#: ``(store, uid, location) -> index or None``: see :func:`sharing_entity_index`.
+SharedIndexLookup = Callable[[WikiStore, str, "str | None"], "EntityIndex | None"]
+
+_SHARED_LOOKUP: ContextVar[SharedIndexLookup | None] = ContextVar(
+    "athenaeum_shared_entity_index", default=None
+)
+
+
+@contextmanager
+def sharing_entity_index(lookup: SharedIndexLookup) -> Iterator[None]:
+    """Let :func:`entity_index_for_uid` answer from an index the caller holds.
+
+    Inside the block a by-uid lookup that would otherwise build a full index
+    (no *cache_dir*, no extra surfaces) asks *lookup* first; ``None`` from it
+    builds one as before. For a pass that makes many such lookups on one corpus
+    (athenaeum#4184). The caller keeps the index current with its own writes.
+    """
+    token = _SHARED_LOOKUP.set(lookup)
+    try:
+        yield
+    finally:
+        _SHARED_LOOKUP.reset(token)
+
+
 def entity_index_for_uid(
     store: WikiStore,
     uid: str,
@@ -401,6 +427,11 @@ def entity_index_for_uid(
     - *cache_dir* ``None``: a fresh full :class:`EntityIndex`, the pre-cache
       behaviour, byte-identical to callers that have not opted in.
     """
+    lookup = _SHARED_LOOKUP.get()
+    if lookup is not None and cache_dir is None and not surfaces:
+        shared = lookup(store, uid, location)
+        if shared is not None:
+            return shared
     wiki_root = store.directory("wiki", location=location)
     if cache_dir is not None:
         # With extra surfaces the fast path is skipped: it cannot see a second

@@ -1585,6 +1585,7 @@ def write_pending_merge(
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
     store: storage.StorageFacade | None = _MISSING,
+    replace_open: bool = False,
     for_rejection: bool = False,
 ) -> str:
     """Append one merge-proposal block to ``_pending_merges.md``.
@@ -1608,6 +1609,11 @@ def write_pending_merge(
     Creates the file lazily with a ``# Pending Merges`` header. Idempotent:
     if a block with the same id already exists in the file (resolved or
     not), nothing is appended.
+
+    ``replace_open`` (athenaeum#4152): when an UNRESOLVED name-collision block
+    with the same id already exists and its rationale or draft differs, rewrite
+    it in place (keeping its date) instead of skipping. Draft differences in
+    engine bookkeeping keys alone do not count.
 
     Issue athenaeum#421: ``write_kind`` carries the slug-collision
     classification (``create-merged`` | ``fold-into-existing``).
@@ -1723,14 +1729,38 @@ def write_pending_merge(
         if text is None:
             return "# Pending Merges\n\n" + block + "\n"
         if block_id in {pm.id for pm in parse_pending_merges_text(text)}:
-            already_present = True
-            return None
+            replaced = _replace_open_block(text, block_id, block) if replace_open else None
+            already_present = replaced is None
+            return replaced
         return text.rstrip() + "\n\n---\n\n" + block + "\n"
 
     _cas_rewrite(merges_path, append_block)
     if already_present:
         log.info("pending_merges: id %s already present; skipping", block_id)
     return block
+
+
+def _replace_open_block(text: str, block_id: str, block: str) -> str | None:
+    """*text* with the open name-collision block *block_id* replaced by *block*.
+
+    ``None`` when there is nothing to replace: no open block the scan wrote and
+    nobody edited, or it already says the same thing.
+    """
+    from athenaeum.merge_drop_guard import may_replace
+
+    new = _parse_block(block)
+    blocks = _split_blocks(text)
+    for index, old_block in enumerate(blocks):
+        old = _parse_block(old_block)
+        if old is None or old.id != block_id or new is None:
+            continue
+        if not old.rationale.startswith(NAME_COLLISION_RATIONALE_PREFIX):
+            return None
+        if not may_replace(old, new):
+            continue
+        blocks[index] = block.replace(f"## [{new.created_at}]", f"## [{old.created_at}]", 1)
+        return "\n\n---\n\n".join(["# Pending Merges", *blocks]) + "\n"
+    return None
 
 
 def _audit_pending_merge_sources(
@@ -3791,6 +3821,53 @@ def _archive_stale_merge_block(
     _prepend_archived(merges_path.parent / "_pending_merges_archive.md", archived_block)
 
 
+#: Archive-reason prefix of a proposal replaced by another one. Such an archive
+#: is bookkeeping, never a ruling on the pages (see ``prior_rulings``).
+SUPERSEDED_REASON_PREFIX = "superseded by "
+
+
+def supersede_pending_merges(
+    merges_path: Path,
+    keep_id: str,
+    *,
+    store: storage.StorageFacade,
+    location: str | None = None,
+) -> list[str]:
+    """Archive every open proposal that the open proposal *keep_id* covers.
+
+    Covered (athenaeum#4153): a proposal the name-collision scan wrote, whose
+    source paths are a subset of *keep_id*'s. Another writer's proposal is never
+    archived. Returns the archived ids.
+    """
+    text, _version = _read_text_versioned(merges_path)
+    if text is None:
+        return []
+    parsed = [(block, _parse_block(block)) for block in _split_blocks(text)]
+    keep = next((pm for _b, pm in parsed if pm is not None and pm.id == keep_id), None)
+    if keep is None or keep.resolved:
+        return []
+    covering = {str(Path(s)) for s in keep.sources}
+    archived: list[str] = []
+    for block, pm in parsed:
+        if pm is None or pm.resolved or pm.id == keep_id:
+            continue
+        if not pm.rationale.startswith(NAME_COLLISION_RATIONALE_PREFIX):
+            continue
+        paths = {str(Path(s)) for s in pm.sources}
+        if not paths or not paths <= covering:
+            continue
+        _archive_stale_merge_block(
+            merges_path,
+            block,
+            store=store,
+            location=location,
+            remaining_blocks=[b for b, other in parsed if other is None or other.id != pm.id],
+            reason=f"{SUPERSEDED_REASON_PREFIX}{keep_id}",
+        )
+        archived.append(pm.id)
+    return archived
+
+
 #: ``resolve_merge`` error code for a merge across two surfaces (athenaeum#2619).
 CROSS_STORE_MERGE_ERROR_CODE = "cross_store_merge"
 
@@ -3807,6 +3884,7 @@ def resolve_merge(
     search_backend: str | None = None,
     embedding_model: str | None = None,
     auto_applied: bool = False,
+    accept_loss: bool = False,
     registry: DimensionRegistry = DEFAULT_REGISTRY,
     answered_at: str | None = None,
     rejection_cooldown_lapsed: bool = False,
@@ -4172,6 +4250,17 @@ def resolve_merge(
                     ),
                     "resolved_block": None,
                 }
+            from athenaeum.merge_drop_guard import drop_refusal
+
+            _fold_sources = [
+                str(resolve_source_path(s, store=store, location=location) or s)
+                for s in target_pm.sources
+            ]
+            # Issue athenaeum#4152: no writer's draft drops a value unasked.
+            if refusal := drop_refusal(
+                target_pm, str(resolved_target), _fold_sources, accept_loss=accept_loss
+            ):
+                return refusal
             # Issue athenaeum#947 once refused this fold with ``no_git_repo`` on a store
             # with no git history. athenaeum#3790 replaced that gate: every page the
             # fold replaces (the canonical page, each tombstoned source, each

@@ -454,6 +454,7 @@ wb16-search-index,tests/test_index_rebuild_marker.py
 wb16-search-index,tests/test_index_separable_by_surface.py
 wb16-search-index,tests/test_indexed_surfaces.py
 wb14-intake,tests/test_inferred_provenance_stamping.py
+wb03-pii-attribution,tests/test_ingest_answers_pass_4184.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
 wa1-config,tests/test_init.py
 wa1-config,tests/test_init_destination_and_hooks_notice.py
@@ -526,6 +527,7 @@ wb05-mcp-memory,tests/test_memory_class_backfill.py
 wb05-mcp-memory,tests/test_memory_discovery.py
 wx-shared,tests/test_memory_index.py
 wa2-models,tests/test_memory_taxonomy.py
+wb10-merge-dedupe,tests/test_merge_drop_guard_4152.py
 wb10-merge-dedupe,tests/test_merge_engine_type_integration.py
 wb10-merge-dedupe,tests/test_merge_eval_class_floor_3644.py
 wb10-merge-dedupe,tests/test_merge_fold_write_paths.py
@@ -540,6 +542,8 @@ wb29-uncovered-modules,tests/test_migration_backfill_writers_open_store.py
 wa2-models,tests/test_model_rates.py
 wa2-models,tests/test_models.py
 wa2-models,tests/test_models_content_reader.py
+wb04-pending-merges,tests/test_name_collision_copies_4153.py
+wb04-pending-merges,tests/test_name_collision_union_4152.py
 wb11-fold-repair,tests/test_name_collisions_1170.py
 wb11-fold-repair,tests/test_name_structure_rejoin_bound.py
 wb14-intake,tests/test_native_memory_source_recovery.py
@@ -849,6 +853,7 @@ wb11-fold-repair,tests/test_trailing_prose_3644.py
 wb08-corrections,tests/test_transcript_receipts.py
 wb08-corrections,tests/test_transcript_verify.py
 wb07-decisions-verdicts,tests/test_triage.py
+wb07-decisions-verdicts,tests/test_triage_recommendations.py
 wa1-config,tests/test_trust_graph.py
 wb17-recall-surfaces,tests/test_turn_context.py
 wx-shared,tests/test_two_clone_harness.py

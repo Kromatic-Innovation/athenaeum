@@ -2929,7 +2929,15 @@ class TestFieldCorrectionOneSide:
         monkeypatch.setattr(
             corrections_mod,
             "parse_escalated_correction",
-            lambda _d: types.SimpleNamespace(value_ref=None),
+            lambda _d: types.SimpleNamespace(
+                value_ref=None,
+                target={"uid": "person-a"},
+                op="set",
+                field="current_title",
+                value="v",
+                schema_version=1,
+                correction_id="c",
+            ),
         )
         monkeypatch.setattr(storage_mod, "load_entity_index", fake_index)
         monkeypatch.setattr(
