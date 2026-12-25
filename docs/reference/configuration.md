@@ -128,7 +128,8 @@ How the engine's own granted reads are recorded in the access ledgers.
 Reads ``access_ledgers.own_reads``: ``counts`` (summary rows with a count per
 location and operation, written at intervals and at the end of a run) or
 ``rows`` (a row where a count would be: one for each scan and one for each
-record returned, not one for each record looked at). Under an ``access:`` block only the local owner's
+record returned, not one for each record looked at). Under an ``access:`` block
+only the local owner's
 own reads are counted, and a store that sets ``audit_reads: true`` keeps its
 rows (`athenaeum.access.authorization.AccessAuthorizer.summarises_own_read`).
 Any other value means ``counts``.
