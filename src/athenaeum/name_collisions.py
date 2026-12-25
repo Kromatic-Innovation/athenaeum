@@ -1188,6 +1188,10 @@ def resolve_name_collisions(
             # Never apply unattended a draft that leaves a field value out.
             and not draft.dropped
             and not edited
+            # Same backstop as the deterministic branch (athenaeum#1170):
+            # otherwise the approval derives a create and mints a duplicate
+            # page. The pair stays queued (athenaeum#4047).
+            and _fold_target_matches_canonical(store, canonical, location=location)
             and resolve_reversible_verdict_auto_apply_enabled(config)
         ):
             merge_id = _find_open_merge_id(merges_path, sources, canonical.path.stem)

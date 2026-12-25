@@ -255,6 +255,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A relevance policy that is not UTF-8 is reported as an invalid policy that names the file, instead of a `UnicodeDecodeError` traceback; the run summary's policy token is `invalid`. The same applies when the schema type or tag list it is checked against is not UTF-8 (athenaeum#4045).
 - An owner note that screening refuses is reported and left as it is, and the notes after it are still bridged to the owner page. It used to stop that run and every later one at the same note (athenaeum#4045).
 - `athenaeum schedule install` on macOS now XML-escapes the paths and environment values it writes, so a path containing `&`, `<` or `>` no longer produces a schedule file macOS cannot load (athenaeum#4045).
+- A blank line now ends a sentence when footnote markers are attached and counted, so two paragraphs without closing punctuation no longer share one marker. Pages already marked are not re-marked (athenaeum#4047).
+- With `librarian.reversible_verdict_auto_apply_enabled` on, a name collision whose canonical page has a filename that is not a valid slug is queued for a person instead of being applied, which created a third page beside the two originals (athenaeum#4047).
 - Page recompile no longer asks a model about the same unchanged page run
   after run when the answer is unusable: after two such answers the page is
   skipped until its content or the planner changes. A provider outage does
