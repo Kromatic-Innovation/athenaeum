@@ -965,31 +965,34 @@ STARVATION_FIELD = "starved"
 REASON_SKIPPED_DEADLINE = "skipped-deadline"
 
 #: A triggered ``ingest`` tick did not re-run a proposal-only maintenance scan:
-#: it already ran within ``librarian.maintenance_scan_interval_hours``, or the
-#: store has not changed since its last completed pass.
+#: it completed a pass over this store within
+#: ``librarian.maintenance_scan_interval_hours``.
 REASON_SKIPPED_INTERVAL = "skipped-interval"
-REASON_SKIPPED_UNCHANGED = "skipped-unchanged"
 
-#: ``reason`` values of a phase entry that mean the phase did no work that run.
-_PHASE_DID_NOT_RUN_REASONS = frozenset({"failed", "off", "deadline-tripped"})
+#: Field of a scan's entry naming the store the pass ran over. A dry run
+#: leaves it out, so a dry run is never taken for a pass.
+SCAN_STORE_FIELD = "store"
 
 
 def last_phase_pass(
-    history: "list[dict[str, Any]]", phase: str
+    history: "list[dict[str, Any]]", phase: str, *, store: str
 ) -> "tuple[datetime | None, dict[str, Any]] | None":
-    """The newest record in which *phase* did work: ``(when, its fields)``.
+    """The newest record in which *phase* COMPLETED a pass over *store*.
 
-    A record where the phase was skipped (any ``skipped-...`` reason), switched
-    off, or failed is not a pass. ``when`` is ``None`` if that record's ``ts``
-    cannot be read. ``None`` when *history* holds no pass at all.
+    Only ``reason == "completed"`` counts: a pass that stopped at the run
+    deadline, a phase limit or a budget left work behind, and a skipped,
+    failed or switched-off phase did none. The entry must also name *store*
+    (:data:`SCAN_STORE_FIELD`), so a dry run, or another store that shares the
+    cache directory, is never taken for a pass over this one. ``when`` is
+    ``None`` if that record's ``ts`` cannot be read. ``None`` when *history*
+    holds no such pass.
     """
     for record in reversed(history):
         phases = record.get("phases")
         entry = phases.get(phase) if isinstance(phases, dict) else None
         if not isinstance(entry, dict):
             continue
-        reason = str(entry.get("reason") or "")
-        if not reason or reason.startswith("skipped") or reason in _PHASE_DID_NOT_RUN_REASONS:
+        if entry.get("reason") != "completed" or entry.get(SCAN_STORE_FIELD) != store:
             continue
         when: datetime | None = None
         raw_ts = record.get("ts")

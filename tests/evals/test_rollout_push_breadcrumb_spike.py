@@ -39,6 +39,17 @@ Requires ``bash`` and a SQLite build with FTS5 (probed through the
 no SQL of its own since issue athenaeum#1363) — skips cleanly (never
 fails) when either is absent, same idiom ``tests/test_shell_hooks.py``
 uses throughout.
+
+**Both arms must compare the same kind of index.** Each arm has its own
+``HOME``, so each used to download the embedding model for itself, and
+``session-start-recall.sh --run-background-build`` exits 0 when the vector
+build fails. One failed download therefore left one arm answering from FTS5
+alone and the other from FTS5 plus vector, which surfaced as a byte diff
+with no cause in the output (athenaeum#1363 makes both arms the same code, so
+only their index state can differ). The model is now fetched once per module
+and copied into both homes, a build that leaves no vector index fails with
+``rebuild.log``'s tail, and a mismatch prints both arms' index state.
+
 No API client, no ``claude`` binary, no token spend — NOT ``rollout``-marked
 (issue athenaeum#1742); runs in the default selection.
 """
@@ -94,6 +105,81 @@ def _require_fts5_sqlite() -> None:
         conn.close()
 
 
+def _chromadb_importable() -> bool:
+    try:
+        import chromadb  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+@pytest.fixture(scope="module")
+def embedding_model_cache(tmp_path_factory: pytest.TempPathFactory) -> Path | None:
+    """chromadb's model cache, fetched once and shared by every hook home.
+
+    ``None`` without chromadb: both arms are then FTS5-only alike.
+    """
+    if not _chromadb_importable():
+        return None
+    home = tmp_path_factory.mktemp("embedding_model_home")
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from chromadb.utils import embedding_functions as e; "
+            "e.DefaultEmbeddingFunction()(['warm'])",
+        ],
+        env={
+            "HOME": str(home),
+            "ATHENAEUM_CACHE_DIR": str(home / ".cache" / "athenaeum"),
+            "PATH": os.environ.get("PATH", ""),
+        },
+        capture_output=True,
+        text=True,
+        timeout=HOOK_INDEX_BUILD_TIMEOUT_SECONDS,
+    )
+    assert result.returncode == 0, (
+        f"could not fetch the embedding model: {result.stderr[-1500:]}"
+    )
+    return home / ".cache" / "chroma"
+
+
+def _seed_embedding_model(home: Path, model_cache: Path | None) -> None:
+    if model_cache is not None:
+        shutil.copytree(model_cache, home / ".cache" / "chroma")
+
+
+def _rebuild_log_tail(home: Path) -> str:
+    log = home / ".cache" / "athenaeum" / "rebuild.log"
+    return log.read_text(errors="replace")[-1500:] if log.is_file() else "<no rebuild.log>"
+
+
+def _require_vector_index(home: Path) -> None:
+    """Fail where the build failed, not later as an unexplained diff."""
+    if not _chromadb_importable():
+        return
+    assert (home / ".cache" / "athenaeum" / "wiki-vectors").is_dir(), (
+        f"no vector index was built under {home}; rebuild.log tail:\n"
+        f"{_rebuild_log_tail(home)}"
+    )
+
+
+def _arm_state(home: Path) -> str:
+    """What decides one arm's candidates: its indexes, model and push ledger
+    (the ledger row names each candidate and its score)."""
+    cache = home / ".cache" / "athenaeum"
+    ledger = cache / "_push_records.jsonl"
+    rows = ledger.read_text().splitlines() if ledger.is_file() else []
+    model = any((home / ".cache" / "chroma").glob("onnx_models/*/onnx/model.onnx"))
+    return (
+        f"--- {home.name}\n"
+        f"vector index: {(cache / 'wiki-vectors').is_dir()}; "
+        f"embedding model: {model}\n"
+        f"last push record: {rows[-1] if rows else '<none>'}\n"
+        f"rebuild.log tail:\n{_rebuild_log_tail(home)}"
+    )
+
+
 def _hand_built_hook_env(knowledge_root: Path, home: Path) -> dict[str, str]:
     """An INDEPENDENT env construction (not
     ``tests.evals.rollout.build_breadcrumb_hook_env``) — same field shape
@@ -142,7 +228,9 @@ def _hand_built_hook_env(knowledge_root: Path, home: Path) -> dict[str, str]:
     }
 
 
-def _build_hook_index_directly(knowledge_root: Path, home: Path) -> None:
+def _build_hook_index_directly(
+    knowledge_root: Path, home: Path, extra_env: dict[str, str] | None = None
+) -> None:
     """Hand-rolled ``session-start-recall.sh`` run: build the hook's own
     index under *home* as a throwaway ``HOME``.
 
@@ -160,7 +248,7 @@ def _build_hook_index_directly(knowledge_root: Path, home: Path) -> None:
     a budget constant, not ranking logic, so sharing it cannot let a bug
     in the implementation leak into the expected side.
     """
-    env = _hand_built_hook_env(knowledge_root, home)
+    env = {**_hand_built_hook_env(knowledge_root, home), **(extra_env or {})}
     start = subprocess.run(
         ["bash", str(SESSION_START_HOOK)],
         env=env,
@@ -187,6 +275,7 @@ def _build_hook_index_directly(knowledge_root: Path, home: Path) -> None:
     assert background.returncode == 0, (
         f"session-start-recall.sh --run-background-build failed: {background.stderr}"
     )
+    _require_vector_index(home)
 
 
 def _query_hook_directly(knowledge_root: Path, home: Path, query: str, session_id: str) -> str:
@@ -248,8 +337,28 @@ def _run_hook_directly(knowledge_root: Path, home: Path, query: str, session_id:
     return _query_hook_directly(knowledge_root, home, query, session_id)
 
 
+def test_hook_index_build_without_a_vector_index_fails_loudly(tmp_path: Path) -> None:
+    """A model download that fails must stop the build here. The hook script
+    itself exits 0, so without this check the arm goes on FTS5-only."""
+    _require("bash")
+    _require_fts5_sqlite()
+    pytest.importorskip("chromadb", exc_type=ImportError)
+    knowledge_root = tmp_path / "knowledge"
+    build_corpus("core").materialize(knowledge_root)
+    refused = "http://127.0.0.1:9"
+
+    with pytest.raises(AssertionError, match="no vector index was built"):
+        _build_hook_index_directly(
+            knowledge_root,
+            tmp_path / "offline_home",
+            extra_env={"HTTP_PROXY": refused, "HTTPS_PROXY": refused},
+        )
+
+
 def test_push_breadcrumb_arm_is_byte_equivalent_to_the_real_hook(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    embedding_model_cache: Path | None,
 ) -> None:
     """AC1: runs the REAL shipped hook against the REAL materialized
     rollout corpus (``tests.evals.corpus.build_corpus``), and separately
@@ -273,9 +382,11 @@ def test_push_breadcrumb_arm_is_byte_equivalent_to_the_real_hook(
     knowledge_root = tmp_path / "knowledge"
     corpus.materialize(knowledge_root)
 
+    hand_built_home = tmp_path / "hand_built_home"
+    _seed_embedding_model(hand_built_home, embedding_model_cache)
     expected = _run_hook_directly(
         knowledge_root,
-        tmp_path / "hand_built_home",
+        hand_built_home,
         probe.query,
         session_id=f"expected-{uuid.uuid4().hex}",
     )
@@ -291,7 +402,9 @@ def test_push_breadcrumb_arm_is_byte_equivalent_to_the_real_hook(
     # (see this module's own top-of-file docstring on exactly that trap).
     actual_session_id = f"actual-{uuid.uuid4().hex}"
     actual_home = tmp_path / "implementation_home"
+    _seed_embedding_model(actual_home, embedding_model_cache)
     build_hook_index(knowledge_root, actual_home)
+    _require_vector_index(actual_home)
     _consume_notice_slot(actual_home, actual_session_id)
     actual = query_hook(
         knowledge_root, actual_home, probe.query, session_id=actual_session_id
@@ -303,7 +416,9 @@ def test_push_breadcrumb_arm_is_byte_equivalent_to_the_real_hook(
     assert expected != "", "test setup bug: the probe query matched nothing in the FTS5 index"
     assert expected.startswith("[Knowledge context] Wiki pages relevant to this message")
 
-    assert actual == expected
+    assert actual == expected, "\n".join(
+        [_arm_state(hand_built_home), _arm_state(actual_home)]
+    )
 
 
 # Nightly tier: the single-probe test above stays in the default selection
@@ -313,7 +428,9 @@ def test_push_breadcrumb_arm_is_byte_equivalent_to_the_real_hook(
 # marker (tests/evals/test_containment_ci_wiring.py pins that by name).
 @pytest.mark.nightly
 def test_push_breadcrumb_arm_matches_the_real_hook_across_multiple_probes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    embedding_model_cache: Path | None,
 ) -> None:
     """The same proof as above, repeated over several probes so the
     byte-equivalence claim is not an artifact of one lucky query — a
@@ -349,7 +466,11 @@ def test_push_breadcrumb_arm_matches_the_real_hook_across_multiple_probes(
 
     hand_built_home = tmp_path / "hand_built_home"
     implementation_home = tmp_path / "implementation_home"
+    _seed_embedding_model(hand_built_home, embedding_model_cache)
+    _seed_embedding_model(implementation_home, embedding_model_cache)
     _build_hook_index_directly(knowledge_root, hand_built_home)
+    build_hook_index(knowledge_root, implementation_home)
+    _require_vector_index(implementation_home)
 
     for probe_id in probe_ids:
         probe = next(p for p in corpus.probes if p.id == probe_id)
@@ -365,4 +486,10 @@ def test_push_breadcrumb_arm_matches_the_real_hook_across_multiple_probes(
             probe.query,
             session_id=f"actual-{uuid.uuid4().hex}",
         )
-        assert actual == expected, f"byte-equivalence diverged for probe {probe_id!r}"
+        assert actual == expected, "\n".join(
+            [
+                f"byte-equivalence diverged for probe {probe_id!r}",
+                _arm_state(hand_built_home),
+                _arm_state(implementation_home),
+            ]
+        )

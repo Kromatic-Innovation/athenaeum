@@ -448,6 +448,8 @@ def test_wiki_dedup_phase_boundary_deadline_exits_75(
     assert (root / "wiki" / "entity-1.md").exists(), "the backlog is compiled before the scan"
     assert _porcelain(root) == ""
     assert "finalize" in stats["phase_durations"], "a deadline stop still reaches finalize"
+    # The partial progress is in the entity phase's own commit.
+    assert _last_subject(root).startswith("librarian: processed 1 file(s)")
 
 
 def test_run_catches_merge_deadline_and_exits_75(

@@ -19,6 +19,7 @@ All model calls are faked; nothing here sleeps or touches the network.
 from __future__ import annotations
 
 import logging
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,7 @@ from athenaeum.librarian import (
     run,
 )
 from athenaeum.name_collisions import resolve_name_collisions
+from athenaeum.name_structure import propose_qualified_name_merges
 from athenaeum.progress import DeadlineWatch
 from athenaeum.run_settings import (
     resolve_maintenance_scan_interval_hours,
@@ -136,6 +138,30 @@ class _Harness:
             "athenaeum.name_structure.propose_qualified_name_merges", _qualified
         )
         self.monkeypatch.setattr("athenaeum.wiki_dedupe.propose_wiki_page_merges", _dedup)
+
+    def real_name_scans(self) -> None:
+        """Run the real name-collision and qualified-name scans (dedup stays faked)."""
+        self.monkeypatch.setattr(
+            "athenaeum.name_collisions.resolve_name_collisions", resolve_name_collisions
+        )
+        self.monkeypatch.setattr(
+            "athenaeum.name_structure.propose_qualified_name_merges",
+            propose_qualified_name_merges,
+        )
+
+    def seed_pages(self, *pages: tuple[str, str, str]) -> None:
+        """Commit company pages ``(filename, name, body)`` into the wiki."""
+        for filename, name, body in pages:
+            _write_page(
+                self.root / "wiki",
+                filename,
+                uid=filename.removesuffix(".md"),
+                name=name,
+                type_="company",
+                body=body,
+            )
+        subprocess.run(["git", "add", "-A", "wiki"], cwd=self.root, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "pages"], cwd=self.root, check=True)
 
     def signal_mining(self, *, entries: int, per_entry: float) -> None:
         """Turn signal mining on over *entries* ledger rows of *per_entry* seconds each."""
@@ -378,21 +404,6 @@ def test_triggered_tick_skips_a_scan_that_ran_within_its_interval(harness: _Harn
         assert phases[scan]["last_ran_hours_ago"] == 0.0
 
 
-def test_triggered_tick_skips_a_scan_whose_inputs_are_unchanged(harness: _Harness) -> None:
-    """With the interval switched off, an unchanged store is still not re-scanned."""
-    harness.overrides["maintenance_scan_interval_hours"] = 0
-    for raw in (harness.root / "raw" / "sessions").glob("*.md"):
-        raw.unlink()  # nothing to compile: the store stays as it is
-    assert harness.run(max_runtime=1000) == 0
-    assert harness.events == list(SCANS)
-    harness.events.clear()
-
-    assert harness.run(max_runtime=1000) == 0
-
-    assert harness.events == []
-    assert {harness.last_phases()[scan]["reason"] for scan in SCANS} == {"skipped-unchanged"}
-
-
 def test_triggered_tick_runs_a_scan_again_once_its_interval_has_passed(
     harness: _Harness,
 ) -> None:
@@ -427,21 +438,6 @@ def test_nightly_run_still_runs_every_scan(harness: _Harness) -> None:
 
     assert harness.events == list(SCANS)
     assert {harness.last_phases()[scan]["reason"] for scan in SCANS} == {"completed"}
-
-
-def test_last_phase_pass_ignores_skipped_and_failed_records() -> None:
-    history = [
-        {"ts": "2026-01-01T00:00:00Z", "phases": {"wiki-dedup": {"reason": "phase-limit"}}},
-        {"ts": "2026-01-02T00:00:00Z", "phases": {"wiki-dedup": {"reason": "skipped-interval"}}},
-        {"ts": "2026-01-03T00:00:00Z", "phases": {"wiki-dedup": {"reason": "failed"}}},
-    ]
-
-    found = last_phase_pass(history, "wiki-dedup")
-
-    assert found is not None
-    assert found[0].isoformat() == "2026-01-01T00:00:00+00:00"
-    assert found[1] == {"reason": "phase-limit"}
-    assert last_phase_pass(history, "name-collisions") is None
 
 
 # ---------------------------------------------------------------------------
@@ -508,12 +504,13 @@ def test_pre_entity_limit_never_takes_more_than_half_the_entity_window(
 def test_with_no_intake_waiting_maintenance_may_use_its_own_share(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Counter-example: nothing to compile, so the correction pass keeps its own 0.9."""
+    """Counter-example: an ingest that found no new or changed raw file has
+    nothing to compile, so the correction pass keeps its own 0.9."""
     harness = _Harness(tmp_path, monkeypatch, n_files=0)
     monkeypatch.setenv("ATHENAEUM_CORRECTIONS_RUNTIME_SHARE", "0.9")
     seen = _greedy_corrections(harness)
 
-    harness.run(max_runtime=1000)
+    harness.run(max_runtime=1000, entity_changed_paths=set())
 
     assert seen["stopped_at"] == pytest.approx(900.0)
 
@@ -569,3 +566,257 @@ def test_a_refusal_for_want_of_time_says_which_phases_used_it(
     assert len(degraded) == 1
     assert degraded[0].startswith("librarian-run-degraded reason=entity-share files=0")
     assert degraded[0].endswith(" phase_secs=store_intake:200s")
+
+
+# ---------------------------------------------------------------------------
+# Review round: commits, exit precedence, the skip record, auto-merge order
+# ---------------------------------------------------------------------------
+
+
+def _files_in_commits(root: Path) -> set[str]:
+    out = subprocess.run(
+        ["git", "log", "--name-only", "--format="],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return {line for line in out.splitlines() if line}
+
+
+def test_what_the_scans_write_is_committed_by_the_same_run(harness: _Harness) -> None:
+    """The scans run after the entity phase's commit; finalize commits their writes."""
+    harness.seed_pages(
+        ("acme.md", "Acme", "Acme makes anvils."),
+        ("acme-two.md", "Acme", "Acme is a railway."),
+    )
+    harness.real_name_scans()
+
+    def _dedup(*_a: Any, **_k: Any) -> list:
+        with (harness.root / "wiki" / "_merge_provenance.jsonl").open("a") as handle:
+            handle.write("{}\n")
+        return []
+
+    harness.monkeypatch.setattr("athenaeum.wiki_dedupe.propose_wiki_page_merges", _dedup)
+
+    assert harness.run(max_runtime=1000) == 0
+
+    assert _porcelain(harness.root) == ""
+    committed = _files_in_commits(harness.root)
+    assert "wiki/_pending_merges.md" in committed
+    assert "wiki/_merge_provenance.jsonl" in committed
+
+    # A second run with nothing to compile also leaves nothing uncommitted.
+    assert harness.run(max_runtime=1000, triggered=False) == 0
+    assert _porcelain(harness.root) == ""
+
+
+def test_a_zero_file_budget_refusal_exits_3_even_if_a_later_phase_meets_the_deadline(
+    harness: _Harness,
+) -> None:
+    harness.signal_mining(entries=40, per_entry=100.0)
+
+    rc = harness.run(max_runtime=1000, max_api_calls=0)
+
+    assert harness.compiled() == 0
+    assert harness.last_phases()["signal-mining"]["reason"] == "deadline"
+    assert rc == EXIT_LIBRARIAN_REFUSAL
+
+
+def test_a_zero_file_entity_share_refusal_exits_3_even_if_a_later_phase_meets_the_deadline(
+    harness: _Harness,
+) -> None:
+    harness.overrides["intake_runtime_floor"] = 0.9
+    harness.phase_cost("_run_store_intake_phase", 200.0)
+    harness.signal_mining(entries=40, per_entry=100.0)
+
+    rc = harness.run(max_runtime=1000)
+
+    assert harness.compiled() == 0
+    assert rc == EXIT_LIBRARIAN_REFUSAL
+
+
+def test_a_pass_cut_at_the_deadline_is_not_a_pass_and_is_taken_up_next_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = _Harness(tmp_path, monkeypatch, n_files=0)
+    harness.signal_mining(entries=40, per_entry=100.0)
+    assert harness.run(max_runtime=1000) == EXIT_GRACEFUL_PARTIAL
+    assert harness.last_phases()["signal-mining"]["reason"] == "deadline"
+    harness.mined.clear()
+    harness.clock.now = 0.0
+
+    harness.run(max_runtime=1000, now=datetime.now(timezone.utc) + timedelta(minutes=30))
+
+    assert harness.mined, "a pass that did not complete must not hold the scan off"
+    assert harness.last_phases()["signal-mining"]["reason"] == "deadline"
+    assert harness.last_phases()["name-collisions"]["reason"] == "skipped-interval"
+
+
+def test_a_dry_run_is_not_a_pass(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness(tmp_path, monkeypatch, n_files=0)
+    harness.run(max_runtime=1000, dry_run=True)
+    assert "store" not in harness.last_phases()["name-collisions"]
+    harness.events.clear()
+
+    assert harness.run(max_runtime=1000) == 0
+
+    assert harness.events == list(SCANS)
+
+
+def test_last_phase_pass_counts_only_completed_passes_over_the_same_store() -> None:
+    def _row(day: int, **fields: Any) -> dict[str, Any]:
+        return {"ts": f"2026-01-0{day}T00:00:00Z", "phases": {"wiki-dedup": fields}}
+
+    history = [
+        _row(1, reason="completed", store="mine"),
+        _row(2, reason="phase-limit", store="mine"),
+        _row(3, reason="deadline", store="mine", not_reached=500),
+        _row(4, reason="skipped-interval"),
+        _row(5, reason="failed"),
+        _row(6, reason="completed"),  # a dry run names no store
+        _row(7, reason="completed", store="another-store"),
+    ]
+
+    found = last_phase_pass(history, "wiki-dedup", store="mine")
+
+    assert found is not None
+    assert found[0].isoformat() == "2026-01-01T00:00:00+00:00"
+    assert last_phase_pass(history, "name-collisions", store="mine") is None
+    assert last_phase_pass(history[1:], "wiki-dedup", store="mine") is None
+
+
+def test_opted_in_auto_merge_folds_duplicates_before_the_compile(harness: _Harness) -> None:
+    """With ``name_collision_automerge`` on, the old order folded an empty
+    duplicate before the compile could write into it. The end state must be
+    the same: the duplicate is folded, and nothing is queued for a human."""
+    harness.overrides["name_collision_automerge"] = True
+    harness.seed_pages(("acme.md", "Acme", "Acme makes anvils."), ("acme-dup.md", "Acme", ""))
+    harness.real_name_scans()
+    duplicate = harness.root / "wiki" / "acme-dup.md"
+    seen: list[bool] = []
+    wiki = harness.root / "wiki"
+
+    def _process_one(raw: Any, *_a: Any, **_k: Any) -> Any:
+        from types import SimpleNamespace
+
+        seen.append("folded" in duplicate.read_text(encoding="utf-8"))
+        page = wiki / f"entity-{len(seen)}.md"
+        page.write_text(f"# Entity {len(seen)}\n", encoding="utf-8")
+        return SimpleNamespace(created=[page.name], updated=[], escalated=[], skipped=[])
+
+    harness.monkeypatch.setattr("athenaeum.librarian.process_one", _process_one)
+
+    assert harness.run(max_runtime=1000, triggered=False) == 0
+
+    assert seen == [True, True, True], "the duplicate is folded before any file compiles"
+    assert harness.last_phases()["name-collision-automerge"]["merged"] == 1
+    assert harness.last_phases()["name-collisions"]["queued"] == 0, "nothing left for a human"
+    assert _porcelain(harness.root) == ""
+
+
+def test_auto_merge_off_runs_no_scan_before_the_compile(harness: _Harness) -> None:
+    harness.seed_pages(("acme.md", "Acme", "Acme makes anvils."), ("acme-dup.md", "Acme", ""))
+    harness.real_name_scans()
+
+    assert harness.run(max_runtime=1000, triggered=False) == 0
+
+    assert "folded" not in (harness.root / "wiki" / "acme-dup.md").read_text(encoding="utf-8")
+    assert "name-collision-automerge" not in harness.last_phases()
+
+
+@pytest.mark.parametrize("mode", ["merge_only", "cluster_only"])
+def test_runs_without_an_entity_tier_keep_the_scans_first_and_still_run_them(
+    harness: _Harness, mode: str
+) -> None:
+    def _marker(name: str, result: Any) -> Any:
+        def _phase(ctx: Any) -> Any:
+            harness.events.append(name)
+            return result
+
+        return _phase
+
+    harness.monkeypatch.setattr(librarian, "_run_merge_only_phase", _marker("merge-only", 0))
+    harness.monkeypatch.setattr(librarian, "_run_auto_memory_phase", _marker("auto-memory", None))
+
+    assert harness.run(max_runtime=1000, triggered=False, **{mode: True}) == 0
+
+    following = "merge-only" if mode == "merge_only" else "auto-memory"
+    assert harness.events == [*SCANS, following]
+
+
+def test_qualified_name_scan_stops_between_splits(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    for name in ("Acme", "Bolt"):
+        slug = name.lower()
+        _write_page(wiki, f"{slug}.md", uid=f"{slug}-1", name=name, type_="company", body="One.")
+        _write_page(
+            wiki,
+            f"{slug}-holding.md",
+            uid=f"{slug}-2",
+            name=f"{name} (holding)",
+            type_="company",
+            body="Two.",
+        )
+    asked = {"n": 0}
+
+    def _stop_after_one() -> bool:
+        asked["n"] += 1
+        return asked["n"] > 1
+
+    counts = propose_qualified_name_merges(_wiki_store(wiki), should_stop=_stop_after_one)
+
+    assert counts["splits"] == 2
+    assert counts["queued"] == 1
+    assert counts["not_reached"] == 1
+
+
+def test_name_collision_phase_stops_at_the_run_deadline(harness: _Harness) -> None:
+    """End to end: the phase hands the real scan a stop check on the run deadline."""
+    harness.seed_pages(
+        *(
+            (f"{slug}{suffix}.md", slug.title(), f"{slug} {suffix or 'one'}.")
+            for slug in ("acme", "bolt", "cask")
+            for suffix in ("", "-two")
+        )
+    )
+    harness.real_name_scans()
+    import athenaeum.name_collisions as name_collisions
+
+    live = name_collisions._collision_pages_still_live
+
+    def _slow_live(collision: Any) -> bool:
+        harness.clock.now += 600.0
+        return live(collision)
+
+    harness.monkeypatch.setattr(name_collisions, "_collision_pages_still_live", _slow_live)
+
+    rc = harness.run(max_runtime=1000, triggered=False)
+
+    entry = harness.last_phases()["name-collisions"]
+    assert entry["reason"] == "deadline"
+    assert entry["collisions"] == 3
+    assert entry["not_reached"] == 1
+    assert rc == EXIT_GRACEFUL_PARTIAL
+
+
+def test_a_deadline_passed_before_the_entity_tier_shows_on_its_segment(
+    harness: _Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A phase ahead of the entity tier outran the whole limit: the summary
+    names the entity tier as stopped by the deadline with no file, and
+    auto-memory never starts."""
+    harness.phase_cost("_run_shape_rule_phase", 5000.0)
+
+    with caplog.at_level(logging.INFO):
+        rc = harness.run(max_runtime=1000, triggered=False)
+
+    assert rc == EXIT_GRACEFUL_PARTIAL
+    assert harness.compiled() == 0
+    messages = [record.getMessage() for record in caplog.records]
+    lines = [line for line in messages if line.startswith("librarian-run-summary")]
+    assert len(lines) == 1
+    entity_segment = lines[0].split("| entity ", 1)[1].split(" | ", 1)[0]
+    assert "files=0" in entity_segment and "reason=deadline" in entity_segment
+    assert "| auto-memory " not in lines[0]
+    assert {harness.last_phases()[scan]["reason"] for scan in SCANS} == {"skipped-deadline"}
