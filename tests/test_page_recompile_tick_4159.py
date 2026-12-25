@@ -134,6 +134,7 @@ def _ticks(
     for _ in range(n):
         run = _phase_ctx(tmp_path, **ctx.get("config", {}))
         run.run_type = ctx.get("run_type", RUN_TYPE_LIBRARIAN_TRIGGERED)
+        run.scans_after_compile = True  # as `run()` sets it
         _run_page_recompile_phase(run)
         name, _secs, fields = run.run_profile[-1]
         entries.append(fields)

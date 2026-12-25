@@ -330,6 +330,7 @@ from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home 
     REASON_SKIPPED_INTERVAL,
     REGRESSION_ALERT_PREFIX,
     RUN_SUMMARY_PREFIX,
+    SCAN_SPENT_FIELD,
     SCAN_STORE_FIELD,
     STALL_ALERT_PREFIX,
     STALL_FIELD,
@@ -9520,18 +9521,18 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
         # bare `except Exception:` that logs the traceback).
         log.exception("page-recompile phase failed; continuing run")
         # A pass that failed after spending still counts toward the interval.
-        reason = "failed-partial" if ctx.usage.api_calls > calls_before else "failed"
-        ctx.run_profile.append(
-            ("page-recompile", time.monotonic() - _start, {"reason": reason})
-        )
+        failed: dict[str, Any] = {"reason": "failed"}
+        if ctx.usage.api_calls > calls_before:
+            failed.update({SCAN_SPENT_FIELD: 1, **_scan_inputs(ctx)})
+        ctx.run_profile.append(("page-recompile", time.monotonic() - _start, failed))
         return
 
     ctx.page_recompile_summary = summary.to_dict()
     fields = summary.as_profile_fields()
-    if fields.get("reason") == "deadline-tripped" and summary.api_calls:
-        # A pass that spent counts toward the maintenance interval; the
-        # ``deadline-tripped`` reason reads as "did not run".
-        fields["reason"] = "deadline-partial"
+    if fields.get("reason") != "deadline-tripped" or summary.api_calls:
+        # athenaeum#4159: a pass that ran, or spent before stopping, counts
+        # toward the maintenance interval.
+        fields.update({SCAN_SPENT_FIELD: 1, **_scan_inputs(ctx)})
     ctx.run_profile.append(("page-recompile", time.monotonic() - _start, fields))
 
 
