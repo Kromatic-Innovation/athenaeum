@@ -58,6 +58,7 @@ from athenaeum.t1_census import (
     T1_SKIP_NO_MEMBERS,
     get_t1_census,
 )
+from athenaeum.tombstone_sources import tombstoned_sources
 
 if TYPE_CHECKING:
     from athenaeum.provider import LLMBackend
@@ -139,6 +140,12 @@ def t1_screen_rejects_merge_proposal(
     ``screened`` — closing the gap where a silent skip could previously only
     be inferred, never read.
     """
+    if tombstoned_sources(member_paths):
+        # athenaeum#4154: dropped before any screen or audit sample.
+        get_t1_census().record_unscreened("tombstoned-source-dropped")
+        log.info("resolutions: cluster %s names a tombstoned page; dropped", cluster_id)
+        return True
+
     skip_reason = _t1_pretier_skip_reason(
         enabled=enabled, client=client, dry_run=dry_run, member_paths=member_paths
     )

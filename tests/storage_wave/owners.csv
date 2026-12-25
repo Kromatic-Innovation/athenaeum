@@ -342,6 +342,7 @@ wb07-decisions-verdicts,tests/test_decisions_answer_coordinate_cli.py
 wb07-decisions-verdicts,tests/test_decisions_cli.py
 wb07-decisions-verdicts,tests/test_decisions_cli_open_store_3854.py
 wb07-decisions-verdicts,tests/test_decisions_core.py
+wb07-decisions-verdicts,tests/test_decisions_listing_cost.py
 wb07-decisions-verdicts,tests/test_decisions_migration.py
 wb07-decisions-verdicts,tests/test_decisions_moved_merges_cli.py
 wb07-decisions-verdicts,tests/test_decisions_pagination.py
@@ -631,6 +632,7 @@ wb09-retire-erasure,tests/test_quarantine_release_3540.py
 wb09-retire-erasure,tests/test_quarantine_retry_2075.py
 wb09-retire-erasure,tests/test_quarantine_store_parity.py
 wb29-uncovered-modules,tests/test_query_topics.py
+wb07-decisions-verdicts,tests/test_queue_tombstones.py
 wb26-ops-health,tests/test_quiesce.py
 wb26-ops-health,tests/test_quiesce_single_writer.py
 wb20-raise-witness,tests/test_raise_acceptance.py

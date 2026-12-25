@@ -301,6 +301,7 @@ push_used_scoring 7 orchestration
 quarantine 4 records
 query_topics 5 recall
 queue_text 4 records
+queue_tombstones 6 routines
 quiesce 1 settings
 raise_acceptance 6 routines
 raise_acceptance_ledger 4 records
@@ -435,6 +436,7 @@ text_overlap 0 foundation
 tier_movement_proposals 6 routines
 tiers 6 routines
 tombstone_repair 6 routines
+tombstone_sources 4 records
 transcript_receipts 4 records
 transcript_verify 0 foundation
 triage 7 orchestration
