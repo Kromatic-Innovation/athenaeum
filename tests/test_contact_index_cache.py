@@ -790,3 +790,15 @@ class TestAUidLookupWithNoKey:
 
         with pytest.raises(RuntimeError):
             index.by_identifier("a@example.org")
+
+    def test_a_record_with_no_uid_does_not_make_the_cache_look_damaged(
+        self, contacts_root: Path, tmp_path: Path
+    ) -> None:
+        (contacts_root / "orphan.md").write_text(
+            "---\nemails:\n  - o@example.org\n---\n", encoding="utf-8"
+        )
+        cic.load_with_stats(contacts_root, tmp_path / "cache")
+
+        _, stats = cic.load_with_stats(contacts_root, tmp_path / "cache")
+
+        assert (stats.cache_was_valid, stats.reparsed) == (True, 0)

@@ -253,7 +253,9 @@ def _read_cache(
             stamp = tuple(int(v) for v in stamp_raw)
             if len(stamp) != 4:
                 raise ValueError("bad stamp")
-            if uid_raw is not None and not isinstance(uid_raw, str):
+            # A record with no uid is written as "". A null is never written, so it
+            # means the file was damaged, and it is rebuilt (athenaeum#4229).
+            if not isinstance(uid_raw, str):
                 raise ValueError("bad uid")
             if not isinstance(hmacs_raw, list) or not all(
                 isinstance(h, str) and _HEX64_RE.match(h) for h in hmacs_raw
@@ -261,7 +263,7 @@ def _read_cache(
                 raise ValueError("bad hmacs")
             records[rel] = (
                 (stamp[0], stamp[1], stamp[2], stamp[3]),
-                _CachedRecord(uid=uid_raw, identifier_hmacs=tuple(hmacs_raw)),
+                _CachedRecord(uid=uid_raw or None, identifier_hmacs=tuple(hmacs_raw)),
             )
         return records
     # AttributeError too: a cache file whose `records` is null, a list or a
@@ -284,7 +286,7 @@ def _write_cache(
         "contacts_root": str(_resolved(contacts_root)),
         "key_fingerprint": key_fingerprint,
         "records": {
-            rel: [list(stamp), rec.uid, list(rec.identifier_hmacs)]
+            rel: [list(stamp), rec.uid or "", list(rec.identifier_hmacs)]
             for rel, (stamp, rec) in records.items()
         },
     }

@@ -712,3 +712,24 @@ def test_a_counted_keyed_read_is_counted_every_time(tmp_path: Path) -> None:
 
     assert [r["count"] for r in _counted(_audit(tmp_path))] == [3]
     assert once == {}
+
+
+def test_a_cache_entry_with_a_null_uid_is_rebuilt(
+    tmp_path: Path, _no_ambient_serve_auth_env: Any
+) -> None:
+    server = _server(tmp_path, _people(tmp_path, FEW), None)
+    args = {"uid": "p001", "entity_class": "person", "include_sensitive": True}
+    _local_call(server, "read_entity", **args)
+    (cache,) = [
+        p
+        for p in (tmp_path / "cache").rglob("*.json")
+        if "key_fingerprint" in p.read_text("utf-8") and "p001-contact" in p.read_text("utf-8")
+    ]
+    stored = json.loads(cache.read_text(encoding="utf-8"))
+    stored["records"]["p001-contact.md"][1] = None
+    cache.write_text(json.dumps(stored), encoding="utf-8")
+
+    error, text = _local_call(server, "read_entity", **args)
+
+    assert error is False, text
+    assert "p1@example.org" in text
