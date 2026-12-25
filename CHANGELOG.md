@@ -236,8 +236,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - An `ESCALATE:` reply to a section-level merge could replace a whole page with
   whatever the model put after a `---` line. That reply now never writes to the
   page; the returned text is kept in the queued question. As a last guard, any
-  merge that would cut a page of 200 characters or more to under half its length
-  is left unwritten and queued, with the raw note and the refused text.
+  merge that would cut a page's text (footnote definitions not counted) from 200
+  characters or more to under half is left unwritten and queued, with the raw
+  note and the refused text.
+- An answer's page edit that would cut the page to under half its text is now
+  added to the page as a note instead.
 - Text from a note or a model reply could be read as part of the decision
   queue's own structure. It is now escaped as it is written.
 - Two lists of the same items in different orders no longer raise a
