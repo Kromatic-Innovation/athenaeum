@@ -1284,7 +1284,9 @@ def _segment_rows(
     rows = 0
     cut = False
     for raw in lines:
-        pieces = _row_lines(raw) if raw else [raw]
+        if not raw:  # a blank line holds no row and breaks no chain
+            continue
+        pieces = _row_lines(raw)
         # a torn line is tolerated only as the segment's last line
         if cut or (pieces and _split(raw)[1] and pieces != [raw]):
             return rows, seq + 1

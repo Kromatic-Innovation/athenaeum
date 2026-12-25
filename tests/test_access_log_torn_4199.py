@@ -954,3 +954,23 @@ def test_a_reused_inode_does_not_stop_rotation(cache: Path) -> None:
     _row(cache, bounds=bounds)
     log = Segments(cache, "main")
     assert len(log.closed()) + len(log.manifest()["archives"]) == 1
+
+
+def test_a_blank_line_is_no_damage_to_any_reader(cache: Path) -> None:
+    for _ in range(2):
+        _row(cache)
+    first, second = _file(cache).read_bytes().splitlines()
+    _file(cache).write_bytes(b"\n" + first + b"\n\n" + second + b"\n\n")
+
+    log = Segments(cache, "main")
+    assert log._first_ts("ts") == json.loads(first)["ts"]
+    assert [r["seq"] for r in audit_mod.read_rows("main", cache_dir=cache)] == [1, 2]
+    entry = {"last_seq": 2, "last_hash": audit_mod._hash(json.loads(second))}
+    start = json.loads(first)["prev"]
+    lines = _file(cache).read_bytes().split(b"\n")
+    assert audit_mod._segment_rows(lines, 0, start, entry) == (2, None)
+    status = log_status(cache_dir=cache)
+    assert (status.state, status.torn) == ("sealed", False)
+    _row(cache)
+    result = verify_chain(cache_dir=cache)
+    assert (result.ok, result.torn, result.sealed) == (True, False, 3)
