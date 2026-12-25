@@ -22,12 +22,16 @@ One check, in order
    is the whole answer, so every right is kept unchanged.
 5. The decision is logged (:func:`athenaeum.access.log_decision`) before the
    answer is returned, so before any backend is touched. Under an ``access:``
-   block a row that cannot be written denies (``audit-unwritable``), except for
-   the install's owner working through a local channel (the command line, a
-   hook, the librarian, a local stdio server): that caller keeps the answer,
-   as a single-user install does, and a warning names the failure. The warning
-   is written once per process, and the count once at exit. A caller over HTTP
-   and anyone who is not the owner are always refused when the row is lost.
+   block a row that cannot be written denies (``audit-unwritable``). A
+   single-user install keeps today's answer when its log is unwritable, and a
+   warning names the failure: no right it holds today depends on the log. The
+   warning is written once per process, and the count once at exit.
+
+The owner's local work does not depend on the log. Under an ``access:`` block
+the install's owner working through a local channel (the command line, a hook,
+the librarian, a local stdio server) keeps the answer when the row cannot be
+written, exactly as a single-user install does, with the same warning and
+count. A caller over HTTP, and anyone who is not the owner, is refused.
 
 An agent is a ``(person, host)`` pair (``docs/design/access.md``): it is known
 and active exactly when its person resolves. A client the principal registry

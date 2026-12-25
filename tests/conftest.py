@@ -362,12 +362,18 @@ def _reset_unlogged_access_decisions() -> Iterator[None]:
     def reset() -> None:
         module = sys.modules.get("athenaeum.access.authorization")
         getattr(module, "_UNLOGGED", {}).clear()
-        # A registry a server preloaded belongs to that server's test.
-        getattr(module, "_PRELOADED", {}).clear()
 
     reset()
     yield
     reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_preloaded_principals() -> Iterator[None]:
+    """A principals registry a server read at start-up belongs to that server's test."""
+    yield
+    module = sys.modules.get("athenaeum.access.authorization")
+    getattr(module, "_PRELOADED", {}).clear()
 
 
 @pytest.fixture(autouse=True)
