@@ -98,3 +98,30 @@ def test_repair_on_a_surface_leaves_the_default_wiki_byte_identical(
     assert _snapshot(wiki) == before
     if mode not in _WRITES_ELSEWHERE:
         assert _snapshot(surface) != before_surface, "the surface was not repaired"
+
+
+#: With no ``wiki/`` at all, a helper that falls back to the default finds nothing.
+_CHANGES_A_PAGE = sorted(set(_MODES) - _WRITES_ELSEWHERE)
+
+
+@pytest.mark.parametrize("mode", _CHANGES_A_PAGE)
+def test_repair_on_a_surface_needs_no_default_wiki(mode: str, tmp_path: Path) -> None:
+    argv, _modules, _rc = _MODES[mode](tmp_path)
+    (wiki,) = [p for p in tmp_path.rglob("wiki") if p.is_dir() and p.parent.name != "raw"]
+    root = wiki.parent
+    surface = root / "shared"
+    wiki.rename(surface)
+    before = _snapshot(surface)
+    with (root / "athenaeum.yaml").open("a", encoding="utf-8") as config:
+        config.write(
+            "storage:\n  adapters:\n    shared:\n      backing_store: markdown\n"
+            "      surface_root: shared\n"
+        )
+    args = [
+        a for i, a in enumerate(argv) if a not in _ROOT_FLAGS and argv[i - 1] not in _ROOT_FLAGS
+    ]
+
+    main([*args, "--knowledge-root", str(root), "--wiki-root", str(surface)])
+
+    assert _snapshot(surface) != before, "the surface was not repaired"
+    assert not wiki.exists()

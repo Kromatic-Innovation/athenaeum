@@ -270,7 +270,7 @@ def _repair_one(
         if not dangling_counted:
             report.dangling += 1
             dangling_counted = True
-        candidates = find_identity_pages(folded_into, store)
+        candidates = find_identity_pages(folded_into, store, location=location)
         if len(candidates) != 1:
             report.ambiguous.append((name, folded_into, [c.name for c in candidates]))
             return

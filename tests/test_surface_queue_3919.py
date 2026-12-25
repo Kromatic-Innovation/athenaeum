@@ -301,3 +301,41 @@ def test_revalidate_on_a_wiki_that_leaves_the_root_is_a_message(
 
     assert main(["decisions", "revalidate", "--path", str(root)]) == 1
     assert "does not belong to the store" in capsys.readouterr().err
+
+
+def test_pii_readers_read_the_named_surface(tmp_path: Path) -> None:
+    from athenaeum.pii import scan_corpus_pii, scan_excluded_by_name
+
+    root, _wiki, shared = _kb(tmp_path)
+    _page(shared, "only-here", name="Only Here", body="write to someone@example.com\n")
+    (shared / "audit.log.md").write_text("x\n", encoding="utf-8")
+    store = storage.facade_for(root)
+
+    found = scan_corpus_pii(store, location="shared")
+    skipped = scan_excluded_by_name(store, ["audit.log.md"], location="shared")
+
+    assert [f.path.name for f in found] == ["only-here.md"]
+    assert [p.name for p in skipped] == ["audit.log.md"]
+
+
+def test_write_pending_merge_classifies_against_its_surface(tmp_path: Path) -> None:
+    from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
+
+    root, _wiki, shared = _kb(tmp_path)
+    for stem in ("acme", "acme-old"):
+        _page(shared, stem, name=stem)
+    queue = shared / "_pending_merges.md"
+
+    write_pending_merge(
+        queue,
+        merge_target_name="acme",
+        sources=[str(shared / "acme.md"), str(shared / "acme-old.md")],
+        rationale="r",
+        draft_merged_body="d",
+        confidence=1.0,
+        store=storage.facade_for(root),
+        location="shared",
+    )
+
+    (proposal,) = parse_pending_merges(queue)
+    assert proposal.write_kind == "fold-into-existing"
