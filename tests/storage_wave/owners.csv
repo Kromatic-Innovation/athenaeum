@@ -529,6 +529,7 @@ wb05-mcp-memory,tests/test_memory_class_backfill.py
 wb05-mcp-memory,tests/test_memory_discovery.py
 wx-shared,tests/test_memory_index.py
 wa2-models,tests/test_memory_taxonomy.py
+wb10-merge-dedupe,tests/test_merge_drop_guard_4152.py
 wb10-merge-dedupe,tests/test_merge_engine_type_integration.py
 wb10-merge-dedupe,tests/test_merge_eval_class_floor_3644.py
 wb10-merge-dedupe,tests/test_merge_fold_write_paths.py
@@ -543,6 +544,8 @@ wb29-uncovered-modules,tests/test_migration_backfill_writers_open_store.py
 wa2-models,tests/test_model_rates.py
 wa2-models,tests/test_models.py
 wa2-models,tests/test_models_content_reader.py
+wb04-pending-merges,tests/test_name_collision_copies_4153.py
+wb04-pending-merges,tests/test_name_collision_union_4152.py
 wb11-fold-repair,tests/test_name_collisions_1170.py
 wb11-fold-repair,tests/test_name_structure_rejoin_bound.py
 wb14-intake,tests/test_native_memory_source_recovery.py
