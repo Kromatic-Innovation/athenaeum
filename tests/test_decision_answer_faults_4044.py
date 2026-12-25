@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import storage
+from athenaeum import comparator_answers, storage
+from athenaeum.answers import parse_pending_questions
 from athenaeum.cli import main as cli_main
+from athenaeum.comparator import CompareOutcome
 from athenaeum.decision_digest import _headline, queue_digest
 from tests.test_answer_rebinding_4194 import _file_answer, _only
 from tests.test_comparator_question_answers import (
@@ -17,6 +19,7 @@ from tests.test_comparator_question_answers import (
     _ingest,
     _meta,
     _pending,
+    _raise,
     kb,  # noqa: F401 - fixture
 )
 
@@ -65,6 +68,12 @@ def test_a_direction_answer_that_would_make_two_pages_refine_each_other_is_held(
     assert "already refines" in _pending(kb).read_text(encoding="utf-8")
 
 
+def _page(wiki: Path, slug: str, name: str, body: str) -> Path:
+    path = wiki / f"{slug}.md"
+    path.write_text(f"---\nname: {name}\ntype: company\n---\n\n{body}\n", encoding="utf-8")
+    return path
+
+
 def _cli(capsys: pytest.CaptureFixture[str], kb: Path, sub: str, *extra: str) -> str:
     capsys.readouterr()
     cli_main(["decisions", sub, "--path", str(kb), *extra])
@@ -97,3 +106,41 @@ def test_a_headline_with_open_and_held_items_names_both() -> None:
 
     assert headline.startswith("1 decision needs you")
     assert "2 held answers need a correction" in headline
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_two_renamed_links_share_one_reading_of_the_wiki(
+    kb: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    unreadable: bool,
+) -> None:
+    wiki = kb / "wiki"
+    _page(wiki, "alpha", "Acme", "The Texas one.")
+    if unreadable:
+        (wiki / "broken.md").write_bytes(b"---\nname: broken\n---\n\n\xff\xfe\n")
+    pairs = [
+        (_page(wiki, f"c{n}", f"c{n}", "Works at [[alpha]]."), _page(wiki, f"d{n}", f"d{n}", "D."))
+        for n in (1, 2)
+    ]
+    for general, specific in pairs:
+        _raise(kb, general, specific, CompareOutcome(verdict="specialization", separator=["scope"]))
+    for general, _specific in pairs:
+        general.write_text(
+            general.read_text(encoding="utf-8").replace("[[alpha]]", "[[acme]]"), encoding="utf-8"
+        )
+    for question in parse_pending_questions(_pending(kb)):
+        _file_answer(kb, question.id, "A")
+    builds: list[Path] = []
+    real = comparator_answers._link_owners
+    monkeypatch.setattr(
+        comparator_answers,
+        "_link_owners",
+        lambda path: builds.append(path) or real(path),
+    )
+
+    _ingest(kb, capsys)
+
+    assert len(builds) == 1
+    for general, specific in pairs:
+        assert _meta(general)["refines"] == [specific.stem]

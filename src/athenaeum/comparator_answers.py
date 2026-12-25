@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -117,6 +118,10 @@ def _first_line(answer_body: str) -> str:
             return " ".join(line.strip().strip("*\"'`").replace("_", " ").split()).lower()
     return ""
 
+    def link_owners(
+        self, build: Callable[[], dict[str, set[str]]]
+    ) -> dict[str, set[str]]: ...
+
 
 def _find_sides(
     pending_path: Path, page_ids: list[str], pages: _PageNames | None = None
@@ -180,7 +185,7 @@ def _folded_to(old: str, new: str, pending_path: Path, pages: _PageNames | None)
         if page and not target:
             # A fold rewrites links to the canonical page's name, not its file name.
             return slugify(str(page.meta.get("name") or "")) == new and not _owned_elsewhere(
-                pending_path, new, page.id
+                pending_path, new, page.id, pages
             )
         old = slugify(target or "")
         if not old or old in seen:
@@ -189,24 +194,44 @@ def _folded_to(old: str, new: str, pending_path: Path, pages: _PageNames | None)
     return True
 
 
-def _owned_elsewhere(pending_path: Path, slug: str, page_id: str) -> bool:
-    """Whether a live page other than *page_id* also answers to the link *slug*.
-
-    A link to a name two pages share may mean either one. Reads every page, on
-    the rare path where a link changed to a page's name.
-    """
+def _link_owners(pending_path: Path) -> dict[str, set[str]]:
+    """Each link text to the live pages that answer to it. Reads every page."""
     view = storage.dir_view(pending_path.parent)
+    owners: dict[str, set[str]] = {}
     for info in view.pages.list(hidden=True):
         name = info.key.name
-        if name.startswith("_") or page_id_for_path(Path(name)) == page_id:
+        if name.startswith("_"):
             continue
-        page = page_from_path(pending_path.parent / name)
-        if is_retired(page.meta) or tombstone_target(page.meta):
-            continue
-        names = [page.id, str(page.meta.get("name") or ""), *aliases_of(page.meta)]
-        if slug in {slugify(n) for n in names}:
-            return True
-    return False
+        page_id = page_id_for_path(Path(name))
+        names = [page_id]
+        try:
+            page = page_from_path(pending_path.parent / name)
+        except (OSError, UnicodeDecodeError) as exc:
+            # Its file name is all that can be said about it.
+            log.warning("comparator answers: cannot read %s: %s", name, exc)
+        else:
+            if is_retired(page.meta) or tombstone_target(page.meta):
+                continue
+            names += [str(page.meta.get("name") or ""), *aliases_of(page.meta)]
+        for text in names:
+            owners.setdefault(slugify(text), set()).add(page_id)
+    return owners
+
+
+def _owned_elsewhere(
+    pending_path: Path, slug: str, page_id: str, pages: _PageNames | None
+) -> bool:
+    """Whether a live page other than *page_id* also answers to the link *slug*.
+
+    A link to a name two pages share may mean either one. The wiki is read only
+    when a link changed to a page's name, and once per pass.
+    """
+
+    def build() -> dict[str, set[str]]:
+        return _link_owners(pending_path)
+
+    owners = pages.link_owners(build) if pages is not None else build()
+    return bool(owners.get(slug, set()) - {page_id})
 
 
 def _find_folded(

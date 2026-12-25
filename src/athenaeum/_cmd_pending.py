@@ -178,6 +178,18 @@ class _FoldPageLookup:
     def __init__(self, *, trust_misses: bool = False) -> None:
         self._names: dict[str, list[str]] | None = None
         self._trust_misses = trust_misses
+        self._owners: dict[str, set[str]] | None = None
+
+    def link_owners(
+        self, build: Callable[[], dict[str, set[str]]]
+    ) -> dict[str, set[str]]:
+        """Which pages answer to each link, built once until :meth:`forget_owners`."""
+        if self._owners is None:
+            self._owners = build()
+        return self._owners
+
+    def forget_owners(self) -> None:
+        self._owners = None
 
     def names_of(self, view: Any, page_id: str) -> list[str]:
         if self._names is not None:
@@ -560,9 +572,13 @@ def _resolve_fold_question(
 
     def _wrote() -> bool:
         try:
-            return bool(pair_names) and _versions() != before
+            wrote = bool(pair_names) and _versions() != before
         except Exception:  # noqa: BLE001 - unknown is taken as written
-            return True
+            wrote = True
+        # A fold changes which pages answer to a name.
+        if wrote and pages is not None:
+            pages.forget_owners()
+        return wrote
 
     try:
         outcome, detail = _attempt()

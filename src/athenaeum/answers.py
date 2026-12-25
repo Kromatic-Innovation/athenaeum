@@ -3224,6 +3224,7 @@ def ingest_answers(
                     report.could_not_apply.append(f"{pq.id}: {ruling_outcome[1]}")
 
         refreshed = reworded = False
+        noted = None
         if existing_state == "held":
             noted = _NOTED_LINE_RE.search(pq.raw_block)
             reworded = bool(noted and noted.group("digest") != _answer_digest(pq))
@@ -3266,9 +3267,12 @@ def ingest_answers(
         # Write raw intake file — retry with a counter if the slug collides
         # within the same second (two answers resolved in the same run).
         # Skipped when provenance was already written on an earlier run
-        # (existing_state is "held" [refs now resolve] or "waived"), unless the
-        # answer was reworded since and no note is left to bring up to date.
-        if existing_state is None or (reworded and not refreshed):
+        # (existing_state is "held" [refs now resolve] or "waived"), unless no
+        # note is left to bring up to date and the answer was reworded since.
+        # A block held before ``**Noted**:`` cannot say, so it is noted again,
+        # except a re-ingest, whose own note carries the answer.
+        unsaid = reworded or (noted is None and writeback_class != "reingest")
+        if existing_state is None or (existing_state == "held" and unsaid and not refreshed):
             slug = _slugify(pq.entity)
 
             # Issue athenaeum#1116 AC2: classify by PROVENANCE, never re-guess from

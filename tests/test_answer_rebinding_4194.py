@@ -362,11 +362,14 @@ def test_a_fold_that_renames_a_file_name_link_does_not_hold_the_answer(
 
 
 @pytest.mark.parametrize(
-    ("other", "other_name", "applied"),
+    ("other", "other_name", "extra", "applied"),
     [
-        ("acme", "Acme", False),  # another page owns the new link by file and name
-        ("ohio", "Acme", False),  # or by name alone
-        (None, "", True),  # only the page the old link named answers to it
+        ("acme", "Acme", "", False),  # another page owns the new link by file and name
+        ("ohio", "Acme", "", False),  # or by name alone
+        ("ohio", "Ohio", "aliases:\n- Acme\n", False),  # or by an alias
+        (None, "", "", True),  # only the page the old link named answers to it
+        ("ohio", "Acme", "status: retired\n", True),  # a retired namesake does not count
+        ("ohio", "Acme", "status: folded\nfolded_into: alpha\n", True),  # nor a folded one
     ],
 )
 def test_a_link_changed_to_a_shared_name_is_not_taken_for_a_fold(
@@ -374,13 +377,14 @@ def test_a_link_changed_to_a_shared_name_is_not_taken_for_a_fold(
     capsys: pytest.CaptureFixture[str],
     other: str | None,
     other_name: str,
+    extra: str,
     applied: bool,
 ) -> None:
     alpha = _write(kb, "alpha", "The Texas one.")
     _edit(alpha, "name: alpha", "name: Acme")
     if other:
         page = _write(kb, other, "In Ohio.")
-        _edit(page, f"name: {other}", f"name: {other_name}")
+        _edit(page, f"name: {other}", f"{extra}name: {other_name}")
     c, d = _write(kb, "ccc", "Works at [[alpha]]."), _write(kb, "ddd", "D.")
     _git(kb)
     _raise(kb, c, d, CompareOutcome(verdict="specialization", separator=["scope"]))
@@ -884,6 +888,27 @@ def test_a_correction_is_noted_again_when_the_first_note_is_gone(
     [note] = _notes(kb)
     note.unlink()
     _edit(_pending(kb), "\nmaybe\n", "\nA\n")
+
+    _ingest(kb, capsys)
+
+    [again] = _notes(kb)
+    assert again.read_text(encoding="utf-8").split("---\n", 2)[2].strip() == "A"
+
+
+def test_a_correction_to_a_block_held_before_the_noted_line_is_noted(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _direction(kb)
+    _file_answer(kb, _only(kb).id, "maybe")
+    _ingest(kb, capsys)
+    [note] = _notes(kb)
+    note.unlink()
+    pending = _pending(kb)
+    lines = pending.read_text(encoding="utf-8").split("\n")
+    pending.write_text(
+        "\n".join(line for line in lines if not line.startswith("**Noted**:")), encoding="utf-8"
+    )
+    _edit(pending, "\nmaybe\n", "\nA\n")
 
     _ingest(kb, capsys)
 
