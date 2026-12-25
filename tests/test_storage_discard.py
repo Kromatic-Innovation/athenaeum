@@ -45,7 +45,7 @@ from athenaeum.storage.markers import render_vault_record
 from athenaeum.storage.value_routing import _route_values
 from tests.reader_support import reader_over
 from tests.storage.facade_support import resolve_record
-from tests.store_support import scratch_store, wiki_index
+from tests.store_support import scratch_store, wiki_index, wiki_store
 from tests.test_correspondent_contact_record import (
     EXCLUDED_CONFIG,
     _compile,
@@ -145,7 +145,7 @@ def _compile_field_raw(tmp_path: Path, cfg: dict[str, Any], content_reader) -> t
     result = process_one(
         raw,
         wiki_index(wiki, reader=content_reader),
-        wiki,
+        wiki_store(wiki),
         client,
         valid_types=["reference"],
         valid_tags=[],
@@ -592,7 +592,7 @@ def test_process_one_does_not_capture_a_discarded_page_type(tmp_path: Path, cont
     result = process_one(
         raw,
         wiki_index(wiki, reader=content_reader),
-        wiki,
+        wiki_store(wiki),
         client,
         valid_types=["reference"],
         valid_tags=[],

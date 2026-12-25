@@ -37,7 +37,7 @@ from athenaeum.tiers import (
     tier3_merge_params,
 )
 from tests.reader_support import reader_over
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 OWNER_UID = "own00001"
 VALID_TYPES = ["person", "company"]
@@ -275,7 +275,7 @@ def _run_sync(
     return process_one(
         raw,
         wiki_index(wiki, reader=content_reader),
-        wiki,
+        wiki_store(wiki),
         client,
         VALID_TYPES,
         VALID_TAGS,
