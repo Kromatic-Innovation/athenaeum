@@ -127,7 +127,7 @@ from athenaeum.decision_presentations import (
     stored_presentation,
 )
 from athenaeum.dimension_proposals import list_pending_dimension_proposals
-from athenaeum.merge_drop_guard import bodies_only, item_drops
+from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE, bodies_only, item_drops
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
 from athenaeum.pagination import paginate
@@ -151,6 +151,7 @@ from athenaeum.tier_movement_proposals import (
     list_pending_tier_movement_proposals,
 )
 from athenaeum.triage_recommendations import with_quotes
+from athenaeum.verdicts import page_id_for_path
 
 log = logging.getLogger(__name__)
 
@@ -1476,7 +1477,9 @@ def _list_pending_decisions_unresolved(
         live_ids={d["id"] for d in decisions if isinstance(d.get("id"), str)},
         location=location,
     )
-    decisions.sort(key=lambda d: d["created_at"] or "")
+    # athenaeum#4195: what can be answered comes first, so held items never
+    # push new work off the first page.
+    decisions.sort(key=lambda d: (d.get("state") == STATE_HELD, d["created_at"] or ""))
     # athenaeum#4155: recommendation quotes are read from the live pages here,
     # after the save and the fingerprint, so neither holds page text.
     page = paginate(decisions, offset=offset, limit=limit)["items"]
@@ -1711,7 +1714,7 @@ def collect_unframed_decisions(
     )
     if not bare_wiki_store:
         decisions += _store_decisions(store)
-    return decisions
+    return _list_held_fold_once(decisions) if include_held else decisions
 
 
 def _store_decisions(store: storage.StorageFacade) -> list[dict]:
@@ -1730,6 +1733,34 @@ def _store_decisions(store: storage.StorageFacade) -> list[dict]:
     except Exception as exc:  # noqa: BLE001 - the personal listing must still come back
         log.warning("store decisions: skipped (%s)", type(exc).__name__)
         return []
+
+
+def _list_held_fold_once(decisions: list[dict]) -> list[dict]:
+    """*decisions* with a fold held on dropped values listed once.
+
+    Its merge proposal stays open and takes the answer, so the proposal is kept,
+    with the reason, and the held question is not listed beside it.
+    """
+    merges = {
+        frozenset(
+            page_id_for_path(Path(s.get("path", "") if isinstance(s, dict) else s))
+            for s in d["payload"]["sources"]
+        ): d
+        for d in decisions
+        if d["type"] == "merge"
+    }
+    listed_elsewhere: set[int] = set()
+    for item in decisions:
+        reason = item.get("hold_reason") or ""
+        source = str(item.get("payload", {}).get("source", ""))
+        if item.get("state") != STATE_HELD or not reason.startswith(
+            DROPS_VALUES_ERROR_CODE
+        ):
+            continue
+        if merge := merges.get(frozenset(source.removeprefix("comparator:").split("+"))):
+            merge["hold_reason"] = reason
+            listed_elsewhere.add(id(item))
+    return [d for d in decisions if id(d) not in listed_elsewhere]
 
 
 def list_pending_decisions_page(
@@ -1754,6 +1785,8 @@ def list_pending_decisions_page(
         {
             "items": [...],       # this page's decisions, oldest first
             "total": <int>,       # the FULL unpaginated count
+            "pending": <int>,     # of those, the ones awaiting an answer
+            "held": <int>,        # of those, answered but not applied
             "offset": <int>,      # the clamped offset actually applied
             "limit": <int|None>,  # the effective limit actually applied
             "next_offset": <int|None>,  # offset for the next page, or None
@@ -1791,6 +1824,8 @@ def list_pending_decisions_page(
         include_held=True,
     )
     envelope = paginate(all_decisions, offset=offset, limit=limit)
+    envelope["held"] = sum(d.get("state") == STATE_HELD for d in all_decisions)
+    envelope["pending"] = envelope["total"] - envelope["held"]
     envelope["hidden_total"] = stats.get("hidden_total", 0)
     _resolve_value_refs(
         envelope["items"],

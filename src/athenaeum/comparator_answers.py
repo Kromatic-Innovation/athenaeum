@@ -37,12 +37,13 @@ from athenaeum.comparator import (
     VERDICT_SPECIALIZATION,
     ComparatorPage,
     CompareOutcome,
+    asked_fingerprint,
     ledger_outcome,
     page_from_path,
     passages_located,
     ruling_hash,
 )
-from athenaeum.models import is_retired, is_tombstone
+from athenaeum.models import is_retired, is_tombstone, slugify, tombstone_target
 from athenaeum.pii import is_pii_flagged
 from athenaeum.storage import RunLock
 from athenaeum.supersession import SUPERSESSION_APPLIED, SupersessionDecision
@@ -160,7 +161,54 @@ def _is_direction_write(description: str) -> bool:
 def _pages_now(sides: list[_Side]) -> str:
     """The ``**Pages as asked**:`` value for *sides* as they read now."""
     pages = sorted((s.page for s in sides if s.page is not None), key=lambda p: p.id)
-    return " ".join(f"{page.id}={ruling_hash(page)}" for page in pages)
+    return " ".join(f"{page.id}={asked_fingerprint(page)}" for page in pages)
+
+
+def _folded_to(old: str, new: str, pending_path: Path, pages: _PageNames | None) -> bool:
+    """Whether folds alone lead from the page *old* to the page *new*."""
+    seen = {old}
+    while old != new:
+        page = _find_folded(pending_path, old, pages)
+        old = slugify(tombstone_target(page.meta) or "") if page else ""
+        if not old or old in seen:
+            return False
+        seen.add(old)
+    return True
+
+
+def _find_folded(
+    pending_path: Path, page_id: str, pages: _PageNames | None
+) -> ComparatorPage | None:
+    view = storage.dir_view(pending_path.parent)
+    names = (
+        pages.names_of(view, page_id)
+        if pages is not None
+        else [
+            info.key.name
+            for info in view.pages.list(hidden=True)
+            if page_id_for_path(Path(info.key.name)) == page_id
+        ]
+    )
+    if len(names) != 1:
+        return None
+    page = page_from_path(pending_path.parent / names[0])
+    return None if is_retired(page.meta) else page
+
+
+def _reads_as_asked(
+    asked: str, page: ComparatorPage, pending_path: Path, pages: _PageNames | None
+) -> bool:
+    """Whether *page* still says what its ``**Pages as asked**:`` value records."""
+    then, _, then_links = asked.partition(":")
+    now, _, now_links = asked_fingerprint(page).partition(":")
+    before, after = then_links.split(","), now_links.split(",")
+    return (
+        then == now
+        and len(before) == len(after)
+        and all(
+            a == b or _folded_to(a, b, pending_path, pages) for a, b in zip(before, after)
+        )
+    )
 
 
 def _unchanged_since_asked(
@@ -172,12 +220,14 @@ def _unchanged_since_asked(
     """Whether the verdict ledger shows both pages as they read when *pq* was asked.
 
     The comparison that raised a question ledgers both content hashes first.
-    Every entry for the pair from that day on (a day earlier too: the ledger and
-    the header may count days differently) has to match the pages as they are.
-    No entry there proves nothing.
+    One entry has to date from then (a day either side: the ledger and the header
+    may count days differently), and every entry from then on has to match the
+    pages as they are. A later entry alone proves nothing.
     """
     try:
-        since = (date.fromisoformat(pq.created_at) - timedelta(days=1)).isoformat()
+        asked_on = date.fromisoformat(pq.created_at)
+        since = (asked_on - timedelta(days=1)).isoformat()
+        until = (asked_on + timedelta(days=1)).isoformat()
     except ValueError:
         return False
     key = make_pair_key(pages[0].id, pages[1].id)
@@ -188,7 +238,7 @@ def _unchanged_since_asked(
         ruled: sorted(ruling_hash(p) if ruled else content_hash(p.text) for p in pages)
         for ruled in (False, True)
     }
-    return bool(recent) and all(
+    return any(e.at <= until for e in recent) and all(
         sorted(e.basis.content_hashes, key=str)
         == now[e.basis.comparator_version in (HUMAN_RULING_VERSION, AGENT_RULING_VERSION)]
         for e in recent
@@ -200,6 +250,8 @@ def _state_guard(
     sides: list[_Side],
     store: storage.StorageFacade,
     location: str | None,
+    pending_path: Path,
+    listing: _PageNames | None,
 ) -> str:
     """Why a direction answer no longer holds for these pages, or ``""``."""
     if not _is_direction_write(pq.description):
@@ -208,9 +260,12 @@ def _state_guard(
     asked = dict(part.partition("=")[::2] for part in pq.pages_as_asked.split())
     if not asked:
         return "" if _unchanged_since_asked(pq, pages, store, location) else _ASK_AGAIN
-    if any(asked.get(page.id) != ruling_hash(page) for page in pages):
-        return "page changed since the question was raised"
-    return ""
+    if all(
+        _reads_as_asked(asked.get(page.id, ""), page, pending_path, listing)
+        for page in pages
+    ):
+        return ""
+    return _ASK_AGAIN
 
 
 def _guard(
@@ -218,6 +273,8 @@ def _guard(
     sides: list[_Side],
     store: storage.StorageFacade,
     location: str | None,
+    pending_path: Path,
+    listing: _PageNames | None,
 ) -> str:
     """Why a ruling must not touch these two live pages, or ``""``."""
     pages = [side.page for side in sides]
@@ -230,7 +287,7 @@ def _guard(
     passages = _passages(pq.description)
     if passages and not passages_located(passages, pages[0].body, pages[1].body):
         return "page changed since the question was raised"
-    return _state_guard(pq, sides, store, location)
+    return _state_guard(pq, sides, store, location, pending_path, listing)
 
 
 def _refused(reason: str, sides: list[_Side]) -> tuple[str, str]:
@@ -332,8 +389,8 @@ def apply_comparator_answer(
     """Apply one answered comparator question. Never raises.
 
     Returns ``("applied", what_was_done)``, ``("held", why_not)``, or
-    ``("reask", pages_line)`` for a direction question queued without a record of
-    its pages that cannot be shown to be about them as they read now.
+    ``("reask", pages_line)`` for a direction question whose pages cannot be shown
+    to read as they did when it was asked.
     """
     try:
         return _apply(
@@ -391,7 +448,7 @@ def _apply(
             return "applied", f"no conflict; {', '.join(missing)} is gone, so nothing to record"
         if not one_line:
             return "held", _ONE_LINE_REASON
-        if reason := _guard(pq, sides, store, location):
+        if reason := _guard(pq, sides, store, location, pending_path, pages):
             return _refused(reason, sides)
         _clear_contested(pq, sides, pending_path)
         _record(
@@ -429,7 +486,7 @@ def _apply(
         return "held", _ONE_LINE_REASON
     if missing:
         return "held", f"page {', '.join(missing)} no longer exists"
-    if reason := _guard(pq, sides, store, location):
+    if reason := _guard(pq, sides, store, location, pending_path, pages):
         return _refused(reason, sides)
 
     if specific is not None:

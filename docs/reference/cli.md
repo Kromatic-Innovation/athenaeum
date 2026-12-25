@@ -53,7 +53,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum decisions challenge-coordinate`](#athenaeum-decisions-challenge-coordinate) (command) — Challenge/revoke a previously answered coordinate decision: stale-marks every verdict whose basis names the given answer id, so it is re-compared next time.
 - [`athenaeum decisions count`](#athenaeum-decisions-count) (command) — Print `N decisions pending (Q questions, M merges; oldest Xd)`.
 - [`athenaeum decisions digest`](#athenaeum-decisions-digest) (command) — One-screen poll surface: pending/held counts, per-type surfacing caps and the few decisions worth answering now. Makes no model call.
-- [`athenaeum decisions list`](#athenaeum-decisions-list) (command) — List all pending decisions, oldest first.
+- [`athenaeum decisions list`](#athenaeum-decisions-list) (command) — List pending decisions, oldest first; held ones last.
 - [`athenaeum decisions migrate`](#athenaeum-decisions-migrate) (command) — Materialize every pending-merge and pending-question record (resolved and unresolved alike) into the unified-schema mirror, id and disposition unchanged. Idempotent; never touches the legacy files or approves/rejects/answers anything.
 - [`athenaeum decisions next`](#athenaeum-decisions-next) (command) — Show the oldest pending decision (single block).
 - [`athenaeum decisions pending-answers`](#athenaeum-decisions-pending-answers) (command) — Read-only: list unapplied answer files already on disk for a decision id or a page, with timestamp and verdict. Never mutates.
@@ -654,7 +654,7 @@ Subcommands:
 - `athenaeum decisions challenge-coordinate` — Challenge/revoke a previously answered coordinate decision: stale-marks every verdict whose basis names the given answer id, so it is re-compared next time.
 - `athenaeum decisions count` — Print `N decisions pending (Q questions, M merges; oldest Xd)`.
 - `athenaeum decisions digest` — One-screen poll surface: pending/held counts, per-type surfacing caps and the few decisions worth answering now. Makes no model call.
-- `athenaeum decisions list` — List all pending decisions, oldest first.
+- `athenaeum decisions list` — List pending decisions, oldest first; held ones last.
 - `athenaeum decisions migrate` — Materialize every pending-merge and pending-question record (resolved and unresolved alike) into the unified-schema mirror, id and disposition unchanged. Idempotent; never touches the legacy files or approves/rejects/answers anything.
 - `athenaeum decisions next` — Show the oldest pending decision (single block).
 - `athenaeum decisions pending-answers` — Read-only: list unapplied answer files already on disk for a decision id or a page, with timestamp and verdict. Never mutates.
@@ -735,7 +735,7 @@ One-screen poll surface: pending/held counts, per-type surfacing caps and the fe
 
 ## `athenaeum decisions list`
 
-List all pending decisions, oldest first.
+List pending decisions, oldest first; held ones last.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|

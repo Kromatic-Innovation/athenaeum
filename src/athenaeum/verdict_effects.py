@@ -163,7 +163,7 @@ from athenaeum.comparator import (
     VERDICT_UNDERDETERMINED,
     ComparatorPage,
     CompareOutcome,
-    ruling_hash,
+    asked_fingerprint,
 )
 from athenaeum.config import (
     resolve_auto_supersession_enabled,
@@ -400,7 +400,7 @@ def _queue(
         description=description,
         decision_kind=decision_kind,
         # athenaeum#4194: an answer that writes to a page is bound to these.
-        pages_as_asked=" ".join(f"{p.id}={ruling_hash(p)}" for p in pages or ()),
+        pages_as_asked=" ".join(f"{p.id}={asked_fingerprint(p)}" for p in pages or ()),
     )
     # athenaeum#4158: none of these refs names a file, so an answer is only applied
     # when an applier knows the shape. Refuse any other here, not after the

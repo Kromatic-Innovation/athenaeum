@@ -15,7 +15,7 @@ decision type is added.
 
 Three modes mirror ``questions`` / ``merges``:
 
-- ``list``   all pending decisions, oldest first (optionally ``--limit``,
+- ``list``   all pending decisions, oldest first, held answers last (optionally ``--limit``,
                ``--with-proposal``, ``--json``)
 - ``next``   the OLDEST pending decision (one block)
 - ``count``  ``N decisions pending (Q questions, M merges; oldest Xd)``
@@ -85,7 +85,7 @@ def _format_block(decision: dict) -> str:
         f"  id: {decision['id']}",
         f"  question: {decision['summary']}",
     ]
-    if decision.get("state") == "held":
+    if decision.get("hold_reason"):
         lines.append(f"  held: {decision.get('hold_reason') or ''}")
     payload = decision.get("payload", {})
     if decision["type"] == "merge":
@@ -1292,7 +1292,7 @@ def add_decisions_subparser(subparsers: argparse._SubParsersAction) -> None:
                 ),
             )
 
-    list_p = d_sub.add_parser("list", help="List all pending decisions, oldest first.")
+    list_p = d_sub.add_parser("list", help="List pending decisions, oldest first; held ones last.")
     _add_common(list_p, with_proposal=True)
     list_p.add_argument(
         "--limit",

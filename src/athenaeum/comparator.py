@@ -162,6 +162,7 @@ the caller that wires it into a pipeline phase.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -187,6 +188,11 @@ from athenaeum.dimensions import (
 )
 from athenaeum.dimensions import compare_dimension as _compare_dimension
 from athenaeum.json_utils import extract_json_object
+from athenaeum.merge_drop_guard import (
+    AUDIT_BOOKKEEPING_KEYS,
+    FOLD_CARRIED_KEYS,
+    PAGE_TIMESTAMP_KEYS,
+)
 from athenaeum.models import (
     ConflictType,
     TokenUsage,
@@ -196,6 +202,7 @@ from athenaeum.models import (
     parse_refines,
     parse_supersedes,
     render_frontmatter,
+    slugify,
 )
 from athenaeum.pii import is_pii_flagged
 from athenaeum.prompt_safety import fence_untrusted
@@ -1257,6 +1264,41 @@ def ruling_hash(page: ComparatorPage) -> str:
     meta, body = parse_frontmatter(page.text)
     kept = {k: v for k, v in (meta or {}).items() if k not in _ENGINE_EDITED_KEYS}
     return content_hash(render_frontmatter(kept) + body)
+
+
+#: Frontmatter a question is not about: the engine's own edits, bookkeeping and
+#: timestamps, and what a fold of another page adds.
+_NOT_ASKED_ABOUT_KEYS = (
+    _ENGINE_EDITED_KEYS
+    | AUDIT_BOOKKEEPING_KEYS
+    | PAGE_TIMESTAMP_KEYS
+    | FOLD_CARRIED_KEYS
+    | {"merged_from", "merged_from_sources"}
+)
+_ASKED_LINK_RE = re.compile(r"\[\[([^\[\]|\n]+?)(\|[^\[\]\n]*)?\]\]")
+
+
+def asked_fingerprint(page: ComparatorPage) -> str:
+    """What a question about *page* is about, as ``<hash>[:<link>,<link>...]``.
+
+    The frontmatter that carries meaning and the body, whatever its spacing.
+    Link targets are left out of the hash and listed, so a caller can accept one
+    that a fold has since renamed (athenaeum#4194).
+    """
+    meta, body = parse_frontmatter(page.text)
+    kept = {k: v for k, v in (meta or {}).items() if k not in _NOT_ASKED_ABOUT_KEYS}
+    links: list[str] = []
+
+    def _mask(match: "re.Match[str]") -> str:
+        target = slugify(match.group(1).strip())
+        if not target:
+            return match.group(0)
+        links.append(target)
+        return f"[[{match.group(2) or ''}]]"
+
+    text = json.dumps(kept, sort_keys=True, default=str) + "\n" + " ".join(body.split())
+    digest = content_hash(_ASKED_LINK_RE.sub(_mask, text))
+    return f"{digest}:{','.join(links)}" if links else digest
 
 
 def _is_outdated_human_ruling(entry: Any, page_a: ComparatorPage, page_b: ComparatorPage) -> bool:

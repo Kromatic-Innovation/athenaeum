@@ -1743,7 +1743,7 @@ def frame_decision(
     # athenaeum#4195: a held item was answered already and cannot be again.
     held = item.get("state") == STATE_HELD
     framed["state"] = STATE_HELD if held else STATE_PENDING
-    framed["hold_reason"] = item.get("hold_reason") if held else None
+    framed["hold_reason"] = item.get("hold_reason")  # also on a fold's open proposal
     framed["answerable"] = not held and answerable_as(decision_type) is not None
     framed["presentation"] = presentation
     framed["fingerprint"] = fingerprint_for(item, presentation, digest)

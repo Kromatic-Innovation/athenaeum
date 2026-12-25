@@ -14,8 +14,14 @@ import pytest
 
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, parse_pending_questions, resolve_by_id
-from athenaeum.comparator import CompareOutcome, ledger_outcome, page_from_path, ruling_hash
+from athenaeum.comparator import (
+    CompareOutcome,
+    asked_fingerprint,
+    ledger_outcome,
+    page_from_path,
+)
 from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
+from athenaeum.dimensions import Relation
 from athenaeum.storage import RunLock
 from athenaeum.triage import _verdict_text_for_submission
 from athenaeum.verdict_effects import queue_coordinate_batch
@@ -37,6 +43,18 @@ def _append(path: Path, text: str) -> None:
     path.write_text(path.read_text(encoding="utf-8") + f"\n{text}\n", encoding="utf-8")
 
 
+LATER = "2099-01-01T00:00:00Z"
+
+
+def _asked_anew(kb: Path, answer: str = "") -> PendingQuestion:
+    """The question is open again, with nothing written and nothing archived."""
+    pq = _only(kb)
+    assert (pq.answered, pq.answer_lines, _archive(kb)) == (False, [], "")
+    assert "**Superseded answer**:" in pq.raw_block and pq.reopened_at
+    assert answer in pq.raw_block
+    return pq
+
+
 def _held(kb: Path) -> str:
     [pq] = parse_pending_questions(_pending(kb))
     [line] = [ln for ln in pq.raw_block.splitlines() if ln.startswith("**Write-back**: held")]
@@ -45,7 +63,7 @@ def _held(kb: Path) -> str:
 
 @pytest.mark.parametrize("side", [0, 1])
 @pytest.mark.parametrize("answer", ["A", "B", "no conflict"])
-def test_an_edit_to_either_page_holds_a_direction_answer(
+def test_an_edit_to_either_page_asks_a_direction_question_again(
     kb: Path, capsys: pytest.CaptureFixture[str], side: int, answer: str
 ) -> None:
     pages = _direction(kb)
@@ -56,7 +74,7 @@ def test_an_edit_to_either_page_holds_a_direction_answer(
     _ingest(kb, capsys)
 
     assert [p.read_bytes() for p in pages] == before
-    assert "page changed since the question was raised" in _held(kb)
+    _asked_anew(kb, answer)
     assert _verdict(kb) is None
 
 
@@ -106,7 +124,7 @@ def test_a_confirm_question_without_a_path_is_bound_too(
     _ingest(kb, capsys)
 
     assert "refines" not in _meta(a)
-    assert "page changed since the question was raised" in _held(kb)
+    _asked_anew(kb)
 
 
 def _ledger(kb: Path, a: Path, b: Path) -> None:
@@ -137,7 +155,7 @@ def _only(kb: Path) -> PendingQuestion:
 
 def _asked(a: Path, b: Path) -> str:
     pages = sorted((page_from_path(a), page_from_path(b)), key=lambda p: p.id)
-    return " ".join(f"{p.id}={ruling_hash(p)}" for p in pages)
+    return " ".join(f"{p.id}={asked_fingerprint(p)}" for p in pages)
 
 
 @pytest.mark.parametrize("changed_first", [False, True], ids=["unchanged", "changed"])
@@ -165,7 +183,7 @@ def test_an_open_question_with_no_page_state_is_stamped_on_the_next_pass(
     assert _meta(a)["refines"] == ["alpha-page"]
 
 
-def test_a_stamped_question_is_held_after_a_later_edit(
+def test_a_stamped_question_is_put_again_after_a_later_edit(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     a, _b = _direction(kb)
@@ -177,7 +195,7 @@ def test_a_stamped_question_is_held_after_a_later_edit(
     _ingest(kb, capsys)
 
     assert "refines" not in _meta(a)
-    assert "page changed since the question was raised" in _held(kb)
+    _asked_anew(kb)
 
 
 @pytest.mark.parametrize("answer", ["A", "no conflict"])
@@ -233,7 +251,7 @@ def test_an_unprovable_answer_is_superseded_and_the_question_put_again(
 
 
 def test_a_question_put_again_takes_an_answer_from_the_decision_queue(
-    kb: Path, capsys: pytest.CaptureFixture[str]
+    kb: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     a, b = _direction(kb)
     _make_legacy(kb)
@@ -241,10 +259,16 @@ def test_a_question_put_again_takes_an_answer_from_the_decision_queue(
     _ingest(kb, capsys)
     decision_id = _only(kb).id
 
+    _at(monkeypatch, LATER)
     _submit(kb, decision_id, "question", "A", "human")
     _ingest(kb, capsys)
 
     assert _meta(a)["refines"] == ["alpha-page"]
+
+
+def _at(monkeypatch: pytest.MonkeyPatch, when: str) -> None:
+    """Date the next decision answers *when*."""
+    monkeypatch.setattr("athenaeum.decision_answers.now_iso", lambda *_: when)
 
 
 def _submit(kb: Path, decision_id: str, decision_type: str, verdict: str, kind: str) -> None:
@@ -331,10 +355,24 @@ def test_the_resolution_cache_names_who_answered(
     assert any("answered_by: agent:triage-bot" in n for n in notes) is (kind == "agent")
 
 
+@pytest.mark.parametrize(
+    "subjects",
+    [("project-x", "project-y"), ("project-x", "project-x")],
+    ids=["different", "same-raises-scope"],
+)
 @pytest.mark.parametrize("kind", ["agent", "human"])
 def test_a_coordinate_answer_names_who_answered(
-    kb: Path, capsys: pytest.CaptureFixture[str], kind: str
+    kb: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    subjects: tuple[str, str],
 ) -> None:
+    if subjects[0] == subjects[1]:  # leaves scope unknown, ledgered in the same pass
+        monkeypatch.setattr(
+            "athenaeum.comparator.gate1_separator_relations",
+            lambda *a, **k: {"scope": Relation.UNKNOWN},
+        )
     for name, body in (("one-page", "Alpha."), ("two-page", "Beta.")):
         (kb / "wiki" / f"{name}.md").write_text(
             f"---\nname: {name}\n---\n\n{body}\n", encoding="utf-8"
@@ -358,7 +396,7 @@ def test_a_coordinate_answer_names_who_answered(
         config={},
     )
     [pq] = parse_pending_questions(_pending(kb))
-    dimensions = {"subject": {"one-page": "project-x", "two-page": "project-y"}}
+    dimensions = {"subject": {"one-page": subjects[0], "two-page": subjects[1]}}
     verdict = json.dumps({"answers": [{"pair": "one-page+two-page", "dimensions": dimensions}]})
     _submit(kb, pq.id, "coordinate", verdict, kind)
 
@@ -372,6 +410,8 @@ def test_a_coordinate_answer_names_who_answered(
     else:
         assert not entry.decided_by.startswith("agent:")
         assert entry.basis.authority_basis == f"human-batch:{pq.id}"
+    [block] = [q for q in parse_pending_questions(_pending(kb)) if q.id == pq.id]
+    assert block.answered_by_agent == ("triage-bot" if kind == "agent" else "")
 
 
 def test_triage_submits_a_comparator_answer_verbatim() -> None:
@@ -392,8 +432,13 @@ def test_a_ratified_correction_is_attributed_to_who_ratified_it(
     wiki = _seed(root, pages=2)
     block = _block(1, {"uid": "p1"})
     if kind == "agent":
-        block = block.replace("\nratify\n", "\nratify\n**Answered by**: agent:triage-bot\n")
-    _pending(wiki, [block])
+        block = block.replace("\n- [x]", "\n- [ ]").replace("\nratify\n", "\n")
+        _pending(wiki, [block])
+        path = wiki / "_pending_questions.md"
+        [pq] = parse_pending_questions(path)
+        assert resolve_by_id(path, pq.id, "ratify", agent="triage-bot")["ok"]
+    else:
+        _pending(wiki, [block])
 
     assert _run(root).corrections_applied == 1
 

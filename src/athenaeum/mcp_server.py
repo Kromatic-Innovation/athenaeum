@@ -6008,10 +6008,11 @@ def create_server(
 
         The unified queue behind ``athenaeum decisions list``. Combines the
         unanswered blocks of ``wiki/_pending_questions.md`` with the
-        unresolved blocks of ``wiki/_pending_merges.md`` into one list,
-        oldest first, so a containerized agent gets the whole "athenaeum
-        needs a human to decide something" backlog in a single call rather
-        than having to poll two tools and merge them itself.
+        unresolved blocks of ``wiki/_pending_merges.md`` into one list
+        (answerable items first, oldest first; then held answers), so a
+        containerized agent gets the whole "athenaeum needs a human to decide
+        something" backlog in a single call rather than having to poll two
+        tools and merge them itself.
 
         Each item is tagged ``type: "question" | "merge" | "confirmation" |
         ...`` and carries the common fields ``id``, ``created_at``,
@@ -6042,12 +6043,18 @@ def create_server(
         source cap above::
 
             {
-                "items": [...],       # this page, oldest first
+                "items": [...],       # this page
                 "total": <int>,       # the FULL unpaginated count
+                "pending": <int>,     # of those, the ones awaiting an answer
+                "held": <int>,        # of those, answered but not applied
                 "offset": <int>,      # the clamped offset actually applied
                 "limit": <int>,       # the effective limit actually applied
                 "next_offset": <int|None>,  # offset for the next page, or None
             }
+
+        A ``state: "held"`` item was answered and the answer could not be
+        applied; ``hold_reason`` says why and what to do. It cannot be answered
+        again, and held items are listed after every answerable one.
 
         An unparameterized call returns only the FIRST page, oldest first —
         NOT the whole backlog. ``limit`` defaults to

@@ -10,7 +10,7 @@ human decision queue. This guide is about clearing that queue.
 
 ```bash
 athenaeum decisions count            # "7 decisions pending (3 questions, 4 merges; oldest 30d)"
-athenaeum decisions list --json      # both queues, each tagged type, oldest first
+athenaeum decisions list --json      # both queues, each tagged type, oldest first; held answers last
 athenaeum decisions next             # the single oldest decision
 ```
 

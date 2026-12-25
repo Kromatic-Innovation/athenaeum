@@ -1196,6 +1196,19 @@ def _decision_is_open(
     return True
 
 
+def answer_file_names(store: StorageFacade, decision_id: str) -> list[str]:
+    """The names of the answer files on disk for *decision_id*."""
+    names = []
+    for path in _answer_md_files(store) if _answers_present(store) else []:
+        try:
+            answer = _load_decision_answer(path)
+        except MalformedDecisionAnswer:
+            continue
+        if answer is not None and answer.decision_id == decision_id:
+            names.append(path.name)
+    return names
+
+
 def scan_unapplied_answers(
     store: StorageFacade,
     *,
@@ -1268,6 +1281,19 @@ def scan_unapplied_answers(
             return False
         return False
 
+    from athenaeum.answers import answer_predates_reopening, parse_pending_questions
+
+    pending_path = wiki_dir / "_pending_questions.md"
+    reopened = (
+        {
+            pq.id: pq
+            for pq in parse_pending_questions(pending_path)
+            if pq.reopened_at and not pq.answered
+        }
+        if _file_present(pending_path)
+        else {}
+    )
+
     out: list[UnappliedAnswerRecord] = []
     for path in _answer_md_files(store):
         try:
@@ -1281,6 +1307,9 @@ def scan_unapplied_answers(
                 continue
         elif not _matches_page(answer):
             continue
+        asked = reopened.get(answer.decision_id)
+        if asked and answer_predates_reopening(asked, path.name, answer.resolved_at):
+            continue  # never applied: the question was put again after it
         if not _decision_is_open(
             store, answer.decision_type, answer.decision_id, location=location
         ):
@@ -1539,7 +1568,11 @@ def _apply_question_answer(
     *store* is the store whose wiki holds *pending_path* (athenaeum#3919); the
     short-name applier reads and renames pages through it.
     """
-    from athenaeum.answers import parse_pending_questions, resolve_by_id
+    from athenaeum.answers import (
+        answer_predates_reopening,
+        parse_pending_questions,
+        resolve_by_id,
+    )
     from athenaeum.decision_framing import match_widen_candidate, widen_candidates
 
     # Issue athenaeum#2115: a widen question has a closed answer set; free
@@ -1550,6 +1583,17 @@ def _apply_question_answer(
         for pq in parse_pending_questions(pending_path):
             if pq.id != answer.decision_id or pq.answered:
                 continue
+            if answer_predates_reopening(pq, answer.path.name, answer.resolved_at):
+                return DecisionAnswerOutcome(
+                    path=answer.path,
+                    decision_id=answer.decision_id,
+                    decision_type=answer.decision_type,
+                    applied=False,
+                    error_code="superseded",
+                    message=(
+                        "given before the question was put again; answer it again"
+                    ),
+                )
             matched_pq = pq
             candidates = widen_candidates(pq.description)
             if candidates and match_widen_candidate(answer.verdict, candidates) is None:
@@ -1576,7 +1620,11 @@ def _apply_question_answer(
         return _apply_short_name_escalated_answer(pending_path, matched_pq, answer, store=store)
 
     result = resolve_by_id(
-        pending_path, answer.decision_id, answer.verdict, agent=_agent_of(answer)
+        pending_path,
+        answer.decision_id,
+        answer.verdict,
+        agent=_agent_of(answer),
+        unidentified=answer.answerer.get("kind") == ANSWERER_UNKNOWN,
     )
     if result["ok"]:
         return DecisionAnswerOutcome(
@@ -3729,6 +3777,7 @@ def _apply_coordinate_answer(
         pending_path,
         answer.decision_id,
         f"Coordinate(s) recorded. Re-compare: {answer_summary}",
+        agent=_agent_of(answer),
     )
     if not resolve_result.get("ok"):
         return _refuse(
