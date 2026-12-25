@@ -73,6 +73,7 @@ from athenaeum.decision_framing import (
     priority_for,
     reversibility_for,
     routing_for,
+    split_answerable,
     state_digest_for,
 )
 from athenaeum.decision_presentations import load_presentations, stored_presentation
@@ -175,9 +176,7 @@ def queue_digest(
     for item in pending:
         route = routing_for(str(item.get("type") or ""))
         by_routing[route] = by_routing.get(route, 0) + 1
-    unanswerable_total = sum(
-        1 for i in pending if answerable_as(str(i.get("type") or "")) is None
-    )
+    unanswerable_total = len(split_answerable(pending)[1])
 
     all_ages = (age_days(str(i.get("created_at") or ""), today=today) for i in pending)
     ages = [a for a in all_ages if a is not None]

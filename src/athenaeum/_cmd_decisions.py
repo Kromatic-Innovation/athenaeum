@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +72,7 @@ from athenaeum.config import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
 )
+from athenaeum.decision_framing import STATE_HELD, split_answerable
 from athenaeum.decisions import age_days, list_pending_decisions
 from athenaeum.storage import facade_for, load_config, records_root_for_read
 from athenaeum.triage_recommendations import printable
@@ -164,6 +166,32 @@ def _counts(decisions: list[dict]) -> tuple[int, int, int, int, int, int, str | 
         confirmations,
         oldest,
     )
+
+
+_COUNT_NOUNS = {
+    "question": "questions",
+    "merge": "merges",
+    "retraction": "retractions",
+    "audit": "audits",
+    "confirmation": "confirmations",
+}
+
+
+def _count_line(answerable: list[dict], unanswerable: list[dict], held: int) -> str:
+    """The text of ``decisions count``: what a person can answer comes first."""
+    line = f"{len(answerable)} decisions pending"
+    if answerable:
+        by_type = Counter(d["type"] for d in answerable)
+        parts = [f"{by_type.pop('question', 0)} questions", f"{by_type.pop('merge', 0)} merges"]
+        parts += [f"{n} {_COUNT_NOUNS.get(t, t)}" for t, n in sorted(by_type.items())]
+        age = age_days(answerable[0]["created_at"])
+        age_str = f"; oldest {age}d" if age is not None else ""
+        line += f" ({', '.join(parts)}{age_str})"
+    if held:
+        line += f"; {held} held answer{'' if held == 1 else 's'} to finish"
+    if unanswerable:
+        line += f"; {len(unanswerable)} more cannot be answered yet"
+    return line
 
 
 def _duplicate_decision_ids(decisions: list[dict]) -> list[str]:
@@ -738,19 +766,28 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         max_item_context_tokens=max_item_context_tokens,
         include_sensitive=bool(getattr(args, "include_sensitive", False)),
         # athenaeum#4195: only the listing shows held answers.
-        include_held=sub == "list",
+        include_held=sub in ("list", "count"),
     )
 
     if sub == "count":
+        # athenaeum#4238: held answers are counted apart, so ``count`` and
+        # ``oldest`` keep meaning the pending ones.
+        held = sum(d.get("state") == STATE_HELD for d in decisions)
+        decisions = [d for d in decisions if d.get("state") != STATE_HELD]
         total, questions, merges, retractions, audits, confirmations, oldest = _counts(
             decisions
         )
         oldest_age = age_days(oldest) if oldest else None
+        answerable, unanswerable = split_answerable(decisions)
         if args.json:
             sys.stdout.write(
                 json.dumps(
                     {
                         "count": total,
+                        "answerable": len(answerable),
+                        "unanswerable": len(unanswerable),
+                        "held": held,
+                        "by_type": dict(sorted(Counter(d["type"] for d in decisions).items())),
                         "questions": questions,
                         "merges": merges,
                         "retractions": retractions,
@@ -763,18 +800,8 @@ def cmd_decisions(args: argparse.Namespace) -> int:
                 )
                 + "\n"
             )
-        elif total == 0:
-            print("0 decisions pending")
         else:
-            age_str = f"; oldest {oldest_age}d" if oldest_age is not None else ""
-            breakdown = f"{questions} questions, {merges} merges"
-            if retractions:
-                breakdown += f", {retractions} retractions"
-            if audits:
-                breakdown += f", {audits} audits"
-            if confirmations:
-                breakdown += f", {confirmations} confirmations"
-            print(f"{total} decisions pending ({breakdown}{age_str})")
+            print(_count_line(answerable, unanswerable, held))
         return 0
 
     if sub == "next":

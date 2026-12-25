@@ -120,7 +120,12 @@ from athenaeum import storage
 from athenaeum.answers import PendingQuestion, held_reason, parse_pending_questions
 from athenaeum.auto_apply_proposals import list_pending_auto_apply_threshold_proposals
 from athenaeum.calibration import AUDIT_KIND, REVIEW_KIND, read_calibration_ledger
-from athenaeum.decision_framing import STATE_HELD, frame_decision, state_digest_for
+from athenaeum.decision_framing import (
+    STATE_HELD,
+    answerable_as,
+    frame_decision,
+    state_digest_for,
+)
 from athenaeum.decision_presentations import (
     load_presentations,
     save_presentations,
@@ -147,6 +152,7 @@ from athenaeum.rule_proposals import list_pending_rule_proposals
 from athenaeum.schema_amendment_proposals import list_pending_schema_amendment_proposals
 from athenaeum.store_decisions import PERSONAL_STORE_ID, collect_store_decisions
 from athenaeum.tier_movement_proposals import (
+    TIER_MOVEMENT_ITEM_TYPE,
     TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME,
     list_pending_tier_movement_proposals,
 )
@@ -1647,18 +1653,20 @@ def collect_unframed_decisions(
     # Issue athenaeum#2019 (athenaeum#719 Plan step 6): drafted
     # tier-movement and policy-pack-edit proposals, same
     # visible-but-framed posture as dimension-proposal above.
-    decisions += [
-        tier_movement_proposal_to_decision(rec)
-        for rec in list_pending_tier_movement_proposals(
-            store,
-            # A surface's ledger sits at that surface's root, not in the store's own wiki.
-            ledger_path=(
-                None
-                if wiki_arg is store
-                else wiki_root / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
-            ),
-        )
-    ]
+    # athenaeum#4238: listed only once the type has an answer path.
+    if answerable_as(TIER_MOVEMENT_ITEM_TYPE) is not None:
+        decisions += [
+            tier_movement_proposal_to_decision(rec)
+            for rec in list_pending_tier_movement_proposals(
+                store,
+                # A surface's ledger sits at that surface's root, not in the store's own wiki.
+                ledger_path=(
+                    None
+                    if wiki_arg is store
+                    else wiki_root / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
+                ),
+            )
+        ]
     decisions += [
         policy_pack_edit_proposal_to_decision(rec)
         for rec in list_pending_policy_pack_edit_proposals(

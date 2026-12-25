@@ -138,6 +138,10 @@ def test_count_empty(tmp_path: Path) -> None:
     payload = json.loads(out)
     assert payload == {
         "count": 0,
+        "answerable": 0,
+        "unanswerable": 0,
+        "held": 0,
+        "by_type": {},
         "questions": 0,
         "merges": 0,
         "retractions": 0,

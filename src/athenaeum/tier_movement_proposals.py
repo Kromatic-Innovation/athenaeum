@@ -39,12 +39,13 @@ read straight off a :class:`~athenaeum.usage_report.ClaimUsage` plus the
 static action constant; mirrors :mod:`athenaeum.dimension_proposals`'s own
 "fully deterministic" posture.
 
-**Ledger-only; no resolution path in this module.** Same precedent as
-:mod:`athenaeum.dimension_proposals`: this module detects, drafts, and
-appends to ``wiki/_tier_movement_proposals.jsonl``.
-:mod:`athenaeum.decisions` reads that ledger for display,
-:mod:`athenaeum.decision_framing` frames the item, and nothing in this
-module or those two ever mutates a claim's storage state.
+**A report, not a queue item (athenaeum#4238).** Nothing can answer these
+advisories yet, so the drafter writes them to ``wiki/_tier_movement_report.json``,
+a snapshot rewritten on every pass with at most one row per claim. Proposals an
+earlier release appended to ``wiki/_tier_movement_proposals.jsonl`` are marked
+withdrawn by :func:`withdraw_unanswerable_tier_movement_proposals`; while the
+type has no answer path :mod:`athenaeum.decisions` lists none of them. Nothing
+here ever mutates a claim's storage state.
 
 Layering: L4 domain/pipeline module, a peer of
 :mod:`athenaeum.dimension_proposals`. Imports :mod:`athenaeum.usage_report`
@@ -69,6 +70,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
+from athenaeum.decision_framing import answerable_as
 from athenaeum.ledger_records import kind_ids as _kind_ids
 from athenaeum.ledger_records import resolved_ids as _resolved_ids
 from athenaeum.storage import local as _local_storage
@@ -85,10 +87,23 @@ TIER_MOVEMENT_PROPOSALS_LEDGER_VERSION = 1
 #: Sidecar filename under ``wiki_root``, alongside ``_dimension_proposals.jsonl``.
 TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME = "_tier_movement_proposals.jsonl"
 
-#: Record kinds. Only ``proposal`` is ever written by this module.
+#: The report of the latest pass, under ``wiki_root`` (athenaeum#4238).
+TIER_MOVEMENT_REPORT_FILENAME = "_tier_movement_report.json"
+
+#: The queue item type these proposals would be listed as.
+TIER_MOVEMENT_ITEM_TYPE = "tier-movement-proposal"
+
+#: Record kinds. Only ``withdraw`` is still written by this module.
 PROPOSAL_KIND = "proposal"
 APPROVE_KIND = "approve"
 REJECT_KIND = "reject"
+WITHDRAW_KIND = "withdraw"
+
+#: Why a pending proposal is withdrawn.
+WITHDRAW_REASON = (
+    "nothing can answer a tier-movement proposal yet; it is reported in "
+    f"{TIER_MOVEMENT_REPORT_FILENAME} instead"
+)
 
 #: The one action this drafter may ever propose. See module docstring —
 #: NEVER a retired tier-vocabulary token.
@@ -99,9 +114,11 @@ PROPOSED_ACTION_ADVISORY_REVIEW = "advisory-review"
 _RETIRED_TIER_TOKENS: frozenset[str] = frozenset({"hot", "warm", "cold", "refused"})
 
 
-def default_tier_movement_proposals_ledger_path(store: StorageFacade) -> Path:
+def default_tier_movement_proposals_ledger_path(
+    store: StorageFacade, *, location: str | None = None
+) -> Path:
     """Default ledger path: ``<store's wiki>/_tier_movement_proposals.jsonl``."""
-    return store.directory("wiki") / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
+    return store.directory("wiki", location=location) / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
 
 
 def proposal_item_id(usage: ClaimUsage, *, window_days: int) -> str:
@@ -168,10 +185,70 @@ def list_pending_tier_movement_proposals(
 ) -> list[dict[str, Any]]:
     """Drafted tier-movement proposals awaiting ratification."""
     records = read_tier_movement_proposals_ledger(store, ledger_path=ledger_path)
-    resolved = _resolved_ids(records)
+    closed = _resolved_ids(records) | _kind_ids(records, WITHDRAW_KIND)
     return [
-        r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) not in resolved
+        r for r in records if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) not in closed
     ]
+
+
+def withdraw_unanswerable_tier_movement_proposals(
+    *,
+    store: StorageFacade,
+    ledger_path: Path | None = None,
+    location: str | None = None,
+    dry_run: bool = False,
+    now: datetime | None = None,
+) -> int:
+    """Mark every pending proposal withdrawn; return how many (athenaeum#4238).
+
+    One append for the whole batch, one record per id, and nothing on a second
+    pass. Does nothing once the type has an answer path. *dry_run* counts only.
+    """
+    if answerable_as(TIER_MOVEMENT_ITEM_TYPE) is not None:
+        return 0
+    target = (
+        ledger_path
+        if ledger_path is not None
+        else default_tier_movement_proposals_ledger_path(store, location=location)
+    )
+    ids = list(
+        dict.fromkeys(
+            str(r.get("id"))
+            for r in list_pending_tier_movement_proposals(store, ledger_path=target)
+        )
+    )
+    if ids and not dry_run:
+        stamp = now_iso(now)
+        _append_jsonl_line(
+            target,
+            "".join(
+                json.dumps(
+                    {
+                        "v": TIER_MOVEMENT_PROPOSALS_LEDGER_VERSION,
+                        "kind": WITHDRAW_KIND,
+                        "id": item_id,
+                        "created_at": stamp,
+                        "reason": WITHDRAW_REASON,
+                    },
+                    sort_keys=True,
+                )
+                + "\n"
+                for item_id in ids
+            ),
+        )
+    return len(ids)
+
+
+def _reported_claims(wiki_dir: Path) -> set[str]:
+    """Claim ids in the previous report (empty when there is none to read)."""
+    try:
+        raw = storage.read_file(wiki_dir / TIER_MOVEMENT_REPORT_FILENAME)
+        rows = json.loads(raw.decode("utf-8"))["claims"] if raw is not None else []
+        return {str(row["claim_id"]) for row in rows}
+    except (storage.AccessDenied, _local_storage.LocalRefusal, storage.BackendKeyError):
+        raise
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
 
 
 @dataclass(frozen=True)
@@ -265,7 +342,7 @@ def run_tier_movement_proposal_drafting(
     location: str | None = None,
 ) -> TierMovementProposalRunSummary:
     """Detect + draft: usage records crossing the configured threshold ->
-    drafted, ledgered proposals.
+    the report of this pass (athenaeum#4238).
 
     Gated by :func:`athenaeum.config.resolve_tier_movement_proposals_enabled`
     (default OFF, per athenaeum#719's DoD: a self-tuning trigger lands dark
@@ -278,15 +355,16 @@ def run_tier_movement_proposal_drafting(
     window — the ONE sanctioned read of the push-metrics ledgers (see module
     docstring).
 
-    Idempotent per candidate id: a pending or rejected (claim, usage
-    snapshot, window) triple is never re-drafted, mirroring
-    :func:`athenaeum.dimension_proposals.run_dimension_proposal_drafting`.
+    The report is rewritten whole, so a claim has at most one row and a claim
+    that no longer crosses the threshold drops out. ``proposed`` counts claims
+    the previous report did not have, ``skipped_pending`` those it did. A
+    rejected (claim, usage snapshot, window) triple is left out.
 
     *dry_run* (default ``False``): drafts are computed and returned in the
-    summary but NOT appended to the ledger.
+    summary but the report is NOT written.
 
     *location*: the surface whose wiki the run drafts for (``None``: the store's
-    default wiki). A surface keeps its ledger at its own root.
+    default wiki). A surface keeps its ledger and report at its own root.
     """
     wiki_dir = store.directory("wiki", location=location)
     from athenaeum.config import (
@@ -315,13 +393,8 @@ def run_tier_movement_proposal_drafting(
         else wiki_dir / TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME
     )
     records = read_tier_movement_proposals_ledger(store, ledger_path=target)
-    resolved_ids = _resolved_ids(records)
     rejected_ids = _kind_ids(records, REJECT_KIND)
-    pending_ids = {
-        str(r.get("id"))
-        for r in records
-        if r.get("kind") == PROPOSAL_KIND and str(r.get("id")) not in resolved_ids
-    }
+    reported = _reported_claims(wiki_dir)
 
     for usage in usages.values():
         summary.candidates_seen += 1
@@ -329,12 +402,8 @@ def run_tier_movement_proposal_drafting(
             summary.skipped_below_threshold += 1
             continue
 
-        item_id = proposal_item_id(usage, window_days=window_days)
-        if item_id in rejected_ids:
+        if proposal_item_id(usage, window_days=window_days) in rejected_ids:
             summary.skipped_suppressed += 1
-            continue
-        if item_id in pending_ids:
-            summary.skipped_pending += 1
             continue
 
         draft = draft_tier_movement_proposal(
@@ -345,14 +414,19 @@ def run_tier_movement_proposal_drafting(
         )
         summary.drafts.append(draft)
 
-        if dry_run:
-            continue
+        if draft.claim_id in reported:
+            summary.skipped_pending += 1
+        elif not dry_run:
+            summary.proposed += 1
 
-        _append_jsonl_line(
-            target, json.dumps(draft.to_ledger_record(now=now), sort_keys=True) + "\n"
+    if not dry_run:
+        ordered = sorted(summary.drafts, key=lambda d: d.claim_id)
+        rows = [d.to_ledger_record(now=now) for d in ordered]
+        report = {"generated_at": now_iso(now), "claims": rows}
+        storage.dir_view(wiki_dir).files.put(
+            TIER_MOVEMENT_REPORT_FILENAME,
+            (json.dumps(report, indent=1, sort_keys=True) + "\n").encode("utf-8"),
         )
-        pending_ids.add(item_id)
-        summary.proposed += 1
 
     return summary
 
@@ -360,14 +434,19 @@ def run_tier_movement_proposal_drafting(
 __all__ = [
     "TIER_MOVEMENT_PROPOSALS_LEDGER_VERSION",
     "TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME",
+    "TIER_MOVEMENT_REPORT_FILENAME",
+    "TIER_MOVEMENT_ITEM_TYPE",
     "PROPOSAL_KIND",
     "APPROVE_KIND",
     "REJECT_KIND",
+    "WITHDRAW_KIND",
+    "WITHDRAW_REASON",
     "PROPOSED_ACTION_ADVISORY_REVIEW",
     "default_tier_movement_proposals_ledger_path",
     "proposal_item_id",
     "read_tier_movement_proposals_ledger",
     "list_pending_tier_movement_proposals",
+    "withdraw_unanswerable_tier_movement_proposals",
     "TierMovementProposalDraft",
     "draft_tier_movement_proposal",
     "TierMovementProposalRunSummary",

@@ -1855,6 +1855,16 @@ ANSWERABLE_AS: dict[str, str] = {
 }
 
 
+def split_answerable(items: list[dict]) -> tuple[list[dict], list[dict]]:
+    """*items* as ``(answerable, unanswerable)`` by their type (athenaeum#4238)."""
+    answerable: list[dict] = []
+    unanswerable: list[dict] = []
+    for item in items:
+        known = answerable_as(str(item.get("type") or "")) is not None
+        (answerable if known else unanswerable).append(item)
+    return answerable, unanswerable
+
+
 def answerable_as(decision_type: str) -> str | None:
     """The applier's ``decision_type`` for a queue item type, or ``None``.
 
