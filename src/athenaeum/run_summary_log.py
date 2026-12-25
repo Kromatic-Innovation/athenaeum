@@ -973,6 +973,11 @@ REASON_SKIPPED_INTERVAL = "skipped-interval"
 #: leaves it out, so a dry run is never taken for a pass.
 SCAN_STORE_FIELD = "store"
 
+#: Set by a phase that spends model calls (page recompile) on a pass that counts
+#: toward the interval although its ``reason`` is not ``completed``: it ran to
+#: its own per-run budget, or stopped after paying for calls (athenaeum#4159).
+SCAN_SPENT_FIELD = "counts_toward_interval"
+
 
 def last_phase_pass(
     history: "list[dict[str, Any]]", phase: str, *, store: str
@@ -992,7 +997,8 @@ def last_phase_pass(
         entry = phases.get(phase) if isinstance(phases, dict) else None
         if not isinstance(entry, dict):
             continue
-        if entry.get("reason") != "completed" or entry.get(SCAN_STORE_FIELD) != store:
+        done = entry.get("reason") == "completed" or entry.get(SCAN_SPENT_FIELD)
+        if not done or entry.get(SCAN_STORE_FIELD) != store:
             continue
         when: datetime | None = None
         raw_ts = record.get("ts")

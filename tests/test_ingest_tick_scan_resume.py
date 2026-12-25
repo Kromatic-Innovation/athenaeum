@@ -318,6 +318,56 @@ def test_a_dedup_pass_out_of_time_while_embedding_reports_the_deadline(
     assert stop == {"reason": "deadline", "pairs_examined": 0}
 
 
+@pytest.mark.parametrize(
+    ("slow_stage", "embedded_batches"),
+    [("discover_wiki_dedupe_candidates", 0), ("cluster_auto_memory_files", 3)],
+)
+def test_a_dedup_pass_is_cut_between_its_stages(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, slow_stage: str, embedded_batches: int
+) -> None:
+    """The limit passes inside one stage; the pass stops at that stage's end."""
+    monkeypatch.setattr(wiki_dedupe, "_EMBED_BATCH_PAGES", 1)
+    for slug in ("anvils", "bolts", "casks"):
+        _write_page(
+            harness.root / "wiki",
+            f"{slug}.md",
+            uid=slug,
+            name=slug.title(),
+            type_="concept",
+            body=f"How {slug} are made, at some length.",
+        )
+    real_stage = getattr(wiki_dedupe, slow_stage)
+
+    def _slow(*args: Any, **kwargs: Any) -> Any:
+        result = real_stage(*args, **kwargs)
+        harness.clock.now += 1000.0
+        return result
+
+    monkeypatch.setattr(wiki_dedupe, slow_stage, _slow)
+    split_calls: list[int] = []
+    real_split = wiki_dedupe._split_rejected_pairs
+    monkeypatch.setattr(
+        wiki_dedupe,
+        "_split_rejected_pairs",
+        lambda *a, **k: split_calls.append(1) or real_split(*a, **k),
+    )
+    embedded: list[int] = []
+    stop: dict[str, Any] = {}
+
+    decided = propose_wiki_page_merges(
+        _wiki_store(harness.root / "wiki"),
+        dry_run=True,
+        embedding_provider=lambda chunks: embedded.append(1) or [[1.0, 0.0] for _ in chunks],
+        deadline=500.0,
+        out_stop=stop,
+    )
+
+    assert decided == []
+    assert len(embedded) == embedded_batches
+    assert split_calls == [], "nothing after the stage that ran out of time"
+    assert stop == {"reason": "deadline", "pairs_examined": 0}
+
+
 # ---------------------------------------------------------------------------
 # S8: a tick whose scans are not due compiles until near its deadline
 # ---------------------------------------------------------------------------

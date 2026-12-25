@@ -462,9 +462,11 @@ wb16-search-index,tests/test_index_separable_by_surface.py
 wb16-search-index,tests/test_indexed_surfaces.py
 wb14-intake,tests/test_inferred_provenance_stamping.py
 wb03-pii-attribution,tests/test_ingest_answers_pass_4184.py
+wl1-wl3-librarian,tests/test_ingest_policy_4159.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
 wb11-fold-repair,tests/test_ingest_tick_compiles_first.py
 wb10-merge-dedupe,tests/test_ingest_tick_scan_resume.py
+wl1-wl3-librarian,tests/test_ingest_waiting_4159.py
 wa1-config,tests/test_init.py
 wa1-config,tests/test_init_destination_and_hooks_notice.py
 wa1-config,tests/test_init_templates.py
@@ -588,6 +590,7 @@ wb12-page-recompile,tests/test_page_recompile_never_merge.py
 wb12-page-recompile,tests/test_page_recompile_nightly.py
 wb12-page-recompile,tests/test_page_recompile_plan.py
 wb12-page-recompile,tests/test_page_recompile_shared_content.py
+wb12-page-recompile,tests/test_page_recompile_tick_4159.py
 wb12-page-recompile,tests/test_page_recompile_undo.py
 wb13-page-structure,tests/test_page_relations.py
 wb06-answers,tests/test_page_size_gate.py

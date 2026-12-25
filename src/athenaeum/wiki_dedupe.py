@@ -872,8 +872,14 @@ def find_wiki_page_clusters(
 ) -> list[Cluster]:
     """Cluster eligible wiki pages; returns only clusters of size >= 2.
 
-    *should_stop* is handed to the embedding step, which raises
-    :class:`WikiDedupOutOfTime` when it returns true between batches.
+    *should_stop* is asked between the stages of this function (after the
+    candidates are read, after they are embedded, after they are clustered)
+    and, inside the embedding stage, between batches. When it returns true
+    the pass raises :class:`WikiDedupOutOfTime`, so the time spent past a
+    limit is at most one stage: reading the candidates, one embedding batch,
+    or the clustering. A candidate set no larger than one embedding batch is
+    never cut here: its work before the pair loop is small, and the pass
+    still reports its pair count.
 
     *out_embeddings* (issue athenaeum#2080, optional out-param in the style of
     :func:`athenaeum.clusters.cluster_auto_memory_files`'s
@@ -901,6 +907,11 @@ def find_wiki_page_clusters(
     if len(files) < 2:
         return []
 
+    def _between_stages(done: str) -> None:
+        if len(files) > _EMBED_BATCH_PAGES and should_stop is not None and should_stop():
+            raise WikiDedupOutOfTime(f"{done}, {len(files)} candidate page(s)")
+
+    _between_stages("candidates read")
     page_keys: dict[str, str] = {}
     embeddings, embedder_sources = _resolve_wiki_embeddings(
         files,
@@ -911,6 +922,7 @@ def find_wiki_page_clusters(
     )
     if out_embeddings is not None:
         out_embeddings.update(embeddings)
+    _between_stages("candidates embedded")
     # Issue athenaeum#3399: compare only the pairs a changed page is part of. Real
     # embeddings only -- hashing-trick vectors are never cached, so neither are
     # the pairs they produced.
@@ -928,6 +940,7 @@ def find_wiki_page_clusters(
     )
     if reuse is not None and cache_dir is not None:
         _store_pair_reuse(cache_dir, scope, page_keys, threshold, reuse.result_edges)
+    _between_stages("candidates clustered")
     clusters = _split_rejected_pairs(clusters, files, store, config=config, location=location)
     return [c for c in clusters if len(c.member_paths) >= 2]
 
