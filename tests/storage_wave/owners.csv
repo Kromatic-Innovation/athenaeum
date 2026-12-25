@@ -688,7 +688,6 @@ wb05-mcp-memory,tests/test_recall_with_pii.py
 wl1-wl3-librarian,tests/test_receipt_anchoring.py
 wb08-corrections,tests/test_receipt_sealers.py
 wb04-pending-merges,tests/test_recompare.py
-wb04-pending-merges,tests/test_recompare_yaml_dates.py
 wb15-raw-recovery,tests/test_reconcile.py
 wb04-pending-merges,tests/test_record_merge.py
 wb02-pii,tests/test_record_placement.py

@@ -165,7 +165,6 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -616,23 +615,12 @@ def _coord_snapshot(registry: DimensionRegistry, meta: dict[str, Any]) -> dict[s
     """This side's own raw coordinate on every separator dimension -- the
     per-side basis snapshot :func:`record_comparison` writes into
     ``Basis.coords`` (mirrors :func:`athenaeum.verdicts.select_stale_for_changed_page`'s
-    expectation of a per-side, per-pair coordinate value to diff against).
-
-    The ledger is JSON, and an unquoted ``valid_from: 2026-01-01`` parses to
-    a ``date``, so dates are written as their ISO strings."""
+    expectation of a per-side, per-pair coordinate value to diff against)."""
     return {
-        dimension.name: _json_safe_dates(coordinate_value(dimension, meta))
+        dimension.name: coordinate_value(dimension, meta)
         for dimension in registry
         if dimension.separates
     }
-
-
-def _json_safe_dates(value: Any) -> Any:
-    if isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, dict):
-        return {key: _json_safe_dates(item) for key, item in value.items()}
-    return value
 
 
 # ---------------------------------------------------------------------------
