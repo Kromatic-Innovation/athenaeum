@@ -186,12 +186,12 @@ def _session_start_output(text: str) -> str:
     )
 
 
-def _read_stdin_json() -> dict[str, Any]:
+def _read_stdin_json(limit: int = -1) -> dict[str, Any]:
     """The hook's stdin payload, or ``{}`` when there is none or it is not JSON."""
     try:
         if sys.stdin is None or sys.stdin.isatty():
             return {}
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(sys.stdin.read(limit) or "{}")
     except (OSError, ValueError):
         return {}
     return payload if isinstance(payload, dict) else {}
@@ -740,6 +740,64 @@ def raw_path_refusal() -> str | None:
     return raw_root_refusal("`rebuild` KNOWLEDGE_RAW_PATH", Path(raw), _knowledge_root())
 
 
+#: Seconds session start waits for the decision log's lock, and for its own stdin.
+_NOTICE_WAIT_SEC = 1
+#: The most of a hook payload session start reads.
+_PAYLOAD_LIMIT = 1 << 20
+
+
+def _starts_a_session() -> bool:
+    """Whether this SessionStart is a new session: not a resume, a compaction or a clear.
+
+    A payload that does not arrive in time counts as a new session.
+    """
+    from athenaeum.claude_code_adapter import _HookTimeoutExceeded, _run_within_timeout
+
+    try:
+        payload = _run_within_timeout(_NOTICE_WAIT_SEC, _read_stdin_json, _PAYLOAD_LIMIT)
+    except _HookTimeoutExceeded:
+        return True
+    return payload.get("source") not in ("resume", "compact", "clear")
+
+
+def access_log_warning() -> str:
+    """Why the access decision log needs attention, or ``""``.
+
+    A hook's stderr is discarded, so the warning the log raises there never reaches
+    the session. Reads the head record and the rows after it, not the whole chain,
+    and never raises: a session starts whatever the log is like. The status takes the
+    log's lock, so it waits a second for it and says nothing when another process still
+    holds it.
+    """
+    try:
+        from athenaeum.access import log_status
+        from athenaeum.claude_code_adapter import _HookTimeoutExceeded, _run_within_timeout
+
+        cache_dir = _cache_dir()
+        try:
+            status = _run_within_timeout(_NOTICE_WAIT_SEC, log_status, cache_dir=cache_dir)
+        except _HookTimeoutExceeded:
+            return ""
+        if status.state == "sealed":
+            led = local.ledger("access_decision_log", cache_dir=cache_dir, key="main")
+            # ``size`` first: a log that was never written is not created here.
+            if not led.size() or led.ensure_writable():
+                return ""
+            problem = "cannot be written"
+        elif status.state == "unsealed":
+            problem = "is unsealed"
+        elif status.state == "broken":
+            problem = "is not recording"
+        else:  # busy: another process holds the lock
+            return ""
+    except Exception:  # noqa: BLE001 -- a notice must never stop a session
+        return ""
+    return (
+        f"athenaeum: the access decision log {problem}. Your local work goes on; run "
+        "`athenaeum access log verify` to see what is wrong."
+    )
+
+
 def cmd_index_check(_args: argparse.Namespace) -> int:
     warning = memory_link_warning()
     try:
@@ -747,7 +805,13 @@ def cmd_index_check(_args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 -- skip, say why on stdout, exit 0
         print(_store_failure("index check", exc, warning))
         return 0
-    if warning:
+    notice = access_log_warning()
+    # SessionStart also fires on resume, compaction and clear: once is enough.
+    if notice and _starts_a_session():
+        from athenaeum.claude_code_adapter import store_failure_output
+
+        print(store_failure_output(notice, warning or None, "SessionStart"))
+    elif warning:
         print(_session_start_output(warning))
     report = drift_report(store)
     if report:

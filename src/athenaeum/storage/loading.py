@@ -40,6 +40,7 @@ from athenaeum.models import (
     underscore_segment_excluded,
 )
 from athenaeum.storage import paths
+from athenaeum.storage.wiki_dir import scan_checks
 
 __all__ = [
     "PageLocator",
@@ -150,8 +151,12 @@ def _read_page_records(
     locator: "PageLocator", reader: ContentReader
 ) -> "Iterator[tuple[Path, PageIndexRecord]]":
     """Yield ``(path, record)`` for every page *locator* visits that the index keeps."""
+    once: dict[Any, Any] = {}  # building an index is one scan of the pages
     for _key, fpath in locator.iter_pages():
-        parsed = EntityIndex.read_page_record(fpath, reader=reader, keys=EntityIndex._INDEX_KEYS)
+        with scan_checks(once):
+            parsed = EntityIndex.read_page_record(
+                fpath, reader=reader, keys=EntityIndex._INDEX_KEYS
+            )
         if parsed is None:
             continue
         yield fpath, parsed[0]

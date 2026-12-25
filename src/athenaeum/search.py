@@ -105,6 +105,7 @@ from athenaeum.storage import (
     open_store,
     page_embedding_disabled,
     page_is_embedded,
+    scan_checks,
 )
 
 # ---------------------------------------------------------------------------
@@ -3745,6 +3746,7 @@ class KeywordBackend:
         scored: list[tuple[float, str, str]] = []
         wiki_dir_view = dir_view(wiki_dir)
         wiki_pages = wiki_dir_view.pages
+        once: dict[Any, Any] = {}  # scoring every page is one scan; a hit is read again
         for rel_path in _md_relpaths(wiki_dir_view):
             # Issue athenaeum#898: directory-segment-aware exclusion (not just
             # md_file.name) — see _wiki_relpath_excluded's docstring for why
@@ -3755,7 +3757,8 @@ class KeywordBackend:
             if rel in excluded:
                 continue
             try:
-                raw = wiki_pages.read(rel)
+                with scan_checks(once):
+                    raw = wiki_pages.read(rel)
                 if raw is None:
                     continue
                 text = raw.decode("utf-8")

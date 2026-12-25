@@ -64,8 +64,19 @@ access:
       "on": [main]
 ```
 
-And this to `principals.yaml` in the knowledge directory, with the issuer and subject
-of your own sign-in:
+If the knowledge directory is a git repository, add `principals.yaml` to its
+`.gitignore` **before** you create the file. The librarian's snapshot commits
+everything git does not ignore, so otherwise your sign-in identity goes into the
+history, and from there to wherever the repository is pushed. Ignoring a file
+that is already committed does not remove it: `git rm --cached principals.yaml`
+stops tracking it, and the earlier commits still hold it.
+
+```sh
+echo principals.yaml >> .gitignore
+```
+
+Then add this to `principals.yaml` in the knowledge directory, with the issuer and
+subject of your own sign-in:
 
 <!-- recipe:single-owner-principals -->
 ```yaml
@@ -76,6 +87,11 @@ people:
     identities:
       - {iss: "https://idp.example.org/", sub: "auth0|example-subject"}
 ```
+
+`iss` must be exactly the `iss` value in your issuer's tokens, character for
+character, trailing slash included. `https://idp.example.org` and
+`https://idp.example.org/` are two different issuers, and with the wrong one your
+sign-in is refused as one the registry does not list.
 
 What it says:
 
@@ -110,6 +126,11 @@ note does; `explicit_request`, which exempts a note from your `never` capture
 rules, is ignored. Both need `compile`. This recipe does not give the remote
 sign-in `compile`, on purpose: `compile` lets a caller change pages.
 
+For the same reason `raise_decision` and `set_capture_rule` are refused to the
+remote sign-in under this recipe, although `serve --profile remote` registers
+them. Both write into the wiki (a new pending question, a rule proposal), and
+that needs `compile`; `propose` alone is not enough.
+
 ### If you want the remote sign-in to be you
 
 Set `operator:` in the policy to the registry id, written either way:
@@ -135,8 +156,9 @@ still the only user:
 - **Your own batch reads are counted, not listed.** The reads the command line, a
   scheduled job and the nightly run make for themselves are written as a count per
   location and operation. Your remote sign-in, hooks, a local MCP client, every
-  refusal and every write get a row each. To have a row for each of your own
-  reads too, set `access_ledgers: {own_reads: rows}`, or write
+  refusal and every write get a row each. A look through many pages or records
+  to find the ones to answer with is one row, and each one returned has its own.
+  To have rows for your own reads too, in place of counts, set `access_ledgers: {own_reads: rows}`, or write
   `audit_reads: true` on a store.
 - **Your own local work does not depend on that log.** If a row cannot be written,
   the owner working from this machine keeps the answer and a warning says so

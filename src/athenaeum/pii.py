@@ -205,6 +205,7 @@ from athenaeum.storage import (
     inside_git_repository,
     load_entity_index,
     route_for,
+    scan_checks,
     surface_read_permitted,
     target_root,
     vault_for_path,
@@ -3071,8 +3072,10 @@ class ExcludedRecordIndex:
         # the index, say) cannot trigger a second scan mid-load.
         self._loaded = True
         began = time.monotonic(), time.process_time()
+        once: dict[Any, Any] = {}
         for path in iter_contact_records(self.contacts_root):
-            self._index_record(path)
+            with scan_checks(once):
+                self._index_record(path)
         self._warn_collisions()
         wall = time.monotonic() - began[0]
         if wall >= 1.0:
@@ -3102,7 +3105,7 @@ class ExcludedRecordIndex:
     def _record_keys(meta: dict[str, Any]) -> list[tuple[bool, str]]:
         """``(is_uid_key, key)`` for every key a record with *meta* is indexed under."""
         keys: list[tuple[bool, str]] = []
-        uid = str(meta.get("uid", "")).strip()
+        uid = _normalize_frontmatter_uid(meta.get("uid"))
         if uid:
             keys.append((True, uid))
         for identifier in identifiers_on_record(meta):
@@ -5758,12 +5761,14 @@ def resolve_contact_record_for_uid(contacts_root: Path, uid: str) -> Path | None
     # per-vault gate decides which values a request principal receives.
     with internal_listing():
         records = iter_contact_records(contacts_root)
+    once: dict[Any, Any] = {}
+    matches = []
     with internal_listing():
-        matches = [
-            path
-            for path in records
-            if _normalize_frontmatter_uid(read_bounce_record(path).get("uid")) == wanted
-        ]
+        for path in records:
+            with scan_checks(once):
+                meta = read_bounce_record(path)
+            if _normalize_frontmatter_uid(meta.get("uid")) == wanted:
+                matches.append(path)
     if not matches:
         return None
     if len(matches) > 1:
@@ -5844,8 +5849,11 @@ def build_contact_record_uid_index(contacts_root: Path) -> dict[str, Path]:
     """
     index: dict[str, Path] = {}
     duplicates: dict[str, int] = {}
+    once: dict[Any, Any] = {}
     for path in iter_contact_records(contacts_root):
-        uid = _normalize_frontmatter_uid(read_bounce_record(path).get("uid"))
+        with scan_checks(once):
+            meta = read_bounce_record(path)
+        uid = _normalize_frontmatter_uid(meta.get("uid"))
         if not uid:
             continue
         if uid in index:
@@ -6984,9 +6992,17 @@ def read_entity(
         from athenaeum.storage import require_declared_for_sensitive_read
 
         require_declared_for_sensitive_read(config)
+    record_path = None
+    stale = False
     if excluded_index is not None:
-        record_path = excluded_index.by_uid(uid)
-    else:
+        # athenaeum#4229: the index is a cache; the record it names is read again and
+        # its uid compared, and a candidate that carries another uid sends the read
+        # to the records themselves.
+        record_path = _indexed_record_for_uid(excluded_index, uid)
+        if record_path is None and _normalize_frontmatter_uid(uid):
+            with internal_listing():  # whether the index named any record at all
+                stale = bool(excluded_index.all_by_uid(_normalize_frontmatter_uid(uid)))
+    if excluded_index is None or stale:
         contacts_root = storage.records_root_for_read(
             store, config, surface_class=surface_class
         )
