@@ -1458,6 +1458,130 @@ def check_interval_schedule_state(
     )
 
 
+#: A unit file larger than this is not a unit `doctor` reads.
+_UNIT_MAX_BYTES = 256 * 1024
+
+
+def _unit_command(kind: str, data: bytes) -> list[str]:
+    """The command a unit file starts, as an argument list; empty when it cannot be read."""
+    import plistlib
+    import shlex
+
+    if kind == "service_units_launchd":
+        try:
+            args = plistlib.loads(data).get("ProgramArguments")
+        except Exception:  # noqa: BLE001 - any unreadable plist is simply not judged
+            return []
+        return [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        if line.strip().startswith("ExecStart="):
+            try:
+                return shlex.split(line.strip()[len("ExecStart=") :].lstrip("-@:+!"))
+            except ValueError:
+                return []
+    return []
+
+
+def _athenaeum_arguments(command: list[str]) -> list[str] | None:
+    """The arguments *command* passes to athenaeum, or ``None`` when it starts something else.
+
+    Only a unit whose own program is the ``athenaeum`` executable, or a Python
+    interpreter run as ``-m athenaeum``, is recognised. A unit that reaches
+    athenaeum through a shell or a wrapper script is not judged.
+    """
+    if not command:
+        return None
+    program = command[0].rpartition("/")[2]
+    if program == "athenaeum":
+        return command[1:]
+    if program.startswith("python") and command[1:3] == ["-m", "athenaeum"]:
+        return command[3:]
+    return None
+
+
+def _unaccepted_flags(arguments: list[str]) -> list[str]:
+    """The ``--flags`` in *arguments* that the current command line does not accept."""
+    import argparse
+
+    from athenaeum.cli import build_parser
+
+    parser: argparse.ArgumentParser = build_parser()
+    accepted: set[str] = set(parser._option_string_actions)
+    for token in arguments:
+        if token.startswith("-"):
+            continue
+        choices = next(
+            (
+                action.choices
+                for action in parser._actions
+                if isinstance(action, argparse._SubParsersAction)
+            ),
+            None,
+        )
+        if not choices or token not in choices:
+            break
+        parser = choices[token]
+        accepted |= set(parser._option_string_actions)
+    unknown: list[str] = []
+    for token in arguments:
+        if token == "--":
+            break
+        flag = token.partition("=")[0]
+        if not flag.startswith("--") or flag in unknown:
+            continue
+        # argparse also takes an unambiguous prefix of a flag; never report one.
+        if not any(option.startswith(flag) for option in accepted):
+            unknown.append(flag)
+    return unknown
+
+
+def check_service_unit_flags(*, home: Path | None = None) -> CheckResult:
+    """FAIL when a service unit starts athenaeum with a flag the command line no longer takes.
+
+    Such a unit exits as soon as its service manager starts it, and is started
+    again, for as long as nobody looks at its log. The units read are the
+    launchd agents and systemd user units in the user's own directories whose
+    program is athenaeum itself (:func:`_athenaeum_arguments`); nothing is
+    written, and a unit that cannot be read is skipped.
+    """
+    judged = 0
+    problems: list[str] = []
+    for kind, pattern in (
+        ("service_units_launchd", "*.plist"),
+        ("service_units_systemd", "*.service"),
+    ):
+        folder = local.host_dir(kind, home=home)
+        for name in folder.list(pattern):
+            try:
+                data = folder.file(name).read(_UNIT_MAX_BYTES)
+            except OSError:
+                continue
+            arguments = _athenaeum_arguments(_unit_command(kind, data or b""))
+            if arguments is None:
+                continue
+            judged += 1
+            unknown = _unaccepted_flags(arguments)
+            if unknown:
+                problems.append(f"{name} passes {', '.join(unknown)}")
+    if problems:
+        return CheckResult(
+            name="service_unit_flags",
+            status="fail",
+            detail=(
+                "a service unit starts athenaeum with a flag this version does not "
+                "accept, so it exits every time it is started: "
+                + "; ".join(problems)
+                + ". Remove the flag from the unit and reload it; "
+                "docs/guides/upgrading.md lists what replaced each removed flag"
+            ),
+        )
+    return CheckResult(
+        name="service_unit_flags",
+        status="ok",
+        detail=f"{judged} unit(s) start athenaeum; none passes a flag it does not accept",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Orchestration + rendering.
 # ---------------------------------------------------------------------------
@@ -2163,6 +2287,7 @@ def run_checks(
         check_last_compile(resolved_cache_dir),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
+        check_service_unit_flags(home=home),
         check_page_relations(store),
         check_merge_rejected_with_targets(store),
         check_removed_config_keys(config),

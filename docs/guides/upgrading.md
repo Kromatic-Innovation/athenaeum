@@ -253,6 +253,22 @@ step. Then apply again.
   `storage.git.hooks_and_signing: true`; see
   [Git hooks and commit signing](git-hooks-and-signing.md).
 
+## I want to know that a service unit still passes a flag that was removed
+
+A unit that starts `athenaeum` with a flag this version no longer accepts exits
+as soon as it is started, and its service manager starts it again, for as long
+as nobody reads its log. `athenaeum doctor` reports it:
+
+- `[FAIL] service_unit_flags` (exit `1`): names each unit and the flags it
+  passes that the command line does not accept. Remove the flag from the unit
+  (this guide says what replaced each removed flag) and reload the unit.
+- `[OK] service_unit_flags`: says how many units start athenaeum.
+
+It reads the launchd agents in `~/Library/LaunchAgents` and the systemd user
+units in `~/.config/systemd/user`, and judges only a unit whose own program is
+`athenaeum` (or `python -m athenaeum`). A unit that reaches athenaeum through a
+shell or a wrapper script, and a unit installed system-wide, is not read.
+
 ## I want to check my config for removed or unknown keys before an upgrade takes over
 
 Run `athenaeum doctor` after upgrading and before the next nightly run.

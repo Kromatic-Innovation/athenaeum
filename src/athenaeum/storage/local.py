@@ -892,6 +892,24 @@ register_kind(
     anchor="xdg_config",
     apis=("host_file_read",),
 )
+# The user's own service-unit folders, read only: `doctor` looks for a unit that starts
+# athenaeum with a flag the command line no longer takes.
+register_kind(
+    "service_units_launchd",
+    private=False,
+    relpath="Library/LaunchAgents",
+    shape="dir",
+    anchor="home",
+    apis=("host_dir_read",),
+)
+register_kind(
+    "service_units_systemd",
+    private=False,
+    relpath=".config/systemd/user",
+    shape="dir",
+    anchor="home",
+    apis=("host_dir_read",),
+)
 # The Claude Code tree, read only.
 register_kind(
     "claude_projects",
