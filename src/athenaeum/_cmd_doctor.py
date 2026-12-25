@@ -77,6 +77,17 @@ def add_doctor_subparser(subparsers: argparse._SubParsersAction) -> None:
     doctor_parser.set_defaults(func=cmd_doctor)
 
 
+def _wants_git_history(config: dict[str, Any]) -> bool:
+    """Whether *config* asks for git history; an invalid setting does not."""
+    from athenaeum.storage import StorageConfigError
+    from athenaeum.storage_settings import resolve_storage_history
+
+    try:
+        return resolve_storage_history(config) == "git"
+    except StorageConfigError:
+        return False
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     from athenaeum import doctor, storage
     from athenaeum.storage import local
@@ -98,7 +109,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         # A git-history root with no repository is the common cause; name its fix.
         if (
             config is not None
-            and (config.get("storage") or {}).get("history", "git") == "git"
+            and _wants_git_history(config)
             and not storage.has_repository(knowledge_root)
         ):
             options["fix"] = (

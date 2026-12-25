@@ -34,6 +34,7 @@ from athenaeum.pending_merges import (
 from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.unfold import unfold_page
 from tests.conftest import init_git_repo
+from tests.store_support import queue_store
 
 BODY_A = "THE-BODY-OF-PAGE-A unique prose that only page a holds.\n"
 BODY_B = "THE-BODY-OF-PAGE-B unique prose that only page b holds.\n"
@@ -348,7 +349,9 @@ def _legacy(tmp_path: Path, *, open_store: bool = True) -> tuple[Any, Path, Path
         "embedded: false\n---\nLEGACY-TOMBSTONE-BODY\n",
         encoding="utf-8",
     )
-    merges, _ = _proposal(store, wiki, "LEGACY-DRAFT-BODY\n")
+    merges, _ = _proposal(
+        store or queue_store(wiki / "_pending_merges.md"), wiki, "LEGACY-DRAFT-BODY\n"
+    )
     block = parse_pending_merges(merges)[0].raw_block
     (wiki / "_pending_merges_archive.md").write_text(
         "# Archived Merges\n\n" + block + "\n\n**Decision**: approve\n**Archived**: 2026-01-01\n",
