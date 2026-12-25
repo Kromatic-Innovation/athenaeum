@@ -1,0 +1,929 @@
+# SPDX-License-Identifier: Apache-2.0
+"""athenaeum#4190: existing page names are embedded once, not for every new name.
+
+The embedder is a counting stub; no real model is loaded.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from collections import Counter
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from athenaeum import search, storage
+from athenaeum.entity_resolution import (
+    Ambiguous,
+    Match,
+    NoMatch,
+    SubjectPage,
+    _cosine,
+    _near_threshold,
+    resolve_same_subject,
+)
+from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, EXIT_LIBRARIAN_REFUSAL, run
+from athenaeum.models import ClassifiedEntity
+from athenaeum.name_embeddings import KIND, NameCheckStopped, NameVectorCache
+from athenaeum.request_context import RequestContext
+from athenaeum.storage import local
+from athenaeum.tiers import (
+    CreateNameAmbiguousError,
+    CreateNameCollisionError,
+    validate_create_name,
+)
+from tests.store_support import wiki_index
+
+EXISTING = ["Alpha Person", "Beta Person", "Gamma Person"]
+
+
+def _vector(text: str) -> list[float]:
+    """A deterministic vector per text; unrelated texts score near zero."""
+    digest = hashlib.sha256(text.encode()).digest()
+    return [(b - 127.5) / 100 for b in digest]
+
+
+def _lists(vectors: Any) -> list[list[float]]:
+    """The cache answers with float arrays; compare their values."""
+    return [list(v) for v in vectors]
+
+
+class Embedder:
+    """Counts every text embedded; *same* maps a text onto another's vector."""
+
+    def __init__(self, same: dict[str, str] | None = None) -> None:
+        self.seen: Counter[str] = Counter()
+        self.same = same or {}
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        self.seen.update(texts)
+        return [_vector(self.same.get(t, t)) for t in texts]
+
+
+def _stored(
+    cache_dir: Path, *, embedder_id: str | None = "stub-1", **kwargs: Any
+) -> NameVectorCache:
+    return NameVectorCache(
+        connect=partial(local.sqlite, KIND, cache_dir=cache_dir, busy_timeout_ms=200),
+        set_aside=partial(local.sqlite_set_aside, KIND, cache_dir=cache_dir),
+        embedder_id=embedder_id,
+        **kwargs,
+    )
+
+
+def _query(cache_dir: Path, sql: str) -> list[Any]:
+    conn = sqlite3.connect(cache_dir / "name-embeddings.sqlite")
+    try:
+        with conn:
+            return conn.execute(sql).fetchall()
+    finally:
+        conn.close()
+
+
+def _rows(cache_dir: Path) -> int:
+    return _query(cache_dir, "SELECT COUNT(*) FROM name_vec")[0][0]
+
+
+def _write_page(wiki: Path, uid: str, name: str) -> None:
+    wiki.mkdir(parents=True, exist_ok=True)
+    (wiki / f"{uid}.md").write_text(
+        f"---\nuid: {uid}\nname: {name}\ntype: person\n---\n\nBody.\n", encoding="utf-8"
+    )
+
+
+def _wiki(tmp_path: Path, names: list[str] = EXISTING) -> Path:
+    wiki = tmp_path / "wiki"
+    for i, name in enumerate(names):
+        _write_page(wiki, f"uid{i:05d}", name)
+    return wiki
+
+
+def _client(reply: str = "NO_MATCH") -> MagicMock:
+    client = MagicMock()
+    response = MagicMock()
+    response.content = [MagicMock(text=reply)]
+    client.messages.create.return_value = response
+    return client
+
+
+def _check(index: Any, name: str, client: Any) -> str:
+    try:
+        validate_create_name(name, {}, index=index, entity_type="person", client=client)
+    except CreateNameCollisionError as exc:
+        return f"match {exc.existing_uid}"
+    except CreateNameAmbiguousError as exc:
+        return f"ambiguous {sorted(exc.candidate_uids)}"
+    return "no_match"
+
+
+@pytest.fixture
+def embed(monkeypatch: pytest.MonkeyPatch) -> Embedder:
+    stub = Embedder()
+    monkeypatch.setattr("athenaeum.entity_resolution.embed_texts", stub)
+    return stub
+
+
+class TestOncePerRun:
+    def test_two_new_names_embed_each_existing_name_once(
+        self, tmp_path: Path, content_reader, embed: Embedder
+    ) -> None:
+        index = wiki_index(_wiki(tmp_path), reader=content_reader)
+        _check(index, "Delta Person", _client())
+        _check(index, "Epsilon Person", _client())
+        assert {n: embed.seen[n.casefold()] for n in EXISTING} == dict.fromkeys(EXISTING, 1)
+        # N names against P pages: N + P embeddings.
+        assert sum(embed.seen.values()) == 2 + len(EXISTING)
+
+    def test_an_added_page_is_embedded_on_the_next_check(
+        self, tmp_path: Path, content_reader, embed: Embedder
+    ) -> None:
+        wiki = _wiki(tmp_path)
+        cache_dir = tmp_path / "cache"
+        index = wiki_index(wiki, reader=content_reader)
+        index.name_vectors = _stored(cache_dir)
+        _check(index, "Delta Person", _client())
+        _write_page(wiki, "uid00099", "Zeta Person")
+        _write_page(wiki, "uid00000", "Alpha Renamed")
+        embed.seen.clear()
+
+        later = wiki_index(wiki, reader=content_reader)
+        later.name_vectors = _stored(cache_dir)
+        _check(later, "Delta Person", _client())
+
+        assert embed.seen == Counter(["zeta person", "alpha renamed"])
+
+    def test_a_different_embedder_reuses_nothing(self) -> None:
+        cache = NameVectorCache()
+        first, second = Embedder(), Embedder()
+        cache.embedder(first)(["a"])
+        cache.embedder(second)(["a"])
+        assert second.seen["a"] == 1
+
+    def test_no_vectors_is_not_remembered(self) -> None:
+        cache = NameVectorCache()
+        answers: list[Any] = [None, [[1.0]]]
+
+        def flaky(texts: list[str]) -> Any:
+            return answers.pop(0)
+
+        cached = cache.embedder(flaky)
+        assert cached(["a"]) is None
+        assert _lists(cached(["a"])) == [[1.0]]
+
+
+class TestStored:
+    def test_a_second_run_embeds_nothing_again(self, tmp_path: Path) -> None:
+        texts = ["a", "b", "c"]
+        first = _stored(tmp_path).embedder(Embedder())(texts)
+        again = Embedder()
+        assert _stored(tmp_path).embedder(again)(texts) == first
+        assert not again.seen
+
+    def test_an_embedder_change_discards_the_stored_vectors(self, tmp_path: Path) -> None:
+        _stored(tmp_path).embedder(Embedder())(["a", "b"])
+        changed = Embedder()
+        _stored(tmp_path, embedder_id="stub-2").embedder(changed)(["a"])
+        assert changed.seen == Counter(["a"])
+        assert _rows(tmp_path) == 1
+
+    def test_four_byte_model_output_is_stored_in_four_bytes(self, tmp_path: Path) -> None:
+        def model(texts: list[str]) -> list[list[float]]:
+            return [[0.5, 0.25] for _ in texts]
+
+        _stored(tmp_path).embedder(model)(["a"])
+        conn = sqlite3.connect(tmp_path / "name-embeddings.sqlite")
+        try:
+            assert conn.execute("SELECT length(vec) FROM name_vec").fetchone() == (8,)
+        finally:
+            conn.close()
+        assert _lists(_stored(tmp_path).embedder(model)(["a"])) == [[0.5, 0.25]]
+
+    def test_a_substituted_default_embedder_is_never_stored(self, tmp_path: Path) -> None:
+        _stored(tmp_path, embedder_id=None).embedder(Embedder())(["a"])
+        assert not (tmp_path / "name-embeddings.sqlite").exists()
+
+    def test_a_damaged_file_is_rebuilt(self, tmp_path: Path) -> None:
+        path = tmp_path / "name-embeddings.sqlite"
+        path.write_bytes(b"this is not a database" * 100)
+        assert _lists(_stored(tmp_path).embedder(Embedder())(["a"])) == [_vector("a")]
+        assert _rows(tmp_path) == 1
+
+    def test_a_truncated_vector_is_embedded_again(self, tmp_path: Path) -> None:
+        _stored(tmp_path).embedder(Embedder())(["a"])
+        conn = sqlite3.connect(tmp_path / "name-embeddings.sqlite")
+        conn.execute("UPDATE name_vec SET vec = substr(vec, 1, 9)")
+        conn.commit()
+        conn.close()
+        again = Embedder()
+        assert _lists(_stored(tmp_path).embedder(again)(["a"])) == [_vector("a")]
+        assert again.seen["a"] == 1
+
+    def test_a_locked_file_does_not_fail_the_check(self, tmp_path: Path) -> None:
+        _stored(tmp_path).embedder(Embedder())(["a"])
+        holder = sqlite3.connect(tmp_path / "name-embeddings.sqlite")
+        holder.execute("BEGIN EXCLUSIVE")
+        try:
+            got = _stored(tmp_path).embedder(Embedder())(["a", "b"])
+        finally:
+            holder.close()
+        assert _lists(got) == [_vector("a"), _vector("b")]
+        assert _rows(tmp_path) == 1
+
+    def test_two_writers_at_once(self, tmp_path: Path) -> None:
+        texts = [f"name {i}" for i in range(1200)]
+        results: list[Any] = []
+
+        def write() -> None:
+            results.append(_lists(_stored(tmp_path).embedder(Embedder())(texts)))
+
+        threads = [threading.Thread(target=write) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert results == [[_vector(t) for t in texts]] * 2
+        assert _rows(tmp_path) == len(texts)
+
+    def test_the_size_bound_drops_old_rows_and_keeps_current_ones(self, tmp_path: Path) -> None:
+        _stored(tmp_path).embedder(Embedder())(["old 1", "old 2", "kept"])
+        conn = sqlite3.connect(tmp_path / "name-embeddings.sqlite")
+        conn.execute("UPDATE name_vec SET used = 0")
+        conn.commit()
+        conn.close()
+        later = _stored(tmp_path, max_entries=2).embedder(Embedder())
+        later(["kept"])
+        later(["new 1", "new 2"])
+        # Over the bound only by rows this run used, so those all stay.
+        assert _rows(tmp_path) == 3
+        again = Embedder()
+        _stored(tmp_path).embedder(again)(["kept", "new 1", "new 2"])
+        assert not again.seen
+
+
+class TestIdentity:
+    def test_names_the_model_its_length_and_the_chromadb_version(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("importlib.metadata.version", lambda _name: "9.9")
+        monkeypatch.setattr(search, "_EF", Embedder())
+        monkeypatch.setattr(search, "_EF_LOADED", True)
+        _stored(tmp_path, embedder_id=None).embedder(search.embed_texts)(["a"])
+        assert _query(tmp_path, "SELECT DISTINCT embedder FROM name_vec") == [
+            ("chromadb-default:9.9:all-MiniLM-L6-v2:384",)
+        ]
+
+    def test_rows_of_another_length_are_embedded_again(self, tmp_path: Path) -> None:
+        _stored(tmp_path).embedder(Embedder())(["a", "b"])
+
+        def shorter(texts: list[str]) -> list[list[float]]:
+            return [_vector(t)[:8] for t in texts]
+
+        got = _stored(tmp_path).embedder(shorter)(["new", "a", "b"])
+        assert _lists(got) == shorter(["new", "a", "b"])
+        assert _query(tmp_path, "SELECT DISTINCT dim FROM name_vec") == [(8,)]
+
+    def test_the_cosine_refuses_vectors_of_different_lengths(self) -> None:
+        with pytest.raises(ValueError, match="different lengths"):
+            _cosine([1.0, 0.0], [1.0])
+
+    def test_a_ragged_embedder_is_no_match(self) -> None:
+        pages = [SubjectPage(name="Alpha", uid="a")]
+        result = resolve_same_subject("Delta", pages, embedder=lambda _texts: [[1.0, 0.0], [1.0]])
+        assert result == NoMatch()
+
+
+class TestFailures:
+    @pytest.mark.parametrize(
+        "error", [PermissionError("read only"), local.LocalRefusal("in a store")]
+    )
+    def test_an_error_that_is_not_sqlites_does_not_fail_the_check(self, error: Exception) -> None:
+        def refuse() -> Any:
+            raise error
+
+        cache = NameVectorCache(connect=refuse, embedder_id="stub-1")
+        assert _lists(cache.embedder(Embedder())(["a"])) == [_vector("a")]
+
+    def test_a_file_that_stays_damaged_does_not_fail_the_check(self, tmp_path: Path) -> None:
+        path = tmp_path / "name-embeddings.sqlite"
+        path.write_bytes(b"not a database" * 100)
+        cache = NameVectorCache(
+            connect=partial(local.sqlite, KIND, cache_dir=tmp_path),
+            set_aside=lambda: None,
+            embedder_id="stub-1",
+        )
+        assert _lists(cache.embedder(Embedder())(["a"])) == [_vector("a")]
+
+    def test_a_table_of_another_shape_is_set_aside(self, tmp_path: Path) -> None:
+        _query(tmp_path, "CREATE TABLE name_vec (key TEXT PRIMARY KEY, vec BLOB)")
+        _stored(tmp_path).embedder(Embedder())(["a"])
+        assert _rows(tmp_path) == 1
+        assert (tmp_path / "name-embeddings.sqlite.corrupt").exists()
+
+    def test_a_short_answer_is_refused(self) -> None:
+        cache = NameVectorCache()
+        assert cache.embedder(lambda _texts: [[1.0]])(["a", "b"]) is None
+
+    def test_an_interrupted_fill_keeps_its_committed_batches(self, tmp_path: Path) -> None:
+        texts = [f"name {i}" for i in range(150)]
+        calls: list[int] = []
+
+        def stops(batch: list[str]) -> list[list[float]]:
+            calls.append(len(batch))
+            if len(calls) == 3:
+                raise KeyboardInterrupt
+            return [_vector(t) for t in batch]
+
+        with pytest.raises(KeyboardInterrupt):
+            _stored(tmp_path).embedder(stops)(texts)
+        assert calls == [64, 64, 22]
+        assert _rows(tmp_path) == 128
+
+
+class Clock:
+    """A monotonic clock that only the embedder moves."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class SlowEmbedder(Embedder):
+    def __init__(self, clock: Clock, seconds: float, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.clock = clock
+        self.seconds = seconds
+        self.batches = 0
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        self.batches += 1
+        self.clock.now += self.seconds
+        return super().__call__(texts)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    fake = Clock()
+    monkeypatch.setattr("time.monotonic", fake)
+    return fake
+
+
+class TestDeadlines:
+    TEXTS = [f"name {i}" for i in range(300)]
+
+    @pytest.mark.parametrize("bound", ["run", "file"])
+    def test_a_fill_stops_within_one_batch_and_resumes(
+        self, tmp_path: Path, clock: Clock, bound: str
+    ) -> None:
+        slow = SlowEmbedder(clock, 40)
+        cache = _stored(tmp_path)
+        cache.stop_at(**{bound: clock.now + 50})
+        with pytest.raises(NameCheckStopped) as stopped:
+            cache.embedder(slow)(self.TEXTS)
+        assert stopped.value.bound == bound
+        assert slow.batches == 2
+        assert _rows(tmp_path) == 128
+
+        rest = Embedder()
+        assert len(_stored(tmp_path).embedder(rest)(self.TEXTS)) == 300
+        assert sum(rest.seen.values()) == 300 - 128
+
+    def test_the_file_limit_leaves_a_warm_check_alone(self, clock: Clock) -> None:
+        cache = NameVectorCache()
+        embed = cache.embedder(Embedder())
+        embed(["a", "b"])
+        cache.stop_at(file=clock.now - 1)
+        assert embed(["new", "a", "b"]) is not None
+        cache.stop_at(run=clock.now - 1)
+        with pytest.raises(NameCheckStopped):
+            embed(["newer", "a", "b"])
+
+    def test_a_long_fill_says_how_far_it_is(
+        self, clock: Clock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO, logger="athenaeum")
+        NameVectorCache().embedder(SlowEmbedder(clock, 40))(self.TEXTS)
+        lines = [r.getMessage() for r in caplog.records if "name-embeddings" in r.getMessage()]
+        assert [line.split("status=tick ")[1] for line in lines] == [
+            f"done={n} total=300" for n in (64, 128, 192, 256)
+        ]
+
+
+class TestEviction:
+    def _aged(self, cache_dir: Path, ages: dict[str, int]) -> None:
+        """Store each name as last used *ages* seconds ago."""
+        for name, age in ages.items():
+            _stored(cache_dir).embedder(Embedder())([name])
+            _query(
+                cache_dir,
+                f"UPDATE name_vec SET used = {int(time.time()) - age} "
+                f"WHERE rowid = (SELECT MAX(rowid) FROM name_vec)",
+            )
+
+    def _kept(self, cache_dir: Path, names: list[str]) -> list[str]:
+        missing = Embedder()
+        _stored(cache_dir).embedder(missing)(names)
+        return [n for n in names if n not in missing.seen]
+
+    def test_rows_of_the_last_two_days_stay(self, tmp_path: Path) -> None:
+        self._aged(tmp_path, {"last night": 30 * 3600, "last week": 7 * 86400})
+        _stored(tmp_path, max_entries=1).embedder(Embedder())(["new"])
+        assert self._kept(tmp_path, ["last night", "last week"]) == ["last night"]
+
+    def test_the_oldest_row_goes_first(self, tmp_path: Path) -> None:
+        self._aged(tmp_path, {"newer": 5 * 86400, "oldest": 9 * 86400})
+        _stored(tmp_path, max_entries=2).embedder(Embedder())(["new"])
+        assert self._kept(tmp_path, ["newer", "oldest"]) == ["newer"]
+
+
+class TestVectorisedComparison:
+    """numpy only narrows what Python scores; the results are Python's own."""
+
+    PAGES = [SubjectPage(name=n, uid=n) for n in [*EXISTING, "Beta Person"]]
+    CASES = [
+        {"delta": "beta person"},  # match, with two equal scores to keep in order
+        {"delta": "alpha person"},  # one
+        {},  # no match
+    ]
+
+    def _resolve(self, same: dict[str, str], reply: str) -> tuple[Any, list[Any]]:
+        seen: list[Any] = []
+
+        def confirm(_cand: SubjectPage, top: Any) -> Any:
+            seen.append([(page.uid, score) for page, score in top])
+            return Ambiguous(("a", "b")) if reply == "ambiguous" else Match(top[0][0].uid)
+
+        embed = NameVectorCache().embedder(Embedder(same=same))
+        return resolve_same_subject("Delta", self.PAGES, embedder=embed, confirm=confirm), seen
+
+    @pytest.mark.parametrize("reply", ["match", "ambiguous"])
+    @pytest.mark.parametrize("same", CASES)
+    def test_agrees_with_pure_python(
+        self, monkeypatch: pytest.MonkeyPatch, same: dict[str, str], reply: str
+    ) -> None:
+        pytest.importorskip("numpy")
+        vectorised = self._resolve(same, reply)
+        monkeypatch.setitem(sys.modules, "numpy", None)  # the import now fails
+        assert self._resolve(same, reply) == vectorised
+        assert bool(vectorised[1]) == bool(same)
+
+    def test_only_vectors_near_the_threshold_are_scored(self) -> None:
+        pytest.importorskip("numpy")
+        vecs = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.8, 0.6]]
+        assert _near_threshold([1.0, 0.0], vecs, 0.8) == [0, 3]
+        assert list(_near_threshold([1.0, 0.0], [[1.0], [1.0, 0.0]], 0.8)) == [0, 1]
+
+
+class TestSameResults:
+    """Cached and uncached runs decide alike and send the model the same request."""
+
+    CASES = [
+        ("MATCH: uid00000", "match uid00000"),
+        ("AMBIGUOUS: uid00000, uid00001", "ambiguous ['uid00000', 'uid00001']"),
+        ("NO_MATCH", "no_match"),
+    ]
+
+    @pytest.mark.parametrize(("reply", "expected"), CASES)
+    def test_decision_scores_and_requests(
+        self,
+        tmp_path: Path,
+        content_reader,
+        monkeypatch: pytest.MonkeyPatch,
+        reply: str,
+        expected: str,
+    ) -> None:
+        near = Embedder(same={"delta person": "alpha person"})
+        monkeypatch.setattr("athenaeum.entity_resolution.embed_texts", near)
+        wiki = _wiki(tmp_path)
+        cache_dir = tmp_path / "cache"
+        _stored(cache_dir).embedder(near)([n.casefold() for n in EXISTING])
+
+        def observe(cache: Any) -> tuple[str, list[Any]]:
+            index = wiki_index(wiki, reader=content_reader)
+            index.name_vectors = cache
+            client = _client(reply)
+            outcome = _check(index, "Delta Person", client)
+            return outcome, client.messages.create.call_args_list
+
+        near.seen.clear()
+        cached = observe(_stored(cache_dir))
+        # The cached side read the stored vectors and embedded only the new name.
+        assert near.seen == Counter(["delta person"])
+        fresh = observe(SimpleNamespace(embedder=lambda embed: embed))
+        assert near.seen["alpha person"] == 1
+        assert cached[0] == fresh[0] == expected
+        assert cached[1] == fresh[1]
+        assert len(cached[1]) == 1
+
+    def test_resolver_scores_are_equal(self, tmp_path: Path) -> None:
+        pages = [SubjectPage(name=n, uid=n) for n in EXISTING]
+        stub = Embedder(same={"delta": "beta person"})
+        _stored(tmp_path).embedder(stub)([n.casefold() for n in EXISTING])
+        seen: list[list[float]] = []
+
+        def confirm(_cand: SubjectPage, top: Any) -> Any:
+            seen.append([score for _, score in top])
+            return object()
+
+        for embedder in (stub, _stored(tmp_path).embedder(stub)):
+            resolve_same_subject("Delta", pages, embedder=embedder, confirm=confirm)
+        assert seen[0] == pytest.approx(seen[1], abs=1e-12)
+        assert seen[0]
+
+
+def _knowledge(tmp_path: Path, pages: list[str]) -> Path:
+    """A committed knowledge root with those person pages and no raw files yet."""
+    root = tmp_path / "knowledge"
+    for i, name in enumerate(pages):
+        _write_page(root / "wiki", f"uid{i:05d}", name)
+    (root / "raw" / "sessions").mkdir(parents=True)
+    (root / "raw" / "sessions" / ".gitkeep").write_text("")
+    for args in (
+        ["init", "-q", "-b", "test-branch"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test Runner"],
+        ["add", "-A"],
+        ["commit", "-q", "-m", "seed"],
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True)
+    return root
+
+
+@pytest.mark.parametrize("bound", ["run", "file"])
+def test_a_compile_run_cut_in_the_fill_writes_nothing_and_the_next_one_decides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, bound: str
+) -> None:
+    """athenaeum#4190: a deadline met while embedding defers the file, whole.
+
+    The new name matches an existing page, so a comparison cut short and read as
+    "no duplicate" would create a second page for it.
+    """
+    existing = [f"Existing Person {i}" for i in range(200)]
+    slow = SlowEmbedder(clock, 100, same={"delta person": "existing person 199"})
+    monkeypatch.setattr(search, "_EF", slow)
+    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(
+        "athenaeum.librarian.effective_raw_file_runtime_limit",
+        lambda *_a, **_k: 150.0 if bound == "file" else 100_000.0,
+    )
+    root = _knowledge(tmp_path, existing)
+    raw = root / "raw" / "sessions" / "20240410T120000Z-aabbccd0.md"
+    raw.write_text("Met Delta Person.\n")
+    monkeypatch.setattr(
+        "athenaeum.librarian.tier2_classify",
+        lambda *_a, **_k: [
+            ClassifiedEntity(
+                name="Delta Person",
+                entity_type="person",
+                tags=[],
+                access="internal",
+                is_new=True,
+                existing_uid=None,
+                observations="Met.",
+            )
+        ],
+    )
+    decided: list[str] = []
+    real_resolve = resolve_same_subject
+
+    def resolve(*args: Any, **kwargs: Any) -> Any:
+        result = real_resolve(*args, **{**kwargs, "confirm": lambda _c, top: Match(top[0][0].uid)})
+        decided.append(type(result).__name__ + " " + getattr(result, "uid", ""))
+        raise _Decided
+
+    class _Decided(Exception):
+        """Stops the file once the name is decided: the writes are not under test."""
+
+    monkeypatch.setattr("athenaeum.tiers.resolve_same_subject", resolve)
+
+    def compile_once(**kwargs: Any) -> int:
+        kstore = storage.open_facade(storage.load_config(root), root)
+        with storage.acting_as(RequestContext.system("cli")):
+            return run(raw_store=kstore, wiki_store=kstore, store=kstore, **kwargs)
+
+    def pages() -> dict[str, str]:
+        return {
+            p.name: p.read_text()
+            for p in (root / "wiki").glob("*.md")
+            if not p.name.startswith("_")
+        }
+
+    before = pages()
+    cut = compile_once(max_runtime=150) if bound == "run" else compile_once()
+    assert cut == EXIT_GRACEFUL_PARTIAL
+    assert decided == []
+    # "run": the entity phase's own deadline falls before the run's, inside batch 1.
+    batches = 1 if bound == "run" else 2
+    assert slow.batches == batches
+    assert pages() == before
+    assert raw.exists()
+    assert _rows(tmp_path / "cache") == 64 * batches
+
+    monkeypatch.setattr(
+        "athenaeum.librarian.effective_raw_file_runtime_limit", lambda *_a, **_k: 100_000.0
+    )
+    slow.seen.clear()
+    compile_once()
+    assert decided == ["Match uid00199"]
+    assert slow.seen["existing person 0"] == 0
+    assert slow.seen["existing person 199"] == 1
+
+
+def _cold_tick_setup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    *,
+    pages: int,
+    files: int = 1,
+    file_limit: float = 150.0,
+    classify_seconds: float = 0.0,
+) -> tuple[Path, SlowEmbedder, list[Path]]:
+    """A cold cache over *pages* names, 100 s a batch, one new name per raw file."""
+    existing = [f"Existing Person {i}" for i in range(pages)]
+    slow = SlowEmbedder(clock, 100, same={"delta person": f"existing person {pages - 1}"})
+    monkeypatch.setattr(search, "_EF", slow)
+    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(
+        "athenaeum.librarian.effective_raw_file_runtime_limit", lambda *_a, **_k: file_limit
+    )
+
+    def classify(*_args: Any, **_kwargs: Any) -> list[ClassifiedEntity]:
+        clock.now += classify_seconds
+        return [
+            ClassifiedEntity(
+                name="Delta Person",
+                entity_type="person",
+                tags=[],
+                access="internal",
+                is_new=True,
+                existing_uid=None,
+                observations="Met.",
+            )
+        ]
+
+    monkeypatch.setattr("athenaeum.librarian.tier2_classify", classify)
+    root = _knowledge(tmp_path, existing)
+    raws = [root / "raw" / "sessions" / f"2024041{n}T120000Z-aabbccd{n}.md" for n in range(files)]
+    for raw in raws:
+        raw.write_text("Met Delta Person.\n")
+    return root, slow, raws
+
+
+def _decide_only(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Stop each file once its name is decided, recording the decision."""
+    decided: list[str] = []
+    real_resolve = resolve_same_subject
+
+    class Decided(Exception):
+        pass
+
+    def resolve(*args: Any, **kwargs: Any) -> Any:
+        result = real_resolve(*args, **{**kwargs, "confirm": lambda _c, top: Match(top[0][0].uid)})
+        decided.append(type(result).__name__ + " " + getattr(result, "uid", ""))
+        raise Decided
+
+    monkeypatch.setattr("athenaeum.tiers.resolve_same_subject", resolve)
+    return decided
+
+
+def _compile(root: Path, **kwargs: Any) -> int:
+    kstore = storage.open_facade(storage.load_config(root), root)
+    with storage.acting_as(RequestContext.system("cli")):
+        return run(raw_store=kstore, wiki_store=kstore, store=kstore, **kwargs)
+
+
+def _break_cache(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    real_sqlite = local.sqlite
+
+    def opened(name: str, **kwargs: Any) -> Any:
+        if name != KIND:
+            return real_sqlite(name, **kwargs)
+        if mode == "locked":
+            raise sqlite3.OperationalError("database is locked")
+        if mode == "read-only":
+            raise PermissionError(13, "Permission denied")
+        conn = real_sqlite(name, **kwargs)
+        if mode == "full":
+            conn.execute("PRAGMA max_page_count=3")
+        return conn
+
+    monkeypatch.setattr(local, "sqlite", opened)
+
+
+@pytest.mark.parametrize("files", [1, 3])
+@pytest.mark.parametrize("mode", ["writable", "locked", "read-only", "full"])
+def test_a_cold_cache_is_decided_within_a_few_ticks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, mode: str, files: int
+) -> None:
+    """athenaeum#4190: whatever the cache can keep, the same file is not deferred for ever.
+
+    The file limit fits two batches of 600 names. A store keeps them for the next
+    tick; without one the limit does not cut the fill.
+    """
+    root, slow, _raws = _cold_tick_setup(tmp_path, monkeypatch, clock, pages=600, files=files)
+    decided = _decide_only(monkeypatch)
+    _break_cache(monkeypatch, mode)
+    ticks = 0
+    while not decided and ticks < 6:
+        _compile(root)
+        ticks += 1
+    assert decided and decided[0] == "Match uid00599"
+    assert ticks == 1 if mode != "writable" else ticks <= 5
+
+
+@pytest.mark.parametrize(
+    ("max_runtime", "exit_code"),
+    [(90, EXIT_GRACEFUL_PARTIAL), (150, EXIT_LIBRARIAN_REFUSAL)],
+    ids=["run-deadline", "entity-deadline"],
+)
+def test_a_run_cut_with_an_unwritable_cache_is_counted_and_said(
+    max_runtime: int,
+    exit_code: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root, _slow, raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=600, file_limit=100_000.0
+    )
+    decided = _decide_only(monkeypatch)
+    _break_cache(monkeypatch, "read-only")
+    caplog.set_level(logging.INFO, logger="athenaeum")
+    stats: dict[str, Any] = {}
+
+    assert _compile(root, max_runtime=max_runtime, out_run_stats=stats) == exit_code
+    assert decided == []
+    assert raws[0].exists()
+    assert len(stats["deferred_refs"]) == 1
+    assert "name_cache=unavailable:PermissionError" in caplog.text
+    assert "files=0" in caplog.text
+    (ledger,) = (root / "wiki").glob("_*stuck*")
+    assert "name-check" in ledger.read_text()
+    assert "cache unavailable" in ledger.read_text()
+
+
+def test_a_cut_after_names_were_stored_is_not_counted_as_stuck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    """The store takes one batch and then fails: that run still made progress."""
+    root, _slow, _raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=600, file_limit=100_000.0
+    )
+    decided = _decide_only(monkeypatch)
+    real_sqlite = local.sqlite
+    opens: list[str] = []
+
+    def opened(name: str, **kwargs: Any) -> Any:
+        if name == KIND:
+            opens.append(name)
+            # The lookup and the first batch's save work; the disk then fails.
+            if len(opens) > 2:
+                raise PermissionError(13, "Permission denied")
+        return real_sqlite(name, **kwargs)
+
+    monkeypatch.setattr(local, "sqlite", opened)
+
+    assert _compile(root, max_runtime=400) == EXIT_GRACEFUL_PARTIAL
+    assert decided == []
+    assert _slow.batches > 1
+    assert _rows(tmp_path / "cache") == 64
+    assert not list((root / "wiki").glob("_*stuck*"))
+
+
+@pytest.mark.parametrize("pages", [40, 200])
+def test_a_file_over_its_limit_before_the_check_takes_the_over_budget_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+    pages: int,
+) -> None:
+    root, slow, raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=pages, classify_seconds=1_000
+    )
+    monkeypatch.setattr("anthropic.Anthropic", lambda *_a, **_k: _client("# Page\n\nBody."))
+    real_resolve = resolve_same_subject
+    monkeypatch.setattr(
+        "athenaeum.tiers.resolve_same_subject",
+        lambda *a, **k: real_resolve(*a, **{**k, "confirm": lambda _c, _top: NoMatch()}),
+    )
+    caplog.set_level(logging.WARNING, logger="athenaeum")
+
+    _compile(root, max_runtime=100_000)
+
+    assert sum(slow.seen.values()) == pages + 1
+    assert "over-bound" in caplog.text
+    ledger = root / "wiki" / "_quarantine_candidates.json"
+    assert raws[0].name in ledger.read_text()
+
+
+def test_a_locked_cache_is_tried_once_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    real_sqlite = local.sqlite
+    opens: list[bool] = []
+    held = [True]
+
+    def opened() -> Any:
+        opens.append(held[0])
+        if held[0]:
+            raise sqlite3.OperationalError("database is locked")
+        return real_sqlite(KIND, cache_dir=tmp_path, busy_timeout_ms=200)
+
+    cache = NameVectorCache(connect=opened, embedder_id="stub-1")
+    embed = cache.embedder(Embedder())
+    embed(["a"])
+    held[0] = False
+    embed(["b"])
+    assert len(opens) == 1
+    clock.now += 61
+    embed(["c"])
+    assert cache.unavailable is None
+    assert _rows(tmp_path) == 1
+
+
+def test_a_compile_run_keeps_name_vectors_for_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The run stores the default embedder's vectors in the cache dir it was given,
+    replaces a damaged file there, and waits once for a file another process holds."""
+    stub = Embedder()
+    monkeypatch.setattr(search, "_EF", stub)
+    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    cache_dir = tmp_path / "run-cache"
+    cache_dir.mkdir()
+    (cache_dir / "name-embeddings.sqlite").write_bytes(b"not a database" * 100)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "env-cache"))
+    caches: list[NameVectorCache] = []
+
+    root = tmp_path / "knowledge"
+    _write_page(root / "wiki", "uid00000", "Alpha Person")
+    sessions = root / "raw" / "sessions"
+    sessions.mkdir(parents=True)
+    (sessions / ".gitkeep").write_text("")
+    for args in (
+        ["init", "-q", "-b", "test-branch"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test Runner"],
+        ["add", "-A"],
+        ["commit", "-q", "-m", "seed"],
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True)
+
+    def fake_process_one(raw, index, *args: Any, **kwargs: Any) -> Any:
+        _check(index, "Delta Person", _client())
+        caches.append(index.name_vectors)
+        return SimpleNamespace(created=[], updated=[], escalated=[], skipped=[raw.ref])
+
+    monkeypatch.setattr("athenaeum.librarian.process_one", fake_process_one)
+
+    def compile_once(n: int) -> None:
+        (sessions / f"2024041{n}T120000Z-aabbccd{n}.md").write_text("A note.\n")
+        kstore = storage.open_facade(storage.load_config(root), root)
+        with storage.acting_as(RequestContext.system("cli")):
+            assert run(raw_store=kstore, wiki_store=kstore, store=kstore, cache_dir=cache_dir) == 0
+
+    compile_once(0)
+    assert stub.seen["alpha person"] == 1
+    compile_once(1)
+    assert stub.seen["alpha person"] == 1
+    assert _rows(cache_dir) == 2
+    assert (cache_dir / "name-embeddings.sqlite.corrupt").exists()
+
+    # The run's own wiring, with its own busy timeout, against a held file.
+    # Stated, rather than resting on sqlite3's default of the same length.
+    assert caches[-1]._connect.keywords["busy_timeout_ms"] == 5_000  # type: ignore[union-attr]
+    holder = sqlite3.connect(cache_dir / "name-embeddings.sqlite")
+    holder.execute("BEGIN EXCLUSIVE")
+    caplog.clear()
+    try:
+        cached = caches[-1].embedder(search.embed_texts)
+        started = time.monotonic()
+        assert cached(["held one"]) is not None
+        first = time.monotonic() - started
+        for name in ("held two", "held three"):
+            assert cached([name]) is not None
+        rest = time.monotonic() - started - first
+    finally:
+        holder.close()
+    assert 4 < first < 9
+    assert rest < 1
+    assert caplog.text.count("name embedding cache unavailable") == 1

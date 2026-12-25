@@ -207,6 +207,20 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Over HTTP under an `access:` policy, every tool answers a caller who may not use it with exactly `athenaeum: not-permitted`: no location name, no path, and no difference between a caller the registry does not list and one with no grant. `read_entity` gives a remote caller paths relative to the store instead of absolute server paths.
 - A remote caller who holds `write` and not `compile` can no longer raise a note's standing: the `sources` it declares to `remember` are recorded as a declaration and the note ranks as any remote note, source keys in the note's own frontmatter are dropped, and `explicit_request` is ignored. A caller who holds `compile`, a local caller and an install with no policy are unchanged.
 - Copies of a structured page that differ only in the engine's own bookkeeping (`last_audited`, `audit_version`, `schema_version`, `audit_findings`) are classified `unambiguous`; a shared registered source-handle key is stated in the rationale; and a proposal archives the open proposals it covers, so one group has one open item (athenaeum#4153).
+- Existing page names are embedded once, not again for every new name
+  (athenaeum#4190). The create-name check on the synchronous transport embedded
+  every page name of the candidate's type for each new name. Vectors are now
+  reused for the run and kept across runs in `name-embeddings.sqlite` in the
+  cache dir (names as hashes; rebuilt when missing or damaged, and not reused
+  across a chromadb version change). Where numpy is installed, the comparison
+  with every page is one computation instead of a Python loop. Embedding page
+  names now stops at the entity phase's or the run's deadline, and at the
+  per-file time limit once names have been stored, with a progress line at least
+  once a minute: the file is deferred with nothing written and never treated as
+  having no duplicate. A run cut with names stored logs `names stored: N of M`
+  and exits `75`. When the file cannot be written, the per-file limit does not
+  cut the fill, and a file cut by a deadline counts toward the stuck-file
+  threshold. Match results and model requests are unchanged.
 - Approving a queued name-collision merge no longer drops the other pages' field values (athenaeum#4152). The proposal's draft is now the union of the group's frontmatter, canonical page first, with per-value sources where pages record them. Conflicting fields, and fields the draft cannot carry (a page with different `access`/`audience`/`embedded`), are named in the rationale. Every fold is now checked where it is applied, whoever queued it: a draft that would drop a field value is refused (`fold_drops_values`) and the proposal stays open, unless a person answers the new verdict `approve-drop-values`. An unedited scan draft is rewritten in place on the next scan; an edited one is left alone. Owner addresses are not unioned onto other people's pages. The qualified-name scan builds its draft with the same union, so folding the qualified page keeps its fields (tags among them).
 - `athenaeum schedule install` on the cron backend now stops, writing nothing,
   when `crontab -l` fails for any reason other than "no crontab for user"; it

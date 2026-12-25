@@ -157,6 +157,7 @@ wa2-models,tests/test_4159_run_cost.py
 wb23-spend-batch,tests/test_4188_batch_money_gaps.py
 wb23-spend-batch,tests/test_4188_batch_orphan_spend.py
 wb23-spend-batch,tests/test_4189_batch_backoff.py
+wa2-models,tests/test_4190_name_embedding_cache.py
 wb23-spend-batch,tests/test_4191_batch_excluded_index.py
 wb23-spend-batch,tests/test_4192_batch_poll_tick.py
 wb23-spend-batch,tests/test_4192_deadline_tick_stamp.py

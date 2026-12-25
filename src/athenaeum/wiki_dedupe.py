@@ -198,7 +198,7 @@ from athenaeum.models import (
 )
 from athenaeum.pii import is_pii_flagged
 from athenaeum.progress import PhaseHeartbeat
-from athenaeum.search import embed_texts
+from athenaeum.search import default_embedder_id, embed_texts
 from athenaeum.storage import (
     AccessDenied,
     BackendKeyError,
@@ -313,12 +313,7 @@ def _default_embedder_id(provider: Any) -> str:
     something finer passes ``embedder_id`` explicitly.
     """
     if provider is embed_texts:
-        try:
-            from importlib.metadata import version
-
-            return f"chromadb-default:{version('chromadb')}"
-        except Exception:  # noqa: BLE001 - metadata lookup is best-effort
-            return "chromadb-default:unknown"
+        return default_embedder_id()
     mod = getattr(provider, "__module__", "?")
     qual = getattr(provider, "__qualname__", type(provider).__qualname__)
     return f"{mod}.{qual}"
