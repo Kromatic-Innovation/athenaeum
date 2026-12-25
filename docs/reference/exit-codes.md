@@ -264,6 +264,11 @@ same way, later phases still run and the exit code is not `75`.
 An entity-share stop reports `reason=batch-in-flight` on the entity segment
 and exits `0`.
 
+A create-name check that a deadline or the per-file time limit cuts while it is
+still embedding page names, with names stored for the next run, also exits `75`.
+The log line and the summary field `names_stored=` say how far it got. When the
+name cache cannot be used, the summary says `name_cache=unavailable:<error>`.
+
 A run that compiled nothing while a batch is still out after a failed or
 timed-out poll also exits `75`: the work is left for a later run. The entity
 segment reports `reason=batch-in-flight`, the file count as `in_flight`, and

@@ -3798,6 +3798,9 @@ class EntityIndex:
         self.locator = locator
         self._by_name: dict[str, IndexEntry] = {}
         self._entities: dict[str, dict] = {}
+        #: The run's name-vector cache for the create-name gate (athenaeum#4190);
+        #: whoever owns the run sets it, else the gate makes a memory-only one.
+        self.name_vectors: Any = None
         self._by_uid: dict[str, Path] = {}
         self._entity_format_paths: set[Path] = set()
 

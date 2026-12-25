@@ -126,12 +126,47 @@ def normalize_name(name: str) -> str:
 
 
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    if len(a) != len(b):
+        raise ValueError(f"vectors of different lengths: {len(a)} and {len(b)}")
     dot = sum(x * y for x, y in zip(a, b))
     norm_a = math.sqrt(sum(x * x for x in a))
     norm_b = math.sqrt(sum(y * y for y in b))
     if norm_a == 0.0 or norm_b == 0.0:
         return 0.0
     return dot / (norm_a * norm_b)
+
+
+#: How far below the threshold a vectorised score may be and still be re-scored:
+#: far wider than the rounding difference between it and :func:`_cosine`.
+_PREFILTER_MARGIN = 1e-9
+
+
+def _near_threshold(
+    cand_vec: Sequence[float], page_vecs: Sequence[Sequence[float]], threshold: float
+) -> Sequence[int]:
+    """Indexes of the vectors that may reach *threshold* against *cand_vec*.
+
+    One numpy computation over all of them, so that only these few are scored in
+    Python (athenaeum#4190). It only narrows: the scores a caller sees are
+    :func:`_cosine`'s own, with or without numpy. Every index when numpy is not
+    installed or the vectors are not all of one length.
+    """
+    everything = range(len(page_vecs))
+    try:
+        import numpy as np  # optional: ships with the [vector] extra
+    except ImportError:
+        return everything
+    try:
+        matrix = np.asarray(page_vecs, dtype=np.float64)
+        cand = np.asarray(cand_vec, dtype=np.float64)
+        with np.errstate(all="ignore"):
+            dots = matrix @ cand
+            norms = np.linalg.norm(matrix, axis=1) * np.linalg.norm(cand)
+            scores = np.where(norms == 0.0, 0.0, dots / norms)
+    except ValueError:
+        return everything
+    # "Not below" rather than "at or above": a NaN is left for _cosine to judge.
+    return np.flatnonzero(~(scores < threshold - _PREFILTER_MARGIN)).tolist()
 
 
 def resolve_same_subject(
@@ -180,10 +215,18 @@ def resolve_same_subject(
 
     cand_vec, *page_vecs = vectors
     threshold = resolve_name_similarity_threshold(config)
+    page_vecs = page_vecs[: len(existing_pages)]
+    if any(len(vec) != len(cand_vec) for vec in page_vecs):
+        log.warning(
+            "entity-resolution-similarity degraded=vector-length-mismatch "
+            "candidate=%r — falling back to no_match (athenaeum#4190)",
+            cand.name,
+        )
+        return NoMatch()
     scored = [
-        (page, _cosine(cand_vec, vec))
-        for page, vec in zip(existing_pages, page_vecs)
-        if _cosine(cand_vec, vec) >= threshold
+        (existing_pages[i], score)
+        for i in _near_threshold(cand_vec, page_vecs, threshold)
+        if (score := _cosine(cand_vec, page_vecs[i])) >= threshold
     ]
     if not scored:
         return NoMatch()
