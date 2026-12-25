@@ -1403,14 +1403,142 @@ def test_an_uncompared_page_is_queued_beside_its_near_name_once(tmp_path: Path) 
     assert not pending.resolved
 
 
-def test_a_file_the_run_did_not_reach_is_not_counted_as_waiting(
+def test_a_file_waiting_for_the_model_does_not_use_up_a_place(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
 ) -> None:
-    root, _slow, _raws = _model_down(tmp_path, monkeypatch, clock, warm=False, files=2)
+    root, _slow, _raws = _model_down(tmp_path, monkeypatch, clock, warm=False, files=0)
+    for source in ("aaa", "bbb", "ccc", "sessions"):
+        (root / "raw" / source).mkdir(exist_ok=True)
+        for n in range(2):
+            raw = root / "raw" / source / f"2024041{n}T120000Z-aabbccd{n}.md"
+            raw.write_text("Met Delta Person.\n")
+    calls = _counted_classify(monkeypatch)
+    writes: list[int] = []
+    real_write = librarian._write_stuck_ledger
 
+    def write(*args: Any, **kwargs: Any) -> None:
+        writes.append(1)
+        real_write(*args, **kwargs)
+
+    monkeypatch.setattr(librarian, "_write_stuck_ledger", write)
+    stats: dict[str, Any] = {}
+
+    _compile(root, max_files=1, out_run_stats=stats)
+
+    assert len(stats["deferred_refs"]) == 8
+    assert sorted(e["model_waits"] for e in _stuck_entries(root)) == [1] * 8
+    assert len(writes) == 1
+    assert calls[0] == 0
+
+    for _tick in range(3):
+        _compile(root, max_files=1)
+
+    assert calls[0] == 1
+    assert len(list((root / "raw").glob("*/*.md"))) == 7
+
+
+def test_a_real_run_compares_what_was_left_and_drops_the_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, slow, _raws = _model_down(tmp_path, monkeypatch, clock, warm=False, files=1)
+    for _tick in range(4):
+        _compile(root)
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(root), root)
+        assert len(stuck_ledger.load_uncompared_names(store)) == 1
+    later = [root / "raw" / "sessions" / f"2024042{n}T120000Z-aabbccd{n}.md" for n in (1, 2)]
+    for raw in later:
+        raw.write_text("Met Delta Person.\n")
+    _compile(root, max_files=1)
+    assert [e["model_waits"] for e in _stuck_entries(root)] == [1, 1]
+    slow.down = False
+
+    # One place: the other file is not reached, so only the answer clears its count.
     _compile(root, max_files=1)
 
-    assert [e["model_waits"] for e in _stuck_entries(root)] == [1]
+    assert not any(e.get("model_waits") for e in _stuck_entries(root))
+    with storage.acting_as(RequestContext.system("cli")):
+        assert stuck_ledger.load_uncompared_names(store) == {}
+    pending = parse_pending_merges(root / "wiki" / "_pending_merges.md")
+    assert len(pending) == 1
+
+
+def test_a_skipped_write_keeps_the_page_to_compare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wiki(tmp_path, ["Alpha Person"])
+    store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+    monkeypatch.setattr(librarian, "_wiki_res", lambda _ctx: SimpleNamespace(
+        store=store, location=None
+    ))
+    ctx: Any = SimpleNamespace(uncompared_unsaved={"new00001": {"name": "x"}})
+    real_load = stuck_ledger.load_uncompared_names
+
+    def load(*args: Any) -> dict[str, dict[str, Any]]:
+        found = real_load(*args)
+        (tmp_path / "wiki" / "_uncompared_names.json").write_text('{"files": {}}')
+        return found
+
+    with storage.acting_as(RequestContext.system("cli")):
+        monkeypatch.setattr(stuck_ledger, "load_uncompared_names", load)
+        librarian._save_uncompared(ctx)
+        assert list(ctx.uncompared_unsaved) == ["new00001"]
+        monkeypatch.setattr(stuck_ledger, "load_uncompared_names", real_load)
+        librarian._save_uncompared(ctx)
+        assert ctx.uncompared_unsaved == {}
+        assert list(real_load(store)) == ["new00001"]
+
+
+@pytest.mark.parametrize("value", ["2", None, [1]])
+def test_a_wait_count_that_is_no_number_counts_as_none(tmp_path: Path, value: Any) -> None:
+    path = tmp_path / "a.md"
+    path.write_text("first")
+    raw = SimpleNamespace(ref="a.md", path=path, content="first")
+    ledger: dict[str, dict[str, Any]] = {"a.md": {"model_waits": value}}
+
+    assert _model_waits(ledger, raw) == 0
+    _record_model_wait(ledger, raw)
+    assert _model_waits(ledger, raw) == 1
+
+
+def test_doctor_does_not_pass_a_name_check_it_could_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wiki = _wiki(tmp_path, ["Alpha Person"])
+    store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+
+    def refused(*_args: Any, **_kwargs: Any) -> None:
+        raise storage.AccessDenied("read", "wiki", "not-permitted")
+
+    with storage.acting_as(RequestContext.system("cli")):
+        for name in ("_uncompared_names.json", "_stuck_files.json"):
+            (wiki / name).write_text("{not json")
+            damaged = check_name_comparison(store)
+            assert (damaged.status, name in damaged.detail) == ("warn", True)
+            (wiki / name).unlink()
+        monkeypatch.setattr("athenaeum.storage.wiki_dir.DirView._access", refused)
+        with pytest.raises(storage.AccessDenied):
+            check_name_comparison(store)
+
+
+def test_uncompared_pages_of_a_surface_are_queued_there(tmp_path: Path) -> None:
+    (tmp_path / "athenaeum.yaml").write_text(
+        "storage:\n  history: none\n  adapters:\n"
+        "    shared: {backing_store: markdown, surface_root: shared}\n"
+    )
+    shared = tmp_path / "shared"
+    _write_page(shared, "uid00000", "Delta Person")
+    _write_page(shared, "new00001", "Delta P. Person")
+    store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+    embedder = Embedder(same={"delta p. person": "delta person"})
+
+    with storage.acting_as(RequestContext.system("cli")):
+        stuck_ledger.write_uncompared_names(store, {"new00001": {"name": "x"}}, "shared")
+        counts = queue_uncompared_names(store, embedder=embedder, location="shared")
+
+    assert counts == {"compared": 1, "queued": 1, "waiting": 0}
+    assert len(parse_pending_merges(shared / "_pending_merges.md")) == 1
+    assert not (tmp_path / "wiki" / "_pending_merges.md").exists()
 
 
 def test_a_file_edited_between_runs_keeps_its_count_of_waits(tmp_path: Path) -> None:
@@ -1447,11 +1575,11 @@ def test_a_model_that_dies_mid_run_leaves_the_page_to_compare(
     real_write = stuck_ledger.write_uncompared_names
     attempts: list[int] = []
 
-    def write(*args: Any, **kwargs: Any) -> None:
+    def write(*args: Any, **kwargs: Any) -> bool:
         attempts.append(1)
         if write_fails and len(attempts) == 1:
             raise OSError("disk full")
-        real_write(*args, **kwargs)
+        return real_write(*args, **kwargs)
 
     monkeypatch.setattr(stuck_ledger, "write_uncompared_names", write)
     stats: dict[str, Any] = {}

@@ -6354,7 +6354,8 @@ def _model_waits(ledger: dict[str, dict[str, Any]], raw: Any) -> int:
     Counted by path, not content, so a file edited before every run still gets
     through.
     """
-    return int(ledger.get(raw.ref, {}).get("model_waits", 0))
+    count = ledger.get(raw.ref, {}).get("model_waits")
+    return count if isinstance(count, int) else 0
 
 
 def _clear_model_waits(ledger: dict[str, dict[str, Any]]) -> None:
@@ -6381,12 +6382,13 @@ def _save_uncompared(ctx: "RunContext") -> None:
     try:
         waiting = stuck_ledger_mod.load_uncompared_names(wiki.store, wiki.location)
         waiting.update(ctx.uncompared_unsaved)
-        stuck_ledger_mod.write_uncompared_names(wiki.store, waiting, wiki.location)
+        written = stuck_ledger_mod.write_uncompared_names(wiki.store, waiting, wiki.location)
     except Exception:
         # The pages are already written: stopping here would compile their raw again.
         log.exception("could not note the pages created without a name comparison")
         return
-    ctx.uncompared_unsaved.clear()
+    if written:
+        ctx.uncompared_unsaved.clear()
 
 
 def _queue_uncompared_pages(ctx: "RunContext") -> None:
@@ -12181,6 +12183,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # there IS intake to schedule.
         pending_by_source: Counter = Counter()
         selected_by_source: Counter = Counter()
+        # athenaeum#4190: files beyond the window, to take when one in it has to
+        # wait for the embedding model and so does no work.
+        spare_raw: list[RawFile] = []
         if not ctx.raw_files:
             # An empty entity intake is no longer a whole-run early return
             # (issue athenaeum#461): auto-memory compiles independently of raw
@@ -12312,6 +12317,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # budget trip so the manifest reports the TRUE backlog, not just
             # the in-window remainder.
             ctx.beyond_window = n_candidates - len(ctx.raw_files)
+            if not ctx.targeted and not ctx.poll_only:
+                _taken = {r.ref for r in ctx.raw_files}
+                spare_raw = [r for r in _pre_window if r.ref not in _taken]
             if ctx.targeted:
                 # Issue athenaeum#3223: a named file the max_files window left out
                 # is deferred, never dropped silently.
@@ -12627,6 +12635,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     _name_model_down = False
                     #: Refs of the files being compiled without a name comparison.
                     _unchecked: set[str] = set()
+                    _spare = iter(spare_raw)
+                    # The list grows while files wait for the model (below).
                     for i, raw in enumerate(ctx.raw_files):
                         # Issue athenaeum#526 (H10): heartbeat at every per-file boundary
                         # so a long healthy entity phase keeps the lock's
@@ -13069,6 +13079,13 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             ctx.deferred_refs.append(raw.ref)
                             ctx.name_model_refs.append(raw.ref)
                             ctx.note_outcome(raw, "deferred", "name-model-unavailable")
+                            # It cost no model call, so it does not use up a
+                            # place: the next file beyond the window gets it, and
+                            # a backlog uses up its waits together.
+                            _next = next(_spare, None)
+                            if _next is not None:
+                                ctx.raw_files.append(_next)
+                                ctx.beyond_window -= 1
                             continue
                         except NameCheckStopped as exc:
                             # athenaeum#4190: the check had no result, so nothing of
