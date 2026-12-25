@@ -349,6 +349,7 @@ run_overrides 1 settings
 run_settings 1 settings
 run_summary_log 4 records
 schedule 7 orchestration
+schedule_interval 7 orchestration
 schema 0 foundation
 schema_amendment_proposals 6 routines
 schema_migrate 6 routines

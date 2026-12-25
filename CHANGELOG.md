@@ -136,8 +136,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Added
 
-- The agent triage lane can store a **recommendation** instead of answering: a researcher returns a `TriageRecommendation` (value, `high`/`medium`/`low` confidence, rationale, quotes, basis pages) for a `merge`, `question` or `coordinate` item. It is shown by `decisions list`/`review`, listed in `untrusted_text` and appended to `wiki/_triage_recommendations.jsonl`, and withdrawn when the item or a basis page changes. No page text is stored: a quote is kept as a position and content hash, and read from the live page when listed. No answer is submitted for a `merge` item or a `duplicate` (fold) question, and no model is called. A listing never replaces a stored recommendation, and an answer file that would be refused does not block the item. The digest offers items without a confident recommendation first. A researcher that raises is counted as `failed` instead of ending the pass (run deadline and lost lease still end it), and the report gains `competence_recommended`, `competence_failed`, `competence_skipped`, `quotes_dropped` and `answer_check_failed` (athenaeum#4155).
+- `athenaeum ingest --evaluate-only` is the documented entry point for trigger
+  evaluation: its JSON line now also carries `backlog_files`, `backlog_bytes`
+  and `seconds_since_last_run`, and tests pin its keys and exit codes
+  (athenaeum#4161).
+- `athenaeum schedule install --interval` installs a second unit that runs
+  `athenaeum ingest --if-triggered` every 30 minutes (`--every-minutes`,
+  `--unit-name`, `--key-command`, `--max-runtime`), on launchd, systemd and
+  cron. `schedule remove` removes it (`--interval` for it alone), and
+  `athenaeum doctor` reports it as `interval_schedule`. `ingest --if-triggered`
+  gains `--key-command` and `--key-from-cache`, read only when a trigger fired
+  (athenaeum#4163).
 - `store_decisions.open_store_scope(root, config)` gives the block the store it holds (`with open_store_scope(root) as store:`); it used to give `None` (athenaeum#3919).
+- The agent triage lane can store a **recommendation** instead of answering: a researcher returns a `TriageRecommendation` (value, `high`/`medium`/`low` confidence, rationale, quotes, basis pages) for a `merge`, `question` or `coordinate` item. It is shown by `decisions list`/`review`, listed in `untrusted_text` and appended to `wiki/_triage_recommendations.jsonl`, and withdrawn when the item or a basis page changes. No page text is stored: a quote is kept as a position and content hash, and read from the live page when listed. No answer is submitted for a `merge` item or a `duplicate` (fold) question, and no model is called. A listing never replaces a stored recommendation, and an answer file that would be refused does not block the item. The digest offers items without a confident recommendation first. A researcher that raises is counted as `failed` instead of ending the pass (run deadline and lost lease still end it), and the report gains `competence_recommended`, `competence_failed`, `competence_skipped`, `quotes_dropped` and `answer_check_failed` (athenaeum#4155).
 - `storage.location_of(store, folder, namespace)` names the location of an open store that a folder stands for: `DEFAULT_ADAPTER_NAME` for the store's `wiki/` (`raw/`) folder, or a surface's name for that surface's root under `"wiki"` (a surface holds pages only, so it is never a raw location) (athenaeum#3919). The folder is compared by identity and only the given store is searched; any other folder raises `TypeError`. Commands use it to turn a `--wiki-root` into a location of the store they opened.
 - `storage.find_undo_for_path(store, path)` lists the undo entries of a file named by its path, and `storage.put_undo_for_path(..., refuse_outside=True)` raises `ValueError` for a path no namespace of the store owns instead of copying it by path (athenaeum#3919).
 - `athenaeum.storage.owns_path(store, path)` answers whether a store has a place for an operator-named path, and `storage.place_file` takes `store=` to write through a store the caller opened (athenaeum#3919).
@@ -146,8 +157,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 - The agent triage lane's default researcher now finds pages named `<uid>-<slug>.md`: pair ids are filename slugs, and it looked them up as uids, so it declined every such coordinate item (athenaeum#4155).
 - A triage answer to a question with a closed answer set (a widen option, or a short-name notice answered with a page uid) is submitted without the appended `decided_by` text, which made the applier refuse or misread it (athenaeum#4155).
+- The live-API merge eval calls `tier3_merge` with a store again: it still passed the removed `wiki_root=` keyword (athenaeum#3919), so its per-type guidance cases failed with a `TypeError`. Normal CI now runs that eval's call against a fake client and checks the keywords every `-m eval` module passes to athenaeum callables, so a removed parameter no longer waits for a paid dispatch to show up. Tests only.
 - A batch-mode run no longer embeds every existing page name of a type each time it checks a new name of that type. With no model to confirm a match the answer was always "no match", and the work cost about a minute per new name at a few thousand pages (athenaeum#4159). The `degraded=no-confirmer` warning is no longer written by this path.
 - On a single-user install, an unwritable access-decision log is warned about once per process, naming `athenaeum access log verify`, and the count of lost decisions is reported at exit, instead of one warning per decision. Allow and deny answers are unchanged, and the log still needs recovery (athenaeum#4159, athenaeum#4160).
+- `athenaeum schedule install` on the cron backend now stops, writing nothing,
+  when `crontab -l` fails for any reason other than "no crontab for user"; it
+  used to replace the whole crontab with its one line (athenaeum#4163).
+- A trigger evaluation that raises now writes its cause to stderr and exits 1,
+  in both `ingest --evaluate-only` (which printed it only on stdout) and
+  `ingest --if-triggered` (athenaeum#4161).
 - The push guard no longer refuses a push because an unpushed commit only deletes a held path; a deletion sends no content to the remote, so a retired raw file that is back on disk unscreened no longer blocks every later push. A commit that adds or changes a held path is still refused, even when a later commit deletes it (athenaeum#4134).
 - `storage.facade_for` no longer raises `TypeError` for a configuration whose mapping keys mix types (YAML reads keys such as `yes` or `1` as non-strings); its retained-store fingerprint now keeps such keys apart from their string spellings (athenaeum#3919).
 - The librarian's wiki-page dedup pass now has its own time limit, `librarian.wiki_dedup_runtime_share` (default `0.25` of `max_runtime`, counted from the start of that pass), so a large dedup backlog can no longer use the whole run and leave the entity and auto-memory phases skipped every night; the run summary reports `reason=phase-limit` for wiki-dedup when this limit stopped it, and `reason=deadline` only when the run deadline did (athenaeum#4135).
