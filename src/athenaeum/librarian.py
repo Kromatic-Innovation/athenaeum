@@ -14853,8 +14853,13 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             from athenaeum.pending_merges import revalidate_pending_merges
 
             _merges_path = ctx.wiki_root / "_pending_merges.md"
+            _reval_wiki = _wiki_res(ctx)
             _reval = revalidate_pending_merges(
-                _merges_path, config=ctx.config, apply=False
+                _merges_path,
+                store=_reval_wiki.store,
+                location=_reval_wiki.location,
+                config=ctx.config,
+                apply=False,
             )
             if _reval.retired:
                 log.warning(

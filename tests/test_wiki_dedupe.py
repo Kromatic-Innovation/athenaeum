@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests.conflict_fakes import conflict_client
+from tests.store_support import queue_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -697,9 +698,10 @@ class TestEmbedderAttributionOnProposals:
         field existed -- no ``**Embedder**:`` line, empty string on parse."""
         from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 
-        merges_path = tmp_path / "_pending_merges.md"
+        merges_path = tmp_path / "wiki" / "_pending_merges.md"
+        merges_path.parent.mkdir()
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="some-topic",
             sources=[str(tmp_path / "a.md"), str(tmp_path / "b.md")],
             rationale="test",

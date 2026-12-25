@@ -36,7 +36,7 @@ from athenaeum.store_boundary import (
     locator_for,
 )
 from athenaeum.store_links import guard_entity_store_links, scan_store_links
-from tests.store_support import wiki_index
+from tests.store_support import queue_store, wiki_index
 
 PRIVATE_UID = "aaaa1111"
 SHARED_UID = "bbbb2222"
@@ -322,7 +322,7 @@ class TestNoMergeAcrossStores:
         )
         merges = kroot / "wiki" / "_pending_merges.md"
         write_pending_merge(
-            merges,
+            merges, store=queue_store(merges),
             merge_target_name="Alice",
             sources=[
                 str(kroot / "wiki" / f"{PRIVATE_UID}-alice.md"),
@@ -495,7 +495,7 @@ class TestPendingMergesAcrossSurfaces:
         self._surface_cfg(kroot)
         merges = kroot / "wiki" / "_pending_merges.md"
         write_pending_merge(
-            merges, merge_target_name="Soup",
+            merges, store=queue_store(merges), merge_target_name="Soup",
             sources=[str(kroot / "wiki" / f"{PRIVATE_UID}-alice.md")],
             rationale="same", draft_merged_body="merged", confidence=0.9,
         )
@@ -511,7 +511,7 @@ class TestPendingMergesAcrossSurfaces:
         self._surface_cfg(kroot)
         merges = kroot / "wiki" / "_pending_merges.md"
         write_pending_merge(
-            merges, merge_target_name="Brand New Dish",
+            merges, store=queue_store(merges), merge_target_name="Brand New Dish",
             sources=[str(kroot / "recipes" / f"{SHARED_UID}-soup.md")],
             rationale="same", draft_merged_body="merged", confidence=0.9,
         )

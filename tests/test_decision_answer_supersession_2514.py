@@ -26,6 +26,7 @@ from athenaeum.decision_answers import (
 )
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.storage.filestore import atomic_write_text
+from tests.store_support import queue_store
 
 
 def _store(root: Path) -> Any:
@@ -68,7 +69,7 @@ def _seed_merge(wiki_root: Path) -> str:
         )
     merges_path = wiki_root / "_pending_merges.md"
     write_pending_merge(
-        merges_path,
+        merges_path, store=queue_store(merges_path),
         merge_target_name="merged-topic",
         sources=[
             str(wiki_root / "feedback_alpha.md"),
@@ -314,7 +315,7 @@ class TestNewestAnswerWins:
         )
         merges_path = wiki_root / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="other-topic",
             sources=[
                 str(wiki_root / "feedback_gamma.md"),
