@@ -297,10 +297,10 @@ class TestParseLoop:
         assert len(_requests(writer, "t3-")) == 5
 
 
-def test_nothing_collected_means_nothing_done_and_all_claimable(
+def test_nothing_collected_means_nothing_done_and_all_held(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content_reader
 ) -> None:
-    """Counter-example: killed before any result arrived."""
+    """Killed before any result arrived: the batch is held, not orphaned."""
     root, _clock = _setup(tmp_path, monkeypatch)
     client = _FakeClient(_scripted_responder, allow_sync=False, never_end=True)
 
@@ -323,8 +323,10 @@ def test_nothing_collected_means_nothing_done_and_all_claimable(
         )
 
     assert len(_raws(root)) == 5
-    assert batch_state.load(_cache()) == {}
-    assert batch_state.leased_refs(_cache()) == set()
+    # athenaeum#4188: the handle is written when the API accepts the submit.
+    (handle,) = batch_state.load(_cache()).values()
+    assert (handle.knob, handle.phase) == ("classify", batch_state.DEFAULT_PHASE)
+    assert len(batch_state.leased_refs(_cache())) == 5
 
 
 def test_releasing_an_expired_lease_keeps_the_work_document(tmp_path: Path) -> None:
@@ -753,7 +755,8 @@ def test_the_finalize_pass_reads_the_store_once_and_writes_once_per_file(
 
     _apply(root, client, TokenUsage(), content_reader, deadline=None)
 
-    # Fixed cost: two records (one per batch), the narrowing of the classify
-    # handle once tier-3 holds the files, and the one read of the pass.
-    assert len(reads) == 4
-    assert len(writes) == 3 + len(_CONTENTS)
+    # Fixed cost: per batch, one write when the API accepts it and one when its
+    # results arrive (athenaeum#4188; the write batch's first write also narrows
+    # the classify handle), plus the one read of the finalize pass.
+    assert len(reads) == 5
+    assert len(writes) == 4 + len(_CONTENTS)

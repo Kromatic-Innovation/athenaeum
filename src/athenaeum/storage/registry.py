@@ -2603,6 +2603,19 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
     ),
     ArtifactDeclaration(
+        name="spend-ledger-lock",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind spend_ledger_lock (athenaeum#4188): held around the "
+        "once-per-batch check and append on the spend ledger",
+        face="local",
+        kind="spend_ledger_lock",
+        anchor="cache",
+        path="spend.jsonl.lock",
+        private=False,
+    ),
+    ArtifactDeclaration(
         name="vector-write-lock",
         persistence_class="operational",
         operational_scope="machine-local",

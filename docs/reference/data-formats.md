@@ -616,6 +616,11 @@ without notice.
   over every record still gives the true total.
 - Records written before schema v5 have no `account` key. Treat a missing
   `account` as "not labelled", never as a particular account.
+- A batch-mode run that stopped before writing its own record has its batch
+  cost written by a later run, as a record with `booked_late: true` (internal
+  detail, like `batch_ids`, which names the batches a record includes). Its
+  `ts` is when the results were collected, not when the record was written, so
+  it can sit out of time order in the file. It is real spend; count it.
 
 **Labelling who paid.** Several tools can share one API key or one
 subscription, and then the provider's per-key usage page cannot separate
