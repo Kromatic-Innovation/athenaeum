@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import subprocess
+import sys
 import threading
 from collections import Counter
 from functools import partial
@@ -20,7 +21,13 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum import search, storage
-from athenaeum.entity_resolution import SubjectPage, resolve_same_subject
+from athenaeum.entity_resolution import (
+    Ambiguous,
+    Match,
+    SubjectPage,
+    _near_threshold,
+    resolve_same_subject,
+)
 from athenaeum.librarian import run
 from athenaeum.name_embeddings import KIND, NameVectorCache
 from athenaeum.request_context import RequestContext
@@ -39,6 +46,11 @@ def _vector(text: str) -> list[float]:
     """A deterministic vector per text; unrelated texts score near zero."""
     digest = hashlib.sha256(text.encode()).digest()
     return [(b - 127.5) / 100 for b in digest]
+
+
+def _lists(vectors: Any) -> list[list[float]]:
+    """The cache answers with float arrays; compare their values."""
+    return [list(v) for v in vectors]
 
 
 class Embedder:
@@ -156,7 +168,7 @@ class TestOncePerRun:
 
         cached = cache.embedder(flaky)
         assert cached(["a"]) is None
-        assert cached(["a"]) == [[1.0]]
+        assert _lists(cached(["a"])) == [[1.0]]
 
 
 class TestStored:
@@ -184,7 +196,7 @@ class TestStored:
             assert conn.execute("SELECT length(vec) FROM name_vec").fetchone() == (8,)
         finally:
             conn.close()
-        assert _stored(tmp_path).embedder(model)(["a"]) == [[0.5, 0.25]]
+        assert _lists(_stored(tmp_path).embedder(model)(["a"])) == [[0.5, 0.25]]
 
     def test_a_substituted_default_embedder_is_never_stored(self, tmp_path: Path) -> None:
         _stored(tmp_path, embedder_id=None).embedder(Embedder())(["a"])
@@ -193,7 +205,7 @@ class TestStored:
     def test_a_damaged_file_is_rebuilt(self, tmp_path: Path) -> None:
         path = tmp_path / "name-embeddings.sqlite"
         path.write_bytes(b"this is not a database" * 100)
-        assert _stored(tmp_path).embedder(Embedder())(["a"]) == [_vector("a")]
+        assert _lists(_stored(tmp_path).embedder(Embedder())(["a"])) == [_vector("a")]
         assert _rows(tmp_path) == 1
 
     def test_a_truncated_vector_is_embedded_again(self, tmp_path: Path) -> None:
@@ -203,7 +215,7 @@ class TestStored:
         conn.commit()
         conn.close()
         again = Embedder()
-        assert _stored(tmp_path).embedder(again)(["a"]) == [_vector("a")]
+        assert _lists(_stored(tmp_path).embedder(again)(["a"])) == [_vector("a")]
         assert again.seen["a"] == 1
 
     def test_a_locked_file_does_not_fail_the_check(self, tmp_path: Path) -> None:
@@ -214,7 +226,7 @@ class TestStored:
             got = _stored(tmp_path).embedder(Embedder())(["a", "b"])
         finally:
             holder.close()
-        assert got == [_vector("a"), _vector("b")]
+        assert _lists(got) == [_vector("a"), _vector("b")]
         assert _rows(tmp_path) == 1
 
     def test_two_writers_at_once(self, tmp_path: Path) -> None:
@@ -222,7 +234,7 @@ class TestStored:
         results: list[Any] = []
 
         def write() -> None:
-            results.append(_stored(tmp_path).embedder(Embedder())(texts))
+            results.append(_lists(_stored(tmp_path).embedder(Embedder())(texts)))
 
         threads = [threading.Thread(target=write) for _ in range(2)]
         for t in threads:
@@ -246,6 +258,44 @@ class TestStored:
         again = Embedder()
         _stored(tmp_path).embedder(again)(["kept", "new 1", "new 2"])
         assert not again.seen
+
+
+class TestVectorisedComparison:
+    """numpy only narrows what Python scores; the results are Python's own."""
+
+    PAGES = [SubjectPage(name=n, uid=n) for n in [*EXISTING, "Beta Person"]]
+    CASES = [
+        {"delta": "beta person"},  # match, with two equal scores to keep in order
+        {"delta": "alpha person"},  # one
+        {},  # no match
+    ]
+
+    def _resolve(self, same: dict[str, str], reply: str) -> tuple[Any, list[Any]]:
+        seen: list[Any] = []
+
+        def confirm(_cand: SubjectPage, top: Any) -> Any:
+            seen.append([(page.uid, score) for page, score in top])
+            return Ambiguous(("a", "b")) if reply == "ambiguous" else Match(top[0][0].uid)
+
+        embed = NameVectorCache().embedder(Embedder(same=same))
+        return resolve_same_subject("Delta", self.PAGES, embedder=embed, confirm=confirm), seen
+
+    @pytest.mark.parametrize("reply", ["match", "ambiguous"])
+    @pytest.mark.parametrize("same", CASES)
+    def test_agrees_with_pure_python(
+        self, monkeypatch: pytest.MonkeyPatch, same: dict[str, str], reply: str
+    ) -> None:
+        pytest.importorskip("numpy")
+        vectorised = self._resolve(same, reply)
+        monkeypatch.setitem(sys.modules, "numpy", None)  # the import now fails
+        assert self._resolve(same, reply) == vectorised
+        assert bool(vectorised[1]) == bool(same)
+
+    def test_only_vectors_near_the_threshold_are_scored(self) -> None:
+        pytest.importorskip("numpy")
+        vecs = [[1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [0.8, 0.6]]
+        assert _near_threshold([1.0, 0.0], vecs, 0.8) == [0, 3]
+        assert list(_near_threshold([1.0, 0.0], [[1.0], [1.0, 0.0]], 0.8)) == [0, 1]
 
 
 class TestSameResults:

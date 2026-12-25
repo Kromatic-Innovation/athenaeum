@@ -48,7 +48,7 @@ _BATCH = 512
 #: Keys per ``IN (...)`` lookup, under SQLite's bound-parameter limit.
 _LOOKUP = 500
 
-EmbedFn = Callable[["list[str]"], "list[list[float]] | None"]
+EmbedFn = Callable[["list[str]"], "Sequence[Sequence[float]] | None"]
 
 
 def _key(embedder_id: str, text: str) -> str:
@@ -101,9 +101,14 @@ class NameVectorCache:
         self._purged: set[str] = set()
 
     def embedder(self, embed: EmbedFn) -> EmbedFn:
-        """*embed*, answering from the cache for every text it has seen."""
+        """*embed*, answering from the cache for every text it has seen.
 
-        def cached(texts: list[str]) -> list[list[float]] | None:
+        The vectors returned are the cache's own float arrays, not copies: making
+        a list of every page's vector again for each name costs more than the
+        comparison does. Callers read them and do not change them.
+        """
+
+        def cached(texts: list[str]) -> "list[array[float]] | None":
             known = self._memory.setdefault(embed, {})
             wanted = [t for t in dict.fromkeys(texts) if t not in known]
             if wanted:
@@ -120,7 +125,7 @@ class NameVectorCache:
                     known.update(fresh)
                     if ident is not None:
                         self._save(ident, fresh)
-            return [known[t].tolist() for t in texts]
+            return [known[t] for t in texts]
 
         return cached
 

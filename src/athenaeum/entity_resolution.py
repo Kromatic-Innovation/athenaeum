@@ -134,6 +134,39 @@ def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
     return dot / (norm_a * norm_b)
 
 
+#: How far below the threshold a vectorised score may be and still be re-scored:
+#: far wider than the rounding difference between it and :func:`_cosine`.
+_PREFILTER_MARGIN = 1e-9
+
+
+def _near_threshold(
+    cand_vec: Sequence[float], page_vecs: Sequence[Sequence[float]], threshold: float
+) -> Sequence[int]:
+    """Indexes of the vectors that may reach *threshold* against *cand_vec*.
+
+    One numpy computation over all of them, so that only these few are scored in
+    Python (athenaeum#4190). It only narrows: the scores a caller sees are
+    :func:`_cosine`'s own, with or without numpy. Every index when numpy is not
+    installed or the vectors are not all of one length.
+    """
+    everything = range(len(page_vecs))
+    try:
+        import numpy as np  # optional: ships with the [vector] extra
+    except ImportError:
+        return everything
+    try:
+        matrix = np.asarray(page_vecs, dtype=np.float64)
+        cand = np.asarray(cand_vec, dtype=np.float64)
+        with np.errstate(all="ignore"):
+            dots = matrix @ cand
+            norms = np.linalg.norm(matrix, axis=1) * np.linalg.norm(cand)
+            scores = np.where(norms == 0.0, 0.0, dots / norms)
+    except ValueError:
+        return everything
+    # "Not below" rather than "at or above": a NaN is left for _cosine to judge.
+    return np.flatnonzero(~(scores < threshold - _PREFILTER_MARGIN)).tolist()
+
+
 def resolve_same_subject(
     candidate: "str | SubjectPage",
     existing_pages: Sequence[SubjectPage],
@@ -180,10 +213,11 @@ def resolve_same_subject(
 
     cand_vec, *page_vecs = vectors
     threshold = resolve_name_similarity_threshold(config)
+    page_vecs = page_vecs[: len(existing_pages)]
     scored = [
-        (page, score)
-        for page, vec in zip(existing_pages, page_vecs)
-        if (score := _cosine(cand_vec, vec)) >= threshold
+        (existing_pages[i], score)
+        for i in _near_threshold(cand_vec, page_vecs, threshold)
+        if (score := _cosine(cand_vec, page_vecs[i])) >= threshold
     ]
     if not scored:
         return NoMatch()
