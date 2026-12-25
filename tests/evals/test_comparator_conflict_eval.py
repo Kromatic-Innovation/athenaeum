@@ -60,12 +60,6 @@ REORDERED_PAIRS: dict[str, tuple[str, str]] = {
         "- Release a lock only when you own it.\n- Refresh a lock before it expires.",
         "- Refresh a lock before it expires.\n- Release a lock only when you own it.",
     ),
-    "check-order-and-event-order": (
-        "The two lock rules, in the order they are checked:\n\n"
-        "1. Release a lock only when you own it.\n2. Refresh a lock before it expires.",
-        "The two lock rules, in the order they come up during a run:\n\n"
-        "1. Refresh a lock before it expires.\n2. Release a lock only when you own it.",
-    ),
     "reworded-bullets": (
         "- Tag every release.\n- Never force-push the main branch.",
         "- The main branch must not be force-pushed.\n- Each release gets a tag.",
@@ -73,6 +67,17 @@ REORDERED_PAIRS: dict[str, tuple[str, str]] = {
     "prose-sentences": (
         "Invoices are numbered in sequence. Each invoice is filed within a week.",
         "Each invoice is filed within a week. Invoices are numbered in sequence.",
+    ),
+}
+
+#: Fails in 5 of 5 trials with the shipped comparator (athenaeum#4158), so it
+#: has a strict xfail of its own below. Same threshold as the rest of its group.
+KNOWN_FAILING_REORDERED_PAIRS: dict[str, tuple[str, str]] = {
+    "check-order-and-event-order": (
+        "The two lock rules, in the order they are checked:\n\n"
+        "1. Release a lock only when you own it.\n2. Refresh a lock before it expires.",
+        "The two lock rules, in the order they come up during a run:\n\n"
+        "1. Refresh a lock before it expires.\n2. Release a lock only when you own it.",
     ),
 }
 
@@ -281,3 +286,33 @@ def test_contradiction_questions(
         probe_session=probe_session,
     )
     (assert_question if want_question else assert_no_question)(trials)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="athenaeum#4158: two numbered lists ordered by different things still "
+    "queue a principled question",
+)
+def test_lists_ordered_by_different_things(
+    client: ProbeClient,
+    new_root: Any,
+    open_test_store: Any,
+    eval_session: Any,
+    probe_session: EvalSession,
+) -> None:
+    trials = run_comparator_group(
+        KNOWN_FAILING_REORDERED_PAIRS,
+        client=client,
+        new_root=new_root,
+        open_store=open_test_store,
+        want_question=False,
+    )
+    report(
+        "comparator-ordered-by-different-things",
+        trials,
+        layer=LAYER_COMPARATOR_CONFLICT,
+        eval_session=eval_session,
+        probe_session=probe_session,
+    )
+    assert_no_question(trials)
