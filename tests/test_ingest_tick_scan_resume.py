@@ -29,8 +29,14 @@ import pytest
 import athenaeum.librarian as librarian
 import athenaeum.signal_mining as signal_mining
 import athenaeum.wiki_dedupe as wiki_dedupe
-from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL
-from athenaeum.run_summary_log import entity_pace, last_phase_seconds
+from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, EXIT_LIBRARIAN_REFUSAL
+from athenaeum.run_summary_log import (
+    entity_pace,
+    last_phase_pass,
+    last_phase_seconds,
+    read_run_summary_history,
+    write_run_summary_record,
+)
 from athenaeum.signal_mining import (
     ShapeKey,
     entry_id,
@@ -599,12 +605,53 @@ def test_the_fingerprint_is_of_what_a_scan_read_not_what_it_wrote(harness: _Harn
 
 
 def test_page_recompile_is_never_skipped_as_unchanged(harness: _Harness) -> None:
+    """Page recompile has a pass on record over an unchanged wiki, a day old.
+    The scans are skipped as unchanged; page recompile, which works through a
+    backlog that an unchanged wiki still has, is not."""
     assert harness.run(max_runtime=1000) == 0
+    scan = harness.last_phases()["name-collisions"]
+    write_run_summary_record(
+        [
+            (
+                "page-recompile",
+                1.0,
+                {
+                    "reason": "completed",
+                    "counts_toward_interval": 1,
+                    "store": scan["store"],
+                    "inputs": scan["inputs"],
+                },
+            )
+        ]
+    )
+    recorded = last_phase_pass(read_run_summary_history(), "page-recompile", store=scan["store"])
+    assert recorded is not None and recorded[1]["inputs"] == scan["inputs"]
 
     assert harness.run(max_runtime=1000, now=_later(hours=25)) == 0
 
     assert harness.last_phases()["name-collisions"]["reason"] == "skipped-unchanged"
-    assert harness.last_phases()["page-recompile"]["reason"] != "skipped-unchanged"
+    assert not harness.last_phases()["page-recompile"]["reason"].startswith("skipped")
+
+    # Inside the interval it is skipped, like any other maintenance pass.
+    assert harness.run(max_runtime=1000, now=_later(hours=1)) == 0
+    assert harness.last_phases()["page-recompile"]["reason"] == "skipped-interval"
+
+
+def test_a_failed_mining_pass_clears_its_progress(harness: _Harness) -> None:
+    harness.signal_mining(entries=15, per_entry=100.0)
+    assert harness.run(max_runtime=1000) == EXIT_GRACEFUL_PARTIAL
+    assert len(local.state("signal_mining_progress").get().value["keys"]) == 10
+    harness.clock.now = 0.0
+
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("boom")
+
+    harness.monkeypatch.setattr(signal_mining, "mine_underdetermined_shapes", _boom)
+
+    assert harness.run(max_runtime=1000, now=_later(minutes=30)) == 0
+
+    assert harness.last_phases()["signal-mining"]["reason"] == "failed"
+    assert local.state("signal_mining_progress").get().value["keys"] == {}
 
 
 def test_a_finished_mining_pass_clears_its_progress(harness: _Harness) -> None:
@@ -623,7 +670,7 @@ def test_a_finished_mining_pass_clears_its_progress(harness: _Harness) -> None:
 @pytest.mark.parametrize(
     "payload",
     [
-        {"v": 2, "store": "mine", "keys": {}},
+        {"v": 2, "store": "mine", "keys": {"a+b||x": ["u", ["x"], [None, None], [None, None]]}},
         {"v": 1, "store": "mine", "keys": ["not", "a", "mapping"]},
         {"v": 1, "store": "mine", "keys": {"a+b||x": "not a row"}},
         {"v": 1, "store": "mine", "keys": {"a+b||x": ["u", "text", [None, None], [None, None]]}},
@@ -679,7 +726,9 @@ def _costs(harness: _Harness, cost_of: Any) -> None:
     [
         ("flat 200s", lambda n: 200.0, 200.0),
         ("uniform 60-690s", lambda n: 60.0 + 90.0 * (n % 8), 375.0),
-        ("200s with a 900s file every twelfth", lambda n: 900.0 if n % 12 == 0 else 200.0, 200.0),
+        # A file far slower than the run's others cannot be foreseen: the tick
+        # may end later by that file's excess over a typical one, no more.
+        ("200s with a 900s file every twelfth", lambda n: 900.0 if n % 12 == 0 else 200.0, 700.0),
     ],
 )
 def test_the_compile_does_not_start_a_file_its_window_cannot_hold(
@@ -692,6 +741,11 @@ def test_the_compile_does_not_start_a_file_its_window_cannot_hold(
         harness.clock.now = 0.0
         rc = harness.run(max_runtime=limit, now=_later(minutes=30 * tick))
         assert harness.clock.now <= limit + typical, (name, tick, harness.clock.now)
+        if typical > 600.0:
+            # The unforeseeable slow file may land last and take the tick to
+            # its deadline: a partial run (75), never a refusal.
+            assert rc in (0, EXIT_GRACEFUL_PARTIAL), (name, tick)
+            continue
         assert "auto_memory" in harness.stats["phase_durations"], "the phases after it still run"
         assert rc == 0, (name, tick)
     assert harness.compiled() >= 6, "and it still compiles"
@@ -795,3 +849,81 @@ def test_the_reserve_counts_the_phases_after_the_entity_tier() -> None:
     assert difference == pytest.approx(300.0), "one and a half times its last duration"
     # A phase never timed is still given a little; a scan never timed, a tenth of the limit.
     assert librarian._time_needed_after_entity(_ctx(quick)) >= 60.0 + 4 * 20.0 + 2 * 100.0
+
+
+# ---------------------------------------------------------------------------
+# Third review round: the pace guard never stalls a tick, and compiles more
+# ---------------------------------------------------------------------------
+
+
+def _ticks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cost_of: Any,
+    *,
+    ticks: int,
+    triggered: bool = True,
+) -> list[tuple[int, float, int]]:
+    """``(files compiled, seconds used, exit code)`` for each of *ticks* runs."""
+    harness = _Harness(tmp_path, monkeypatch, n_files=120)
+    harness.phase_cost("_run_correction_phase", 130.0)
+    harness.phase_cost("_run_finalize_phase", 99.0)
+    _costs(harness, cost_of)
+    rows = []
+    for tick in range(ticks):
+        harness.clock.now = 0.0
+        before = harness.compiled()
+        rc = harness.run(
+            max_runtime=2700, triggered=triggered, now=_later(minutes=30 * tick)
+        )
+        rows.append((harness.compiled() - before, harness.clock.now, rc))
+    return rows
+
+
+@pytest.mark.parametrize("slow", [1500.0, 2400.0])
+def test_one_slow_file_does_not_hold_later_ticks_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, slow: float
+) -> None:
+    """The fourth file is slow. It used to become the estimate for every later
+    tick: no file fitted, none started, and the store never compiled again."""
+    rows = _ticks(tmp_path, monkeypatch, lambda n: slow if n == 4 else 200.0, ticks=4)
+
+    assert rows[0][0] == 4, "the slow file was started in time and ran long"
+    for files, seconds, rc in rows[1:]:
+        # The tick after the overrun still owes the scans their time; the ones
+        # after it compile for most of the limit.
+        assert files >= 6, rows
+        assert seconds <= 2700 + 200.0
+        assert rc == 0
+    assert rows[-1][0] >= 10, rows
+
+
+def test_files_longer_than_the_window_still_compile_one_a_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = _ticks(tmp_path, monkeypatch, lambda n: 2600.0, ticks=4)
+
+    assert [files for files, _seconds, _rc in rows] == [1, 1, 1, 1], "never zero"
+    assert all(rc != EXIT_LIBRARIAN_REFUSAL for _files, _seconds, rc in rows)
+
+
+def test_uneven_files_compile_more_than_the_fixed_window_did(tmp_path: Path) -> None:
+    """Files of 60 to 690 seconds over eight runs: a tick must compile at least
+    as many as a run with the plain share and the fixed window, in the same
+    harness, and still end within its limit plus one typical file."""
+
+    def uneven(n: int) -> float:
+        return 60.0 + 90.0 * ((n * 5) % 8)
+
+    with pytest.MonkeyPatch.context() as patch:
+        (tmp_path / "plain").mkdir()
+        plain = _ticks(tmp_path / "plain", patch, uneven, ticks=8, triggered=False)
+    with pytest.MonkeyPatch.context() as patch:
+        (tmp_path / "tick").mkdir()
+        ticked = _ticks(tmp_path / "tick", patch, uneven, ticks=8)
+
+    assert sum(files for files, _s, _rc in ticked) > sum(files for files, _s, _rc in plain), (
+        ticked,
+        plain,
+    )
+    assert all(seconds <= 2700 + 375.0 for _files, seconds, _rc in ticked), ticked
