@@ -646,3 +646,26 @@ def test_an_unrecorded_build_is_not_repeated_until_pages_change(
     _page(root, "sabbatical-policy", "Sabbatical leave is six weeks.")
     _build(root, cache)
     assert "six weeks" in _documents(cache) and _events(cache) == []
+
+
+def test_a_write_failing_after_the_delete_loses_no_page(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old entry is already gone when ``add`` fails, and reverting the edit
+    makes its hash match again: only a full rebuild brings the page back."""
+    _build(root, cache)
+    _page(root, "sabbatical-policy", "Sabbatical leave is six weeks.")
+
+    def refuse(*_a: Any, **_k: Any) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Collection, "add", refuse)
+        with pytest.raises(OSError):
+            _build(root, cache)
+    _page(root, "sabbatical-policy", "Sabbatical leave is four weeks.")
+
+    _build(root, cache)
+
+    assert "four weeks" in _documents(cache)
+    assert _events(cache) == []
