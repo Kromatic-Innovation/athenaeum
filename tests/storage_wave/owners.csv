@@ -35,6 +35,8 @@ wx-shared,tests/evals/test_hook_byte_equivalence_1912.py
 wx-shared,tests/evals/test_hook_index_cache_1834.py
 wb16-search-index,tests/evals/test_hook_term_parity_1912.py
 wx-shared,tests/evals/test_host_config_cli.py
+wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval.py
+wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval_stub.py
 wb10-merge-dedupe,tests/evals/test_merge_eval.py
 wx-shared,tests/evals/test_native_baseline_cli.py
 wx-shared,tests/evals/test_noise_floor.py
@@ -408,6 +410,7 @@ wb09-retire-erasure,tests/test_erasure_key_source.py
 wb09-retire-erasure,tests/test_erasure_key_sources_external.py
 wb09-retire-erasure,tests/test_erasure_refusal.py
 wb09-retire-erasure,tests/test_erasure_wiring.py
+wa2-models,tests/test_escalate_quoted_4227.py
 wb10-merge-dedupe,tests/test_eval_corpus_consolidation.py
 wb05-mcp-memory,tests/test_eval_corpus_generator.py
 wb02-pii,tests/test_eval_corpus_leakage.py

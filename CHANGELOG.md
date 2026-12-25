@@ -254,6 +254,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   10 to a pass. The run summary counts the rest as `pairs_waiting`, and pairs set
   aside for want of stated claims as `pairs_set_aside`. A row written by an
   earlier version whose pages have since had any edit is compared once more.
+- A merge `ESCALATE:` is queued as `principled` only when the model quotes a
+  passage of the page and one of the new observation and both are found there
+  (athenaeum#4227). Any other is queued as `principled_unverified` and counted
+  as `unverified_escalations` in the run summary; no call is retried. The merged
+  body after an escalation now starts only at a line that is just `---`.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date

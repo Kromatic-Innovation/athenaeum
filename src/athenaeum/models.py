@@ -2758,6 +2758,10 @@ class TokenUsage:
     # redundant. Incremented in ``tiers.parse_tier3_merge``; rendered in
     # ``librarian-run-summary`` only when non-zero.
     malformed_merges: int = 0
+    # ``unverified_escalations`` counts merge ``ESCALATE:`` replies that did not
+    # quote both sides and were queued as unverified (athenaeum#4227).
+    # Incremented in ``tiers._model_escalation``; rendered only when non-zero.
+    unverified_escalations: int = 0
     # Per-hinted-candidate decisions (issue athenaeum#1866). Each tuple is
     # ``(uid, tier, verdict)``: ``uid`` is a person-registry uid the tier-0
     # consult passed to tier 2 as a hint candidate; ``tier`` is whichever

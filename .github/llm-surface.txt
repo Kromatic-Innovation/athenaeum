@@ -112,6 +112,15 @@ src/athenaeum/tiers.py::MERGE_SYSTEM_FULL
 src/athenaeum/tiers.py::MERGE_SYSTEM_FULL_APPEND
 src/athenaeum/tiers.py::MERGE_TEMPLATE
 src/athenaeum/tiers.py::MERGE_TEMPLATE_FULL
+src/athenaeum/tiers.py::MERGE_TEMPLATE_FULL_APPEND
+# athenaeum#4227: the quote rule sent with every merge prompt, and the check of it
+src/athenaeum/tiers.py::_ESCALATE_QUOTE_RULE
+src/athenaeum/tiers.py::_ESCALATE_QUOTE_RE
+src/athenaeum/tiers.py::_ESCALATE_BODY_SEPARATOR_RE
+src/athenaeum/tiers.py::_model_escalation
+src/athenaeum/tiers.py::_comparable
+src/athenaeum/tiers.py::_split_escalation
+src/athenaeum/tiers.py::_FOOTNOTE_MARKER_RE
 src/athenaeum/tiers.py::PERSON_HINT_CLASSIFY_PROMPT
 src/athenaeum/tiers.py::PERSON_HINT_OWNER_CLASSIFY_PROMPT
 src/athenaeum/tiers.py::RELEVANCE_CATEGORY_HINT_PROMPT

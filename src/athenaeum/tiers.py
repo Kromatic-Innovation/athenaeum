@@ -90,6 +90,7 @@ if TYPE_CHECKING:
 
 from athenaeum import entity_resolution, storage
 from athenaeum._retry import with_retry
+from athenaeum.comparator import _normalize_quote
 from athenaeum.config import (  # noqa: F401  (re-exported: existing import paths)
     DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS,
     resolve_create_name_escalate_max_chars,
@@ -3806,6 +3807,16 @@ _MERGE_PROPORTION_RULES = """
 - Put new prose inside a section above the footnote definitions, never
   after them."""
 
+#: athenaeum#4227: an escalation is believed only when it quotes both sides.
+_ESCALATE_QUOTE_RULE = """
+When you return `ESCALATE:`, put these two lines directly after the description,
+before any `---` line:
+PAGE_QUOTE: <one sentence or line copied exactly from the existing page>
+NEW_QUOTE: <one sentence or line copied exactly from the new observation>
+The two quotes must be the statements that cannot both stand. If you cannot
+quote both, do not return `ESCALATE:`: treat it as a contextual difference and
+keep both statements, each with its context."""
+
 MERGE_SYSTEM = (
     """You are a knowledge librarian. You merge a new observation
 into an existing entity wiki page by emitting a small list of ANCHORED EDIT
@@ -3875,6 +3886,7 @@ Contradictions and escalation:
   do NOT return JSON — return a plain-text response starting with exactly
   `ESCALATE:` followed by a description of the conflict (optionally followed
   by a `---` separator and the full merged body)."""
+    + _ESCALATE_QUOTE_RULE
 )
 
 # The pre-athenaeum#469 full-echo contract, retained as the deterministic fallback
@@ -3937,6 +3949,7 @@ Rules:
     + _MERGE_PROPORTION_RULES
     + """
 - Do NOT modify YAML frontmatter — return body content only"""
+    + _ESCALATE_QUOTE_RULE
 )
 
 # Issue athenaeum#302: the merge LLM can only dedupe a re-confirming observation
@@ -4074,7 +4087,7 @@ false, the body will not be rewritten regardless of "ops", so return
 If you detect a principled contradiction that needs human review, do NOT
 return JSON — start your response with exactly `ESCALATE:` followed by a
 description of the conflict.
-""" + data_only_clause(
+""" + _ESCALATE_QUOTE_RULE + "\n" + data_only_clause(
     "user_document", "existing_page"
 )
 
@@ -4092,7 +4105,7 @@ Merge the new observation into the existing page. If you detect a
 principled contradiction that needs human review, follow the
 `ADDS_NEW_CLAIM:` line with exactly `ESCALATE:` followed by a description of
 the conflict, then provide the merged body below a `---` separator.
-""" + data_only_clause(
+""" + _ESCALATE_QUOTE_RULE + "\n" + data_only_clause(
     "user_document", "existing_page"
 )
 
@@ -4137,8 +4150,9 @@ Rules:
   cannot see.
 - If the new observation contradicts content visible in the tail you were
   shown and the contradiction is a principled tension needing human
-  review, return `ESCALATE:` followed by a description of the conflict, and
-  nothing else -- do not append anything in that case.
+  review, return `ESCALATE:` followed by a description of the conflict and the
+  two quote lines described below, and nothing else -- do not append anything
+  in that case.
 """
     + _human_confirmed_clause(
         "A new observation", "appended", _hc_consequence_merge("the tail shown above")
@@ -4146,6 +4160,7 @@ Rules:
     + _MERGE_PROPORTION_RULES
     + """
 - Do NOT modify YAML frontmatter -- return only the new body delta."""
+    + _ESCALATE_QUOTE_RULE
 )
 
 MERGE_TEMPLATE_FULL_APPEND = """## Tail of the existing page ({tail_chars} of {total_chars} chars)
@@ -4161,8 +4176,8 @@ return ONLY the new markdown to append to the end of the page on the
 following line(s) -- never the existing content shown above. If you detect
 a principled contradiction that needs human review, follow the
 `ADDS_NEW_CLAIM:` line with exactly `ESCALATE:` followed by a description of
-the conflict, and nothing else.
-""" + data_only_clause(
+the conflict and the two quote lines described below, and nothing else.
+""" + _ESCALATE_QUOTE_RULE + "\n" + data_only_clause(
     "user_document", "existing_page"
 )
 
@@ -4619,9 +4634,14 @@ def attach_contradiction_writeback_copy(
     except ValueError:
         rel = str(existing_path)
     escalation.compiled_page = rel
+    observation = observations.strip()
+    # athenaeum#4227: an unverified item's observation was not merged and the
+    # raw file is consumed, so it is kept whole.
+    if escalation.conflict_type != "principled_unverified":
+        observation = observation[:MAX_CONFLICTING_CLAIMS_CHARS]
     escalation.conflicting_claims = (
         f"New claim (raw source {escalation.raw_ref}):\n"
-        f"{observations.strip()[:MAX_CONFLICTING_CLAIMS_CHARS]}\n\n"
+        f"{observation}\n\n"
         f"Existing compiled page body (before this merge attempt):\n"
         f"{existing_body.strip()[:MAX_CONFLICTING_CLAIMS_CHARS]}"
     )
@@ -5483,6 +5503,75 @@ def _adds_new_claim_verdict(first_line: str) -> str:
     return m.group(1).lower() if m else ""
 
 
+_ESCALATE_QUOTE_RE = re.compile(r"(?m)^[ \t]*(PAGE|NEW)_QUOTE:[ \t]*(.*)$")
+_FOOTNOTE_MARKER_RE = re.compile(r"\[\^[^\]]+\]")
+#: Only a line that is just ``---`` starts the merged body: a quoted sentence
+#: may itself contain the three characters.
+_ESCALATE_BODY_SEPARATOR_RE = re.compile(r"(?m)^[ \t]*---[ \t]*$")
+
+
+def _comparable(text: str) -> str:
+    """*text* as a quote is compared: no footnote markers, markup or case."""
+    return _normalize_quote(_FOOTNOTE_MARKER_RE.sub("", text))
+
+
+def _split_escalation(reply: str) -> tuple[str, str | None]:
+    """*reply* as the escalation and, when one follows, the merged body."""
+    parts = _ESCALATE_BODY_SEPARATOR_RE.split(reply, maxsplit=1)
+    return parts[0], parts[1] if len(parts) > 1 else None
+
+
+def _model_escalation(
+    reply: str,
+    action: EntityAction,
+    source_ref: str,
+    existing_body: str,
+    usage: TokenUsage | None,
+    *,
+    after_separator: str = "",
+) -> EscalationItem:
+    """The queue item for the model's ``ESCALATE:`` *reply* (athenaeum#4227).
+
+    ``principled`` only when the reply quotes one passage of the page and one of
+    the new observation and both are there. Otherwise it is queued as
+    ``principled_unverified`` and counted, so nothing is lost and no call is
+    spent again.
+    """
+    quotes = {
+        side: quote.strip().strip("\"'`\u201c\u201d").strip().lstrip("-*+ ")
+        for side, quote in _ESCALATE_QUOTE_RE.findall(f"{reply}\n{after_separator}")
+    }
+    description = _ESCALATE_QUOTE_RE.sub("", reply.replace("ESCALATE:", "", 1)).strip()
+    page_quote, new_quote = quotes.get("PAGE", ""), quotes.get("NEW", "")
+    page, new = _comparable(page_quote), _comparable(new_quote)
+    # Each quote names its side, so a swapped pair does not count.
+    if (
+        page
+        and new
+        and page != new
+        and page in _comparable(existing_body)
+        and new in _comparable(action.observations)
+    ):
+        conflict_type = "principled"
+        description += (
+            f'\nPage says: "{page_quote}"\nObservation says: "{new_quote}"'
+        )
+    else:
+        conflict_type = "principled_unverified"
+        description += (
+            "\n(Unverified: the model did not quote a passage from both the page "
+            "and the new observation.)"
+        )
+        if usage is not None:
+            usage.unverified_escalations += 1
+    return EscalationItem(
+        raw_ref=source_ref,
+        entity_name=action.name,
+        conflict_type=conflict_type,
+        description=description,
+    )
+
+
 def parse_tier3_merge_append(
     text: str,
     action: EntityAction,
@@ -5547,13 +5636,7 @@ def parse_tier3_merge_append(
         return None, None
 
     if text.startswith("ESCALATE:"):
-        esc_desc = text[len("ESCALATE:"):].strip()
-        return None, EscalationItem(
-            raw_ref=source_ref,
-            entity_name=action.name,
-            conflict_type="principled",
-            description=esc_desc,
-        )
+        return None, _model_escalation(text, action, source_ref, existing_body, usage)
 
     delta = text.strip()
     if not delta:
@@ -6332,14 +6415,11 @@ def parse_merge_ops_response(
     stripped = text.strip()
 
     if stripped.startswith("ESCALATE:"):
-        parts = stripped.split("---", 1)
-        escalation = EscalationItem(
-            raw_ref=source_ref,
-            entity_name=action.name,
-            conflict_type="principled",
-            description=parts[0].replace("ESCALATE:", "").strip(),
+        head, after = _split_escalation(stripped)
+        escalation = _model_escalation(
+            head, action, source_ref, existing_body, usage, after_separator=after or ""
         )
-        body = parts[1].strip() if len(parts) > 1 else None
+        body = None if after is None else _ESCALATE_QUOTE_RE.sub("", after).strip()
         body = _scrub_prose_compile_body(
             body,
             subject_uid=action.existing_uid or "",
@@ -7107,16 +7187,13 @@ def parse_tier3_merge(
         return None, None
 
     if text.startswith("ESCALATE:"):
-        parts = text.split("---", 1)
-        esc_desc = parts[0].replace("ESCALATE:", "").strip()
-        escalation = EscalationItem(
-            raw_ref=source_ref,
-            entity_name=action.name,
-            conflict_type="principled",
-            description=esc_desc,
+        head, after = _split_escalation(text)
+        escalation = _model_escalation(
+            head, action, source_ref, existing_body, usage, after_separator=after or ""
         )
-        if len(parts) > 1:
-            text = parts[1].strip()
+        if after is not None:
+            # A quote line put below the separator is not part of the page.
+            text = _ESCALATE_QUOTE_RE.sub("", after).strip()
         else:
             return None, escalation
 

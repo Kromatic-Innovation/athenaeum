@@ -77,6 +77,11 @@ GitHub permalinks below all anchor on `b0ee25c`.
   - **Principled tension** (values, axioms): the LLM emits `ESCALATE: <description>`
     optionally followed by `---\n<merged body>`. `tier3_merge` returns
     `(body_or_None, EscalationItem(conflict_type="principled"))`.
+    The reply must also carry `PAGE_QUOTE:` and `NEW_QUOTE:` lines, each found
+    on its side (athenaeum#4227). Otherwise the item is queued with
+    `conflict_type="principled_unverified"`, counted as
+    `unverified_escalations`, and nothing is retried. Either way the raw file
+    is consumed, and the queued block carries a copy of the observation.
 - **Provenance behavior (post-athenaeum#90):** Stamps `meta["updated"]` with today's date
   via `stamp_merge_provenance`, called from `tiers.py:tier3_derive_actions`
   (the LLM-call phase; see §4) immediately after a successful merge — not
