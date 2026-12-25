@@ -205,7 +205,7 @@ def record_resolution(
         # Byte-exact append on the directory view: a facade append would screen ``note``.
         storage.dir_view(path.parent).files.append(
             path.name, (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
-        )
+        , whole_lines=True)
     except OSError as exc:  # pragma: no cover - filesystem edge
         log.warning(
             "fingerprint: failed to record resolved contradiction %s (%s)",

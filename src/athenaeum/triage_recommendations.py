@@ -122,7 +122,7 @@ def read_recommendations(store: StorageFacade) -> list[dict[str, Any]]:
 
 def append_recommendation(store: StorageFacade, row: Mapping[str, Any]) -> None:
     line = json.dumps(dict(row), sort_keys=True, ensure_ascii=False) + "\n"
-    store.ledgers.append(RECOMMENDATIONS_FILENAME, line.encode("utf-8"))
+    store.ledgers.append(RECOMMENDATIONS_FILENAME, line.encode("utf-8"), whole_lines=True)
 
 
 def basis_of(recommendation: Any) -> list[dict[str, str]]:

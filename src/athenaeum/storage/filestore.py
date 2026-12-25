@@ -128,6 +128,7 @@ except ImportError:  # pragma: no cover - non-POSIX (Windows)
     fcntl = None  # type: ignore[assignment]
 
 from athenaeum.models import parse_frontmatter
+from athenaeum.storage.backend import line_break
 from athenaeum.storage.backends.git import _commit_all, _repo_has_remote
 from athenaeum.storage.backends.gitexec import GitTimeoutError, run_git
 from athenaeum.storage.paths import PathRefused, is_within_path
@@ -187,6 +188,9 @@ def append_line_durable(path: Path, line: bytes) -> None:
     """``O_APPEND`` + ``fsync``: append *line* to *path*, creating the parent
     directory and the file itself if needed.
 
+    *line* starts on a new line when the file ends part way through one
+    (athenaeum#4219); the bytes already there are left as they are.
+
     THE single implementation of the primitive design note §2.4 found
     duplicated across "12 modules, no shared implementation" — a plain
     ``O_APPEND`` write of one small record is atomic on local filesystems, so
@@ -198,8 +202,10 @@ def append_line_durable(path: Path, line: bytes) -> None:
     what used to be 12+ independent copies of this exact body onto one.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o644)
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o644)
     try:
+        if size := os.fstat(fd).st_size:
+            line = line_break(os.pread(fd, 1, size - 1), line) + line
         os.write(fd, line)
         os.fsync(fd)
     finally:

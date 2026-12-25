@@ -578,6 +578,7 @@ def _view_write(
     src: str | None = None,
     overwrite: bool = False,
     erasure: bool = False,
+    whole_lines: bool = False,
 ) -> str | None:
     """Every write of a view: gate, privacy step, then the one backend write.
 
@@ -634,8 +635,10 @@ def _view_write(
             access.facade._mark_view_raw(mark_raw[0], mark_raw[1], stored)
         return version
     if op == "append":
-        engine.append(name, stored, 0o644 if mode is None else mode)
+        engine.append(name, stored, 0o644 if mode is None else mode, whole_lines)
         if mark_raw is not None:
+            if whole_lines:
+                stored = _backend.line_break(mark_raw[2][-1:], stored) + stored
             # The bytes the append leaves: a concurrent write makes them differ from the
             # file, which is then read as unadopted, never as the store's own.
             access.facade._mark_view_raw(mark_raw[0], mark_raw[1], mark_raw[2] + stored)
@@ -719,7 +722,7 @@ class _Engine(Protocol):
         mode: int | None,
         modified: float | None,
     ) -> str: ...
-    def append(self, name: str, data: bytes, mode: int) -> None: ...
+    def append(self, name: str, data: bytes, mode: int, whole_lines: bool) -> None: ...
     def delete(self, name: str, expect: str | object) -> bool: ...
     def move(self, src: str, dst: str, overwrite: bool) -> None: ...
 
@@ -910,8 +913,8 @@ class _Disk:
         stored = backend.stat(key)
         return version if stored is None else stored.version
 
-    def append(self, name: str, data: bytes, mode: int) -> None:
-        self._backend(mode=mode).append(Key(_FILES, name), data)
+    def append(self, name: str, data: bytes, mode: int, whole_lines: bool) -> None:
+        self._backend(mode=mode).append(Key(_FILES, name), data, whole_lines=whole_lines)
 
     def delete(self, name: str, expect: str | object) -> bool:
         if expect is not ANY:
@@ -1085,8 +1088,8 @@ class _Memory:
     ) -> str:
         return str(self._backend.put(self._key(name), data, expect=expect))
 
-    def append(self, name: str, data: bytes, mode: int) -> None:
-        _backend.append(self._backend, self._key(name), data)
+    def append(self, name: str, data: bytes, mode: int, whole_lines: bool) -> None:
+        _backend.append(self._backend, self._key(name), data, whole_lines=whole_lines)
 
     def delete(self, name: str, expect: str | object) -> bool:
         return bool(self._backend.delete(self._key(name), expect=expect))
@@ -1296,9 +1299,17 @@ class _Files:
         assert version is not None
         return version
 
-    def append(self, name: str, data: bytes, *, mode: int = 0o644) -> None:
-        """Append *data* exactly as given, durably; a new file takes *mode*."""
-        _view_write(self._view, "append", _checked(name), data, mode=mode)
+    def append(
+        self, name: str, data: bytes, *, mode: int = 0o644, whole_lines: bool = False
+    ) -> None:
+        """Append *data* exactly as given, durably; a new file takes *mode*.
+
+        *whole_lines* says *data* is complete lines, which then start on a new line when
+        the file ends part way through one (athenaeum#4219).
+        """
+        _view_write(
+            self._view, "append", _checked(name), data, mode=mode, whole_lines=whole_lines
+        )
 
     def delete(self, name: str, *, expect: str | object = ANY) -> bool:
         """Remove the file (or the symlink itself); ``False`` when nothing was there."""
@@ -1698,10 +1709,12 @@ def write_file(
     return files.put(name, data, expect=expect, mode=mode)
 
 
-def append_file(path: str | os.PathLike[str], data: bytes, *, mode: int = 0o644) -> None:
-    """``dir_view(parent).files.append(name, data, mode=...)`` for *path*."""
+def append_file(
+    path: str | os.PathLike[str], data: bytes, *, mode: int = 0o644, whole_lines: bool = False
+) -> None:
+    """``dir_view(parent).files.append(name, data, ...)`` for *path*."""
     files, name = _file(path)
-    files.append(name, data, mode=mode)
+    files.append(name, data, mode=mode, whole_lines=whole_lines)
 
 
 def remove_file(path: str | os.PathLike[str]) -> bool:

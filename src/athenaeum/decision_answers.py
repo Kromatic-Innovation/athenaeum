@@ -183,8 +183,8 @@ def _write_text(path: Path, text: str, *, expect: Any = storage.ANY) -> str:
 
 
 def _append_bytes(path: Path, payload: bytes) -> None:
-    """Append *payload* to *path* exactly as given (no screening of the text)."""
-    _files_of(path).append(path.name, payload)
+    """Append the complete lines *payload* to *path* (no screening of the text)."""
+    _files_of(path).append(path.name, payload, whole_lines=True)
 
 VALID_DECISION_TYPES: frozenset[str] = frozenset(
     (

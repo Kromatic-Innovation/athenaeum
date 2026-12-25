@@ -234,7 +234,7 @@ def append_erasure_class_verdict(
     shard = f"{LEDGER_DIRNAME}/{month}.jsonl"
     if facade is not None:
         off_corpus_root_for(config, knowledge_dir)  # still refuses a root inside the knowledge root
-        facade.pages.append(shard, line, location=adapter.name)
+        facade.pages.append(shard, line, location=adapter.name, whole_lines=True)
     else:
         store = off_corpus_store_for(config, knowledge_dir)
         assert store is not None
