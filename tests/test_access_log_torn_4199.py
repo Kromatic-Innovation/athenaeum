@@ -238,7 +238,7 @@ def test_a_stop_at_each_step_of_the_repair_is_safe(
     cache: Path, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
     before = _tear(cache)
-    real = local.Ledger.replace
+    real = local.Ledger.rewrite
 
     def stop(*_a: Any, **_k: Any) -> None:
         raise OSError("stopped")
@@ -250,8 +250,10 @@ def test_a_stop_at_each_step_of_the_repair_is_safe(
             suffix = ".removed" if step == "side file" else ".jsonl"
             m.setattr(
                 local.Ledger,
-                "replace",
-                lambda led, data: stop() if led.path.suffix == suffix else real(led, data),
+                "rewrite",
+                lambda led, data, **k: (
+                    stop() if led.path.suffix == suffix else real(led, data, **k)
+                ),
             )
         with pytest.raises(AuditUnwritable):
             reseal_chain(cache_dir=cache, apply=True)

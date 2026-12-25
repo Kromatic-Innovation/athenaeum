@@ -670,7 +670,7 @@ def _repair_torn(
         side = local.ledger(
             "access_decision_removed", cache_dir=cache_dir, key=f"{chain}.{digest[:16]}"
         )
-        side.replace(torn.removed)
+        side.rewrite(torn.removed)
         saved = str(side.path)
     marker = _maintenance_row(
         tail,
@@ -680,9 +680,8 @@ def _repair_torn(
         store_id=f"removed:sha256:{digest}",
     )
     led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
-    kept = led.path.read_bytes()[: torn.offset]
     rows = (*torn.rows, _canonical(marker).encode("ascii"))
-    led.replace(kept + b"".join(row + b"\n" for row in rows))
+    led.rewrite(b"".join(row + b"\n" for row in rows), keep=torn.offset)
     # Rows that were unsealed stay so: the head moves only over a sealed log.
     if record is None or tail[0] - record[0] < 2:
         _save_head(chain, cache_dir, marker)

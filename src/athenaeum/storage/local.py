@@ -1710,8 +1710,12 @@ class Ledger:
             raise LocalRefusal("ledger.append_line: data must end with a newline")
         _append_bytes(self._k, self._path, self._anchor, payload)
 
-    def replace(self, data: bytes) -> None:
-        """Replace the whole file atomically: a reader sees the old bytes or the new."""
+    def rewrite(self, data: bytes, *, keep: int = 0) -> None:
+        """Replace the file atomically with its first *keep* bytes and then *data*:
+        a reader sees the old bytes or the new (athenaeum#4199)."""
+        if keep:
+            with self._path.open("rb") as fh:
+                data = fh.read(keep) + data
         _prepare_file(self._k, self._path, self._anchor)
         _write_atomic(self._path, data, private=self._k.private, guard=_guard_label(self._k))
 
