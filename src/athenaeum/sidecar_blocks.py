@@ -148,13 +148,19 @@ def escape_block_text(text: str, *, inline_first: bool = True) -> str:
 def outside_fences(text: str) -> str:
     """The lines of a block that are not inside a fenced field."""
     out: list[str] = []
+    held: list[str] = []
     fence_len = 0
     for line in text.splitlines():
         next_len = scan_fence_state(line, fence_len, fence_open_re=GENERIC_FENCE_OPEN_RE)
-        if not fence_len and not next_len:
+        if fence_len or next_len:
+            held.append(line)
+        else:
             out.append(line)
+        if not next_len:
+            held.clear()
         fence_len = next_len
-    return "\n".join(out)
+    # A fence that never closes quotes nothing.
+    return "\n".join([*out, *held])
 
 
 def split_blocks(

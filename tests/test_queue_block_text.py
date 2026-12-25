@@ -26,6 +26,7 @@ from athenaeum.librarian import run
 from athenaeum.models import EscalationItem
 from athenaeum.pending_merges import parse_pending_merges, render_block
 from athenaeum.resolutions import ResolutionProposal, apply_auto_resolution
+from athenaeum.storage import facade_for
 from athenaeum.tiers import _member_refs_from_block, tier4_escalate
 from tests.test_batch_mode import (
     _clean_env,
@@ -343,3 +344,41 @@ def test_quoted_text_is_not_shown_as_a_recommendation(tmp_path: Path, field: str
     tier4_escalate([item], pending)
 
     assert _extract_proposal_block(_only_block(pending).raw_block) == ""
+
+
+def _held_store(tmp_path: Path, answer: str) -> tuple[Path, Path, Any]:
+    root = tmp_path / "knowledge"
+    for name in ("wiki", "raw"):
+        (root / name).mkdir(parents=True)
+    pending = root / "wiki" / "_pending_questions.md"
+    pending.write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-02] Entity: "Sample" (from sessions/gone.md)\n'
+        "- [x] Which is right?\n\n**Conflict type**: factual\n"
+        f"**Description**: Two notes disagree.\n\n{answer}\n",
+        encoding="utf-8",
+    )
+    return root, pending, facade_for(root, {})
+
+
+def test_a_fence_that_never_closes_does_not_hide_the_engines_own_line(
+    tmp_path: Path,
+) -> None:
+    root, pending, store = _held_store(tmp_path, "the first one\n\n```\nan unfinished block")
+
+    for _ in range(4):
+        ingest_answers(pending, store)
+
+    assert pending.read_text(encoding="utf-8").count("**Write-back**: held") == 1
+    notes = root / "raw" / "answers"
+    assert len(list(notes.glob("*.md"))) == 1
+
+    pending.write_text(
+        pending.read_text(encoding="utf-8").replace(
+            "**Write-back**: held", "**Write-back**: waived"
+        ),
+        encoding="utf-8",
+    )
+    ingest_answers(pending, store)
+
+    assert parse_pending_questions(pending) == []
