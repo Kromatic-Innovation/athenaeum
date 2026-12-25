@@ -37,7 +37,9 @@ from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.tombstone_sources import sources_are_settled, tombstoned_sources
 
 if TYPE_CHECKING:
-    from athenaeum.answers import PendingQuestion
+    from athenaeum.answers import IngestAnswersReport, PendingQuestion
+    from athenaeum.decision_answers import ApplyReport
+    from athenaeum.storage import RunLock
 
 log = logging.getLogger(__name__)
 
@@ -664,6 +666,101 @@ class _PassProgress:
         return "Timing: " + ", ".join(parts) + "."
 
 
+def _build_answer_clients(cfg: Any, store: storage.StorageFacade) -> tuple[Any, Any]:
+    """The ``resolve`` and ``classify`` clients an answer pass may call.
+
+    ``None`` where a client cannot be built (the offline fallback). Raises
+    :class:`~athenaeum.provider.ProviderConfigError` on a misconfiguration.
+    """
+    from athenaeum.provider import ProviderConfigError, build_llm_client
+    from athenaeum.provider_gate import store_allowed_providers
+
+    clients: list[Any] = []
+    for knob in ("resolve", "classify"):
+        client = None
+        try:
+            client = build_llm_client(
+                cfg, aspect="compile", knob=knob, allowed_providers=store_allowed_providers(cfg)
+            )
+        except ProviderConfigError:
+            raise  # never a silent switch to another backend (athenaeum#540)
+        except Exception:  # noqa: BLE001 — no key: the offline fallback
+            pass
+        clients.append(client)
+    return clients[0], clients[1]
+
+
+def run_answer_pass(
+    store: storage.StorageFacade,
+    target: Path,
+    cfg: Any,
+    *,
+    lock: "RunLock",
+    clients: tuple[Any, Any],
+    quiet: bool,
+    progress: "_PassProgress | None" = None,
+    should_stop: "Callable[[], bool] | None" = None,
+) -> "tuple[ApplyReport, int, IngestAnswersReport]":
+    """Apply decision-answer files, then answered questions, under *lock*.
+
+    The one pass behind ``ingest-answers`` and ``ingest`` (athenaeum#4242).
+    *should_stop* is asked before each block; blocks not reached stay as they are.
+    """
+    from athenaeum.answers import IngestAnswersReport, ingest_answers
+    from athenaeum.comparator_answers import apply_comparator_answer, direction_pages_as_asked
+    from athenaeum.decision_answers import answer_file_names, apply_decision_answers
+    from athenaeum.pii_attribution import deciding_enforced_classes_once
+
+    anthropic_client, classify_client = clients
+    pending_path = target / "wiki" / "_pending_questions.md"
+    progress = progress or _PassProgress(sys.stderr)
+    with deciding_enforced_classes_once():  # athenaeum#4164
+        progress.phase("decision answers")
+        # athenaeum#908: decision-answer files first. A `question` answer only
+        # flips the checkbox here; ingest_answers below completes it. The classify
+        # client serves only a `coordinate` answer's scope judgement (athenaeum#2515),
+        # and the lock lets a merge decision record a verdict entry (athenaeum#712).
+        decision_report = apply_decision_answers(
+            store, config=cfg, lock=lock, client=classify_client
+        )
+        # athenaeum#1446: `--quiet` raises the level, and puts it back.
+        answers_logger = logging.getLogger("athenaeum.answers")
+        prior_level = answers_logger.level
+        if quiet:
+            answers_logger.setLevel(logging.ERROR)
+        report = IngestAnswersReport()  # athenaeum#1804
+        progress.blocks = lambda: (report.blocks_done, report.blocks_total)
+        progress.phase("answered questions")
+        fold_pages = _FoldPageLookup(trust_misses=True)
+        try:
+            count = ingest_answers(
+                pending_path,
+                store,
+                client=anthropic_client,
+                config=cfg,
+                quiet=quiet,
+                report=report,
+                should_stop=should_stop,
+                # athenaeum#2518: the fold apply lives here, not in `answers`.
+                fold_applier=lambda pq: _resolve_fold_question(
+                    pq, store, config=cfg, pages=fold_pages
+                ),
+                # athenaeum#4158: the ledger append needs the lock held here.
+                comparator_applier=lambda pq: apply_comparator_answer(
+                    pq, store, pending_path=pending_path, lock=lock, pages=fold_pages
+                ),
+                on_names_changed=fold_pages.forget_owners,
+                answer_files=lambda decision_id: answer_file_names(store, decision_id),
+                comparator_stamper=lambda pq: direction_pages_as_asked(
+                    pq, pending_path=pending_path, pages=fold_pages
+                ),
+            )
+        finally:
+            if quiet:
+                answers_logger.setLevel(prior_level)
+    return decision_report, count, report
+
+
 def cmd_ingest_answers(args: argparse.Namespace) -> int:
     """Ingest answered blocks from `_pending_questions.md` as raw intake.
 
@@ -704,16 +801,8 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     ``finally`` so this process-level side effect never leaks past this
     function.
     """
-    from athenaeum.answers import IngestAnswersReport, ingest_answers
-    from athenaeum.comparator_answers import (
-        apply_comparator_answer,
-        direction_pages_as_asked,
-    )
-    from athenaeum.decision_answers import answer_file_names, apply_decision_answers
     from athenaeum.logconf import configure_logging
-    from athenaeum.pii_attribution import deciding_enforced_classes_once
-    from athenaeum.provider import ProviderConfigError, build_llm_client
-    from athenaeum.provider_gate import store_allowed_providers
+    from athenaeum.provider import ProviderConfigError
     from athenaeum.storage import facade_for, load_config
 
     target, target_exists = _probe_target(args.path)
@@ -724,8 +813,6 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-
-    pending_path = target / "wiki" / "_pending_questions.md"
 
     quiet = getattr(args, "quiet", False)  # issue athenaeum#1446
     verbose = getattr(args, "verbose", False)  # issue athenaeum#2076
@@ -760,44 +847,11 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     # operator pin free-text answer ingestion to a different provider than the
     # global default. No ``llm.providers.resolve`` key resolves identically to
     # the pre-athenaeum#786 global-only call (AC6).
-    anthropic_client = None
     try:
-        anthropic_client = build_llm_client(
-            cfg, aspect="compile", knob="resolve", allowed_providers=store_allowed_providers(cfg)
-        )
-    except ProviderConfigError as exc:
-        # Issue athenaeum#540 (M14): a provider MISCONFIGURATION (e.g. a typo in the
-        # backend name) is raised loudly by build_llm_client precisely so it
-        # never silently falls back to a different backend. Surface it and
-        # exit nonzero rather than swallowing it into the offline fallback and
-        # exiting 0 — the exact silent-backend-fallback provider.py forbids.
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    except Exception:  # noqa: BLE001 — a genuine construction error (e.g. no
-        # API key for the api backend) is the intended offline fallback: leave
-        # the client None and let the caller degrade. Only ProviderConfigError
-        # (a misconfig) is fatal, handled above.
-        pass
-
-    # Issue athenaeum#2515: a SEPARATE client, built on the `classify` knob --
-    # the same knob `comparator.content_relation`/`tiers.tier2_classify` ride
-    # -- for the one narrow scope-sameness judgement a `coordinate` decision
-    # answer can trigger (see `decision_answers._apply_coordinate_answer`).
-    # Built independently of `anthropic_client` above (which is pinned to the
-    # `resolve` knob for the free-text answer proposer) so an operator's
-    # `llm.providers.classify` override is honored here exactly as it is for
-    # every other classify-knob call site. Same fail-loud-on-misconfig /
-    # fail-open-to-None-on-missing-key posture as the block above.
-    classify_client = None
-    try:
-        classify_client = build_llm_client(
-            cfg, aspect="compile", knob="classify", allowed_providers=store_allowed_providers(cfg)
-        )
+        anthropic_client, classify_client = _build_answer_clients(cfg, store)
     except ProviderConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
-    except Exception:  # noqa: BLE001 — see the identical fallback above.
-        pass
 
     lock = _acquire_or_exit(store, args, cfg)  # issue athenaeum#309
     if isinstance(lock, int):
@@ -807,64 +861,16 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     progress = _PassProgress(sys.stderr)  # athenaeum#4184
     if not quiet:
         progress.start()
-    once = deciding_enforced_classes_once()  # athenaeum#4164
-    once.__enter__()
     try:
-        progress.phase("decision answers")
-        # Issue athenaeum#908: apply pending decision-answer files FIRST, in the same
-        # locked tick. For a `question` answer this only flips the checkbox;
-        # the ingest_answers() pass right below completes the
-        # write-back/archival for it, unchanged. Issue athenaeum#2515: this is
-        # no longer unconditionally LLM-free -- `client=classify_client` is
-        # forwarded ONLY for the narrow scope-sameness judgement a
-        # `coordinate` answer can trigger; every other decision type still
-        # never looks at it.
-        # Issue athenaeum#712: forward the run lock already held above (`lock =
-        # _acquire_or_exit(...)`) so a merge decision applied in this tick can
-        # record a verdict-ledger entry when librarian.verdict_ledger_enabled
-        # is on — see apply_decision_answers's `lock` docstring.
-        decision_report = apply_decision_answers(
-            store, config=cfg, lock=lock, client=classify_client
+        decision_report, count, report = run_answer_pass(
+            store,
+            target,
+            cfg,
+            lock=lock,
+            clients=(anthropic_client, classify_client),
+            quiet=quiet,
+            progress=progress,
         )
-        # Issue athenaeum#1446: `--quiet` suppresses the per-block
-        # `log.warning` noise `_parse_block`/`ingest_answers` emit by
-        # level, not by structurally deleting the calls — restored in
-        # `finally` so the mutation never leaks past this one call.
-        answers_logger = logging.getLogger("athenaeum.answers")
-        prior_level = answers_logger.level
-        if quiet:
-            answers_logger.setLevel(logging.ERROR)
-        report = IngestAnswersReport()  # issue athenaeum#1804
-        progress.blocks = lambda: (report.blocks_done, report.blocks_total)
-        progress.phase("answered questions")
-        fold_pages = _FoldPageLookup(trust_misses=True)
-        try:
-            count = ingest_answers(
-                pending_path,
-                store,
-                client=anthropic_client,
-                config=cfg,
-                quiet=quiet,
-                report=report,
-                # Issue athenaeum#2518: wires the real fold-question apply —
-                # see `_resolve_fold_question`'s docstring for why this
-                # module, not `athenaeum.answers`, owns that function.
-                fold_applier=lambda pq: _resolve_fold_question(
-                    pq, store, config=cfg, pages=fold_pages
-                ),
-                # Issue athenaeum#4158: the ledger append needs the lock held here.
-                comparator_applier=lambda pq: apply_comparator_answer(
-                    pq, store, pending_path=pending_path, lock=lock, pages=fold_pages
-                ),
-                on_names_changed=fold_pages.forget_owners,
-                answer_files=lambda decision_id: answer_file_names(store, decision_id),
-        comparator_stamper=lambda pq: direction_pages_as_asked(
-                    pq, pending_path=pending_path, pages=fold_pages
-                ),
-            )
-        finally:
-            if quiet:
-                answers_logger.setLevel(prior_level)
     except Exception as exc:  # noqa: BLE001 — surface a clean CLI error
         print(
             f"Fatal error ingesting answers ({type(exc).__name__}): {exc}",
@@ -872,7 +878,6 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         )
         return 2
     finally:
-        once.__exit__(None, None, None)
         progress.stop()
         lock.release()
     timing = progress.timing_line()

@@ -3031,6 +3031,21 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="answer-pass-stamp",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir",
+        source_ref="librarian.py ANSWER_PASS_STAMP_NAME",
+        face="local",
+        kind="answer_pass_stamp",
+        anchor="cache",
+        path="answer-pass-stamp.json",
+        private=False,
+        owners=(
+            "librarian.py:ANSWER_PASS_STAMP_NAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="reasoning-trigger-stamp",
         persistence_class="derived",
         operational_scope=None,

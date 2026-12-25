@@ -726,6 +726,7 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("full_compile_stamp", "full-compile-stamp.json"),
     ("ingest_manifest", "ingest-manifest.json"),
     ("reasoning_trigger_stamp", "reasoning-trigger-stamp.json"),
+    ("answer_pass_stamp", "answer-pass-stamp.json"),
     ("fts5_manifest", "fts5-manifest.json"),
     ("vector_manifest", "vector-manifest.json"),
     # Standing vector failures (athenaeum#2204 hook status): event, class, time.

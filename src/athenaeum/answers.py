@@ -2978,6 +2978,7 @@ def ingest_answers(
     on_names_changed: "Callable[[], None] | None" = None,
     answer_files: "Callable[[str], list[str]] | None" = None,
     comparator_stamper: "Callable[[PendingQuestion], str] | None" = None,
+    should_stop: "Callable[[], bool] | None" = None,
     edit: Any = None,
 ) -> int:
     """Parse resolved items from ``pending_path``, write raw intake, archive.
@@ -3225,6 +3226,10 @@ def ingest_answers(
                     raw_block=block_text,
                 )
             )
+            continue
+
+        if pq.answered and should_stop is not None and should_stop():
+            unanswered.append(pq)  # athenaeum#4242: out of time, left as it is
             continue
 
         if not pq.answered:

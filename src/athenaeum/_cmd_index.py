@@ -22,10 +22,14 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
+import json
+import logging
 import os
 import sys
+import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from athenaeum import storage
 from athenaeum._cli_shared import (
@@ -983,9 +987,28 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(storage.facade_for(knowledge_root), args, cfg)
         if isinstance(lock, int):
             return lock
+    answers_summary: dict[str, Any] | None = None
     try:
         if tick_key is not None:
             os.environ["ANTHROPIC_API_KEY"] = tick_key
+        # athenaeum#4242: answered questions first, under this lock, and before
+        # the unchanged-intake shortcut inside ``ingest``.
+        run_limit: dict[str, int] = {}
+        if lock is not None and not isinstance(lock, int) and raw_targets is None:
+            from athenaeum.librarian import librarian_max_runtime
+
+            limit = librarian_max_runtime(cfg)
+            started = time.monotonic()
+            answers_summary = _apply_answers(
+                knowledge_root,
+                cfg,
+                args.cache_dir,
+                lock=lock,
+                every_time=not getattr(args, "if_triggered", False),
+                deadline=started + limit if limit > 0 else None,
+            )
+            if answers_summary is not None and limit > 0:
+                run_limit["max_runtime"] = max(1, limit - int(time.monotonic() - started))
         result = ingest(
             poll_due=trigger_reason == "batch-poll",
             raw_store=raw_root,
@@ -1009,6 +1032,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             heartbeat=lock.heartbeat if lock is not None and not isinstance(lock, int) else None,
             run_type=run_type,
             raw_targets=raw_targets,
+            **run_limit,
         )
         if raw_targets is not None and not args.dry_run:
             # Issue athenaeum#3223: the same refresh `run` does, shared, so a page
@@ -1044,6 +1068,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
             lock.release()
 
     summary = result.summary()
+    if answers_summary is not None:
+        summary["answers"] = answers_summary
     if getattr(args, "if_triggered", False):
         summary["trigger"] = trigger_reason
         # Issue athenaeum#909 (D4): advance the reasoning-trigger last-run stamp,
@@ -1056,6 +1082,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         # unaffected either way.
         if (
             not args.dry_run
+            # athenaeum#4242: a tick for answers alone is not a reasoning run.
+            and trigger_reason != "answers"
             and not result.poll_only
             and (
                 (result.did_work and result.exit_code in (0, EXIT_GRACEFUL_PARTIAL))
@@ -1136,6 +1164,7 @@ def _evaluate_ingest_trigger(
         on_demand=False,
         config=config,
         quiesce=quiesce_state,
+        answers_waiting=_answers_to_apply(knowledge_dir, cache_dir).waiting,
     )
     if not decision.fired and decision.reason == "none" and _batch_poll_due(config):
         decision = TriggerDecision(fired=True, reason="batch-poll")
@@ -1147,6 +1176,116 @@ def _evaluate_ingest_trigger(
         ),
     }
     return decision, quiesce_state, facts
+
+
+# athenaeum#4242: bump when a pass would settle a block an earlier one held.
+_ANSWER_PASS_RULES = "2"
+#: How long held answers go untried while nothing about them changes.
+_ANSWER_RETRY_HOURS = 24
+
+
+class _Answers(NamedTuple):
+    digest: str
+    present: bool  # an answered block, or an answer file
+    waiting: bool  # present, and no completed pass has seen exactly this
+    stale: bool  # present, and the last pass is older than a day
+
+
+def _answers_to_apply(knowledge_dir: Path, cache_dir: Path | None) -> _Answers:
+    """What an answer pass would find, against what the last one saw.
+
+    Reads the pending-questions file and lists ``raw/answers/``; no page.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    from athenaeum.answers import parse_pending_questions
+    from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _read_state
+
+    blocks = [
+        pq.raw_block
+        for pq in parse_pending_questions(knowledge_dir / "wiki" / "_pending_questions.md")
+        if pq.answered
+    ]
+    listing = storage.dir_view(knowledge_dir / "raw" / "answers").files.list()
+    names = sorted(info.key.name for info in listing)
+    digest = hashlib.sha256(
+        json.dumps([_ANSWER_PASS_RULES, blocks, names]).encode("utf-8")
+    ).hexdigest()
+    present = bool(blocks or names)
+    stamp = _read_state(resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME)
+    stamp = stamp if isinstance(stamp, dict) else {}
+    day_ago = datetime.now(timezone.utc) - timedelta(hours=_ANSWER_RETRY_HOURS)
+    stale = str(stamp.get("at", "")) < day_ago.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return _Answers(digest, present, present and stamp.get("digest") != digest, present and stale)
+
+
+def _stamp_answer_pass(cache_dir: Path | None, digest: str) -> None:
+    from athenaeum.clock import now_iso
+    from athenaeum.librarian import ANSWER_PASS_STAMP_NAME, _write_state
+
+    try:
+        _write_state(
+            resolve_cache_dir(cache_dir) / ANSWER_PASS_STAMP_NAME,
+            {"digest": digest, "at": now_iso()},
+        )
+    except OSError as exc:
+        logging.getLogger(__name__).warning("ingest: cannot stamp the answer pass: %s", exc)
+
+
+def _apply_answers(
+    knowledge_root: Path,
+    cfg: dict[str, Any],
+    cache_dir: Path | None,
+    *,
+    lock: "RunLock",
+    every_time: bool,
+    deadline: float | None,
+) -> dict[str, Any] | None:
+    """Run the answer pass under the tick's lock; ``None`` when there was no need.
+
+    *every_time* is a plain ``ingest``; a tick runs it only for answers it has
+    not seen, or once a day for held ones. A failure is reported, never raised.
+    """
+    from athenaeum._cmd_pending import _build_answer_clients, run_answer_pass
+    from athenaeum.killswitch import is_disabled
+
+    if is_disabled("compile"):
+        return None
+    before = _answers_to_apply(knowledge_root, cache_dir)
+    if not before.present or not (every_time or before.waiting or before.stale):
+        return None
+    stopped: list[bool] = []
+
+    def _out_of_time() -> bool:
+        if deadline is not None and time.monotonic() >= deadline:
+            stopped.append(True)
+        return bool(stopped)
+
+    try:
+        store = storage.facade_for(knowledge_root, cfg)
+        decisions, count, report = run_answer_pass(
+            store,
+            knowledge_root,
+            cfg,
+            lock=lock,
+            clients=_build_answer_clients(cfg, store),
+            quiet=True,
+            should_stop=_out_of_time,
+        )
+    except Exception as exc:
+        logging.getLogger(__name__).warning("ingest: answer pass failed: %s", exc, exc_info=True)
+        _stamp_answer_pass(cache_dir, before.digest)  # not again until something changes
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    if not stopped:
+        _stamp_answer_pass(cache_dir, _answers_to_apply(knowledge_root, cache_dir).digest)
+    return {
+        "applied": count,
+        "decision_files_applied": decisions.applied,
+        "held": report.held,
+        "held_reasons": report.could_not_apply,
+        "closed": report.closed,
+        **({"stopped_at_deadline": True} if stopped else {}),
+    }
 
 
 def _batch_poll_due(config: dict[str, Any]) -> bool:
