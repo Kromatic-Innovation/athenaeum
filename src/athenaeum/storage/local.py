@@ -658,6 +658,8 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("fts5_manifest", "fts5-manifest.json"),
     ("vector_manifest", "vector-manifest.json"),
     ("spend_limit_notice", "spend-limit-notice.json"),
+    # An unfinished signal-mining pass, so the next run resumes it.
+    ("signal_mining_progress", "signal-mining-progress.json"),
     ("store_access_evidence", "store_access_evidence.json"),
     # Per-note content-class answers for auto-memory intake (athenaeum#3560).
     ("relevance_class_cache", "relevance_class_cache.json"),

@@ -318,8 +318,10 @@ from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home 
     CORRECTIONS_PROCESSED_FIELD,
     REASON_SKIPPED_DEADLINE,
     REASON_SKIPPED_INTERVAL,
+    REASON_SKIPPED_UNCHANGED,
     REGRESSION_ALERT_PREFIX,
     RUN_SUMMARY_PREFIX,
+    SCAN_INPUTS_FIELD,
     SCAN_STORE_FIELD,
     STALL_ALERT_PREFIX,
     STALL_FIELD,
@@ -329,7 +331,9 @@ from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home 
     STARVATION_STREAK_THRESHOLD,
     build_economics_and_alerts,
     build_page_recompile_entry,
+    entity_seconds_per_file,
     last_phase_pass,
+    last_phase_seconds,
     read_combined_starvation_priority,
     read_corrections_backlog_growth_streak,
     read_run_summary_history,
@@ -7138,6 +7142,9 @@ class RunContext:
     scans_after_compile: bool = False
     #: Run-summary history, read once, for the triggered-tick scan skip.
     _scan_history: "list[dict[str, Any]] | None" = field(default=None, init=False, repr=False)
+    #: Fingerprint of the wiki as the next scan will read it; dropped whenever
+    #: a scan runs, since a scan may write.
+    _wiki_inputs: str | None = field(default=None, init=False, repr=False)
     # Issue athenaeum#440: the entity phase stopped on its OWN runtime share rather than
     # on the run deadline. Deliberately distinct from ``deadline_tripped``:
     # that flag skips the auto-memory block and exits EXIT_GRACEFUL_PARTIAL
@@ -8794,10 +8801,35 @@ def _reserve_entity_window(ctx: RunContext, start: float) -> None:
         return
     reserved = start + share * max(0.0, ctx.run_deadline - start)
     floor = resolve_intake_runtime_floor(ctx.config)
+    if ctx.run_type == spend.RUN_TYPE_LIBRARIAN_TRIGGERED:
+        # A tick exists to compile. Its window runs to the deadline less what
+        # will really run after it, so a tick whose scans are not due does
+        # not stop at its share with most of an hour unspent.
+        needed = _time_needed_after_entity(ctx)
+        if needed is not None:
+            reserved = max(reserved, ctx.run_deadline - needed)
     if floor > 0.0:
         reserved = min(reserved, ctx.run_deadline - floor * ctx.max_runtime)
     if reserved > ctx.entity_deadline:
         ctx.entity_deadline = reserved
+    if ctx.run_type == spend.RUN_TYPE_LIBRARIAN_TRIGGERED and ctx.max_files:
+        # ``max_files`` sizes one run's window, and a tick that drained it
+        # stopped there with time left. Size the window from the time this
+        # tick has, at the pace recent runs compiled: the deadline, the call
+        # budget and the spend ceilings still bound the work.
+        pace = entity_seconds_per_file(ctx._scan_history or [])
+        if pace is not None and pace > 0:
+            fits = int(max(0.0, ctx.entity_deadline - start) / pace)
+            if fits > ctx.max_files:
+                log.info(
+                    "librarian: file window raised from %d to %d for this tick "
+                    "(%.0fs of entity time at %.1fs a file)",
+                    ctx.max_files,
+                    fits,
+                    ctx.entity_deadline - start,
+                    pace,
+                )
+                ctx.max_files = fits
 
 
 def _arm_run_deadline(ctx: RunContext) -> None:
@@ -9589,26 +9621,48 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
     # without a log line.
     _start = time.monotonic()
     _stop = ctx.deadline_watch("signal-mining")
+    _inputs = _scan_inputs(ctx)
     try:
         from athenaeum.dimension_proposals import run_dimension_proposal_drafting
         from athenaeum.signal_mining import (
             coord_origins_for_decision_shapes,
+            load_mining_progress,
             mine_decision_shapes,
             mine_underdetermined_shapes,
+            save_mining_progress,
         )
         from athenaeum.store_decisions import open_store_scope
 
         mining_store = _wiki_store(ctx)
-        verdict_shapes = mine_underdetermined_shapes(
-            mining_store, config=ctx.config, now=ctx.now, should_stop=_stop
+        # A pass the deadline cut short keeps what it worked out, in the cache
+        # directory, and the next run resumes from there: on a large store one
+        # pass needs more time than a tick has left after the compile.
+        _progress_dir = _resolve_cache_dir(ctx.cache_dir)
+        _progress = (
+            {} if ctx.dry_run else load_mining_progress(_progress_dir, store_id=_scan_store_id(ctx))
         )
-        if _stop():
+        _resumed = len(_progress)
+        verdict_shapes = mine_underdetermined_shapes(
+            mining_store, config=ctx.config, now=ctx.now, should_stop=_stop, progress=_progress
+        )
+        _cut_short = _stop()
+        if not ctx.dry_run and (_cut_short or _resumed):
+            save_mining_progress(
+                _progress_dir,
+                store_id=_scan_store_id(ctx),
+                progress=_progress if _cut_short else {},
+            )
+        if _cut_short:
             # Shapes counted over part of the ledger are not evidence: draft nothing.
             _stop.done()
             ctx.note_deadline_stop("signal-mining")
             ctx.signal_mining_summary = {"stopped_deadline": True}
             ctx.run_profile.append(
-                ("signal-mining", time.monotonic() - _start, {"reason": "deadline"})
+                (
+                    "signal-mining",
+                    time.monotonic() - _start,
+                    {"reason": "deadline", "entries_done": len(_progress)},
+                )
             )
             return
         decision_shapes = mine_decision_shapes(mining_store, config=ctx.config, now=ctx.now)
@@ -9646,7 +9700,7 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
 
     _stop.done()
     ctx.run_profile.append(
-        ("signal-mining", time.monotonic() - _start, {"reason": "completed", **_scan_inputs(ctx)})
+        ("signal-mining", time.monotonic() - _start, {"reason": "completed", **_inputs})
     )
     ctx.signal_mining_summary = {
         "shapes_seen": summary.shapes_seen,
@@ -9713,6 +9767,7 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
         return
 
     _start = time.monotonic()
+    _inputs = _scan_inputs(ctx)
     try:
         from athenaeum.store_decisions import open_store_scope
         from athenaeum.tier_movement_proposals import run_tier_movement_proposal_drafting
@@ -9737,7 +9792,7 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
         (
             "tier-movement-proposals",
             time.monotonic() - _start,
-            {"reason": "completed", **_scan_inputs(ctx)},
+            {"reason": "completed", **_inputs},
         )
     )
     ctx.tier_movement_proposals_summary = {
@@ -10442,55 +10497,169 @@ def _scan_store_id(ctx: RunContext) -> str:
     return hashlib.sha256(str(_resolved(ctx.knowledge_root)).encode("utf-8")).hexdigest()[:12]
 
 
+def _wiki_inputs(ctx: RunContext) -> str:
+    """A fingerprint of what the wiki scans read: every page and both queue files.
+
+    The name, size and modification time of each, so a page written, added or
+    removed changes it whether or not the change was committed: a hand edit
+    left uncommitted in the working tree is a change. One stat per file, no
+    read. Kept until a scan runs in this run (a scan may write).
+    """
+    if ctx._wiki_inputs is None:
+        view = _storage.dir_view(ctx.wiki_root)
+        names = sorted(
+            {entry.key.name for entry in view.pages.list(hidden=True)}
+            | {"_pending_merges.md", "_pending_questions.md"}
+        )
+        digest = hashlib.sha256()
+        for name in names:
+            try:
+                found = view.files.stamp(name)
+            except _STORAGE_REFUSALS:
+                found = None
+            if found is not None:
+                digest.update(f"{name}:{found.size}:{found.mtime_ns}\n".encode("utf-8"))
+        ctx._wiki_inputs = digest.hexdigest()[:16]
+    return ctx._wiki_inputs
+
+
 def _scan_inputs(ctx: RunContext) -> dict[str, Any]:
     """What a maintenance scan's run-profile entry records about its pass.
 
     The store it ran over, so a later tick can tell this pass from one over
-    another store that shares the cache directory. A dry run records nothing:
-    it wrote no proposal, so it is not a pass. Nor does a phase run outside an
-    ordinary pipeline run (``merge_only`` / ``cluster_only``).
+    another store that shares the cache directory, and the fingerprint of the
+    wiki it read. A dry run records nothing: it wrote no proposal, so it is
+    not a pass. Nor does a phase run outside an ordinary pipeline run
+    (``merge_only`` / ``cluster_only``).
+
+    Call it BEFORE the scan does its work: the fingerprint must be of what
+    the scan read, not of what it then wrote.
     """
     if ctx.dry_run or not ctx.scans_after_compile:
         return {}
-    return {SCAN_STORE_FIELD: _scan_store_id(ctx)}
+    fields = {SCAN_STORE_FIELD: _scan_store_id(ctx)}
+    try:
+        fields[SCAN_INPUTS_FIELD] = _wiki_inputs(ctx)
+    except Exception as exc:  # noqa: BLE001 — no fingerprint only means no unchanged-skip later
+        log.debug("wiki fingerprint skipped: %s", exc)
+    ctx._wiki_inputs = None
+    return fields
+
+
+def _scan_tick_skip(
+    ctx: RunContext, phase: str, *, interval_only: bool = False
+) -> dict[str, Any] | None:
+    """The run-profile fields for skipping *phase* on this triggered tick, or ``None``.
+
+    A scan that only writes proposals for the decision queue is skipped when it
+    COMPLETED a pass over this store within
+    ``librarian.maintenance_scan_interval_hours`` (``skipped-interval``), or,
+    past that, when nothing it reads has changed since that pass
+    (``skipped-unchanged``, by :func:`_wiki_inputs`). A pass that stopped
+    early is not a completed pass. Never on the nightly ``run``, never on a
+    dry run, and an interval of ``0`` turns both skips off. *interval_only*
+    asks only the first question (the answer cannot change during the run).
+    """
+    if ctx.run_type != spend.RUN_TYPE_LIBRARIAN_TRIGGERED or ctx.dry_run:
+        return None
+    interval_hours = resolve_maintenance_scan_interval_hours(ctx.config)
+    if interval_hours <= 0:
+        return None
+    if ctx._scan_history is None:
+        ctx._scan_history = read_run_summary_history()
+    last = last_phase_pass(ctx._scan_history, phase, store=_scan_store_id(ctx))
+    if last is None:
+        return None
+    when, entry = last
+    if when is not None:
+        now = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
+        age_hours = (now - when).total_seconds() / 3600.0
+        if 0 <= age_hours < interval_hours:
+            return {"reason": REASON_SKIPPED_INTERVAL, "last_ran_hours_ago": round(age_hours, 1)}
+    if interval_only or not entry.get(SCAN_INPUTS_FIELD):
+        return None
+    try:
+        unchanged = entry.get(SCAN_INPUTS_FIELD) == _wiki_inputs(ctx)
+    except Exception as exc:  # noqa: BLE001 — cannot tell: run the scan
+        log.debug("wiki fingerprint skipped: %s", exc)
+        return None
+    return {"reason": REASON_SKIPPED_UNCHANGED} if unchanged else None
 
 
 def _skip_maintenance_scan(ctx: RunContext, phase: str) -> bool:
     """True (with a run-profile entry saying why) when *phase* must not run now.
 
-    Two reasons. The run deadline has passed: no phase starts new work after
-    it. Or this is a triggered ``ingest`` tick and the scan, which only writes
-    proposals for the decision queue, COMPLETED a pass over this store within
-    ``librarian.maintenance_scan_interval_hours`` (``skipped-interval``). A
-    tick fires every few minutes to compile a backlog; re-running every scan
-    on every tick is what used to spend the tick. A pass that stopped early
-    is not a completed pass, so it is taken up again on the next tick. The
-    nightly ``run`` is never skipped this way, and an interval of ``0`` turns
-    the skip off.
+    Either the run deadline has passed (no phase starts new work after it), or
+    this is a triggered ``ingest`` tick with nothing new for the scan to do
+    (:func:`_scan_tick_skip`). A tick fires every few minutes to compile a
+    backlog; re-running every scan on every tick is what used to spend the tick.
     """
     if ctx.scans_after_compile and (ctx.deadline_tripped or ctx.deadline_exceeded()):
         ctx.note_deadline_stop(phase)
         ctx.run_profile.append((phase, 0.0, {"reason": REASON_SKIPPED_DEADLINE}))
         return True
-    if ctx.run_type != spend.RUN_TYPE_LIBRARIAN_TRIGGERED or ctx.dry_run:
+    fields = _scan_tick_skip(ctx, phase)
+    if fields is None:
         return False
-    interval_hours = resolve_maintenance_scan_interval_hours(ctx.config)
-    if interval_hours <= 0:
-        return False
+    log.info("%s: not re-run on this triggered tick (%s)", phase, fields["reason"])
+    ctx.run_profile.append((phase, 0.0, fields))
+    return True
+
+
+#: Run-profile names of the phases that follow the entity tier and are not
+#: tick-skippable scans, for the entity tier's reserve.
+_PHASES_AFTER_ENTITY = (
+    "auto-memory",
+    "retire",
+    "reresolve",
+    "audit-nightly-drain",
+    "page-recompile",
+)
+#: The tick-skippable scans, with the share of ``max_runtime`` to reserve for
+#: one that is due and has never been timed (or runs to a limit of its own).
+_TICK_SCANS = (
+    "name-collisions",
+    "qualified-names",
+    "wiki-dedup",
+    "signal-mining",
+    "tier-movement-proposals",
+)
+
+
+def _time_needed_after_entity(ctx: RunContext) -> float | None:
+    """Seconds to keep back for what will really run after the entity tier.
+
+    Finalize, the phases that always follow (as long as each took the last
+    time it worked, with half again for safety), and each scan that is DUE on
+    this tick: its last duration, or a tenth of the limit when it has never
+    been timed. Wiki dedup is bounded by its own share and signal mining
+    resumes, so neither is reserved more than that. ``None`` with no run
+    history to go on: the entity tier then keeps its plain share.
+    """
     if ctx._scan_history is None:
         ctx._scan_history = read_run_summary_history()
-    last = last_phase_pass(ctx._scan_history, phase, store=_scan_store_id(ctx))
-    if last is None or last[0] is None:
-        return False
-    now = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
-    age_hours = (now - last[0]).total_seconds() / 3600.0
-    if not 0 <= age_hours < interval_hours:
-        return False
-    log.info("%s: not re-run on this triggered tick (%s)", phase, REASON_SKIPPED_INTERVAL)
-    ctx.run_profile.append(
-        (phase, 0.0, {"reason": REASON_SKIPPED_INTERVAL, "last_ran_hours_ago": round(age_hours, 1)})
-    )
-    return True
+    history = ctx._scan_history
+    if not history or not ctx.max_runtime:
+        return None
+    needed = max(60.0, 0.05 * ctx.max_runtime)
+    for phase in _PHASES_AFTER_ENTITY:
+        needed += 1.5 * (last_phase_seconds(history, phase) or 0.0)
+    mining_on = resolve_signal_mining_enabled(ctx.config)
+    switched_off = {
+        "signal-mining": not (mining_on and resolve_dimension_proposals_enabled(ctx.config)),
+        "tier-movement-proposals": not mining_on,
+    }
+    for phase in _TICK_SCANS:
+        if switched_off.get(phase) or _scan_tick_skip(ctx, phase, interval_only=True) is not None:
+            continue
+        seconds = last_phase_seconds(history, phase)
+        limit = 0.1 * ctx.max_runtime
+        if phase == "wiki-dedup":
+            limit = (librarian_wiki_dedup_runtime_share(ctx.config) or 1.0) * ctx.max_runtime
+        if seconds is None or phase == "signal-mining":
+            seconds = limit if seconds is None else min(seconds, limit)
+        needed += min(seconds, limit) if phase == "wiki-dedup" else seconds
+    return needed
 
 
 def _run_name_collision_phase(ctx: RunContext) -> None:
@@ -10535,6 +10704,7 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
     _start = time.monotonic()
     _fields: dict[str, Any] = {"reason": "completed"}
     _stop = ctx.deadline_watch("name-collisions")
+    _inputs = _scan_inputs(ctx)
     try:
         from athenaeum.config import resolve_name_collision_automerge_enabled
         from athenaeum.name_collisions import resolve_name_collisions
@@ -10571,7 +10741,7 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
             should_stop=_stop,
         )
         _fields = {"reason": "deadline" if _stop.stopped else "completed", **counts}
-        _fields.update(_scan_inputs(ctx))
+        _fields.update(_inputs)
     except Exception:
         log.exception("name-collision scan failed; continuing run")
         # Issue athenaeum#1170 code review: a phase that crashed must not read
@@ -10674,6 +10844,7 @@ def _run_qualified_name_phase(ctx: RunContext) -> None:
     _start = time.monotonic()
     _fields: dict[str, Any] = {"reason": "completed"}
     _stop = ctx.deadline_watch("qualified-names")
+    _inputs = _scan_inputs(ctx)
     try:
         from athenaeum.name_structure import propose_qualified_name_merges
 
@@ -10686,7 +10857,7 @@ def _run_qualified_name_phase(ctx: RunContext) -> None:
             should_stop=_stop,
         )
         _fields = {"reason": "deadline" if _stop.stopped else "completed", **counts}
-        _fields.update(_scan_inputs(ctx))
+        _fields.update(_inputs)
     except Exception:
         log.exception("qualified-name scan failed; continuing run")
         _fields = {"reason": "failed"}
@@ -10763,6 +10934,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
     """
     if _path_is_dir(ctx.wiki_root) and not _skip_maintenance_scan(ctx, "wiki-dedup"):
         _wiki_dedup_start = time.monotonic()
+        _dedup_inputs = _scan_inputs(ctx)
         # Issue athenaeum#2132 (AC2): declared OUTSIDE the ``try`` so the
         # ``finally`` below can read whatever the pass published even when it
         # raised. Left EMPTY by a pass that never entered its pair loop
@@ -10885,7 +11057,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
             if _dedup_reason == "completed":
-                _fields.update(_scan_inputs(ctx))
+                _fields.update(_dedup_inputs)
             ctx.run_profile.append(
                 (
                     "wiki-dedup",

@@ -2865,6 +2865,21 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="signal-mining-progress",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir",
+        source_ref="signal_mining.py PROGRESS_STATE_NAME",
+        face="local",
+        kind="signal_mining_progress",
+        anchor="cache",
+        path="signal-mining-progress.json",
+        private=False,
+        owners=(
+            "signal_mining.py:PROGRESS_STATE_NAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="spend-limit-notice",
         persistence_class="operational",
         operational_scope="machine-local",

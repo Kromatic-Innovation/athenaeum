@@ -1005,6 +1005,60 @@ def last_phase_pass(
     return None
 
 
+#: A triggered tick did not re-run a scan because nothing it reads has changed
+#: since its last completed pass (:data:`SCAN_INPUTS_FIELD`).
+REASON_SKIPPED_UNCHANGED = "skipped-unchanged"
+
+#: Field of a completed scan's entry: a fingerprint of the wiki files the pass read.
+SCAN_INPUTS_FIELD = "inputs"
+
+
+def last_phase_seconds(history: "list[dict[str, Any]]", phase: str) -> float | None:
+    """Seconds *phase* took the last time it did work, by any outcome.
+
+    A skipped, failed or switched-off phase did no work and is passed over.
+    ``None`` when *history* never saw the phase work.
+    """
+    for record in reversed(history):
+        phases = record.get("phases")
+        entry = phases.get(phase) if isinstance(phases, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        reason = str(entry.get("reason") or "")
+        if reason.startswith("skipped") or reason in ("failed", "off", "deadline-tripped"):
+            continue
+        secs = entry.get("secs")
+        if isinstance(secs, (int, float)) and not isinstance(secs, bool):
+            return float(secs)
+    return None
+
+
+def entity_seconds_per_file(history: "list[dict[str, Any]]", *, runs: int = 5) -> float | None:
+    """Entity-phase seconds per compiled file over the last *runs* runs that compiled any."""
+    total_secs = 0.0
+    total_files = 0
+    seen = 0
+    for record in reversed(history):
+        phases = record.get("phases")
+        entry = phases.get("entity") if isinstance(phases, dict) else None
+        if not isinstance(entry, dict):
+            continue
+        secs, files = entry.get("secs"), entry.get("files")
+        if (
+            not isinstance(secs, (int, float))
+            or not isinstance(files, int)
+            or isinstance(files, bool)
+            or files <= 0
+        ):
+            continue
+        total_secs += float(secs)
+        total_files += files
+        seen += 1
+        if seen >= runs:
+            break
+    return total_secs / total_files if total_files else None
+
+
 def read_run_summary_history(cache_dir: Path | None = None) -> "list[dict[str, Any]]":
     """Every readable record of the durable ledger, oldest first. Best-effort: never raises."""
     try:

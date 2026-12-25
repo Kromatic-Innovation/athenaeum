@@ -665,6 +665,14 @@ def _store_pair_reuse(
         conn.close()
 
 
+#: Pages embedded per provider call; the time limit is checked between calls.
+_EMBED_BATCH_PAGES = 64
+
+
+class WikiDedupOutOfTime(Exception):
+    """The pass reached its time limit before its pair loop started."""
+
+
 def _resolve_wiki_embeddings(
     files: Sequence[AutoMemoryFile],
     *,
@@ -672,8 +680,15 @@ def _resolve_wiki_embeddings(
     cache_dir: Path | None = None,
     embedder_id: str | None = None,
     out_keys: dict[str, str] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> tuple[dict[str, list[float]], dict[str, str]]:
     """Embed candidate page bodies, falling back to the hashing trick.
+
+    Pages not in the cache are embedded :data:`_EMBED_BATCH_PAGES` at a time.
+    *should_stop* is asked between batches (never before the first, so a pass
+    with little to embed still reports its pairs); once it returns true the
+    pass raises :class:`WikiDedupOutOfTime`. Each batch is written to the cache as
+    it lands, so the next pass embeds only what is still missing.
 
     ``embedding_provider`` defaults to :func:`athenaeum.search.embed_texts`
     (real MiniLM embeddings via chromadb). Tests should inject a stub —
@@ -765,55 +780,64 @@ def _resolve_wiki_embeddings(
                 log.warning("wiki-dedupe embedding cache unreadable (%s); embedding all", exc)
 
     misses = [am for am in files if str(am.path) not in cached]
-    chunk_lists = [_chunk_page_text(am.content) for am in misses]
-    flat_chunks = [chunk for chunks in chunk_lists for chunk in chunks]
-    vectors = provider(flat_chunks) if flat_chunks else []
-    if vectors is None or len(vectors) != len(flat_chunks):
-        # Issue athenaeum#1032: one-time WARNING — this fallback used to engage with
-        # no log call at all, so athenaeum#1005's over-cluster diagnosis had no way to
-        # tell from run artifacts whether the hashing-trick embedder (rather
-        # than real MiniLM vectors) produced a cluster's similarity scores.
-        _warn_wiki_fallback_engaged_once(len(files))
-        if conn is not None:
-            conn.close()
-        # Fallback vectors are NEVER written to the cache (athenaeum#3399): a
-        # later run with a working embedder must not be served hashing vectors.
-        fallback = _fallback_embeddings(files)
-        sources = {str(am.path): EMBEDDER_FALLBACK_HASHING for am in files}
-        return fallback, sources
-
     fresh: dict[str, list[float]] = {}
-    offset = 0
-    for am, chunks in zip(misses, chunk_lists):
-        n_chunks = len(chunks)
-        chunk_vectors = [list(map(float, vec)) for vec in vectors[offset : offset + n_chunks]]
-        offset += n_chunks
-        fresh[str(am.path)] = mean_pool(chunk_vectors)
+    out_of_time = False
+    for batch_start in range(0, len(misses), _EMBED_BATCH_PAGES):
+        if batch_start and should_stop is not None and should_stop():
+            out_of_time = True
+            break
+        batch = misses[batch_start : batch_start + _EMBED_BATCH_PAGES]
+        chunk_lists = [_chunk_page_text(am.content) for am in batch]
+        flat_chunks = [chunk for chunks in chunk_lists for chunk in chunks]
+        vectors = provider(flat_chunks) if flat_chunks else []
+        if vectors is None or len(vectors) != len(flat_chunks):
+            _warn_wiki_fallback_engaged_once(len(files))
+            if conn is not None:
+                conn.close()
+            fallback = _fallback_embeddings(files)
+            sources = {str(am.path): EMBEDDER_FALLBACK_HASHING for am in files}
+            return fallback, sources
+        landed: dict[str, list[float]] = {}
+        offset = 0
+        for am, chunks in zip(batch, chunk_lists):
+            n_chunks = len(chunks)
+            chunk_vectors = [list(map(float, vec)) for vec in vectors[offset : offset + n_chunks]]
+            offset += n_chunks
+            landed[str(am.path)] = mean_pool(chunk_vectors)
+        fresh.update(landed)
+        if conn is not None:
+            try:
+                with conn:
+                    conn.executemany(
+                        "INSERT OR REPLACE INTO page_vec_v2 (root, path, key, vec) "
+                        "VALUES (?, ?, ?, ?)",
+                        [(scope, p, keys[p], _pack_vec(v)) for p, v in landed.items()],
+                    )
+            except sqlite3.Error as exc:
+                log.warning("wiki-dedupe embedding cache write failed (%s)", exc)
+                conn.close()
+                conn = None
 
     if conn is not None:
         try:
-            with conn:
-                conn.executemany(
-                    "INSERT OR REPLACE INTO page_vec_v2 (root, path, key, vec) "
-                    "VALUES (?, ?, ?, ?)",
-                    [(scope, p, keys[p], _pack_vec(v)) for p, v in fresh.items()],
-                )
-                # Evict entries for pages that no longer exist, within this
-                # root's scope only.
-                stale = [
-                    (scope, row[0])
-                    for row in conn.execute(
-                        "SELECT path FROM page_vec_v2 WHERE root = ?", (scope,)
+            if not out_of_time:
+                with conn:
+                    stale = [
+                        (scope, row[0])
+                        for row in conn.execute(
+                            "SELECT path FROM page_vec_v2 WHERE root = ?", (scope,)
+                        )
+                        if row[0] not in keys
+                    ]
+                    conn.executemany(
+                        "DELETE FROM page_vec_v2 WHERE root = ? AND path = ?", stale
                     )
-                    if row[0] not in keys
-                ]
-                conn.executemany(
-                    "DELETE FROM page_vec_v2 WHERE root = ? AND path = ?", stale
-                )
         except sqlite3.Error as exc:
             log.warning("wiki-dedupe embedding cache write failed (%s)", exc)
         finally:
             conn.close()
+    if out_of_time:
+        raise WikiDedupOutOfTime(f"{len(fresh)} of {len(misses)} uncached page(s) embedded")
 
     embeddings = {p: (cached[p] if p in cached else fresh[p]) for p in keys}
     sources = {str(am.path): EMBEDDER_CHROMADB_DEFAULT for am in files}
@@ -844,8 +868,12 @@ def find_wiki_page_clusters(
     out_embeddings: dict[str, list[float]] | None = None,
     cache_dir: Path | None = None,
     location: str | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> list[Cluster]:
     """Cluster eligible wiki pages; returns only clusters of size >= 2.
+
+    *should_stop* is handed to the embedding step, which raises
+    :class:`WikiDedupOutOfTime` when it returns true between batches.
 
     *out_embeddings* (issue athenaeum#2080, optional out-param in the style of
     :func:`athenaeum.clusters.cluster_auto_memory_files`'s
@@ -875,7 +903,11 @@ def find_wiki_page_clusters(
 
     page_keys: dict[str, str] = {}
     embeddings, embedder_sources = _resolve_wiki_embeddings(
-        files, embedding_provider=embedding_provider, cache_dir=cache_dir, out_keys=page_keys
+        files,
+        embedding_provider=embedding_provider,
+        cache_dir=cache_dir,
+        out_keys=page_keys,
+        should_stop=should_stop,
     )
     if out_embeddings is not None:
         out_embeddings.update(embeddings)
@@ -1292,15 +1324,30 @@ def propose_wiki_page_merges(
     # confidence as a verdict input).
     confidence_floor = resolve_wiki_dedupe_min_confidence(resolved_config)
     pair_embeddings: dict[str, list[float]] = {}
-    clusters = find_wiki_page_clusters(
-        wiki,
-        threshold=resolved_threshold,
-        embedding_provider=embedding_provider,
-        config=resolved_config,
-        out_embeddings=pair_embeddings,
-        # A dry run writes nothing, and that includes the embedding cache.
-        cache_dir=None if dry_run else cache_dir,
-    )
+
+    def _out_of_time() -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
+    # The time limit also covers the embedding before the pair loop. On a
+    # large store that took minutes, and the only check sat in the loop
+    # after it. Checked between embedding batches.
+    try:
+        clusters = find_wiki_page_clusters(
+            wiki,
+            threshold=resolved_threshold,
+            embedding_provider=embedding_provider,
+            config=resolved_config,
+            out_embeddings=pair_embeddings,
+            # A dry run writes nothing, and that includes the embedding cache.
+            cache_dir=None if dry_run else cache_dir,
+            should_stop=_out_of_time,
+        )
+    except WikiDedupOutOfTime as exc:
+        log.warning("wiki-dedupe: time limit reached before the pair loop (%s)", exc)
+        if out_stop is not None:
+            out_stop["reason"] = STOP_REASON_DEADLINE
+            out_stop["pairs_examined"] = 0
+        return []
 
     # Issue athenaeum#2132 (AC2): the denominator for ``pairs_remaining``, and
     # the only place the full candidate-pair count is knowable before the
