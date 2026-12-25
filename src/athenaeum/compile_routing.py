@@ -47,7 +47,7 @@ deliberately put the ``email -> contact record -> uid -> wiki page`` walk
 inside the librarian rather than exposing a reverse-lookup read API, "so the
 caller never needs the uid and no new caller gains contact-surface access".
 This module honours that by calling the existing public
-:func:`athenaeum.corrections.resolve_target` with the same target shape the
+:func:`athenaeum.corrections.resolve_contact_page` with the same target shape the
 correction batch uses, rather than reaching into :mod:`athenaeum.pii` itself
 or re-implementing the walk. :mod:`athenaeum.identity_resolution` has a
 parallel implementation of the same walk for ``recall``-style name mentions;
@@ -182,7 +182,7 @@ def resolve_correspondent_page(
 ) -> Path | None:
     """The person page *ref*'s address resolves to, or ``None``.
 
-    Delegates to :func:`athenaeum.corrections.resolve_target` with the SAME
+    Delegates to :func:`athenaeum.corrections.resolve_contact_page` with the SAME
     target shape the correction batch submits
     (``{"type": "person", "handle": {"email": ...}}``) — so the compile and the
     corrections path can never disagree about which page an address belongs to,
@@ -193,7 +193,11 @@ def resolve_correspondent_page(
     that the correspondent "resolves uniquely", so anything else is not a
     routing question this can answer.
 
-    ``registry_entities`` is deliberately passed empty. The address is resolved
+    A folded page is followed to its survivor. A superseded or retired page is
+    still returned (athenaeum#4196), so the guard is neither switched off nor
+    turned onto someone else.
+
+    No registry entities are consulted. The address is resolved
     through the contacts surface, never through ``registry.json`` — ``email``
     is not a ``SOURCE_HANDLE_KEYS`` member and cannot be one (see
     :data:`athenaeum.corrections.EMAIL_HANDLE_KEY`), so a registry pass would
@@ -201,13 +205,12 @@ def resolve_correspondent_page(
     """
     if not ref.address:
         return None
-    from athenaeum.corrections import EMAIL_HANDLE_KEY, resolve_target
+    from athenaeum.corrections import EMAIL_HANDLE_KEY, resolve_contact_page
 
     try:
-        return resolve_target(
+        return resolve_contact_page(
             {"type": PERSON_ENTITY_TYPE, "handle": {EMAIL_HANDLE_KEY: ref.address}},
             index=index,
-            registry_entities={},
             store=store,
             config=config,
             excluded_index=excluded_index,

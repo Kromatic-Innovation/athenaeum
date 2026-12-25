@@ -2009,12 +2009,27 @@ class StorageFacade:
         locations: Sequence[str],
         *,
         drop_denied: bool = False,
+        intake: bool = False,
     ) -> list[str]:
-        """Check every location, audit the sensitive ones, raise on a denial (or drop it)."""
+        """Check every location, audit the sensitive ones, raise on a denial (or drop it).
+
+        *intake* marks the creation of a new raw item. An authorizer may define
+        ``check_intake(caller, location)`` to decide that separately from any other
+        ``put``; one that does not is asked about the ``put`` as before.
+        """
         for name in locations:
             if name not in self._locations:
                 raise AccessDenied(op, name, "unknown location")
-        decisions = [(name, self._authorizer.check(caller, op, name)) for name in locations]
+        check_intake = getattr(self._authorizer, "check_intake", None) if intake else None
+        decisions = [
+            (
+                name,
+                check_intake(caller, name)
+                if check_intake is not None
+                else self._authorizer.check(caller, op, name),
+            )
+            for name in locations
+        ]
         for name, decision in decisions:
             if self._sensitive(name):
                 self._audit(caller, op, name, decision)
@@ -2031,6 +2046,21 @@ class StorageFacade:
             self._created_marker = _mark_store_root(self._locations)
             self._marker_tried = True
         return allowed
+
+    def read_refusal(self, location: str | None = None) -> str | None:
+        """Why the ambient caller may not read *location* (the default one), or ``None``.
+
+        The authorizer's own answer, logged as any read is. For a surface that
+        has to tell "you may not read this store" from "nothing matched": a
+        listing or a search of a location the caller may not read is empty, not
+        an error.
+        """
+        name = DEFAULT_ADAPTER_NAME if location is None else location
+        try:
+            self._gate(self._caller(), "read", [name])
+        except AccessDenied as exc:
+            return exc.reason or "not-permitted"
+        return None
 
     def _view_gate(self, op: str, location: str) -> RequestContext:
         """The check and the audit for a directory view call (athenaeum#3517).
@@ -2200,7 +2230,9 @@ class StorageFacade:
                 note_discard(targets.rule)
             return {}
         job = self._screen_job(ref, data, [loc for loc, _ in targets])
-        self._gate(caller, op, [loc for loc, _ in targets])
+        # A put that must create its raw item is new intake, not a change to the store.
+        intake = op == "put" and ref.namespace == "raw" and expect is None
+        self._gate(caller, op, [loc for loc, _ in targets], intake=intake)
         data = self._screen_apply(caller, ref, data, job)
         stamped: dict[str, bytes] = {}
         if ref.namespace == "raw":

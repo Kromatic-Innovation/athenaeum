@@ -705,6 +705,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
+    if args.command == "doctor":
+        # doctor asks which flags each subcommand accepts (its service-unit check).
+        # Only this module can build the whole parser, and nothing below it may
+        # import it, so the builder is handed down.
+        args.full_parser = build_parser
 
     try:
         # athenaeum#3237: a command runs as the install's command-line caller; the

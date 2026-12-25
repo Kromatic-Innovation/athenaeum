@@ -27,6 +27,7 @@ Do not duplicate a parser elsewhere; add a new field's accessor here instead.
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 import secrets
@@ -2602,6 +2603,10 @@ SURFACE_TIER3_FULL_ECHO_FALLBACK = "tier3_full_echo_fallback"
 SURFACE_UNATTRIBUTED = "unattributed"
 
 
+#: The token counters of one batch result, in ``add_batch_tokens`` order.
+BATCH_COUNT_KEYS = ("input", "output", "cache_write", "cache_read")
+
+
 @dataclass
 class TokenUsage:
     """Accumulated API token usage for a pipeline run."""
@@ -2622,6 +2627,14 @@ class TokenUsage:
     batch_output_tokens: int = 0
     batch_cache_creation_input_tokens: int = 0
     batch_cache_read_input_tokens: int = 0
+    #: ``batch id -> knob`` of the collected batches whose cost is in these
+    #: counters (athenaeum#4188); the spend-ledger row names them.
+    batch_ids: dict[str, str] = field(default_factory=dict)
+    #: ``batch id -> per-model token counts`` for the same batches, so a row
+    #: writer can leave out a batch the ledger already names.
+    batch_counts: dict[str, list[dict[str, Any]]] = field(default_factory=dict, repr=False)
+    #: The run type a late-booked row repeats (athenaeum#4188).
+    run_type: str = ""
     # Per-model attribution (issue athenaeum#247). Keyed by the model-id string the
     # call site passed to ``messages.create``; each value tracks the same
     # six counters as the scalar fields above but for THAT model's share.
@@ -3011,6 +3024,43 @@ class TokenUsage:
                 cache_read_input_tokens,
                 is_batch=False,
             )
+
+    def _add_counts(
+        self, counts: list[dict[str, Any]], knob: str, sign: int = 1
+    ) -> None:
+        """Add (or with *sign* -1, take out) one batch's per-model counts."""
+        for entry in counts:
+            inp, out, write, read = (
+                sign * int(entry.get(k) or 0) for k in BATCH_COUNT_KEYS
+            )
+            self.add_batch_tokens(
+                inp, out, write, read, model=entry.get("model"), knob=knob or None
+            )
+
+    def book_batch(self, batch_id: str, knob: str, counts: list[dict[str, Any]]) -> None:
+        """Book a collected batch: its tokens and its id arrive together.
+
+        The new state is built aside and swapped in with one assignment, so a
+        signal handler writing the spend row sees both or neither
+        (athenaeum#4188).
+        """
+        staged = copy.deepcopy(self)
+        staged._add_counts(counts, knob)
+        if any(entry.get(k) for entry in counts for k in BATCH_COUNT_KEYS):
+            staged.batch_ids[batch_id] = knob
+            staged.batch_counts[batch_id] = counts
+        self.__dict__ = staged.__dict__
+
+    def without_batches(self, batch_ids: set[str]) -> "TokenUsage":
+        """A copy with the tokens and ids of *batch_ids* taken out."""
+        pruned = copy.deepcopy(self)
+        for batch_id in batch_ids:
+            knob = pruned.batch_ids.pop(batch_id, "")
+            pruned._add_counts(pruned.batch_counts.pop(batch_id, []), knob, sign=-1)
+        for buckets in (pruned.per_model, pruned.per_knob):
+            for name in [n for n, b in buckets.items() if not any(b.values())]:
+                del buckets[name]
+        return pruned
 
     def add_batch_tokens(
         self,
@@ -3934,6 +3984,13 @@ class EntityIndex:
     def get_by_uid(self, uid: str) -> Path | None:
         """Look up entity file path by UID. Returns None if not found."""
         return self._by_uid.get(uid)
+
+    def uid_pages(self) -> list[tuple[str, str, Path]]:
+        """``(uid, name, path)`` of every indexed entity page."""
+        return [
+            (uid, str(self._entities.get(uid, {}).get("name", "") or ""), path)
+            for uid, path in self._by_uid.items()
+        ]
 
     def has_entity_format(self, path: Path) -> bool:
         """Check if a wiki page uses the full entity template format (has uid field)."""

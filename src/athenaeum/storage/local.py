@@ -622,6 +622,15 @@ register_kind("config", private=False, relpath="athenaeum.yaml", anchor="root", 
 # The per-installation screened ledger of raw intake (athenaeum#3239): one
 # ``<digest>.json`` per knowledge root, at the path it has always had.
 register_kind("raw_screened", private=True, relpath="raw-screened", shape="dir", apis=("area",))
+# Held around "is this batch already in the spend ledger?" plus the append
+# (athenaeum#4188); it sits beside whichever ledger file is in use.
+register_kind(
+    "spend_ledger_lock",
+    private=False,
+    relpath="spend.jsonl.lock",
+    apis=("lock",),
+    overridable=True,
+)
 register_kind(
     "spend_ledger",
     private=False,
@@ -891,6 +900,24 @@ register_kind(
     relpath="athenaeum/notify.yaml",
     anchor="xdg_config",
     apis=("host_file_read",),
+)
+# The user's own service-unit folders, read only: `doctor` looks for a unit that starts
+# athenaeum with a flag the command line no longer takes.
+register_kind(
+    "service_units_launchd",
+    private=False,
+    relpath="Library/LaunchAgents",
+    shape="dir",
+    anchor="home",
+    apis=("host_dir_read",),
+)
+register_kind(
+    "service_units_systemd",
+    private=False,
+    relpath=".config/systemd/user",
+    shape="dir",
+    anchor="home",
+    apis=("host_dir_read",),
 )
 # The Claude Code tree, read only.
 register_kind(

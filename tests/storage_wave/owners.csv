@@ -154,6 +154,8 @@ wb26-ops-health,tests/test_3407_spend_limit_reporting.py
 wa1-config,tests/test_3460_removed_key_compile.py
 wb05-mcp-memory,tests/test_3878_routing_import_guard.py
 wa2-models,tests/test_4159_run_cost.py
+wb23-spend-batch,tests/test_4188_batch_money_gaps.py
+wb23-spend-batch,tests/test_4188_batch_orphan_spend.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
@@ -173,6 +175,7 @@ wb19-sync-federation,tests/test_access_policy.py
 wb19-sync-federation,tests/test_access_principals.py
 wb19-sync-federation,tests/test_access_providers.py
 wb19-sync-federation,tests/test_access_routing.py
+wb19-sync-federation,tests/test_access_serve_policy.py
 wb19-sync-federation,tests/test_access_source.py
 wb19-sync-federation,tests/test_access_startup.py
 wb19-sync-federation,tests/test_access_tool_exposure.py
@@ -320,6 +323,7 @@ wb08-corrections,tests/test_corrections.py
 wb08-corrections,tests/test_corrections_opaque_refs.py
 wb08-corrections,tests/test_corrections_pending_value_ref.py
 wb08-corrections,tests/test_corrections_route_by_storage.py
+wb08-corrections,tests/test_corrections_tombstone_target_4196.py
 wb08-corrections,tests/test_corrections_withheld_value.py
 wl1-wl3-librarian,tests/test_correspondent_contact_record.py
 wl1-wl3-librarian,tests/test_create_name_gate_1173.py
@@ -370,6 +374,7 @@ wx-shared,tests/test_docs_design_status.py
 wx-shared,tests/test_docs_structure.py
 wb26-ops-health,tests/test_doctor.py
 wb26-ops-health,tests/test_doctor_feature_packages.py
+wb26-ops-health,tests/test_doctor_service_unit_flags.py
 wb24-metrics,tests/test_drain.py
 wx-shared,tests/test_drift_guard_paths.py
 wb15-raw-recovery,tests/test_drops.py

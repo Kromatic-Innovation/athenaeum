@@ -578,6 +578,14 @@ def cmd_recall(args: argparse.Namespace) -> int:
         )
         return 1
     view_store = facade_for(knowledge_root, cfg)
+    # A refused read is an error, not "nothing matched": the search below reads
+    # nothing it is refused and would print an empty result with exit 0.
+    refused = view_store.read_refusal()
+    if refused is not None:
+        from athenaeum.mcp_server import read_refused_message
+
+        print(read_refused_message(refused, local=True), file=sys.stderr)
+        return 1
 
     # Issue athenaeum#532: enforce the storage-adapter ``recallable`` policy at render
     # only when a non-default storage policy is configured (strict no-op else).
