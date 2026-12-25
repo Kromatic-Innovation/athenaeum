@@ -70,8 +70,25 @@ from athenaeum.storage import local
 #: mypy honest for the in-process caller (:mod:`athenaeum.claude_code_adapter`)
 #: without pretending the shell side carries anything richer.
 DegradationEvent = Literal[
-    "no_api_key", "index_not_ready", "step_timeout", "credential_fetch_failed"
+    "no_api_key",
+    "index_not_ready",
+    "step_timeout",
+    "credential_fetch_failed",
+    "vector_refresh_failed",
+    "vector_query_failed",
 ]
+
+#: The two vector-index failures. They are read by kind, not as "the last row":
+#: every session start records ``no_api_key`` on a keyless install, which would
+#: otherwise hide them. Each has its own once-per-session notice slot.
+VECTOR_EVENTS = ("vector_refresh_failed", "vector_query_failed")
+
+#: Vector-manifest key: when the last SUCCESSFUL build started (epoch seconds).
+MANIFEST_BUILT_AT = "built_at"
+
+#: How long a failed query is reported when no build has succeeded since. A
+#: failed refresh has no such window: it stands until a build succeeds.
+QUERY_FAILURE_WINDOW = timedelta(hours=24)
 
 #: What a degradation read or write may fail with and still be swallowed: a refusal
 #: from the local face (a cache directory inside a store, an unusable kind) is as
@@ -119,6 +136,15 @@ _NOTICE_TEXT: dict[str, str] = {
         "[athenaeum] A configured credential source did not return a key -- "
         "recall is running on whatever was already cached. Run "
         "`athenaeum status` for details."
+    ),
+    "vector_refresh_failed": (
+        "[athenaeum] The last vector index refresh failed, so semantic recall may "
+        "be out of date until a rebuild succeeds. Run `athenaeum doctor` for "
+        "details."
+    ),
+    "vector_query_failed": (
+        "[athenaeum] Semantic recall failed -- these results are keyword matches "
+        "only. Run `athenaeum doctor` for details."
     ),
 }
 
@@ -169,6 +195,45 @@ def read_latest_degradation(cache_dir: Path) -> dict[str, object] | None:
     return rows[-1] if rows else None
 
 
+def vector_built_at(cache_dir: Path) -> float | None:
+    """When the last successful vector build started, or ``None`` when no build
+    has recorded one. Only a build that finishes writes it."""
+    try:
+        found = local.state("vector_manifest", cache_dir=cache_dir).get()
+    except (ValueError, *_NEVER_FAIL):
+        return None
+    value = found.value if found is not None else None
+    built = value.get(MANIFEST_BUILT_AT) if isinstance(value, dict) else None
+    return float(built) if isinstance(built, (int, float)) else None
+
+
+def unresolved_vector_failures(cache_dir: Path) -> list[dict[str, object]]:
+    """The latest vector refresh failure and query failure that no later
+    successful build has cleared, refresh first."""
+    try:
+        rows = local.ledger("hook_degradation", cache_dir=cache_dir).read(tolerant=True)
+    except _NEVER_FAIL:
+        return []
+    latest = {r.get("event"): r for r in rows if r.get("event") in VECTOR_EVENTS}
+    if not latest:
+        return []
+    built = vector_built_at(cache_dir)
+    now = datetime.now(timezone.utc)
+    found = []
+    for event in VECTOR_EVENTS:
+        row = latest.get(event)
+        if row is None:
+            continue
+        ts = _timestamp(row)
+        if ts is not None and built is not None and built >= ts.timestamp():
+            continue
+        if event == "vector_query_failed" and ts is not None:
+            if now - ts > QUERY_FAILURE_WINDOW:
+                continue
+        found.append(row)
+    return found
+
+
 def notice_text(latest: dict[str, object]) -> str:
     """Render the AC9 one-line notice for *latest* (the dict
     :func:`read_latest_degradation` returns). Falls back to a generic line
@@ -189,16 +254,19 @@ def _is_stale(latest: dict[str, object], now: datetime) -> bool:
     ISO-8601 UTC ``ts``, so this only matters for a hand-edited or corrupt
     line.
     """
-    raw = latest.get("ts")
+    ts = _timestamp(latest)
+    return ts is not None and now - ts > NOTICE_MAX_AGE
+
+
+def _timestamp(row: dict[str, object]) -> datetime | None:
+    raw = row.get("ts")
     if not isinstance(raw, str):
-        return False
+        return None
     try:
         ts = datetime.fromisoformat(raw)
     except ValueError:
-        return False
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    return now - ts > NOTICE_MAX_AGE
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
 
 
 def _sanitize_session_id(session_id: str) -> str:
@@ -230,10 +298,29 @@ def maybe_session_notice(cache_dir: Path, session_id: str) -> str | None:
     older one is treated as "nothing degraded" and no marker is claimed, so
     a later, fresh degradation in the same session can still surface.
     """
-    latest = read_latest_degradation(cache_dir)
-    if latest is None or _is_stale(latest, datetime.now(timezone.utc)):
+    try:
+        rows = local.ledger("hook_degradation", cache_dir=cache_dir).read(tolerant=True)
+    except _NEVER_FAIL:
         return None
-    marker = _sanitize_session_id(session_id)
+    others = [r for r in rows if r.get("event") not in VECTOR_EVENTS]
+    notices = []
+    if others and not _is_stale(others[-1], datetime.now(timezone.utc)):
+        notices.append(_claim(cache_dir, _sanitize_session_id(session_id), others[-1]))
+    notices.append(maybe_vector_notice(cache_dir, session_id))
+    return "\n".join(n for n in notices if n) or None
+
+
+def maybe_vector_notice(cache_dir: Path, session_id: str) -> str | None:
+    """The notices for unresolved vector failures, each at most once per session."""
+    notices = [
+        _claim(cache_dir, f"{_sanitize_session_id(session_id)}--{row['event']}", row)
+        for row in unresolved_vector_failures(cache_dir)
+    ]
+    return "\n".join(n for n in notices if n) or None
+
+
+def _claim(cache_dir: Path, marker: str, row: dict[str, object]) -> str | None:
+    """*row*'s notice the first time *marker* is claimed, else ``None``."""
     try:
         markers = local.area("hook_notice_shown", cache_dir=cache_dir)
         if markers.present(marker):
@@ -245,4 +332,4 @@ def maybe_session_notice(cache_dir: Path, session_id: str) -> str | None:
         # show the notice anyway. A rare duplicate is a smaller defect
         # than a notice that silently never fires.
         pass
-    return notice_text(latest)
+    return notice_text(row)

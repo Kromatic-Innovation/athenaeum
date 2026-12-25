@@ -59,6 +59,7 @@ from typing import Any, Literal
 
 from athenaeum import storage
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, env_bool, resolve_cache_dir
+from athenaeum.hook_status import unresolved_vector_failures, vector_built_at
 from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import dir_view, local, repository
 
@@ -640,11 +641,9 @@ def write_stopwords_cache(cache_dir: Path) -> None:
 def _index_mtime(backend: str, cache_dir: Path) -> int:
     if backend != "vector":
         return _mtime(_cache_path("wiki_index", cache_dir))
-    directory = _cache_path("wiki_vectors", cache_dir)
-    newest = _mtime(directory)
-    for child in local.dir_info("wiki_vectors", cache_dir=cache_dir).children:
-        newest = max(newest, _mtime(directory.joinpath(child.name)))
-    return newest
+    # Only a successful build writes this; the index files are also touched by
+    # a failed one. 0 when no build has recorded one.
+    return int(vector_built_at(cache_dir) or 0)
 
 
 def index_page_count(backend: str, cache_dir: Path) -> str:
@@ -698,7 +697,14 @@ def index_freshness(store: storage.StorageFacade, cache_dir: Path, backend: str)
         if count == "?"
         else f"[Knowledge] {label} index: {count} wiki pages"
     ]
-    if age > stale_after:
+    if backend == "vector" and _refresh_failed(cache_dir):
+        notes.append(
+            "[Knowledge] The last vector index refresh failed — the next rebuild retries; "
+            "see `athenaeum doctor`."
+        )
+    if not idx_mtime:
+        notes.append("[Knowledge] No successful index build is on record.")
+    elif age > stale_after:
         notes.append(
             f"[Knowledge] Index is {age // 3600}h old — run `athenaeum reindex` "
             "or wait for session-close rebuild."
@@ -709,6 +715,13 @@ def index_freshness(store: storage.StorageFacade, cache_dir: Path, backend: str)
             "session-close hook will refresh."
         )
     return notes
+
+
+def _refresh_failed(cache_dir: Path) -> bool:
+    return any(
+        row["event"] == "vector_refresh_failed"
+        for row in unresolved_vector_failures(cache_dir)
+    )
 
 
 def raw_path_refusal() -> str | None:
@@ -957,6 +970,8 @@ class Rebuild:
             self.log(f"no existing {backend} index — building")
         elif last == 0:
             self.log("no prior successful-build stamp — building")
+        elif backend == "vector" and _refresh_failed(self.cache_dir):
+            self.log("the last vector index refresh failed — rebuilding")
         elif corpus <= last:
             self.log(
                 f"no corpus change since last build (corpus={corpus} <= build={last}), skipping"

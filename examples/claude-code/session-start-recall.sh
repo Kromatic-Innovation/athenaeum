@@ -534,19 +534,27 @@ _athenaeum_vector_stale() {
   else
     _stat_mtime=(stat -f %m)
   fi
-  local _idx_mtime _wiki_mtime
-  _idx_mtime=$(find "$_vector_dir" -type f -print0 2>/dev/null \
-    | xargs -0 "${_stat_mtime[@]}" 2>/dev/null \
-    | sort -n | tail -1 || echo 0)
+  local _wiki_mtime
   _wiki_mtime=$(find "$WIKI_ROOT" -type f -name '*.md' -print0 2>/dev/null \
     | xargs -0 "${_stat_mtime[@]}" 2>/dev/null \
     | sort -n | tail -1 || echo 0)
-  _idx_mtime="${_idx_mtime:-0}"
   _wiki_mtime="${_wiki_mtime:-0}"
-  if [ "$_idx_mtime" -gt "$_wiki_mtime" ] && [ "$_idx_mtime" -gt 0 ]; then
-    return 1
-  fi
-  return 0
+  # Fresh (exit 3) only on the word of a successful build's own record, never
+  # the index files' mtimes, which a failed refresh also advances. Any other
+  # outcome, the check itself failing included, is stale.
+  local _status=0
+  "$PYTHON" -c "
+import sys, os
+src = os.environ.get('ATHENAEUM_SRC', '')
+if src:
+    sys.path.insert(0, os.path.join(src, 'src'))
+from athenaeum.hook_status import unresolved_vector_failures
+from athenaeum.search import vector_refresh_needed
+if any(f['event'] == 'vector_refresh_failed' for f in unresolved_vector_failures(sys.argv[1])):
+    print('[Knowledge] The last vector index refresh failed -- retrying. See athenaeum doctor.', file=sys.stderr)
+sys.exit(0 if vector_refresh_needed(sys.argv[1], float(sys.argv[2])) else 3)
+" "$CACHE_DIR" "$_wiki_mtime" || _status=$?
+  [ "$_status" -ne 3 ]
 }
 
 # _athenaeum_run_background_build: the DETACHED worker (issue athenaeum#2204

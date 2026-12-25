@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib.util
 import os
 import re
 import sqlite3
@@ -66,11 +67,18 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import date
 from fnmatch import fnmatch
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Protocol, runtime_checkable
 
 from athenaeum import storage
 from athenaeum.authority import is_pointer_stub
 from athenaeum.config import RECALL_HYBRID_K_DEFAULT, resolve_index_globs
+from athenaeum.hook_status import (
+    MANIFEST_BUILT_AT,
+    record_degradation,
+    unresolved_vector_failures,
+    vector_built_at,
+)
 from athenaeum.models import (
     audience_index_string,
     parse_access,
@@ -2282,6 +2290,44 @@ def _open_client(chromadb: Any, cache_dir: Path) -> Any:
     )
 
 
+def _record_vector_failure(cache_dir: Path, event: str, exc: BaseException) -> None:
+    """Put a vector failure where ``doctor``, ``status`` and the hook notice see
+    it. Only the exception's class is kept: its message can quote query text.
+
+    ``chromadb`` simply not installed is the supported keyword-only setup and
+    records nothing; installed but failing to import is a failure.
+    """
+    if isinstance(exc, ImportError):
+        try:
+            if importlib.util.find_spec("chromadb") is None:
+                return
+        except (ImportError, ValueError):
+            return
+    cause = exc.__cause__ or exc
+    record_degradation(
+        Path(cache_dir),
+        "vector-index",
+        event,  # type: ignore[arg-type]
+        type(cause).__name__,
+    )
+
+
+def vector_refresh_needed(cache_dir: str | Path, newest_source_mtime: float) -> bool:
+    """Whether the vector index must be rebuilt, judged only by what a successful
+    build records: never by the age of the index files, which a failed build
+    also touches.
+    """
+    cache = Path(cache_dir)
+    if not _vector_dir_present(cache):
+        return True
+    built = vector_built_at(cache)
+    if built is None or int(built) <= newest_source_mtime:
+        return True
+    return any(
+        row["event"] == "vector_refresh_failed" for row in unresolved_vector_failures(cache)
+    )
+
+
 def vector_index_count(cache_dir: str | Path) -> int | None:
     """How many records the vector index under *cache_dir* holds (athenaeum#3361).
 
@@ -2927,20 +2973,24 @@ class VectorBackend:
         writers (several ``serve`` processes, ``ingest``, the recall hook)
         serialise instead of corrupting the shared HNSW segment.
         """
-        self._get_chromadb()
-        with _vector_write_lock(cache_dir):
-            return self._build_index_locked(
-                store,
-                cache_dir,
-                location=location,
-                indexed_roots=indexed_roots,
-                incremental=incremental,
-                include_globs=include_globs,
-                exclude_globs=exclude_globs,
-                as_of=as_of,
-                full_rehash_max_age_days=full_rehash_max_age_days,
-                config=config,
-            )
+        try:
+            self._get_chromadb()
+            with _vector_write_lock(cache_dir):
+                return self._build_index_locked(
+                    store,
+                    cache_dir,
+                    location=location,
+                    indexed_roots=indexed_roots,
+                    incremental=incremental,
+                    include_globs=include_globs,
+                    exclude_globs=exclude_globs,
+                    as_of=as_of,
+                    full_rehash_max_age_days=full_rehash_max_age_days,
+                    config=config,
+                )
+        except Exception as exc:
+            _record_vector_failure(cache_dir, "vector_refresh_failed", exc)
+            raise
 
     def _build_index_locked(
         self,
@@ -3120,6 +3170,7 @@ class VectorBackend:
                 {
                     "embedding_model": self.embedding_model,
                     "metadata_schema_version": self._METADATA_SCHEMA_VERSION,
+                    **({} if as_of else {MANIFEST_BUILT_AT: now}),
                 },
                 stats=current_stats,
                 last_full_rehash_at=now,
@@ -3130,15 +3181,16 @@ class VectorBackend:
         stored_hashes = _manifest_hashes(stored)
         added, changed, removed = _compute_delta(current_hashes, stored_hashes)
 
-        to_delete = removed + changed
-        if to_delete:
-            collection.delete(ids=to_delete)
+        # Embed first, delete second: a changed page is replaced by an upsert,
+        # so a failure to embed leaves its old entry in place.
         reindex = set(added) | set(changed)
         if reindex:
             self._add_records(
-                collection,
+                SimpleNamespace(add=collection.upsert),
                 [rec for rec in current if rec[0] in reindex],
             )
+        if removed:
+            collection.delete(ids=removed)
         total = int(collection.count())
         _write_manifest(
             manifest_path,
@@ -3146,6 +3198,7 @@ class VectorBackend:
             {
                 "embedding_model": self.embedding_model,
                 "metadata_schema_version": self._METADATA_SCHEMA_VERSION,
+                MANIFEST_BUILT_AT: now,
             },
             stats=current_stats,
             last_full_rehash_at=(now if stale else last_rehash),
@@ -3187,7 +3240,8 @@ class VectorBackend:
         del as_of  # athenaeum#308: vector filters at build time; as-of view = as-of index
         try:
             chromadb = self._get_chromadb()
-        except ImportError:
+        except ImportError as exc:
+            _record_vector_failure(cache_dir, "vector_query_failed", exc)
             if not self._chromadb_missing_warned:
                 self._chromadb_missing_warned = True
                 import logging
@@ -3215,85 +3269,91 @@ class VectorBackend:
         if not _vector_dir_present(cache_dir):
             return []
 
-        # athenaeum#489: re-open if an out-of-process reindex replaced the collection.
-        self._refresh_on_reindex(vector_dir)
+        try:
+            # athenaeum#489: re-open if an out-of-process reindex replaced the collection.
+            self._refresh_on_reindex(vector_dir)
 
-        # Issue athenaeum#1816: same clear-cache/acquire race as build_index --
-        # serialize against concurrent workers.
-        got_collection = True
-        with _VECTOR_CLIENT_LOCK:
-            client = _open_client(chromadb, cache_dir)
-            try:
-                collection = client.get_collection(_VECTOR_COLLECTION)
-            except Exception as exc:  # noqa: BLE001 — chromadb's exception class moves across releases; can't import it directly
-                # chromadb raises an InvalidCollectionException (and occasionally
-                # bare ValueError from the rust binding) when the collection is
-                # absent or its metadata is corrupt. We can't import the exception
-                # class directly because chromadb reorganises it between releases,
-                # so we catch broadly but log the class name so a real bug
-                # doesn't sit silent — "vector returns nothing" was the top
-                # first-adopter confusion in the v0.2.0 review.
-                import logging
+            # Issue athenaeum#1816: same clear-cache/acquire race as build_index --
+            # serialize against concurrent workers.
+            got_collection = True
+            with _VECTOR_CLIENT_LOCK:
+                client = _open_client(chromadb, cache_dir)
+                try:
+                    collection = client.get_collection(_VECTOR_COLLECTION)
+                except Exception as exc:  # noqa: BLE001 — chromadb's exception class moves across releases; can't import it directly
+                    # chromadb raises an InvalidCollectionException (and occasionally
+                    # bare ValueError from the rust binding) when the collection is
+                    # absent or its metadata is corrupt. We can't import the exception
+                    # class directly because chromadb reorganises it between releases,
+                    # so we catch broadly but log the class name so a real bug
+                    # doesn't sit silent — "vector returns nothing" was the top
+                    # first-adopter confusion in the v0.2.0 review.
+                    import logging
 
-                logging.getLogger(__name__).warning(
-                    "vector get_collection(%s) failed with %s: %s; " "returning empty hits",
-                    _VECTOR_COLLECTION,
-                    type(exc).__name__,
-                    exc,
+                    logging.getLogger(__name__).warning(
+                        "vector get_collection(%s) failed with %s: %s; " "returning empty hits",
+                        _VECTOR_COLLECTION,
+                        type(exc).__name__,
+                        exc,
+                    )
+                    _record_vector_failure(cache_dir, "vector_query_failed", exc)
+                    got_collection = False
+            if not got_collection:
+                return []
+
+            count = collection.count()
+            if count == 0:
+                return []
+
+            # Build where filter for exclusions
+            exclude_clause: dict[str, Any] | None = None
+            if exclude and len(exclude) == 1:
+                exclude_clause = {"filename": {"$ne": next(iter(exclude))}}
+            elif exclude and len(exclude) > 1:
+                exclude_clause = {"filename": {"$nin": list(exclude)}}
+
+            # Issue athenaeum#964: push the type predicate INSIDE the ``where`` —
+            # ``type`` IS a single scalar metadata key, so it composes directly as
+            # a native ``where`` clause, no Python post-filter needed.
+            normalized_types = normalize_type_filter(type_filter)
+            type_clause: dict[str, Any] | None = None
+            if normalized_types is not None:
+                type_clause = (
+                    {"type": normalized_types[0]}
+                    if len(normalized_types) == 1
+                    else {"type": {"$in": list(normalized_types)}}
                 )
-                got_collection = False
-        if not got_collection:
-            return []
 
-        count = collection.count()
-        if count == 0:
-            return []
+            # Compose exclude + type WITH ``$and`` rather than one overwriting the
+            # other (issue athenaeum#964) — a call passing both must honor both.
+            clauses = [c for c in (exclude_clause, type_clause) if c is not None]
+            where: dict[str, Any] | None
+            if not clauses:
+                where = None
+            elif len(clauses) == 1:
+                where = clauses[0]
+            else:
+                where = {"$and": clauses}
 
-        # Build where filter for exclusions
-        exclude_clause: dict[str, Any] | None = None
-        if exclude and len(exclude) == 1:
-            exclude_clause = {"filename": {"$ne": next(iter(exclude))}}
-        elif exclude and len(exclude) > 1:
-            exclude_clause = {"filename": {"$nin": list(exclude)}}
+            fetch_n = min(n, count)
 
-        # Issue athenaeum#964: push the type predicate INSIDE the ``where`` —
-        # ``type`` IS a single scalar metadata key, so it composes directly as
-        # a native ``where`` clause, no Python post-filter needed.
-        normalized_types = normalize_type_filter(type_filter)
-        type_clause: dict[str, Any] | None = None
-        if normalized_types is not None:
-            type_clause = (
-                {"type": normalized_types[0]}
-                if len(normalized_types) == 1
-                else {"type": {"$in": list(normalized_types)}}
+            results = collection.query(
+                query_texts=[query],
+                n_results=fetch_n,
+                where=where,
             )
 
-        # Compose exclude + type WITH ``$and`` rather than one overwriting the
-        # other (issue athenaeum#964) — a call passing both must honor both.
-        clauses = [c for c in (exclude_clause, type_clause) if c is not None]
-        where: dict[str, Any] | None
-        if not clauses:
-            where = None
-        elif len(clauses) == 1:
-            where = clauses[0]
-        else:
-            where = {"$and": clauses}
-
-        fetch_n = min(n, count)
-
-        results = collection.query(
-            query_texts=[query],
-            n_results=fetch_n,
-            where=where,
-        )
-
-        # athenaeum#489 AC3/AC4: guard None metadata (no 'NoneType'.get crash) and
-        # surface a degenerate flat-score result set as an explicit error —
-        # unless a type filter (athenaeum#964) legitimately narrowed the candidate
-        # set, in which case a coincidental distance tie is not a signal.
-        return _hits_from_query_results(
-            results, n, type_narrowed=normalized_types is not None
-        )
+            # athenaeum#489 AC3/AC4: guard None metadata (no 'NoneType'.get crash) and
+            # surface a degenerate flat-score result set as an explicit error —
+            # unless a type filter (athenaeum#964) legitimately narrowed the candidate
+            # set, in which case a coincidental distance tie is not a signal.
+            return _hits_from_query_results(
+                results, n, type_narrowed=normalized_types is not None
+            )
+        except Exception as exc:
+            # The per-prompt hook swallows this and serves keyword results.
+            _record_vector_failure(cache_dir, "vector_query_failed", exc)
+            raise
 
     def fetch_embeddings(
         self,

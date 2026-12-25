@@ -837,6 +837,17 @@ def _safe_session_notice(cache_dir: Path, session_id: str) -> str | None:
         return None
 
 
+def _safe_vector_notice(cache_dir: Path, session_id: str) -> str | None:
+    """:func:`athenaeum.hook_status.maybe_vector_notice`, isolated like
+    :func:`_safe_session_notice`."""
+    try:
+        from athenaeum.hook_status import maybe_vector_notice
+
+        return maybe_vector_notice(cache_dir, session_id)
+    except Exception:  # noqa: BLE001 -- a notice must never block a prompt
+        return None
+
+
 def _safe_record_degradation(cache_dir: Path, hook: str, event: str, detail: str) -> None:
     """:func:`athenaeum.hook_status.record_degradation`, isolated the same
     way as :func:`_safe_session_notice` -- recording a degradation must
@@ -1127,6 +1138,11 @@ def _run_hook(argv: list[str] | None = None) -> int:
                 "step_timeout",
                 f"build_context_for_turn exceeded the foreground hook budget ({timeout_seconds}s)",
             )
+
+        # A vector failure during THIS recall is said on this turn, not the next.
+        vector_notice = _safe_vector_notice(cache_dir, session_id)
+        if vector_notice:
+            notice = f"{notice}\n{vector_notice}" if notice else vector_notice
 
         if text:
             body = f"{preamble}\n{text}"

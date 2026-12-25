@@ -870,6 +870,7 @@ wa2-models,tests/test_validate_declared_types.py
 wb14-intake,tests/test_vault_pages.py
 wb05-mcp-memory,tests/test_vault_read_grant.py
 wx-shared,tests/test_vecmath.py
+wb05-mcp-memory,tests/test_vector_refresh_failure.py
 wb16-search-index,tests/test_vector_write_lock.py
 wb07-decisions-verdicts,tests/test_verdict_effects.py
 wb07-decisions-verdicts,tests/test_verdict_effects_auto_apply.py
