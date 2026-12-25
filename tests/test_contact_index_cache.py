@@ -696,6 +696,34 @@ class TestAnUnchangedSurface:
         assert _answers(warm) == _answers(pii.ExcludedRecordIndex(surface))
         assert _answers(warm) != before
 
+    def test_a_record_erased_during_the_check_drops_only_itself(
+        self, surface: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = os.scandir
+
+        class Gone:
+            def __init__(self, entry: os.DirEntry[str]) -> None:
+                self._entry = entry
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(self._entry, name)
+
+            def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+                raise FileNotFoundError(self._entry.name)
+
+        @contextmanager
+        def racing(path: str) -> Iterator[list[object]]:
+            with real(path) as entries:
+                found = sorted(entries, key=lambda entry: entry.name)
+                yield [Gone(e) if e.name == "aaaa1111-ada.md" else e for e in found]
+
+        expected = pii.contact_record_stamps(surface)
+        assert expected is not None
+        del expected["aaaa1111-ada.md"]
+        monkeypatch.setattr(os, "scandir", racing)
+
+        assert pii.contact_record_stamps(surface) == expected
+
     def test_a_linked_record_is_still_listed_and_judged(
         self, surface: Path, cache_dir: Path
     ) -> None:

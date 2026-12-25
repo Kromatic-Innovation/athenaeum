@@ -1200,7 +1200,9 @@ class _Pages:
         anything changed. Gated as the listing is. ``None`` when a ``stat`` alone cannot
         answer (a symlink, or a view that is not a directory): the caller lists instead.
         """
-        access = self._view._access("list", "", directory=True)
+        # Held for the whole walk, as in ``_listing``: it asks the facades that are alive.
+        alive: list[Any] = []
+        access = self._view._access("list", "", directory=True, alive=alive)
         if isinstance(access.engine, _Memory):
             return None
         descends = self._view._guarded(_everything, access)
@@ -1220,7 +1222,10 @@ class _Pages:
                             if descends(name):
                                 pending.append(name)
                         elif _is_hidden_page(name) and entry.is_file(follow_symlinks=False):
-                            st = entry.stat(follow_symlinks=False)
+                            try:
+                                st = entry.stat(follow_symlinks=False)
+                            except FileNotFoundError:
+                                continue  # erased since it was listed: only this one is gone
                             found[name] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
             except (FileNotFoundError, NotADirectoryError):
                 continue
