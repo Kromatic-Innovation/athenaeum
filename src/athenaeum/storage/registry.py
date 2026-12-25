@@ -181,6 +181,7 @@ LEDGER_FREE_TEXT: Mapping[str, frozenset[str]] = {
     "_corrections_applied.jsonl": _f("submitter", "source"),
     "_merge_provenance.jsonl": _f("aliases_added", "links_rewritten", "folded_sources"),
     "_rename_provenance.jsonl": _f("old_name", "new_name", "reason", "by"),
+    "_answers_closed.jsonl": _f("entity", "reason"),
     "_axiom_governance.jsonl": _f("reason"),
     "_calibration.jsonl": _f("reason", "note"),
     "_auto_apply_proposals.jsonl": _f("note"),
@@ -1732,6 +1733,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_tier_movement_proposals.jsonl",
         owners=(
             "tier_movement_proposals.py:TIER_MOVEMENT_PROPOSALS_LEDGER_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
+        name="answers-closed-ledger",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="wiki root",
+        source_ref="answers_closed.py ANSWERS_CLOSED_LEDGER_FILENAME",
+        face="store",
+        namespace="ledgers",
+        anchor="knowledge-root",
+        path="wiki/_answers_closed.jsonl",
+        owners=(
+            "answers_closed.py:ANSWERS_CLOSED_LEDGER_FILENAME",
         ),
     ),
     ArtifactDeclaration(

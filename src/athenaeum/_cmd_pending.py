@@ -955,6 +955,12 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         f"{report.unrecoverable} unrecoverable."
     )
     print(summary)
+    # athenaeum#4242: answers closed unapplied are named, never silent.
+    if report.closed:
+        print(
+            f"{len(report.closed)} answer(s) could not be applied and were closed:"
+            + "".join(f"\n  - {reason}" for reason in report.closed)
+        )
     # athenaeum#4158: printed only when there is something to say.
     if report.comparator_applied or report.coordinates_archived or report.could_not_apply:
         print(

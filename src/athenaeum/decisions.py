@@ -115,9 +115,11 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, held_reason, parse_pending_questions
+from athenaeum.answers_closed import read_closed_answers
 from athenaeum.auto_apply_proposals import list_pending_auto_apply_threshold_proposals
 from athenaeum.calibration import AUDIT_KIND, REVIEW_KIND, read_calibration_ledger
 from athenaeum.decision_framing import STATE_HELD, frame_decision, state_digest_for
@@ -1550,7 +1552,7 @@ def collect_unframed_decisions(
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
     location: str | None = None,
-    stats: dict[str, int] | None = None,
+    stats: dict[str, Any] | None = None,
     include_held: bool = False,
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, unsorted.
@@ -1597,6 +1599,7 @@ def collect_unframed_decisions(
     # live is never listed, whether or not a sweep has archived it yet.
     hidden = hidden_item_ids(storage.dir_view(wiki_root), names=resolver._page_names())
     if stats is not None:
+        stats["not_applied"] = read_closed_answers(wiki_root)  # athenaeum#4242
         stats["hidden_total"] = sum(
             1 for r in migrated if r.get("disposition") == "pending" and r.get("id") in hidden
         )

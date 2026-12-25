@@ -31,6 +31,7 @@ SHAPE_KEYS = {
     "backlog",
     "budget",
     "actionable_now",
+        "not_applied",
     "oldest_age_days",
     "headline",
 }

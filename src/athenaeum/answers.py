@@ -82,6 +82,7 @@ if TYPE_CHECKING:
     from athenaeum.provider import LLMBackend
 
 from athenaeum import storage
+from athenaeum.answers_closed import record_closed_answer
 from athenaeum.clock import now_iso
 from athenaeum.fingerprint import (
     _member_key_str,
@@ -153,7 +154,12 @@ def _write_text(path: Path, text: str, *, expect: Any = storage.ANY) -> str:
 
 
 def _file_present(path: Path) -> bool:
-    return local.probe(path).exists
+    try:
+        return local.probe(path).exists
+    except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+        raise
+    except OSError:  # athenaeum#4242: under a folder that cannot be searched
+        return False
 
 
 
@@ -1647,6 +1653,26 @@ def _retained_reingest_statement(
     return "", ""
 
 
+def _ruling_heading(pq: PendingQuestion) -> str:
+    if pq.answered_by_agent:
+        return "Agent ruling"
+    return "Ruling (answerer unknown)" if pq.answerer_unknown else "Operator ruling"
+
+
+def _ruling_lead(pq: PendingQuestion) -> str:
+    """Who answered, and how far the answer is to be trusted (athenaeum#4242)."""
+    if pq.answered_by_agent:
+        who = "An agent, not a person, answered it as follows; treat the answer as its reading of"
+    elif pq.answerer_unknown:
+        who = "An unidentified answerer answered it as follows; treat the answer as a reading of"
+    else:
+        who = "A human answered it as follows; treat the answer as authoritative about"
+    return (
+        f"{who} which entity the statement above belongs to "
+        "and whether a page should be created or updated for it:"
+    )
+
+
 def _render_reingest_note(
     pq: PendingQuestion, statement: str, answer_body: str, resolved_at: str
 ) -> str:
@@ -1665,13 +1691,12 @@ def _render_reingest_note(
         f"original_source: raw/{pq.source}\n"
         f"pending_question_id: {pq.id}\n"
         f"resolved_at: {resolved_at}\n"
-        "---\n\n"
+        + (f"answered_by: agent:{pq.answered_by_agent}\n" if pq.answered_by_agent else "")
+        + "---\n\n"
         f"{statement}\n\n"
-        "## Operator ruling\n\n"
+        f"## {_ruling_heading(pq)}\n\n"
         "This statement was held back from compilation by a pending question "
-        f"({pq.question}). A human answered it as follows; treat the answer "
-        "as authoritative about which entity the statement above belongs to "
-        "and whether a page should be created or updated for it:\n\n"
+        f"({pq.question}). {_ruling_lead(pq)}\n\n"
         f"{answer_body}\n"
     )
 
@@ -1684,6 +1709,7 @@ def _apply_reingest_answer(
     location: str | None = None,
     resolved_at: str,
     filename_ts: str,
+    lost_note: bool = False,
 ) -> tuple[str, str]:
     """Apply an answered ``classification_failed`` notice (issue athenaeum#2705).
 
@@ -1703,16 +1729,29 @@ def _apply_reingest_answer(
       raw note no longer resolves, so there is nothing to apply the answer
       to. Reported, never held: holding it would wait forever on a file
       that was consumed by design.
+
+    *lost_note* (athenaeum#4242) is an ordinary question whose note is gone and
+    that names no page: the text the question stored goes back into intake with
+    the answer, or the outcome is ``"closed"`` when there is nothing to apply.
     """
     raw_root = store.directory("raw", location=location)
     answer_body = _answer_body(pq)
     if not answer_body:
         return "dismissed", "empty answer — nothing re-submitted"
-    token = _parse_reingest_dismissal(answer_body)
+    token = None if lost_note else _parse_reingest_dismissal(answer_body)
     if token is not None:
         return "dismissed", f"answer {token!r} directs no page write — nothing re-submitted"
 
-    statement, origin = _retained_reingest_statement(pq, roots)
+    if lost_note:
+        gone = f"the note raw/{pq.source} is gone"
+        statement = pq.observation.strip() or "\n\n".join(extract_passages(pq.raw_block))
+        origin = "stored text"
+        if not statement:
+            return "closed", f"{gone} and the question stored no text from it"
+        if _is_bare_verdict(answer_body):
+            return "closed", f"{gone} and the answer {answer_body!r} means nothing without it"
+    else:
+        statement, origin = _retained_reingest_statement(pq, roots)
     if not statement:
         return (
             "unrecoverable",
@@ -1751,6 +1790,50 @@ def _apply_reingest_answer(
         "reingested",
         f"{origin} + answer re-submitted as raw/{rel} for the next librarian run",
     )
+
+
+# athenaeum#4242: answers that are only a choice between things the lost note held.
+_BARE_ANSWERS: frozenset[str] = frozenset(
+    ("yes", "no", "a", "b", "both", "neither", "approve", "approved", "confirm", "confirmed")
+)
+
+
+def _is_bare_verdict(answer_body: str) -> bool:
+    """Whether *answer_body* is one recognised token with no words of its own."""
+    text = answer_body.strip().rstrip(".!").strip().lower()
+    return text in (
+        _BARE_ANSWERS
+        | _VERDICT_TOKENS
+        | _RATIFY_TOKENS
+        | _REJECT_TOKENS
+        | _REINGEST_DISMISS_TOKENS
+    )
+
+
+def _refs_gone(refs: list[str], roots: list[Path]) -> bool:
+    """Whether every ref is positively absent: not merely unreadable.
+
+    Each place a ref could be must have, as its nearest existing folder, one
+    that can be listed; anything else leaves the answer held.
+    """
+    named = [Path(ref.strip()) for ref in refs if ref.strip()]
+    try:
+        if not named or not local.probe(roots[0], listable=True).listable:
+            return False
+        for ref in named:
+            for candidate in [ref] if ref.is_absolute() else [root / ref for root in roots]:
+                if local.probe(candidate).exists:
+                    return False
+                folder = candidate.parent
+                while not local.probe(folder).exists and folder != folder.parent:
+                    folder = folder.parent
+                if not local.probe(folder, listable=True).listable:
+                    return False
+    except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+        raise
+    except OSError:  # cannot tell, so not gone
+        return False
+    return True
 
 
 def _writeback_source(
@@ -2243,6 +2326,7 @@ class _CorrectionPass:
         self._page_scans: "PageScans" = {}
         self._pointer_maps: "PointerMemo" = {}
         self.filename_only = False
+        self._page_files: tuple[list[str], bool] | None = None
         self.invalidate()
 
     def bind(
@@ -2263,6 +2347,33 @@ class _CorrectionPass:
         self._pointer_maps.clear()
         self._context: Any = None
         self.surfaces = corrections.SurfaceRecordIndexes()
+
+    def page_files(self) -> tuple[list[str], bool]:
+        """Each page's file stem, and whether every page could be parsed.
+
+        Read once per pass, and only when a correction's target resolves to
+        nothing (athenaeum#4242).
+        """
+        if self._page_files is None:
+            from athenaeum.models import has_unreadable_frontmatter
+
+            view = storage.dir_view(self.index().wiki_directory())
+            stems: list[str] = []
+            readable = True
+            for info in view.pages.list(hidden=True):
+                if info.key.name.startswith("_"):
+                    continue
+                stems.append(Path(info.key.name).stem)
+                try:
+                    raw = view.pages.read(info.key.name)
+                    if raw is None or has_unreadable_frontmatter(raw.decode("utf-8")):
+                        readable = False
+                except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+                    raise
+                except (OSError, UnicodeDecodeError):
+                    readable = False
+            self._page_files = (stems, readable)
+        return self._page_files
 
     def indexes_any(self, paths: "Iterable[Path]") -> bool:
         """Whether any of *paths* is in the wiki the built index covers."""
@@ -2423,6 +2534,15 @@ def _apply_one_field_correction(
         return "rejected", f"operator rejected correction {parsed.correction_id}; no write"
 
     # answer_token == "ratify"
+    lost = _correction_target_gone(parsed.target, shared)
+    if lost:
+        if parsed.value_ref is not None:
+            shared.filename_only = True
+            try:
+                corrections.drop_pending_value(parsed, knowledge_arg, config)
+            except Exception as exc:  # noqa: BLE001 — held, retried next run
+                return "held", f"pending value could not be removed ({type(exc).__name__})"
+        return "closed", f"the page the correction names no longer exists ({lost})"
     # athenaeum#3162: a configuration still setting the removed corrections
     # routing key applies no correction.
     corrections.refuse_removed_sensitive_fields(config)
@@ -2510,6 +2630,37 @@ def _apply_one_field_correction(
     return "held", result.reason
 
 
+def _correction_target_gone(target: Any, shared: "_CorrectionPass") -> str:
+    """The uid or name of a target page that positively no longer exists, else ``""``.
+
+    A fold leaves a page behind and a rename keeps the uid, so both resolve. Any
+    page that cannot be read, or whose file name could be the target's, keeps the
+    correction held: it may be the page (athenaeum#4242).
+    """
+    from athenaeum.models import slugify
+
+    if not isinstance(target, dict):
+        return ""
+    uid, name = target.get("uid"), target.get("name")
+    wanted = str(uid or name or "").strip()
+    if not wanted or not (isinstance(uid, str) or isinstance(name, str)):
+        return ""
+    index = shared.index()
+    if not index.uid_pages():
+        return ""
+    found = index.get_by_uid(wanted) if uid else index.lookup(wanted)
+    if found is not None:
+        return ""
+    stems, all_readable = shared.page_files()
+    slug = slugify(wanted)
+    if not all_readable or any(
+        stem == wanted or stem.startswith(f"{wanted}-") or slugify(stem).endswith(slug)
+        for stem in stems
+    ):
+        return ""
+    return wanted
+
+
 @dataclass
 class IngestAnswersReport:
     """Optional accumulator threaded through :func:`ingest_answers` (issue athenaeum#1804).
@@ -2590,6 +2741,8 @@ class IngestAnswersReport:
     rulings_applied: list[str] = field(default_factory=list)
     could_not_apply: list[str] = field(default_factory=list)
     erasure_refused: int = 0
+    #: athenaeum#4242: one "<id> (<entity>): <why>" per answer closed unapplied.
+    closed: list[str] = field(default_factory=list)
 
 
 def _ratifies_a_field_correction(blocks: list[str], *, quiet: bool = False) -> bool:
@@ -3134,6 +3287,8 @@ def ingest_answers(
         # resolved` (before this class existed) has existing_state "held"
         # and is re-applied here on its next run.
         reingest_outcome: tuple[str, str] | None = None
+        # athenaeum#4242: the note is gone for good and the answer is settled here.
+        lost_outcome: tuple[str, str] | None = None
         if writeback_class == "reingest" and existing_state != "waived":
             reingest_outcome = _apply_reingest_answer(
                 pq,
@@ -3155,7 +3310,24 @@ def ingest_answers(
             hold_body = _answer_body(pq)
             hold_refs = _block_source_refs(pq)
             if hold_body and not _resolve_source_files(hold_refs, source_roots):
-                will_hold = True
+                from athenaeum.erasure import classify_by_provenance
+
+                try:
+                    recalled = classify_by_provenance(pq.source)
+                except ValueError:
+                    recalled = False
+                if not pq.compiled_page and not recalled and _refs_gone(hold_refs, source_roots):
+                    lost_outcome = _apply_reingest_answer(
+                        pq,
+                        store,
+                        source_roots,
+                        location=location,
+                        resolved_at=iso_ts,
+                        filename_ts=filename_ts,
+                        lost_note=True,
+                    )
+                else:
+                    will_hold = True
             else:
                 with shared.pointer_maps():
                     dead_hold, redirects = _dead_page_plan(
@@ -3362,6 +3534,7 @@ def ingest_answers(
         # waived, so it is not re-attempted either.
         skip_writeback = False
         archive_status_line: str | None = None
+        closed_reason = ""  # athenaeum#4242
         if writeback_class == "field-correction":
             skip_writeback = True
             if existing_state == "waived":
@@ -3371,7 +3544,9 @@ def ingest_answers(
                 assert field_correction_outcome is not None
                 outcome, detail = field_correction_outcome
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
-                if report is not None:
+                if outcome == "closed":
+                    closed_reason = detail
+                elif report is not None:
                     if outcome == "applied":
                         report.corrections_applied += 1
                     else:
@@ -3462,6 +3637,14 @@ def ingest_answers(
                 report.archived_no_writeback[writeback_class] = (
                     report.archived_no_writeback.get(writeback_class, 0) + 1
                 )
+        elif lost_outcome is not None:
+            skip_writeback = True
+            outcome, detail = lost_outcome
+            archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
+            if outcome == "closed":
+                closed_reason = detail
+            elif report is not None:
+                report.reingested += 1
         elif existing_state == "waived":
             skip_writeback = True
             if report is not None:
@@ -3546,7 +3729,7 @@ def ingest_answers(
         # resolved_by="human" is load-bearing for sibling athenaeum#199 (only human
         # verdicts auto-apply there). No-op when the block carried no
         # fingerprint (pre-athenaeum#198 block or no recoverable passage pair).
-        if pq.fingerprint:
+        if pq.fingerprint and not closed_reason:  # a closed answer settled nothing
             verdict, _ = _parse_verdict(_answer_body(pq))
             # Issue athenaeum#199: persist per-side anchors in the verdict's ORIGINAL
             # a/b orientation so the auto-apply lane can reconcile a swapped
@@ -3608,6 +3791,24 @@ def ingest_answers(
             archived_pq = replace(
                 pq, raw_block=_UNRESOLVED_HOLD_RE.sub("", pq.raw_block).rstrip("\n") + "\n"
             )
+        if closed_reason or lost_outcome is not None:
+            # The old held line would read as the state of this block.
+            archived_pq = replace(
+                archived_pq,
+                raw_block=_NOTED_LINE_RE.sub(
+                    "", _HELD_LINE_RE.sub("", archived_pq.raw_block)
+                ).rstrip("\n"),
+            )
+        if closed_reason:
+            record_closed_answer(
+                pending_path.parent,
+                answer_id=pq.id,
+                entity=pq.entity,
+                reason=closed_reason,
+                closed_at=iso_ts,
+            )
+            if report is not None:
+                report.closed.append(f"{pq.id} ({pq.entity}): {closed_reason}")
         archived_new.append(
             _render_archive_block(archived_pq, iso_ts, status_line=archive_status_line)
         )
