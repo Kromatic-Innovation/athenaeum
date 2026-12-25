@@ -163,12 +163,12 @@ jobs:
       # `failure` either way, so the gate is unaffected.
       fail-fast: false
       matrix:
-        # 2, measured against 3 and 4 on real runs: all three finished in
-        # ~8m25s, because each shard pays ~2.5 min of install + collection
-        # and the test_recall_covers_grep.py `core` unit (~4.5-5.5 min) sets
-        # the floor wherever it lands. More shards only add runners until
-        # that unit gets cheaper.
-        shard: [1, 2]
+        # 4. Two were enough while a shard took ~8 min. By 2026-12-25 a shard
+        # took 17 to 67 min depending on the runner, and a merge-queue group
+        # whose tests all passed was dropped because it ran past the queue's
+        # 60-minute limit. The slowest shard has to stay well under that limit
+        # on a slow runner.
+        shard: [1, 2, 3, 4]
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

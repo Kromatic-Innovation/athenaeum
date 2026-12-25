@@ -343,6 +343,7 @@ from athenaeum.run_settings import (  # noqa: F401
     DEFAULT_LIBRARIAN_MAX_FILES,
     DEFAULT_LIVE_SESSION_GUARD_QUIET_WINDOW_SECONDS,
     _resolve_librarian_budget,
+    resolve_batch_failure_report_after,
     resolve_batch_lease_seconds,
     resolve_batch_mode,
     resolve_delta_max_affected_clusters,
@@ -1625,7 +1626,9 @@ def resolve_access_own_reads(config: dict[str, Any] | None = None) -> str:
 
     Reads ``access_ledgers.own_reads``: ``counts`` (summary rows with a count per
     location and operation, written at intervals and at the end of a run) or
-    ``rows`` (one row per read). Under an ``access:`` block only the local owner's
+    ``rows`` (a row where a count would be: one for each scan and one for each
+    record returned, not one for each record looked at). Under an ``access:`` block
+    only the local owner's
     own reads are counted, and a store that sets ``audit_reads: true`` keeps its
     rows (:meth:`athenaeum.access.authorization.AccessAuthorizer.summarises_own_read`).
     Any other value means ``counts``.

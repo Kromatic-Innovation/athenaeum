@@ -276,6 +276,21 @@ each batch as `in_flight_batches=<id>:<runs>@<submitted>`. If the pending-batch
 handle cannot be written at submit, the batch is cancelled and its files are
 reported failed (exit `1`).
 
+A batch whose poll or results keep failing is retried with a widening wait, and
+a run that only skipped it for that reason still exits `75` as above. A poll
+that answers "still running" ends this. After
+`librarian.batch_failure_report_after` failures the entity segment names it as
+`failing_batches=<id>:<attempts>:<reason>`. Files held by a batch whose handle
+could not be restored are counted as `orphan_held`.
+
+A triggered `ingest` tick that exits `75` advances the trigger stamp only if it
+compiled something. A tick of any exit code that compiled nothing while files
+it could take now are waiting does not advance it.
+With no other trigger firing, a batch due for a poll fires the tick
+(`batch-poll`); it only polls and collects, and leaves the stamp alone. New
+files wait for a trigger of their own. A run that skipped a poll because the batch is backing off does not
+exit `75` for it.
+
 Results a later run applies from such a handle were booked and settled by the
 run that first read them. The later run's per-run spend ceiling does not see
 their cost. Its per-day ceiling sees it only through the earlier run's

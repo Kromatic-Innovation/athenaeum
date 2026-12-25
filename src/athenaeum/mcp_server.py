@@ -1250,12 +1250,28 @@ def entity_read(
             include_excluded = False
             usage_classes = None
 
+    # The record is looked up in the persisted index, which re-reads only the records
+    # that changed, rather than by reading the whole surface for every request. A
+    # surface that is not excluded is the wiki itself and is never indexed.
+    excluded_index = None
+    if cache_dir is not None and is_excluded(surface_class, config):
+        from athenaeum.identity_resolution import prepare_excluded_index
+
+        excluded_index = prepare_excluded_index(
+            knowledge_store,
+            config=config,
+            cache_dir=cache_dir,
+            surface_class=surface_class,
+            uid_only=True,
+        )
+
     result = pii.read_entity(
         knowledge_store,
         config,
         uid,
         reader=content_reader_for(knowledge_path, store_config),
         surface_class=surface_class,
+        excluded_index=excluded_index,
         include_excluded=include_excluded,
         usage_classes=usage_classes,
         entity_index=entity_index,
@@ -2557,31 +2573,35 @@ def _recall_via_backend(
     # no reordering at all.
     _reorder_head = hits[:top_k]
     _reorder_tail = hits[top_k:]
-    if not history:
-        _reorder_head = _reorder_hits_by_currency(
+    # Ranking and counting read candidates, returned or not: one scan (athenaeum#4229).
+    # Each hit rendered below is read again outside it, so it keeps its own row.
+    _ranking_reads: dict[Any, Any] = {}
+    with storage.scan_checks(_ranking_reads):
+        if not history:
+            _reorder_head = _reorder_hits_by_currency(
+                _reorder_head,
+                store=store,
+                location=location,
+                indexed_roots=indexed_roots,
+                off_corpus_root=off_corpus_root,
+            )
+            _reorder_head = _reorder_hits_by_supersession(
+                _reorder_head,
+                store=store,
+                location=location,
+                indexed_roots=indexed_roots,
+                off_corpus_root=off_corpus_root,
+            )
+        # Issue athenaeum#2313 (AC5): unlike the two reorders above, this one runs
+        # unconditionally — see _reorder_hits_uncompiled_last's docstring for why
+        # `history` does not gate it.
+        _reorder_head = _reorder_hits_uncompiled_last(
             _reorder_head,
             store=store,
             location=location,
             indexed_roots=indexed_roots,
             off_corpus_root=off_corpus_root,
         )
-        _reorder_head = _reorder_hits_by_supersession(
-            _reorder_head,
-            store=store,
-            location=location,
-            indexed_roots=indexed_roots,
-            off_corpus_root=off_corpus_root,
-        )
-    # Issue athenaeum#2313 (AC5): unlike the two reorders above, this one runs
-    # unconditionally — see _reorder_hits_uncompiled_last's docstring for why
-    # `history` does not gate it.
-    _reorder_head = _reorder_hits_uncompiled_last(
-        _reorder_head,
-        store=store,
-        location=location,
-        indexed_roots=indexed_roots,
-        off_corpus_root=off_corpus_root,
-    )
     hits = _reorder_head + _reorder_tail
 
     # Issue athenaeum#1783: the ONE relevance-bounded cap, applied AFTER the
@@ -2617,7 +2637,8 @@ def _recall_via_backend(
         fm, _ = parse_frontmatter(text)
         return resolve_page_type(fm) or None
 
-    hits, _withheld_by_type = apply_relevance_cap(hits, top_k, type_of=_cap_type_of)
+    with storage.scan_checks(_ranking_reads):
+        hits, _withheld_by_type = apply_relevance_cap(hits, top_k, type_of=_cap_type_of)
     _overflow_line = _render_recall_overflow_line(
         _withheld_by_type, at_least=_window_exhausted
     )
@@ -5749,7 +5770,9 @@ def create_server(
                 competence-routed item and is held (``held_unconfirmed``)
                 on an authority-routed one.
             answerer: ``{"id": str, "kind": "human" | "agent" | "unknown"}``
-                -- who decided. An ``agent`` answer on an authority-routed
+                -- who decided. An agent MUST pass it, with ``kind: "agent"``:
+                an answer with no answerer is recorded as a person's. An
+                ``agent`` answer on an authority-routed
                 item is refused (``agent_on_authority``).
             channel: ``{"host", "surface", "adapter", "adapter_version"}``
                 -- where the answer was given, e.g. ``{"host":
@@ -6027,10 +6050,11 @@ def create_server(
 
         The unified queue behind ``athenaeum decisions list``. Combines the
         unanswered blocks of ``wiki/_pending_questions.md`` with the
-        unresolved blocks of ``wiki/_pending_merges.md`` into one list,
-        oldest first, so a containerized agent gets the whole "athenaeum
-        needs a human to decide something" backlog in a single call rather
-        than having to poll two tools and merge them itself.
+        unresolved blocks of ``wiki/_pending_merges.md`` into one list
+        (answerable items first, oldest first; then held answers), so a
+        containerized agent gets the whole "athenaeum needs a human to decide
+        something" backlog in a single call rather than having to poll two
+        tools and merge them itself.
 
         Each item is tagged ``type: "question" | "merge" | "confirmation" |
         ...`` and carries the common fields ``id``, ``created_at``,
@@ -6061,12 +6085,18 @@ def create_server(
         source cap above::
 
             {
-                "items": [...],       # this page, oldest first
+                "items": [...],       # this page
                 "total": <int>,       # the FULL unpaginated count
+                "pending": <int>,     # of those, the ones awaiting an answer
+                "held": <int>,        # of those, answered but not applied
                 "offset": <int>,      # the clamped offset actually applied
                 "limit": <int>,       # the effective limit actually applied
                 "next_offset": <int|None>,  # offset for the next page, or None
             }
+
+        A ``state: "held"`` item was answered and the answer could not be
+        applied; ``hold_reason`` says why and what to do. It cannot be answered
+        again, and held items are listed after every answerable one.
 
         An unparameterized call returns only the FIRST page, oldest first —
         NOT the whole backlog. ``limit`` defaults to
@@ -6382,7 +6412,7 @@ def create_server(
 
         from athenaeum.calibration import calibration_summary as _summary
 
-        return _summary(wiki_path)
+        return _summary(_wiki_store_arg, location=_wiki_location)
 
     @_register_tool(annotations=_ADJUDICATION_TOOL_ANNOTATIONS)
     def review_audit_item(

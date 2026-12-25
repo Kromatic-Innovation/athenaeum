@@ -66,7 +66,9 @@ def new_run_id() -> str:
     return rid
 
 
-def configure_logging(*, verbose: bool = False, force: bool = False) -> None:
+def configure_logging(
+    *, verbose: bool = False, force: bool = False, level: int | None = None
+) -> None:
     """Configure root logging with the shared ISO format + run-id filter.
 
     ``verbose`` selects ``DEBUG`` vs ``INFO``. ``force`` is passed straight to
@@ -78,7 +80,8 @@ def configure_logging(*, verbose: bool = False, force: bool = False) -> None:
     installs this handler + format. Pass ``force=True`` only to deliberately
     reconfigure (e.g. an isolated unit test of this module).
     """
-    level = logging.DEBUG if verbose else logging.INFO
+    if level is None:
+        level = logging.DEBUG if verbose else logging.INFO
     handler = logging.StreamHandler()
     handler.setFormatter(logging.Formatter(_LOG_FORMAT, datefmt=_LOG_DATEFMT))
     handler.addFilter(_RunIdFilter())

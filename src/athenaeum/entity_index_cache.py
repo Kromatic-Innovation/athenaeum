@@ -80,7 +80,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from athenaeum.models import ContentReader, EntityIndex, PageIndexRecord
-from athenaeum.storage import PageLocator, dir_view, local
+from athenaeum.storage import PageLocator, dir_view, local, scan_checks
 from athenaeum.storage import load_entity_index as _scan_entity_index
 
 
@@ -235,9 +235,53 @@ def load_with_stats(
     cache_was_valid = cached is not None
     old = cached or {}
 
-    fresh: dict[str, tuple[_Stamp, PageIndexRecord | None]] = {}
+    fresh, ordered, reparsed = _records_reusing(locator, old, reader)
+    removed = len(set(old) - set(fresh))
+    wrote = False
+    if not cache_was_valid or reparsed or removed:
+        wrote = _write_cache(cache_dir, wiki_root, fresh)
+
+    index = EntityIndex.from_page_records(store, ordered, locator, location=location)
+    return index, LoadStats(
+        pages=len(fresh),
+        reparsed=reparsed,
+        removed=removed,
+        cache_was_valid=cache_was_valid,
+        wrote=wrote,
+    )
+
+
+#: ``page key -> (stat stamp, record)``: what a caller keeps between loads.
+PageMemo = dict[str, tuple[_Stamp, "PageIndexRecord | None"]]
+
+
+def reusing_records(
+    memo: PageMemo, reader: ContentReader
+) -> Callable[[PageLocator], list[tuple[Path, PageIndexRecord]]]:
+    """A ``read_records`` for :func:`athenaeum.storage.load_entity_index`.
+
+    *memo* holds the records in memory and is updated in place, so the next call
+    re-reads only the pages whose file changed since this one. For a pass that
+    rebuilds its index after its own writes (athenaeum#4197).
+    """
+
+    def read(locator: PageLocator) -> list[tuple[Path, PageIndexRecord]]:
+        fresh, ordered, _reparsed = _records_reusing(locator, memo, reader)
+        memo.clear()
+        memo.update(fresh)
+        return ordered
+
+    return read
+
+
+def _records_reusing(
+    locator: PageLocator, old: PageMemo, reader: ContentReader
+) -> tuple[PageMemo, list[tuple[Path, PageIndexRecord]], int]:
+    """Every page *locator* visits, reading only those whose stamp changed."""
+    fresh: PageMemo = {}
     ordered: list[tuple[Path, PageIndexRecord]] = []
     reparsed = 0
+    once: dict[Any, Any] = {}  # the pages to re-parse are one scan of the wiki
     for key, fpath in locator.iter_pages():
         stamp = _stamp(fpath)
         if stamp is None:
@@ -253,28 +297,17 @@ def load_with_stats(
             # ``parsed[0]`` (the PageIndexRecord) below -- never ``meta`` --
             # so it is safe to opt into the selective parse EntityIndex's
             # own ``_load`` uses, unlike callers that unpack ``meta`` too.
-            parsed = EntityIndex.read_page_record(
-                fpath, reader=reader, keys=EntityIndex._INDEX_KEYS
-            )
+            with scan_checks(once):
+                parsed = EntityIndex.read_page_record(
+                    fpath, reader=reader, keys=EntityIndex._INDEX_KEYS
+                )
             record = parsed[0] if parsed is not None else None
             reparsed += 1
         fresh[key] = (stamp, record)
         if record is not None:
             ordered.append((fpath, record))
 
-    removed = len(set(old) - set(fresh))
-    wrote = False
-    if not cache_was_valid or reparsed or removed:
-        wrote = _write_cache(cache_dir, wiki_root, fresh)
-
-    index = EntityIndex.from_page_records(store, ordered, locator, location=location)
-    return index, LoadStats(
-        pages=len(fresh),
-        reparsed=reparsed,
-        removed=removed,
-        cache_was_valid=cache_was_valid,
-        wrote=wrote,
-    )
+    return fresh, ordered, reparsed
 
 
 def load_entity_index(
@@ -317,8 +350,10 @@ def page_by_uid_filename(
     if view.meta(f"{uid}.md") is not None:
         candidates.append(wiki_root / f"{uid}.md")
     verified: list[Path] = []
+    once: dict[Any, Any] = {}  # the caller reads the page it takes again, as a read of its own
     for fpath in candidates:
-        parsed = EntityIndex.read_page_record(fpath, reader=reader)
+        with scan_checks(once):
+            parsed = EntityIndex.read_page_record(fpath, reader=reader)
         if parsed is not None and parsed[0].uid == uid:
             verified.append(fpath)
     return verified[0] if len(verified) == 1 else None

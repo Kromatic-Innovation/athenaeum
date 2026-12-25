@@ -105,6 +105,7 @@ from athenaeum.storage.routing import (
     resolve,
 )
 from athenaeum.storage.screen import AdoptionReport, Classifier, RawScreening, ScreeningError
+from athenaeum.storage.wiki_dir import scan_memo
 
 __all__ = [
     "AccessDenied",
@@ -2057,6 +2058,14 @@ class StorageFacade:
             return (self._config or {}).get("access") is None
         return bool(asks(caller, op, location))
 
+    def _counts_read(self, caller: RequestContext, op: str, location: str) -> bool:
+        """Whether this granted *op* is recorded in a count rather than as a row."""
+        return (
+            self._ledger_settings()[1]
+            and ledger_bounds.is_own_read(caller, op)
+            and self._may_summarise(caller, op, location)
+        )
+
     def _ledger_settings(self) -> tuple[ledger_bounds.Bounds, bool]:
         """The access ledgers' bounds, and whether the engine's own reads are counted."""
         from athenaeum.config import resolve_access_own_reads
@@ -2192,7 +2201,19 @@ class StorageFacade:
             if op in ("put", "append", "answer"):
                 note_discard(targets.rule)
             return None
-        self._gate(caller, op, [loc for loc, _ in targets])
+        locations = [loc for loc, _ in targets]
+        # A keyed read inside a scan (athenaeum#4229) is decided once per location,
+        # by the rules a view's read follows. No other operation is remembered.
+        once = scan_memo() if op == "read" else None
+        if once is not None:
+            locations = [n for n in locations if (caller, op, self._serial, n) not in once]
+        self._gate(caller, op, locations)  # a refusal raises, so none is remembered
+        if once is not None:
+            once.update(
+                ((caller, op, self._serial, n), caller)
+                for n in locations
+                if not self._counts_read(caller, op, n)
+            )
         return caller, targets
 
     # -- keyed operations -------------------------------------------------------

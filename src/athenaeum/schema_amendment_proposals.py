@@ -4,8 +4,8 @@
 A deployment's page types and page structure are configuration, and the
 librarian works within them (``docs/north-star.md`` §2.7). When
 :mod:`athenaeum.structured_upsert` refuses a raw because its value for a
-declared ``librarian.field_groups.<type>`` field collides with a different,
-already-held value (``REASON_FIELD_GROUP_MISFIT``), that misfit is not
+declared ``librarian.field_groups.<type>`` group already holds a record the
+raw is not confirmed to belong to (``REASON_FIELD_GROUP_MISFIT``), that misfit is not
 silently dropped -- it raises, or grows, ONE schema-amendment proposal in
 the pending-decisions queue, naming the page type, the field group that
 does not fit, a COUNT of affected pages, and a proposed amendment.
@@ -194,7 +194,10 @@ def default_schema_amendment_text(page_type: str, field_group: str) -> str:
         f"Add a dedicated entity type for the {field_group!r} field group on "
         f"{page_type!r} pages (for example, a `deal` entity type that a "
         f"`{page_type}` page relates to), so each distinct record gets its "
-        f"own page instead of competing for one page's fields."
+        f"own page instead of competing for one page's fields. First check "
+        f"whether it is a different record at all: the identity differs or is "
+        f"formatted differently (case, spacing inside the text, a number "
+        f"against a string, a quoted date)."
     )
 
 

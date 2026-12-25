@@ -120,18 +120,10 @@ it for a prompt-injection payload to land on in the first place; see
 "Prompt-injection hardening" below for how this is actually proven, not
 just asserted.
 
-One known, accepted characteristic of the UNDERLYING athenaeum#1993 applier this
-researcher submits through, noted here rather than worked around (fixing
-it would mean editing ``_apply_coordinate_answer``, which this issue does
-not own and which issue athenaeum#1994 is actively extending): the
-applier's own mechanical re-compare always stamps the verdict ledger's
-``authority_basis`` as ``f"human-batch:{decision_id}"`` regardless of
-whether a human or this module answered — so the comparator's OWN verdict
-ledger does not distinguish an agent-triage coordinate resolution from a
-human one. This module's own records (the run report, and the calibration
-ledger when sampled) are therefore the only place "answered by triage, not
-a human" is actually visible for a ``coordinate`` resolution — see
-"decided_by stamping" below.
+The underlying athenaeum#1993 applier reads the answer record's answerer
+kind, so the verdict ledger of a ``coordinate`` resolution submitted here
+records ``agent:<ref>`` under an ``agent-batch:<decision_id>`` authority
+basis, never a human one (athenaeum#4194).
 
 **No new model-backend call site.** A genuinely live-source research agent
 (as the issue's phrasing gestures at) would need one, but this lane's own
@@ -194,9 +186,8 @@ submits a coordinate resolution's JSON verbatim and records
 ``decided_by`` ONLY in its own run report
 (:attr:`TriageOutcome.decided_by`) and, when sampled, in the calibration
 ledger's ``reason`` field (:func:`athenaeum.calibration.sample_triage_decision`)
-— the one durable surface this module itself controls for that type. See
-"The default researcher" above for the related, accepted
-``authority_basis`` characteristic at the comparator-ledger layer.
+— the one durable surface this module itself controls for that type.
+The verdict ledger records the agent too (athenaeum#4194).
 
 **Budget instrumentation (issue athenaeum#1995 AC8) needs no new wiring.**
 :func:`athenaeum.decision_answers.apply_decision_answers` already calls
@@ -537,6 +528,12 @@ def _verdict_text_for_submission(
     stamping".
     """
     decision_type = str(item.get("type") or "")
+    payload = item.get("payload")
+    source = str(payload.get("source") or "") if isinstance(payload, dict) else ""
+    # athenaeum#4194: a comparator question has a closed grammar too, and its
+    # block records the agent.
+    if source.startswith("comparator:"):
+        return resolution.verdict
     if decision_type in _STRUCTURED_VERDICT_TYPES or _has_closed_answer(item):
         return resolution.verdict
     return _stamp_decided_by(resolution.verdict, decided_by)

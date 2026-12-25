@@ -45,6 +45,7 @@ from athenaeum.reasoning_tiers import (
     run_reasoning_pipeline,
     run_t1_tier,
 )
+from tests.store_support import queue_store
 
 
 def _mock_client(response_text: str) -> MagicMock:
@@ -332,7 +333,7 @@ class TestSkeletonToleratesAbsentT2:
         # Caller behavior on a pass-up with T2 absent: write the proposal to
         # the human queue exactly like the pre-athenaeum#423 call sites do.
         write_pending_merge(
-            wiki_root / "_pending_merges.md",
+            wiki_root / "_pending_merges.md", store=queue_store(wiki_root / "_pending_merges.md"),
             merge_target_name=proposal.merge_target_name,
             sources=list(proposal.sources),
             rationale="clustered by mechanical layer",

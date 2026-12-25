@@ -11,11 +11,22 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from athenaeum.audit import AUDIT_VERSION
 from athenaeum.audit_on_touch import AuditOnTouchCounters
 from athenaeum.models import parse_frontmatter
 from athenaeum.pending_merges import write_pending_merge
 from tests.conftest import FakeLLMClient
+from tests.store_support import queue_store
+
+
+@pytest.fixture
+def tmp_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A ``wiki/`` directory under its own knowledge root, so a store can own it."""
+    wiki = tmp_path_factory.mktemp("kr") / "wiki"
+    wiki.mkdir()
+    return wiki
 
 
 def _write_source(path: Path, *, uid: str, name: str, body: str = "body text.\n") -> None:
@@ -46,7 +57,7 @@ def test_audits_each_source_before_writing_the_block(tmp_path: Path) -> None:
     counters = AuditOnTouchCounters()
 
     write_pending_merge(
-        merges,
+        merges, store=queue_store(merges),
         merge_target_name="alpha",
         sources=[str(src_a), str(src_b)],
         rationale="test merge",
@@ -86,7 +97,7 @@ def test_fresh_source_is_skipped_and_counted(tmp_path: Path) -> None:
     counters = AuditOnTouchCounters()
 
     write_pending_merge(
-        merges,
+        merges, store=queue_store(merges),
         merge_target_name="alpha",
         sources=[str(src_a)],
         rationale="test merge",
@@ -110,7 +121,7 @@ def test_no_audit_client_still_writes_the_block(tmp_path: Path) -> None:
     counters = AuditOnTouchCounters()
 
     block = write_pending_merge(
-        merges,
+        merges, store=queue_store(merges),
         merge_target_name="alpha",
         sources=[str(src_a)],
         rationale="test merge",
@@ -136,7 +147,7 @@ def test_audit_counters_none_disables_the_hook_entirely(tmp_path: Path) -> None:
     before = src_a.read_text(encoding="utf-8")
 
     write_pending_merge(
-        merges,
+        merges, store=queue_store(merges),
         merge_target_name="alpha",
         sources=[str(src_a)],
         rationale="test merge",
@@ -154,7 +165,7 @@ def test_unreadable_source_is_skipped_not_raised(tmp_path: Path) -> None:
     counters = AuditOnTouchCounters()
 
     block = write_pending_merge(
-        merges,
+        merges, store=queue_store(merges),
         merge_target_name="alpha",
         sources=[str(missing)],
         rationale="test merge",

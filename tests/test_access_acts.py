@@ -32,6 +32,7 @@ from athenaeum.remote_policy import ACT_TOOLS, REMOTE_PROFILE, build_remote_poli
 from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.storage import local
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
+from tests.store_support import queue_store
 from tests.test_decision_answers import _write_question_block
 
 MAIN = DEFAULT_ADAPTER_NAME
@@ -381,7 +382,7 @@ def _seed_merge(kb: Path) -> str:
         sources.append(str(src))
     merges = kb / "wiki" / "_pending_merges.md"
     write_pending_merge(
-        merges,
+        merges, store=queue_store(merges),
         merge_target_name="merged",
         sources=sources,
         rationale="r",
@@ -692,7 +693,7 @@ def _checked_merge_sidecar(kb: Path) -> Path:
         sources.append(str(src))
     path.unlink(missing_ok=True)
     write_pending_merge(
-        path,
+        path, store=queue_store(path),
         merge_target_name="merged",
         sources=sources,
         rationale="r",

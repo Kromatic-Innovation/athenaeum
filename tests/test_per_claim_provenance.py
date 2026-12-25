@@ -685,3 +685,23 @@ class TestMarkerResolutionEvalHook:
 
         source = inspect.getsource(north_star_report.compute_verdicts)
         assert "marker_resolution" not in source
+
+
+@pytest.mark.parametrize(
+    "gap", ["\n\n", "\r\n\r\n", "\n  \t\n", "\n\n\n"], ids=["lf", "crlf", "spaces", "two"]
+)
+def test_a_blank_line_ends_a_sentence(gap: str) -> None:
+    # athenaeum#4047: paragraphs without closing punctuation merged into one.
+    body = f"First paragraph{gap}Second paragraph\n"
+    assert [s.text for s in iter_prose_sentences(body)] == [
+        "First paragraph",
+        "Second paragraph",
+    ]
+    marked = attach_markers(body, ["src-1"])
+    assert marked.count("[^src-1]") == 2
+
+
+@pytest.mark.parametrize("gap", ["\n", "\r\n"], ids=["lf", "crlf"])
+def test_a_single_line_break_keeps_one_sentence(gap: str) -> None:
+    body = f"A sentence that wraps{gap}onto a second line\n"
+    assert len(list(iter_prose_sentences(body))) == 1

@@ -134,12 +134,14 @@ import stat as stat_mod
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
 import athenaeum.storage.registry as _registry
+from athenaeum.request_context import current_caller
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import local, paths
 from athenaeum.storage.backend import (
@@ -1160,6 +1162,37 @@ def _rekeyed(metas: Sequence[Meta], namespace: str, strip: int = 0) -> list[Meta
     return [dataclasses.replace(m, key=Key(namespace, m.key.name[strip:])) for m in metas]
 
 
+
+#: The memory of the scan in progress: who has been answered about which location.
+_SCAN_CHECKS: ContextVar[dict[tuple[Any, str, int, str], Any] | None] = ContextVar(
+    "athenaeum_scan_checks", default=None
+)
+
+
+@contextmanager
+def scan_checks(memo: dict[tuple[Any, str, int, str], Any]) -> Iterator[None]:
+    """Reads inside the block are part of one scan of many records.
+
+    A scan keeps one *memo* and enters this around each of its reads, so each location
+    is asked, and recorded, once for the scan rather than once a record. Ownership is
+    still resolved for every entry, a refusal is never remembered, another caller is
+    asked afresh, and a read that is counted is counted every time. A record the scan
+    goes on to return is read again outside the block, which records that record.
+    """
+    token = _SCAN_CHECKS.set(memo)
+    try:
+        yield
+    finally:
+        _SCAN_CHECKS.reset(token)
+
+def scan_memo() -> dict[tuple[Any, str, int, str], Any] | None:
+    """The memory of the :func:`scan_checks` block in progress, or ``None`` outside one.
+
+    For the facade's keyed read, which asks its authorizer on a path of its own.
+    """
+    return _SCAN_CHECKS.get()
+
+
 class _Pages:
     """The pages of a view (see the module docstring for what a page name is)."""
 
@@ -1460,6 +1493,9 @@ class DirView:
         each: the directory the entry is in, where a symlinked entry leads, and, when
         external roots let a symlinked directory be followed, the view's own directory.
         Facades reopened to answer are appended to *alive* (see :meth:`_owners`).
+
+        Inside :func:`scan_checks` a location that has already answered this caller for
+        this operation is not asked again.
         """
         root = os.fspath(self._root)
         what = f"{name!r} under {root!r}" if name else f"a directory view over {root!r}"
@@ -1494,9 +1530,15 @@ class DirView:
                 asked[(store._serial, location.name)] = (store, location)
         caller: Any = None
         sensitive = False
+        once = _SCAN_CHECKS.get()
         for key in sorted(asked):
             store, location = asked[key]
-            checked = store._view_gate(op, location.name)  # one refusal refuses the call
+            mark = (current_caller(), op, *key)
+            checked = None if once is None else once.get(mark)
+            if checked is None:
+                checked = store._view_gate(op, location.name)  # one refusal refuses the call
+                if once is not None and not store._counts_read(checked, op, location.name):
+                    once[mark] = checked
             caller = checked if caller is None else caller
             sensitive = sensitive or location.adapter.sensitive
         if not primary:
