@@ -47,6 +47,7 @@ import logging
 import os
 import re
 import threading
+import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -4212,10 +4213,19 @@ def create_server(
     # them. A caller who holds ``read`` on another store only does see the
     # names of this wiki's classes; they are schema names, never page content.
     from athenaeum.request_context import acting_as as _acting_as_operator
+    from athenaeum.request_context import current_caller as _ambient_caller
 
     def _as_operator(work: Callable[[], None]) -> None:
-        """Run *work* as the operator: the engine reading its own files, never a request."""
-        with _acting_as_operator(_access.context.cli()):
+        """Run *work* as the operator: the engine reading its own files.
+
+        Only a request triggers it (the registry changed while a caller was being
+        resolved, in a tool call or a tool listing), so it carries a request id
+        (the tool call's own, when there is one): a read made while serving a
+        request is a row, never a count (athenaeum#4171).
+        """
+        outer = _ambient_caller()
+        request_id = (outer.request_id if outer is not None else None) or "served-request"
+        with _acting_as_operator(_access.context.cli(request_id=request_id)):
             work()
 
     with _acting_as_operator(_access.context.cli()):
@@ -4744,8 +4754,11 @@ def create_server(
 
         Over HTTP the caller is the agent ``(person, client id)``: the person the
         verified token resolved to, and the token's OAuth client. Over stdio it is
-        the agent ``(owner, clientInfo name)``, with a declared host proof.
+        the agent ``(owner, clientInfo name)``, with a declared host proof. Each
+        call has its own request id, carried into both access ledgers' rows for
+        it and for the internal listings it makes (athenaeum#4171).
         """
+        request_id = uuid.uuid4().hex
         if _over_http():
             client_id: str | None = None
             scopes: Any = None
@@ -4759,9 +4772,15 @@ def create_server(
                 client_id = getattr(access_token, "client_id", None)
                 scopes = getattr(access_token, "scopes", None)
             return _access.context.http(
-                principal, client_id, scopes=scopes, verified=serve_auth is not None
+                principal,
+                client_id,
+                scopes=scopes,
+                verified=serve_auth is not None,
+                request_id=request_id,
             )
-        return _access.context.stdio(_client_name(context), principal=principal)
+        return _access.context.stdio(
+            _client_name(context), principal=principal, request_id=request_id
+        )
 
     def _over_http() -> bool:
         """Whether this tool call arrived over HTTP (served with auth, or any HTTP request)."""

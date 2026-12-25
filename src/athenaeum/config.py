@@ -1625,13 +1625,11 @@ def resolve_access_own_reads(config: dict[str, Any] | None = None) -> str:
 
     Reads ``access_ledgers.own_reads``: ``counts`` (summary rows with a count per
     location and operation, written at intervals and at the end of a run) or
-    ``rows`` (one row per read). An install with an
-    ``access:`` block always records rows: under one a caller other than the local
-    owner is refused when its row cannot be written, which a count cannot do. Any other value means
-    ``counts``.
+    ``rows`` (one row per read). Under an ``access:`` block only the local owner's
+    own reads are counted, and a store that sets ``audit_reads: true`` keeps its
+    rows (:meth:`athenaeum.access.authorization.AccessAuthorizer.summarises_own_read`).
+    Any other value means ``counts``.
     """
-    if (config or {}).get("access") is not None:
-        return "rows"
     return "rows" if _resolve_access_ledgers(config).get("own_reads") == "rows" else "counts"
 
 
