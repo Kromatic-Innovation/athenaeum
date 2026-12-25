@@ -3935,6 +3935,13 @@ class EntityIndex:
         """Look up entity file path by UID. Returns None if not found."""
         return self._by_uid.get(uid)
 
+    def uid_pages(self) -> list[tuple[str, str, Path]]:
+        """``(uid, name, path)`` of every indexed entity page."""
+        return [
+            (uid, str(self._entities.get(uid, {}).get("name", "") or ""), path)
+            for uid, path in self._by_uid.items()
+        ]
+
     def has_entity_format(self, path: Path) -> bool:
         """Check if a wiki page uses the full entity template format (has uid field)."""
         return path in self._entity_format_paths
