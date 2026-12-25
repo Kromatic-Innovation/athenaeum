@@ -69,6 +69,7 @@ from athenaeum.tiers import (
     tier3_merge_full,
     tier4_escalate,
 )
+from tests.conftest import as_stored_plain
 from tests.store_support import wiki_index
 
 # ---------------------------------------------------------------------------
@@ -4651,6 +4652,7 @@ class TestTier3PrincipledEscalationIsAnswerable:
         # renderer — no config (legacy path), so no auto-apply interferes.
         pending = tmp_path / "_pending_questions.md"
         tier4_escalate([esc], pending)
+        as_stored_plain(pending)
 
         text = pending.read_text(encoding="utf-8")
         # The block carries the answerable checkbox AND the principled keys.
@@ -5467,6 +5469,7 @@ class TestTier4:
             ),
         ]
         tier4_escalate(items, pending)
+        as_stored_plain(pending)
         assert pending.exists()
         content = pending.read_text()
         assert "Acme Corp" in content
@@ -5486,6 +5489,7 @@ class TestTier4:
             ),
         ]
         tier4_escalate(items, pending)
+        as_stored_plain(pending)
         content = pending.read_text()
         assert "Existing content here." in content
         assert "New Entity" in content
@@ -5494,6 +5498,7 @@ class TestTier4:
     def test_empty_items_noop(self, tmp_path: Path) -> None:
         pending = tmp_path / "_pending_questions.md"
         tier4_escalate([], pending)
+        as_stored_plain(pending)
         assert not pending.exists()
 
     def test_multiple_items(self, tmp_path: Path) -> None:
@@ -5503,6 +5508,7 @@ class TestTier4:
             EscalationItem("ref2", "Entity Beta", "ambiguous", "Conflict Beta"),
         ]
         tier4_escalate(items, pending)
+        as_stored_plain(pending)
         content = pending.read_text()
         assert "Entity Alpha" in content
         assert "Entity Beta" in content
@@ -5524,6 +5530,7 @@ class TestTier4:
             ),
         ]
         tier4_escalate(items, pending)
+        as_stored_plain(pending)
         content = pending.read_text()
         lines = content.splitlines()
 
@@ -5553,6 +5560,7 @@ class TestTier4:
             ),
         ]
         tier4_escalate(items, pending)
+        as_stored_plain(pending)
         content = pending.read_text()
         assert "- [ ] Resolve ambiguous conflict for Silent Co" in content
 
@@ -6494,6 +6502,7 @@ class TestTier4EscalateConflict:
         from athenaeum.tiers import tier4_escalate
 
         tier4_escalate([_two_member_item("First")], pending)
+        as_stored_plain(pending)
         assert "- [ ]" in pending.read_text(encoding="utf-8")
 
     def test_unrelated_concurrent_append_is_kept_and_merge_applied(
@@ -6507,6 +6516,7 @@ class TestTier4EscalateConflict:
             monkeypatch, pending, lambda t: t.rstrip() + "\n\n---\n\nconcurrent note\n"
         )
         tier4_escalate([_two_member_item("Second")], pending)
+        as_stored_plain(pending)
 
         text = pending.read_text(encoding="utf-8")
         assert raced == [True]
@@ -6524,6 +6534,7 @@ class TestTier4EscalateConflict:
         self._open_block(pending)
         _race_first_write(monkeypatch, pending, lambda t: t.replace("- [ ]", "- [x]", 1))
         tier4_escalate([_two_member_item("Second")], pending)
+        as_stored_plain(pending)
 
         parsed = parse_pending_questions(pending)
         assert sorted((pq.entity, pq.answered) for pq in parsed) == [
@@ -6699,11 +6710,13 @@ def test_tier4_escalate_reads_the_resolved_record_cache_of_the_store_it_is_given
     control = elsewhere / "control" / "wiki" / "_pending_questions.md"
     control.parent.mkdir(parents=True)
     assert tier4_escalate([_item()], control) == 0
+    as_stored_plain(control)
     assert "AcmeElsewhere" in control.read_text(encoding="utf-8")
 
     given = elsewhere / "given" / "wiki" / "_pending_questions.md"
     given.parent.mkdir(parents=True)
     assert tier4_escalate([_item()], given, store=store) == 1
+    as_stored_plain(given)
     assert not given.exists() or "AcmeElsewhere" not in given.read_text(encoding="utf-8")
 
 
@@ -6725,6 +6738,8 @@ def test_tier4_escalate_refuses_a_folder_for_its_store(
     for items in ([item], []):
         with pytest.raises(TypeError, match=r"takes a StorageFacade.*leave store out"):
             tier4_escalate(items, pending, store=folder)
+            as_stored_plain(pending)
     assert not pending.exists()
     assert tier4_escalate([item], pending, store=store) == 0
+    as_stored_plain(pending)
     assert "AcmeFolderArg" in pending.read_text(encoding="utf-8")

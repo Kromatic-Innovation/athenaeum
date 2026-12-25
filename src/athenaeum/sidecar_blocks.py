@@ -91,7 +91,7 @@ def scan_fence_state(line: str, fence_len: int, *, fence_open_re: re.Pattern[str
 _LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 _HEADER_AT_LINE_START_RE = re.compile(f"(^|[{_LINE_BREAKS}])(?=## \\[)")
 #: A line a block reader takes for a field, or for the start of a fence.
-_FIELD_OR_FENCE_RE = re.compile(r"^(\s*)(?=\*\*[^*\n]+?(?:\*\*\s*:|:\*\*)|`{3,})")
+_FIELD_OR_FENCE_RE = re.compile(r"^(\s*)(?=\*\*[^*\n]+?(?:\*\*\s*:|:\*\*)|`{3,}|Members involved:)")
 #: The pending-merges header, the only line that ends a draft's fence early.
 _MERGE_HEADER_AT_LINE_START_RE = re.compile(
     f'(^|[{_LINE_BREAKS}])(?=## \\[[^\\]]+\\] Merge: ")'
@@ -125,10 +125,13 @@ def escape_block_text(text: str, *, inline_first: bool = True) -> str:
 
     No line of the result starts a block, ends one, opens a fence or reads as a
     ``**Key**:`` field. *inline_first* says the first line follows a field label
-    on the same line, so only the rest can be read as structure.
+    on the same line, so only the rest can be read as structure. Blank lines
+    are dropped: a blank line ends the field, and what follows reads as answer.
     """
     out: list[str] = []
     for index, line in enumerate(str(text).splitlines()):
+        if index and not line.strip():
+            continue
         if not (inline_first and index == 0):
             if line.strip() == "---":
                 line = line.replace("---", "\\---", 1)
@@ -136,6 +139,8 @@ def escape_block_text(text: str, *, inline_first: bool = True) -> str:
                 line = f" {line}"
             else:
                 line = _FIELD_OR_FENCE_RE.sub(r"\1\\", line, count=1)
+        elif line.lstrip().startswith("Members involved:"):
+            line = f"\\{line.lstrip()}"
         out.append(line)
     return "\n".join(out)
 

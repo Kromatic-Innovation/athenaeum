@@ -257,7 +257,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - An answer's page edit that would cut the page to under half its text is now
   added to the page as a note instead.
 - Text from a note or a model reply could be read as part of the decision
-  queue's own structure. It is now escaped as it is written.
+  queue's own structure. It is now escaped as it is written, and text quoted in
+  a question can no longer be read as the question's own fields.
 - Two lists of the same items in different orders no longer raise a
   contradiction question when the order carries no conflict (athenaeum#4158).
   The comparator reads both lists from the pages, at the place the model

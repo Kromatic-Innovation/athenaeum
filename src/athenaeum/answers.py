@@ -324,7 +324,7 @@ _ANSWERED_BY_RE = re.compile(
 
 # A line of an answer that would end its block, or read as one of the block's own
 # lines, is stored with one more leading backslash and read back without it.
-_CUTS = r"\\*(?:---\s*$|##\s|\*\*|```)"
+_CUTS = r"\\*(?:---\s*$|##\s|\*\*|```|Members involved:)"
 _ESCAPE_RE = re.compile(rf"^(\s*)(?={_CUTS})")
 _UNESCAPE_RE = re.compile(rf"^(\s*)\\(?={_CUTS})")
 

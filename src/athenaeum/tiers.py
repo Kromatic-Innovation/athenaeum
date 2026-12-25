@@ -200,7 +200,7 @@ from athenaeum.schema_text import (  # noqa: F401
     _load_schema_text,
 )
 from athenaeum.search import embed_texts
-from athenaeum.sidecar_blocks import escape_block_text, one_line
+from athenaeum.sidecar_blocks import escape_block_text, one_line, outside_fences
 from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
@@ -9096,7 +9096,7 @@ def _member_refs_from_block(pq: Any) -> list[str]:
             seen.add(ref)
             refs.append(ref)
 
-    for m in _MEMBER_PATHS_LINE_RE.finditer(pq.raw_block):
+    for m in _MEMBER_PATHS_LINE_RE.finditer(outside_fences(pq.raw_block)):
         for part in m.group("payload").split(","):
             _add(part)
     # ``Members involved:`` lives inside the description text.

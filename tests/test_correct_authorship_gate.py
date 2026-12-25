@@ -41,6 +41,7 @@ import pytest
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal, _transcript_authorizes_correct
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
+from tests.conftest import as_stored_plain
 
 # ---------------------------------------------------------------------------
 # Fixture builders
@@ -254,6 +255,7 @@ class TestTier4CorrectGateIntegration:
         tier4_escalate(
             [item], pending, config={"resolve": {"auto_apply": True}}, projects_root=pr
         )
+        as_stored_plain(pending)
 
         assert a.exists()
         assert not b.exists()
@@ -279,6 +281,7 @@ class TestTier4CorrectGateIntegration:
         tier4_escalate(
             [item], pending, config={"resolve": {"auto_apply": True}}, projects_root=pr
         )
+        as_stored_plain(pending)
 
         # NOT enacted — both members survive, block left open for the human.
         assert a.exists()
@@ -310,6 +313,7 @@ class TestTier4CorrectGateIntegration:
         tier4_escalate(
             [item], pending, config={"resolve": {"auto_apply": True}}, projects_root=pr
         )
+        as_stored_plain(pending)
 
         assert a.exists()
         assert not b.exists()
@@ -333,6 +337,7 @@ class TestTier4CorrectGateIntegration:
             b_ref="scope/keeper.md",
         )
         tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}})
+        as_stored_plain(pending)
 
         assert not a.exists()
         assert b.exists()
@@ -358,6 +363,7 @@ class TestTier4CorrectGateIntegration:
             tier4_escalate(
                 [item], pending, config={"resolve": {"auto_apply": True}}, projects_root=pr
             )
+            as_stored_plain(pending)
         assert any(
             "authorship gate: PERMIT correct_a" in r.message for r in caplog.records
         )
@@ -383,6 +389,7 @@ class TestTier4CorrectGateIntegration:
             tier4_escalate(
                 [item], pending, config={"resolve": {"auto_apply": True}}, projects_root=pr
             )
+            as_stored_plain(pending)
         assert any(
             "authorship gate: REFUSE correct_a" in r.message for r in caplog.records
         )
@@ -451,6 +458,7 @@ class TestReresolveCorrectGateIntegration:
             ],
             pending,
         )
+        as_stored_plain(pending)
 
         # No transcript at all under projects_root — correct_a must refuse
         # even at high confidence, and must NOT delete member b.
@@ -499,6 +507,7 @@ class TestReresolveCorrectGateIntegration:
             ],
             pending,
         )
+        as_stored_plain(pending)
 
         # Outside the knowledge root (``tmp_path``): the transcript is read through the
         # local export surface, which refuses a path inside a store location

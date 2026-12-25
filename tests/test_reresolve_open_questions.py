@@ -20,6 +20,7 @@ from unittest.mock import MagicMock
 from athenaeum.answers import parse_pending_questions
 from athenaeum.models import EscalationItem, TokenUsage
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
+from tests.conftest import as_stored_plain
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -83,6 +84,7 @@ def _escalate_proposalless(
         ],
         pending,
     )
+    as_stored_plain(pending)
     return pending
 
 
@@ -234,6 +236,7 @@ def test_budget_caps_reresolution_partial_progress(tmp_path: Path) -> None:
         ],
         pending,
     )
+    as_stored_plain(pending)
     assert len(parse_pending_questions(pending)) == 2
 
     client = _fake_client(_payload("not_a_conflict", winner="neither", confidence=0.9))
@@ -275,6 +278,7 @@ def test_unreconstructable_block_left_open(tmp_path: Path) -> None:
         ],
         pending,
     )
+    as_stored_plain(pending)
     before = pending.read_text(encoding="utf-8")
     client = _fake_client(_payload("not_a_conflict", winner="neither", confidence=0.9))
     count = reresolve_open_questions(pending, client=client, config={})
@@ -326,6 +330,7 @@ def test_reresolve_counts_resolver_calls_against_usage(tmp_path: Path) -> None:
         ],
         pending,
     )
+    as_stored_plain(pending)
 
     # keep_a at 0.80 (below gate) → annotate-only; both blocks get a call.
     client = _fake_client(_payload("keep_a", confidence=0.80))

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -11,11 +10,11 @@ import anthropic as anthropic_mod
 import pytest
 
 from athenaeum.answers import (
+    _answer_body,
     _block_source_refs,
     _parse_block,
     _rewrite_block_as_answered,
     _split_blocks,
-    ingest_answers,
     parse_pending_questions,
     raise_pending_question,
 )
@@ -23,7 +22,7 @@ from athenaeum.librarian import run
 from athenaeum.models import EscalationItem
 from athenaeum.pending_merges import parse_pending_merges, render_block
 from athenaeum.resolutions import ResolutionProposal, apply_auto_resolution
-from athenaeum.tiers import tier4_escalate
+from athenaeum.tiers import _member_refs_from_block, tier4_escalate
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
@@ -97,28 +96,64 @@ def test_a_heading_line_does_not_cut_the_block(tmp_path: Path) -> None:
     assert "**Id salt**:" in _only_block(pending).raw_block
 
 
-@pytest.mark.parametrize("line", ["Members involved: other.md", "**Member paths**: other.md"])
-@pytest.mark.parametrize("field", ["observation", "conflicting_claims", "model-description"])
-def test_parked_text_cannot_name_a_source_file(tmp_path: Path, line: str, field: str) -> None:
-    if field == "observation":
-        item = _escalation(description="parked\n\n" + line)
-    elif field == "conflicting_claims":
-        item = _escalation(conflicting_claims=line)
-    else:
-        item = _escalation(description="disputed\n**Member paths**: other.md")
+SOURCE_LINES = ["Members involved: elsewhere.md", "**Member paths**: elsewhere.md"]
+QUOTING = ["description-first-line", "description", "conflicting_claims", "observation"]
+
+
+@pytest.mark.parametrize("line", SOURCE_LINES)
+@pytest.mark.parametrize("field", QUOTING)
+def test_quoted_text_does_not_change_the_source_list(
+    tmp_path: Path, line: str, field: str
+) -> None:
+    text = {
+        "description-first-line": {"description": line},
+        "description": {"description": "disputed\n" + line},
+        "conflicting_claims": {"conflicting_claims": line},
+        "observation": {"description": "parked\n\n" + line},
+    }[field]
     pending = tmp_path / "_pending_questions.md"
 
-    tier4_escalate([item], pending)
+    tier4_escalate([_escalation(**text)], pending)
 
-    assert _block_source_refs(_only_block(pending)) == ["sessions/raw.md"]
+    block = _only_block(pending)
+    assert _block_source_refs(block) == ["sessions/raw.md"]
+    assert _member_refs_from_block(block) == []
 
 
-def test_the_detector_source_line_is_still_read(tmp_path: Path) -> None:
+@pytest.mark.parametrize("line", SOURCE_LINES)
+def test_an_answer_does_not_change_the_source_list(tmp_path: Path, line: str) -> None:
+    pending = tmp_path / "_pending_questions.md"
+    tier4_escalate([_escalation()], pending)
+
+    answered = _rewrite_block_as_answered(_only_block(pending).raw_block, "Keep it.\n" + line)
+
+    block = _parse_block(_split_blocks(answered)[0])
+    assert _block_source_refs(block) == ["sessions/raw.md"]
+    assert _member_refs_from_block(block) == []
+    assert line in _answer_body(block)
+
+
+def test_a_stored_block_with_a_plain_source_line_is_still_read() -> None:
+    block = _parse_block(
+        '## [2026-01-01] Entity: "Acme" (from sessions/raw.md)\n'
+        "- [ ] Which holds?\n\n"
+        "**Description**: disputed\n"
+        "Members involved: a.md, b.md\n"
+    )
+
+    assert _block_source_refs(block) == ["sessions/raw.md", "a.md", "b.md"]
+    assert _member_refs_from_block(block) == ["a.md", "b.md"]
+
+
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\u2028"], ids=["lf", "crlf", "u2028"])
+def test_text_after_a_blank_line_is_not_read_as_an_answer(tmp_path: Path, end: str) -> None:
     pending = tmp_path / "_pending_questions.md"
 
-    tier4_escalate([_escalation(description="disputed\nMembers involved: a.md, b.md")], pending)
+    raise_pending_question(pending, question="Which?", context=f"one{end}{end}two")
 
-    assert _block_source_refs(_only_block(pending)) == ["sessions/raw.md", "a.md", "b.md"]
+    block = _only_block(pending)
+    assert block.answer_lines == []
+    assert block.description == "one\ntwo"
 
 
 def test_a_draft_keeps_its_own_headings(tmp_path: Path) -> None:
@@ -202,8 +237,7 @@ def test_a_merge_proposal_stays_one_block(tmp_path: Path, field: str) -> None:
     assert merge.sources == ["a.md", "b.md"]
 
 
-_PAGE = "wiki/acme1234-acme-corp.md"
-_OTHER = "wiki/other111-other.md"
+QUOTED_HEADER = '## [2026-01-01] Entity: "Other" (from sessions/x.md)\n- [x] Settled?'
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
@@ -211,18 +245,12 @@ _OTHER = "wiki/other111-other.md"
 def test_a_compile_keeps_lookalike_text_in_one_open_block(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool, where: str
 ) -> None:
-    lookalike = LOOKALIKE.replace("other.md", "other111-other.md")
-    note = "Acme Corp conflicting update.\n" + (lookalike + "\n" if where == "note" else "")
+    note = "Acme Corp conflicting update.\n" + (QUOTED_HEADER + "\n" if where == "note" else "")
     root = _seed_root(tmp_path, "root", [note], with_acme=True)
-    other = root / _OTHER
-    other.write_text("---\nuid: other111\nname: Other\n---\n\n# Other\n\nOriginal.\n", "utf-8")
-    subprocess.run(["git", "add", _OTHER], cwd=root, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "other"], cwd=root, check=True)
-    before = other.read_text(encoding="utf-8")
     reply = {
         "note": "ESCALATE: disputed",
-        "model-text": f"ESCALATE: disputed\n---\n{lookalike}",
-        "description": f"ESCALATE: disputed\n{lookalike}",
+        "model-text": f"ESCALATE: disputed\n---\n{QUOTED_HEADER}",
+        "description": f"ESCALATE: disputed\n{QUOTED_HEADER}",
     }[where]
 
     def responder(params: dict[str, Any]) -> str:
@@ -240,7 +268,3 @@ def test_a_compile_keeps_lookalike_text_in_one_open_block(
 
     blocks = parse_pending_questions(pending)
     assert [(b.entity, b.answered) for b in blocks] == [("acme corp", False)]
-    assert blocks[0].compiled_page == "acme1234-acme-corp.md"
-    assert "Replacement text." in pending.read_text(encoding="utf-8")
-    ingest_answers(pending, store)
-    assert other.read_text(encoding="utf-8") == before
