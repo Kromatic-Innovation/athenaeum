@@ -85,7 +85,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -353,16 +353,29 @@ def _tail_problem(
     return "the log's newest row does not match its head record: the tail was changed"
 
 
-def _tail(chain: str, cache_dir: Path | str | None) -> tuple[tuple[int, str], str | None]:
-    """The newest row's ``(seq, hash)`` and its ``prev`` (``None`` when empty)."""
+def _tail(
+    chain: str, cache_dir: Path | str | None
+) -> tuple[tuple[int, str], str | None, bool]:
+    """The newest row's ``(seq, hash)``, its ``prev`` (``None`` when empty), and
+    whether a line that is no JSON object follows that row."""
     log = Segments(cache_dir, chain)
-    for row in log.iter_reversed():
+    unread = False
+    for line in log.iter_lines_reversed():
+        if not line:
+            continue
+        try:
+            row = json.loads(line.decode("utf-8", errors="replace"))
+        except (ValueError, RecursionError):
+            row = None
+        if not isinstance(row, dict):
+            unread = True
+            continue
         seq = row.get("seq")
         if isinstance(seq, int):
             prev = row.get("prev")
-            return (seq, _hash(row)), prev if isinstance(prev, str) else None
+            return (seq, _hash(row)), prev if isinstance(prev, str) else None, unread
     seq, digest = log.manifest()["start"]
-    return (seq, digest), None
+    return (seq, digest), None, unread
 
 
 #: ``(seq, hash, byte offset)`` of the newest row an unsealed append checked.
@@ -384,6 +397,13 @@ _BEHIND = (
 )
 _NO_CHAIN = "a row after the head record does not chain from its predecessor"
 _RESEAL_RESOURCE = "access-log:reseal"
+_REPAIR_RESOURCE = "access-log:repair"
+#: How every canonical row starts: where a row can be found again inside a damaged line.
+_ROW_START = f'{{"{sorted(FIELDS)[0]}":'
+TORN = (
+    "its last line is torn (a write was cut off); run `athenaeum access log reseal` "
+    "to see the repair"
+)
 #: Said wherever an operator is told about unsealed rows (athenaeum#4160).
 UNSEALED_CAUTION = (
     "Unsealed rows are not tamper-evident: anyone who can write the file could have "
@@ -532,6 +552,163 @@ def _saved_broken(
     return stored is not None and stored.value == _broken_value(record, last, size)
 
 
+@dataclass(frozen=True)
+class _Torn:
+    """A damaged last line of the active file: where it starts, the complete objects
+    on it, and the bytes that are no part of one."""
+
+    offset: int
+    rows: tuple[bytes, ...]
+    removed: bytes
+
+
+def _torn(chain: str, cache_dir: Path | str | None) -> _Torn | None:
+    """The damage a cut-off write left at the end of the active file, or ``None``.
+
+    Damaged is: bytes without a newline that are no complete object, a line holding
+    a complete object and anything else, or two objects on one line. One complete
+    row that only lacks its newline is a row. A newline-terminated line with no
+    complete object in it was not left by a cut-off write and is not judged here.
+    """
+    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+    lines = led.iter_lines_reversed()
+    line = next(lines, None)
+    if line is None:
+        return None
+    terminated = not line
+    if terminated:
+        line = next(lines, b"")
+    offset = led.size() - len(line) - terminated
+    text = line.decode("latin-1")  # one character per byte, so slices stay exact
+    decoder = json.JSONDecoder()
+    rows: list[bytes] = []
+    removed: list[str] = []
+    at = 0
+    while at < len(text):
+        try:
+            value, end = decoder.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            value, end = None, text.find(_ROW_START, at + 1)
+            end = len(text) if end < 0 else end
+        if isinstance(value, dict):
+            rows.append(text[at:end].encode("latin-1"))
+        else:
+            removed.append(text[at:end])
+        at = end
+    if len(rows) < 2 and not (removed and (rows or not terminated)):
+        return None
+    return _Torn(offset, tuple(rows), "".join(removed).encode("latin-1"))
+
+
+@dataclass(frozen=True)
+class _Lines:
+    """The log as it would read after a repair, newest line first."""
+
+    newest: tuple[bytes, ...]
+    log: Segments
+
+    def iter_lines_reversed(self) -> Iterator[bytes]:
+        yield from reversed(self.newest)
+        yield from self.older()
+
+    def older(self) -> Iterator[bytes]:
+        """The lines before the damaged one."""
+        lines = self.log.iter_lines_reversed()
+        if not next(lines, b""):
+            next(lines, b"")
+        yield from (line for line in lines if line)
+
+
+def _repaired_tail(
+    chain: str, cache_dir: Path | str | None, torn: _Torn, record: tuple[int, str] | None
+) -> tuple[tuple[int, str] | None, str | None]:
+    """``(tail, None)`` as the log would end once *torn*'s bytes are gone, or
+    ``(None, why)`` when removing them would hide something."""
+    log = Segments(cache_dir, chain)
+    lines = _Lines(torn.rows, log)
+    before = next(lines.older(), None)
+    if before is None:
+        seq, digest = log.manifest()["start"]
+    elif (row := _strict_row(before)) is None:
+        return None, "the line before the torn one is not a decision row"
+    else:
+        seq, digest = row["seq"], _hash(row)
+    for line in torn.rows:
+        row = _strict_row(line)
+        if row is None or (row["seq"], row["prev"]) != (seq + 1, digest):
+            return None, "a complete row on the torn line does not chain; it is not removed"
+        seq, digest = row["seq"], _hash(row)
+    if record is None:
+        return ((seq, digest), None) if seq == 0 else (None, "the head record is missing")
+    if record[0] < 0:
+        return None, "the head record is unreadable"
+    if seq < record[0]:
+        return None, "without the torn bytes the log is shorter than its head record"
+    if _walk_back(lines, record) is None:
+        return None, _NO_CHAIN
+    return (seq, digest), None
+
+
+def _repair_torn(
+    chain: str,
+    cache_dir: Path | str | None,
+    torn: _Torn,
+    tail: tuple[int, str],
+    record: tuple[int, str] | None,
+    principal: object,
+) -> str | None:
+    """Keep the removed bytes beside the log, then replace the log with its complete
+    rows and one row recording the repair. Call under the lock. Returns the file
+    the bytes went to.
+
+    Each step is atomic. A stop before the log is replaced changes nothing in it; a
+    stop after leaves a chained log whose head record is behind.
+    """
+    digest = hashlib.sha256(torn.removed).hexdigest()
+    saved = None
+    if torn.removed:
+        side = local.ledger(
+            "access_decision_removed", cache_dir=cache_dir, key=f"{chain}.{digest[:16]}"
+        )
+        side.replace(torn.removed)
+        saved = str(side.path)
+    marker = _maintenance_row(
+        tail,
+        principal=principal,
+        resource=_REPAIR_RESOURCE,
+        reason_ref=f"repair/bytes:{len(torn.removed)}",
+        store_id=f"removed:sha256:{digest}",
+    )
+    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+    kept = led.path.read_bytes()[: torn.offset]
+    rows = (*torn.rows, _canonical(marker).encode("ascii"))
+    led.replace(kept + b"".join(row + b"\n" for row in rows))
+    # Rows that were unsealed stay so: the head moves only over a sealed log.
+    if record is None or tail[0] - record[0] < 2:
+        _save_head(chain, cache_dir, marker)
+    _forget_positions(chain, cache_dir)
+    return saved
+
+
+def _forget_positions(chain: str, cache_dir: Path | str | None) -> None:
+    """Drop what was remembered about where rows are in the file."""
+    _CURSORS.pop((str(cache_dir), chain), None)
+    _UNCHAINED.pop((str(cache_dir), chain), None)
+    try:
+        local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).delete()
+    except OSError:
+        pass  # a cursor is checked against the row it names before it is used
+
+
+def _torn_segment(chain: str, cache_dir: Path | str | None) -> str | None:
+    """The first closed segment that ends in a cut-off write, by name."""
+    for entry, ledger in Segments(cache_dir, chain).closed():
+        last = next(ledger.iter_lines_reversed(), b"")
+        if last and _strict_row(last) is None:
+            return str(entry["name"])
+    return None
+
+
 def _check_tail(
     chain: str, cache_dir: Path | str | None, *, use_cursor: bool = True
 ) -> tuple[tuple[int, str], tuple[int, str] | None, str | None]:
@@ -545,8 +722,11 @@ def _check_tail(
     Writes nothing.
     """
     led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
-    actual, pending = _tail(chain, cache_dir)
+    actual, pending, unread = _tail(chain, cache_dir)
     record = _record(chain, cache_dir)
+    # First: a torn line reads as absent, so what follows would not see it.
+    if unread and _torn(chain, cache_dir) is not None:
+        return actual, record, TORN
     if record is None or record[0] < 0 or actual[0] < record[0] + 2:
         return actual, record, _tail_problem(actual, record, pending)
     key = str(cache_dir), chain
@@ -1290,9 +1470,12 @@ def verify_chain(
                 lines = log.snapshot_lines()
                 record = _record(chain, cache_dir)
                 sealed_start = _head_start(chain, cache_dir)
+                torn = _torn(chain, cache_dir)
             found: list[str] = []
             result = _walk_chain(chain, lines, record, start, expect_head, found)
             if not result.ok:
+                if torn is not None and str(result.problem).startswith("not a JSON line"):
+                    result = replace(result, problem=f"{result.problem}; {TORN}")
                 return result
             problem = _start_problem(manifest, sealed_start, found[-1] if found else None)
             problem = problem or _archive_files_problem(log, manifest)
@@ -1513,6 +1696,11 @@ class Reseal:
     first: Mapping[str, Any] | None = None
     last: Mapping[str, Any] | None = None
     supersedes: int | None = None
+    #: Bytes of a cut-off write found at the end of the log, and where ``apply``
+    #: kept them. ``torn`` is also true when only a newline was missing.
+    torn: bool = False
+    torn_bytes: int = 0
+    saved_to: str | None = None
 
 
 def reseal_chain(
@@ -1523,6 +1711,11 @@ def reseal_chain(
     principal: str | tuple[str, ...] | list[str] | None = None,
 ) -> Reseal:
     """Check the unsealed rows of *chain* and, with *apply*, seal them.
+
+    A log whose last line a cut-off write damaged is repaired first
+    (athenaeum#4199): the bytes that are no complete row are copied to a file
+    beside the log, removed, and a row with ``resource="access-log:repair"`` records
+    their length and hash. No complete row is ever removed.
 
     Under the append lock, every row after the head record must chain from the
     record's hash; otherwise nothing is changed and ``ok`` is false. No saved cursor
@@ -1539,19 +1732,43 @@ def reseal_chain(
     who = _key("principal", principal)
     status = log_status(chain, cache_dir=cache_dir)
     if status.state == "sealed" and status.unsealed == 0:
-        return Reseal(chain, True)
+        name = _torn_segment(chain, cache_dir)
+        if name is None:
+            return Reseal(chain, True)
+        why = f"closed segment {name} ends in a torn line, which this command does not repair"
+        return Reseal(chain, False, problem=why)
+    repaired: dict[str, Any] = {}
     try:
         with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
             if nested:
                 raise AuditUnwritable("the re-seal interrupted an append; run it again")
             led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
             record = _record(chain, cache_dir)
+            torn = _torn(chain, cache_dir)
+            if torn is not None:
+                after, refusal = _repaired_tail(chain, cache_dir, torn, record)
+                if after is None:
+                    return Reseal(chain, False, problem=refusal, torn=True)
+                repaired = {"torn": True, "torn_bytes": len(torn.removed)}
+                behind = 0 if record is None else after[0] - record[0]
+                if not apply:
+                    return Reseal(
+                        chain,
+                        True,
+                        behind if behind >= 2 else 0,
+                        after[0] - behind + 1,
+                        after[0],
+                        **repaired,
+                    )
+                repaired["saved_to"] = _repair_torn(chain, cache_dir, torn, after, record, who)
+                if behind < 2:
+                    return Reseal(chain, True, applied=True, **repaired)
             if record is None or record[0] < 0:
                 return Reseal(chain, False, problem="the head record is missing or unreadable")
             seen: dict[str, Any] = {}
             tail = _walk_back(Segments(cache_dir, chain), record, seen)
             if tail is None:
-                actual, _ = _tail(chain, cache_dir)
+                actual = _tail(chain, cache_dir)[0]
                 why = (
                     "the log is shorter than its head record: the tail was removed"
                     if actual[0] < record[0]
@@ -1579,15 +1796,10 @@ def reseal_chain(
             )
             led.append_line(_canonical(marker) + "\n")
             _save_head(chain, cache_dir, marker)
-            _CURSORS.pop((str(cache_dir), chain), None)
-            _UNCHAINED.pop((str(cache_dir), chain), None)
-            try:
-                local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).delete()
-            except OSError:
-                pass  # it names the old head record, so it is ignored anyway
+            _forget_positions(chain, cache_dir)
     except Exception as exc:
         raise AuditUnwritable(f"the re-seal was not completed: {type(exc).__name__}") from exc
-    return replace(found, applied=True)
+    return replace(found, applied=True, **repaired)
 
 
 class ChainBroken(RuntimeError):

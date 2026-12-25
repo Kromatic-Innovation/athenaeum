@@ -216,7 +216,18 @@ def cmd_access_log_reseal(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    if result.torn:
+        verb = "removed" if result.applied else "would remove"
+        kept = f"; kept in {result.saved_to}" if result.saved_to else ""
+        print(
+            f"chain {result.chain}: torn final line: {verb} {result.torn_bytes} byte(s) "
+            f"that are no complete row{kept}"
+        )
+        if not result.applied:
+            print("Re-run with --apply to repair it.")
     if not result.rows:
+        if result.torn:
+            return 0
         print(f"chain {result.chain}: sealed, nothing to re-seal")
         return 0
     found = f"{result.rows} unsealed row(s), seq {result.first_seq}-{result.last_seq}"
@@ -627,13 +638,15 @@ def add_access_subparser(subparsers: argparse._SubParsersAction) -> None:
     archive.set_defaults(func=cmd_access_log_archive)
     reseal = actions.add_parser(
         "reseal",
-        help="Seal rows recorded after the head record; dry run unless --apply.",
+        help="Seal unsealed rows or repair a torn final line; dry run unless --apply.",
         description=(
             "Checks that every row after the head record chains from it, then moves the "
             "head record forward and appends a row recording how many rows were accepted "
             "and their seq range. Refuses, changing nothing, if a row does not chain. "
             "Rows cut off the end of the unsealed rows before a re-seal cannot be "
-            "detected. Writers wait while it runs."
+            "detected. Writers wait while it runs. A last line damaged by a cut-off "
+            "write is repaired first: the bytes that are no complete row are kept in a "
+            "file beside the log, removed, and the repair is recorded as a row."
         ),
     )
     _chain_args(reseal)

@@ -18,7 +18,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum access log`](#athenaeum-access-log) (group) — The hash-chained access decision log.
 - [`athenaeum access log archive`](#athenaeum-access-log-archive) (command) — Rotate and archive both access ledgers past their bounds; dry run unless --apply.
 - [`athenaeum access log export-head`](#athenaeum-access-log-export-head) (command) — Print the chain's sealed head hash; exit 3 if unsealed rows follow it.
-- [`athenaeum access log reseal`](#athenaeum-access-log-reseal) (command) — Seal rows recorded after the head record; dry run unless --apply.
+- [`athenaeum access log reseal`](#athenaeum-access-log-reseal) (command) — Seal unsealed rows or repair a torn final line; dry run unless --apply.
 - [`athenaeum access log verify`](#athenaeum-access-log-verify) (command) — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it); exit 3 if it is intact but has unsealed rows.
 - [`athenaeum access migrate`](#athenaeum-access-migrate) (command) — Write the first access: policy from today's settings, without widening any read.
 - [`athenaeum attribution`](#athenaeum-attribution) (group) — Read and answer parked contact-value attribution suspects. `show` prints one suspect through the excluded-surface read gate (the only place a raw contact value is shown); `place` files a human answer through the placement executor.
@@ -267,7 +267,7 @@ Subcommands:
 
 - `athenaeum access log archive` — Rotate and archive both access ledgers past their bounds; dry run unless --apply.
 - `athenaeum access log export-head` — Print the chain's sealed head hash; exit 3 if unsealed rows follow it.
-- `athenaeum access log reseal` — Seal rows recorded after the head record; dry run unless --apply.
+- `athenaeum access log reseal` — Seal unsealed rows or repair a torn final line; dry run unless --apply.
 - `athenaeum access log verify` — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it); exit 3 if it is intact but has unsealed rows.
 
 ## `athenaeum access log archive`
@@ -292,7 +292,7 @@ Print the chain's sealed head hash; exit 3 if unsealed rows follow it.
 
 ## `athenaeum access log reseal`
 
-Seal rows recorded after the head record; dry run unless --apply.
+Seal unsealed rows or repair a torn final line; dry run unless --apply.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|

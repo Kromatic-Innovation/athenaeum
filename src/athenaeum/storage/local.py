@@ -524,6 +524,14 @@ register_kind(
     relpath="access-decisions/{key}.cursor.json",
     apis=("state",),
 )
+# The bytes a repair took out of a torn decision log (athenaeum#4199), one file per
+# repair, beside the log. They are no row of the chain.
+register_kind(
+    "access_decision_removed",
+    private=True,
+    relpath="access-decisions/{key}.removed",
+    apis=("ledger",),
+)
 register_kind(
     "access_decision_lock", private=True, relpath="access-decisions.lock", apis=("lock",)
 )
@@ -1702,6 +1710,11 @@ class Ledger:
             raise LocalRefusal("ledger.append_line: data must end with a newline")
         _append_bytes(self._k, self._path, self._anchor, payload)
 
+    def replace(self, data: bytes) -> None:
+        """Replace the whole file atomically: a reader sees the old bytes or the new."""
+        _prepare_file(self._k, self._path, self._anchor)
+        _write_atomic(self._path, data, private=self._k.private, guard=_guard_label(self._k))
+
     def read(self, *, tolerant: bool = False) -> list[dict[str, Any]]:
         """Every record, oldest first; ``[]`` when the ledger does not exist.
 
@@ -1921,12 +1934,25 @@ def _append_line(k: Kind, path: Path, anchor: Path, line: str) -> None:
     _append_bytes(k, path, anchor, line.encode("utf-8"))
 
 
+def _lacks_newline(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            fh.seek(-1, os.SEEK_END)
+            return fh.read(1) != b"\n"
+    except OSError:  # unreadable or emptied since: append as asked
+        return False
+
+
 def _append_bytes(k: Kind, path: Path, anchor: Path, payload: bytes) -> None:
     _prepare_file(k, path, anchor)
     fd = _open_append(k, path)
     try:
         if k.private:
             os.fchmod(fd, _PRIVATE_FILE_MODE)
+        # A last line without its newline (a cut-off write) must not have this one
+        # joined to it (athenaeum#4199).
+        if os.fstat(fd).st_size and _lacks_newline(path):
+            payload = b"\n" + payload
         view = memoryview(payload)
         while view:
             view = view[os.write(fd, view) :]
