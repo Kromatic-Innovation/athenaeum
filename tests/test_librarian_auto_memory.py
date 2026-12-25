@@ -2049,7 +2049,6 @@ class TestRetireHeldWriteBackAndMalformedBlock:
         self, retire_root: Path
     ) -> None:
         """Answered, not yet ingested: a retire pass keeps the member (athenaeum#4044)."""
-        from athenaeum.answers import ingest_answers
         from athenaeum.merge import merge_clusters_to_wiki
         from athenaeum.retire import HOLD, run_retire_pass
 

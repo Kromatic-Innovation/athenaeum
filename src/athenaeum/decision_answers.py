@@ -1249,6 +1249,7 @@ def scan_unapplied_answers(
     decision_id: str | None = None,
     page_id: str | None = None,
     location: str | None = None,
+    skipped: list[str] | None = None,
 ) -> list[UnappliedAnswerRecord]:
     """Every still-OPEN answer file under ``raw/answers/`` matching
     *decision_id* or *page_id* (exactly one must be given) — issue
@@ -1266,7 +1267,8 @@ def scan_unapplied_answers(
 
     A malformed answer file (:class:`MalformedDecisionAnswer`) or one with
     no ``decision_id`` is skipped, same posture as
-    :func:`apply_decision_answers`. Results are oldest-first (filename-sort
+    :func:`apply_decision_answers`, and why is appended to *skipped*.
+    Results are oldest-first (filename-sort
     order, same as that function).
 
     The answers are *store*'s ``raw/answers/``; the wiki is its wiki at *location*.
@@ -1332,7 +1334,9 @@ def scan_unapplied_answers(
     for path in _answer_md_files(store):
         try:
             answer = _load_decision_answer(path)
-        except MalformedDecisionAnswer:
+        except MalformedDecisionAnswer as exc:
+            if skipped is not None:
+                skipped.append(str(exc))
             continue
         if answer is None:
             continue
@@ -1421,6 +1425,7 @@ def check_pending_conflicts(
     decision_id: str,
     decision_type: str,
     location: str | None = None,
+    skipped: list[str] | None = None,
 ) -> list[UnappliedAnswerRecord]:
     """Everything the write path should know about BEFORE writing a NEW
     answer for *decision_id* (issue athenaeum#2544 AC3): every unapplied
@@ -1431,7 +1436,9 @@ def check_pending_conflicts(
     The answers are *store*'s ``raw/answers/``; the wiki is its wiki at *location*.
     """
     wiki_dir = store.directory("wiki", location=location)
-    conflicts = scan_unapplied_answers(store, decision_id=decision_id, location=location)
+    conflicts = scan_unapplied_answers(
+        store, decision_id=decision_id, location=location, skipped=skipped
+    )
     if decision_type == "merge":
         from athenaeum.pending_merges import parse_pending_merges
 

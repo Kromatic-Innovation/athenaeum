@@ -149,7 +149,9 @@ def test_a_dead_page_outside_the_stores_wiki_is_held_without_building_its_index(
 
 
 @pytest.mark.parametrize(
-    "dead", [_FOLDED, "superseded_by: u2\n", "status: retired\n"], ids=["folded", "superseded", "retired"]
+    "dead",
+    [_FOLDED, "superseded_by: u2\n", "status: retired\n"],
+    ids=["folded", "superseded", "retired"],
 )
 def test_a_dead_page_of_a_second_wiki_named_by_this_wikis_question_is_held(
     tmp_path: Path, dead: str

@@ -1029,9 +1029,10 @@ def _cmd_answer(args: argparse.Namespace) -> int:
         record_kwargs["acted_by"] = access.acts.attribution(act_verdict)
 
     refuse_on_conflict = getattr(args, "refuse_on_pending_conflict", False)
+    skipped: list[str] = []
     try:
         conflicts = check_pending_conflicts(
-            store, decision_id=args.id, decision_type=applier_type
+            store, decision_id=args.id, decision_type=applier_type, skipped=skipped
         )
     except Exception as exc:  # noqa: BLE001 - best-effort visibility only (issue
         # athenaeum#2544): a failed lookup must never take down an otherwise-valid
@@ -1041,6 +1042,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             f"warning: pending-conflict scan skipped ({type(exc).__name__}): {exc}",
             file=sys.stderr,
         )
+    for reason in skipped:
+        print(f"warning: pending-conflict scan skipped a file: {reason}", file=sys.stderr)
     if conflicts:
         conflict_descriptions = [
             f"{c.decision_type} answer at {c.path} ({c.resolved_at}): {c.verdict!r}"

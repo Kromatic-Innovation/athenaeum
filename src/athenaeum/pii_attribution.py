@@ -4330,7 +4330,7 @@ def review_sampled_audit(
     )
     try:
         context = replace(build_attribution_context(store, config), location=location)
-    except Exception as exc:  # the review must still be recorded
+    except Exception as exc:  # noqa: BLE001 - the review must still be recorded
         return _record(), (
             f"the value was not re-filed ({type(exc).__name__}: {exc}). {recovery}"
         )

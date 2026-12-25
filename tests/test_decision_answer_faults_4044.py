@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Four faults in reading, applying and announcing decision answers (athenaeum#4044)."""
+# ruff: noqa: F811 - tests take the imported ``kb`` fixture by name
 
 from __future__ import annotations
 
