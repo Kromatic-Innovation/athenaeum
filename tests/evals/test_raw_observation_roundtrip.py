@@ -51,7 +51,7 @@ from tests.evals.corpus import (
     load_core_pages,
     load_probes,
 )
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 VALID_ACCESS = ["open", "internal", "confidential", "personal"]
 
@@ -186,7 +186,7 @@ def test_raw_observation_round_trip_survives_compile_wiring(
         process_one(
             raw,
             index,
-            wiki_root,
+            wiki_store(wiki_root),
             classify_client,
             valid_types=[page.type],
             valid_tags=list(page.tags),
