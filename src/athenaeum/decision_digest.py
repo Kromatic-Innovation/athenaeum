@@ -194,7 +194,8 @@ def queue_digest(
     ranked: list[tuple[bool, float, str, str, dict[str, Any], dict[str, Any]]] = []
     for item in pending:
         dtype = str(item.get("type") or "")
-        if answerable_as(dtype) is None:
+        # athenaeum#4239: listed, but never one of the few offered.
+        if answerable_as(dtype) is None or item.get("not_offered"):
             continue
         prio = priority_for(item, routing=routing_for(dtype), today=today)
         created = str(item.get("created_at") or "")

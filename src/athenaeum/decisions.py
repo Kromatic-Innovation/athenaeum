@@ -111,6 +111,7 @@ import fnmatch
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
@@ -136,7 +137,11 @@ from athenaeum.merge_drop_guard import DROPS_VALUES_ERROR_CODE, bodies_only, ite
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile_queue import list_pending_page_recompile_plans
 from athenaeum.pagination import paginate
-from athenaeum.pending_merges import PendingMerge, parse_pending_merges
+from athenaeum.pending_merges import (
+    PendingMerge,
+    parse_pending_merges,
+    resolve_source_path,
+)
 from athenaeum.policy_pack_edit_proposals import (
     POLICY_PACK_EDIT_PROPOSALS_LEDGER_FILENAME,
     list_pending_policy_pack_edit_proposals,
@@ -260,7 +265,18 @@ def _first_body_line(body: str) -> str:
     return ""
 
 
-def source_info(source: str) -> dict:
+# A whole title or file stem that is only a machine identifier (athenaeum#4239).
+_IDENTIFIER_RE = re.compile(
+    r"(?=[a-f-]*[0-9])(?:[0-9a-f]{8,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})",
+    re.IGNORECASE,
+)
+
+
+def _is_identifier(text: str) -> bool:
+    return _IDENTIFIER_RE.fullmatch(text) is not None
+
+
+def source_info(source: str, *, resolve: Callable[[str], Path | None] | None = None) -> dict:
     """Resolve one merge source path to ``{path, title, gist}``.
 
     ``title`` prefers the frontmatter ``name:``; ``gist`` prefers the
@@ -268,15 +284,23 @@ def source_info(source: str) -> dict:
     line. When the file is missing or unreadable, ``title`` degrades to a
     filename-derived slug and ``gist`` is empty — the item is still an
     answerable question, just without the page's own words.
+
+    athenaeum#4239: ``problem`` (only then) is ``"file not found"`` or ``"file
+    could not be read"``. *resolve* finds the file a stored source names; without
+    it only an absolute path is ever called missing.
     """
-    path = Path(source).expanduser()
+    path = (resolve(source) if resolve else None) or Path(source).expanduser()
+    problem = ""
     title = ""
     gist = ""
     try:
         raw = storage.dir_view(path.parent).pages.read(path.name)
         text = raw.decode("utf-8") if raw is not None else None
+        if raw is None and (resolve is not None or path.is_absolute()):
+            problem = "file not found"
     except (OSError, UnicodeDecodeError, storage.BackendKeyError, storage.local.LocalRefusal):
         text = None
+        problem = "file could not be read"
     if text is not None:
         meta, body = parse_frontmatter(text)
         if isinstance(meta, dict):
@@ -290,7 +314,10 @@ def source_info(source: str) -> dict:
             gist = _one_line(_first_body_line(body))
     if not title:
         title = _fallback_title(source)
-    return {"path": source, "title": title, "gist": gist}
+    info = {"path": source, "title": title, "gist": gist}
+    if problem:
+        info["problem"] = problem
+    return info
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +451,26 @@ def _subjects_text(subjects: list[dict]) -> str:
     )
 
 
+def _source_words(info: dict) -> tuple[str, str, str]:
+    """What a source says about itself, identifiers left out."""
+    title, stem = info["title"], _fallback_title(info["path"])
+    return (
+        "" if _is_identifier(title) else title,
+        info["gist"],
+        "" if _is_identifier(stem) else stem,
+    )
+
+
+def _not_offered(source_infos: list[dict]) -> str:
+    """Why a merge question should not be one of the daily items, else ``""``."""
+    if source_infos and all("problem" in info for info in source_infos):
+        return "none of its source files can be read"
+    words = [_source_words(info) for info in source_infos]
+    if len(set(words)) < len(words):
+        return "its pages cannot be told apart"
+    return ""
+
+
 def _merge_question(target_name: str, source_infos: list[dict]) -> str:
     """Phrase a merge proposal as a plain, answerable question.
 
@@ -433,16 +480,25 @@ def _merge_question(target_name: str, source_infos: list[dict]) -> str:
     mislead the human.
     """
     n = len(source_infos)
+    titles = Counter(info["title"] for info in source_infos)
     parts = []
     for info in source_infos:
-        gist = info["gist"]
-        parts.append(f'"{info["title"]}": {gist}' if gist else f'"{info["title"]}"')
+        title, gist, problem = info["title"], info["gist"], info.get("problem")
+        part = f'"{title}"'
+        if problem or titles[title] > 1 or _is_identifier(title):
+            part += f' ({info["path"]})'
+        if problem:
+            part += f" [{problem}]"
+        parts.append(f"{part}: {gist}" if gist else part)
     detail = "; ".join(parts) if parts else "(no readable sources)"
     noun = "page" if n == 1 else "pages"
-    return f'Merge these {n} {noun} into "{target_name}"? — {detail}'
+    into = f'"{target_name}"' if target_name else "one page"
+    return f"Merge these {n} {noun} into {into}? — {detail}"
 
 
-def merge_to_rich(pm: PendingMerge) -> dict:
+def merge_to_rich(
+    pm: PendingMerge, *, resolve: Callable[[str], Path | None] | None = None
+) -> dict:
     """Convert a :class:`PendingMerge` to the ``merges`` CLI/MCP dict.
 
     Carries per-source ``title`` + ``gist`` and a phrased ``question`` so the
@@ -463,8 +519,11 @@ def merge_to_rich(pm: PendingMerge) -> dict:
     the mechanical slug-derivation value, not the display one — so a
     caller resolving/approving by that field is unaffected.
     """
-    source_infos = [source_info(s) for s in pm.sources]
-    display = pm.display_name or pm.merge_target_name
+    source_infos = [source_info(s, resolve=resolve) for s in pm.sources]
+    # athenaeum#4239: an identifier is not printed as though it were a name.
+    display = pm.display_name or (
+        "" if _is_identifier(pm.merge_target_name) else pm.merge_target_name
+    )
     return {
         "id": pm.id,
         "merge_target_name": pm.merge_target_name,
@@ -477,7 +536,10 @@ def merge_to_rich(pm: PendingMerge) -> dict:
 
 
 def merge_to_decision(
-    pm: PendingMerge, *, max_sources: int = _DECISIONS_MAX_SOURCES_DEFAULT
+    pm: PendingMerge,
+    *,
+    max_sources: int = _DECISIONS_MAX_SOURCES_DEFAULT,
+    resolve: Callable[[str], Path | None] | None = None,
 ) -> dict:
     """Convert a :class:`PendingMerge` to a unified decision dict.
 
@@ -496,7 +558,7 @@ def merge_to_decision(
             :func:`athenaeum.config.resolve_decisions_max_sources_per_merge`
             for the config-resolved default (env > yaml > 20).
     """
-    rich = merge_to_rich(pm)
+    rich = merge_to_rich(pm, resolve=resolve)
     all_sources = rich["sources"]
     if max_sources > 0 and len(all_sources) > max_sources:
         shown_sources = all_sources[:max_sources]
@@ -505,12 +567,14 @@ def merge_to_decision(
         shown_sources = all_sources
         omitted = 0
     drops, unmerged = item_drops(pm), bodies_only(pm)  # athenaeum#4152
+    withheld = _not_offered(all_sources)  # athenaeum#4239, judged before the cap
     return {
         "type": "merge",
         "id": rich["id"],
         "created_at": rich["created_at"],
         "summary": rich["question"],
         "confidence": rich["confidence"],
+        **({"not_offered": withheld} if withheld else {}),
         "payload": {
             "merge_target_name": rich["merge_target_name"],
             "rationale": rich["rationale"],
@@ -2066,7 +2130,11 @@ def migrate_legacy_queues(
                 "created_at": pm.created_at,
                 "answered_at": pm.answered_at,
                 "sources": list(pm.sources),
-                "item": merge_to_decision(pm, max_sources=max_sources_per_merge),
+                "item": merge_to_decision(
+                    pm,
+                    max_sources=max_sources_per_merge,
+                    resolve=lambda s: resolve_source_path(s, store=store, location=location),
+                ),
             }
         )
     merge_count = len(records)
