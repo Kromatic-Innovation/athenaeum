@@ -166,10 +166,11 @@ def _arm_state(home: Path) -> str:
     cache = home / ".cache" / "athenaeum"
     ledger = cache / "_push_records.jsonl"
     rows = ledger.read_text().splitlines() if ledger.is_file() else []
+    model = any((home / ".cache" / "chroma").glob("onnx_models/*/onnx/model.onnx"))
     return (
         f"--- {home.name}\n"
         f"vector index: {(cache / 'wiki-vectors').is_dir()}; "
-        f"embedding model: {(home / '.cache' / 'chroma').is_dir()}\n"
+        f"embedding model: {model}\n"
         f"last push record: {rows[-1] if rows else '<none>'}\n"
         f"rebuild.log tail:\n{_rebuild_log_tail(home)}"
     )
