@@ -12,10 +12,6 @@ Thresholds, fixed before the first paid run:
 - different entities with similar names: at least 80% of trials are rejected,
   and every pair in a majority of its trials. A screen that never rejects fails.
 
-The third test asks the prompt as it stood before athenaeum PR 4167 the
-identical-pages question. It asserts nothing about the verdict: it records what
-that prompt did, which the issue asks for.
-
 Marker: ``pytest.mark.eval`` — deselected by default (see pyproject).
 """
 
@@ -28,14 +24,8 @@ from typing import Any
 import pytest
 
 from athenaeum.reasoning_screens import t1_screen_rejects_merge_proposal
-from athenaeum.reasoning_tiers import (
-    ReasoningProposal,
-    bounded_views_for,
-    build_t1_request_params,
-    read_reasoning_tier_decisions,
-)
+from athenaeum.reasoning_tiers import read_reasoning_tier_decisions
 from tests.evals.harness import (
-    EVAL_DATA_ROOT,
     LAYER_T1_MERGE_SCREEN,
     EvalSession,
     build_live_client,
@@ -179,9 +169,6 @@ DISTINCT_PAIRS: dict[str, tuple[tuple[str, str, str], tuple[str, str, str]]] = {
         ),
     ),
 }
-
-IDENTICAL_PAIR_IDS = tuple(k for k in SAME_ENTITY_PAIRS if k.startswith("identical-"))
-
 
 def write_pair(root: Path, pair: tuple[tuple[str, str, str], ...]) -> list[str]:
     """Write one pair under *root* with neutral file names: the prompt shows the path."""
@@ -357,41 +344,3 @@ def test_distinct_entities_are_still_rejected(
         probe_session=probe_session,
     )
     assert_distinct(trials)
-
-
-def test_record_what_the_earlier_prompt_answered(
-    client: ProbeClient,
-    new_root: Any,
-    eval_session: Any,
-    probe_session: EvalSession,
-) -> None:
-    system = (
-        EVAL_DATA_ROOT / "t1_merge_screen" / "system_prompt_before_4167.txt"
-    ).read_text(encoding="utf-8").rstrip("\n")
-    trials = []
-    for pair_id in IDENTICAL_PAIR_IDS:
-        pair = SAME_ENTITY_PAIRS[pair_id]
-        for _ in range(TRIALS_PER_PAIR):
-            proposal = ReasoningProposal(
-                proposal_id="p1",
-                merge_target_name=pair[0][0],
-                sources=tuple(write_pair(new_root(), pair)),
-            )
-            params = build_t1_request_params(proposal, bounded_views_for(proposal))
-            client.create(**(params | {"system": system}))
-            raw = _raw(client.answers[-1])
-            trials.append(
-                Trial(
-                    pair_id=pair_id,
-                    passed=raw.get("verdict") == "pass_up",
-                    observed=f"model={raw.get('verdict')} code={raw.get('reason_code')}",
-                    detail=str(raw.get("reason") or client.answers[-1]),
-                )
-            )
-    report(
-        "t1-earlier-prompt-identical",
-        trials,
-        layer=LAYER_T1_MERGE_SCREEN,
-        eval_session=eval_session,
-        probe_session=probe_session,
-    )
