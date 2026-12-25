@@ -1948,6 +1948,10 @@ def _append_line(k: Kind, path: Path, anchor: Path, line: str) -> None:
     _append_bytes(k, path, anchor, line.encode("utf-8"))
 
 
+# Longest an append waits for another writer of the same file.
+_APPEND_LOCK_SECONDS = 2.0
+
+
 def _lacks_newline(path: Path) -> bool:
     try:
         with path.open("rb") as fh:
@@ -1963,13 +1967,14 @@ def _append_bytes(k: Kind, path: Path, anchor: Path, payload: bytes) -> None:
     try:
         if k.private:
             os.fchmod(fd, _PRIVATE_FILE_MODE)
-        # A last line without its newline (a cut-off write) must not have this one
-        # joined to it (athenaeum#4199).
-        if os.fstat(fd).st_size and _lacks_newline(path):
-            payload = b"\n" + payload
-        view = memoryview(payload)
-        while view:
-            view = view[os.write(fd, view) :]
+        with paths.append_turn(fd, _APPEND_LOCK_SECONDS):
+            # A last line without its newline (a cut-off write) must not have this
+            # one joined to it (athenaeum#4199).
+            if os.fstat(fd).st_size and _lacks_newline(path):
+                payload = b"\n" + payload
+            view = memoryview(payload)
+            while view:
+                view = view[os.write(fd, view) :]
         os.fsync(fd)
     finally:
         os.close(fd)
