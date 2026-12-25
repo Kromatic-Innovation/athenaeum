@@ -328,7 +328,7 @@ def resolve_decision(
     queue_path(store, store_id)  # refuses a value that is not a store id
     storage.dir_view(knowledge_dir).files.append(
         _queue_name(store_id), (line + "\n").encode("utf-8")
-    )
+    , whole_lines=True)
 
 
 def file_decision(
@@ -400,7 +400,7 @@ def file_decision(
     # :func:`load_queue`.
     storage.dir_view(knowledge_dir).files.append(
         _queue_name(store_id), (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
-    )
+    , whole_lines=True)
     return record
 
 

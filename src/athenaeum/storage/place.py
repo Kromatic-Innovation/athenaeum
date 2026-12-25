@@ -357,7 +357,7 @@ def remove_record(dest: Destination, name: str) -> bool:
 
 def append_ledger(dest: Destination, relpath: str, line: str) -> None:
     """Append one durable line to the file *relpath* under *dest*."""
-    dir_view(_root(dest)).files.append(relpath, line.encode("utf-8"))
+    dir_view(_root(dest)).files.append(relpath, line.encode("utf-8"), whole_lines=True)
 
 
 def _root(dest: Destination) -> Path:
