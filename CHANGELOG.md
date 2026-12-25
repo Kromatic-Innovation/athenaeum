@@ -143,17 +143,18 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
-- `athenaeum ingest-answers` builds the entity index and the attribution
-  context once per pass instead of once per field correction, and only when a
-  correction's target needs them; they are rebuilt only after a write in the
-  same pass changes what they were built from. A held correction no longer costs
-  a read of the whole wiki on each pass. Fold questions share one page listing. The summary
-  ends with a `Timing:` line, and without `--quiet` a progress line is printed to
-  stderr at least once a minute (athenaeum#4184).
 - The live-API merge eval calls `tier3_merge` with a store again: it still passed the removed `wiki_root=` keyword (athenaeum#3919), so its per-type guidance cases failed with a `TypeError`. Normal CI now runs that eval's call against a fake client and checks the keywords every `-m eval` module passes to athenaeum callables, so a removed parameter no longer waits for a paid dispatch to show up. Tests only.
 - A batch-mode run no longer embeds every existing page name of a type each time it checks a new name of that type. With no model to confirm a match the answer was always "no match", and the work cost about a minute per new name at a few thousand pages (athenaeum#4159). The `degraded=no-confirmer` warning is no longer written by this path.
 - On a single-user install, an unwritable access-decision log is warned about once per process, naming `athenaeum access log verify`, and the count of lost decisions is reported at exit, instead of one warning per decision. Allow and deny answers are unchanged, and the log still needs recovery (athenaeum#4159, athenaeum#4160).
 - The push guard no longer refuses a push because an unpushed commit only deletes a held path; a deletion sends no content to the remote, so a retired raw file that is back on disk unscreened no longer blocks every later push. A commit that adds or changes a held path is still refused, even when a later commit deletes it (athenaeum#4134).
+- `athenaeum ingest-answers` builds the entity index and the attribution
+  context once per pass instead of once per field correction, and only when a
+  correction's target needs them; they are rebuilt only after the same pass
+  changes a page's identity or body, answers a fold question, or writes back
+  into the wiki. A held correction no longer costs a read of the whole wiki of
+  its own. Fold questions share one page listing, taken again only when the wiki
+  folder changes. The summary ends with a `Timing:` line, and without `--quiet`
+  a progress line is printed to stderr at least once a minute (athenaeum#4184).
 - `storage.facade_for` no longer raises `TypeError` for a configuration whose mapping keys mix types (YAML reads keys such as `yes` or `1` as non-strings); its retained-store fingerprint now keeps such keys apart from their string spellings (athenaeum#3919).
 - The librarian's wiki-page dedup pass now has its own time limit, `librarian.wiki_dedup_runtime_share` (default `0.25` of `max_runtime`, counted from the start of that pass), so a large dedup backlog can no longer use the whole run and leave the entity and auto-memory phases skipped every night; the run summary reports `reason=phase-limit` for wiki-dedup when this limit stopped it, and `reason=deadline` only when the run deadline did (athenaeum#4135).
 
