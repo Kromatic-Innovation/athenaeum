@@ -127,7 +127,9 @@ How the engine's own granted reads are recorded in the access ledgers.
 
 Reads ``access_ledgers.own_reads``: ``counts`` (summary rows with a count per
 location and operation, written at intervals and at the end of a run) or
-``rows`` (one row per read). Under an ``access:`` block only the local owner's
+``rows`` (a row where a count would be: one for each scan and one for each
+record returned, not one for each record looked at). Under an ``access:`` block
+only the local owner's
 own reads are counted, and a store that sets ``audit_reads: true`` keeps its
 rows (`athenaeum.access.authorization.AccessAuthorizer.summarises_own_read`).
 Any other value means ``counts``.
@@ -1100,6 +1102,29 @@ Env ``ATHENAEUM_AUTO_SUPERSESSION_ENABLED``
 (``1``/``true``/``yes``/``on``, case-insensitive) > yaml
 ``librarian.auto_supersession_enabled`` > default ``False``. No seed in
 ``_DEFAULTS``.
+
+### `resolve_batch_failure_report_after`
+
+- **YAML path:** `librarian.batch_failure_report_after`
+- **Environment variable:** `ATHENAEUM_BATCH_FAILURE_REPORT_AFTER`
+- **CLI flag:** —
+- **Default:** `5`
+- **Precedence:** environment variable > `athenaeum.yaml` > code default
+
+Failed attempts on one batch before the run reports it.
+
+At that count the run summary names the batch. A batch with that many
+failures about itself, the first at least three days ago, is retired, so its
+files are classified again:
+```
+librarian:
+  batch_failure_report_after: 5
+```
+
+Precedence: ``ATHENAEUM_BATCH_FAILURE_REPORT_AFTER`` env, then
+``librarian.batch_failure_report_after`` yaml, then
+`DEFAULT_BATCH_FAILURE_REPORT_AFTER` (5). ``bool``, non-numeric and
+``<= 0`` values fall through to the default.
 
 ### `resolve_batch_lease_seconds`
 

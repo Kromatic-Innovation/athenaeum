@@ -68,6 +68,8 @@ TriggerReason = Literal[
     "interval",
     "on-demand",
     "nightly-backstop",
+    #: athenaeum#4192: no trigger fired, but a pending batch is due for a poll.
+    "batch-poll",
     "quiesced",
     "none",
 ]

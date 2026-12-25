@@ -67,8 +67,11 @@ def add_serve_subparser(subparsers: argparse._SubParsersAction) -> None:
         "three owner-only decision-queue mutators (resolve_question, "
         "resolve_merge, review_audit_item) are not registered at all, while "
         "remember, raise_decision and set_capture_rule (which over HTTP only "
-        "files a proposal into the decision queue) stay available, and "
-        "sensitive fields are withheld (see --sensitive-reads). Overrides ATHENAEUM_SERVE_PROFILE "
+        "files a proposal into the decision queue) stay registered, and "
+        "sensitive fields are withheld (see --sensitive-reads). Under an access: "
+        "policy the caller also needs the right each tool uses: remember needs write, "
+        "while raise_decision and set_capture_rule write into the wiki and need "
+        "compile, so a caller without it is refused. Overrides ATHENAEUM_SERVE_PROFILE "
         "and serve.profile in athenaeum.yaml. Unset = no preset = unchanged "
         "behaviour.",
     )

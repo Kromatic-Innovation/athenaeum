@@ -166,6 +166,8 @@ class TestFinalizeLoop:
         assert handle.knob == "write"
         assert handle.phase == batch_state.COLLECTED_PHASE
         assert sorted(r.ref for r in handle.refs.values()) == sorted(result.in_flight_refs)
+        assert handle.failed_attempts == 0  # athenaeum#4189: not a failure
+        assert handle.next_attempt_at is None
         booked = (usage.input_tokens, usage.output_tokens)
 
         out = _collect(root, client, usage, content_reader)

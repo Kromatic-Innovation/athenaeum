@@ -21,7 +21,7 @@ load_config``), which imports nothing at module scope.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +40,7 @@ from athenaeum.models import (
     underscore_segment_excluded,
 )
 from athenaeum.storage import paths
+from athenaeum.storage.wiki_dir import scan_checks
 
 __all__ = [
     "PageLocator",
@@ -88,6 +89,9 @@ def load_entity_index(
     *,
     reader: ContentReader,
     location: str | None = None,
+    read_records: (
+        Callable[[PageLocator], Iterable[tuple[Path, PageIndexRecord]]] | None
+    ) = None,
 ) -> EntityIndex:
     """Index every page of *store*'s wiki (and any extra *surfaces*) for name/alias lookup.
 
@@ -102,11 +106,15 @@ def load_entity_index(
     By default it covers the wiki only. Given *surfaces* (see :class:`PageLocator`)
     it also registers their pages, and a uid held on two different surfaces raises
     :class:`~athenaeum.models.AmbiguousPageUidError`.
+
+    *read_records* reads the pages the locator visits in place of a full scan
+    (:func:`athenaeum.entity_index_cache.reusing_records`).
     """
     locator = PageLocator(store.directory("wiki", location=location), surfaces, reader=reader)
-    return EntityIndex.from_page_records(
-        store, _read_page_records(locator, reader), locator, location=location
+    records = (
+        _read_page_records(locator, reader) if read_records is None else read_records(locator)
     )
+    return EntityIndex.from_page_records(store, records, locator, location=location)
 
 
 def entity_index_of(
@@ -128,8 +136,12 @@ def _read_page_records(
     locator: "PageLocator", reader: ContentReader
 ) -> "Iterator[tuple[Path, PageIndexRecord]]":
     """Yield ``(path, record)`` for every page *locator* visits that the index keeps."""
+    once: dict[Any, Any] = {}  # building an index is one scan of the pages
     for _key, fpath in locator.iter_pages():
-        parsed = EntityIndex.read_page_record(fpath, reader=reader, keys=EntityIndex._INDEX_KEYS)
+        with scan_checks(once):
+            parsed = EntityIndex.read_page_record(
+                fpath, reader=reader, keys=EntityIndex._INDEX_KEYS
+            )
         if parsed is None:
             continue
         yield fpath, parsed[0]
