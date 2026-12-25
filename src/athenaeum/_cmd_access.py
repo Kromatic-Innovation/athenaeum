@@ -109,6 +109,11 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
             f"chain {result.chain}: the retained chain begins at seq {result.start_seq + 1} "
             f"(after {result.start_hash})"
         )
+        if not args.archived:
+            print(
+                f"chain {result.chain}: {result.archived} archived segment(s) present; "
+                "their rows are not checked here, run --archived"
+            )
     if result.unsealed >= 2:
         print(
             f"chain {result.chain}: UNSEALED: sealed through seq {result.sealed}; "

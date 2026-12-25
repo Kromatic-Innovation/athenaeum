@@ -8,10 +8,12 @@ record, no manifest and no segments.
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import logging
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -114,6 +116,12 @@ SMALL = ledger_bounds.Bounds(max_bytes=16_000, max_age_days=0)
 def _segmented(cache: Path, rows: int, bounds: ledger_bounds.Bounds) -> None:
     for _ in range(rows):
         _row(cache, bounds)
+
+
+def _tiny_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every configured install archives at once (the settings have floors)."""
+    tiny = ledger_bounds.Bounds(max_bytes=1, max_age_days=0)
+    monkeypatch.setattr(ledger_bounds.Bounds, "from_config", classmethod(lambda cls, c: tiny))
 
 
 def _closed(cache: Path) -> list[dict[str, Any]]:
@@ -550,7 +558,7 @@ def test_an_altered_or_missing_archive_fails_its_own_check(
     assert not verify_archives(cache_dir=cache).ok
     packed.unlink()
     assert "is not there" in verify_archives(cache_dir=cache).problem
-    assert verify_chain(cache_dir=cache).ok  # the live chain is judged on its own
+    assert "is not there" in verify_chain(cache_dir=cache).problem
 
 
 @pytest.mark.parametrize("step", ["compress_to", "append_line", "put", "remove"])
@@ -649,7 +657,9 @@ def test_doctor_reports_each_ledgers_size_and_bound(tmp_path: Path, cache: Path)
     assert f"decision log {live} bytes live" in result.detail
     assert "audit ledger" in result.detail and "268435456 bytes and 90 days" in result.detail
     assert "archives the oldest segment" in result.detail
-    over = doctor.check_access_ledgers(cache, _config({"max_bytes": 1}))
+    with (cache / "access-audit.jsonl").open("a") as fh:
+        fh.write(" " * 1024 * 1024)
+    over = doctor.check_access_ledgers(cache, _config({"max_bytes": 1024 * 1024}))
     assert over.status == "warn"
 
 
@@ -689,7 +699,8 @@ def test_writing_counts_never_compresses(
     tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _rotating(monkeypatch, 1)
-    store = _store(tmp_path, cache, _config({"max_bytes": 1}))
+    _tiny_bounds(monkeypatch)
+    store = _store(tmp_path, cache, _config())
     for _ in range(3):
         store._gate(RequestContext.system("hook"), "read", ["vault"])
     packed: list[int] = []
@@ -706,7 +717,8 @@ def test_the_timer_archives_what_writing_counts_left(
 ) -> None:
     _rotating(monkeypatch, 1)
     monkeypatch.setattr(ledger_bounds, "FLUSH_SECONDS", 0.05)
-    store = _store(tmp_path, cache, _config({"max_bytes": 1}))
+    _tiny_bounds(monkeypatch)
+    store = _store(tmp_path, cache, _config())
     for _ in range(2):
         store._gate(CLI, "read", ["vault"])
         ledger_bounds.flush()
@@ -771,8 +783,9 @@ def test_a_forged_archive_row_does_not_hide_a_removed_segment(
         prev=audit_mod._hash(last),
         ts=last["ts"],
         channel="cli",
-        resource="access-log:archive",
+        resource=f"access-log:archive/drop/{gone['name']}/-",
         reason_ref=f"through:{gone['last_seq']}/hash:{gone['last_hash']}",
+        store_id=audit_mod._list_digest(manifest["archives"]),
     )
     log.active().append_line(audit_mod._canonical(forged) + "\n")  # head untouched
     found = verify_chain(cache_dir=cache)
@@ -803,3 +816,408 @@ def test_the_head_records_start_survives_appends_and_a_reseal(
     assert reseal_chain(cache_dir=cache, apply=True).applied
     assert json.loads(head.read_text())["start"] == start
     assert verify_chain(cache_dir=cache).ok
+
+
+# -- review of be151c57 -----------------------------------------------------
+
+
+def _head_path(cache: Path) -> Path:
+    return cache / "access-decisions" / "main.head.json"
+
+
+def _manifest_path(cache: Path) -> Path:
+    return cache / "access-decisions" / "main.manifest.json"
+
+
+def _archiving(mode: str = "archive") -> ledger_bounds.Bounds:
+    return ledger_bounds.Bounds(max_bytes=6000, max_age_days=0, at_limit=mode)
+
+
+def _archived_chain(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, mode: str = "archive"
+) -> ledger_bounds.Segments:
+    _rotating(monkeypatch)
+    _segmented(cache, 40, _archiving(mode))
+    log = ledger_bounds.Segments(cache, "main")
+    assert log.manifest()["archives"] and verify_chain(cache_dir=cache).ok
+    return log
+
+
+@pytest.mark.parametrize("forge", ["start", "start+drop-entry", "start+drop-entry+head"])
+@pytest.mark.parametrize("mode", ["archive", "drop"])
+def test_appends_never_launder_a_forged_manifest_start(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, mode: str, forge: str
+) -> None:
+    log = _archived_chain(cache, monkeypatch, mode)
+    manifest = log.manifest()
+    victim = manifest["segments"].pop(0)
+    manifest["start"] = [victim["last_seq"], victim["last_hash"]]
+    if "drop-entry" in forge:
+        manifest["archives"].append({**victim, "mode": "drop"})
+    log.save(manifest)
+    log.segment(victim["name"]).path.unlink()
+    if forge.endswith("head"):
+        head = json.loads(_head_path(cache).read_text())
+        head["start"] = manifest["start"]
+        _head_path(cache).write_text(json.dumps(head))
+    assert not verify_chain(cache_dir=cache).ok
+    for _ in range(40):
+        _row(cache, _archiving(mode))
+    assert not verify_chain(cache_dir=cache).ok
+    assert log.manifest()["start"] == manifest["start"]  # nothing further was removed
+
+
+def test_an_append_that_loses_the_head_start_leaves_verify_failing(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _archived_chain(cache, monkeypatch)
+    head = json.loads(_head_path(cache).read_text())
+    del head["start"]  # what a release without segments writes on its next append
+    _head_path(cache).write_text(json.dumps(head))
+    for _ in range(30):
+        _row(cache, _archiving())
+    assert not verify_chain(cache_dir=cache).ok
+
+
+@pytest.mark.parametrize("edit", ["flip", "flip-all", "collapse", "empty"])
+def test_an_archive_cannot_be_disowned_by_editing_the_manifest(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    log = _archived_chain(cache, monkeypatch)
+    manifest = log.manifest()
+    if edit == "flip":
+        manifest["archives"][0]["mode"] = "drop"
+        log.archive(manifest["archives"][0]["name"]).path.unlink()
+    else:
+        for entry in manifest["archives"]:
+            log.archive(entry["name"]).path.unlink()
+        if edit == "flip-all":
+            for entry in manifest["archives"]:
+                entry["mode"] = "drop"
+        elif edit == "empty":
+            manifest["archives"] = []
+        else:
+            seq, digest = manifest["start"]
+            manifest["archives"] = [
+                {
+                    "name": "main.000000000001",
+                    "first_seq": 1,
+                    "start_hash": "0" * 64,
+                    "last_seq": seq,
+                    "last_hash": digest,
+                    "mode": "drop",
+                }
+            ]
+    log.save(manifest)
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and "archive list" in result.problem
+
+
+@pytest.mark.parametrize("damage", ["missing", "altered"])
+def test_plain_verify_fails_for_an_archive_the_chain_records(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], damage: str
+) -> None:
+    log = _archived_chain(cache, monkeypatch)
+    assert main(["access", "log", "verify", "--cache-dir", str(cache)]) == 0
+    count = len(log.manifest()["archives"])
+    assert f"{count} archived segment(s) present" in capsys.readouterr().out
+    packed = log.archive(log.manifest()["archives"][0]["name"]).path
+    if damage == "missing":
+        packed.unlink()
+    else:
+        packed.write_bytes(gzip.compress(b"{}\n"))
+    assert main(["access", "log", "verify", "--cache-dir", str(cache)]) == 1
+
+
+def _rewrite_archives(cache: Path, log: ledger_bounds.Segments, change: Any) -> None:
+    manifest = log.manifest()
+    change(manifest["archives"])
+    log.save(manifest)
+
+
+def test_the_archives_must_reach_the_start_of_the_live_chain(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = _archived_chain(cache, monkeypatch)
+    _rewrite_archives(cache, log, lambda archives: archives.pop())
+    assert "do not reach" in verify_archives(cache_dir=cache).problem
+
+
+def test_each_archive_must_follow_the_one_before(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = _archived_chain(cache, monkeypatch)
+    assert len(log.manifest()["archives"]) >= 3
+    _rewrite_archives(cache, log, lambda archives: archives.pop(1))
+    assert "does not follow" in verify_archives(cache_dir=cache).problem
+
+
+def test_a_failed_archive_check_is_the_cli_exit_code(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _archived_chain(cache, monkeypatch)
+    failed = audit_mod.ArchiveVerification("main", False, problem="x")
+    monkeypatch.setattr(access, "verify_archives", lambda *a, **k: failed)
+    assert main(["access", "log", "verify", "--cache-dir", str(cache), "--archived"]) == 1
+
+
+def test_an_unsealed_chain_is_not_archived(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 16, ROTATE)
+
+    def boom(self: Any, *a: Any, **k: Any) -> str:
+        raise OSError("crash")
+
+    with monkeypatch.context() as m:
+        m.setattr(local.State, "put", boom)
+        for _ in range(2):
+            with pytest.raises(access.AuditUnwritable):
+                _row(cache, stands_unsealed=True)
+    closed = len(_closed(cache))
+    access.archive_due(cache_dir=cache, bounds=ledger_bounds.Bounds(max_bytes=1, max_age_days=0))
+    assert len(_closed(cache)) == closed
+    assert not (cache / "access-decision-archive").exists() or not list(
+        (cache / "access-decision-archive").glob("*.gz")
+    )
+
+
+def test_an_own_read_that_is_not_sensitive_writes_nothing(tmp_path: Path, cache: Path) -> None:
+    store = _store(tmp_path, cache, _config())
+    for _ in range(3):
+        store._gate(CLI, "read", [MAIN])
+    assert ledger_bounds.pending() == 0
+    ledger_bounds.flush()
+    assert _decisions(cache) == [] and _audit_rows(cache) == []
+
+
+def test_a_summary_written_late_leaves_nothing_unlogged(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _store(tmp_path, cache, _config())
+    for _ in range(6):
+        store._gate(CLI, "read", ["vault"])
+
+    def full(*a: Any, **k: Any) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(local, "_append_bytes", full)
+        ledger_bounds.flush()
+    ledger_bounds.flush()
+    assert ledger_bounds.pending() == 0
+    assert access.run_log_report(cache_dir=cache) is None
+
+
+def test_a_listing_made_for_a_request_is_not_an_own_read() -> None:
+    for outer in (
+        access.context.stdio("client"),
+        access.context.http(("iss", "bob"), "app"),
+        access.context.hook(),
+        access.context.serve(),
+    ):
+        with acting_as(outer), internal_listing() as caller:
+            assert not ledger_bounds.is_own_read(caller, "list")
+    with acting_as(access.context.cli()), internal_listing() as caller:
+        assert ledger_bounds.is_own_read(caller, "list")
+
+
+def test_reads_made_by_an_mcp_tool_call_are_rows(tmp_path: Path, cache: Path) -> None:
+    from fastmcp import Client
+
+    from athenaeum import pii
+    from athenaeum.mcp_server import create_server
+
+    config = {
+        "storage": {
+            "history": "none",
+            "adapters": {
+                "contacts": {
+                    "backend": "files",
+                    "surface_root": "excluded",
+                    "sensitive": True,
+                    "corpus_policy": dict(OFF),
+                }
+            },
+            "mapping": {"pii": "contacts"},
+        }
+    }
+    knowledge = tmp_path / "knowledge"
+    (knowledge / "wiki").mkdir(parents=True)
+    (knowledge / "raw").mkdir()
+    (knowledge / "wiki" / "alex.md").write_text(
+        "---\nuid: alex\nname: Alex Widget\ntype: person\n---\n\nNotes.\n"
+    )
+    records = pii.contacts_surface_root(knowledge, config)
+    records.mkdir(parents=True)
+    (records / "alex-contact.md").write_text(
+        "---\nuid: alex\npii: true\nemails:\n  - alex@example.org\n---\n\nData.\n"
+    )
+    with access.authorizing():
+        server = create_server(
+            store=knowledge / "raw",
+            wiki_store=knowledge / "wiki",
+            cache_dir=cache,
+            config=config,
+        )
+
+    async def go() -> None:
+        async with Client(server) as client:
+            await client.call_tool("recall", {"query": "alex@example.org"})
+
+    with acting_as(access.context.serve()):
+        asyncio.run(go())
+    assert ledger_bounds.pending() == 0
+    assert _audit_rows(cache), "the tool call read the sensitive surface"
+
+
+_HANG = """
+import os, signal, sys
+from pathlib import Path
+from athenaeum import access
+from athenaeum.request_context import RequestContext, acting_as
+from athenaeum.storage import local
+from tests.test_access_ledger_bounds_4171 import _config, _row, _store
+
+tmp, cache, where = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+store = _store(tmp, cache, _config())
+librarian = RequestContext.system("librarian")
+
+def handler(signum, frame):
+    if where == "decision":
+        access.run_log_report(cache_dir=cache)
+    else:
+        store._gate(librarian, "put", ["vault"])
+    print("handled")
+    sys.exit(124)
+
+signal.signal(signal.SIGTERM, handler)
+target = "access-decisions" if where == "decision" else "access-audit"
+real = local.Ledger.append_line if where == "decision" else local.Ledger.append
+fired = []
+
+def interrupted(self, *a, **k):
+    if target in str(self.path) and not fired:
+        fired.append(1)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return real(self, *a, **k)
+
+setattr(local.Ledger, "append_line" if where == "decision" else "append", interrupted)
+store._gate(librarian, "put", ["vault"])
+"""
+
+
+def _child(script: str, *args: str) -> subprocess.CompletedProcess[str]:
+    repo = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(repo / "src"), str(repo)])}
+    return subprocess.run(
+        [sys.executable, "-c", script, *args],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize("where", ["decision", "audit"])
+def test_a_signal_inside_an_append_does_not_deadlock_the_handler(
+    tmp_path: Path, cache: Path, where: str
+) -> None:
+    done = _child(_HANG, str(tmp_path), str(cache), where)  # a hang trips the timeout
+    assert done.returncode == 124, done.stderr
+    assert "handled" in done.stdout
+    assert verify_chain(cache_dir=cache).ok
+
+
+_TERM = """
+import os, signal, sys, time
+from pathlib import Path
+from athenaeum.request_context import RequestContext
+from athenaeum.storage import flush_on_sigterm
+from tests.test_access_ledger_bounds_4171 import _config, _store
+
+store = _store(Path(sys.argv[1]), Path(sys.argv[2]), _config())
+with flush_on_sigterm():
+    for _ in range(4):
+        store._gate(RequestContext.system("cli"), "read", ["vault"])
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(5)
+"""
+
+
+def test_a_plain_sigterm_writes_the_counts_and_still_kills(tmp_path: Path, cache: Path) -> None:
+    done = _child(_TERM, str(tmp_path), str(cache))
+    assert done.returncode == -signal.SIGTERM, done.stderr
+    assert [r["count"] for r in _audit_rows(cache)] == [4]
+
+
+def test_the_command_line_runs_with_counts_written_on_sigterm(
+    monkeypatch: pytest.MonkeyPatch, cache: Path
+) -> None:
+    seen: list[Any] = []
+
+    def look(*a: Any, **k: Any) -> int:
+        seen.append(signal.getsignal(signal.SIGTERM))
+        return 0
+
+    from athenaeum import _cmd_access
+
+    monkeypatch.setattr(_cmd_access, "cmd_access_log_verify", look)
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        assert main(["access", "log", "verify", "--cache-dir", str(cache)]) == 0
+        assert callable(seen[0])
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def test_a_half_written_archive_is_cleaned_up(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 16, ROTATE)
+    stale = cache / "access-decision-archive" / ".main.000000000001.jsonl.gz.99.dead"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_bytes(b"partial")
+    access.archive_due(cache_dir=cache, bounds=_archiving())
+    assert not stale.exists() and list(stale.parent.glob("*.gz"))
+
+
+def test_age_comes_from_the_rows_not_the_manifest(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 16, ROTATE)
+    log = ledger_bounds.Segments(cache, "main")
+    manifest = log.manifest()
+    for entry in manifest["segments"]:
+        entry["newest"] = "2000-01-01T00:00:00+00:00"
+    log.save(manifest)
+    bounds = ledger_bounds.Bounds(max_bytes=10**9, max_age_days=30, at_limit="drop")
+    access.archive_due(cache_dir=cache, bounds=bounds)
+    assert verify_chain(cache_dir=cache).start_seq == 0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"segments": [{"name": "../../x"}]},
+        {"segments": [{}]},
+        {"segments": "no"},
+        {"archives": [{"name": "main.000000000001"}]},
+        {"start": "no"},
+    ],
+)
+def test_a_malformed_manifest_is_a_clean_failure(
+    cache: Path, capsys: pytest.CaptureFixture[str], bad: dict[str, Any]
+) -> None:
+    _row(cache)
+    _manifest_path(cache).write_text(json.dumps(bad))
+    assert main(["access", "log", "verify", "--cache-dir", str(cache)]) == 1
+    assert "BROKEN" in capsys.readouterr().err
+
+
+def test_absurd_bounds_keep_the_defaults() -> None:
+    read = ledger_bounds.Bounds.from_config
+    assert read({"access_ledgers": {"max_bytes": 1, "max_age_days": 1e-9}}) == (
+        ledger_bounds.Bounds()
+    )

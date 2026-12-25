@@ -1607,10 +1607,12 @@ def _access_ledgers(config: dict[str, Any] | None) -> dict[str, Any]:
     return block if isinstance(block, dict) else {}
 
 
-def _access_ledger_number(config: dict[str, Any] | None, key: str, default: float) -> float:
+def _access_ledger_number(
+    config: dict[str, Any] | None, key: str, default: float, floor: float
+) -> float:
     value = _access_ledgers(config).get(key, default)
     valid = isinstance(value, (int, float)) and not isinstance(value, bool)
-    return value if valid and value >= 0 else default
+    return value if valid and (value == 0 or value >= floor) else default
 
 
 def resolve_access_own_reads(config: dict[str, Any] | None = None) -> str:
@@ -1632,18 +1634,18 @@ def resolve_access_max_bytes(config: dict[str, Any] | None = None) -> int:
     """The most live bytes each access ledger keeps before its oldest segment leaves.
 
     Reads ``access_ledgers.max_bytes``. ``0`` switches the size bound off; a value
-    that is not a non-negative number keeps the default.
+    that is not a number, or is under 1048576 (1 MiB), keeps the default.
     """
-    return int(_access_ledger_number(config, "max_bytes", 256 * 1024 * 1024))
+    return int(_access_ledger_number(config, "max_bytes", 256 * 1024 * 1024, 1024 * 1024))
 
 
 def resolve_access_max_age_days(config: dict[str, Any] | None = None) -> float:
     """The age past which a segment of an access ledger leaves it.
 
     Reads ``access_ledgers.max_age_days``. ``0`` switches the age bound off; a
-    value that is not a non-negative number keeps the default.
+    value that is not a number, or is under one day, keeps the default.
     """
-    return _access_ledger_number(config, "max_age_days", 90.0)
+    return _access_ledger_number(config, "max_age_days", 90.0, 1)
 
 
 def resolve_access_at_limit(config: dict[str, Any] | None = None) -> str:

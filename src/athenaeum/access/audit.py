@@ -97,7 +97,9 @@ from athenaeum.storage import (
     Segments,
     defer_archive,
     flush_counts,
+    held_lock,
     holding_ledger_lock,
+    holds_lock,
     local,
 )
 
@@ -369,7 +371,7 @@ _UNCHAINED: dict[tuple[str, str], tuple[tuple[int, str], tuple[int, str], int]] 
 #: Rows written unsealed, and decisions no row could be written for, in this process.
 _TALLY = {"unsealed": 0, "unlogged": 0}
 _REPORTED = dict(_TALLY)
-_TALLY_LOCK = threading.Lock()
+_TALLY_LOCK = threading.RLock()
 
 _BEHIND = (
     "the access decision log is unsealed: its head record is behind the newest row"
@@ -680,7 +682,13 @@ def append_decision(
     }
     rotated = False
     try:
-        with holding_ledger_lock(), local.lock("access_decision_lock", cache_dir=cache_dir):
+        with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
+            # A signal handler that interrupted an append must not write between
+            # that append's check and its row: the chain would fork.
+            if nested:
+                raise AuditUnwritable(
+                    "the access decision log is unwritable: an append was interrupted"
+                )
             (seq, prev), record, problem = _check_tail(chain, cache_dir)
             if problem is not None:
                 if problem == _NO_CHAIN and record is not None:
@@ -744,6 +752,47 @@ def _witness(seq: int, digest: str) -> str:
     return f"through:{seq}/hash:{digest}"
 
 
+def _list_digest(archives: object) -> str:
+    """The digest of a manifest's archive list: names, ends, modes and file hashes."""
+    text = json.dumps(archives, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return "archives:sha256:" + hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def _witnessed(row: Mapping[str, Any], start: tuple[int, str]) -> str | None:
+    """The archive-list digest *row* records, when it is the row for *start*."""
+    resource = row.get("resource")
+    if (
+        isinstance(resource, str)
+        and resource.startswith(_ARCHIVE_RESOURCE + "/")
+        and row.get("outcome") is None
+        and row.get("reason_ref") == _witness(*start)
+    ):
+        return str(row.get("store_id"))
+    return None
+
+
+def _start_problem(
+    manifest: Mapping[str, Any], sealed_start: tuple[int, str], recorded: str | None
+) -> str | None:
+    """Why the manifest's account of what was removed cannot be believed, or ``None``.
+
+    *recorded* is what the newest retained row for the manifest's start says. The
+    manifest is not covered by the chain, so the row and the head record must
+    both back it. A manifest behind the head record is an archive cut short.
+    """
+    seq, digest = manifest["start"]
+    if seq and recorded is None:
+        return f"the log begins at seq {seq + 1} and no row records removing what came before"
+    if seq > sealed_start[0] or (seq and seq == sealed_start[0] and digest != sealed_start[1]):
+        return (
+            "the retained chain starts past what the head record says was removed: "
+            "rows were removed without being archived"
+        )
+    if recorded != _list_digest(manifest["archives"]) if seq else manifest["archives"]:
+        return "the archive list is not the one the chain recorded"
+    return None
+
+
 def _rotate_if_due(
     chain: str,
     cache_dir: Path | str | None,
@@ -803,21 +852,29 @@ def archive_due(
     lock = local.try_lock("access_ledger_archive_lock", cache_dir=cache_dir)
     with holding_ledger_lock(), lock as mine:
         while mine and (entry := log.due_archive(bounds)) is not None:
-            if not _may_retire(log, entry, bounds):
+            made = _prepare_retire(chain, cache_dir, log, entry, bounds)
+            if made is None:
                 return
-            with local.lock("access_decision_lock", cache_dir=cache_dir):
+            with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
+                if nested:
+                    return
                 tail, record, problem = _check_tail(chain, cache_dir)
                 if problem is not None or tail != record:
                     return
+                manifest = log.manifest()
+                after = [e for e in manifest["archives"] if e["name"] != entry["name"]]
+                after.append({**made, "mode": bounds.at_limit})
                 row = _maintenance_row(
                     tail,
-                    resource=_ARCHIVE_RESOURCE,
+                    resource=f"{_ARCHIVE_RESOURCE}/{bounds.at_limit}/{entry['name']}/"
+                    f"{made.get('sha256', '-')}",
                     reason_ref=_witness(entry["last_seq"], entry["last_hash"]),
+                    store_id=_list_digest(after),
                 )
                 log.active().append_line(_canonical(row) + "\n")
                 removed = entry["last_seq"], entry["last_hash"]
                 _save_head(chain, cache_dir, row, start=removed)
-                log.retire(entry, bounds.at_limit)
+                log.retire(made, bounds.at_limit)
 
 
 def _segment_rows(
@@ -839,37 +896,78 @@ def _segment_rows(
     return rows, None if ended else seq + 1
 
 
-def _may_retire(log: Segments, entry: dict[str, Any], bounds: Bounds) -> bool:
-    """Whether *entry* still is what the chain says, so removing it hides nothing.
+def _may_advance(
+    chain: str, cache_dir: Path | str | None, log: Segments, entry: dict[str, Any]
+) -> str | None:
+    """Why *entry* must not be removed, or ``None``.
 
-    It must be the first listed segment, follow the start anchor and walk to the
-    hash recorded when it was closed. In archive mode the compressed copy is made
-    here and is what gets walked. Otherwise nothing is removed and
-    :func:`verify_chain` goes on reporting it.
+    The state must already pass :func:`verify_chain`'s rules for the start of the
+    chain, *entry* must be the first listed segment and follow that start, and the
+    head record must be at that start (or at *entry*'s end, an archive cut short).
+    Otherwise archiving would write a fresh record over a removal and hide it.
     """
-    manifest = log.manifest()
-    seq, digest = manifest["start"]
-    bad: int | None = seq + 1
-    if manifest["segments"][0] == entry and (entry["first_seq"], entry["start_hash"]) == (
-        seq + 1,
-        digest,
-    ):
+    with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
+        if nested:
+            return "an append was interrupted"
+        tail, record, broken = _check_tail(chain, cache_dir)
+        if broken is not None or tail != record:
+            return "the log is not sealed"
+        manifest = log.manifest()
+        sealed_start = _head_start(chain, cache_dir)
+        start = manifest["start"][0], manifest["start"][1]
+        recorded = None
+        if start[0]:
+            needle = _witness(*start).encode("ascii")
+            for line in log.iter_lines_reversed():
+                if needle in line and (row := _strict_row(line)) is not None:
+                    recorded = _witnessed(row, start)
+                    if recorded is not None:
+                        break
+    problem = _start_problem(manifest, sealed_start, recorded)
+    if problem is not None:
+        return problem
+    end = entry["last_seq"], entry["last_hash"]
+    if sealed_start not in (start if start[0] else (0, GENESIS), end):
+        return "the head record and the manifest disagree about what was removed"
+    follows = (entry["first_seq"], entry["start_hash"]) == (start[0] + 1, start[1])
+    if manifest["segments"][0] != entry or not follows:
+        return "a segment before the oldest one left is missing"
+    return None
+
+
+def _prepare_retire(
+    chain: str,
+    cache_dir: Path | str | None,
+    log: Segments,
+    entry: dict[str, Any],
+    bounds: Bounds,
+) -> dict[str, Any] | None:
+    """*entry* as it will be recorded, or ``None`` when removing it would hide something.
+
+    It must pass :func:`_may_advance` and walk to the hash recorded when it was
+    closed. In archive mode the compressed copy is made here, is what gets walked,
+    and its hash is recorded. Nothing is removed here.
+    """
+    why = _may_advance(chain, cache_dir, log, entry)
+    made = dict(entry)
+    if why is None:
+        seq, digest = entry["first_seq"] - 1, entry["start_hash"]
         if bounds.at_limit == "drop":
             lines = log.segment(entry["name"]).iter_lines_from(0)
         else:
             log.compress(entry)
+            made["sha256"] = log.archive(entry["name"]).digest()
             lines = log.archive(entry["name"]).iter_gzip_lines()
         _, bad = _segment_rows(lines, seq, digest, entry)
-        if bad is not None and bounds.at_limit != "drop":
+        if bad is None:
+            return made
+        why = f"it breaks at seq {bad}"
+        if bounds.at_limit != "drop":
             log.archive(entry["name"]).remove()
-    if bad is None:
-        return True
     _LOGGER.warning(
-        "access decision log not archived: it breaks at seq %d; run `athenaeum access "
-        "log verify`",
-        bad,
+        "access decision log not archived: %s; run `athenaeum access log verify`", why
     )
-    return False
+    return None
 
 
 def _archive_after_append(
@@ -994,6 +1092,8 @@ class ChainVerification:
     #: genesis until a segment has been archived or dropped.
     start_seq: int = 0
     start_hash: str = GENESIS
+    #: Compressed segments the chain records, present and unchanged.
+    archived: int = 0
 
 
 def verify_chain(
@@ -1018,32 +1118,48 @@ def verify_chain(
     # The head record, the start anchor and the extent of the rows are taken under
     # the append lock, so a concurrent append or rotation is never seen half done;
     # the walk runs outside it. The archive lock keeps the segments in place.
-    with holding_ledger_lock(), local.lock("access_ledger_archive_lock", cache_dir=cache_dir):
-        with local.lock("access_decision_lock", cache_dir=cache_dir):
-            try:
-                start_seq, start_hash = log.manifest()["start"]
-            except (OSError, ValueError):
-                return ChainVerification(
-                    chain, False, 0, GENESIS, 1, "the segment manifest cannot be read"
-                )
-            lines = log.snapshot_lines()
-            record = _record(chain, cache_dir)
-            sealed_start = _head_start(chain, cache_dir)
-        result = _walk_chain(chain, lines, record, (start_seq, start_hash), expect_head)
-    # The manifest is not covered by the chain, so the head record says how far rows
-    # have really been removed. A manifest behind it is an archive cut short.
-    if result.ok and (
-        start_seq > sealed_start[0]
-        or (start_seq == sealed_start[0] and start_seq and start_hash != sealed_start[1])
-    ):
-        return replace(
-            result,
-            ok=False,
-            bad_seq=sealed_start[0] + 1,
-            problem="the retained chain starts past what the head record says was "
-            "removed: rows were removed without being archived",
+    try:
+        with held_lock("access_ledger_archive_lock", cache_dir=cache_dir):
+            with held_lock("access_decision_lock", cache_dir=cache_dir):
+                manifest = log.manifest()
+                start = manifest["start"][0], manifest["start"][1]
+                lines = log.snapshot_lines()
+                record = _record(chain, cache_dir)
+                sealed_start = _head_start(chain, cache_dir)
+            found: list[str] = []
+            result = _walk_chain(chain, lines, record, start, expect_head, found)
+            if not result.ok:
+                return result
+            problem = _start_problem(manifest, sealed_start, found[-1] if found else None)
+            problem = problem or _archive_files_problem(log, manifest)
+    except Exception as exc:  # noqa: BLE001 - a verification reports, it never crashes
+        return ChainVerification(
+            chain,
+            False,
+            0,
+            GENESIS,
+            1,
+            f"the segments or their manifest cannot be read: {type(exc).__name__}: {exc}",
         )
-    return result
+    if problem is None:
+        return replace(result, archived=_kept(manifest))
+    return replace(result, ok=False, bad_seq=start[0] + 1, problem=problem)
+
+
+def _kept(manifest: Mapping[str, Any]) -> int:
+    return sum(1 for entry in manifest["archives"] if entry.get("mode") != "drop")
+
+
+def _archive_files_problem(log: Segments, manifest: Mapping[str, Any]) -> str | None:
+    """A compressed segment the chain says exists that is gone or changed."""
+    for entry in manifest["archives"]:
+        if entry.get("mode") != "drop":
+            digest = log.archive(entry["name"]).digest()
+            if digest is None:
+                return f"archive {entry['name']} is not there"
+            if digest != entry.get("sha256"):
+                return f"archive {entry['name']} is not the file that was archived"
+    return None
 
 
 def _walk_chain(
@@ -1052,13 +1168,15 @@ def _walk_chain(
     record: tuple[int, str] | None,
     start: tuple[int, str],
     expect_head: str | None,
+    witnesses: list[str],
 ) -> ChainVerification:
-    """:func:`verify_chain` over *lines* from the *start* anchor."""
+    """:func:`verify_chain` over *lines* from the *start* anchor.
+
+    Collects in *witnesses* what each row for *start* records."""
     sealed = max(record[0], 0) if record is not None else 0
     start_seq, prev = start
     last = start_seq
     at_record = start[1] if record is not None and record[0] == start_seq else GENESIS
-    witnessed = start_seq == 0
 
     def result(
         ok: bool, seq: int | None = None, why: str | None = None
@@ -1104,8 +1222,8 @@ def _walk_chain(
         last = expected
         if record is not None and last == record[0]:
             at_record = prev
-        if not witnessed and row["resource"] == _ARCHIVE_RESOURCE and row["outcome"] is None:
-            witnessed = row["reason_ref"] == _witness(*start)
+        if start_seq and (recorded := _witnessed(row, start)) is not None:
+            witnesses.append(recorded)
     if record is None:
         if last:
             return result(False, last, "the head record is missing")
@@ -1121,12 +1239,6 @@ def _walk_chain(
             max(sealed, 1),
             "the row the head record names does not match it: the log was changed",
         )
-    if not witnessed:
-        return result(
-            False,
-            start_seq + 1,
-            f"the log begins at seq {start_seq + 1} and no row records removing what came before",
-        )
     anchored = at_record if record is not None and last - sealed >= 2 else prev
     if expect_head is not None and expect_head != anchored:
         return result(False, last + 1, "head does not match the expected head")
@@ -1137,7 +1249,8 @@ def _walk_chain(
 class LogStatus:
     """The cheap answer to "can this chain be appended to, and is it sealed?".
 
-    ``state`` is ``"sealed"``, ``"unsealed"`` or ``"broken"``. At most the head record
+    ``state`` is ``"sealed"``, ``"unsealed"`` or ``"broken"``, or ``"busy"`` when
+    this thread is already inside the append lock and nothing was read. At most the head record
     and the rows after it are read, and with a saved cursor only the rows from the
     cursor on: :func:`verify_chain` walks the whole chain.
     """
@@ -1168,7 +1281,9 @@ def log_status(
             and _record(chain, cache_dir) is None
         ):
             return LogStatus("sealed")
-        with holding_ledger_lock(), local.lock("access_decision_lock", cache_dir=cache_dir):
+        if holds_lock("access_decision_lock", cache_dir=cache_dir):
+            return LogStatus("busy")
+        with held_lock("access_decision_lock", cache_dir=cache_dir):
             tail, record, problem = _check_tail(chain, cache_dir, use_cursor=use_cursor)
     except Exception as exc:  # noqa: BLE001 - a status reports, it never crashes
         return LogStatus("broken", problem=f"it cannot be read: {type(exc).__name__}")
@@ -1192,9 +1307,14 @@ def run_log_report(*, cache_dir: Path | str | None = None) -> dict[str, object] 
     """
     flush_counts()
     with _TALLY_LOCK:
-        counted = {key: _TALLY[key] - _REPORTED[key] for key in _TALLY}
+        # a count can fall: a summary that failed and was later written
+        counted = {key: max(0, _TALLY[key] - _REPORTED[key]) for key in _TALLY}
         _REPORTED.update(_TALLY)
     status = log_status(cache_dir=cache_dir)
+    if status.state == "busy":  # a signal landed inside an append: nothing to read
+        if not any(counted.values()):
+            return None
+        status = LogStatus("broken" if counted["unlogged"] else "sealed")
     state = status.state
     if state == "sealed":
         if not any(counted.values()):
@@ -1257,7 +1377,9 @@ def reseal_chain(
     if status.state == "sealed" and status.unsealed == 0:
         return Reseal(chain, True)
     try:
-        with holding_ledger_lock(), local.lock("access_decision_lock", cache_dir=cache_dir):
+        with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
+            if nested:
+                raise AuditUnwritable("the re-seal interrupted an append; run it again")
             led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
             record = _record(chain, cache_dir)
             if record is None or record[0] < 0:

@@ -107,7 +107,7 @@ _LOGGER = logging.getLogger(__name__)
 #: whether the row was written)``. Each key is warned about once and counted after
 #: that (athenaeum#4159, athenaeum#4160).
 _UNLOGGED: dict[tuple[str, str, bool], int] = {}
-_UNLOGGED_LOCK = threading.Lock()
+_UNLOGGED_LOCK = threading.RLock()
 
 
 def _warn_unlogged(cache_dir: Path | str | None, exc: AuditUnwritable) -> None:
@@ -134,6 +134,13 @@ def _warn_unlogged(cache_dir: Path | str | None, exc: AuditUnwritable) -> None:
             "reported at exit.",
             exc,
         )
+
+
+def _forget_unlogged(cache_dir: Path | str | None) -> None:
+    """Drop the exit report for decisions not logged: a later summary recorded them."""
+    with _UNLOGGED_LOCK:
+        for key in [k for k in _UNLOGGED if k[0] == str(cache_dir) and not k[2]]:
+            del _UNLOGGED[key]
 
 
 def _report_unlogged() -> None:
@@ -873,12 +880,17 @@ class AccessAuthorizer:
                 )
             except AuditUnsealed as exc:  # the row is on disk
                 _warn_unlogged(cache_root, exc)
+                note_unlogged(-noted)
             except AuditUnwritable as exc:
                 # append_decision tallied one; the tally is of reads, each once
                 note_unlogged(count - noted - 1)
                 noted = count
                 _warn_unlogged(cache_root, exc)
                 raise
+            else:
+                if noted:  # recorded after all
+                    note_unlogged(-noted)
+                    _forget_unlogged(cache_root)
             noted = 0
 
         key = tuple(str(fields[name]) for name in sorted(fields))

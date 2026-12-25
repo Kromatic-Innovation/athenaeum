@@ -100,7 +100,7 @@ archive) or ``drop`` (delete it). Any other value means ``archive``.
 The age past which a segment of an access ledger leaves it.
 
 Reads ``access_ledgers.max_age_days``. ``0`` switches the age bound off; a
-value that is not a non-negative number keeps the default.
+value that is not a number, or is under one day, keeps the default.
 
 ### `resolve_access_max_bytes`
 
@@ -113,7 +113,7 @@ value that is not a non-negative number keeps the default.
 The most live bytes each access ledger keeps before its oldest segment leaves.
 
 Reads ``access_ledgers.max_bytes``. ``0`` switches the size bound off; a value
-that is not a non-negative number keeps the default.
+that is not a number, or is under 1048576 (1 MiB), keeps the default.
 
 ### `resolve_access_own_reads`
 

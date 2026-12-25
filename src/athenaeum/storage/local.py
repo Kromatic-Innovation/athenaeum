@@ -1783,7 +1783,10 @@ class Ledger:
         fd = _open_checked(tmp, flags, _file_mode(dest._k.private), guard=_guard_label(dest._k))
         try:
             with os.fdopen(fd, "wb") as raw, self._path.open("rb") as src:
-                with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as packed:
+                # level 6: a large first archive is compressed by the appending process
+                with gzip.GzipFile(
+                    fileobj=raw, mode="wb", compresslevel=6, mtime=0
+                ) as packed:
                     shutil.copyfileobj(src, packed)
                 raw.flush()
                 os.fsync(raw.fileno())
@@ -1791,6 +1794,27 @@ class Ledger:
         except BaseException:
             tmp.unlink(missing_ok=True)
             raise
+
+    def digest(self) -> str | None:
+        """The SHA-256 of the file's bytes, ``None`` when it is not there."""
+        digest = hashlib.sha256()
+        try:
+            with self._path.open("rb") as fh:
+                for block in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(block)
+        except FileNotFoundError:
+            return None
+        return digest.hexdigest()
+
+    def remove_stale_temps(self) -> None:
+        """Delete half-written compressed files beside this one.
+
+        Call only while holding the lock that every compressor of this directory
+        holds, so none is being written.
+        """
+        _guard(self._k, self._path)
+        for tmp in self._path.parent.glob(".*.gz.*"):
+            tmp.unlink(missing_ok=True)
 
     def iter_gzip_lines(self) -> Iterator[bytes]:
         """Raw lines of a compressed ledger, oldest first, without their newline."""

@@ -29,6 +29,8 @@ import atexit
 import json
 import logging
 import os
+import re
+import signal
 import threading
 from collections.abc import Callable, Hashable, Iterator
 from contextlib import contextmanager
@@ -76,6 +78,7 @@ FLUSH_BUDGET = 10_000
 _ARCHIVE_CHECK_SECONDS = 3600.0
 
 _GENESIS = "0" * 64
+_SEGMENT_NAME = re.compile(r"(?:[a-z0-9][a-z0-9_-]{0,63}\.)?[0-9]{12,}")
 
 
 def is_own_read(caller: RequestContext, op: str) -> bool:
@@ -123,7 +126,8 @@ _FAILED: set[Hashable] = set()
 #: Ledgers checked for writability since the last flush.
 _PROBED: set[Hashable] = set()
 _TOTAL = 0
-_MUTEX = threading.Lock()
+#: Re-entrant: a signal handler may count a read while this thread counts one.
+_MUTEX = threading.RLock()
 _FLUSHING = threading.Lock()
 _TIMER: threading.Timer | None = None
 _LOCAL = threading.local()
@@ -141,6 +145,63 @@ def busy() -> Iterator[None]:
         yield
     finally:
         _LOCAL.depth -= 1
+
+
+@contextmanager
+def held(name: str, *, cache_dir: Path | str | None = None) -> Iterator[bool]:
+    """The ``flock`` kind *name*, safe to ask for again from the same thread.
+
+    Yields True, having taken nothing, when this thread already holds it: that is
+    a signal handler that interrupted the holder, and waiting would never end. The
+    caller decides what is safe to do without the lock.
+    """
+    key = name, str(local.cache_root(cache_dir))
+    owned: set[tuple[str, str]] = _LOCAL.__dict__.setdefault("locks", set())
+    with busy():
+        if key in owned:
+            yield True
+            return
+        owned.add(key)  # before the wait, so an interrupted wait is seen too
+        try:
+            with local.lock(name, cache_dir=cache_dir):
+                yield False
+        finally:
+            owned.discard(key)
+
+
+def holds(name: str, *, cache_dir: Path | str | None = None) -> bool:
+    """Whether this thread holds (or is waiting for) the lock kind *name*."""
+    return (name, str(local.cache_root(cache_dir))) in _LOCAL.__dict__.get("locks", ())
+
+
+@contextmanager
+def flush_on_sigterm() -> Iterator[None]:
+    """Write pending counts before a plain ``SIGTERM`` ends the process.
+
+    Only where nothing else handles the signal. The process then dies of
+    ``SIGTERM`` as it would have. A signal that lands while this thread holds a
+    ledger lock writes nothing (:func:`flush` declines).
+    """
+
+    def handle(signum: int, _frame: Any) -> None:
+        try:
+            flush()
+        finally:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+
+    installed = False
+    if (
+        threading.current_thread() is threading.main_thread()
+        and signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+    ):
+        signal.signal(signal.SIGTERM, handle)
+        installed = True
+    try:
+        yield
+    finally:
+        if installed and signal.getsignal(signal.SIGTERM) is handle:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
 def countable(ledger_id: Hashable, probe: Callable[[], bool] | None = None) -> bool:
@@ -274,7 +335,7 @@ def _reset() -> None:
         _TIMER.cancel()
     _TIMER = None
     _TOTAL = 0
-    _MUTEX = threading.Lock()
+    _MUTEX = threading.RLock()
     _FLUSHING = threading.Lock()
     _PENDING.clear()
     _DEFERRED.clear()
@@ -391,7 +452,36 @@ class Segments:
         value = stored.value if stored is not None else {}
         if not isinstance(value, dict):
             raise ValueError("the access ledger manifest is not a mapping")
-        return {"segments": [], "archives": [], "start": [0, _GENESIS], "next": 1, **value}
+        value = {"segments": [], "archives": [], "start": [0, _GENESIS], "next": 1, **value}
+        start = value["start"]
+        if not (
+            isinstance(start, list)
+            and len(start) == 2
+            and isinstance(start[0], int)
+            and isinstance(start[1], str)
+            and isinstance(value["next"], int)
+        ):
+            raise ValueError("the access ledger manifest has a malformed start anchor")
+        for kind in ("segments", "archives"):
+            if not isinstance(value[kind], list) or not all(
+                self._well_formed(entry) for entry in value[kind]
+            ):
+                raise ValueError(f"the access ledger manifest has a malformed {kind} entry")
+        return value
+
+    def _well_formed(self, entry: object) -> bool:
+        if not isinstance(entry, dict):
+            return False
+        name = entry.get("name")
+        if not isinstance(name, str) or not _SEGMENT_NAME.fullmatch(name):
+            return False
+        if self.chain is None:
+            return True
+        numbers = entry.get("first_seq"), entry.get("last_seq")
+        hashes = entry.get("start_hash"), entry.get("last_hash")
+        return all(isinstance(n, int) for n in numbers) and all(
+            isinstance(h, str) for h in hashes
+        )
 
     def save(self, manifest: dict[str, Any]) -> None:
         self._state().put(manifest, expect=local.ANY)
@@ -510,6 +600,11 @@ class Segments:
         self.active().move_to(self.segment(entry["name"]))
         _FIRST_TS.pop(self.id, None)
 
+    def _newest(self, ledger: local.Ledger) -> object:
+        """The time of a closed segment's last row, read from the row itself."""
+        field = "at" if self.chain is None else "ts"
+        return next(ledger.iter_reversed(), {}).get(field)
+
     def due_archive(self, bounds: Bounds) -> dict[str, Any] | None:
         """The oldest segment's entry when a bound says it must leave, else ``None``."""
         closed = self.closed()
@@ -518,7 +613,9 @@ class Segments:
         entry = closed[0][0]
         if bounds.max_bytes and self.live_bytes() > bounds.max_bytes:
             return entry
-        return entry if _older(entry.get("newest"), bounds.max_age_days) else None
+        if not bounds.max_age_days:
+            return None
+        return entry if _older(self._newest(closed[0][1]), bounds.max_age_days) else None
 
     def check_due(self, *, rotated: bool, clock: float) -> bool:
         """Whether this process should look for a segment to archive now."""
@@ -530,6 +627,7 @@ class Segments:
 
     def compress(self, entry: dict[str, Any]) -> None:
         """Write *entry*'s segment, compressed, to the archive. The segment stays."""
+        self.archive(entry["name"]).remove_stale_temps()
         self.segment(entry["name"]).compress_to(self.archive(entry["name"]))
 
     def retire(self, entry: dict[str, Any], mode: str) -> None:
@@ -568,14 +666,16 @@ def append_audit(
     """
     log = Segments(cache_dir)
     rotated = False
-    with busy(), local.lock("access_audit_lock", cache_dir=cache_dir):
+    with held("access_audit_lock", cache_dir=cache_dir) as nested:
+        if nested:  # a signal handler inside an append: one O_APPEND row, nothing else
+            log.active().append(record)
+            return
         # Closed before the new row goes in, so a segment's age is its last row's.
         if bounds is not None:
             try:
                 if log.due_rotation(bounds, "at"):
                     number = log.manifest()["next"]
-                    newest = next(log.active().iter_reversed(), {}).get("at")
-                    log.rotate({"name": log.name(number), "newest": newest})
+                    log.rotate({"name": log.name(number)})
                     rotated = True
             except Exception as exc:  # noqa: BLE001 - the row is appended whatever happens
                 _LOGGER.warning("access audit ledger not rotated: %s", type(exc).__name__)
@@ -601,5 +701,7 @@ def archive_due_audit(*, cache_dir: Path | str | None = None, bounds: Bounds) ->
         while mine and (entry := log.due_archive(bounds)) is not None:
             if bounds.at_limit != "drop":
                 log.compress(entry)
-            with local.lock("access_audit_lock", cache_dir=cache_dir):
+            with held("access_audit_lock", cache_dir=cache_dir) as nested:
+                if nested:
+                    return
                 log.retire(entry, bounds.at_limit)
