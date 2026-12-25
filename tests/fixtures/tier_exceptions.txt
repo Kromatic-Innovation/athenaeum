@@ -45,7 +45,6 @@ wiki_dedupe -> decisions
 authority -> storage
 compiled_exempt -> storage
 measurement_docs -> storage
-merge_type_gate -> storage.authz
 merge_type_gate -> storage.wiki_dir
 never_ingest -> storage
 off_corpus -> search

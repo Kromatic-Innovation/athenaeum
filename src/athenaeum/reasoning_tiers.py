@@ -158,6 +158,7 @@ from athenaeum.clock import now_iso
 from athenaeum.config import (
     DEFAULT_CLASSIFY_MODEL,
     DEFAULT_REASONING_T2_MODEL,
+    resolve_authority_manifest_path,
     resolve_model,
     resolve_reasoning_tier_auditing_enabled,
     resolve_reasoning_tier_t2_auto_apply_enabled,
@@ -545,7 +546,7 @@ def _build_log_record_fields(
 def _build_log_record(
     decision: ReasoningTierDecision, *, ts: datetime | None = None
 ) -> dict[str, Any]:
-    return _build_log_record_fields(
+    record = _build_log_record_fields(
         tier=decision.tier,
         verdict=decision.verdict,
         reason=decision.reason,
@@ -554,6 +555,9 @@ def _build_log_record(
         proposal_id=decision.proposal_id,
         ts=ts,
     )
+    if decision.tier == T1_TIER_NAME:
+        record["screen_version"] = T1_SCREEN_VERSION
+    return record
 
 
 #: How many decision-log writes this process refused because no open store owned them
@@ -658,6 +662,11 @@ def read_reasoning_tier_decisions(
 # ---------------------------------------------------------------------------
 
 T1_TIER_NAME = "T1"
+
+#: The rules a T1 reject was made under (athenaeum#4193). A logged reject binds
+#: only while this is unchanged: bump it with any change to the T1 prompt, its
+#: reject vocabulary or how the screen decides. Rows without one are older.
+T1_SCREEN_VERSION = 2
 
 T1_SYSTEM_PROMPT = """You are a cheap, fast pre-screener for a memory-merge proposal queue.
 
@@ -824,6 +833,17 @@ class T1VerdictResponse(BaseModel):
         if self.verdict == "reject" and self.same_entity is None:
             raise ValueError("same_entity is required when verdict is 'reject'")
         return self
+
+
+def answers_current_screen(row: dict[str, Any]) -> bool:
+    """Whether a logged row is an answer under the current rules (athenaeum#4193).
+
+    A reply that could not be read is logged as a pass-up, and is not one.
+    """
+    reason = str(row.get("reason", ""))
+    return row.get("screen_version") == T1_SCREEN_VERSION and not reason.startswith(
+        ("T1 response unparseable", "T1 response failed schema")
+    )
 
 
 def _parse_t1_response(
@@ -1774,6 +1794,8 @@ def run_reasoning_pipeline(
 def load_authority_manifest_for_pipeline(
     store: storage.StorageFacade,
     manifest_path: Path | None = None,
+    *,
+    config: dict[str, Any] | None = None,
 ) -> AuthorityManifest:
     """Convenience loader so a caller doesn't have to import :mod:`athenaeum.authority`.
 
@@ -1784,8 +1806,10 @@ def load_authority_manifest_for_pipeline(
     """
     if manifest_path:
         return load_authority_manifest(manifest_path)
+    # athenaeum#4193: the configured path (env, then *config*), as the librarian
+    # resolves it.
     knowledge_dir = store.directory()
-    return load_authority_manifest(knowledge_dir / "authority-manifest.yaml")
+    return load_authority_manifest(resolve_authority_manifest_path(knowledge_dir, config))
 
 
 __all__ = [

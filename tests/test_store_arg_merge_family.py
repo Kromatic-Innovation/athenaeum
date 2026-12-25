@@ -23,6 +23,7 @@ from athenaeum.cluster_comparator import run_cluster_comparator
 from athenaeum.models import AutoMemoryFile
 from athenaeum.storage import dir_view, resolve_store_arg
 from athenaeum.storage.runlock import RunLock
+from tests.store_support import queue_store
 from tests.test_cluster_comparator_no_batching import _fake_client
 
 
@@ -178,7 +179,7 @@ def test_pending_merges_rewrite_and_resolve(store: Any, wiki: Path) -> None:
     a = _write(wiki / "a.md", "---\nname: A\ntype: concept\n---\na\n")
     b = _write(wiki / "b.md", "---\nname: B\ntype: concept\n---\nb\n")
     pm.write_pending_merge(
-        merges,
+        merges, store=queue_store(merges),
         merge_target_name="ab",
         sources=[str(a), str(b)],
         rationale="r",

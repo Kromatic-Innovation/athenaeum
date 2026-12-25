@@ -2497,6 +2497,86 @@ def check_access_ledgers(cache_dir: Path, config: dict[str, Any] | None) -> Chec
     return CheckResult("access_ledgers", "warn" if over or stuck else "ok", detail)
 
 
+def _checks_without_store(
+    reason: str,
+    config: dict | None,
+    *,
+    fix: str = "fix the storage settings in athenaeum.yaml (or the knowledge root)",
+    cache_dir: Path | None,
+    claude_config_dir: Path | None,
+    home: Path | None,
+    cli_parser: Callable[[], Any] | None,
+) -> list[CheckResult]:
+    """What can still be checked when the knowledge store cannot be opened (athenaeum#3919).
+
+    The first row is the failure itself. The rest read the install, and *config* when
+    the settings themselves could be read (``None`` otherwise).
+    """
+    from athenaeum.config import resolve_cache_dir
+
+    resolved_cache_dir = local.probe(resolve_cache_dir(cache_dir)).resolved
+    resolved_claude_dir = local.probe(
+        (claude_config_dir or default_claude_config_dir()).expanduser()
+    ).resolved
+    mcp_result = check_mcp_registered(resolved_claude_dir, home=home)
+    return [
+        CheckResult(
+            "knowledge_store",
+            "fail",
+            f"the knowledge store could not be opened, so its checks were skipped: {reason}",
+            fix=f"{fix}, then run `athenaeum doctor` again",
+        ),
+        check_package_version(),
+        check_interpreter_version(),
+        mcp_result,
+        check_mcp_packages(mcp_result),
+        check_hooks_present(resolved_claude_dir),
+        check_index_rebuild(resolved_cache_dir),
+        check_vector_health(resolved_cache_dir),
+        check_last_compile(resolved_cache_dir),
+        check_ingest_set_aside(resolved_cache_dir),
+        check_schedule_state(home=home),
+        check_interval_schedule_state(home=home),
+        check_service_unit_flags(home=home, cli_parser=cli_parser),
+        check_page_dedup(),
+        check_access_log(resolved_cache_dir),
+        check_access_ledgers(resolved_cache_dir, config),
+    ] + (
+        []
+        if config is None
+        else [
+            check_key_mode(config, resolved_cache_dir),
+            check_search_index(resolved_cache_dir, config),
+            check_witness_package(config, resolved_cache_dir),
+            check_witness_hook_errors(config, resolved_cache_dir),
+            check_removed_config_keys(config),
+            check_spend_limits(config),
+            check_placement_conflicts(config),
+            check_unmarked_vault_locations(config),
+        ]
+    )
+
+
+def _refusable(name: str, check: Callable[[], CheckResult]) -> CheckResult:
+    """*check*'s row, or a failed one when the store refuses the read it needs.
+
+    The store is opened from its settings (athenaeum#3919), so a settings problem that
+    refuses page reads shows here instead of ending the report.
+    """
+    from athenaeum.storage import AccessDenied
+
+    try:
+        return check()
+    except AccessDenied as exc:
+        return CheckResult(
+            name,
+            "fail",
+            f"the knowledge store refused this check: {exc}",
+            fix="fix the access or storage settings in athenaeum.yaml, then run "
+            "`athenaeum doctor` again",
+        )
+
+
 def run_checks(
     store: StorageFacade,
     *,
@@ -2546,22 +2626,22 @@ def run_checks(
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),
-        check_access_operator(store, config),
-        check_page_relations(store),
-        check_merge_rejected_with_targets(store),
+        _refusable("access_operator", lambda: check_access_operator(store, config)),
+        _refusable("page_relations", lambda: check_page_relations(store)),
+        _refusable("merge_rejected_with_targets", lambda: check_merge_rejected_with_targets(store)),
         check_removed_config_keys(config),
         check_page_dedup(),
         check_spend_limits(config),
         check_placement_conflicts(config),
         check_unmarked_vault_locations(config),
-        check_undeclared_vault_data(config, store),
-        check_storage_history(config, store),
-        check_intake_roots(config, store, resolved_cache_dir),
-        check_multi_target_divergence(config, store),
-        check_raw_values_in_history(config, store),
-        check_quarantined_journals(store),
-        check_deferred_journals(store),
-        check_storage_layout(store, resolved_cache_dir),
+        _refusable("undeclared_vault_data", lambda: check_undeclared_vault_data(config, store)),
+        _refusable("storage_history", lambda: check_storage_history(config, store)),
+        _refusable("intake_roots", lambda: check_intake_roots(config, store, resolved_cache_dir)),
+        _refusable("multi_target_divergence", lambda: check_multi_target_divergence(config, store)),
+        _refusable("raw_values_in_history", lambda: check_raw_values_in_history(config, store)),
+        _refusable("quarantined_journals", lambda: check_quarantined_journals(store)),
+        _refusable("deferred_journals", lambda: check_deferred_journals(store)),
+        _refusable("storage_layout", lambda: check_storage_layout(store, resolved_cache_dir)),
         check_access_log(resolved_cache_dir),
         check_access_ledgers(resolved_cache_dir, config),
     ]
