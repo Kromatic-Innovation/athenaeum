@@ -68,6 +68,38 @@ _FAILING = {
     ),
 }
 
+#: The description each failing reply is queued with: its first line, then the
+#: quote lines it gave, then the note.
+_UNVERIFIED_NOTE = (
+    "(Unverified: the model did not quote a passage from both the page and the new observation.)"
+)
+_CUT = 'Page says: "Release branches are cut weekly."'
+_NEVER = 'Observation says: "Release branches are never cut."'
+_QUEUED_AS = {
+    "no-quotes": ["The release cadence is disputed."],
+    "page-quote-only": ["Disputed.", _CUT],
+    "new-quote-only": ["Disputed.", _NEVER],
+    "page-quote-invented": ["Disputed.", 'Page says: "Releases are daily."', _NEVER],
+    "new-quote-invented": ["Disputed.", _CUT, 'Observation says: "Releases are daily."'],
+    "both-from-the-page": ["Disputed.", _CUT, 'Observation says: "Every commit is signed."'],
+    "empty-quotes": ["Disputed."],
+    "swapped": [
+        "Disputed.",
+        'Page says: "Release branches are never cut."',
+        'Observation says: "Release branches are cut weekly."',
+    ],
+    "markup-only": ["Disputed.", 'Page says: "** __"', _NEVER],
+    "single-letters": ["Disputed.", 'Page says: "e"', 'Observation says: "a"'],
+    "punctuation": ["Disputed.", 'Page says: "."', 'Observation says: "a"'],
+    "short-part-of-a-line": ["Disputed.", 'Page says: "Release"', 'Observation says: "never cut"'],
+    "broken-words": ["Disputed.", 'Page says: "elease branches are cu"', _NEVER],
+    "one-invented-line": [
+        "Disputed.",
+        'Page says: "Release branches are cut weekly. / Releases are daily."',
+        _NEVER,
+    ],
+}
+
 
 def _action(observations: str = _OBSERVATION) -> EntityAction:
     return EntityAction(
@@ -112,15 +144,14 @@ def test_a_quoted_conflict_is_queued_as_principled(parse: Any) -> None:
     assert usage.unverified_escalations == 0
 
 
-@pytest.mark.parametrize("text", list(_FAILING.values()), ids=list(_FAILING))
-def test_an_unquoted_conflict_is_queued_as_unverified_and_counted(parse: Any, text: str) -> None:
+@pytest.mark.parametrize("case", list(_FAILING))
+def test_an_unquoted_conflict_is_queued_as_unverified_and_counted(parse: Any, case: str) -> None:
     usage = TokenUsage()
 
-    _, escalation = parse(text, usage)
+    _, escalation = parse(_FAILING[case], usage)
 
     assert escalation.conflict_type == "principled_unverified"
-    assert "Unverified" in escalation.description
-    assert "Disputed" in escalation.description or "disputed" in escalation.description
+    assert escalation.description == "\n".join([*_QUEUED_AS[case], _UNVERIFIED_NOTE])
     assert usage.unverified_escalations == 1
 
 
@@ -266,29 +297,36 @@ def test_an_unverified_item_keeps_the_whole_observation(
     assert ("The last sentence." in pending.read_text(encoding="utf-8")) is kept_whole
 
 
+#: Each reply up to its quote lines, and the text ahead of the escalation that
+#: the queue block has to keep ("" where there is none to keep).
 _REPLIES_WITH_A_LEAD = {
-    "bold": "**ESCALATE:** Disputed.",
-    "bold-word": "**ESCALATE**: Disputed.",
-    "after-a-sentence": "These two cannot both stand.\nESCALATE: Disputed.",
-    "after-ops": '{"ops": [{"op": "append_section", "text": "Never cut."}]}\nESCALATE: Disputed.',
-    "after-no-new-claim": "ADDS_NEW_CLAIM: false\nESCALATE: Disputed.",
-    "after-no-merge": "NO_MERGE: nothing to add\nESCALATE: Disputed.",
+    "bold": ("**ESCALATE:** Disputed.", ""),
+    "bold-word": ("**ESCALATE**: Disputed.", ""),
+    "after-a-sentence": (
+        "These two cannot both stand.\nESCALATE: Disputed.",
+        "These two cannot both stand.",
+    ),
+    "after-ops": (
+        '{"ops": [{"op": "append_section", "text": "Never cut."}]}\nESCALATE: Disputed.',
+        '{"ops": [{"op": "append_section", "text": "Never cut."}]}',
+    ),
+    "after-no-new-claim": ("ADDS_NEW_CLAIM: false\nESCALATE: Disputed.", ""),
+    "after-no-merge": ("NO_MERGE: nothing to add\nESCALATE: Disputed.", "NO_MERGE: nothing to add"),
 }
 
 
-@pytest.mark.parametrize(
-    "lead", list(_REPLIES_WITH_A_LEAD.values()), ids=list(_REPLIES_WITH_A_LEAD)
-)
+@pytest.mark.parametrize("case", list(_REPLIES_WITH_A_LEAD))
 def test_an_escalation_anywhere_in_the_reply_is_queued_and_nothing_written(
-    parse: Any, lead: str
+    parse: Any, case: str
 ) -> None:
+    lead, kept = _REPLIES_WITH_A_LEAD[case]
+
     body, escalation = parse(f"{lead}\n{_PAGE_QUOTE}\n{_NEW_QUOTE}", TokenUsage())
 
     assert body is None
     assert escalation.conflict_type == "principled"
-    before = lead.partition("ESCALATE")[0].strip().rstrip("*").strip()
-    if before and before != "ADDS_NEW_CLAIM: false":
-        assert before in escalation.conflicting_claims
+    label = "Model text returned by the merge, NOT applied to the page:\n"
+    assert escalation.conflicting_claims == (label + kept if kept else "")
 
 
 def test_an_escalate_line_the_page_already_has_is_page_text() -> None:
