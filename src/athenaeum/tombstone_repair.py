@@ -29,6 +29,8 @@ from datetime import date
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import yaml
+
 from athenaeum.fold_target_repair import _rewrite_ledger_canonical_slugs
 from athenaeum.models import (
     FOLDED_INTO_FIELD,
@@ -173,6 +175,9 @@ def repair_tombstone_status(
 #: The keys a fold stacked on top of a page (athenaeum#4151). Both hold names.
 _STACKED_KEYS = ("aliases", "merge_rejected_with")
 
+#: The keys that make a block a page's own frontmatter.
+_IDENTITY_KEYS = ("uid", "type", "name")
+
 
 def _as_names(value: object) -> list[str] | None:
     """*value* of a names key as text, a single value being a list of one, or ``None``
@@ -184,57 +189,125 @@ def _as_names(value: object) -> list[str] | None:
 
 
 def _same(a: object, b: object) -> bool:
-    """Equal and of one type, so ``1`` is not ``true``."""
-    return type(a) is type(b) and a == b
+    """Equal and of one type all the way down, so ``1`` is not ``true``."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(_same, a, b))
+    return a == b
+
+
+def _rewrite_loss(node: yaml.Node, key: str = "") -> str | None:
+    """Why dumping the parsed *node* again would not give its values back, or ``None``."""
+    if isinstance(node, yaml.MappingNode):
+        keys: set[str] = set()
+        for name, value in node.value:
+            label = str(name.value) if isinstance(name, yaml.ScalarNode) else key
+            if label in keys:
+                return f"a block repeats the key {label!r}"
+            keys.add(label)
+            reason = _rewrite_loss(name, label) or _rewrite_loss(value, label)
+            if reason:
+                return reason
+    elif isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            reason = _rewrite_loss(item, key)
+            if reason:
+                return reason
+    elif (
+        isinstance(node, yaml.ScalarNode)
+        and node.style is None
+        and node.tag not in ("tag:yaml.org,2002:str", "tag:yaml.org,2002:null")
+    ):
+        # An unquoted number, boolean or date: `01234` would come back as `668`.
+        if yaml.safe_dump(yaml.safe_load(node.value)).split("\n")[0] != node.value:
+            return f"a value under {key!r} would be rewritten differently"
+    return None
+
+
+def _block_loss(text: str, body: str) -> str | None:
+    """:func:`_rewrite_loss` of the frontmatter block *text* holds above *body*."""
+    lines = text[: len(text) - len(body)].strip().split("\n")[1:-1]
+    node = yaml.compose("\n".join(lines), Loader=yaml.SafeLoader)
+    return None if node is None else _rewrite_loss(node)
+
+
+def _is_part_of_a_stack(meta: object) -> bool:
+    """Whether a block can sit under a fold's block: it names a page or holds names."""
+    return isinstance(meta, dict) and any(k in meta for k in (*_IDENTITY_KEYS, *_STACKED_KEYS))
 
 
 def _unstack(text: str) -> tuple[str | None, str]:
-    """*text* with each stacked block merged into the one below it, as
-    ``(merged, "")``, or ``(None, reason)`` when a merge could lose or invent
+    """*text* with each block a fold stacked merged into the one below it, as
+    ``(merged, "")``, or ``(None, reason)`` when a merge could lose or change
     something. Line breaks come out as LF.
 
-    Two blocks are merged when they share a key and every shared key holds equal
-    values or lists (which are unioned), or when the upper block holds only the
-    names a fold stacks and the page below has an identity (athenaeum#4151,
-    athenaeum#4198).
+    A fold's block has ``aliases`` or ``merge_rejected_with`` and no ``uid``,
+    ``type`` or ``name``; one holding other keys too must share a key with the
+    block below it. The stack ends at the first block that is not such a block,
+    or whose next block neither names a page nor holds names; everything under
+    it is body and stays as it is. Shared keys must hold equal values or lists,
+    which are unioned (athenaeum#4151, athenaeum#4198).
     """
     text = text.replace("\r\n", "\n")
     meta, body = parse_frontmatter(text)
     uppers: list[dict] = []
+    stop = "the top block is not one a fold stacked on a page"
     while has_stacked_frontmatter(text):
         if not isinstance(meta, dict) or not meta:
             return None, "a stacked block is empty or not a readable mapping"
+        if any(k in meta for k in _IDENTITY_KEYS):
+            stop = "the top block names a page itself"
+            break
+        if not any(k in meta for k in _STACKED_KEYS):
+            stop = "the top block holds no names, so it is not one a fold stacked on a page"
+            break
+        rest = body.lstrip()
+        below, below_body = parse_frontmatter(rest)
+        if not _is_part_of_a_stack(below):
+            stop = "the block below is neither a page nor a fold's block"
+            break
+        if not (set(meta) <= set(_STACKED_KEYS) or set(meta) & set(below)):
+            stop = "the top block and the block below share no key"
+            break
+        loss = _block_loss(text, body)
+        if loss:
+            return None, loss
         uppers.append(meta)
-        text = body.lstrip()
-        meta, body = parse_frontmatter(text)
-    has_identity = any(key in meta for key in ("uid", "type", "name"))
+        text, meta, body = rest, below, below_body
+    if not uppers:
+        return None, stop
+    loss = _block_loss(text, body)
+    if loss:
+        return None, loss
     merged = dict(meta)
     for upper in uppers:
-        fold_shape = has_identity and set(upper) <= set(_STACKED_KEYS)
-        if not fold_shape and not set(upper) & set(merged):
-            return None, "no key is shared between the stacked blocks"
         for key, value in upper.items():
             if key in _STACKED_KEYS:
-                below, above = _as_names(merged.get(key)), _as_names(value)
-                if below is None or above is None:
+                first, more = _as_names(merged.get(key)), _as_names(value)
+                if first is None or more is None:
                     return None, f"{key!r} holds a value that is not a name"
-                merged[key] = list(dict.fromkeys(below + above))
+                merged[key] = list(dict.fromkeys(first + more))
             elif key not in merged:
                 merged[key] = value
             else:
-                below_value = merged[key]
-                if isinstance(below_value, list) and isinstance(value, list):
-                    kept = list(below_value)
-                    for item in value:
-                        if not any(_same(item, other) for other in kept):
-                            kept.append(item)
-                    merged[key] = kept
-                elif not _same(below_value, value):
+                kept = merged[key]
+                if isinstance(kept, list) and isinstance(value, list):
+                    extra = [v for v in value if not any(_same(v, k) for k in kept)]
+                    merged[key] = kept + extra
+                elif not _same(kept, value):
                     return None, f"differing values for shared key {key!r}"
     # The parser drops the blank lines under the last block: put them back.
     head = text[: len(text) - len(body)]
     gap = head[len(head.rstrip()) :].partition("\n")[2]
-    return render_frontmatter(merged) + gap + body, ""
+    result = render_frontmatter(merged) + gap + body
+    # The union can give the page a key the block under it has: a second run
+    # must not take that block for one more stacked block.
+    if _unstack(result)[0] is not None:
+        return None, "the block under the page could be another stacked block or an example"
+    return result, ""
 
 
 def _target_key(target: str | None, uids: set[str]) -> str | None:

@@ -588,11 +588,11 @@ def test_repair_keeps_a_single_value_aliases(tmp_path: Path, upper: str, own: st
             "differing values for shared key 'subject'",
         ),
         (
-            _block("subject: 1\n") + _block("uid: aa11\nsubject: true\n"),
+            _block("aliases:\n- x\nsubject: 1\n") + _block("uid: aa11\nsubject: true\n"),
             "differing values for shared key 'subject'",
         ),
         (
-            _block("subject: ada\ntags:\n- a\n") + _block("uid: aa11\nsubject: ada\ntags: a\n"),
+            _block("aliases:\n- x\ntags:\n- a\n") + _block("uid: aa11\ntags: a\n"),
             "differing values for shared key 'tags'",
         ),
         (
@@ -601,7 +601,7 @@ def test_repair_keeps_a_single_value_aliases(tmp_path: Path, upper: str, own: st
         ),
         (
             _block("tags:\n- a\n") + _block("uid: aa11\n"),
-            "no key is shared",
+            "not one a fold stacked",
         ),
         (
             _block("- a\n") + _block("uid: aa11\n"),
@@ -630,7 +630,7 @@ def test_repair_reports_every_unresolved_page(
         (wiki / f"refused-{n:02d}.md").write_text(refused, encoding="utf-8")
 
     assert _repair(wiki) == 2
-    lines = [x for x in capsys.readouterr().err.splitlines() if "no key is shared" in x]
+    lines = [x for x in capsys.readouterr().err.splitlines() if "not one a fold stacked" in x]
     assert len(lines) == 25
 
 
@@ -647,3 +647,167 @@ def test_repair_keeps_the_body_exactly(tmp_path: Path, rest: str) -> None:
     text = (wiki / "ada-example.md").read_text(encoding="utf-8")
     assert _delimiters(text) == 2
     assert text.split("\n---\n", 1)[1] == rest
+
+
+# athenaeum#4198: a page's own block is never folded into what follows it.
+
+PAGE = "uid: aa11\ntype: note\nname: Ada Example\ntags:\n- a\n"
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        _block(PAGE) + "\n" + _block("type: note\ntags:\n- b\n") + "Body.\n",
+        _block(PAGE) + "\n" + _block("tags:\n- b\n") + "Body.\n",
+        _block(PAGE) + "\n" + _block("type: note\n") + "Body.\n",
+        _block(PAGE) + "\n" + _block("Some prose: between two rules\n") + "Body.\n",
+        _block("subject: ada\n") + "\n" + _block("subject: ada\n") + "Body.\n",
+        _block("subject: ada\naliases:\n- x\n") + "\n" + _block("subject: ada\n"),
+        _block("subject: ada\naliases:\n- x\n") + "\n" + _block("type: note\n"),
+    ],
+    ids=[
+        "example-in-body",
+        "body-block-shares-only-tags",
+        "body-block-of-only-type",
+        "prose-between-rules",
+        "no-identity-above-an-example",
+        "names-but-no-identity-above-an-example",
+        "names-but-no-identity-above-a-type-example",
+    ],
+)
+def test_repair_leaves_a_healthy_page_alone(tmp_path: Path, page: str) -> None:
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    _repair(wiki, "--apply")
+
+    assert (wiki / "ada-example.md").read_text(encoding="utf-8") == page
+
+
+@pytest.mark.parametrize(
+    "lower",
+    [PAGE, "subject: ada\naliases:\n- ada\n"],
+    ids=["lower-with-identity", "lower-with-names-only"],
+)
+def test_repair_merges_the_fold_block_and_keeps_an_example_in_the_body(
+    tmp_path: Path, lower: str
+) -> None:
+    example = "\n" + _block("type: person\ntags:\n- b\n") + "Body.\n"
+    page = _block("aliases:\n- x\n") + "\n" + _block(lower) + example
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 0
+    text = (wiki / "ada-example.md").read_text(encoding="utf-8")
+    assert text.split("\n---\n", 1)[1] == example
+    meta, _ = parse_frontmatter(text)
+    assert "x" in meta["aliases"]
+    assert meta.get("type") != "person"
+
+
+@pytest.mark.parametrize(
+    ("upper", "lower", "reason"),
+    [
+        (
+            "aliases:\n- x\nsubject: a\nsubject: b\n",
+            "uid: aa11\nsubject: b\n",
+            "repeats the key 'subject'",
+        ),
+        ("aliases:\n- x\n", "uid: aa11\nmeta:\n  k: 1\n  k: 2\n", "repeats the key 'k'"),
+        ("aliases:\n- x\n", "uid: aa11\ncode: 01234\n", "'code'"),
+        ("aliases:\n- x\n", "uid: aa11\nat: 12:30\n", "'at'"),
+        ("aliases:\n- x\n", "uid: aa11\nversion: 1.10\n", "'version'"),
+        ("aliases:\n- x\n", "uid: 0012\n", "'uid'"),
+        ("aliases:\n- 007\n", "uid: aa11\n", "'aliases'"),
+        ("aliases:\n- x\n", "uid: aa11\nseen: 2026-01-02T10:00:00Z\n", "'seen'"),
+        ("aliases:\n- x\nflags:\n- 1\n", "uid: aa11\nflags: true\n", "'flags'"),
+    ],
+    ids=[
+        "duplicate-key",
+        "duplicate-nested-key",
+        "leading-zero",
+        "sexagesimal",
+        "trailing-zero",
+        "octal-uid",
+        "octal-alias",
+        "timestamp",
+        "strict-types",
+    ],
+)
+def test_repair_refuses_rather_than_change_a_value(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], upper: str, lower: str, reason: str
+) -> None:
+    page = _block(upper) + _block(lower)
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 1
+    assert (wiki / "ada-example.md").read_text(encoding="utf-8") == page
+    assert reason in capsys.readouterr().err
+
+
+def test_repair_unions_other_lists_in_order_without_repeats(tmp_path: Path) -> None:
+    page = _block("aliases:\n- x\nsources:\n- s3\n- s1\n") + _block(
+        "uid: aa11\nsources:\n- s1\n- s2\n"
+    )
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 0
+    meta, _ = parse_frontmatter((wiki / "ada-example.md").read_text(encoding="utf-8"))
+    assert meta["sources"] == ["s1", "s2", "s3"]
+
+
+def test_repair_merges_three_stacked_blocks(tmp_path: Path) -> None:
+    page = (
+        _block("merge_rejected_with:\n- m2\n")
+        + _block("aliases:\n- b\nmerge_rejected_with: m1\n")
+        + _block("uid: aa11\nname: Ada Example\naliases:\n- a\n")
+        + "Body.\n"
+    )
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 0
+    text = (wiki / "ada-example.md").read_text(encoding="utf-8")
+    meta, body = parse_frontmatter(text)
+    assert meta["aliases"] == ["a", "b"]
+    assert meta["merge_rejected_with"] == ["m2", "m1"]
+    assert body == "Body.\n"
+    assert _delimiters(text) == 2
+
+
+def test_repair_never_leaves_a_page_a_second_run_would_merge_further(tmp_path: Path) -> None:
+    page = (
+        _block("aliases:\n- x\nsubject: ada\nmemory_class: m\n")
+        + _block("subject: ada\naliases:\n- ada\n")
+        + "\n"
+        + _block("type: person\nmemory_class: m\n")
+        + "Body.\n"
+    )
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    _repair(wiki, "--apply")
+    first = (wiki / "ada-example.md").read_text(encoding="utf-8")
+    _repair(wiki, "--apply")
+
+    assert (wiki / "ada-example.md").read_text(encoding="utf-8") == first
+    assert first.endswith(_block("type: person\nmemory_class: m\n") + "Body.\n")
+
+
+@pytest.mark.parametrize(
+    ("page", "reason"),
+    [
+        ("uid: aa11\n|type: person\n", "the top block names a page itself"),
+        ("subject: ada\n|uid: aa11\n", "the top block holds no names"),
+        ("aliases:\n- x\n|note: n\n", "the block below is neither a page nor a fold's block"),
+        ("aliases:\n- x\nsubject: a\n|uid: aa11\n", "share no key"),
+    ],
+    ids=["top-is-a-page", "top-has-no-names", "below-is-not-a-block", "no-shared-key"],
+)
+def test_repair_names_why_it_left_a_page(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], page: str, reason: str
+) -> None:
+    upper, lower = page.split("|")
+    text = _block(upper) + _block(lower)
+    _store, wiki = _setup(tmp_path, canonical=text)
+
+    _repair(wiki, "--apply")
+
+    assert (wiki / "ada-example.md").read_text(encoding="utf-8") == text
+    assert reason in capsys.readouterr().err

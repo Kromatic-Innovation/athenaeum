@@ -121,10 +121,11 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
     repair_mode.add_argument(
         "--stacked-frontmatter",
         action="store_true",
-        help="Merge a block stacked on top of a page's own frontmatter back into it: an "
-        "`aliases:` block left by folding a page with no body, or a block whose shared "
-        "keys hold equal values or lists. Every other stack is reported with its reason, "
-        "never touched, and makes the exit code non-zero. An applied rewrite "
+        help="Merge a block stacked on top of a page's own frontmatter back into it, when "
+        "it is one a fold left (it holds `aliases:` or `merge_rejected_with:` and no uid, "
+        "type or name) and no value would be lost or rewritten differently. Every other "
+        "stack is reported with its reason, never touched, and makes the exit code "
+        "non-zero. An applied rewrite "
         "re-renders the block (YAML comments dropped, quoting normalised, CRLF becomes "
         "LF) and is not committed. Not included in --all.",
     )
