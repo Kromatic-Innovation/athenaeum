@@ -799,8 +799,9 @@ both. athenaeum#4171 bounds both.
 
 ### The engine's own reads are counted
 
-On an install with no `access:` block, a **granted read by the engine itself** is
-not written as a row. The engine itself is a system caller named `cli`,
+A **granted read by the engine itself** is not written as a row: on an install
+with no `access:` block, and under one when the caller is also the local owner
+(below). The engine itself is a system caller named `cli`,
 `scheduled` or `librarian` with no request id, no client, no session and no person
 it acts for. That includes a person running the command line, because that is
 recorded as `system:cli`. A read made while serving a request is not the engine's
@@ -835,14 +836,39 @@ is kept and tried again, and reads go back to one row each.
 
 This changes when a broken `access-audit.jsonl` is noticed. A row per read made a
 sensitive read fail when its row could not be written. A counted read fails only
-when the ledger cannot be opened, checked at the first read of each window; on a
-full disk, or a ledger that becomes unwritable inside a window, reads are granted
-until the counts fail to write, and then each needs its row again. Allow and deny
-under an `access:` block are unchanged.
+when the ledger cannot be opened, checked at the first read of each window (under
+an `access:` block, before every counted read); on a full disk, and with no
+`access:` block also on a ledger that becomes unwritable inside a window, reads
+are granted until the counts fail to write, and then each needs its row again.
 
-**Under an `access:` block every read is a row**, and `own_reads` has no effect
-there. Such an install refuses a caller other than the local owner when the read's
-row cannot be written; a count would grant it.
+#### Under an `access:` block
+
+Only the **local owner's** own reads are counted: the caller must pass both tests,
+the engine's own read above and the local owner of section 12 (the command line, a
+scheduled job or the librarian, on the machine that holds the store). A read is a
+row, as before, for every other caller: every HTTP caller (the policy's
+`operator` signed in remotely included), every stdio MCP client, every hook, an
+agent acting for a person, another person or a service on any channel, and any
+read made while serving a request. So on a deployment with several people only
+the machine owner's own engine reads are summarised. Whoever runs the command
+line under the account that holds the store is that owner.
+
+A remote caller is still refused when its row cannot be written: its reads are
+never counts. The local owner keeps the answer either way (section 12), so a
+count takes no protection away. The one difference is `access-audit.jsonl` on a
+full disk: the owner's own sensitive read is granted until the counts fail to
+write, where a row per read failed at once.
+
+Two settings keep rows:
+
+- `access_ledgers.own_reads: rows`, for every read;
+- `audit_reads: true` **written** on a store, for reads of that store's location,
+  even when `own_reads: counts` is set. Left unset, the store's reads are still
+  recorded, and the owner's own are counted. `audit_reads: false` is unchanged: an
+  ordinary read is not logged, and a sensitive or vault read is logged anyway (and
+  counted when it is the owner's own).
+
+A store opened with an authorizer that does not read the policy writes rows.
 
 ### Segments, bounds and archives
 
