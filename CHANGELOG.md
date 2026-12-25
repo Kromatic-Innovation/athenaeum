@@ -233,6 +233,22 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A trigger evaluation that raises now writes its cause to stderr and exits 1,
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).
+- Two lists of the same items in different orders no longer raise a
+  contradiction question when the order carries no conflict (athenaeum#4158).
+  The comparator reads both lists from the pages, at the place the model
+  quoted, and asks the model whether either page means the order, whether both
+  order the same thing, and whether they disagree about anything else. The
+  question is dropped only on an explicit answer that shows no conflict; for a
+  numbered list that means the two orders are of different things. Numbered
+  lists under identical text, and numbers that do not count from 1, are queued
+  without asking. Flat bulleted lists are no longer dropped on their shape
+  alone, so two pages ordering the steps of one procedure differently now raise
+  the question. A dropped pair is compared again once either page changes. A
+  conflict the model does not show is asked about at most twice for the same
+  pages: a misquoted one is then queued, and one with no stated claims is set
+  aside until a page changes. A failed second call records nothing, automatic
+  supersession never acts on a dropped or unlocated conflict, and
+  `recompare --apply` records the drop instead of a contradiction.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date
