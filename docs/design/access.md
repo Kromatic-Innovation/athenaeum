@@ -822,6 +822,18 @@ operation (a long run writes one per flush):
 - the decision log: an ordinary chained row whose `reason_ref` is
   `own-reads/op:<op>/count:<n>/since:<time>`.
 
+### A scan is one decision
+
+Where a row is written, a **scan** writes one for each location and operation, not
+one for each page or record it looks at (athenaeum#4229). A scan is a look
+through many pages or records to find the ones to answer with: finding an entity
+by uid, building an index, scoring and ranking a search's candidates, listing a
+type. Each page or record that is returned is read again and has its own row, and
+a refusal is never remembered, so it has its row too. This holds for every caller,
+and also under `own_reads: rows` and `audit_reads: true`: those keep rows where
+there would be counts, one for each scan and one for each record returned, not
+one for each candidate.
+
 Recorded one by one, as before: every refusal, every write and act, every
 break-glass read, every decision carrying an advisory, and every other caller
 (`hook`, `hand-edit`, `serve`, `unattributed`, and every HTTP or MCP request).
@@ -867,7 +879,7 @@ write, where a row per read failed at once.
 
 Two settings keep rows:
 
-- `access_ledgers.own_reads: rows`, for every read;
+- `access_ledgers.own_reads: rows`, for every read (a scan is one decision, above);
 - `audit_reads: true` **written** on a store, for reads of that store's location,
   even when `own_reads: counts` is set. Left unset, the store's reads are still
   recorded, and the owner's own are counted. `audit_reads: false` is unchanged: an
