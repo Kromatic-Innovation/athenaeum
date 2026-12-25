@@ -2700,6 +2700,21 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="vector-failures",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="hook_status.py _VECTOR_FAILURES_FILENAME",
+        face="local",
+        kind="vector_failures",
+        anchor="cache",
+        path="vector-failures.json",
+        private=False,
+        owners=(
+            "hook_status.py:_VECTOR_FAILURES_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="hook-degradation-ledger",
         persistence_class="operational",
         operational_scope="machine-local",

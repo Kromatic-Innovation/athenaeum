@@ -75,7 +75,9 @@ from athenaeum.authority import is_pointer_stub
 from athenaeum.config import RECALL_HYBRID_K_DEFAULT, resolve_index_globs
 from athenaeum.hook_status import (
     MANIFEST_BUILT_AT,
+    clear_vector_failures,
     record_degradation,
+    record_unrecorded_build,
     unresolved_vector_failures,
     vector_built_at,
 )
@@ -2312,6 +2314,48 @@ def _record_vector_failure(cache_dir: Path, event: str, exc: BaseException) -> N
     )
 
 
+def _default_embedding_function() -> Any:
+    """The embedder a collection created with no explicit one uses."""
+    from chromadb.utils import embedding_functions
+
+    return embedding_functions.DefaultEmbeddingFunction()
+
+
+def _publish_manifest(
+    cache_dir: Path,
+    built_at: float | None,
+    hashes: dict[str, str],
+    extra: dict[str, Any],
+    *,
+    stats: dict[str, tuple[str, str]],
+    last_full_rehash_at: float | None,
+) -> None:
+    """Record a finished vector build (an atomic replace of the manifest).
+
+    *built_at* is ``None`` for an as-of view, which says nothing about the live
+    pages. A write that fails is reported, not raised: the index is built, and
+    raising would have every later start embed everything again.
+    """
+    stamp = {} if built_at is None else {MANIFEST_BUILT_AT: built_at}
+    try:
+        _write_manifest(
+            cache_dir / _VECTOR_MANIFEST,
+            hashes,
+            {**extra, **stamp},
+            stats=stats,
+            last_full_rehash_at=last_full_rehash_at,
+        )
+    except (OSError, local.LocalRefusal) as exc:
+        if built_at is None:
+            raise
+        record_unrecorded_build(
+            cache_dir, f"manifest write failed: {type(exc).__name__}", built_at
+        )
+        return
+    if built_at is not None:
+        clear_vector_failures(cache_dir)
+
+
 def vector_refresh_needed(cache_dir: str | Path, newest_source_mtime: float) -> bool:
     """Whether the vector index must be rebuilt, judged only by what a successful
     build records: never by the age of the index files, which a failed build
@@ -2320,12 +2364,16 @@ def vector_refresh_needed(cache_dir: str | Path, newest_source_mtime: float) -> 
     cache = Path(cache_dir)
     if not _vector_dir_present(cache):
         return True
-    built = vector_built_at(cache)
-    if built is None or int(built) <= newest_source_mtime:
+    for row in unresolved_vector_failures(cache):
+        if row["event"] != "vector_refresh_failed":
+            continue
+        indexed_at = row.get("indexed_at")
+        if isinstance(indexed_at, (int, float)):
+            # Indexed but not recorded: wait for the pages to change.
+            return int(indexed_at) <= newest_source_mtime
         return True
-    return any(
-        row["event"] == "vector_refresh_failed" for row in unresolved_vector_failures(cache)
-    )
+    built = vector_built_at(cache)
+    return built is None or int(built) <= newest_source_mtime
 
 
 def vector_index_count(cache_dir: str | Path) -> int | None:
@@ -3157,20 +3205,23 @@ class VectorBackend:
                 # Drop the manifest first: a crash between the swap and the manifest
                 # write must leave "no manifest" (=> full rebuild), never a stale
                 # manifest beside a new index.
-                _manifest_state(manifest_path).delete()
+                # A manifest that cannot be removed cannot be rewritten
+                # either; `_publish_manifest` reports that below.
+                with contextlib.suppress(OSError):
+                    _manifest_state(manifest_path).delete()
             # Leaving the block swapped the new directory into place. The
             # generation token is stamped right after it (athenaeum#489:
             # long-lived readers reopen on change); a reader that looks between the
             # swap and the stamp sees no token, which differs from the one it last
             # opened, so it clears its stale handle then as well.
             _write_generation(vector_dir)
-            _write_manifest(
-                manifest_path,
+            _publish_manifest(
+                cache_dir,
+                None if as_of else now,
                 current_hashes,
                 {
                     "embedding_model": self.embedding_model,
                     "metadata_schema_version": self._METADATA_SCHEMA_VERSION,
-                    **({} if as_of else {MANIFEST_BUILT_AT: now}),
                 },
                 stats=current_stats,
                 last_full_rehash_at=now,
@@ -3181,24 +3232,44 @@ class VectorBackend:
         stored_hashes = _manifest_hashes(stored)
         added, changed, removed = _compute_delta(current_hashes, stored_hashes)
 
-        # Embed first, delete second: a changed page is replaced by an upsert,
-        # so a failure to embed leaves its old entry in place.
+        # Embed everything first: that is the step that fails, and until it has
+        # succeeded the collection is not touched. Then delete and add, as
+        # before, with the vectors already computed (an in-place upsert cost
+        # true neighbours in the HNSW graph).
         reindex = set(added) | set(changed)
+        batches: list[dict[str, Any]] = []
         if reindex:
+            embed = self._embedding_function() or _default_embedding_function()
+
+            def stage(**batch: Any) -> None:
+                batches.append({**batch, "embeddings": embed(batch["documents"])})
+
             self._add_records(
-                SimpleNamespace(add=collection.upsert),
+                SimpleNamespace(add=stage),
                 [rec for rec in current if rec[0] in reindex],
             )
-        if removed:
-            collection.delete(ids=removed)
+        # ``added`` too: a build whose manifest write failed leaves ids behind
+        # that the next one sees as new, and ``add`` ignores an existing id.
+        to_delete = removed + changed + added
+        try:
+            if to_delete:
+                collection.delete(ids=to_delete)
+            for batch in batches:
+                collection.add(**batch)
+        except BaseException:
+            # Partly written: the manifest no longer describes the collection,
+            # so drop it and let the next build start over.
+            with contextlib.suppress(OSError):
+                _manifest_state(manifest_path).delete()
+            raise
         total = int(collection.count())
-        _write_manifest(
-            manifest_path,
+        _publish_manifest(
+            cache_dir,
+            now,
             current_hashes,
             {
                 "embedding_model": self.embedding_model,
                 "metadata_schema_version": self._METADATA_SCHEMA_VERSION,
-                MANIFEST_BUILT_AT: now,
             },
             stats=current_stats,
             last_full_rehash_at=(now if stale else last_rehash),

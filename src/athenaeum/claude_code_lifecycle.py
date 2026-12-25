@@ -718,8 +718,10 @@ def index_freshness(store: storage.StorageFacade, cache_dir: Path, backend: str)
 
 
 def _refresh_failed(cache_dir: Path) -> bool:
+    # A build that indexed but could not record it is not retried: see
+    # `record_unrecorded_build`.
     return any(
-        row["event"] == "vector_refresh_failed"
+        row["event"] == "vector_refresh_failed" and "indexed_at" not in row
         for row in unresolved_vector_failures(cache_dir)
     )
 

@@ -657,6 +657,8 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     ("reasoning_trigger_stamp", "reasoning-trigger-stamp.json"),
     ("fts5_manifest", "fts5-manifest.json"),
     ("vector_manifest", "vector-manifest.json"),
+    # Standing vector failures (athenaeum#2204 hook status): event, class, time.
+    ("vector_failures", "vector-failures.json"),
     ("spend_limit_notice", "spend-limit-notice.json"),
     ("store_access_evidence", "store_access_evidence.json"),
     # Per-note content-class answers for auto-memory intake (athenaeum#3560).

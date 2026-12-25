@@ -7,6 +7,7 @@ downloads a model; a failure is made by having that stub raise.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -16,6 +17,8 @@ import subprocess
 import sys
 import textwrap
 import time
+from collections.abc import Iterator
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +27,11 @@ import pytest
 from athenaeum import claude_code_adapter, cli, doctor, hook_status, search
 from athenaeum import claude_code_lifecycle as lc
 from athenaeum.status import status
-from athenaeum.storage import facade_for
+from athenaeum.storage import facade_for, local
 from tests.offline_embeddings import OfflineONNXMiniLMStub
 
 pytest.importorskip("chromadb", exc_type=ImportError)
+from chromadb.api.models.Collection import Collection
 
 REPO = Path(__file__).resolve().parent.parent
 SESSION_START = REPO / "examples" / "claude-code" / "session-start-recall.sh"
@@ -285,6 +289,9 @@ def test_session_start_hook_retries_a_failed_refresh(tmp_path: Path, root: Path)
             import os, sys
             sys.path[:0] = [{str(REPO / "src")!r}, {str(REPO)!r}]
             code, args = sys.argv[2], sys.argv[3:]
+            if os.environ.get("OLD_PACKAGE") and "vector_refresh_needed" in code:
+                import athenaeum.search
+                del athenaeum.search.vector_refresh_needed
             if "build_vector_index" in code:
                 import chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 as onnx
                 from tests.offline_embeddings import OfflineONNXMiniLMStub as Stub
@@ -308,6 +315,10 @@ def test_session_start_hook_retries_a_failed_refresh(tmp_path: Path, root: Path)
         "PATH": os.environ.get("PATH", ""),
         "KNOWLEDGE_ROOT": str(root),
         "ATHENAEUM_SRC": str(REPO),
+        # This tree's package for every hook process, whatever is installed.
+        "PYTHONPATH": os.pathsep.join(
+            filter(None, [str(REPO / "src"), os.environ.get("PYTHONPATH", "")])
+        ),
         "ATHENAEUM_PYTHON": str(wrapper),
         "ATHENAEUM_HOOK_BUDGET_SECONDS": "60",
         "ATHENAEUM_TEST_NO_AUTOFORK": "1",
@@ -329,6 +340,9 @@ def test_session_start_hook_retries_a_failed_refresh(tmp_path: Path, root: Path)
 
     session_start()
     assert "four weeks" in _documents(cache)
+    # An installed package without the new check: judged by file times, quietly.
+    older = session_start(OLD_PACKAGE="1")
+    assert "Traceback" not in older and "Vector index fresh" in older
     time.sleep(1.1)
     _page(root, "sabbatical-policy", "Sabbatical leave is six weeks.")
     session_start(FAIL_EMBEDDING="1")
@@ -351,3 +365,284 @@ def test_only_an_installed_chromadb_that_fails_to_import_is_a_failure(
     search._record_vector_failure(cache, "vector_query_failed", ImportError("broken"))
 
     assert doctor.check_vector_health(cache).status == status_
+
+
+#: Where the audit hook puts opened paths while a test is listening. An audit
+#: hook sees every open without replacing any file function, and cannot be
+#: removed, so it is added once and left idle.
+_listeners: list[list[str]] = []
+
+
+def _audit(event: str, args: tuple[Any, ...]) -> None:
+    if event == "open" and _listeners:
+        _listeners[-1].append(str(args[0]))
+
+
+sys.addaudithook(_audit)
+
+
+@contextlib.contextmanager
+def _opened_files() -> Iterator[list[str]]:
+    seen: list[str] = []
+    _listeners.append(seen)
+    try:
+        yield seen
+    finally:
+        _listeners.pop()
+
+
+def _later(row_event: str, hours: int, cache: Path) -> None:
+    """Age one standing failure by *hours*."""
+    path = cache / "vector-failures.json"
+    state = json.loads(path.read_text())
+    then = datetime.now(timezone.utc) - timedelta(hours=hours)
+    state[row_event]["ts"] = state[row_event]["logged_at"] = then.isoformat()
+    path.write_text(json.dumps(state))
+
+
+def _events(cache: Path) -> list[str]:
+    return [r["event"] for r in hook_status.unresolved_vector_failures(cache)]
+
+
+def test_refresh_embeds_before_touching_the_collection_and_never_upserts(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The offline embedder cannot reproduce what an in-place HNSW update loses
+    on a real corpus, so the write path itself is pinned."""
+    _build(root, cache)
+    calls: list[tuple[str, bool]] = []
+    real_add, real_delete = Collection.add, Collection.delete
+
+    def add(self: Any, *args: Any, **kwargs: Any) -> Any:
+        calls.append(("add", kwargs.get("embeddings") is not None))
+        return real_add(self, *args, **kwargs)
+
+    def delete(self: Any, *args: Any, **kwargs: Any) -> Any:
+        calls.append(("delete", True))
+        return real_delete(self, *args, **kwargs)
+
+    monkeypatch.setattr(Collection, "add", add)
+    monkeypatch.setattr(Collection, "delete", delete)
+    monkeypatch.setattr(Collection, "upsert", lambda *a, **k: pytest.fail("upsert"))
+    _page(root, "sabbatical-policy", "Sabbatical leave is six weeks.")
+
+    with monkeypatch.context() as broken:
+        _break_embedder(broken)
+        with pytest.raises(ConnectionError):
+            _build(root, cache)
+    assert calls == []
+
+    _build(root, cache)
+    assert calls == [("delete", True), ("add", True)]
+
+
+def test_incremental_rounds_answer_like_a_fresh_build(root: Path, cache: Path) -> None:
+    for n in range(12):
+        _page(root, f"page-{n}", f"Topic {n} covers budget line {n}.")
+    _build(root, cache)
+    for round_ in range(4):
+        for n in range(round_, 12, 3):
+            _page(root, f"page-{n}", f"Topic {n} revision {round_} covers leave.")
+        _build(root, cache)
+    fresh = cache.parent / "fresh"
+    search.build_vector_index(facade_for(root), fresh)
+
+    for query in ("budget line", "leave revision", "sabbatical", "topic 7"):
+        got, want = (
+            search.query_vector_index(query, c, n=10) for c in (cache, fresh)
+        )
+        assert [(h[0], round(h[2], 4)) for h in got] == [
+            (h[0], round(h[2], 4)) for h in want
+        ]
+
+
+def test_an_unwritable_marker_keeps_the_hook_quiet(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook_status.record_degradation(cache, "vector-index", "vector_query_failed", "OSError")
+    hook_status.record_degradation(cache, "vector-index", "vector_refresh_failed")
+    real_area = local.area
+
+    class ReadOnly:
+        def __init__(self, inner: Any) -> None:
+            self.present = inner.present
+
+        def put(self, *_a: Any, **_k: Any) -> None:
+            raise PermissionError("read-only")
+
+    monkeypatch.setattr(local, "area", lambda *a, **k: ReadOnly(real_area(*a, **k)))
+
+    assert hook_status.maybe_query_failure_notice(cache, "s") is None
+    assert hook_status.maybe_session_notice(cache, "s") is None
+
+
+@pytest.mark.parametrize("query_age_hours", [1, 25])
+def test_status_and_doctor_agree_on_what_is_unresolved(
+    root: Path, cache: Path, query_age_hours: int
+) -> None:
+    hook_status.record_degradation(cache, "session-start", "no_api_key")
+    hook_status.record_degradation(cache, "vector-index", "vector_query_failed", "OSError")
+    _later("vector_query_failed", query_age_hours, cache)
+    standing = query_age_hours < 24
+
+    event = status(facade_for(root))["hook_degradation"]["event"]
+    assert event == ("vector_query_failed" if standing else "no_api_key")
+    assert doctor.check_vector_health(cache).status == ("warn" if standing else "ok")
+
+    _build(root, cache)  # a successful reindex clears it for both
+    assert status(facade_for(root))["hook_degradation"]["event"] == "no_api_key"
+    assert doctor.check_vector_health(cache).status == "ok"
+
+
+def test_a_refresh_failure_does_not_expire_and_is_listed_first(
+    root: Path, cache: Path
+) -> None:
+    hook_status.record_degradation(cache, "vector-index", "vector_refresh_failed")
+    _later("vector_refresh_failed", 48, cache)
+    hook_status.record_degradation(cache, "vector-index", "vector_query_failed", "OSError")
+
+    assert _events(cache) == ["vector_refresh_failed", "vector_query_failed"]
+    detail = doctor.check_vector_health(cache).detail
+    assert "vector_refresh_failed" in detail and "vector_query_failed" in detail
+    row = status(facade_for(root))["hook_degradation"]
+    assert row["event"] == "vector_refresh_failed"
+
+
+def test_the_prompt_path_never_reads_the_manifest(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Even with an old, since-resolved vector row in a long ledger."""
+    hook_status.record_degradation(cache, "vector-index", "vector_refresh_failed")
+    _build(root, cache)
+    for _ in range(2000):
+        hook_status.record_degradation(cache, "session-start", "no_api_key")
+    scanned: list[int] = []
+    real_reversed = local.Ledger.iter_reversed
+
+    def counting(self: Any, **kwargs: Any) -> Any:
+        for row in real_reversed(self, **kwargs):
+            scanned.append(1)
+            yield row
+
+    monkeypatch.setattr(local.Ledger, "iter_reversed", counting)
+    monkeypatch.setattr(local.Ledger, "read", lambda *a, **k: pytest.fail("full read"))
+
+    with _opened_files() as read:
+        notice = hook_status.maybe_session_notice(cache, "s")
+
+    assert "ANTHROPIC_API_KEY" in (notice or "")
+
+    assert any(p.endswith("hook_degradation.jsonl") for p in read)  # counting works
+    assert not [p for p in read if "vector-manifest" in p]
+    assert len(scanned) == 1
+
+
+def test_only_the_exception_class_is_recorded(cache: Path) -> None:
+    secret = "sk-secret-token-in-a-message"
+
+    search._record_vector_failure(cache, "vector_query_failed", ValueError(secret))
+
+    written = "".join(p.read_text() for p in cache.glob("*") if p.is_file())
+    assert "ValueError" in written and secret not in written
+
+
+def test_each_failure_is_announced_once_per_session_in_its_own_slot(
+    cache: Path,
+) -> None:
+    hook_status.record_degradation(cache, "session-start", "no_api_key")
+    hook_status.record_degradation(cache, "vector-index", "vector_refresh_failed")
+
+    first = hook_status.maybe_session_notice(cache, "one") or ""
+    assert "ANTHROPIC_API_KEY" in first and "index refresh failed" in first
+    assert hook_status.maybe_session_notice(cache, "one") is None
+    assert "index refresh failed" in (hook_status.maybe_session_notice(cache, "two") or "")
+
+    for session in ("one", "two"):
+        hook_status.record_degradation(cache, "vector-index", "vector_query_failed")
+        assert hook_status.maybe_query_failure_notice(cache, session), session
+    hook_status.record_degradation(cache, "vector-index", "vector_query_failed")
+    assert hook_status.maybe_query_failure_notice(cache, "one") is None
+
+
+def test_a_different_or_stale_failure_adds_a_row(cache: Path) -> None:
+    def rows() -> int:
+        return len((cache / "hook_degradation.jsonl").read_text().splitlines())
+
+    hook_status.record_degradation(cache, "vector-index", "vector_query_failed", "OSError")
+    hook_status.record_degradation(cache, "vector-index", "vector_query_failed", "KeyError")
+    assert rows() == 2
+    _later("vector_query_failed", 2, cache)
+    hook_status.record_degradation(cache, "vector-index", "vector_query_failed", "KeyError")
+    assert rows() == 3
+
+
+def test_a_query_failure_is_raised_and_recorded(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _build(root, cache)
+    _break_embedder(monkeypatch)
+
+    with pytest.raises(ConnectionError):
+        search.query_vector_index("sabbatical", cache)
+
+    assert _events(cache) == ["vector_query_failed"]
+
+
+def test_a_query_with_an_unimportable_chromadb_is_recorded(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    search.build_fts5_index(facade_for(root), cache)
+
+    def broken(_self: Any) -> Any:
+        raise ImportError("installed but broken")
+
+    monkeypatch.setattr(search.VectorBackend, "_get_chromadb", broken)
+
+    search.query_vector_index("sabbatical", cache)
+
+    assert _events(cache) == ["vector_query_failed"]
+
+
+def test_an_as_of_build_records_no_build_time(root: Path, cache: Path) -> None:
+    search.build_vector_index(facade_for(root), cache, as_of=date(2026, 1, 1))
+
+    assert hook_status.vector_built_at(cache) is None
+
+
+def test_lifecycle_freshness_follows_the_build_record(root: Path, cache: Path) -> None:
+    (cache / "wiki-vectors").mkdir(parents=True)
+    notes = lc.index_freshness(facade_for(root), cache, "vector")
+    assert "[Knowledge] No successful index build is on record." in notes
+    shutil.rmtree(cache / "wiki-vectors")
+
+    _build(root, cache)
+    built = hook_status.vector_built_at(cache)
+    assert built is not None and lc._index_mtime("vector", cache) == int(built)
+    manifest = cache / "vector-manifest.json"
+    manifest.write_text(json.dumps({**json.loads(manifest.read_text()), "built_at": 5}))
+    assert lc._index_mtime("vector", cache) == 5
+
+    hook_status.record_degradation(cache, "vector-index", "vector_refresh_failed")
+    notes = lc.index_freshness(facade_for(root), cache, "vector")
+    assert any("last vector index refresh failed" in n for n in notes)
+
+
+def test_an_unrecorded_build_is_not_repeated_until_pages_change(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_a: Any, **_k: Any) -> None:
+        raise PermissionError("manifest is not writable")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(search, "_write_manifest", refuse)
+        assert _build(root, cache) == 2  # the index is built all the same
+
+    now = int(time.time())
+    assert not search.vector_refresh_needed(cache, newest_source_mtime=now - 60)
+    assert search.vector_refresh_needed(cache, newest_source_mtime=now + 60)
+    assert not lc._refresh_failed(cache)
+    assert doctor.check_vector_health(cache).status == "warn"
+
+    _page(root, "sabbatical-policy", "Sabbatical leave is six weeks.")
+    _build(root, cache)
+    assert "six weeks" in _documents(cache) and _events(cache) == []

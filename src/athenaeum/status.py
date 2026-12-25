@@ -81,7 +81,10 @@ from athenaeum.config import (
     resolve_unmarked_sentence_max_ratio,
 )
 from athenaeum.footnote_markers import unmarked_sentence_ratio
-from athenaeum.hook_status import read_latest_degradation, unresolved_vector_failures
+from athenaeum.hook_status import (
+    read_latest_degradation,
+    unresolved_vector_failures,
+)
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile import (
