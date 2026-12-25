@@ -2622,6 +2622,9 @@ class TokenUsage:
     batch_output_tokens: int = 0
     batch_cache_creation_input_tokens: int = 0
     batch_cache_read_input_tokens: int = 0
+    #: ``batch id -> knob`` of the collected batches whose cost is in these
+    #: counters (athenaeum#4188); the spend-ledger row names them.
+    batch_ids: dict[str, str] = field(default_factory=dict)
     # Per-model attribution (issue athenaeum#247). Keyed by the model-id string the
     # call site passed to ``messages.create``; each value tracks the same
     # six counters as the scalar fields above but for THAT model's share.

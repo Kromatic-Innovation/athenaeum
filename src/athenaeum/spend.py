@@ -784,6 +784,10 @@ def build_record(
         "estimated_cost_usd": usd,
         "notional_usd": round(usage.notional_cost_usd, 6),
     }
+    if usage.batch_ids:
+        # athenaeum#4188: which batches this row accounts for, so an
+        # interrupted run's cost is booked exactly once.
+        record["batch_ids"] = sorted(usage.batch_ids)
     if files_processed is not None:
         record["files_processed"] = int(files_processed)
     if account is not None:
@@ -810,6 +814,7 @@ def record_spend(
     cache_dir: Path | None = None,
     store: StorageFacade | None = None,
     ledger_path: Path | None = None,
+    ts: datetime | None = None,
 ) -> bool:
     """Append one spend record for a finished pipeline run. Best-effort.
 
@@ -847,6 +852,7 @@ def record_spend(
             # row through this function, so a split run carries the SAME
             # label on its api and subscription rows alike.
             account=resolve_spend_account(config),
+            ts=ts,
         )
         target = (
             ledger_path
@@ -972,6 +978,9 @@ def record_spend_per_knob_provider(
         for knob, bucket in usage.per_knob.items():
             if knob_providers.get(knob, default_provider) != provider:
                 continue
+            sub.batch_ids.update(
+                {b: k for b, k in usage.batch_ids.items() if k == knob}
+            )
             # ``add_tokens`` (not ``add``) — ``api_calls`` is set explicitly
             # below from *usage*'s own counter, not incremented once per
             # knob tagged into this row.
@@ -2454,6 +2463,7 @@ def record_settlement(
     est_usd: float | None = None,
     reason: str = "collected",
     actual_source: str = "measured",
+    booking: dict[str, Any] | None = None,
     config: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
     now: datetime | None = None,
@@ -2497,6 +2507,10 @@ def record_settlement(
     if est_usd is not None:
         record["est_usd"] = round(float(est_usd), 6)
         record["delta_usd"] = round(float(actual_usd) - float(est_usd), 6)
+    if booking is not None:
+        # athenaeum#4188: enough to write the spend-ledger row if the run
+        # that collected the batch stops before writing it.
+        record["booking"] = booking
     return _append_reservation_record(store, record, cache_dir=cache_dir)
 
 

@@ -10938,6 +10938,21 @@ def _resolve_schema_lists(
     return valid_types, valid_tags, valid_access
 
 
+def _reconcile_batch_spend(ctx: "RunContext") -> None:
+    """Finish spend records an interrupted batch run left (athenaeum#4188).
+
+    Before the run's first ceiling check, whether or not this run batches.
+    """
+    if ctx.dry_run:
+        return
+    from athenaeum.batch import reconcile_batch_spend
+
+    try:
+        reconcile_batch_spend(_wiki_res(ctx).store, config=ctx.config)
+    except Exception:  # bookkeeping must never stop a run
+        log.exception("could not reconcile the batch spend records")
+
+
 def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     """Collect prior runs' outstanding batches, BEFORE this run claims anything.
 
@@ -15182,6 +15197,8 @@ def _run_pipeline(
     # `_run_raw_retention_phase`'s docstring).
     if not targeted:
         _timed_phase(ctx, "raw_retention", _run_raw_retention_phase)
+
+    _reconcile_batch_spend(ctx)
 
     # Phase: field-correction fast path (issue athenaeum#797) -- deterministic,
     # LLM-free, own runtime share. Ordered here (after the deadline is armed,

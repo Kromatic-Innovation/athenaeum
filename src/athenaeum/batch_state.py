@@ -387,6 +387,7 @@ def record_handle(
     config: dict[str, Any] | None = None,
     phase: str = DEFAULT_PHASE,
     work: dict[str, Any] | None = None,
+    supersedes: str = "",
     now: datetime | None = None,
 ) -> PendingBatch | None:
     """Record a submitted batch and take a lease over its raw files.
@@ -407,6 +408,10 @@ def record_handle(
     *work* (issue athenaeum#1145) is an opaque JSON document stored verbatim on the
     handle — see :attr:`PendingBatch.work`. This module neither reads nor
     validates it.
+
+    *supersedes* (athenaeum#4188) names an earlier batch whose handle is
+    narrowed by this one's refs in the same write, so no file is ever held by
+    two handles.
 
     Idempotent: re-recording the same *batch_id* replaces its handle and
     re-takes the lease from *now*.
@@ -449,6 +454,8 @@ def record_handle(
     )
     handles = load(cache_dir)
     handles[batch_id] = handle
+    if supersedes != batch_id:
+        _narrow(handles, supersedes, {r.ref for r in records.values()})
     _save(cache_dir, handles)
     return handle
 
@@ -470,14 +477,35 @@ def retire_handle(cache_dir: Path, batch_id: str) -> None:
         _save(cache_dir, handles)
 
 
-def mark_collected(cache_dir: Path, batch_id: str) -> None:
-    """Record that *batch_id*'s results are booked and settled. No-op if absent."""
+def mark_collected(
+    cache_dir: Path,
+    batch_id: str,
+    *,
+    renew_lease: bool = False,
+    config: dict[str, Any] | None = None,
+) -> bool:
+    """Record that *batch_id*'s results are booked and settled.
+
+    *renew_lease* re-takes the lease in the same write. Returns whether there
+    is such a handle.
+    """
     handles = load(cache_dir)
     handle = handles.get(batch_id)
-    if handle is None or handle.phase == COLLECTED_PHASE:
-        return
-    handles[batch_id] = replace(handle, phase=COLLECTED_PHASE)
-    _save(cache_dir, handles)
+    if handle is None:
+        return False
+    updated = replace(handle, phase=COLLECTED_PHASE)
+    if renew_lease:
+        seconds = resolve_lease_seconds(config)
+        updated = replace(
+            updated,
+            leased_until=None
+            if seconds is None
+            else _fmt(_now() + timedelta(seconds=seconds)),
+        )
+    if updated != handle:
+        handles[batch_id] = updated
+        _save(cache_dir, handles)
+    return True
 
 
 def _narrow(

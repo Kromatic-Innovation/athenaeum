@@ -70,9 +70,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence, cast
 
@@ -176,8 +178,6 @@ from athenaeum.tiers import (
 from athenaeum.wiki_write_guard import guard_entity_write_type
 
 if TYPE_CHECKING:
-    from datetime import datetime
-
     from anthropic.types.messages.batch_create_params import Request
 
     from athenaeum.person_registry import PersonRegistry
@@ -320,7 +320,15 @@ class BatchExecutionError(Exception):
     Callers map this onto the per-file failure path for every file with a
     request in the affected batch (raw files stay on disk; next run
     retries them).
+
+    *batch_id* is set when the API had already accepted the batch
+    (athenaeum#4188): it is paid for, so its files are held for a later
+    collect instead of being retried.
     """
+
+    def __init__(self, message: str, *, batch_id: str = "") -> None:
+        super().__init__(message)
+        self.batch_id = batch_id
 
 
 @dataclass
@@ -345,6 +353,171 @@ def _same_dir(left: Path, right: Path) -> bool:
     """Whether two paths name one directory (athenaeum#3919), however each is spelled."""
     probe = storage.local.probe
     return probe(left).resolved == probe(right).resolved
+
+
+#: The token counters of one batch result, in ``add_batch_tokens`` order.
+_COUNT_KEYS = ("input", "output", "cache_write", "cache_read")
+
+
+def _add_counts(
+    usage: TokenUsage, counts: list[dict[str, Any]], *, knob: str | None
+) -> None:
+    """Book one batch's per-model token *counts* into *usage*."""
+    for entry in counts:
+        inp, out, cache_write, cache_read = (int(entry.get(k) or 0) for k in _COUNT_KEYS)
+        usage.add_batch_tokens(
+            inp,
+            out,
+            cache_write,
+            cache_read,
+            model=entry.get("model"),
+            knob=knob or None,
+        )
+
+
+def _book_batch(
+    counts: list[dict[str, Any]],
+    *,
+    batch_id: str,
+    knob: str,
+    usage: TokenUsage | None,
+    reservation: "_SpendReservation | None",
+    result_types: dict[str, int],
+) -> None:
+    """Settle a batch's reservation, then book its cost into *usage*.
+
+    The settlement is written first and carries the token counts, so a run
+    killed before its spend-ledger row loses nothing (athenaeum#4188): see
+    :func:`reconcile_batch_spend`.
+    """
+    if reservation is not None:
+        reservation.settle_measured(
+            batch_id=batch_id, knob=knob, counts=counts, result_types=result_types
+        )
+    if usage is None:
+        return
+    _add_counts(usage, counts, knob=knob)
+    if any(entry.get(k) for entry in counts for k in _COUNT_KEYS):
+        usage.batch_ids[batch_id] = knob
+
+
+def _process_alive(pid: int) -> bool:
+    """Whether *pid* names a live process on this machine."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _ledger_batch_ids() -> set[str]:
+    """Every batch id a spend-ledger row already accounts for.
+
+    Read from the path the librarian's writers resolve (no config).
+    """
+    return {
+        batch_id
+        for row in spend.read_ledger(spend.resolve_ledger_path(None))
+        for batch_id in row.get("batch_ids") or []
+    }
+
+
+def _recorded_batch_ids(store: storage.StorageFacade, cache_dir: Path) -> set[str]:
+    """Batches whose cost is recorded: in the spend ledger, or settled with counts."""
+    return _ledger_batch_ids() | {
+        str(r.get("batch_id"))
+        for r in spend.read_reservation_ledger(store, cache_dir=cache_dir)
+        if r.get("booking")
+    }
+
+
+def reconcile_batch_spend(
+    store: storage.StorageFacade,
+    *,
+    config: dict[str, object] | None,
+    cache_dir: Path | None = None,
+    now: "datetime | None" = None,
+) -> None:
+    """Finish the spend records an interrupted run left behind (athenaeum#4188).
+
+    Run at the start of a run. Idempotent on the batch id:
+
+    - a settlement carrying token counts whose batch is in no spend-ledger row
+      is written to the spend ledger now;
+    - a reservation still open although the ledger has its batch is settled;
+    - a reservation with no handle, older than the batch retention window, is
+      settled at its estimate, so it stops counting against every ceiling.
+    """
+    cache_dir = cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
+    records = spend.read_reservation_ledger(store, cache_dir=cache_dir)
+    if not records:
+        return
+    at = now or datetime.now(timezone.utc)
+    ledger_ids = _ledger_batch_ids()
+
+    def _age_days(record: dict[str, Any]) -> float | None:
+        try:
+            stamp = datetime.fromisoformat(str(record.get("ts")))
+        except ValueError:
+            return None
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return (at - stamp).total_seconds() / 86400.0
+
+    for record in records:
+        booking = record.get("booking")
+        batch_id = str(record.get("batch_id") or "")
+        age = _age_days(record)
+        if (
+            not isinstance(booking, dict)
+            # Another live process (a run on a second knowledge base sharing
+            # this cache dir) has not written its row yet.
+            or (booking.get("pid") != os.getpid() and _process_alive(int(booking.get("pid") or 0)))
+            or batch_id in ledger_ids
+            or age is None
+            or age > BATCH_RETENTION_DAYS
+        ):
+            continue
+        usage = TokenUsage()
+        knob = str(record.get("knob") or "")
+        _add_counts(usage, booking.get("tokens") or [], knob=knob)
+        usage.batch_ids[batch_id] = knob
+        if spend.record_spend(
+            usage,
+            run_type=spend.RUN_TYPE_LIBRARIAN,
+            provider="api",  # only the API provider runs batches
+            ts=datetime.fromisoformat(str(record["ts"])),
+        ):
+            log.warning(
+                "batch %s: booked its cost to the spend ledger — the run that "
+                "collected it stopped first (athenaeum#4188)",
+                batch_id,
+            )
+            ledger_ids.add(batch_id)
+
+    reservation = _SpendReservation(store=store, config=config, cache_dir=cache_dir)
+    handles = batch_state.load(cache_dir)
+    for record in spend.outstanding_reservations(store, cache_dir=cache_dir):
+        batch_id = str(record.get("batch_id"))
+        knob = str(record.get("knob") or "")
+        age = _age_days(record)
+        if batch_id in ledger_ids:
+            reservation.settle_at_estimate(batch_id=batch_id, knob=knob, reason="booked")
+        elif batch_id not in handles and age is not None and age > BATCH_RETENTION_DAYS:
+            log.warning(
+                "batch %s: closing a reservation of $%.4f that no handle covers "
+                "and that is past the %.0f-day retention window (athenaeum#4188)",
+                batch_id,
+                float(record.get("est_usd") or 0.0),
+                BATCH_RETENTION_DAYS,
+            )
+            reservation.settle_at_estimate(
+                batch_id=batch_id, knob=knob, reason="no-handle-retention-expired"
+            )
 
 
 def _parent_store(
@@ -431,31 +604,50 @@ class _SpendReservation:
         *,
         batch_id: str,
         knob: str,
-        before: "_UsageSnapshot",
-        after: "_UsageSnapshot",
+        counts: list[dict[str, Any]],
         result_types: dict[str, int] | None = None,
     ) -> None:
-        """Close the reservation with what ``add_batch_tokens`` actually booked.
+        """Close the reservation with the collected batch's token *counts*.
 
         A batch whose every request came back ``expired`` books nothing, so
-        the measured delta is genuinely ZERO — which is correct: the API
-        documents an expired request as not billed (AC6). The record says so
-        explicitly rather than leaving a reader to infer it from a zero.
+        the actual is genuinely ZERO — which is correct: the API documents an
+        expired request as not billed (AC6). The record says so explicitly
+        rather than leaving a reader to infer it from a zero.
+
+        The record also carries *counts* (athenaeum#4188), and is written even
+        when nothing was reserved (a run killed between the handle and the
+        reservation), so the cost stays recoverable.
         """
+        records = spend.read_reservation_ledger(self.store, cache_dir=self.cache_dir)
+        if any(
+            r.get("batch_id") == batch_id
+            and r.get("state") == spend.RESERVATION_STATE_SETTLED
+            for r in records
+        ):
+            return  # already settled: never a second settlement
+        priced = TokenUsage()
+        _add_counts(priced, counts, knob=knob)
         types = result_types or {}
-        source = (
-            "expired"
-            if after.usd == before.usd and set(types) == {"expired"}
-            else "measured"
-        )
-        self._settle(
+        record = self._outstanding(batch_id)
+        spend.record_settlement(
+            self.store,
             batch_id=batch_id,
             knob=knob,
-            actual_in=after.batch_input - before.batch_input,
-            actual_out=after.batch_output - before.batch_output,
-            actual_usd=after.usd - before.usd,
+            actual_input_tokens=priced.batch_input_tokens,
+            actual_output_tokens=priced.batch_output_tokens,
+            actual_usd=priced.estimated_cost_usd,
+            est_usd=None if record is None else float(record.get("est_usd") or 0.0),
             reason="collected",
-            actual_source=source,
+            actual_source=(
+                "expired"
+                if not priced.estimated_cost_usd and set(types) == {"expired"}
+                else "measured"
+            ),
+            booking={"pid": os.getpid(), "tokens": counts}
+            if priced.total_tokens or priced.billable_tokens
+            else None,
+            config=cast("dict[str, Any] | None", self.config),
+            cache_dir=self.cache_dir,
         )
 
     def settle_at_estimate(self, *, batch_id: str, knob: str, reason: str) -> None:
@@ -524,25 +716,6 @@ class _SpendReservation:
             config=cast("dict[str, Any] | None", self.config),
             cache_dir=self.cache_dir,
         )
-
-
-@dataclass(frozen=True)
-class _UsageSnapshot:
-    """The batch-attributed counters, sampled either side of a collect."""
-
-    batch_input: int
-    batch_output: int
-    usd: float
-
-
-def _usage_snapshot(usage: TokenUsage | None) -> _UsageSnapshot:
-    if usage is None:
-        return _UsageSnapshot(0, 0, 0.0)
-    return _UsageSnapshot(
-        batch_input=usage.batch_input_tokens,
-        batch_output=usage.batch_output_tokens,
-        usd=usage.estimated_cost_usd,
-    )
 
 
 def _estimate_batch_tokens(
@@ -655,6 +828,7 @@ def execute_batch(
     timeout: float = BATCH_POLL_TIMEOUT_SECONDS,
     deadline: float | None = None,
     reservation: "_SpendReservation | None" = None,
+    on_submitted: Callable[[str], None] | None = None,
 ) -> BatchOutcome:
     """Submit *requests*, poll to completion, return a :class:`BatchOutcome`.
 
@@ -690,6 +864,11 @@ def execute_batch(
     :class:`BatchExecutionError`. ``None`` (every pre-athenaeum#1144 caller)
     preserves today's *timeout*-only semantics exactly.
 
+    *on_submitted* (athenaeum#4188) is called with the batch id as soon as the
+    API accepts the submit, before the reservation and the first poll, so the
+    caller can record the batch durably. A failure after that point raises a
+    :class:`BatchExecutionError` carrying the batch id.
+
     The deadline is converted ONCE at entry into a remaining-seconds budget
     and then measured against the same ``waited`` accumulator the *timeout*
     check already uses, rather than re-reading ``time.monotonic()`` each pass.
@@ -719,6 +898,8 @@ def execute_batch(
         len(requests),
         description,
     )
+    if on_submitted is not None:
+        on_submitted(batch.id)
     # Issue athenaeum#1147: the submit is the moment the cost becomes committed
     # and unstoppable, so the reservation is written HERE — before the poll,
     # before any deadline spill, and before the tier-3 ceiling check that runs
@@ -755,7 +936,8 @@ def execute_batch(
                 log.warning("could not cancel timed-out batch %s", batch.id)
             raise BatchExecutionError(
                 f"batch {batch.id} did not end within {timeout:.0f}s "
-                f"({description})"
+                f"({description})",
+                batch_id=batch.id,
             )
         sleep(poll_interval)
         waited += poll_interval
@@ -766,7 +948,7 @@ def execute_batch(
             )
         except Exception as exc:
             raise BatchExecutionError(
-                f"batch poll failed ({description}): {exc}"
+                f"batch poll failed ({description}): {exc}", batch_id=batch.id
             ) from exc
         status = getattr(batch, "processing_status", "in_progress")
 
@@ -779,27 +961,29 @@ def execute_batch(
         r.custom_id: r.params.get("model") for r in requests
     }
     result_types: dict[str, int] = {}
-    before = _usage_snapshot(usage)
-    results = collect_batch_results(
-        client,
-        batch.id,
-        model_by_cid,
-        description=description,
-        usage=usage,
-        knob=knob,
-        out_result_types=result_types,
-    )
-    # Issue athenaeum#1147: ``add_batch_tokens`` has just booked the actual, so
-    # this is the settlement moment. The delta between the two snapshots IS
-    # the batch's real cost — no second pricing path.
-    if reservation is not None:
-        reservation.settle_measured(
-            batch_id=batch.id,
-            knob=knob or "",
-            before=before,
-            after=_usage_snapshot(usage),
-            result_types=result_types,
+    counts: list[dict[str, Any]] = []
+    try:
+        results = collect_batch_results(
+            client,
+            batch.id,
+            model_by_cid,
+            description=description,
+            knob=knob,
+            out_result_types=result_types,
+            out_counts=counts,
         )
+    except BatchExecutionError as exc:
+        exc.batch_id = batch.id
+        raise
+    _book_batch(
+        counts,
+        batch_id=batch.id,
+        knob=knob or "",
+        usage=usage,
+        reservation=reservation,
+        result_types=result_types,
+    )
+
     return BatchOutcome(batch_id=batch.id, results=results)
 
 
@@ -812,6 +996,7 @@ def collect_batch_results(
     usage: TokenUsage | None = None,
     knob: str | None = None,
     out_result_types: dict[str, int] | None = None,
+    out_counts: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Read an ENDED batch's results and book their token usage.
 
@@ -822,12 +1007,17 @@ def collect_batch_results(
     the request payloads: a collecting run no longer has those payloads, only
     the models the athenaeum#1143 handle recorded at claim time.
 
+    Token counts reach *usage* (and *out_counts*, one entry per serving model)
+    only when every entry was read, so a stream that fails partway books
+    nothing and a later read cannot count it twice (athenaeum#4188).
+
     Returns ``{custom_id: Message}``, with ``None`` for a per-request
     ``errored`` / ``canceled`` / ``expired`` result — the caller's existing
     per-file failure path. Raises :class:`BatchExecutionError` if the results
     cannot be read at all.
     """
     results: dict[str, Any] = {cid: None for cid in model_by_cid}
+    by_model: dict[str | None, list[int]] = {}
     try:
         entries = with_retry(
             lambda: client.messages.batches.results(batch_id),
@@ -838,16 +1028,11 @@ def collect_batch_results(
             rtype = result.type
             if result.type == "succeeded":
                 message = result.message
-                if usage is not None:
-                    inp, out, cache_w, cache_r = cache_usage_counts(message)
-                    usage.add_batch_tokens(
-                        inp,
-                        out,
-                        cache_w,
-                        cache_r,
-                        model=model_by_cid.get(entry.custom_id),
-                        knob=knob,
-                    )
+                totals = by_model.setdefault(
+                    model_by_cid.get(entry.custom_id), [0, 0, 0, 0]
+                )
+                for n, value in enumerate(cache_usage_counts(message)):
+                    totals[n] += value
                 results[entry.custom_id] = message
             else:
                 # Issue athenaeum#1146: a per-request ``expired`` is the OPPOSITE
@@ -869,6 +1054,14 @@ def collect_batch_results(
         raise BatchExecutionError(
             f"batch results failed ({description}): {exc}"
         ) from exc
+    counts = [
+        dict(zip(("model", *_COUNT_KEYS), (model, *totals)))
+        for model, totals in by_model.items()
+    ]
+    if usage is not None:
+        _add_counts(usage, counts, knob=knob)
+    if out_counts is not None:
+        out_counts.extend(counts)
     return results
 
 
@@ -1077,7 +1270,7 @@ class _ResumedWork:
     batch_id: str = ""
 
 
-#: Version of the opaque ``work`` document :func:`_spill_to_handle` writes onto
+#: Version of the opaque ``work`` document :func:`_record_submitted` writes onto
 #: an athenaeum#1143 handle. Bumped only for a shape change an older reader could
 #: misread; an unknown version is ignored (the handle then retires uncollected
 #: and its refs are re-claimed from scratch, which is safe — never silent).
@@ -1218,55 +1411,7 @@ def _ref_records(
     return records
 
 
-def _spill_to_handle(
-    outcome: BatchOutcome,
-    raw_by_cid: dict[str, RawFile],
-    *,
-    knob: str,
-    cache_dir: Path,
-    config: dict[str, object] | None,
-    result: BatchRunResult,
-    model_by_cid: dict[str, str | None] | None = None,
-    work: dict[str, Any] | None = None,
-) -> None:
-    """Persist an athenaeum#1143 handle for a batch left running at the deadline.
-
-    Records the handle (which also takes the lease over the raw files, so the
-    next run's claim loop does not resubmit them) and books the affected refs
-    onto ``result.in_flight_refs``. Recording is best-effort in the same sense
-    the rest of :mod:`athenaeum.batch_state` is fail-open: a store that cannot
-    be written must not turn a successfully-submitted batch into a crashed
-    run. It IS logged loudly, because the consequence — the next run
-    rediscovering and resubmitting the same cohort at full price — is exactly
-    the silent double-bill athenaeum#1143 exists to prevent.
-    """
-    result.in_flight_batch_ids.append(outcome.batch_id)
-    try:
-        batch_state.record_handle(
-            cache_dir,
-            batch_id=outcome.batch_id,
-            knob=knob,
-            refs=_ref_records(raw_by_cid, model_by_cid or {}),
-            config=cast("dict[str, Any] | None", config),
-            work=work,
-        )
-    except Exception:  # a marker store must never wedge a run
-        log.exception(
-            "could not record the pending-batch handle for %s (%s) — the next "
-            "run may rediscover and RESUBMIT this cohort at full price",
-            outcome.batch_id,
-            knob,
-        )
-    log.warning(
-        "batch %s (%s) left in flight at the run deadline: %d file(s) "
-        "leased for collection by a later run",
-        outcome.batch_id,
-        knob,
-        len({raw.ref for raw in raw_by_cid.values()}),
-    )
-
-
-def _record_collected(
+def _record_submitted(
     batch_id: str,
     raw_by_cid: dict[str, RawFile],
     *,
@@ -1275,15 +1420,19 @@ def _record_collected(
     config: dict[str, object] | None,
     model_by_cid: dict[str, str | None],
     work: dict[str, Any] | None = None,
-) -> str:
-    """Write a handle for results in hand but not yet applied (athenaeum#4159).
+    supersedes: str = "",
+) -> None:
+    """Persist an athenaeum#1143 handle as soon as the API accepts a batch.
 
-    Written BEFORE the per-file work, so a deadline trip, a signal or a hard
-    kill leaves the paid results collectable. Returns the batch id the handle
-    is keyed on, or ``""`` when none was written.
+    Written before the reservation and the first poll (athenaeum#4188), so a
+    kill, a poll error or a poll timeout leaves the paid batch collectable and
+    its files leased. *supersedes* is the classify batch whose files this
+    write batch now holds; the handle store is updated in one write.
+
+    Fail-open like the rest of :mod:`athenaeum.batch_state`: a store that
+    cannot be written must not turn a submitted batch into a crashed run. It IS
+    logged loudly, because the next run would resubmit the cohort at full price.
     """
-    if not batch_id or not raw_by_cid:
-        return ""
     try:
         batch_state.record_handle(
             cache_dir,
@@ -1291,18 +1440,56 @@ def _record_collected(
             knob=knob,
             refs=_ref_records(raw_by_cid, model_by_cid),
             config=cast("dict[str, Any] | None", config),
-            phase=batch_state.COLLECTED_PHASE,
             work=work,
+            supersedes=supersedes,
         )
     except Exception:  # a marker store must never wedge a run
         log.exception(
-            "could not record the collected %s batch %s — an interrupted run "
-            "re-pays for it",
-            knob,
+            "could not record the pending-batch handle for %s (%s) — the next "
+            "run may rediscover and RESUBMIT this cohort at full price",
             batch_id,
+            knob,
         )
+
+
+def _book_in_flight(
+    batch_id: str,
+    raw_by_cid: dict[str, RawFile],
+    *,
+    knob: str,
+    result: BatchRunResult,
+) -> None:
+    """Report a batch left running for a later run (its handle is recorded)."""
+    result.in_flight_batch_ids.append(batch_id)
+    log.warning(
+        "batch %s (%s) left in flight: %d file(s) leased for collection by a "
+        "later run",
+        batch_id,
+        knob,
+        len({raw.ref for raw in raw_by_cid.values()}),
+    )
+
+
+def _mark_collected_handle(
+    batch_id: str, *, cache_dir: Path, config: dict[str, object] | None
+) -> str:
+    """Move a batch's handle to collected before its results are applied.
+
+    athenaeum#4159: a deadline trip, a signal or a hard kill during the
+    per-file work leaves the paid results collectable. Returns the batch id the
+    handle is keyed on, or ``""`` when there is none.
+    """
+    try:
+        held = batch_state.mark_collected(
+            cache_dir,
+            batch_id,
+            renew_lease=True,
+            config=cast("dict[str, Any] | None", config),
+        )
+    except Exception:  # a marker store must never wedge a run
+        log.exception("could not record the collected batch %s", batch_id)
         return ""
-    return batch_id
+    return batch_id if held else ""
 
 
 def process_batch_run(
@@ -1781,6 +1968,7 @@ def process_batch_run(
         for st in pending:
             st.deferred = True
     elif t2_requests:
+        t2_models = {r.custom_id: r.params.get("model") for r in t2_requests}
         try:
             t2_outcome = execute_batch(
                 client,
@@ -1791,41 +1979,48 @@ def process_batch_run(
                 sleep=sleep,
                 deadline=deadline,
                 reservation=reservation,
+                on_submitted=lambda batch_id: _record_submitted(
+                    batch_id,
+                    t2_raw_by_cid,
+                    knob="classify",
+                    cache_dir=effective_cache_dir,
+                    config=config,
+                    model_by_cid=t2_models,
+                ),
             )
         except BatchExecutionError as exc:
-            log.error("Tier-2 batch failed (%s) — affected files retried next run", exc)
-        else:
-            if t2_outcome.in_flight:
-                # Issue athenaeum#1144: the classify batch is still running and paid
-                # for. Every file with a request in it goes in-flight — not
-                # failed (which would retry, and re-bill, the same work) and
-                # not deferred (which would claim nothing was submitted).
-                _spill_to_handle(
-                    t2_outcome,
-                    t2_raw_by_cid,
-                    knob="classify",
-                    cache_dir=effective_cache_dir,
-                    config=config,
-                    result=result,
-                    model_by_cid={
-                        r.custom_id: r.params.get("model") for r in t2_requests
-                    },
+            if exc.batch_id:
+                log.error(
+                    "Tier-2 batch %s failed (%s) — it was submitted, so a later "
+                    "run collects it",
+                    exc.batch_id,
+                    exc,
                 )
-                for st in states:
-                    if st.t2_id is not None and not st.failed and not st.done:
-                        st.in_flight = True
+                t2_outcome = BatchOutcome(batch_id=exc.batch_id, in_flight=True)
+                batch_state.extend_lease(
+                    effective_cache_dir,
+                    exc.batch_id,
+                    config=cast("dict[str, Any] | None", config),
+                )
             else:
-                t2_results = t2_outcome.results
-                t2_batch_id = _record_collected(
-                    t2_outcome.batch_id,
-                    t2_raw_by_cid,
-                    knob="classify",
-                    cache_dir=effective_cache_dir,
-                    config=config,
-                    model_by_cid={
-                        r.custom_id: r.params.get("model") for r in t2_requests
-                    },
-                )
+                log.error("Tier-2 batch failed (%s) — affected files retried next run", exc)
+                t2_outcome = BatchOutcome()
+        if t2_outcome.in_flight:
+            # Issue athenaeum#1144: the classify batch is still running and paid
+            # for. Every file with a request in it goes in-flight — not
+            # failed (which would retry, and re-bill, the same work) and
+            # not deferred (which would claim nothing was submitted).
+            _book_in_flight(
+                t2_outcome.batch_id, t2_raw_by_cid, knob="classify", result=result
+            )
+            for st in states:
+                if st.t2_id is not None and not st.failed and not st.done:
+                    st.in_flight = True
+        elif t2_outcome.batch_id:
+            t2_results = t2_outcome.results
+            t2_batch_id = _mark_collected_handle(
+                t2_outcome.batch_id, cache_dir=effective_cache_dir, config=config
+            )
 
     # Parse classifications and build per-file actions (same shape as
     # process_one: creates from tier-2, updates from tier-1 matches).
@@ -2377,6 +2572,7 @@ def process_batch_run(
         for st in t3_pending:
             st.deferred = True
     elif t3_requests:
+        t3_models = {r.custom_id: r.params.get("model") for r in t3_requests}
         try:
             t3_outcome = execute_batch(
                 effective_write_client,
@@ -2387,63 +2583,58 @@ def process_batch_run(
                 sleep=sleep,
                 deadline=deadline,
                 reservation=reservation,
-            )
-        except BatchExecutionError as exc:
-            log.error("Tier-3 batch failed (%s) — affected files retried next run", exc)
-        else:
-            if t3_outcome.batch_id == t2_batch_id:
-                # One handle per batch id: the write record below replaces the
-                # classify one, so there is nothing left there to narrow.
-                t2_batch_id = ""
-            if t3_outcome.in_flight:
-                # Issue athenaeum#1144: same spill as tier-2. A file whose tier-3
-                # requests are in this batch cannot finalize — its
-                # write-only-when-all-calls-succeeded guarantee is unmet — so
-                # it goes in-flight rather than being half-written.
-                _spill_to_handle(
-                    t3_outcome,
+                on_submitted=lambda batch_id: _record_submitted(
+                    batch_id,
                     t3_raw_by_cid,
                     knob="write",
                     cache_dir=effective_cache_dir,
                     config=config,
-                    result=result,
-                    model_by_cid={
-                        r.custom_id: r.params.get("model") for r in t3_requests
-                    },
-                    # Issue athenaeum#1145: a tier-3 spill's application context —
+                    model_by_cid=t3_models,
+                    # Issue athenaeum#1145: a tier-3 batch's application context —
                     # which entity to create, which page to merge into, the
                     # body the ops were anchored against — exists nowhere else
                     # once this run exits.
                     work=_tier3_work_document(states),
+                    supersedes=t2_batch_id,
+                ),
+            )
+        except BatchExecutionError as exc:
+            if exc.batch_id:
+                log.error(
+                    "Tier-3 batch %s failed (%s) — it was submitted, so a later "
+                    "run collects it",
+                    exc.batch_id,
+                    exc,
                 )
-                for st in states:
-                    if st.create_ids or st.merge_ids:
-                        st.in_flight = True
-                # The write handle now holds these files.
-                batch_state.drop_refs(
+                t3_outcome = BatchOutcome(batch_id=exc.batch_id, in_flight=True)
+                batch_state.extend_lease(
                     effective_cache_dir,
-                    t2_batch_id,
-                    {raw.ref for raw in t3_raw_by_cid.values()},
+                    exc.batch_id,
+                    config=cast("dict[str, Any] | None", config),
                 )
             else:
-                t3_results = t3_outcome.results
-                t3_batch_id = _record_collected(
-                    t3_outcome.batch_id,
-                    t3_raw_by_cid,
-                    knob="write",
-                    cache_dir=effective_cache_dir,
-                    config=config,
-                    model_by_cid={
-                        r.custom_id: r.params.get("model") for r in t3_requests
-                    },
-                    work=_tier3_work_document([s for s in states if not s.failed]),
-                )
-                if t3_batch_id:
-                    batch_state.drop_refs(
-                        effective_cache_dir,
-                        t2_batch_id,
-                        {raw.ref for raw in t3_raw_by_cid.values()},
-                    )
+                log.error("Tier-3 batch failed (%s) — affected files retried next run", exc)
+                t3_outcome = BatchOutcome()
+        if t3_outcome.batch_id and t3_outcome.batch_id == t2_batch_id:
+            # One handle per batch id: the write record replaced the
+            # classify one, so there is nothing left there to narrow.
+            t2_batch_id = ""
+        if t3_outcome.in_flight:
+            # Issue athenaeum#1144: same as tier-2. A file whose tier-3
+            # requests are in this batch cannot finalize — its
+            # write-only-when-all-calls-succeeded guarantee is unmet — so
+            # it goes in-flight rather than being half-written.
+            _book_in_flight(
+                t3_outcome.batch_id, t3_raw_by_cid, knob="write", result=result
+            )
+            for st in states:
+                if st.create_ids or st.merge_ids:
+                    st.in_flight = True
+        elif t3_outcome.batch_id:
+            t3_results = t3_outcome.results
+            t3_batch_id = _mark_collected_handle(
+                t3_outcome.batch_id, cache_dir=effective_cache_dir, config=config
+            )
 
     # --- Finalize per file, in intake order ---
     # All of a file's calls must have succeeded before anything is written
@@ -3685,18 +3876,20 @@ def collect_pending_batches(
 
         model_by_cid = {cid: rec.model for cid, rec in handle.refs.items()}
         result_types: dict[str, int] = {}
-        before = _usage_snapshot(usage)
-        booked = handle.phase == batch_state.COLLECTED_PHASE
+        booked = (
+            handle.phase == batch_state.COLLECTED_PHASE
+            or batch_id in _recorded_batch_ids(wiki_res.store, effective_cache_dir)
+        )
+        counts: list[dict[str, Any]] = []
         try:
             results = collect_batch_results(
                 batch_api,
                 batch_id,
                 model_by_cid,
                 description=f"collect {knob}",
-                # Already booked and settled by the run that first read them.
-                usage=None if booked else usage,
                 knob=knob,
                 out_result_types=result_types,
+                out_counts=counts,
             )
         except BatchExecutionError as exc:
             log.warning(
@@ -3715,20 +3908,22 @@ def collect_pending_batches(
             )
             continue
 
-        # Issue athenaeum#1147: the actual is booked, so the reservation this
-        # batch's SUBMITTING run wrote (possibly on an earlier accounting day)
-        # settles here — with the collect run's day and the estimate-vs-actual
-        # delta. A batch whose every request expired settles at ZERO, which is
-        # correct: the API documents an expired request as not billed.
+        # Issue athenaeum#1147: the reservation this batch's SUBMITTING run
+        # wrote (possibly on an earlier accounting day) settles here, with the
+        # collect run's day and the estimate-vs-actual delta. A batch whose
+        # every request expired settles at ZERO, which is correct: the API
+        # documents an expired request as not billed. A batch already recorded
+        # by an earlier run is not booked again (athenaeum#4188).
         if not booked:
-            reservation.settle_measured(
+            _book_batch(
+                counts,
                 batch_id=batch_id,
                 knob=knob,
-                before=before,
-                after=_usage_snapshot(usage),
+                usage=usage,
+                reservation=reservation,
                 result_types=result_types,
             )
-            batch_state.mark_collected(effective_cache_dir, batch_id)
+        batch_state.mark_collected(effective_cache_dir, batch_id)
 
         # AC2 + AC7: per-request terminals, counted by type. These map onto the
         # EXISTING per-file failure path below (a ``None`` result raises
