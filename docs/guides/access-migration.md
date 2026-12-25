@@ -64,8 +64,19 @@ access:
       "on": [main]
 ```
 
-And this to `principals.yaml` in the knowledge directory, with the issuer and subject
-of your own sign-in:
+If the knowledge directory is a git repository, add `principals.yaml` to its
+`.gitignore` **before** you create the file. The librarian's snapshot commits
+everything git does not ignore, so otherwise your sign-in identity goes into the
+history, and from there to wherever the repository is pushed. Ignoring a file
+that is already committed does not remove it: `git rm --cached principals.yaml`
+stops tracking it, and the earlier commits still hold it.
+
+```sh
+echo principals.yaml >> .gitignore
+```
+
+Then add this to `principals.yaml` in the knowledge directory, with the issuer and
+subject of your own sign-in:
 
 <!-- recipe:single-owner-principals -->
 ```yaml
@@ -76,6 +87,11 @@ people:
     identities:
       - {iss: "https://idp.example.org/", sub: "auth0|example-subject"}
 ```
+
+`iss` must be exactly the `iss` value in your issuer's tokens, character for
+character, trailing slash included. `https://idp.example.org` and
+`https://idp.example.org/` are two different issuers, and with the wrong one your
+sign-in is refused as one the registry does not list.
 
 What it says:
 

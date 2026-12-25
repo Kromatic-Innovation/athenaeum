@@ -9,7 +9,9 @@ A real FastMCP client sends real signed tokens over the in-process transport.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -568,7 +570,7 @@ def _recipe(marker: str) -> dict[str, Any]:
 class RecipeWorld(World):
     """The recipe as published, served the way the guide says to serve it."""
 
-    def __init__(self, tmp_path: Path, issuer: _FakeIssuer) -> None:
+    def __init__(self, tmp_path: Path, issuer: _FakeIssuer, *, registry_iss: str = ISSUER) -> None:
         from athenaeum.mcp_server import create_server
         from athenaeum.remote_policy import build_remote_policy
 
@@ -580,7 +582,7 @@ class RecipeWorld(World):
             {"iss": RECIPE_ISSUER, "sub": RECIPE_SUBJECT}
         ]
         # The fake issuer signs as ISSUER; the recipe's own identity is swapped for it.
-        principals["people"][0]["identities"] = [{"iss": ISSUER, "sub": ALLOWED_SUBJECT}]
+        principals["people"][0]["identities"] = [{"iss": registry_iss, "sub": ALLOWED_SUBJECT}]
         self.knowledge = make_knowledge(tmp_path, principals)
         self.cache = tmp_path / "cache"
         auth = _serve_auth(allowed_identities=frozenset({ALLOWED_SUBJECT, STRANGER_SUBJECT}))
@@ -1149,3 +1151,33 @@ def test_serve_help_says_which_right_the_queue_tools_need(
         main(["serve", "--help"])
     text = " ".join(capsys.readouterr().out.split())
     assert "raise_decision and set_capture_rule write into the wiki and need compile" in text
+
+
+def test_a_registry_issuer_without_the_tokens_exact_text_is_not_listed(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    other = ISSUER.rstrip("/") if ISSUER.endswith("/") else ISSUER + "/"
+    world = RecipeWorld(tmp_path, issuer, registry_iss=other)
+    error, text = world.call(ALLOWED_SUBJECT, "recall", query="widget")
+    assert error and "not-permitted" in text
+
+
+def test_the_guide_says_to_ignore_the_registry_before_creating_it(tmp_path: Path) -> None:
+    text = " ".join(GUIDE.read_text(encoding="utf-8").split())
+    before = text.split("<!-- recipe:single-owner-principals -->", 1)[0]
+    assert "echo principals.yaml >> .gitignore" in before
+    assert "trailing slash included" in text
+
+    from athenaeum.storage.backends.git import _commit_all
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    run = functools.partial(subprocess.run, cwd=repo, check=True, capture_output=True, text=True)
+    run(["git", "init", "-q"])
+    run(["git", "config", "user.email", "t@example.org"])
+    run(["git", "config", "user.name", "t"])
+    (repo / ".gitignore").write_text("principals.yaml\n", encoding="utf-8")
+    (repo / "principals.yaml").write_text("people: []\n", encoding="utf-8")
+    (repo / "page.md").write_text("x\n", encoding="utf-8")
+    assert _commit_all(repo, "snapshot")
+    assert run(["git", "ls-files"]).stdout.split() == [".gitignore", "page.md"]
