@@ -484,8 +484,20 @@ def load_relevance_policy(
     data = storage.dir_view(wiki_path).schema.read(POLICY_FILENAME)
     if data is None:
         return RelevancePolicy()
-    text = data.decode("utf-8")
-    valid_types, valid_tags = policy_vocabulary(store, location=location)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RelevancePolicyError(
+            f"invalid {POLICY_FILENAME}: not UTF-8 text (byte offset {exc.start}); "
+            "save the file as UTF-8"
+        ) from exc
+    try:
+        valid_types, valid_tags = policy_vocabulary(store, location=location)
+    except UnicodeDecodeError as exc:
+        raise RelevancePolicyError(
+            f"cannot validate {POLICY_FILENAME}: _schema/types.md or _schema/tags.md "
+            "is not UTF-8 text; save it as UTF-8"
+        ) from exc
     return parse_relevance_policy(text, valid_types, valid_tags, valid_stores)
 
 

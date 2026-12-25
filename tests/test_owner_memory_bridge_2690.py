@@ -516,3 +516,66 @@ def test_stamp_is_skipped_when_the_body_changed_meanwhile(tmp_path: Path) -> Non
     edited = "---\nname: n\n---\n" + FACT_BODY + "A new sentence.\n"
     path, _digest = _stamp_after_edit(tmp_path, edited)
     assert path.read_text(encoding="utf-8") == edited  # nothing stale written over it
+
+
+# --- One refused note does not stop the rest (athenaeum#4045) ------------------
+
+
+@pytest.mark.parametrize("refused_in", ["body", "frontmatter"])
+def test_a_note_that_fails_screening_is_reported_and_the_rest_are_bridged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    open_test_store,
+    caplog: pytest.LogCaptureFixture,
+    refused_in: str,
+) -> None:
+    from types import SimpleNamespace
+
+    import athenaeum.owner_memory_bridge as bridge_mod
+    from athenaeum.storage.screen import REVEALED_MARK
+
+    monkeypatch.setattr(bridge_mod, "owner_uid_from_config", lambda config: "own1")
+    monkeypatch.setattr(bridge_mod, "_owner_candidate", lambda uid, index, reg: object())
+    src_dir = tmp_path / "memories"
+    src_dir.mkdir()
+
+    def _am(name: str, text: str) -> Any:
+        path = src_dir / name
+        path.write_text(text, encoding="utf-8")
+        return SimpleNamespace(
+            path=path, memory_type="user", origin_scope="scope", origin_session_id=""
+        )
+
+    secret = f"Plum{REVEALED_MARK}marker"
+    refused = (
+        f"---\nname: two\n---\n{secret}\n"
+        if refused_in == "body"
+        else f"---\nname: two\ndescription: {secret}\n---\nSecond fact.\n"
+    )
+    notes = [
+        _am("one.md", "---\nname: one\n---\nFirst fact.\n"),
+        _am("two.md", refused),
+        _am("three.md", "---\nname: three\n---\nThird fact.\n"),
+    ]
+    store = open_test_store(tmp_path)
+    with caplog.at_level(logging.WARNING):
+        count = bridge_owner_memories(
+            notes,
+            config={"owner": {"name": OWNER_NAME}},
+            store=store,
+            index=MagicMock(),
+            person_registry=None,
+        )
+    bridged = "".join(
+        p.read_text(encoding="utf-8") for p in (tmp_path / "raw" / BRIDGE_SOURCE).glob("*.md")
+    )
+    assert "First fact." in bridged
+    assert "Third fact." in bridged
+    assert "Plum" not in caplog.text
+    if refused_in == "body":
+        assert count == 2
+        assert "two.md" in caplog.text
+        assert "Plum" not in bridged
+        assert notes[1].path.read_text(encoding="utf-8") == refused  # left unstamped
+    else:
+        assert count == 3

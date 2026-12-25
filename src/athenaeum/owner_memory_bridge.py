@@ -38,7 +38,14 @@ from typing import TYPE_CHECKING, Any
 from athenaeum.config import resolve_owner_bridge_memory_types
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.person_hints import _owner_candidate, owner_uid_from_config
-from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local, write_raw_intake
+from athenaeum.storage import (
+    BackendKeyError,
+    ConflictError,
+    ScreeningError,
+    dir_view,
+    local,
+    write_raw_intake,
+)
 
 if TYPE_CHECKING:
     from athenaeum.models import AutoMemoryFile, ClassifiedEntity, EntityIndex
@@ -200,6 +207,12 @@ def bridge_owner_memories(
             )
         except OSError as exc:
             log.warning("owner bridge: write failed for %s (%s); will retry", path, exc)
+            continue
+        except ScreeningError as exc:
+            # One refused note must not stop the ones after it (athenaeum#4045).
+            # It stays unstamped, so it is reported again until it is fixed. The
+            # error never carries a value or the note's text.
+            log.warning("owner bridge: screening refused %s (%s); not bridged", path, exc)
             continue
         # Stamp only after the bridge write succeeded; a failed stamp means the
         # note is bridged again next run (a duplicate merge the owner-verify
