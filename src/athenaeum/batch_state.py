@@ -224,7 +224,12 @@ class PendingBatch:
     def backing_off(self, now: datetime | None = None) -> bool:
         """Whether the next attempt on this handle is not due yet."""
         until = _parse(self.next_attempt_at) if self.next_attempt_at else None
-        return until is not None and until > _as_utc(now or _now())
+        if until is None:
+            return False
+        # No wait is longer than the cap, so a longer one means the clock moved
+        # backwards: due now.
+        wait = (until - _as_utc(now or _now())).total_seconds()
+        return 0 < wait <= BACKOFF_CAP_SECONDS
 
     def failing_for_days(self, now: datetime | None = None) -> float:
         """Days since the first failure about this batch itself, or ``0``."""
@@ -791,10 +796,12 @@ def mark_in_flight(
             next_attempt_at=_fmt(stamp + timedelta(seconds=wait)) if wait else None,
         )
     if failure and about_batch:
+        first = _parse(handle.first_failed_at) if handle.first_failed_at else None
         updated = replace(
             updated,
             batch_failures=handle.batch_failures + 1,
-            first_failed_at=handle.first_failed_at or _fmt(stamp),
+            # A first failure in the future means the clock moved backwards.
+            first_failed_at=_fmt(stamp if first is None or first > stamp else first),
         )
     handles[batch_id] = updated
     _save(cache_dir, handles)

@@ -287,7 +287,8 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "spend, runs the normal incremental ingest exactly as without this flag, with the "
         "firing trigger's name in the summary, and — on a clean non-dry-run completion — "
         "advances the reasoning-trigger last-run stamp used by the elapsed-interval and "
-        "nightly-backstop checks. This adds a control signal to the existing on-demand poke; "
+        "nightly-backstop checks. A batch due for a poll fires too (batch-poll). "
+        "This adds a control signal to the existing on-demand poke; "
         "it is not a second way for data to enter, and it never forces a full recompile "
         "(always --incremental's budgeted, resumable path).",
     )
@@ -805,6 +806,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         DEFAULT_KNOWLEDGE_ROOT,
         EXIT_GRACEFUL_PARTIAL,
         RawTargetError,
+        has_takeable_raw,
         ingest,
         librarian_run_type,
     )
@@ -1000,7 +1002,14 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     try:
         if tick_key is not None:
             os.environ["ANTHROPIC_API_KEY"] = tick_key
+        # athenaeum#4192: a tick fired only to poll a batch compiles nothing
+        # else, unless a file is waiting that it could take.
+        poll_only = trigger_reason == "batch-poll" and not has_takeable_raw(
+            facade_for(knowledge_root, cfg), cfg
+        )
         result = ingest(
+            poll_only=poll_only,
+            poll_due=trigger_reason == "batch-poll",
             raw_store=raw_root,
             wiki_store=wiki_root,
             store=knowledge_root,
@@ -1064,11 +1073,16 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         # a real (non-dry-run) run that compiled something, cleanly or up to its
         # deadline (75), or that ended cleanly with nothing a tick could take now
         # (athenaeum#4192). A run that compiled nothing while such files wait
-        # never stamps, whatever its exit code, so it stays overdue. The
-        # backlog-size triggers are unaffected either way.
-        if not args.dry_run and (
-            (result.did_work and result.exit_code in (0, EXIT_GRACEFUL_PARTIAL))
-            or (result.exit_code == 0 and not result.takeable)
+        # never stamps, whatever its exit code, so it stays overdue. Neither does
+        # a poll-only tick: it ran no full compile. The backlog-size triggers are
+        # unaffected either way.
+        if (
+            not args.dry_run
+            and not result.poll_only
+            and (
+                (result.did_work and result.exit_code in (0, EXIT_GRACEFUL_PARTIAL))
+                or (result.exit_code == 0 and not result.takeable)
+            )
         ):
             _record_ingest_trigger_completion(args.cache_dir)
     print(json.dumps(summary))
@@ -1115,7 +1129,7 @@ def _evaluate_ingest_trigger(
         librarian_stuck_file_threshold,
     )
     from athenaeum.quiesce import read_quiesce_state
-    from athenaeum.reasoning_triggers import evaluate_triggers
+    from athenaeum.reasoning_triggers import TriggerDecision, evaluate_triggers
     from athenaeum.storage import content_reader_for
 
     # athenaeum#3919: the raw intake is the store's own (its default location); the
@@ -1145,6 +1159,8 @@ def _evaluate_ingest_trigger(
         config=config,
         quiesce=quiesce_state,
     )
+    if not decision.fired and decision.reason == "none" and _batch_poll_due(config):
+        decision = TriggerDecision(fired=True, reason="batch-poll")
     facts = {
         "backlog_files": backlog_files,
         "backlog_bytes": backlog_bytes,
@@ -1153,6 +1169,20 @@ def _evaluate_ingest_trigger(
         ),
     }
     return decision, quiesce_state, facts
+
+
+def _batch_poll_due(config: dict[str, Any]) -> bool:
+    """Whether a tick has a pending batch to poll (athenaeum#4192).
+
+    One that is backing off is not due. With batch mode off nothing collects it.
+    """
+    from athenaeum import batch_state
+    from athenaeum.config import resolve_batch_mode
+
+    if not resolve_batch_mode(config):
+        return False
+    handles = batch_state.load(batch_state.resolve_cache_dir())
+    return any(not handle.backing_off() for handle in handles.values())
 
 
 def _trigger_evaluation_failed(mode: str, exc: Exception) -> int:

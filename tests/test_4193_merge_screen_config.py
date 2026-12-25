@@ -12,7 +12,14 @@ from typing import Any
 
 import pytest
 
-from athenaeum import librarian, reasoning_tiers, wiki_dedupe
+from athenaeum import (
+    cluster_comparator,
+    librarian,
+    reasoning_screens,
+    reasoning_tiers,
+    wiki_dedupe,
+)
+from athenaeum.models import TokenUsage
 from athenaeum.reasoning_tiers import (
     T1_SCREEN_VERSION,
     load_authority_manifest_for_pipeline,
@@ -178,3 +185,57 @@ def test_a_new_screen_version_reopens_the_dedup_scan(
 
     assert librarian._phase_inputs(ctx, "wiki-dedup") != before
     assert librarian._phase_inputs(ctx, "signal-mining") == other
+
+
+@pytest.mark.parametrize("how", ["call-fails", "spend-ceiling"])
+def test_an_old_reject_stands_until_the_new_screen_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    root = _seed_identical_pages(tmp_path, n=2)
+    _run_pass(root, config=_T1_ON, client=_client("reject"))
+    (row,) = _rows(root)
+    del row["screen_version"]
+    _log_path(root).write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+    client = _client("reject")
+    stop: dict[str, Any] = {}
+    with monkeypatch.context() as patched:
+        if how == "call-fails":
+            gate2, _t1 = list(client.messages.create.side_effect)[:2]
+            client.messages.create.side_effect = [gate2, RuntimeError("down")]
+        else:
+            tripped = SimpleNamespace(ceiling_tripped=lambda *a, **k: "usd")
+            patched.setattr(reasoning_screens, "spend", tripped)
+        results = _run_pass(
+            root, config=_T1_ON, client=client, usage=TokenUsage(), out_stop=stop
+        )
+
+    assert [r["action"] for r in results if r["action"] == "fold-proposal"] == []
+    assert stop["reason"] != "completed"  # the next run takes the pass again
+    again = _run_pass(root, config=_T1_ON, client=_client("reject"))
+    assert [r["action"] for r in again] == ["t1-rejected"]
+
+
+def test_the_cluster_screen_reads_the_configured_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        cluster_comparator,
+        "load_authority_manifest_for_pipeline",
+        lambda store, **kwargs: seen.append(kwargs.get("config")),
+    )
+    config = {"librarian": {"reasoning_tier_auditing_enabled": True}}
+    screen = cluster_comparator.ClusterScreenContext(
+        store=None,  # type: ignore[arg-type]
+        client=None,
+        provider="anthropic",
+        dry_run=False,
+        merge_target_name="x",
+    )
+
+    cluster_comparator.run_cluster_comparator(
+        [], None, config=config, screen=screen
+    )
+
+    assert seen == [config]

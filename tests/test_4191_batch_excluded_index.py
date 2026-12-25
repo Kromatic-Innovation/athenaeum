@@ -11,6 +11,10 @@ import pytest
 from athenaeum import batch, pii
 from athenaeum.batch import ExcludedIndexCache, process_batch_run
 from athenaeum.models import TokenUsage
+from athenaeum.pii_attribution import (
+    build_attribution_context,
+    scrub_compiled_contact_tokens,
+)
 from athenaeum.tiers import resolve_address_named_classifications
 from tests.store_support import wiki_index
 from tests.test_4188_batch_money_gaps import _slow_batches
@@ -225,3 +229,29 @@ def test_the_run_passes_one_cache_to_the_collect_and_the_submit(
 
     assert len(passed) == 2
     assert passed[0] is not None and passed[0] is passed[1]
+
+
+def test_an_address_the_scrub_filed_is_found_later_in_the_run(
+    tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ATHENAEUM_ATTRIBUTION_MODE", "enforce")
+    knowledge = _seed(tmp_path, ["alex"])
+    _write_page(knowledge / "wiki", "blair", name="Blair Widget")
+    indexes = ExcludedIndexCache()
+    _batch(knowledge, "alex@example.org", content_reader, indexes=indexes)
+    store = _store(knowledge)
+    context = build_attribution_context(
+        store,
+        EXCLUDED_CONFIG,
+        excluded_index=indexes.get(store, EXCLUDED_CONFIG),
+    )
+
+    scrub_compiled_contact_tokens(
+        "Reach Blair Widget at blair@example.org.",
+        subject_uid="blair",
+        source_ref="raw/producer/earlier.md",
+        context=context,
+        target_name="Blair Widget",
+    )
+
+    assert context.excluded_index.by_identifier("blair@example.org") is not None

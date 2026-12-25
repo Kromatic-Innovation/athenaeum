@@ -3468,6 +3468,8 @@ class BatchCollectResult:
     #: Batch ids retired (results consumed) and kept (still in flight).
     retired_handles: list[str] = field(default_factory=list)
     kept_handles: list[str] = field(default_factory=list)
+    #: athenaeum#4189: batch ids not polled because they are backing off.
+    backed_off: list[str] = field(default_factory=list)
     #: athenaeum#4189: ``id:attempts:reason`` per batch retired for failing.
     retired_failing: list[str] = field(default_factory=list)
     #: Issue athenaeum#1146 AC7: every reconciliation outcome, counted by reason.
@@ -4030,6 +4032,7 @@ def collect_pending_batches(
         # athenaeum#4189: a handle that failed waits before it is asked again.
         # The lease is still extended, so its files are not resubmitted.
         if handle.backing_off(now):
+            out.backed_off.append(batch_id)
             _keep_handle(
                 effective_cache_dir,
                 handle,

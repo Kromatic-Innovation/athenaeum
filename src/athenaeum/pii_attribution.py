@@ -1530,6 +1530,8 @@ def scrub_compiled_contact_tokens(
                 field=record_field,
                 source=source_ref if source_ref is not None else "",
                 observed_at=now_iso(),
+                # athenaeum#4191: a later lookup in this run must see it.
+                index=context.excluded_index,
             )
         else:
             # Not fully enforced: unconditional shadow=True, byte-identical

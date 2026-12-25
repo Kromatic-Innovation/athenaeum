@@ -281,6 +281,10 @@ could not be restored are counted as `orphan_held`.
 A triggered `ingest` tick that exits `75` advances the trigger stamp only if it
 compiled something. A tick of any exit code that compiled nothing while files
 it could take now are waiting does not advance it.
+With no other trigger firing, a batch due for a poll fires the tick
+(`batch-poll`); with no file to take it only polls and collects, and leaves the
+stamp alone. A run that skipped a poll because the batch is backing off does not
+exit `75` for it.
 
 Results a later run applies from such a handle were booked and settled by the
 run that first read them. The later run's per-run spend ceiling does not see

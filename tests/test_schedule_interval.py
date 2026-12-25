@@ -291,6 +291,7 @@ class TestKeySourceAtInstall:
 class _Result:
     exit_code = 0
     did_work = True
+    poll_only = False
     file_outcomes = None
 
     def summary(self) -> dict[str, object]:

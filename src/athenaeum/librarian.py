@@ -7150,6 +7150,10 @@ class RunContext:
     #: They are not in this run's window, so they are not subtracted from it.
     collect_failed: int = 0
     collect_in_flight: int = 0
+    #: athenaeum#4192: collect pending batches and compile nothing else.
+    poll_only: bool = False
+    #: athenaeum#4189: batches this run did not poll because they are backing off.
+    backed_off_batches: set[str] = field(default_factory=set)
     #: athenaeum#4188: files of a batch only its reservation record names.
     orphaned_refs: set[str] = field(default_factory=set)
     #: athenaeum#4189: ``id:attempts:reason`` per batch this run retired.
@@ -11677,6 +11681,8 @@ def _stopped_on_a_failed_poll(ctx: "RunContext") -> bool:
         and any(
             handle.poll_failed
             for handle in batch_state.load(batch_state.resolve_cache_dir()).values()
+            # athenaeum#4192: a poll not made this run did not fail this run.
+            if handle.batch_id not in ctx.backed_off_batches
         )
     )
 
@@ -11779,6 +11785,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.collected_refs = list(outcome.collected_refs)
     ctx.batch_reconciliation = dict(outcome.reconciliation)
     ctx.retired_batches = list(outcome.retired_failing)
+    ctx.backed_off_batches = set(outcome.backed_off)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -11864,6 +11871,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         )
         _discovered_raw = list(ctx.raw_files)
         _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable
+        if ctx.poll_only:
+            ctx.raw_files = []
         if ctx.unsupported_format_files:
             log.warning(
                 "librarian-unsupported-format count=%d files=%s -- left in place, "
@@ -11934,7 +11943,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # auto-memory block below is skipped for some reason.
             # Issue athenaeum#3223: the deferred manifest and the lease sweep
             # describe the WHOLE queue; a targeted run never touches them.
-            if not ctx.dry_run and not ctx.targeted:
+            if not ctx.dry_run and not ctx.targeted and not ctx.poll_only:
                 _dwiki = _wiki_res(ctx)
                 _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
                 _sweep_pending_batch_leases()
@@ -14989,11 +14998,12 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         ctx.zero_yield_consecutive = (
             _zy_previous["consecutive"] + 1 if ctx.zero_yield_tripped else 0
         )
-        zero_yield.write_state(
-            _zy_cache_dir,
-            consecutive=ctx.zero_yield_consecutive,
-            deferred_refs=list(ctx.deferred_refs),
-        )
+        if not ctx.poll_only:  # athenaeum#4192: it claimed nothing to judge
+            zero_yield.write_state(
+                _zy_cache_dir,
+                consecutive=ctx.zero_yield_consecutive,
+                deferred_refs=list(ctx.deferred_refs),
+            )
         if ctx.zero_yield_tripped:
             _zy_total_secs = sum(secs for _phase, secs, _fields in ctx.run_profile)
             # Issue athenaeum#1177: report ``attempted_calls`` when ``api_calls``
@@ -15606,6 +15616,7 @@ def run(
     staged_import: bool = False,
     targeted: bool = False,
     cache_dir: Path | None = None,
+    poll_only: bool = False,
     provider_override: str | None = None,
     spend_max_usd_per_run_override: float | None = None,
     spend_drain_budget: bool = False,
@@ -15769,6 +15780,9 @@ def run(
     index rebuild and commit, and the finalize phase. Each named file's fate
     lands in ``out_run_stats["file_outcomes"]``.
 
+    ``poll_only`` (athenaeum#4192) collects the pending batches and compiles
+    nothing else: no raw file is claimed and no corpus-wide phase runs.
+
     ``provider_override`` and ``spend_max_usd_per_run_override`` (issue
     athenaeum#3379) are the caller's explicit settings for THIS run only; each beats
     configuration and the environment. ``provider_override`` replaces the global
@@ -15829,6 +15843,7 @@ def run(
             staged_import=staged_import,
             targeted=targeted,
             cache_dir=cache_dir,
+            poll_only=poll_only,
             started_monotonic=started_monotonic,
             startup_clock=startup_clock,
         )
@@ -15891,6 +15906,7 @@ def _run_pipeline(
     staged_import: bool = False,
     targeted: bool = False,
     cache_dir: Path | None = None,
+    poll_only: bool = False,
     started_monotonic: float | None = None,
     startup_clock: tuple[float, float] | None = None,
 ) -> int:
@@ -15968,6 +15984,9 @@ def _run_pipeline(
     # dataclass untouched.
     ctx.entity_changed_paths = entity_changed_paths
     ctx.targeted = targeted
+    ctx.poll_only = poll_only
+    #: A targeted run and a batch poll both leave the corpus-wide phases alone.
+    narrow = targeted or poll_only
     ctx.cache_dir = cache_dir
     # athenaeum#3919: same "set after construction" rationale.
     ctx.knowledge_res = knowledge_res
@@ -16068,7 +16087,7 @@ def _run_pipeline(
     # correction batch written into raw/<source>/, and that batch must be
     # visible to the correction phase's OWN fresh raw_root walk later in
     # THIS SAME RUN -- see `_run_shape_rule_phase`'s docstring.
-    if not targeted:
+    if not narrow:
         _timed_phase(ctx, "shape_rule", _run_shape_rule_phase)
 
     # Phase: unrecognised-raw-intake audit (issue athenaeum#836) -- deterministic,
@@ -16078,7 +16097,7 @@ def _run_pipeline(
     # exclusion check, and before the correction/entity/auto-memory phases
     # since none of them can affect which raw files are UNRECOGNISED (they
     # only ever act on files those phases' OWN discovery already claims).
-    if not targeted:
+    if not narrow:
         _timed_phase(ctx, "intake_audit", _run_intake_audit_phase)
 
     # Phase: configurable raw-intake size ceilings, per-file and per-source
@@ -16087,19 +16106,19 @@ def _run_pipeline(
     # ordered right after it for that reason alone; detect-and-report only,
     # never blocks intake, moves a file, or writes an exempt row (see
     # `_run_raw_retention_phase`'s docstring).
-    if not targeted:
+    if not narrow:
         _timed_phase(ctx, "raw_retention", _run_raw_retention_phase)
 
     # Phase: field-correction fast path (issue athenaeum#797) -- deterministic,
     # LLM-free, own runtime share. Ordered here (after the deadline is armed,
     # before the entity tier phase) per docs/design/field-corrections.md §10.1 so an
     # entity-phase overrun never starves this cheap path.
-    if not targeted:
+    if not narrow:
         _timed_phase(ctx, "correction", _run_correction_phase)
 
     # Phase: a store's raw intake on this install (athenaeum#3000) -- deterministic,
     # LLM-free; the discovery that feeds classify skips raw/_stores/.
-    if not targeted:
+    if not narrow:
         _timed_phase(ctx, "store_intake", _run_store_intake_phase)
 
     # Phase: OS signal handling is installed/removed INSIDE the entity-tier
@@ -16121,7 +16140,7 @@ def _run_pipeline(
     # on them, and ahead of the entity tier they spent its window before it
     # claimed a file. A ``merge_only`` / ``cluster_only`` run has no entity
     # tier and keeps them here.
-    if not ctx.scans_after_compile and not targeted:
+    if not ctx.scans_after_compile and not narrow:
         _rc = _run_wiki_scans(ctx)
         if _rc is not None:
             return _rc
@@ -16141,7 +16160,7 @@ def _run_pipeline(
     # Phase: the ENTITY tier loop (tier1-4 routing INCLUDING the Batch API
     # fan-out branch), ahead of auto-memory so it claims the shared deadline
     # / budget first (issue athenaeum#461).
-    if ctx.scans_after_compile and not targeted:
+    if ctx.scans_after_compile and not narrow:
         _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
     _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
     _note_entity_pace(ctx)
@@ -16149,12 +16168,12 @@ def _run_pipeline(
     # Phase: auto-memory block (C1 discover + C2 cluster / C3 merge / C4
     # detect, retire, athenaeum#188 reresolve) — skipped entirely if the entity loop
     # already tripped the wall-clock deadline.
-    if not ctx.deadline_tripped and not targeted:
+    if not ctx.deadline_tripped and not narrow:
         _rc = _timed_phase(ctx, "auto_memory", _run_auto_memory_phase)
         if _rc is not None:
             return _rc
 
-    if targeted:
+    if narrow:
         # Issue athenaeum#3223: nothing after the entity loop touches files the
         # caller did not name; go straight to finalize (spend ledger, exit codes).
         return _timed_phase(ctx, "finalize", _run_finalize_phase)
@@ -16307,6 +16326,8 @@ class IngestResult:
     did_work: bool = False
     #: athenaeum#4192: waiting files the next tick could take now (not leased to
     #: a batch, orphan-held, stuck, refused or backing off). Not in the summary.
+    #: athenaeum#4192: only collected pending batches.
+    poll_only: bool = False
     takeable: int = 0
 
     def summary(self) -> dict[str, object]:
@@ -17091,19 +17112,21 @@ def _classify_ingest_backlog(
     return pending, set_aside, jsonl
 
 
-def _untakeable_raws(
+def _split_raws_by_takeable(
     raw_at: "_storage.Resolved",
     wiki_at: "_storage.Resolved",
     *,
     config: dict[str, object],
     reader: ContentReader,
-) -> set[Path]:
-    """Waiting raw files no tick would claim now (athenaeum#4192).
+) -> tuple[set[Path], set[Path]]:
+    """``(takeable, held)`` raw files on disk, as the next tick sees them (athenaeum#4192).
 
-    Fails open to none, so an unreadable state leaves the triggers overdue.
+    Held files are leased to a batch, orphan-held, stuck, refused or backing
+    off. When that cannot be read, none are held, so the triggers stay overdue.
     """
     from athenaeum.batch import orphaned_refs
 
+    raws: list[RawFile] = []
     try:
         raws = discover_raw_files(
             raw_at.store, config, reader=reader, location=raw_at.location
@@ -17129,10 +17152,25 @@ def _untakeable_raws(
                 and _stuck_backoff_window_open(entry, base_seconds=base, now=now)
             ):
                 busy.add(raw.ref)
-        return {_resolved(r.path) for r in raws if r.ref in busy}
+        held = {_resolved(r.path) for r in raws if r.ref in busy}
+        return {_resolved(r.path) for r in raws} - held, held
     except (OSError, ValueError, TypeError) as exc:
         log.warning("ingest: could not tell which waiting files are held (%s)", exc)
-        return set()
+        return {_resolved(r.path) for r in raws}, set()
+
+
+def has_takeable_raw(
+    store: _storage.StorageFacade, config: dict[str, object]
+) -> bool:
+    """Whether a tick could claim some raw file in *store* now (athenaeum#4192)."""
+    root = store.directory()
+    takeable, _held = _split_raws_by_takeable(
+        _storage.Resolved(store, _storage.DEFAULT_ADAPTER_NAME),
+        _storage.Resolved(store, None),
+        config=config,
+        reader=content_reader_for(root, config),
+    )
+    return bool(takeable)
 
 
 def _merge_set_aside(
@@ -17159,6 +17197,8 @@ def ingest(
     config: dict[str, object] | None = None,
     dry_run: bool = False,
     raw_targets: Sequence[str] | None = None,
+    poll_only: bool = False,
+    poll_due: bool = False,
     **run_kwargs: Any,
 ) -> IngestResult:
     """Compile new/changed raw intake into the wiki on demand (issue athenaeum#349).
@@ -17185,6 +17225,10 @@ def ingest(
     forwarded verbatim, e.g. ``install_signal_handlers=True`` from the CLI).
     On a nonzero compile the stamp manifest is left UNTOUCHED so the next run
     retries; a ``dry_run`` never stamps.
+
+    ``poll_only`` (athenaeum#4192) is passed to :func:`run`: collect the
+    pending batches, claim nothing. ``poll_due`` turns a run that would have
+    no-opped into one.
 
     Issue athenaeum#895: the stamp advances PER FILE. A clean run records a content
     hash for exactly the raw files it drained from the intake queue (compiled or
@@ -17342,7 +17386,10 @@ def ingest(
     # here would let a session-scoped no-op absorb OTHER sessions' still-pending
     # files as "seen" (they were never compiled). The stamp only grows when a
     # real compile runs and actually processes every pending file.
-    if incremental and stored is not None and new_or_changed == 0:
+    nothing_new = incremental and stored is not None and new_or_changed == 0
+    if nothing_new and poll_due:
+        poll_only = True  # a batch is due: collect it all the same
+    if nothing_new and not poll_only:
         if set_aside != reported or excluded != reported_excluded:
             _write_ingest_manifest(
                 manifest_path,
@@ -17352,7 +17399,18 @@ def ingest(
                 excluded=excluded,
             )
             _report_set_aside(set_aside, reported)
+        others = 0
+        if session is not None:
+            others = len(
+                _split_raws_by_takeable(
+                    raw_at,
+                    wiki_at,
+                    config=config,
+                    reader=content_reader_for(knowledge_root, config),
+                )[0]
+            )
         return IngestResult(
+            takeable=others,
             mode=mode,
             new_or_changed=0,
             compiled=0,
@@ -17409,6 +17467,7 @@ def ingest(
         entity_changed_paths=entity_changed,
         out_run_stats=run_stats,
         cache_dir=cache_dir,
+        poll_only=poll_only,
         **run_kwargs,
     )
 
@@ -17501,21 +17560,24 @@ def ingest(
         still += [OWNER_ENTITY for p in jsonl_paths if _path_exists(p)]
     waiting = _counts(still)
     takeable = len(still)
-    if recorded and still:
-        untakeable = _untakeable_raws(
+    if recorded and (still or session is not None):
+        on_disk, held_paths = _split_raws_by_takeable(
             raw_at,
             wiki_at,
             config=config,
             reader=content_reader_for(knowledge_root, config),
         )
-        left = [
-            located[r][0]
-            for r in pending
-            if r not in processed and r not in handled and r not in aside
-        ]
         if session is None:
+            left = [
+                located[r][0]
+                for r in pending
+                if r not in processed and r not in handled and r not in aside
+            ]
             left += [_resolved(p) for p in jsonl_paths if _path_exists(p)]
-        takeable = sum(1 for path in left if path not in untakeable)
+            takeable = sum(1 for path in left if path not in held_paths)
+        else:
+            # A session's own delta says nothing of other sessions' files.
+            takeable = len(on_disk)
     if recorded and exit_code == EXIT_GRACEFUL_PARTIAL:
         _write_ingest_manifest(
             manifest_path,
@@ -17581,6 +17643,7 @@ def ingest(
         set_aside=_counts(set_aside.values()),
         did_work=bool(processed or handled.keys() - aside.keys()),
         takeable=takeable,
+        poll_only=poll_only,
     )
 
 

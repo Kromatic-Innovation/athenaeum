@@ -22,7 +22,7 @@ from tests.test_4188_batch_money_gaps import (
     _slow_batches,
     _summary,
 )
-from tests.test_4188_batch_orphan_spend import _quick_polls
+from tests.test_4188_batch_orphan_spend import _quick_polls, _reservations
 from tests.test_batch_deadline_4159 import _cache, _raws, _run, _run_setup
 from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse)
 
@@ -89,10 +89,15 @@ def test_consecutive_runs_retrieve_less_often_than_they_run(
     monkeypatch.setattr(client.batches, "retrieve", _failing_retrieve(calls))
 
     runs = 5
+    codes, polled = [], []
     for _ in range(runs):
-        assert _run(root) == librarian.EXIT_GRACEFUL_PARTIAL
+        before = len(calls)
+        codes.append(_run(root))
+        polled.append(len(calls) > before)
 
     assert 0 < len(calls) < runs
+    # athenaeum#4192: only a run that polled reports a failed poll.
+    assert codes == [librarian.EXIT_GRACEFUL_PARTIAL if p else 0 for p in polled]
     handle = _handle()
     assert handle.failed_attempts == len(calls)
     assert handle.last_failure == "retrieve-error(_Status)"
@@ -143,7 +148,8 @@ def test_a_failing_batch_is_retired_after_the_bound_and_never_collected_again(
     )
     # Its files were claimed again by the same run, under a new batch.
     assert batch_id not in batch_state.load(_cache())
-    assert _raws(root) == [] or batch_state.leased_refs(_cache())
+    reserved, settled = _reservations(root)
+    assert reserved[batch_id] == settled[batch_id] == 1
     assert not (root / "wiki" / "_pending_questions.md").exists()
 
     asked: list[str] = []
@@ -152,8 +158,19 @@ def test_a_failing_batch_is_retired_after_the_bound_and_never_collected_again(
         "retrieve",
         lambda made: asked.append(made) or real_retrieve(made),
     )
-    _run(root)
+    for _ in range(4):
+        if batch_state.load(_cache()):
+            _expire_backoff()
+        _run(root)
     assert batch_id not in asked
+    assert _raws(root) == [] and not batch_state.load(_cache())
+    pages = [
+        page.read_text(encoding="utf-8")
+        for page in (root / "wiki").glob("*.md")
+        if not page.name.startswith("_")
+    ]
+    for letter in "ABCDE":  # each file compiled, and only once
+        assert sum(f"Widget{letter}" in page for page in pages) == 1
 
 
 def test_a_failing_batch_is_kept_before_the_bound(
@@ -375,3 +392,62 @@ def test_which_errors_say_something_about_the_batch(
     wrapped = batch.BatchExecutionError("batch results failed")
     wrapped.__cause__ = error
     assert batch._is_about_the_batch(wrapped) is about_batch
+
+
+def test_one_failure_past_the_age_bound_does_not_retire(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, client, _real, calls = _stuck_batch(tmp_path, monkeypatch)
+    monkeypatch.setattr(client.batches, "retrieve", _failing_retrieve(calls))
+    _run(root)
+    batch_id = _handle().batch_id
+    _age_failures(4)
+    _expire_backoff()
+
+    _run(root)  # the second failure; the default threshold is higher
+
+    assert _handle().batch_id == batch_id
+
+
+def _record(cache: Path, now: datetime, **kwargs: Any) -> batch_state.PendingBatch:
+    batch_state.mark_in_flight(cache, "b1", now=now, **kwargs)
+    return batch_state.load(cache)["b1"]
+
+
+def test_failure_state_survives_repeats_and_clears_on_collect(tmp_path: Path) -> None:
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    batch_state.record_handle(tmp_path, batch_id="b1", knob="classify", refs={})
+    failed = {"poll_failed": True, "failure": "x", "about_batch": True}
+    first = _record(tmp_path, start, **failed)
+    assert first.next_attempt_at is None  # no wait after the first failure
+    second = _record(tmp_path, start + timedelta(days=1), **failed)
+    assert second.first_failed_at == first.first_failed_at
+    assert second.next_attempt_at is not None
+
+    batch_state.mark_collected(tmp_path, "b1")
+
+    done = batch_state.load(tmp_path)["b1"]
+    assert (done.failed_attempts, done.batch_failures) == (0, 0)
+    assert done.first_failed_at is None and done.next_attempt_at is None
+    assert done.last_failure in (None, "") and not done.poll_failed
+
+
+def test_the_backoff_schedule() -> None:
+    assert [batch_state.backoff_seconds(n) / 3600 for n in range(9)] == [
+        0, 0, 1, 2, 4, 8, 16, 24, 24
+    ]
+
+
+def test_a_clock_moved_backwards_does_not_hold_a_batch_back(tmp_path: Path) -> None:
+    start = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    earlier = start - timedelta(days=30)
+    batch_state.record_handle(tmp_path, batch_id="b1", knob="classify", refs={})
+    failed = {"poll_failed": True, "failure": "x", "about_batch": True}
+    _record(tmp_path, start, **failed)
+    waiting = _record(tmp_path, start, **failed)
+    assert waiting.backing_off(start)
+    assert not waiting.backing_off(earlier)
+
+    again = _record(tmp_path, earlier, **failed)
+
+    assert again.first_failed_at.startswith("2026-05-02")

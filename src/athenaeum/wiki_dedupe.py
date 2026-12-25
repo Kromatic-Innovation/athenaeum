@@ -1376,6 +1376,8 @@ def propose_wiki_page_merges(
     conflicts_dropped = 0  # athenaeum#4158
     stop_reason = STOP_REASON_COMPLETED
 
+    t1_rescreen_pending = False
+
     def _publish_stop() -> None:
         """Issue athenaeum#2132 (AC2): hand the caller this pass's exit reason
         and what it left behind. Called from the ``finally`` below (and the
@@ -1384,6 +1386,9 @@ def propose_wiki_page_merges(
         if out_stop is None:
             return
         out_stop["reason"] = stop_reason
+        # athenaeum#4193: not "completed", so the next tick runs the pass again.
+        if t1_rescreen_pending and stop_reason == STOP_REASON_COMPLETED:
+            out_stop["reason"] = "t1-rescreen-pending"
         out_stop["pairs_examined"] = pairs_examined
         out_stop["pairs_remaining"] = max(total_pairs - pairs_examined, 0)
         if conflicts_dropped:
@@ -1527,6 +1532,7 @@ def propose_wiki_page_merges(
     t1_screen: ClusterScreenContext | None = None
     t1_manifest: Any = None
     t1_known_rejects: set[str] = set()
+    t1_old_rejects: set[str] = set()
     if resolve_reasoning_tier_auditing_enabled(resolved_config):
         from athenaeum.provider import ProviderConfigError, resolve_provider
         from athenaeum.reasoning_tiers import (
@@ -1551,13 +1557,23 @@ def propose_wiki_page_merges(
         # fold evidence, so it would look "fresh and unenacted" on every run
         # and re-spend a Gate 2 redo plus a T1 call each time. The decision
         # log is the memo: skip the redo for a pair it already rejected.
+        t1_log = read_reasoning_tier_decisions(wiki, tier=T1_TIER_NAME)
+        # athenaeum#4193: a reject made under earlier rules is screened again,
+        # and stands until that screen answers.
+        t1_answered = {
+            str(r.get("proposal_id"))
+            for r in t1_log
+            if r.get("screen_version") == T1_SCREEN_VERSION
+        }
         t1_known_rejects = {
             str(r.get("proposal_id"))
-            for r in read_reasoning_tier_decisions(wiki, tier=T1_TIER_NAME)
+            for r in t1_log
             if r.get("decision") == "reject"
-            # athenaeum#4193: one made under earlier rules is screened again.
             and r.get("screen_version") == T1_SCREEN_VERSION
         }
+        t1_old_rejects = {
+            str(r.get("proposal_id")) for r in t1_log if r.get("decision") == "reject"
+        } - t1_answered
 
     results: list[dict[str, Any]] = []
 
@@ -1865,6 +1881,22 @@ def propose_wiki_page_merges(
                             type(exc).__name__,
                             exc,
                         )
+                if (
+                    t1_screen is not None
+                    and not t1_rejected
+                    and fresh_unenacted_duplicate
+                    and t1_pair_proposal_id(sources, t1_target) in t1_old_rejects
+                    and not any(
+                        r.get("screen_version") == T1_SCREEN_VERSION
+                        and str(r.get("proposal_id"))
+                        == t1_pair_proposal_id(sources, t1_target)
+                        for r in read_reasoning_tier_decisions(wiki, tier=T1_TIER_NAME)
+                    )
+                ):
+                    # No answer (a failed call, the spend ceiling): keep the old
+                    # reject and screen again on a later run.
+                    t1_rescreen_pending = True
+                    continue
                 if t1_rejected:
                     results.append(
                         {

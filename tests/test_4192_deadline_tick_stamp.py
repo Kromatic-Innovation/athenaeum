@@ -152,6 +152,22 @@ def _hold(
     )
 
 
+def test_exit_75_with_nothing_takeable_does_not_stamp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, cache = _root(tmp_path)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "batch-cache"))
+    _hold(root, "stuck", 3, monkeypatch)
+    monkeypatch.setattr(librarian, "run", _fake_run(root, 75, 0))
+
+    rc, _payload = _tick(root, cache, capsys)
+
+    assert rc == 75
+    assert not (cache / _STAMP).exists()
+
+
 @pytest.mark.parametrize("how", ["stuck", "backoff", "leased", "refused", "orphaned"])
 @pytest.mark.parametrize(("count", "stamps"), [(3, True), (2, False)])
 def test_only_a_file_a_tick_could_take_keeps_the_triggers_overdue(
