@@ -204,6 +204,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   used to replace the whole crontab with its one line (athenaeum#4163).
 - `athenaeum repair --stacked-frontmatter` now merges two stacked blocks whose shared keys hold equal values or lists, keeps a single-value `aliases:` instead of dropping it, and reports every page it leaves alone with the reason (athenaeum#4198).
 - `athenaeum schedule remove` on the cron backend now exits non-zero and changes nothing when the crontab cannot be read, instead of reporting that no schedule was installed; `athenaeum doctor` reports both schedule checks as unknown (athenaeum#4200).
+- The eval tests that passed a directory path where a store is expected now pass an opened store, and a check in the default test run fails if one under `tests/evals` does that again (athenaeum#4201).
 - A trigger evaluation that raises now writes its cause to stderr and exits 1,
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).

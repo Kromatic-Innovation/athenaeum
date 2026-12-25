@@ -17,12 +17,15 @@ import ast
 import importlib
 import inspect
 import json
+import re
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
 from athenaeum.models import TokenUsage
+from athenaeum.storage import StorageFacade
 from tests.conftest import FakeLLMClient
 from tests.evals.test_merge_eval import _load_cases, run_merge_case
 from tests.evals.type_guidance_eval import BENIGN_GUIDANCE
@@ -204,3 +207,215 @@ def test_signature_check_catches_a_removed_keyword(call: str) -> None:
     )
 
     assert any("wiki_root" in problem for problem in problems)
+
+
+# athenaeum#4201: a store parameter takes a store, never a directory path.
+
+_STORE_ANNOTATION = re.compile(r"StoreArg|StorageFacade")
+
+#: Calls whose result is a store.
+_STORE_OPENERS = frozenset(
+    {
+        "facade_for",
+        "open_facade",
+        "open_test_store",
+        "root_store",
+        "scratch_store",
+        "wiki_store",
+        # Eval-local helpers that yield an opened store.
+        "_guidance_store",
+        "_store_over",
+        "store_at",
+    }
+)
+
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+
+#: Names that are a store when they arrive as a function argument (pytest fixtures).
+_STORE_FIXTURES = frozenset({"store", "knowledge_store"})
+
+
+def _is_opener(node: ast.expr) -> bool:
+    if isinstance(node, ast.Attribute) and node.attr == "store":
+        # ``open_test_store.for_directory(wiki).store``
+        inner = node.value
+        return isinstance(inner, ast.Call) and "open_test_store" in ast.unparse(inner.func)
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+    return name in _STORE_OPENERS
+
+
+def _bound_values(tree: ast.AST, name: str) -> list[ast.expr | None]:
+    """Every expression *name* is bound to; ``None`` for a binding that cannot be read."""
+    found: list[ast.expr | None] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            pairs = [(target, node.value) for target in node.targets]
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+            pairs = [(node.target, node.value)]
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            pairs = [(node.optional_vars, node.context_expr)]
+        elif isinstance(node, (ast.For, ast.comprehension)):
+            pairs = [(node.target, None)]
+        elif isinstance(node, ast.arg) and node.arg == name:
+            if name not in _STORE_FIXTURES:
+                found.append(None)
+            continue
+        else:
+            continue
+        for target, value in pairs:
+            names = [n.id for n in ast.walk(target) if isinstance(n, ast.Name)]
+            if name in names:
+                found.append(value if isinstance(target, ast.Name) else None)
+    return found
+
+
+def _is_store(node: ast.expr, scope: ast.AST, tree: ast.Module) -> bool:
+    if isinstance(node, ast.Constant) and node.value is None:
+        return True
+    if not isinstance(node, ast.Name):
+        return _is_opener(node)
+    values = _bound_values(scope, node.id)
+    if not values and scope is not tree:
+        top_level = [s for s in tree.body if not isinstance(s, (*_FUNCTIONS, ast.ClassDef))]
+        values = _bound_values(ast.Module(body=top_level, type_ignores=[]), node.id)
+    if not values:
+        return node.id in _STORE_FIXTURES
+    return all(value is not None and _is_opener(value) for value in values)
+
+
+def _athenaeum_imports(tree: ast.Module) -> dict[str, Any]:
+    """The athenaeum names a module imports, at any depth, without importing it."""
+    namespace: dict[str, Any] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and not node.level:
+            if str(node.module).split(".")[0] != "athenaeum":
+                continue
+            source = importlib.import_module(str(node.module))
+            for alias in node.names:
+                value = getattr(source, alias.name, None)
+                if value is None:
+                    value = importlib.import_module(f"{node.module}.{alias.name}")
+                namespace[alias.asname or alias.name] = value
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] == "athenaeum":
+                    module = importlib.import_module(alias.name)
+                    top = alias.name.split(".")[0]
+                    namespace[alias.asname or top] = (
+                        module if alias.asname else importlib.import_module(top)
+                    )
+    return namespace
+
+
+def _store_problems(
+    name: str, tree: ast.Module, namespace: dict[str, Any]
+) -> tuple[int, list[str]]:
+    checked = 0
+    problems: list[str] = []
+    # The innermost function around each node: ``ast.walk`` reaches outer ones first.
+    scopes: dict[int, ast.AST] = {}
+    for function in ast.walk(tree):
+        if isinstance(function, _FUNCTIONS):
+            scopes.update((id(node), function) for node in ast.walk(function))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        target = _resolve(node.func, namespace)
+        if not callable(target):
+            continue
+        if not str(getattr(target, "__module__", "")).startswith("athenaeum"):
+            continue
+        parameters = inspect.signature(target).parameters.values()
+        for index, parameter in enumerate(parameters):
+            if not _STORE_ANNOTATION.search(str(parameter.annotation)):
+                continue
+            given = [k.value for k in node.keywords if k.arg == parameter.name]
+            positional = parameter.kind in (
+                parameter.POSITIONAL_ONLY,
+                parameter.POSITIONAL_OR_KEYWORD,
+            )
+            before = node.args[: index + 1]
+            if (
+                positional
+                and len(before) == index + 1
+                and not any(isinstance(a, ast.Starred) for a in before)
+            ):
+                given.append(node.args[index])
+            for value in given:
+                checked += 1
+                if not _is_store(value, scopes.get(id(node), tree), tree):
+                    problems.append(
+                        f"{name}:{node.lineno} {ast.unparse(node.func)}: "
+                        f"{parameter.name}={ast.unparse(value)} is not an opened store"
+                    )
+    return checked, problems
+
+
+def test_eval_tests_pass_a_store_where_one_is_expected() -> None:
+    checked = 0
+    problems: list[str] = []
+    for path in sorted(_EVALS.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        count, found = _store_problems(path.stem, tree, _athenaeum_imports(tree))
+        checked += count
+        problems += found
+    assert checked, "no store arguments found: the walk is broken"
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize(
+    ("source", "flagged"),
+    [
+        ("process_one(raw, index, wiki, client)", True),
+        ("process_one(raw, index, store=tmp_path / 'wiki')", True),
+        ("s = wiki_store(wiki)\ns = wiki\nprocess_one(raw, index, s, client)", True),
+        ("def f(wiki_root):\n    process_one(raw, index, wiki_root)", True),
+        ("process_one(raw, index, wiki_store(wiki), client)", False),
+        ("s = open_test_store(root)\nprocess_one(raw, index, store=s)", False),
+        ("def f(store):\n    process_one(raw, index, store)", False),
+        (
+            "def g():\n    s = {}\n"
+            "def f():\n    s = wiki_store(w)\n    process_one(raw, index, s)",
+            False,
+        ),
+    ],
+)
+def test_store_check_tells_a_path_from_a_store(source: str, flagged: bool) -> None:
+    from athenaeum.librarian import process_one
+
+    checked, problems = _store_problems(
+        "sample", ast.parse(source), {"process_one": process_one}
+    )
+
+    assert checked == 1
+    assert bool(problems) is flagged
+
+
+@pytest.mark.parametrize("layer", ["attachment", "person_hint"])
+def test_intake_eval_runs_offline_with_an_opened_store(
+    layer: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    content_reader: Any,
+) -> None:
+    """The live case's own body, against a fake client (athenaeum#4201)."""
+    module = importlib.import_module(f"tests.evals.test_{layer}_eval")
+    real = module.process_one
+    stores: list[Any] = []
+
+    def process_one(raw: Any, index: Any, store: Any, *args: Any, **kwargs: Any) -> Any:
+        stores.append(store)
+        return real(raw, index, store, *args, **kwargs)
+
+    monkeypatch.setattr(module, "process_one", process_one)
+    monkeypatch.setattr(module, "build_live_client", lambda: FakeLLMClient(text="[]"))
+    monkeypatch.delenv("ATHENAEUM_PERSON_HINT_OFFLINE_BASELINE", raising=False)
+    cases = module._load_cases() if layer == "attachment" else module.load_cases()
+
+    case_test = getattr(module, f"test_{layer}_case")
+    case_test(cases[0], tmp_path, False, MagicMock(), None, content_reader)
+
+    assert [type(s) for s in stores] == [StorageFacade]
