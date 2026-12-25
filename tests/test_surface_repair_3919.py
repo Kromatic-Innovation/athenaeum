@@ -13,9 +13,45 @@ import pytest
 
 from athenaeum.cli import main
 from tests.test_repair import TAG_INDENT_BROKEN
-from tests.test_repair_writers_open_store import _SCENARIOS
+from tests.test_repair_writers_open_store import _SCENARIOS, _kb
 
 _ROOT_FLAGS = ("--wiki-root", "--knowledge-root", "--path")
+
+_PAGE = "---\nuid: aa11\ntype: person\nname: Ada\n---\n"
+
+
+def _one_page(text: str, *flags: str):  # type: ignore[no-untyped-def]
+    def seed(tmp_path: Path) -> tuple[list[str], tuple[str, ...], int]:
+        root, wiki = _kb(tmp_path)
+        (wiki / "page.md").write_text(text, encoding="utf-8")
+        return ["repair", *flags, "--apply", "--path", str(root)], (), 0
+
+    return seed
+
+
+_MODES = dict(_SCENARIOS) | {
+    "all": _one_page(TAG_INDENT_BROKEN, "--all"),
+    "stacked-frontmatter": _one_page(
+        "---\naliases:\n- x\n---\n---\nuid: a\nname: P\n---", "--stacked-frontmatter"
+    ),
+    "trailing-prose": _one_page(
+        _PAGE + "\nA claim.[^1]\n\n[^1]: a source\n\nMore prose after the notes.\n",
+        "--trailing-prose",
+    ),
+    "board-retellings": _one_page(
+        _PAGE + "\nA claim.[^1]\n\n[^1]: board summary record\n",
+        "--board-retellings",
+        "--flag-recompile",
+        "--min-board-sources",
+        "1",
+        "--board-marker",
+        "board summary",
+    ),
+}
+
+#: These write outside the repaired folder (the contacts surface), so only the default
+#: wiki is checked for them.
+_WRITES_ELSEWHERE = {"bounce-fold", "contact-records"}
 
 
 def _snapshot(folder: Path) -> dict[str, bytes]:
@@ -27,11 +63,11 @@ def _snapshot(folder: Path) -> dict[str, bytes]:
     }
 
 
-@pytest.mark.parametrize("mode", sorted(_SCENARIOS))
+@pytest.mark.parametrize("mode", sorted(_MODES))
 def test_repair_on_a_surface_leaves_the_default_wiki_byte_identical(
     mode: str, tmp_path: Path
 ) -> None:
-    argv, _modules, _rc = _SCENARIOS[mode](tmp_path)
+    argv, _modules, _rc = _MODES[mode](tmp_path)
     (wiki,) = [p for p in tmp_path.rglob("wiki") if p.is_dir() and p.parent.name != "raw"]
     root = wiki.parent
     # a mode that works elsewhere (bounce-fold) still has a wiki page to leave alone
@@ -54,9 +90,11 @@ def test_repair_on_a_surface_leaves_the_default_wiki_byte_identical(
             continue
         args.append(item)
     args += ["--knowledge-root", str(root), "--wiki-root", str(surface)]
-    before = _snapshot(wiki)
+    before, before_surface = _snapshot(wiki), _snapshot(surface)
     assert before, "nothing seeded"
 
     assert main(args) in (0, 1, 2)
 
     assert _snapshot(wiki) == before
+    if mode not in _WRITES_ELSEWHERE:
+        assert _snapshot(surface) != before_surface, "the surface was not repaired"

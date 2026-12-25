@@ -12,7 +12,6 @@ import pytest
 
 from athenaeum import storage
 from athenaeum.cli import main
-from athenaeum.config_core import StorageConfigError
 from tests.conftest import init_git_repo
 
 _SETTINGS = (
@@ -190,6 +189,8 @@ def test_answered_fold_question_folds_on_its_surface_only(tmp_path: Path) -> Non
     "argv",
     [
         ["status"],
+        ["storage", "status"],
+        ["storage", "lint-pii"],
         ["doctor"],
         ["decisions", "recompare"],
         ["decisions", "revalidate"],
@@ -207,18 +208,19 @@ def test_command_reads_the_storage_settings(
         "storage:\n  adapters:\n    x:\n      backing_store: bogus\n      surface_root: x\n",
         encoding="utf-8",
     )
-    try:
-        rc = main([*argv, "--path", str(root)])
-    except StorageConfigError:
-        return
+    rc = main([*argv, "--path", str(root)])
     out = capsys.readouterr()
     assert rc != 0
     assert "bogus" in out.out + out.err
     assert "git init" not in out.out + out.err
 
 
-@pytest.mark.parametrize("argv", [["status"], ["reindex"]], ids=" ".join)
-def test_an_unreadable_repository_is_a_message(
+@pytest.mark.parametrize(
+    "argv",
+    [["status"], ["storage", "status"], ["storage", "lint-pii"], ["reindex"]],
+    ids=" ".join,
+)
+def test_a_failing_repository_is_a_message(
     argv: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = tmp_path / "kb"
@@ -226,7 +228,7 @@ def test_an_unreadable_repository_is_a_message(
     (root / ".git").mkdir()
 
     assert main([*argv, "--path", str(root)]) == 1
-    assert "the knowledge repository cannot be read" in capsys.readouterr().err
+    assert "a git operation on the knowledge repository failed" in capsys.readouterr().err
 
 
 def test_lint_pii_reports_a_refused_raw_read(
@@ -247,36 +249,6 @@ def test_lint_pii_reports_a_refused_raw_read(
 
     assert main(["storage", "lint-pii", "--path", str(root)]) == 1
     assert "could not read the corpus" in capsys.readouterr().err
-
-
-def test_a_symlinked_wiki_is_still_the_stores_wiki(tmp_path: Path) -> None:
-    from athenaeum.pending_merges import revalidate_pending_merges
-
-    root, elsewhere = tmp_path / "kb", tmp_path / "elsewhere"
-    root.mkdir()
-    elsewhere.mkdir()
-    (root / "wiki").symlink_to(elsewhere)
-
-    result = revalidate_pending_merges(
-        root / "wiki" / "_pending_merges.md", store=storage.facade_for(root)
-    )
-
-    assert result.kept == 0
-
-
-def test_the_advisor_still_reads_a_wiki_outside_the_root(tmp_path: Path) -> None:
-    """What ``run(wiki_root=<folder outside the root>)`` hands the revalidation advisor."""
-    from athenaeum.pending_merges import revalidate_pending_merges
-
-    wiki = tmp_path / "outside"
-    wiki.mkdir()
-    res = storage.resolve_store_arg(wiki, "wiki_root")
-
-    result = revalidate_pending_merges(
-        wiki / "_pending_merges.md", store=res.store, location=res.location
-    )
-
-    assert result.kept == 0
 
 
 @pytest.mark.parametrize(("store_of", "error"), [("none", TypeError), ("other", ValueError)])
@@ -317,3 +289,15 @@ def test_backfill_dry_run_says_apply_would_refuse(
     )
 
     assert "--apply would refuse" in capsys.readouterr().err
+
+
+def test_revalidate_on_a_wiki_that_leaves_the_root_is_a_message(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root, elsewhere = tmp_path / "kb", tmp_path / "elsewhere"
+    root.mkdir()
+    elsewhere.mkdir()
+    (root / "wiki").symlink_to(elsewhere)
+
+    assert main(["decisions", "revalidate", "--path", str(root)]) == 1
+    assert "does not belong to the store" in capsys.readouterr().err

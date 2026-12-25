@@ -743,16 +743,20 @@ def main(argv: list[str] | None = None) -> int:
             raise
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except Exception as exc:  # only HistoryError is handled here
-        # athenaeum#3919: a command opens its store from the settings, so a knowledge
-        # repository git cannot read stops it. Say so instead of a traceback.
+    except Exception as exc:  # anything not named below is raised again
+        # athenaeum#3919: a command opens its store from the settings, so bad storage
+        # settings or a failing git repository stop it. Say so instead of a traceback.
+        from athenaeum.config_core import StorageConfigError
         from athenaeum.storage import HistoryError
 
+        if isinstance(exc, StorageConfigError):
+            print(f"error: invalid storage settings: {exc}", file=sys.stderr)
+            return 1
         if not isinstance(exc, HistoryError):
             raise
         print(
-            f"error: the knowledge repository cannot be read: {exc}. Run "
-            "`athenaeum doctor` for what to fix.",
+            f"error: a git operation on the knowledge repository failed: {exc}. Run "
+            "`athenaeum doctor` to check the repository.",
             file=sys.stderr,
         )
         return 1

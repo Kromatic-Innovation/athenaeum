@@ -1558,8 +1558,12 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     # could ever absorb their findings. Reported below rather than skipped
     # silently.
     scan_exclude_names = resolve_pii_scan_exclude_filenames(config)
-    excluded_wiki_paths = scan_excluded_by_name(store, scan_exclude_names)
-    excluded_raw_paths = scan_excluded_by_name(store, scan_exclude_names, namespace="raw")
+    try:
+        excluded_wiki_paths = scan_excluded_by_name(store, scan_exclude_names)
+        excluded_raw_paths = scan_excluded_by_name(store, scan_exclude_names, namespace="raw")
+    except storage.AccessDenied as exc:
+        print(f"error: `storage lint-pii` could not read the corpus: {exc}", file=sys.stderr)
+        return 1
     for excluded_path in excluded_wiki_paths + excluded_raw_paths:
         print(
             f"excluded from PII scan (machine-generated audit log, issue "

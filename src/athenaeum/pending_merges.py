@@ -4998,20 +4998,19 @@ def _folded_into_matches(
 def _require_queue_in_location(
     merges_path: Path, store: storage.StorageFacade, location: str | None
 ) -> None:
-    """Refuse a queue that is not in *location* of *store* (athenaeum#3919).
-
-    Compared with the folder the store gives for that location, after symlinks, so a
-    ``wiki/`` that is a symlink still counts as the store's own.
-    """
-    name = location or storage.DEFAULT_ADAPTER_NAME
+    """Refuse a queue that is not in *location* of *store* (athenaeum#3919)."""
+    expected = location or storage.DEFAULT_ADAPTER_NAME
     try:
-        expected = store.directory("wiki", location=location)
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError(f"the store has no wiki in location {name!r}: {exc}") from exc
-    if os.path.realpath(merges_path.parent) != os.path.realpath(expected):
+        found = storage.location_of(store, merges_path.parent, "wiki")
+    except TypeError as exc:
         raise ValueError(
-            f"the merge queue {str(merges_path)!r} is not in location {name!r} of the "
-            f"store it was given, whose folder is {str(expected)!r}"
+            f"the merge queue {str(merges_path)!r} does not belong to the store it was "
+            f"given: {exc}"
+        ) from exc
+    if found != expected:
+        raise ValueError(
+            f"the merge queue {str(merges_path)!r} is in location {found!r} of the store, "
+            f"not in {expected!r}"
         )
 
 
