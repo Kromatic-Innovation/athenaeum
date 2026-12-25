@@ -816,6 +816,13 @@ What you get from startup lines, and what you do not:
   best-effort telemetry append — counts and hashes, on your own disk. Useful for
   "is this endpoint being used"; not a substitute for the audit log below.
 
+### A listing is at most 200 rows a call
+
+Over HTTP, `enumerate_entities` returns at most 200 entities in one call, whatever
+`limit` asks for, `0` ("unlimited") included. When that ceiling cuts a result the
+response carries `truncated: true` and `limit_applied: 200`, and `next_cursor`
+fetches the rest. A local (stdio) server and the command line have no ceiling.
+
 ### The per-call audit log
 
 Every scope-gated tool call — and every refusal, including one that never reaches a

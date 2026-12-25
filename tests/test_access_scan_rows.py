@@ -733,3 +733,41 @@ def test_a_cache_entry_with_a_null_uid_is_rebuilt(
 
     assert error is False, text
     assert "p1@example.org" in text
+
+
+@pytest.mark.parametrize("limit", [0, -1, 50])
+def test_a_remote_listing_is_cut_at_the_cap_and_says_so(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    limit: int,
+) -> None:
+    from athenaeum import mcp_server
+
+    monkeypatch.setattr(mcp_server, "REMOTE_ENUMERATE_CAP", 2)
+    app = _server(tmp_path, _people(tmp_path, FEW), issuer)
+    args: dict[str, Any] = {"entity_type": "person", "limit": limit}
+
+    _, text = _call(app, issuer, "enumerate_entities", **args)
+    first = json.loads(text)
+    _, text = _call(app, issuer, "enumerate_entities", cursor=first["next_cursor"], **args)
+    rest = json.loads(text)
+
+    assert (len(first["hits"]), first["truncated"], first["limit_applied"]) == (2, True, 2)
+    assert len(rest["hits"]) == 1
+    assert "truncated" not in rest
+
+
+def test_a_local_listing_has_no_cap(
+    tmp_path: Path, _no_ambient_serve_auth_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import mcp_server
+
+    monkeypatch.setattr(mcp_server, "REMOTE_ENUMERATE_CAP", 2)
+    server = _server(tmp_path, _people(tmp_path, FEW), None)
+
+    _, text = _local_call(server, "enumerate_entities", entity_type="person", limit=0)
+
+    assert len(json.loads(text)["hits"]) == FEW
+    assert "truncated" not in json.loads(text)

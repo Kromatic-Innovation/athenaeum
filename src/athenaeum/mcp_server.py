@@ -877,6 +877,10 @@ def _required_store(store: object, function: str) -> storage.StorageFacade:
 #: The whole answer a remote caller gets for anything it may not do.
 REMOTE_NOT_PERMITTED = "athenaeum: not-permitted"
 
+#: The most entities one ``enumerate_entities`` call returns over HTTP (athenaeum#4229).
+#: Each one returned is a row in the access ledgers.
+REMOTE_ENUMERATE_CAP = 200
+
 
 def read_refused_message(reason: str, *, local: bool) -> str:
     """What a caller refused the read of a whole store is told, instead of "no results".
@@ -5318,6 +5322,10 @@ def create_server(
         include_split: bool = False,
     ) -> dict:
         include_sensitive_value = bool(include_sensitive)
+        # athenaeum#4229: a remote caller cannot ask for everything in one call.
+        capped = _over_http() and not 0 < limit <= REMOTE_ENUMERATE_CAP
+        if capped:
+            limit = REMOTE_ENUMERATE_CAP
         try:
             parsed_predicates = [_predicate_from_dict(p) for p in (predicates or [])]
             # Issue athenaeum#2383: under the sensitive-reads pin, a PII-scoped
@@ -5377,6 +5385,9 @@ def create_server(
             "next_cursor": result.next_cursor,
             "known_classes": list(result.known_classes),
         }
+        if capped and result.next_cursor is not None:
+            out["truncated"] = True
+            out["limit_applied"] = REMOTE_ENUMERATE_CAP
         return out
 
     # Issue athenaeum#965: same reason `recall`'s docstring is built above rather
@@ -5432,6 +5443,9 @@ def create_server(
                 documented deterministic tiebreak.
             limit: Max rows to return. `0` = unlimited (matching
                 `athenaeum people --limit 0`). Default {_ENUMERATE_DEFAULT_LIMIT}.
+                Over HTTP one call returns at most {REMOTE_ENUMERATE_CAP} rows, `0`
+                included; a result that ceiling cut carries `truncated: true` and
+                `limit_applied`, and `next_cursor` continues it.
             cursor: An opaque continuation token from a prior call's
                 `next_cursor`. Must be reused with the IDENTICAL
                 `entity_type`/`sort_key`/`descending` it was minted under.
