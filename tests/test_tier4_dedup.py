@@ -22,6 +22,7 @@ from athenaeum.tiers import (
     _pair_key_from_description,
     tier4_escalate,
 )
+from tests.conftest import as_stored_plain
 from tests.store_support import queue_store
 
 
@@ -160,6 +161,7 @@ class TestTier4Dedup:
             _item("Beta", _desc_with_members("a.md", "b.md")),
         ]
         tier4_escalate(items, pending, store=queue_store(pending))
+        as_stored_plain(pending)
         content = pending.read_text()
         # One block, not two.
         assert content.count("## [") == 1
@@ -176,6 +178,7 @@ class TestTier4Dedup:
             _item("Gamma", _desc_with_members("c.md", "d.md")),
         ]
         tier4_escalate(items, pending, store=queue_store(pending))
+        as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 2
         assert "**Also affects**" not in content
@@ -188,6 +191,7 @@ class TestTier4Dedup:
             _item("Beta", _desc_with_members("b.md", "a.md")),
         ]
         tier4_escalate(items, pending, store=queue_store(pending))
+        as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 1
         assert "**Also affects**: Beta" in content
@@ -201,6 +205,7 @@ class TestTier4Dedup:
             _item("Gamma", _desc_with_members("a.md", "b.md")),
         ]
         tier4_escalate(items, pending, store=queue_store(pending))
+        as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 1
         assert "**Also affects**: Beta, Gamma" in content
@@ -219,6 +224,7 @@ class TestTier4Dedup:
             _item("Beta", _desc_with_members("a.md", "b.md")),
         ]
         tier4_escalate(items, pending, store=queue_store(pending))
+        as_stored_plain(pending)
         content = pending.read_text()
         affects_line = next(
             ln for ln in content.splitlines() if ln.startswith("**Also affects**:")
@@ -235,12 +241,14 @@ class TestTier4Dedup:
             pending,
             store=queue_store(pending),
         )
+        as_stored_plain(pending)
         # New batch — same pair, different entity.
         tier4_escalate(
             [_item("Beta", _desc_with_members("a.md", "b.md"))],
             pending,
             store=queue_store(pending),
         )
+        as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 1
         assert "**Also affects**: Beta" in content
@@ -272,6 +280,7 @@ class TestTier4Dedup:
             pending,
             store=queue_store(pending),
         )
+        as_stored_plain(pending)
         # Flip the checkbox to [x] and let ingest archive the block.
         text = pending.read_text().replace("- [ ]", "- [x]", 1)
         # Add an answer body so the archive writer is happy.
@@ -289,6 +298,7 @@ class TestTier4Dedup:
                 _desc_with_members("a.md", "b.md"),
             )], pending, store=queue_store(pending)
         )
+        as_stored_plain(pending)
         content = pending.read_text()
         assert suppressed == 1
         assert content.count("## [") == 0
@@ -301,6 +311,7 @@ class TestTier4Dedup:
             _item("Beta", _desc_unsourced("payload-X", "payload-Y")),
         ]
         tier4_escalate(items, pending, store=queue_store(pending))
+        as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 1
         assert "**Also affects**: Beta" in content
@@ -313,6 +324,7 @@ class TestTier4Dedup:
             _item("Beta", _desc_unsourced("other-A", "other-B")),
         ]
         tier4_escalate(items, pending, store=queue_store(pending))
+        as_stored_plain(pending)
         content = pending.read_text()
         assert content.count("## [") == 2
 
@@ -329,6 +341,7 @@ class TestTier4Dedup:
             _item("Beta", _desc_with_members("a.md", "b.md")),
         ]
         tier4_escalate(items, pending, store=queue_store(pending))
+        as_stored_plain(pending)
         content = pending.read_text()
         # Still deduped — one block, Also affects line present.
         assert content.count("## [") == 1
@@ -343,6 +356,7 @@ class TestTier4Dedup:
             _item("Beta", _desc_with_members("a.md", "b.md")),
         ]
         tier4_escalate(items, pending, store=queue_store(pending))
+        as_stored_plain(pending)
         pqs = parse_pending_questions(pending)
         assert len(pqs) == 1
         pq = pqs[0]
@@ -385,6 +399,7 @@ class TestTier4DedupAutoApply:
         high.proposal = _make_proposal(0.95, rationale="HIGH-CONF rationale")
 
         tier4_escalate([low, high], pending, store=queue_store(pending), config=cfg)
+        as_stored_plain(pending)
         content = pending.read_text()
 
         # One block — collapsed.
@@ -419,6 +434,7 @@ class TestTier4DedupAutoApply:
         # Batch 1: no proposal → block written as [ ].
         first = _item("Alpha", _desc_with_members("a.md", "b.md"))
         tier4_escalate([first], pending, store=queue_store(pending), config=cfg)
+        as_stored_plain(pending)
         first_text = pending.read_text()
         assert "- [ ]" in first_text
         assert "**Auto-resolved**" not in first_text
@@ -427,6 +443,7 @@ class TestTier4DedupAutoApply:
         second = _item("Beta", _desc_with_members("a.md", "b.md"))
         second.proposal = _make_proposal(0.97, rationale="HIGH-CONF cross-batch")
         tier4_escalate([second], pending, store=queue_store(pending), config=cfg)
+        as_stored_plain(pending)
         content = pending.read_text()
 
         # Still one block, now auto-applied with Beta in also_affects.
@@ -448,10 +465,12 @@ class TestTier4DedupAutoApply:
         first = _item("Alpha", _desc_with_members("a.md", "b.md"))
         first.proposal = _make_proposal(0.93, rationale="FIRST rationale")
         tier4_escalate([first], pending, store=queue_store(pending), config=cfg)
+        as_stored_plain(pending)
 
         second = _item("Beta", _desc_with_members("a.md", "b.md"))
         second.proposal = _make_proposal(0.99, rationale="SECOND rationale")
         tier4_escalate([second], pending, store=queue_store(pending), config=cfg)
+        as_stored_plain(pending)
         content = pending.read_text()
 
         # Second batch only collapses (block is already [x]; merge into open
@@ -488,6 +507,7 @@ class TestTier4DedupAutoApply:
         high = _item("Beta", _desc_with_members("a.md", "b.md"))
         high.proposal = _make_proposal(0.95)
         tier4_escalate([low, high], pending, store=queue_store(pending), config=cfg)
+        as_stored_plain(pending)
 
         ingested = ingest_answers(pending, store)
         assert ingested == 1

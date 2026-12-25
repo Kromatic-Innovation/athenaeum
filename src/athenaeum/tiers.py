@@ -125,7 +125,11 @@ from athenaeum.fingerprint import (
     normalize_side,
     record_resolution,
 )
-from athenaeum.footnote_markers import definition_end, relocate_trailing_prose
+from athenaeum.footnote_markers import (
+    definition_end,
+    merge_drops_most_of_page,
+    relocate_trailing_prose,
+)
 from athenaeum.generic_headings import (
     is_generic_heading_name,
     is_plural_role_name,
@@ -196,6 +200,7 @@ from athenaeum.schema_text import (  # noqa: F401
     _load_schema_text,
 )
 from athenaeum.search import embed_texts
+from athenaeum.sidecar_blocks import escape_block_text, one_line, outside_fences
 from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
@@ -4619,12 +4624,69 @@ def attach_contradiction_writeback_copy(
     except ValueError:
         rel = str(existing_path)
     escalation.compiled_page = rel
+    unapplied = escalation.conflicting_claims
     escalation.conflicting_claims = (
         f"New claim (raw source {escalation.raw_ref}):\n"
         f"{observations.strip()[:MAX_CONFLICTING_CLAIMS_CHARS]}\n\n"
         f"Existing compiled page body (before this merge attempt):\n"
         f"{existing_body.strip()[:MAX_CONFLICTING_CLAIMS_CHARS]}"
     )
+    if unapplied:
+        escalation.conflicting_claims += f"\n\n{unapplied}"
+
+
+_UNAPPLIED_TEXT_LABEL = "Model text returned by the merge, NOT applied to the page:"
+
+
+def _keep_unapplied_text(escalation: EscalationItem, text: str) -> None:
+    """Carry model text that was not written to the page in the queue block."""
+    if text.strip():
+        escalation.conflicting_claims = f"{_UNAPPLIED_TEXT_LABEL}\n{text.strip()}"
+
+
+def refuse_merge_that_drops_page(
+    current_page: str | None,
+    new_page: str,
+    *,
+    source_ref: str,
+    source_text: str,
+    page_name: str,
+) -> EscalationItem | None:
+    """The last guard before a merge overwrites a page (both transports).
+
+    Returns ``None`` when the write may go ahead. Otherwise returns the queue item to
+    raise instead: the raw file is consumed on the usual schedule, so the item carries
+    the whole raw text and the refused result.
+    """
+    if current_page is None:
+        return None
+    meta, current_body = parse_frontmatter(current_page)
+    _, new_body = parse_frontmatter(new_page)
+    if not merge_drops_most_of_page(current_body, new_body):
+        return None
+    log.warning(
+        "tier3-merge-shrink-refused page=%s source=%s — the merge result is %d "
+        "characters against %d on the page; page left unchanged and queued",
+        page_name,
+        source_ref,
+        len(new_body.strip()),
+        len(current_body.strip()),
+    )
+    escalation = EscalationItem(
+        raw_ref=source_ref,
+        entity_name=str((meta or {}).get("name") or page_name),
+        conflict_type="principled",
+        description=(
+            f"A merge would have cut this page from {len(current_body.strip())} to "
+            f"{len(new_body.strip())} characters, so it was not written. The page "
+            "is unchanged."
+        ),
+    )
+    escalation.conflicting_claims = (
+        f"New information (raw source {source_ref}):\n{source_text.strip()}\n\n"
+        f"{_UNAPPLIED_TEXT_LABEL}\n{new_body.strip()}"
+    )
+    return escalation
 
 
 def _scrub_prose_compile_body(
@@ -6313,9 +6375,10 @@ def parse_merge_ops_response(
     needed" reply is NEVER silently no-op'd, so no merge is dropped.
 
     An ``ESCALATE:`` response is handled INLINE (no fallback call needed), so
-    escalation works identically on the sync and batch transports: the
-    description, and an optional full merged body after a ``---`` separator,
-    are parsed exactly as the full-echo parser does. On success returns
+    escalation works identically on the sync and batch transports. It never
+    yields a page body: a patch-mode request may have shown the model one
+    section only, so text after a ``---`` separator is not the page. That text
+    is kept in the queue block. On success returns
     ``(applied_body, None, False)`` — including the dedup no-op case (an
     empty ops list leaves the body unchanged).
     """
@@ -6339,16 +6402,17 @@ def parse_merge_ops_response(
             conflict_type="principled",
             description=parts[0].replace("ESCALATE:", "").strip(),
         )
-        body = parts[1].strip() if len(parts) > 1 else None
-        body = _scrub_prose_compile_body(
-            body,
-            subject_uid=action.existing_uid or "",
-            target_name=action.name,
-            target_type=target_type,
-            source_ref=source_ref,
-            attribution_context=attribution_context,
-        )
-        return body, escalation, False
+        if len(parts) > 1:
+            returned = _scrub_prose_compile_body(
+                parts[1].strip(),
+                subject_uid=action.existing_uid or "",
+                target_name=action.name,
+                target_type=target_type,
+                source_ref=source_ref,
+                attribution_context=attribution_context,
+            )
+            _keep_unapplied_text(escalation, returned or "")
+        return None, escalation, False
 
     obj = extract_json_object(stripped)
 
@@ -6876,6 +6940,21 @@ def tier3_merge_full(
         stop_reason=full_stop_reason,
         usage=usage,
     )
+    if full_escalation is not None and full_escalation.conflicting_claims:
+        kept = full_escalation.conflicting_claims.removeprefix(f"{_UNAPPLIED_TEXT_LABEL}\n")
+        full_escalation.conflicting_claims = ""
+        _keep_unapplied_text(
+            full_escalation,
+            _scrub_prose_compile_body(
+                kept,
+                subject_uid=action.existing_uid or "",
+                target_name=action.name,
+                target_type=target_type,
+                source_ref=source_ref,
+                attribution_context=attribution_context,
+            )
+            or "",
+        )
     full_body = _scrub_prose_compile_body(
         full_body,
         subject_uid=action.existing_uid or "",
@@ -7119,6 +7198,9 @@ def parse_tier3_merge(
             text = parts[1].strip()
         else:
             return None, escalation
+        if merge_drops_most_of_page(existing_body, text):
+            _keep_unapplied_text(escalation, text)
+            return None, escalation
 
     # Issue athenaeum#2739: no body left at all (e.g. a bare ``ADDS_NEW_CLAIM:
     # true`` line) and not an explicit false / NO_MERGE / ESCALATE-only reply.
@@ -7157,6 +7239,8 @@ def parse_tier3_merge(
             MERGE_FULL_RESP_PREFIX_CHARS,
             redacted_prefix,
         )
+        if escalation is not None:
+            _keep_unapplied_text(escalation, text)
         return None, escalation
 
     if usage is not None:
@@ -8002,6 +8086,7 @@ def _append_also_affects(block: str, entity_name: str) -> str:
     answer body) verbatim.
     """
     # Extract primary entity from the header to avoid self-listing.
+    entity_name = one_line(entity_name)
     lines = block.splitlines()
     primary_entity = ""
     if lines and lines[0].startswith("## "):
@@ -8446,7 +8531,8 @@ def tier4_escalate(
             question = _question_from_description(
                 item.description, item.entity_name, item.conflict_type
             )
-        escaped_entity = item.entity_name.replace("\\", "\\\\").replace('"', '\\"')
+        entity = one_line(item.entity_name)
+        escaped_entity = entity.replace("\\", "\\\\").replace('"', '\\"')
         # Issue athenaeum#198: embed the claim-pair fingerprint so the resolution
         # path (human ingest / auto-apply) can recover it and persist the
         # adjudication to the cache.
@@ -8465,7 +8551,7 @@ def tier4_escalate(
         # every pre-athenaeum#1993 block (and every other verdict's escalation)
         # renders byte-for-byte unchanged.
         decision_kind_line = (
-            f"**Decision kind**: {item.decision_kind}\n"
+            f"**Decision kind**: {one_line(item.decision_kind)}\n"
             if item.decision_kind and item.decision_kind != "question"
             else ""
         )
@@ -8485,7 +8571,9 @@ def tier4_escalate(
         # for every other item, so a pre-athenaeum#2519 block's rendering is
         # byte-for-byte unchanged.
         compiled_page_line = (
-            f"**Compiled page**: {item.compiled_page}\n" if item.compiled_page else ""
+            f"**Compiled page**: {one_line(item.compiled_page)}\n"
+            if item.compiled_page
+            else ""
         )
         pages_as_asked_line = (
             f"**Pages as asked**: {item.pages_as_asked}\n" if item.pages_as_asked else ""
@@ -8504,7 +8592,9 @@ def tier4_escalate(
         # different ids. `seen_ids` is primed from every id already on
         # disk and grown below so two items minted in THIS batch can't
         # collide with each other either.
-        header_line = f'## [{today}] Entity: "{escaped_entity}" (from {item.raw_ref})'
+        header_line = (
+            f'## [{today}] Entity: "{escaped_entity}" (from {one_line(item.raw_ref)})'
+        )
         id_salt, _new_block_id = mint_unique_block_id(
             header_line, question, item.description, seen_ids
         )
@@ -8512,9 +8602,9 @@ def tier4_escalate(
         id_salt_line = f"{_ID_SALT_PREFIX} {id_salt}\n"
         return (
             f"{header_line}\n"
-            f"- [ ] {question}\n\n"
-            f"**Conflict type**: {item.conflict_type}\n"
-            f"**Description**: {_desc_head}\n"
+            f"- [ ] {one_line(question)}\n\n"
+            f"**Conflict type**: {one_line(item.conflict_type)}\n"
+            f"**Description**: {escape_block_text(_desc_head)}\n"
             f"{observation_field}"
             f"{compiled_page_line}"
             f"{pages_as_asked_line}"
@@ -9008,7 +9098,7 @@ def _member_refs_from_block(pq: Any) -> list[str]:
             seen.add(ref)
             refs.append(ref)
 
-    for m in _MEMBER_PATHS_LINE_RE.finditer(pq.raw_block):
+    for m in _MEMBER_PATHS_LINE_RE.finditer(outside_fences(pq.raw_block)):
         for part in m.group("payload").split(","):
             _add(part)
     # ``Members involved:`` lives inside the description text.
@@ -9601,7 +9691,7 @@ def _append_dropped_to_archive(
             rendered.append(
                 f"{raw_block.rstrip()}\n\n"
                 f"**Auto-dropped**: {today} "
-                f"({reason or 're-resolved as not_a_conflict, issue athenaeum#188'})\n"
+                f"({one_line(reason or 're-resolved as not_a_conflict, issue athenaeum#188')})\n"
             )
         if not rendered:
             return None

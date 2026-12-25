@@ -561,6 +561,7 @@ wb10-merge-dedupe,tests/test_merge_drop_guard_4152.py
 wb10-merge-dedupe,tests/test_merge_engine_type_integration.py
 wb10-merge-dedupe,tests/test_merge_eval_class_floor_3644.py
 wb10-merge-dedupe,tests/test_merge_fold_write_paths.py
+wb10-merge-dedupe,tests/test_merge_keeps_page.py
 wb10-merge-dedupe,tests/test_merge_ops_list_hygiene.py
 wb10-merge-dedupe,tests/test_merge_proposal_gates.py
 wb10-merge-dedupe,tests/test_merge_reasoning_wiring.py
@@ -669,6 +670,7 @@ wb09-retire-erasure,tests/test_quarantine_release_3540.py
 wb09-retire-erasure,tests/test_quarantine_retry_2075.py
 wb09-retire-erasure,tests/test_quarantine_store_parity.py
 wb29-uncovered-modules,tests/test_query_topics.py
+wb07-decisions-verdicts,tests/test_queue_block_text.py
 wb07-decisions-verdicts,tests/test_queue_tombstones.py
 wb26-ops-health,tests/test_quiesce.py
 wb26-ops-health,tests/test_quiesce_single_writer.py
