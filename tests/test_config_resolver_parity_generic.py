@@ -254,6 +254,10 @@ _CLOSED_VOCABULARY_VALUE = frozenset(
         # default, so no generic sentinel can change it. Covered directly by
         # TestClosedVocabularyResolversDirect below.
         "resolve_access_at_limit",
+        # athenaeum#4171: only "rows"/"counts" are valid and "counts" is the
+        # default, so no generic sentinel can change it. Covered directly by
+        # TestClosedVocabularyResolversDirect below.
+        "resolve_access_own_reads",
         # Issue athenaeum#2547: only "off"/"shadow"/"queue"/"auto" are valid
         # page-recompile modes, and only "none"/"structure-only" are valid
         # auto-apply classes, so every generic sentinel -- of any type -- is
@@ -824,6 +828,11 @@ class TestClosedVocabularyResolversDirect:
         read = config_mod.resolve_access_at_limit
         assert read({"access_ledgers": {"at_limit": "drop"}}) == "drop"
         assert read({"access_ledgers": {"at_limit": "delete"}}) == "archive"
+
+    def test_access_own_reads_reads_its_yaml_key(self) -> None:
+        read = config_mod.resolve_access_own_reads
+        assert read({"access_ledgers": {"own_reads": "rows"}}) == "rows"
+        assert read({"access_ledgers": {"own_reads": "each"}}) == "counts"
 
     def test_standing_state_claim_kinds_reads_its_yaml_key(
         self, monkeypatch: pytest.MonkeyPatch

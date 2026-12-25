@@ -218,15 +218,17 @@ def flush_on_sigterm() -> Iterator[None]:
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
 
 
-def countable(ledger_id: Hashable, probe: Callable[[], bool] | None = None) -> bool:
+def countable(
+    ledger_id: Hashable, probe: Callable[[], bool] | None = None, *, every: bool = False
+) -> bool:
     """Whether a read for *ledger_id* may be counted instead of written.
 
     False after a failed flush. *probe* (does the ledger open for append?) runs once
-    per flush window.
+    per flush window, or before every counted read with *every*.
     """
     if ledger_id in _FAILED:
         return False
-    if probe is not None and ledger_id not in _PROBED:
+    if probe is not None and (every or ledger_id not in _PROBED):
         if not probe():
             return False
         _PROBED.add(ledger_id)
