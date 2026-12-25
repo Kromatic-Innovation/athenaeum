@@ -140,7 +140,6 @@ from athenaeum.compile_routing import (
     resolved_correspondent_uid,
 )
 from athenaeum.compiled_exempt import load_exempt
-from athenaeum.storage import STORE_RAW_DIRNAME
 from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT as _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE,
 )
@@ -221,9 +220,9 @@ from athenaeum.intake_audit import (
 )
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
 from athenaeum.intake_waiting import (
+    NOT_AUTO_MEMORY,
     OWNER_AUTO_MEMORY,
     OWNER_ENTITY,
-    NOT_AUTO_MEMORY,
     OWNER_STORE_INTAKE,
     classify_waiting,
     held_raw_refs,
@@ -357,6 +356,7 @@ from athenaeum.sensitivity_routing import (
     refuse_unrouted_value_classes,
 )
 from athenaeum.storage import (
+    STORE_RAW_DIRNAME,
     BackendError,
     DiscardedPlacement,
     FilesystemStore,  # noqa: F401 — FilesystemStore kept importable: existing tests patch librarian.FilesystemStore (athenaeum#2614)
