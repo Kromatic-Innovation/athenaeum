@@ -24,6 +24,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum import librarian, search, storage, stuck_ledger
+from athenaeum.corrections import run_correction_phase
 from athenaeum.doctor import check_name_comparison
 from athenaeum.entity_resolution import (
     Ambiguous,
@@ -34,7 +35,6 @@ from athenaeum.entity_resolution import (
     _near_threshold,
     resolve_same_subject,
 )
-from athenaeum.corrections import run_correction_phase
 from athenaeum.librarian import (
     EXIT_GRACEFUL_PARTIAL,
     EXIT_LIBRARIAN_REFUSAL,
@@ -56,6 +56,7 @@ from athenaeum.name_embeddings import (
     embedder_installed,
 )
 from athenaeum.pending_merges import parse_pending_merges
+from athenaeum.person_registry import PersonRegistry
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import local
 from athenaeum.tiers import (
@@ -1572,3 +1573,30 @@ def test_the_reference_fallback_is_embedded_ahead_though_undeclared() -> None:
 
     assert _create_name_texts(index, ["person"]) == ["alpha", "delta note"]
     assert _create_name_texts(index, ["reference", "person"]) == ["delta note", "alpha"]
+
+
+def test_the_registry_from_the_index_scan_is_the_one_read_from_disk(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    (wiki / "p1.md").write_text(
+        "---\nuid: p1\ntype: person\nname: Alpha Person\naliases: [Al, '']\n---\n"
+    )
+    (wiki / "p2.md").write_text("---\nuid: p2\nmetadata:\n  type: person\nname: Al\n---\n")
+    (wiki / "nouid.md").write_text("---\ntype: person\nname: No Uid\n---\n")
+    (wiki / "co.md").write_text("---\nuid: c1\ntype: company\nname: A Company\n---\n")
+    (wiki / "_p3.md").write_text("---\nuid: p3\ntype: person\nname: Engine File\n---\n")
+    seen: list[Any] = []
+
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+        storage.load_entity_index(
+            store,
+            reader=storage.content_reader_for(tmp_path),
+            observe=lambda path, record: seen.append((path, record)),
+        )
+        read = PersonRegistry(wiki)
+        shared = PersonRegistry(wiki, records=seen)
+
+    assert dict(shared.items()) == dict(read.items())
+    assert len(shared) == len(read) == 2
+    assert dict(PersonRegistry(tmp_path / "elsewhere", records=seen).items()) == {}

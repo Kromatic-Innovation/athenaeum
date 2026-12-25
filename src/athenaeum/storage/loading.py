@@ -21,7 +21,7 @@ load_config``), which imports nothing at module scope.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +88,7 @@ def load_entity_index(
     *,
     reader: ContentReader,
     location: str | None = None,
+    observe: "Callable[[Path, PageIndexRecord], None] | None" = None,
 ) -> EntityIndex:
     """Index every page of *store*'s wiki (and any extra *surfaces*) for name/alias lookup.
 
@@ -102,11 +103,24 @@ def load_entity_index(
     By default it covers the wiki only. Given *surfaces* (see :class:`PageLocator`)
     it also registers their pages, and a uid held on two different surfaces raises
     :class:`~athenaeum.models.AmbiguousPageUidError`.
+
+    *observe* is called with every page read, in the order read, so a caller that
+    needs the same facts does not read the pages a second time (athenaeum#4190).
     """
     locator = PageLocator(store.directory("wiki", location=location), surfaces, reader=reader)
-    return EntityIndex.from_page_records(
-        store, _read_page_records(locator, reader), locator, location=location
-    )
+    records = _read_page_records(locator, reader)
+    if observe is not None:
+        records = _observed(records, observe)
+    return EntityIndex.from_page_records(store, records, locator, location=location)
+
+
+def _observed(
+    records: "Iterable[tuple[Path, PageIndexRecord]]",
+    observe: "Callable[[Path, PageIndexRecord], None]",
+) -> "Iterator[tuple[Path, PageIndexRecord]]":
+    for path, record in records:
+        observe(path, record)
+        yield path, record
 
 
 def entity_index_of(

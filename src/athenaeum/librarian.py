@@ -248,6 +248,7 @@ from athenaeum.models import (
     EntityAction,
     EntityIndex,
     EscalationItem,
+    PageIndexRecord,
     ProcessingResult,
     RawFile,
     RawFileOverBudgetError,
@@ -12282,11 +12283,15 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # wiki/, so a uid/name that lives there resolves (and a structured
             # upsert finds its target page there). No extra surface: wiki only.
             _index_wiki = _wiki_res(ctx)
+            # The person registry takes its pages from this scan rather than
+            # reading them all again (athenaeum#4190).
+            page_records: list[tuple[Path, PageIndexRecord]] = []
             index = load_entity_index(
                 _index_wiki.store,
                 resolve_locator_surfaces(ctx.knowledge_root, ctx.config),
                 reader=ctx.content_reader(),
                 location=_index_wiki.location,
+                observe=lambda path, record: page_records.append((path, record)),
             )
             log.info("Loaded %d wiki entries into index", len(index))
             # Page names are embedded once and kept across runs (athenaeum#4190).
@@ -12299,9 +12304,13 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # wiki_root/index. Defaults to `ctx.wiki_root` itself (see
             # `resolve_person_registry_root`), so this is a no-op relocation
             # on a corpus that has not yet undergone athenaeum#1247's physical move.
+            registry_root = resolve_person_registry_root(ctx.knowledge_root, ctx.config)
+            # A registry folder the scan did not cover is read on its own.
+            covered = registry_root == index.locator.wiki_root
             person_registry = PersonRegistry(
-                resolve_person_registry_root(ctx.knowledge_root, ctx.config)
+                registry_root, records=page_records if covered else None
             )
+            del page_records
             log.info("Loaded %d person-registry entries", len(person_registry))
 
             # Issue athenaeum#841: two knob-routed clients, not one shared client —

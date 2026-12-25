@@ -80,7 +80,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
-from athenaeum.models import parse_frontmatter, resolve_page_type
+from athenaeum.models import PageIndexRecord, parse_frontmatter, resolve_page_type
 from athenaeum.storage import BackendKeyError, dir_view, local
 
 #: The one page type this registry consults. A future consult-only class
@@ -117,11 +117,26 @@ class PersonRegistry:
     :func:`athenaeum.librarian.tier0_handle_upsert`), not through this class.
     """
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        records: "Iterable[tuple[Path, PageIndexRecord]] | None" = None,
+    ) -> None:
+        """Index the person pages of *root*.
+
+        *records* are pages the caller has just read for its entity index; with
+        them no page is read again (athenaeum#4190). Those outside *root* itself,
+        and those that are not people, are ignored.
+        """
         self.root = root
         self._by_name: dict[str, PersonRegistryEntry] = {}
         self._by_uid: dict[str, PersonRegistryEntry] = {}
-        self._load()
+        if records is None:
+            self._load()
+            return
+        for path, record in records:
+            if path.parent == root and record.type == PERSON_TYPE and record.uid:
+                self.register(PersonRegistryEntry(record.uid, path, record.name, record.aliases))
 
     def _load(self) -> None:
         # A not-yet-created root lists as empty (matches EntityIndex's tolerance of
