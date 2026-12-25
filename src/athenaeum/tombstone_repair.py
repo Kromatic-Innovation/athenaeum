@@ -221,14 +221,16 @@ def _unstack(text: str) -> tuple[str | None, str]:
                 merged[key] = list(dict.fromkeys(below + above))
             elif key not in merged:
                 merged[key] = value
-            elif isinstance(merged[key], list) and isinstance(value, list):
-                kept = list(merged[key])
-                for item in value:
-                    if not any(_same(item, other) for other in kept):
-                        kept.append(item)
-                merged[key] = kept
-            elif not _same(merged[key], value):
-                return None, f"differing values for shared key {key!r}"
+            else:
+                below_value = merged[key]
+                if isinstance(below_value, list) and isinstance(value, list):
+                    kept = list(below_value)
+                    for item in value:
+                        if not any(_same(item, other) for other in kept):
+                            kept.append(item)
+                    merged[key] = kept
+                elif not _same(below_value, value):
+                    return None, f"differing values for shared key {key!r}"
     # The parser drops the blank lines under the last block: put them back.
     head = text[: len(text) - len(body)]
     gap = head[len(head.rstrip()) :].partition("\n")[2]
