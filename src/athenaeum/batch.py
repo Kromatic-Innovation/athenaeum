@@ -3523,7 +3523,8 @@ class BatchCollectResult:
     #: Batch ids retired (results consumed) and kept (still in flight).
     retired_handles: list[str] = field(default_factory=list)
     kept_handles: list[str] = field(default_factory=list)
-    #: athenaeum#4189: batch ids not polled because they are backing off.
+    #: athenaeum#4189: batch ids this run did not poll: backing off, or every
+    #: file held by another batch.
     backed_off: list[str] = field(default_factory=list)
     #: athenaeum#4189: ``id:attempts:reason`` per batch retired for failing.
     retired_failing: list[str] = field(default_factory=list)
@@ -3855,16 +3856,19 @@ def _status_of(exc: BaseException) -> int | None:
 def _is_about_the_batch(exc: BaseException) -> bool:
     """Whether a failed attempt says something about this batch (athenaeum#4189).
 
-    A 4xx other than 401, 403, 408 and 429, or results that cannot be read or
+    A 4xx other than 401, 402, 403, 408 and 429, or results that cannot be read or
     parsed. A connection error, a timeout, a 5xx or anything unrecognised says
     the API could not be asked, so it never retires a batch.
     """
     root = exc.__cause__ or exc
+    if isinstance(root, UnicodeEncodeError):
+        return False  # a credential that cannot be sent as a header
     if isinstance(root, anthropic.APIResponseValidationError):
         return True
     status = _status_of(exc)
     if status is not None:
-        return 400 <= status < 500 and status not in (401, 403, 408, 429)
+        # 401, 402 and 403 are about the account, 408 and 429 about the moment.
+        return 400 <= status < 500 and status not in (401, 402, 403, 408, 429)
     if isinstance(root, anthropic.APIError):
         return False
     return isinstance(
@@ -4052,6 +4056,7 @@ def collect_pending_batches(
         if held_elsewhere:
             own = {c: r for c, r in handle.refs.items() if r.ref not in held_elsewhere}
             if handle.refs and not own:
+                out.backed_off.append(batch_id)
                 _keep_handle(
                     effective_cache_dir,
                     handle,

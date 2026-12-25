@@ -302,7 +302,7 @@ def _fail(root: Path, client: Any, monkeypatch: pytest.MonkeyPatch, status: int)
     _run(root)
 
 
-@pytest.mark.parametrize("status", [401, 403, 408, 429, 500, 503, 529])
+@pytest.mark.parametrize("status", [401, 402, 403, 408, 429, 500, 503, 529])
 def test_an_unreachable_api_never_retires_and_the_batch_is_collected_later(
     status: int,
     tmp_path: Path,
@@ -376,6 +376,7 @@ def test_a_batch_the_api_does_not_know_is_retired(
         (_Status(400), True),
         (_Status(410), True),
         (ValueError("bad JSON line"), True),
+        (UnicodeEncodeError("ascii", "k\u00e9y", 1, 2, "non-ASCII key"), False),
         (KeyError("result"), True),
         (anthropic.AnthropicError("no results_url"), True),
         (anthropic.APIConnectionError(request=httpx.Request("GET", "http://x")), False),
@@ -451,3 +452,17 @@ def test_a_clock_moved_backwards_does_not_hold_a_batch_back(tmp_path: Path) -> N
     again = _record(tmp_path, earlier, **failed)
 
     assert again.first_failed_at.startswith("2026-05-02")
+
+
+def test_a_batch_left_unpolled_for_an_orphan_is_not_a_failed_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, client, _real, calls = _stuck_batch(tmp_path, monkeypatch)
+    monkeypatch.setattr(client.batches, "retrieve", _failing_retrieve(calls))
+    _run(root)
+    held = {f"sessions/{path.name}" for path in _raws(root)}
+    monkeypatch.setattr(batch, "orphaned_refs", lambda *a, **k: held)
+    _expire_backoff()
+
+    assert _run(root) == 0
+    assert _handle().poll_failed is True
