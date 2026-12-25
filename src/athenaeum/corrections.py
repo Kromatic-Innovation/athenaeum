@@ -1005,6 +1005,11 @@ def live_page(path: Path, *, index: EntityIndex) -> tuple[Path | None, str | Non
     return landed.path, landed.reason
 
 
+def page_uid(path: Path) -> str:
+    """The ``uid`` a page declares, or ``""``."""
+    return str((_page_meta(path, None) or {}).get("uid") or "").strip()
+
+
 def dead_page_state(path: Path) -> str | None:
     """``folded``, ``superseded`` or ``retired``; ``None`` for a live page."""
     meta = _page_meta(path, None)

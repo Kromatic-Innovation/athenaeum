@@ -1990,11 +1990,19 @@ def _dead_page_plan(
     )
     redirects: dict[Path, Path] = {}
     for path in paths:
-        if not local.probe(path).resolved.is_relative_to(wiki):
-            continue
+        inside = local.probe(path).resolved.is_relative_to(wiki)
         state = corrections.dead_page_state(path)
         if state is None:
             continue
+        if not inside:
+            # A page of another wiki is dead too (athenaeum#4044). Only a page is
+            # ever folded, and only a page has a uid: a raw memory is not judged.
+            if state != "folded" and not corrections.page_uid(path):
+                continue
+            return (
+                f"page {path.name} is {state} and is not in this wiki; nothing was written",
+                {},
+            )
         if acts_on_the_page:
             return (
                 f"page {path.name} is {state}, so the verdict {verdict!r} is not applied; "

@@ -12,6 +12,7 @@ from tests.test_comparator_question_answers import (
     _direction,
     _ingest,
     _meta,
+    _pending,
     kb,  # noqa: F401 - fixture
 )
 
@@ -39,3 +40,22 @@ def test_one_bad_answer_file_does_not_stop_the_pass(
     assert "malformed" in str(report)
     assert _meta(a)["refines"] == ["alpha-page"]
     assert bad.read_bytes() == content
+
+
+def test_a_direction_answer_that_would_make_two_pages_refine_each_other_is_held(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = _direction(kb)
+    b.write_text(
+        b.read_text(encoding="utf-8").replace("---\n", "---\nrefines:\n- zulu-page\n", 1),
+        encoding="utf-8",
+    )
+    # Ask again about the pages as they now read.
+    _ingest(kb, capsys)
+    before = a.read_bytes(), b.read_bytes()
+    _file_answer(kb, _only(kb).id, "A")
+
+    _ingest(kb, capsys)
+
+    assert (a.read_bytes(), b.read_bytes()) == before
+    assert "already refines" in _pending(kb).read_text(encoding="utf-8")

@@ -43,7 +43,13 @@ from athenaeum.comparator import (
     passages_located,
     ruling_hash,
 )
-from athenaeum.models import is_retired, is_tombstone, slugify, tombstone_target
+from athenaeum.models import (
+    is_retired,
+    is_tombstone,
+    parse_refines,
+    slugify,
+    tombstone_target,
+)
 from athenaeum.pii import is_pii_flagged
 from athenaeum.storage import RunLock
 from athenaeum.supersession import SUPERSESSION_APPLIED, SupersessionDecision
@@ -500,7 +506,19 @@ def _apply(
     if specific is not None:
         general_side = sides[1 - specific]
         target = sides[specific]
-        assert target.path is not None
+        assert target.path is not None and target.page is not None
+        assert general_side.page is not None
+        names = {
+            slugify(n)
+            for n in (target.page_id, str(target.page.meta.get("name") or ""))
+            if n
+        }
+        if names & {slugify(r) for r in parse_refines(general_side.page.meta)}:
+            return "held", (
+                f"{general_side.page_id} already refines {target.page_id}, and two pages "
+                "cannot refine each other; remove that declaration first, or answer the "
+                "other side"
+            )
         write_refines_declaration(target.path, general_side.page_id)
         _clear_contested(pq, sides, pending_path)
         _record(

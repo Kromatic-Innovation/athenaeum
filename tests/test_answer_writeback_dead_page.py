@@ -146,3 +146,24 @@ def test_a_dead_page_outside_the_stores_wiki_is_held_without_building_its_index(
     assert not built
     assert (old.read_bytes(), new.read_bytes()) == before
     assert "its wiki is not the store's" in pending.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "dead", [_FOLDED, "superseded_by: u2\n", "status: retired\n"], ids=["folded", "superseded", "retired"]
+)
+def test_a_dead_page_of_a_second_wiki_named_by_this_wikis_question_is_held(
+    tmp_path: Path, dead: str
+) -> None:
+    """athenaeum#4044: the page is outside the pending file's wiki, and still dead."""
+    _setup(tmp_path, "")
+    second = tmp_path / "second"
+    second.mkdir()
+    page = second / "u1-old.md"
+    page.write_text(_page("u1", "Old", dead), encoding="utf-8")
+    before = page.read_bytes()
+
+    block = _run(tmp_path, ref=str(page), answer="The second statement is right.")
+
+    assert page.read_bytes() == before
+    assert "**Write-back**: held" in block
+    assert "u1-old.md is" in block

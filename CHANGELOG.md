@@ -184,6 +184,21 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The agent triage lane's default researcher now finds pages named `<uid>-<slug>.md`: pair ids are filename slugs, and it looked them up as uids, so it declined every such coordinate item (athenaeum#4155).
 - A triage answer to a question with a closed answer set (a widen option, or a short-name notice answered with a page uid) is submitted without the appended `decided_by` text, which made the applier refuse or misread it (athenaeum#4155).
 - The live-API merge eval calls `tier3_merge` with a store again: it still passed the removed `wiki_root=` keyword (athenaeum#3919), so its per-type guidance cases failed with a `TypeError`. Normal CI now runs that eval's call against a fake client and checks the keywords every `-m eval` module passes to athenaeum callables, so a removed parameter no longer waits for a paid dispatch to show up. Tests only.
+- One bad file in `raw/answers/` (invalid UTF-8, or a value of the wrong type) no
+  longer stops the whole `ingest-answers` pass: it is reported as malformed and
+  every other answer applies (athenaeum#4044).
+- Overturning an attribution-tier audit, through `decisions answer` or
+  `calibration review`, now re-files the contact value. When it cannot (the verdict
+  needs an owner or a relation), the review is still recorded and you are told
+  which `athenaeum attribution place` command to run (athenaeum#4044).
+- A retire pass no longer retires the raw memory a question names between the
+  answer and `ingest-answers`. A checked block in `_pending_questions.md` with no
+  `**Write-back**:` stamp counts as not applied yet (athenaeum#4044).
+- With several notify commands, one that fails is sent the digest again on a later
+  run; a success by another no longer counts for it (athenaeum#4044).
+- A contradiction answer is no longer written to a dead page of a second wiki, and
+  a direction answer that would make two pages `refines` each other is held
+  (athenaeum#4044).
 - Folding a page with no body no longer makes the surviving page unreadable (athenaeum#4151). Frontmatter whose closing `---` ends the file now parses. A fold ends the draft with a line break, and refuses (`fold_unreadable_frontmatter`, nothing written) a draft that opens with `---` but does not read as one frontmatter block. `decisions unfold` takes the unfolded page off the surviving page's `aliases:`, and restores the surviving page from its pre-image once every folded page is unfolded, within the undo window and only when nothing else edited it (folds made from this release on). New `athenaeum repair --stacked-frontmatter` (dry run by default) repairs pages already left with a stacked block. Every module now shares one definition of where frontmatter ends, so the maintenance passes, `decisions propose-fold` and the source label handle a page that ends at its closing `---` instead of skipping it. A fold now carries each folded page's own `aliases:` onto the surviving page, and unfold takes them back. A source label an older release stacked on such a note still verifies. A single-string `aliases:` value is carried by a fold like a one-item list, and aliases in non-Latin scripts are no longer treated as equal to each other.
 - A batch-mode run no longer embeds every existing page name of a type each time it checks a new name of that type. With no model to confirm a match the answer was always "no match", and the work cost about a minute per new name at a few thousand pages (athenaeum#4159). The `degraded=no-confirmer` warning is no longer written by this path.
 - A batch run stopped part-way through applying results no longer discards them, and counts the files it finished (athenaeum#4159).
