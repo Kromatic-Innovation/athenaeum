@@ -1925,6 +1925,8 @@ def process_batch_run(
         except Exception:
             log.exception("Failed to process %s", raw.ref)
             st.failed = True
+            if st.t2_id is not None:
+                t2_raw_by_cid.pop(st.t2_id, None)  # no request was built for it
 
     if ni_holdout_updates:
         # Issue athenaeum#2363 addendum: load-merge-write ONCE, never per
@@ -2536,8 +2538,10 @@ def process_batch_run(
             # Drop this file's already-appended requests and restore their
             # attempt counts — they are never submitted, so they must not
             # consume budget or batch spend.
-            for dropped in t3_requests[requests_mark:]:
-                t3_raw_by_cid.pop(dropped.custom_id, None)
+            # Every cid of this file, including one whose request was never
+            # built: the write handle must not list it (athenaeum#4188).
+            for cid in [c for c, raw in t3_raw_by_cid.items() if raw is st.raw]:
+                del t3_raw_by_cid[cid]
             del t3_requests[requests_mark:]
             usage.api_calls = calls_mark
             st.failed = True
