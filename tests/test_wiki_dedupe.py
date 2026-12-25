@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from tests.conflict_fakes import conflict_client
+from tests.store_support import queue_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -684,9 +685,10 @@ class TestEmbedderAttributionOnProposals:
         field existed -- no ``**Embedder**:`` line, empty string on parse."""
         from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 
-        merges_path = tmp_path / "_pending_merges.md"
+        merges_path = tmp_path / "wiki" / "_pending_merges.md"
+        merges_path.parent.mkdir()
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="some-topic",
             sources=[str(tmp_path / "a.md"), str(tmp_path / "b.md")],
             rationale="test",
@@ -1933,3 +1935,35 @@ def test_only_an_actual_incompatibility_is_queued_as_principled(
     text = pending.read_text(encoding="utf-8") if pending.exists() else ""
     assert ("**Conflict type**: principled" in text) is queued
     assert bool(text) is queued
+
+
+@pytest.mark.parametrize("stems", [("Acme Page", "Beta Page"), ("acme", "beta")])
+def test_an_auto_apply_pair_is_compared_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stems: tuple[str, str]
+) -> None:
+    """athenaeum#4047: a pair the fold cannot take is queued once and remembered."""
+    from athenaeum import comparator
+    from athenaeum.comparator import VERDICT_DUPLICATE, CompareOutcome
+    from tests.conftest import init_git_repo
+
+    wiki = tmp_path / "knowledge" / "wiki"
+    for stem in stems:
+        _write_page(wiki, f"{stem}.md", body="Shared identical body text for this fixture.")
+    init_git_repo(wiki)
+    calls = [0]
+
+    def compare(*_a, **_kw):
+        calls[0] += 1
+        return CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={})
+
+    monkeypatch.setattr(comparator, "compare_pages", compare)
+    config = {"librarian": {"reversible_verdict_auto_apply_enabled": True}}
+
+    for _run in range(4):
+        _run_pass(wiki.parent, config=config)
+
+    assert calls[0] == 1
+    queued = wiki / "_pending_questions.md"
+    if " " in stems[0]:
+        assert queued.read_text(encoding="utf-8").count("Acme Page") >= 1
+        assert not (wiki / "_pending_merges.md").exists()

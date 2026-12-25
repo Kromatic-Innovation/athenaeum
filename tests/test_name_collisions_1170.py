@@ -1536,3 +1536,46 @@ class TestContentComparatorConfidence:
         assert "fold_undo_unwritable" in caplog.text
         assert canonical_path.exists()
         assert dup_path.exists()
+
+
+class TestContentAutoApplyFoldTarget:
+    """athenaeum#4047: the comparator branch skipped the fold-target check."""
+
+    @staticmethod
+    def _resolve(wiki: Path, canonical_name: str) -> dict[str, int]:
+        from athenaeum.comparator import VERDICT_DUPLICATE, CompareOutcome
+
+        _write_page(wiki, canonical_name, uid="u1", name="Acme", type_="company", body="Body one.")
+        _write_page(wiki, "acme-2.md", uid="u2", name="Acme", type_="company", body="Body two.")
+        init_git_repo(wiki)
+        with patch(
+            "athenaeum.name_collisions.compare_pages",
+            return_value=CompareOutcome(verdict=VERDICT_DUPLICATE),
+        ):
+            return resolve_name_collisions(
+                _wiki_store(wiki),
+                auto_merge=False,
+                dry_run=False,
+                config={"librarian": {"reversible_verdict_auto_apply_enabled": True}},
+            )
+
+    def test_non_slug_canonical_is_queued_and_no_page_is_created(self, tmp_path: Path) -> None:
+        wiki = tmp_path / "wiki"
+        result = self._resolve(wiki, "Acme Page.md")
+
+        assert result["merged"] == 0
+        assert result["queued"] == 1
+        assert sorted(p.name for p in wiki.glob("*.md") if not p.name.startswith("_")) == [
+            "Acme Page.md",
+            "acme-2.md",
+        ]
+        pending = parse_pending_merges(wiki / "_pending_merges.md")
+        assert [pm.resolved for pm in pending] == [False]
+
+    def test_slug_canonical_is_still_merged(self, tmp_path: Path) -> None:
+        wiki = tmp_path / "wiki"
+        result = self._resolve(wiki, "acme-1.md")
+
+        assert result["merged"] == 1
+        meta, _ = parse_frontmatter((wiki / "acme-2.md").read_text(encoding="utf-8"))
+        assert is_tombstone(meta)

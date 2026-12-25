@@ -107,7 +107,8 @@ class FoldTargetRepairReport:
 
 
 def _rewrite_ledger_canonical_slugs(
-    store: StorageFacade, rewrites: dict[str, str], *, apply: bool
+    store: StorageFacade, rewrites: dict[str, str], *, apply: bool,
+    location: str | None = None,
 ) -> int:
     """Rewrite ``_merge_provenance.jsonl``'s ``canonical_slug`` for every
     record whose current value is a key of *rewrites*, to the matching
@@ -119,7 +120,7 @@ def _rewrite_ledger_canonical_slugs(
     """
     if not rewrites:
         return 0
-    wiki_root = store.directory("wiki")
+    wiki_root = store.directory("wiki", location=location)
     files = dir_view(wiki_root).files
     ledger_name = default_merge_provenance_path(wiki_root).name
     for attempt in range(_MAX_RETRIES):
@@ -173,6 +174,7 @@ def repair_dangling_fold_targets(
     store: StorageFacade,
     *,
     apply: bool = False,
+    location: str | None = None,
 ) -> FoldTargetRepairReport:
     """Scan every tombstone under the store's wiki for a dangling ``folded_into``
     and rewrite it to the resolved live page's filename stem.
@@ -199,7 +201,7 @@ def repair_dangling_fold_targets(
     own fold-path fix had to preserve.
     """
     report = FoldTargetRepairReport()
-    wiki_path = store.directory("wiki")
+    wiki_path = store.directory("wiki", location=location)
     view = dir_view(wiki_path)
     if not view.present():
         return report
@@ -211,12 +213,13 @@ def repair_dangling_fold_targets(
     for name in names:
         path = wiki_path / name
         report.pages_scanned += 1
-        _repair_one(view, store, name, path, report, apply=apply)
+        _repair_one(view, store, name, path, report, apply=apply, location=location)
 
     rewrites = {old: new for _path, old, new in report.changes}
     try:
         report.ledger_records_updated = _rewrite_ledger_canonical_slugs(
-            store, rewrites, apply=apply
+            store, rewrites, apply=apply,
+            location=location,
         )
     except _REFUSALS:
         raise
@@ -233,6 +236,7 @@ def _repair_one(
     report: FoldTargetRepairReport,
     *,
     apply: bool,
+    location: str | None = None,
 ) -> None:
     """Plan (and with *apply* write) the rewrite of one page's ``folded_into``.
 
@@ -241,7 +245,7 @@ def _repair_one(
     stale plan is never replayed), up to ``_MAX_RETRIES`` times. A page that stopped
     needing a rewrite meanwhile is simply left alone.
     """
-    wiki_root = store.directory("wiki")
+    wiki_root = store.directory("wiki", location=location)
     dangling_counted = False
     for attempt in range(_MAX_RETRIES):
         try:
@@ -266,7 +270,7 @@ def _repair_one(
         if not dangling_counted:
             report.dangling += 1
             dangling_counted = True
-        candidates = find_identity_pages(folded_into, store)
+        candidates = find_identity_pages(folded_into, store, location=location)
         if len(candidates) != 1:
             report.ambiguous.append((name, folded_into, [c.name for c in candidates]))
             return

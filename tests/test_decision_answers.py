@@ -48,7 +48,7 @@ from athenaeum.decision_answers import (
 )
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
 from tests.conftest import init_git_repo
-from tests.store_support import scratch_store
+from tests.store_support import queue_store, scratch_store
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -183,7 +183,7 @@ def _write_merge(
     _write_source(src_a, name="alpha")
     _write_source(src_b, name="beta")
     write_pending_merge(
-        merges_path,
+        merges_path, store=queue_store(merges_path),
         merge_target_name=target,
         sources=[str(src_a), str(src_b)],
         rationale="similar topic",
@@ -533,7 +533,7 @@ class TestApplyMerge:
 
         merges_path = wiki_root / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="r",
@@ -596,7 +596,7 @@ class TestApplyMerge:
 
         merges_path = wiki_root / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Canonical",
             sources=[str(src_a)],
             rationale="athenaeum#1577 qualified-name scan: same qualified name",
@@ -647,7 +647,7 @@ class TestApplyMerge:
 
         merges_path = wiki_root / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Canonical",
             sources=[str(src_a), str(src_b)],
             rationale="wiki-dedupe cluster: 2 pages in the same semantic cluster",
@@ -697,7 +697,7 @@ class TestApplyMergeAttachAsSubpage:
 
         merges_path, target, child = self._write_attach_candidates(wiki_root)
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="widget",
             sources=[str(target), str(child)],
             rationale="r",
@@ -720,7 +720,7 @@ class TestApplyMergeAttachAsSubpage:
 
         merges_path, target, child = self._write_attach_candidates(wiki_root)
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="widget",
             sources=[str(target), str(child)],
             rationale="r",
@@ -753,7 +753,7 @@ class TestApplyMergeAttachAsSubpage:
         from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="widget",
             sources=[str(target), str(child)],
             rationale="r",
@@ -1371,7 +1371,7 @@ class TestFoldRecoverability:
         # so classify_write_kind derives fold-into-existing — mirrors the
         # real proposal-time path, not a hand-set override).
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Canonical Topic",
             sources=[str(src_path)],
             rationale="consolidate duplicate",
@@ -2290,7 +2290,7 @@ class TestBatch:
 
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Canonical",
             sources=[str(src_a), str(src_b)],
             rationale="athenaeum#1577 qualified-name scan: same qualified name",
@@ -2340,7 +2340,7 @@ class TestWidenQuestionAnswerPath:
         init_git_repo(wiki)
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Canonical",
             sources=sources,
             rationale="athenaeum#1577 qualified-name scan: same qualified name",

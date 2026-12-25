@@ -22,6 +22,7 @@ from athenaeum.pending_merges import (
 from athenaeum.tombstone_repair import repair_tombstone_pairs, repair_tombstone_status
 from athenaeum.uid_collision_lint import scan_uid_collisions
 from athenaeum.verdict_effects import _rewrite_frontmatter
+from tests.store_support import queue_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -127,7 +128,7 @@ def test_revalidate_retires_proposal_over_clobbered_tombstones(wiki: Path) -> No
     a = _clobbered(wiki / f"{UID_A}-commit-debris-rule.md", UID_A, "Rule")
     b = _clobbered(wiki / "commit-debris-rule.md", UID_A, "Rule")
     merges = _queue(wiki, [a, b])
-    res = revalidate_pending_merges(merges, apply=True)
+    res = revalidate_pending_merges(merges, store=queue_store(merges), apply=True)
     assert len(res.retired) + len(res.satisfied) == 1
     assert not [p for p in parse_pending_merges(merges) if not p.resolved]
 

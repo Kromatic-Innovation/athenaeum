@@ -18,7 +18,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum access log`](#athenaeum-access-log) (group) — The hash-chained access decision log.
 - [`athenaeum access log archive`](#athenaeum-access-log-archive) (command) — Rotate and archive both access ledgers past their bounds; dry run unless --apply.
 - [`athenaeum access log export-head`](#athenaeum-access-log-export-head) (command) — Print the chain's sealed head hash; exit 3 if unsealed rows follow it.
-- [`athenaeum access log reseal`](#athenaeum-access-log-reseal) (command) — Seal rows recorded after the head record; dry run unless --apply.
+- [`athenaeum access log reseal`](#athenaeum-access-log-reseal) (command) — Seal unsealed rows and remove a torn line; dry run unless --apply.
 - [`athenaeum access log verify`](#athenaeum-access-log-verify) (command) — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it); exit 3 if it is intact but has unsealed rows.
 - [`athenaeum access migrate`](#athenaeum-access-migrate) (command) — Write the first access: policy from today's settings, without widening any read.
 - [`athenaeum attribution`](#athenaeum-attribution) (group) — Read and answer parked contact-value attribution suspects. `show` prints one suspect through the excluded-surface read gate (the only place a raw contact value is shown); `place` files a human answer through the placement executor.
@@ -53,7 +53,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum decisions challenge-coordinate`](#athenaeum-decisions-challenge-coordinate) (command) — Challenge/revoke a previously answered coordinate decision: stale-marks every verdict whose basis names the given answer id, so it is re-compared next time.
 - [`athenaeum decisions count`](#athenaeum-decisions-count) (command) — Print `N decisions pending (Q questions, M merges; oldest Xd)`.
 - [`athenaeum decisions digest`](#athenaeum-decisions-digest) (command) — One-screen poll surface: pending/held counts, per-type surfacing caps and the few decisions worth answering now. Makes no model call.
-- [`athenaeum decisions list`](#athenaeum-decisions-list) (command) — List all pending decisions, oldest first.
+- [`athenaeum decisions list`](#athenaeum-decisions-list) (command) — List pending decisions, oldest first; held ones last.
 - [`athenaeum decisions migrate`](#athenaeum-decisions-migrate) (command) — Materialize every pending-merge and pending-question record (resolved and unresolved alike) into the unified-schema mirror, id and disposition unchanged. Idempotent; never touches the legacy files or approves/rejects/answers anything.
 - [`athenaeum decisions next`](#athenaeum-decisions-next) (command) — Show the oldest pending decision (single block).
 - [`athenaeum decisions pending-answers`](#athenaeum-decisions-pending-answers) (command) — Read-only: list unapplied answer files already on disk for a decision id or a page, with timestamp and verdict. Never mutates.
@@ -92,7 +92,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum fold-migrate`](#athenaeum-fold-migrate) (command) — One-time migration: move the bodies of existing fold tombstones and the draft bodies of archived merge blocks into the undo area, leaving the redirect stub and the decision record. Dry run by default.
 - [`athenaeum import-memory`](#athenaeum-import-memory) (command) — Opt-in: discover existing Claude Code memory across projects and offer to compile it. Off by default — nothing is read without an explicit yes, and only the projects you select.
 - [`athenaeum ingest`](#athenaeum-ingest) (command) — Compile new/changed raw intake into the wiki on demand. --incremental (default) compiles only files new/changed since the last ingest; --full recompiles. When a compile ran, the one-line JSON summary carries phase_durations: each librarian phase the run reached, with wall_s and cpu_s (process-wide CPU seconds), in run order, including a run stopped early by its deadline. The summary's new_or_changed counts compile intake only: raw files not yet in the ingest stamp, leaving out raw/answers/ (decision-answer records, applied in place and never compiled) and any directory listed in librarian.non_intake_sources; a second run with no new compile intake reports 0. A file no phase will compile is not counted: it is counted by reason under set_aside (reasons: no-source-directory, nested-too-deep, compiled-exempt, unsupported-format, unclaimed, stuck, never-ingest, not-auto-memory, not-store-intake, policy-excluded) and logged once; policy-excluded files are counted again when the config, never-ingest classes or relevance policy change. Files still waiting are counted by owner under waiting. athenaeum status and doctor show the set-aside counts.
-- [`athenaeum ingest-answers`](#athenaeum-ingest-answers) (command) — Ingest answered pending questions from _pending_questions.md. The summary ends with a Timing: line; without --quiet, a progress line goes to stderr at least once a minute
+- [`athenaeum ingest-answers`](#athenaeum-ingest-answers) (command) — Ingest answered pending questions from _pending_questions.md. The summary ends with a Timing: line (total elapsed seconds); without --quiet, a progress line goes to stderr at least once a minute. Holds the run lock for the whole pass, so a run started meanwhile waits or exits 75. A pass with nothing to write takes time in proportion to the pending-questions file, plus one listing of the wiki (and one read of it when an answered correction names a page): seconds, or a few minutes on a very large wiki
 - [`athenaeum ingest-merges`](#athenaeum-ingest-merges) (command) — Archive resolved pending merges from wiki/_pending_merges.md
 - [`athenaeum init`](#athenaeum-init) (command) — Initialize a new knowledge directory
 - [`athenaeum intake`](#athenaeum-intake) (group) — Read-only checks on raw intake files. Modes: check.
@@ -267,7 +267,7 @@ Subcommands:
 
 - `athenaeum access log archive` — Rotate and archive both access ledgers past their bounds; dry run unless --apply.
 - `athenaeum access log export-head` — Print the chain's sealed head hash; exit 3 if unsealed rows follow it.
-- `athenaeum access log reseal` — Seal rows recorded after the head record; dry run unless --apply.
+- `athenaeum access log reseal` — Seal unsealed rows and remove a torn line; dry run unless --apply.
 - `athenaeum access log verify` — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it); exit 3 if it is intact but has unsealed rows.
 
 ## `athenaeum access log archive`
@@ -292,7 +292,7 @@ Print the chain's sealed head hash; exit 3 if unsealed rows follow it.
 
 ## `athenaeum access log reseal`
 
-Seal rows recorded after the head record; dry run unless --apply.
+Seal unsealed rows and remove a torn line; dry run unless --apply.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -654,7 +654,7 @@ Subcommands:
 - `athenaeum decisions challenge-coordinate` — Challenge/revoke a previously answered coordinate decision: stale-marks every verdict whose basis names the given answer id, so it is re-compared next time.
 - `athenaeum decisions count` — Print `N decisions pending (Q questions, M merges; oldest Xd)`.
 - `athenaeum decisions digest` — One-screen poll surface: pending/held counts, per-type surfacing caps and the few decisions worth answering now. Makes no model call.
-- `athenaeum decisions list` — List all pending decisions, oldest first.
+- `athenaeum decisions list` — List pending decisions, oldest first; held ones last.
 - `athenaeum decisions migrate` — Materialize every pending-merge and pending-question record (resolved and unresolved alike) into the unified-schema mirror, id and disposition unchanged. Idempotent; never touches the legacy files or approves/rejects/answers anything.
 - `athenaeum decisions next` — Show the oldest pending decision (single block).
 - `athenaeum decisions pending-answers` — Read-only: list unapplied answer files already on disk for a decision id or a page, with timestamp and verdict. Never mutates.
@@ -735,7 +735,7 @@ One-screen poll surface: pending/held counts, per-type surfacing caps and the fe
 
 ## `athenaeum decisions list`
 
-List all pending decisions, oldest first.
+List pending decisions, oldest first; held ones last.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -1229,7 +1229,7 @@ Compile new/changed raw intake into the wiki on demand. --incremental (default) 
 
 ## `athenaeum ingest-answers`
 
-Ingest answered pending questions from _pending_questions.md. The summary ends with a Timing: line; without --quiet, a progress line goes to stderr at least once a minute
+Ingest answered pending questions from _pending_questions.md. The summary ends with a Timing: line (total elapsed seconds); without --quiet, a progress line goes to stderr at least once a minute. Holds the run lock for the whole pass, so a run started meanwhile waits or exits 75. A pass with nothing to write takes time in proportion to the pending-questions file, plus one listing of the wiki (and one read of it when an answered correction names a page): seconds, or a few minutes on a very large wiki
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -2000,7 +2000,7 @@ Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --app
 | `--flag-recompile` | off (flag absent) | — | --board-retellings --apply: mark each listed page `needs_split: true` so it becomes a page-recompile candidate. Dry-run only counts. |
 | `--fold-targets` | off (flag absent) | — | Rewrite a tombstone's dangling bare-slug `folded_into` (naming no file when the canonical lives at <uid>-<slug>.md) to the resolved canonical's filename stem, when the bare slug resolves to exactly one live page. Ambiguous (0 or >1 candidates) slugs are reported, never touched. Not included in --all. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
-| `--knowledge-root` | — | — | Knowledge root for --backfill-sources / --bounce-fold (default: ~/knowledge); auto-memory is read from <root>/raw/auto-memory, and the contacts surface is resolved from it via the configured storage mapping unless --contacts-root overrides that. |
+| `--knowledge-root` | — | — | Knowledge root (default: ~/knowledge). For --backfill-sources, auto-memory is read from <root>/raw/auto-memory, and the contacts surface is resolved from it via the configured storage mapping unless --contacts-root overrides that. |
 | `--legacy-source-slugs` | off (flag absent) | — | Migrate legacy bare-slug `source:` values to typed `script:<slug>` form. |
 | `--limit` | — | — | --backfill-sources: cap memories acted on per run (bounded resumable batch). Idempotency makes the resume implicit. |
 | `--min-board-sources` | `10` | — | --board-retellings: minimum board-summary citations (default 10). |
@@ -2013,7 +2013,7 @@ Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --app
 | `--trailing-prose` | off (flag absent) | — | Move prose that sits after a page's footnote definitions up above them, in order and unchanged. Lossless and idempotent. Not included in --all. |
 | `--value-quoting` | off (flag absent) | — | Quote unquoted YAML values that break safe_load (values starting with '-' or '['). |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
-| `--wiki-root` | — | — | Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, and must be inside it (one store owns one wiki). |
+| `--wiki-root` | — | — | Wiki folder of the knowledge store: its wiki/ or a surface root (default: <knowledge-root>/wiki). Needs --knowledge-root (one store owns one wiki). |
 
 ## `athenaeum reresolve-questions`
 

@@ -1726,8 +1726,9 @@ empty list disables scope-based ephemeral classification entirely.
 
 Resolve ``librarian.field_groups`` -- per page type, the declared
 single-valued field groups a misfit can fire against
-(``librarian.field_groups.<page_type>.<group_name>``, a list of field
-names).
+(``librarian.field_groups.<page_type>.<group_name>``: a list of field
+names, or a mapping with ``fields`` and ``identity``). Returns the fields
+of each group.
 
 A field group names a set of frontmatter fields that, together, hold
 ONE record's worth of data for a page -- a second, distinct record's
@@ -1735,18 +1736,35 @@ values competing for the same fields is a misfit the structured-upsert
 merge (`athenaeum.structured_upsert`) must not silently overwrite,
 interleave, or drop (see that module's ``field_group_misfits`` output).
 
-Example -- a deployment whose CRM importer flattens each person's deals
-onto `crm_*` frontmatter fields, and wants a misfit flagged the moment a
-second, different deal collides with the first:
+Example -- a CRM importer flattens each person's deals onto `crm_*`
+fields, and a person page also holds one current job:
 ```
 librarian:
   field_groups:
     person:
       deal:
-        - crm_deal_name
-        - crm_deal_amount
-        - crm_deal_stage
+        fields: [crm_deal_name, crm_deal_amount, crm_deal_stage]
+        identity: [crm_deal_name]
+      job:
+        fields: [employer, job_title, start_date]
+        identity: [employer, job_title]
 ```
+
+**Which record a raw belongs to.** With ``identity``
+declared (one field or several), a raw updates the record already on the
+page only when every identity field is in the group, has a value on both
+the raw and the page, and the two values are equal. An identity field that
+differs is a misfit. Otherwise (an identity field is missing on either
+side, or is not one of the group's ``fields``, or ``identity`` lists no
+usable name) the record is not confirmed, and a raw that would change any
+field of a group the page already holds is a misfit; a group the page
+holds nothing of takes the raw's values. A misfit refuses the whole raw,
+which stays on disk.
+
+A group that declares no ``identity`` (the plain list form) keeps the
+older rule, and is named in a warning: a differing value is a misfit only
+when no other field of the group agrees, so one shared low-variety value
+such as a deal stage lets a second record overwrite the first.
 
 **Declared groups only -- there is no built-in grouping heuristic.** An
 importer-prefix default was considered and explicitly dropped as

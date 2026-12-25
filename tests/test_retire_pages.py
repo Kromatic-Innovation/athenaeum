@@ -35,6 +35,7 @@ import pytest
 from athenaeum import cli
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.retire_pages import apply_retirement, build_retire_report, resolve_uids
+from tests.store_support import queue_store
 
 _OPENER: Any = None
 
@@ -232,7 +233,7 @@ class TestPendingMergeWithdrawal:
         wiki = wiki_repo / "wiki"
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Alpha",
             sources=[str(wiki / "aaaa1111-alpha.md")],
             rationale="duplicate of alpha",
@@ -240,7 +241,7 @@ class TestPendingMergeWithdrawal:
             confidence=0.9,
         )
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Unrelated",
             sources=[str(wiki / "bbbb2222-beta.md")],
             rationale="totally unrelated to alpha",
@@ -271,7 +272,7 @@ class TestPendingMergeWithdrawal:
         wiki = wiki_repo / "wiki"
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="aaaa1111-alpha",
             sources=[str(wiki / "bbbb2222-beta.md")],
             rationale="fold beta into the (about-to-be-retired) alpha slug",
