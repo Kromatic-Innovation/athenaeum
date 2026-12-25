@@ -211,6 +211,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   pages differ outside their lists, the comparator asks one further question of
   the model: do both pages order the same thing? Only an explicit "no" drops
   the question; a failed or unreadable answer queues it as before.
+- `record_comparison` no longer fails with `TypeError` on a page whose
+  `valid_from` or `valid_until` is written as an unquoted YAML date. This
+  stopped `recompare --apply`, and every other path that read such a page
+  straight from disk, at the first such pair.
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - The push guard no longer refuses a push because an unpushed commit only deletes a held path; a deletion sends no content to the remote, so a retired raw file that is back on disk unscreened no longer blocks every later push. A commit that adds or changes a held path is still refused, even when a later commit deletes it (athenaeum#4134).
 - A failed refresh of the vector index is no longer treated as fresh, and no longer drops the page that changed. The session-start hook judged freshness by the index files' modification times, which a failed build also advances, so the edit stayed out of semantic recall until another page changed. Freshness now rests on a time only a successful build records (an index built before this release is rebuilt once), and the build notes which pages it is rewriting before it touches them, so a failed or killed build redoes exactly those.
