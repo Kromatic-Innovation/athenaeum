@@ -1607,11 +1607,14 @@ class FilesBackend:
                     raise BackendKeyError(refusal) from exc
                 raise
             try:
-                if whole_lines and (size := os.fstat(fd).st_size):
-                    payload = line_break(os.pread(fd, 1, size - 1), payload) + payload
-                view = memoryview(payload)
-                while view:
-                    view = view[os.write(fd, view) :]
+                # every append takes its turn, so a ``whole_lines`` one never reads
+                # another's half-written line as a cut-off one (athenaeum#4219)
+                with paths.append_turn(fd):
+                    if whole_lines and (size := os.fstat(fd).st_size):
+                        payload = line_break(os.pread(fd, 1, size - 1), payload) + payload
+                    view = memoryview(payload)
+                    while view:
+                        view = view[os.write(fd, view) :]
                 os.fsync(fd)
             finally:
                 os.close(fd)

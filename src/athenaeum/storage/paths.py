@@ -67,6 +67,7 @@ __all__ = [
     "identity",
     "is_within",
     "is_within_path",
+    "line_break",
     "make_dir",
     "names_beneath",
     "names_within",
@@ -1141,8 +1142,17 @@ def physical_normalize(path: str | os.PathLike[str]) -> str:
     return collapsed
 
 
+def line_break(last: bytes, data: bytes) -> bytes:
+    """What goes before *data* so it starts a line, given the object's last byte.
+
+    A newline when the object ends part way through a line (a write that was cut off
+    leaves it so), else nothing; nothing either for an empty object or empty *data*.
+    """
+    return b"\n" if data and last and not last.endswith(b"\n") else b""
+
+
 @contextmanager
-def append_turn(fd: int, wait_seconds: float) -> Iterator[None]:
+def append_turn(fd: int, wait_seconds: float = 2.0) -> Iterator[None]:
     """This writer's turn on the file behind *fd*, across threads and processes.
 
     A last line without its newline is a cut-off write only while no one else is
