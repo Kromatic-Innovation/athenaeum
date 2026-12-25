@@ -3005,7 +3005,7 @@ class TestRetireHeldBatch:
         batch = root / "raw" / "delivery-monitor" / "20260806T140211Z-9f3ac1d2.jsonl"
         batch.parent.mkdir(parents=True)
         batch.write_text(json.dumps({"record": "correction"}) + "\n")
-        raw_screening.install_raw_hold(config, facade_for(root, config))
+        raw_screening.install_raw_hold(config, root)
         # The hold is registered for this root, and the batch is unscreened: the hold
         # (not the absence of one) is what keeps it out of history.
         assert raw_screening.hold_active(config) and has_raw_hold(root)
@@ -3161,7 +3161,7 @@ class TestRetireHeldBatch:
         before = batch.read_bytes()
         from athenaeum import raw_screening
 
-        raw_screening.install_raw_hold(config, facade_for(root, config))
+        raw_screening.install_raw_hold(config, root)
         assert has_raw_hold(root)
         summary = run_correction_phase(
             raw_store=open_test_store.for_directory(root / "raw").store,
