@@ -11,6 +11,7 @@ from athenaeum.decisions import list_pending_decisions
 from athenaeum.name_collisions import classify_collision, scan_name_collisions
 from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.registry import identity_handle_keys
+from tests.store_support import queue_store
 from tests.test_name_collision_union_4152 import _page, _proposal, _run, _store
 
 
@@ -162,7 +163,7 @@ def test_superseded_subset_stays_ruled_while_the_larger_proposal_is_open(tmp_pat
     one = _page(wiki, "aaa-example.md", industry="Widgets")
     two = _page(wiki, "bbb-example.md", industry="Gadgets")
     write_pending_merge(
-        wiki / "_pending_merges.md",
+        wiki / "_pending_merges.md", store=queue_store(wiki / "_pending_merges.md"),
         merge_target_name=one.stem,
         sources=[str(one), str(two)],
         rationale=f"{NAME_COLLISION_RATIONALE_PREFIX}: an earlier, smaller group",

@@ -86,9 +86,15 @@ from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.authority import AuthorityManifest
 from athenaeum.compile_routing import (
     classify_route,
+    correspondent_from_raw,
     resolved_correspondent_uid,
 )
-from athenaeum.config import resolve_drop_log, resolve_page_size_threshold_chars
+from athenaeum.config import (
+    resolve_batch_failure_report_after,
+    resolve_drop_log,
+    resolve_page_size_threshold_chars,
+)
+from athenaeum.identity_resolution import carries_email_shape, prepare_excluded_index
 from athenaeum.intake import tier0_passthrough
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
 from athenaeum.logconf import run_id_var
@@ -184,6 +190,7 @@ if TYPE_CHECKING:
     from anthropic.types.messages.batch_create_params import Request
 
     from athenaeum.person_registry import PersonRegistry
+    from athenaeum.pii import ExcludedRecordIndex
 
 log = logging.getLogger(__name__)
 
@@ -329,9 +336,13 @@ class BatchExecutionError(Exception):
     collect instead of being retried.
     """
 
-    def __init__(self, message: str, *, batch_id: str = "") -> None:
+    def __init__(
+        self, message: str, *, batch_id: str = "", still_running: bool = False
+    ) -> None:
         super().__init__(message)
         self.batch_id = batch_id
+        #: athenaeum#4189: the poll answered; the batch just had not ended.
+        self.still_running = still_running
 
 
 @dataclass
@@ -961,6 +972,7 @@ def execute_batch(
                 f"batch {batch.id} did not end within {timeout:.0f}s "
                 f"({description})",
                 batch_id=batch.id,
+                still_running=True,
             )
         sleep(poll_interval)
         waited += poll_interval
@@ -1576,6 +1588,24 @@ def _mark_collected_handle(
     return batch_id if held else ""
 
 
+@dataclass
+class ExcludedIndexCache:
+    """The excluded-record indexes one run's address lookups share (athenaeum#4191).
+
+    One per contacts surface, built on first need. An index scans its surface
+    only on its first lookup, and a writer handed it registers what it writes.
+    """
+
+    indexes: "dict[Path, ExcludedRecordIndex]" = field(default_factory=dict)
+
+    def get(
+        self, store: storage.StorageFacade, config: dict[str, object] | None
+    ) -> "ExcludedRecordIndex":
+        settings = cast("dict[str, Any] | None", config)
+        built = prepare_excluded_index(store, config=settings, cache_dir=None)
+        return self.indexes.setdefault(built.contacts_root, built)
+
+
 def process_batch_run(
     raw_files: list[RawFile],
     index: EntityIndex,
@@ -1603,6 +1633,7 @@ def process_batch_run(
     person_registry: "PersonRegistry | None" = None,
     location: str | None = None,
     knowledge_store: storage.StorageFacade | None = None,
+    excluded_indexes: ExcludedIndexCache | None = None,
 ) -> BatchRunResult:
     """Process the intake window through the Batch API phases (issue athenaeum#236).
 
@@ -1717,6 +1748,8 @@ def process_batch_run(
     # athenaeum#3919: the store over the wiki's parent, which the knowledge-root reads below
     # go through: the run's store when the wiki is the default one of a store rooted there,
     # else *knowledge_store*, the store the caller holds over that folder.
+    # athenaeum#4191: shared with the caller's other batches when it passes one.
+    excluded_indexes = excluded_indexes or ExcludedIndexCache()
     root_store: storage.StorageFacade | None = None
     if (
         wiki_res.location in (None, storage.DEFAULT_ADAPTER_NAME)
@@ -2093,6 +2126,8 @@ def process_batch_run(
                     effective_cache_dir,
                     exc.batch_id,
                     poll_failed=True,
+                    failure="" if exc.still_running else _failure_text("poll-error", exc),
+                    about_batch=_is_about_the_batch(exc),
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
@@ -2255,11 +2290,9 @@ def process_batch_run(
                 st.raw.ref,
             )
         # Issue athenaeum#1126: batch-transport parity with process_one — never
-        # mint a NEW entity named after a bare email address. No shared
-        # ExcludedRecordIndex is in scope on this transport (correctness
-        # first: excluded_index=None lets resolve_handle_query build its own
-        # per address, at the cost of the O(corpus) scan being repaid per
-        # address rather than shared across the run). entity_index=index
+        # mint a NEW entity named after a bare email address. One
+        # ExcludedRecordIndex per run is shared by every address lookup, built
+        # only when a name carries an address (athenaeum#4191). entity_index=index
         # (athenaeum#2180) IS shared across this transport's whole run,
         # mirroring the sync transport and this module's own existing
         # entity_index=index threading (e.g. pii_attribution.
@@ -2282,7 +2315,9 @@ def process_batch_run(
             store=address_store,
             location=address_location,
             config=config,
-            excluded_index=None,
+            excluded_index=excluded_indexes.get(address_store, config)
+            if any(carries_email_shape(c.name) for c in classified)
+            else None,
             entity_index=index,
         )
         classified = address_outcome.kept
@@ -2717,6 +2752,8 @@ def process_batch_run(
                     effective_cache_dir,
                     exc.batch_id,
                     poll_failed=True,
+                    failure="" if exc.still_running else _failure_text("poll-error", exc),
+                    about_batch=_is_about_the_batch(exc),
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
@@ -2764,8 +2801,12 @@ def process_batch_run(
     # function's five tier-3 call sites below so the prose-compile scrub
     # (design `attribution-verification.md` §10.2) runs on this transport's
     # output exactly as it does on the synchronous one.
+    # athenaeum#4191: the attribution checks read the run's index too.
     attribution_context = build_attribution_context(
-        parent_store, resolved_config, entity_index=index
+        parent_store,
+        resolved_config,
+        entity_index=index,
+        excluded_index=excluded_indexes.get(parent_store, resolved_config),
     )
     deferred_now: list[str] = []
     sync_merges_started = False
@@ -3135,9 +3176,7 @@ def process_batch_run(
             # transport's standing contract with the synchronous one — see
             # the `stamp_related_edges` comment below — is that a
             # write-boundary behaviour belongs on both or on neither.
-            # `excluded_index=None` here, as everywhere else in this module:
-            # the resolution falls back to an unindexed surface scan, which
-            # is correct, just unamortized.
+            # The lookup shares the run's excluded-record index (athenaeum#4191).
             _release(st.raw.ref)
             # The same last guard as ``librarian._apply_tier3_results``: a merge
             # that would drop most of a page is queued instead of written.
@@ -3172,7 +3211,9 @@ def process_batch_run(
                     store=wiki_res.store,
                     location=wiki_res.location,
                     config=resolved_config,
-                    excluded_index=None,
+                    excluded_index=excluded_indexes.get(wiki_res.store, resolved_config)
+                    if correspondent_from_raw(st.raw).address
+                    else None,
                 ),
                 pending_updates=pending_updates,
                 updated_uids=updated_uids,
@@ -3450,6 +3491,11 @@ class BatchCollectResult:
     #: Batch ids retired (results consumed) and kept (still in flight).
     retired_handles: list[str] = field(default_factory=list)
     kept_handles: list[str] = field(default_factory=list)
+    #: athenaeum#4189: batch ids this run did not poll: backing off, or every
+    #: file held by another batch.
+    backed_off: list[str] = field(default_factory=list)
+    #: athenaeum#4189: ``id:attempts:reason`` per batch retired for failing.
+    retired_failing: list[str] = field(default_factory=list)
     #: Issue athenaeum#1146 AC7: every reconciliation outcome, counted by reason.
     #: Keys are reconciliation reasons (``collected``, ``in-flight``,
     #: ``raw-mutated``, …). None of these is silent —
@@ -3759,6 +3805,46 @@ def _retire_uncollected(
     out._count(reason)
 
 
+def _failure_text(reason: str, exc: BaseException) -> str:
+    """A one-token failure reason for the handle and the run summary."""
+    cause = exc.__cause__ or exc
+    return f"{reason}({type(cause).__name__})"
+
+
+#: athenaeum#4189: a batch that keeps failing is retired once it has also been
+#: failing for this long.
+BATCH_FAILURE_RETIRE_AFTER_DAYS = 3
+
+
+def _status_of(exc: BaseException) -> int | None:
+    status = getattr(exc.__cause__ or exc, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def _is_about_the_batch(exc: BaseException) -> bool:
+    """Whether a failed attempt says something about this batch (athenaeum#4189).
+
+    A 4xx other than 401, 402, 403, 408 and 429, or results that cannot be read or
+    parsed. A connection error, a timeout, a 5xx or anything unrecognised says
+    the API could not be asked, so it never retires a batch.
+    """
+    root = exc.__cause__ or exc
+    if isinstance(root, UnicodeEncodeError):
+        return False  # a credential that cannot be sent as a header
+    if isinstance(root, anthropic.APIResponseValidationError):
+        return True
+    status = _status_of(exc)
+    if status is not None:
+        # 401, 402 and 403 are about the account, 408 and 429 about the moment.
+        return 400 <= status < 500 and status not in (401, 402, 403, 408, 429)
+    if isinstance(root, anthropic.APIError):
+        return False
+    return isinstance(
+        root,
+        (anthropic.AnthropicError, ValueError, KeyError, TypeError, AttributeError),
+    )
+
+
 def _keep_handle(
     cache_dir: Path,
     handle: batch_state.PendingBatch,
@@ -3767,19 +3853,62 @@ def _keep_handle(
     config: dict[str, object] | None,
     out: "BatchCollectResult",
     extend: bool,
+    error: BaseException | None = None,
+    now: "datetime | None" = None,
+    store: "storage.StorageFacade | None" = None,
+    reservation: "_SpendReservation | None" = None,
 ) -> None:
     """Keep a handle (and, when *extend*, push its lease out) — AC1.
 
     Keeping without extending is a resubmit decision in disguise: the lease
     runs out, the claim loop hands the refs back, and the next run submits
     work that is still in flight and already paid for.
+
+    The one exception (athenaeum#4189): a failure about this batch itself (see
+    :func:`_is_about_the_batch`) that reaches the report threshold, at least
+    :data:`BATCH_FAILURE_RETIRE_AFTER_DAYS` after the first such failure in a
+    row, retires the handle through :func:`_retire_uncollected`. A batch that
+    is still running, or an API that cannot be reached, is never retired here.
     """
+    attempts = handle.batch_failures + 1
+    about_batch = error is not None and _is_about_the_batch(error)
+    if error is not None and _status_of(error) in (401, 403):
+        log.error(
+            "collect: the API refused the credentials for batch %s (HTTP %s); "
+            "it is kept until they are fixed",
+            handle.batch_id,
+            _status_of(error),
+        )
+    if (
+        error is not None
+        and about_batch
+        and store is not None
+        and attempts >= resolve_batch_failure_report_after(config)
+        and handle.failing_for_days(now) >= BATCH_FAILURE_RETIRE_AFTER_DAYS
+    ):
+        out.retired_failing.append(
+            f"{handle.batch_id}:{attempts}:{_failure_text(reason, error)}"
+        )
+        _retire_uncollected(
+            cache_dir,
+            store,
+            handle,
+            reason="repeated-failure",
+            out=out,
+            reservation=reservation,
+        )
+        return
     if extend:
+        # "in-flight" is the one reason where the poll answered; "deadline",
+        # "held-by-orphan" and "backoff" did not poll (athenaeum#4189).
         batch_state.mark_in_flight(
             cache_dir,
             handle.batch_id,
-            poll_failed=reason in ("retrieve-error", "results-unreadable"),
+            poll_failed=True if error else (False if reason == "in-flight" else None),
+            failure=_failure_text(reason, error) if error else "",
+            about_batch=about_batch,
             config=cast("dict[str, Any] | None", config),
+            now=now,
         )
     out.kept_handles.append(handle.batch_id)
     out.in_flight_refs.extend(sorted({r.ref for r in handle.refs.values()}))
@@ -3809,6 +3938,7 @@ def collect_pending_batches(
     person_registry: "PersonRegistry | None" = None,
     location: str | None = None,
     knowledge_store: storage.StorageFacade | None = None,
+    excluded_indexes: ExcludedIndexCache | None = None,
 ) -> BatchCollectResult:
     """Collect every outstanding athenaeum#1143 handle, oldest first.
 
@@ -3863,6 +3993,8 @@ def collect_pending_batches(
         store=store, config=config, cache_dir=effective_cache_dir, run_type=usage.run_type
     )
     out = BatchCollectResult()
+    # One excluded-record index for every handle applied here (athenaeum#4191).
+    excluded_indexes = excluded_indexes or ExcludedIndexCache()
     relevance_policy: RelevancePolicy | None = None  # athenaeum#2644, loaded lazily
     handles = batch_state.load(effective_cache_dir)
     if not handles:
@@ -3892,6 +4024,7 @@ def collect_pending_batches(
         if held_elsewhere:
             own = {c: r for c, r in handle.refs.items() if r.ref not in held_elsewhere}
             if handle.refs and not own:
+                out.backed_off.append(batch_id)
                 _keep_handle(
                     effective_cache_dir,
                     handle,
@@ -3921,6 +4054,21 @@ def collect_pending_batches(
                 reason="retention-expired",
                 out=out,
                 reservation=reservation,
+            )
+            continue
+
+        # athenaeum#4189: a handle that failed waits before it is asked again.
+        # The lease is still extended, so its files are not resubmitted.
+        if handle.backing_off(now):
+            out.backed_off.append(batch_id)
+            _keep_handle(
+                effective_cache_dir,
+                handle,
+                reason="backoff",
+                config=config,
+                out=out,
+                extend=True,
+                now=now,
             )
             continue
 
@@ -3958,6 +4106,10 @@ def collect_pending_batches(
                     config=config,
                     out=out,
                     extend=True,
+                    error=exc,
+                    now=now,
+                    store=wiki_res.store,
+                    reservation=reservation,
                 )
             continue
 
@@ -4054,6 +4206,10 @@ def collect_pending_batches(
                 config=config,
                 out=out,
                 extend=True,
+                error=exc,
+                now=now,
+                store=wiki_res.store,
+                reservation=reservation,
             )
             continue
 
@@ -4114,6 +4270,7 @@ def collect_pending_batches(
             # against the same person-hint candidates the submit run offered.
             person_registry=person_registry,
             relevance_policy=relevance_policy,
+            excluded_indexes=excluded_indexes,
         )
 
         out.created += applied.created

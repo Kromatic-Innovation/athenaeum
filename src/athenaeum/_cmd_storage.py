@@ -512,9 +512,9 @@ def _cmd_storage_status(args: argparse.Namespace) -> int:
     from athenaeum.storage_status import build_status, format_status, format_suggest_routes
 
     knowledge_root = _resolve_knowledge_root(args)
-    # Read-only and pinned to change nothing: opening the store would write an access
-    # audit row (tests/test_3181_storage_status.py), so it keeps the path for now.
-    status = build_status(load_config(knowledge_root), storage.as_store(knowledge_root))
+    # athenaeum#3919: the root's store, opened from its settings (athenaeum#4109).
+    config = load_config(knowledge_root)
+    status = build_status(config, storage.facade_for(knowledge_root, config))
     if getattr(args, "suggest_routes", False):
         if getattr(args, "json", False):
             sys.stdout.write(json.dumps(status["undeclared"], indent=2, sort_keys=True) + "\n")
@@ -1534,13 +1534,8 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     wiki_root = knowledge_root / "wiki"
     raw_root = knowledge_root / "raw"
     config = load_config(knowledge_root)
-    # A read-only gate: detached stores, so no store is opened over the root and an
-    # invalid storage config still does not stop it (athenaeum#3919).
-    wiki_at = storage.resolve_store_arg(wiki_root, "wiki_root")
-    store = wiki_at.store
-    # raw/ is scanned as a wiki-shaped folder: resolved the way a bare directory is.
-    raw_at = storage.resolve_store_arg(raw_root, "wiki_root")
-    root_store = storage.as_store(knowledge_root)
+    # athenaeum#3919: the root's store, opened from its settings (athenaeum#4109).
+    store = storage.facade_for(knowledge_root, config)
     allowlist_path = getattr(args, "allowlist", None) or (
         wiki_root / PII_ALLOWLIST_FILENAME
     )
@@ -1563,12 +1558,12 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     # could ever absorb their findings. Reported below rather than skipped
     # silently.
     scan_exclude_names = resolve_pii_scan_exclude_filenames(config)
-    excluded_wiki_paths = scan_excluded_by_name(
-        wiki_at.store, scan_exclude_names, location=wiki_at.location
-    )
-    excluded_raw_paths = scan_excluded_by_name(
-        raw_at.store, scan_exclude_names, location=raw_at.location
-    )
+    try:
+        excluded_wiki_paths = scan_excluded_by_name(store, scan_exclude_names)
+        excluded_raw_paths = scan_excluded_by_name(store, scan_exclude_names, namespace="raw")
+    except storage.AccessDenied as exc:
+        print(f"error: `storage lint-pii` could not read the corpus: {exc}", file=sys.stderr)
+        return 1
     for excluded_path in excluded_wiki_paths + excluded_raw_paths:
         print(
             f"excluded from PII scan (machine-generated audit log, issue "
@@ -1583,12 +1578,25 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     # ledger would otherwise turn every recorded verdict into a fresh,
     # unexplained finding about itself.
     ledger_exclude_paths = [allowlist_path, *ledger_scan_exclusions(store)]
-    findings = scan_corpus_pii(
-        wiki_at.store,
-        location=wiki_at.location,
-        exclude=ledger_exclude_paths,
-        exclude_names=scan_exclude_names,
-    )
+    try:
+        findings = scan_corpus_pii(
+            store,
+            exclude=ledger_exclude_paths,
+            exclude_names=scan_exclude_names,
+        )
+        # raw/ is scanned with the same self-exclusion (defensive: the allowlist
+        # is conventionally under wiki/, but an operator-supplied --allowlist
+        # could in principle point elsewhere) and NO adjudication -- it is a raw
+        # count, not a second gate. Read here so one handler covers both reads.
+        raw_findings = scan_corpus_pii(
+            store,
+            namespace="raw",
+            exclude=ledger_exclude_paths,
+            exclude_names=scan_exclude_names,
+        )
+    except storage.AccessDenied as exc:
+        print(f"error: `storage lint-pii` could not read the corpus: {exc}", file=sys.stderr)
+        return 1
     result = adjudicate_corpus_pii(findings, entries, errors=errors)
 
     # Issue athenaeum#2063 (Vitruvius design): mode "shadow" scores the
@@ -1602,7 +1610,7 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     hazard_p_yes: dict[tuple[str, str], float] = {}
     prefilter_line: str | None = None
     if hazard_mode in SCORING_MODES:
-        is_pii_values = load_is_pii_values(root_store, config=config)
+        is_pii_values = load_is_pii_values(store, config=config)
         collector = ShadowCollector(surface="lint-pii")
         for finding in result.findings:
             for email in finding.unexplained_emails:
@@ -1632,17 +1640,6 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     if hazard_mode == MODE_PREFILTER:
         result = _drop_prefilter_cleared(result, prefilter_cleared_tokens(hazard_p_yes))
         prefilter_line = format_prefilter_summary(summarize_prefilter(hazard_p_yes))
-
-    # raw/ is scanned with the same self-exclusion (defensive: the allowlist
-    # is conventionally under wiki/, but an operator-supplied --allowlist
-    # could in principle point elsewhere) and NO adjudication — it is a raw
-    # count, not a second gate.
-    raw_findings = scan_corpus_pii(
-        raw_at.store,
-        location=raw_at.location,
-        exclude=ledger_exclude_paths,
-        exclude_names=scan_exclude_names,
-    )
 
     for err in result.errors:
         print(f"warning: allowlist entry ignored -- {err}", file=sys.stderr)

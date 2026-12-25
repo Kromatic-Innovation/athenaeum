@@ -1433,3 +1433,28 @@ class TestCrontabAnswers:
         assert "write refused" in captured.err
         if interval:
             assert schedule_interval.read_record(home) is not None
+
+
+def test_launchd_plist_escapes_xml_characters(tmp_path: Path) -> None:
+    """athenaeum#4045: ``&``, ``<`` or ``>`` in a path or value broke the plist."""
+    import plistlib
+
+    bin_path = tmp_path / "R&D <x>" / "athenaeum"
+    knowledge_root = tmp_path / "R&D <knowledge>"
+    log_path = tmp_path / "a>b&c" / "log"
+    value = "sk-<a&b>"
+    content = _generate(
+        schedule.generate_launchd_plist,
+        bin_path,
+        knowledge_root,
+        schedule.KeySource(kind="api_key", env={"ANTHROPIC_API_KEY": value}),
+        hour=3,
+        minute=0,
+        log_path=log_path,
+    )
+    parsed = plistlib.loads(content.encode("utf-8"))
+    assert parsed["ProgramArguments"][0] == str(bin_path)
+    assert parsed["ProgramArguments"][3] == str(knowledge_root)
+    assert parsed["EnvironmentVariables"] == {"ANTHROPIC_API_KEY": value}
+    assert parsed["StandardOutPath"] == str(log_path)
+    assert parsed["StandardErrorPath"] == str(log_path)

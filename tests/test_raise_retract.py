@@ -39,6 +39,7 @@ from athenaeum.raise_projection import (
 )
 from athenaeum.raise_provenance import RAISED_FROM_VERSION, raise_source_ref
 from athenaeum.store_decisions import load_queue, resolve_decision
+from tests.store_support import queue_store
 from tests.test_store_intake_dispatch import Kb
 
 ISS = "https://git.example.net"
@@ -408,7 +409,8 @@ def test_ac4_pending_merges_naming_the_copy_are_withdrawn(env: RetractEnv) -> No
     wiki.mkdir()
     merges = wiki / "_pending_merges.md"
     write_pending_merge(
-        merges, merge_target_name="Other", sources=[str(env.copy_path())],
+        merges,
+            store=queue_store(merges), merge_target_name="Other", sources=[str(env.copy_path())],
         rationale="names the copy", draft_merged_body="merged", confidence=0.9,
     )
     subprocess.run(["git", "-C", str(env.root), "add", "-A"], check=True)

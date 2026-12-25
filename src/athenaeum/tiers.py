@@ -8573,6 +8573,9 @@ def tier4_escalate(
             if item.compiled_page
             else ""
         )
+        pages_as_asked_line = (
+            f"**Pages as asked**: {item.pages_as_asked}\n" if item.pages_as_asked else ""
+        )
         conflicting_claims_field = (
             f"{render_conflicting_claims_field(item.conflicting_claims)}\n"
             if item.conflicting_claims.strip()
@@ -8602,6 +8605,7 @@ def tier4_escalate(
             f"**Description**: {escape_block_text(_desc_head)}\n"
             f"{observation_field}"
             f"{compiled_page_line}"
+            f"{pages_as_asked_line}"
             f"{conflicting_claims_field}"
             f"{fingerprint_line}"
             f"{decision_kind_line}"

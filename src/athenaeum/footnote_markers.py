@@ -280,7 +280,14 @@ def _paragraph_spans(body: str) -> Iterator[tuple[int, int]]:
     run_end = 0
     prev_end = -1
     for start, end in _prose_line_spans(body):
-        contiguous = run_start is not None and body[prev_end:start].strip() == ""
+        # Whitespace only, and at most one line break: a blank line is
+        # whitespace too, and it ends the paragraph (athenaeum#4047).
+        gap = body[prev_end:start]
+        contiguous = (
+            run_start is not None
+            and not gap.strip()
+            and len(gap.splitlines()) <= 1
+        )
         if not contiguous:
             if run_start is not None:
                 yield run_start, run_end

@@ -92,11 +92,6 @@ _LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 _HEADER_AT_LINE_START_RE = re.compile(f"(^|[{_LINE_BREAKS}])(?=## \\[)")
 #: A line a block reader takes for a field, or for the start of a fence.
 _FIELD_OR_FENCE_RE = re.compile(r"^(\s*)(?=\*\*[^*\n]+?(?:\*\*\s*:|:\*\*)|`{3,})")
-#: A field the pending-questions reader acts on. One in an answer is quoted text.
-_ANSWER_FIELD_RE = re.compile(
-    r"^(\s*)(?=\*\*(?:Compiled page|Member paths|Conflict type|Description|Decision kind"
-    r"|Observation|Conflicting claims|Also affects|Fingerprint|Raised by|Id salt)\*\*:)"
-)
 #: The pending-merges header, the only line that ends a draft's fence early.
 _MERGE_HEADER_AT_LINE_START_RE = re.compile(
     f'(^|[{_LINE_BREAKS}])(?=## \\[[^\\]]+\\] Merge: ")'
@@ -141,27 +136,6 @@ def escape_block_text(text: str, *, inline_first: bool = True) -> str:
                 line = f" {line}"
             else:
                 line = _FIELD_OR_FENCE_RE.sub(r"\1\\", line, count=1)
-        out.append(line)
-    return "\n".join(out)
-
-
-def escape_answer_text(text: str) -> str:
-    """An answer made safe to write into its block.
-
-    Kept as written apart from header lines and, outside a fence, bare ``---``
-    lines, level-2 headings and field names: the answer may be applied to a page.
-    """
-    out: list[str] = []
-    fence_len = 0
-    for line in escape_block_headers(text).splitlines():
-        if not fence_len:
-            if line.strip() == "---":
-                line = line.replace("---", "\\---", 1)
-            elif line.startswith("## "):
-                line = f" {line}"
-            else:
-                line = _ANSWER_FIELD_RE.sub(r"\1\\", line, count=1)
-        fence_len = scan_fence_state(line, fence_len, fence_open_re=GENERIC_FENCE_OPEN_RE)
         out.append(line)
     return "\n".join(out)
 
