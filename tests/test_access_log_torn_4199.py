@@ -297,7 +297,7 @@ def test_a_torn_sealed_row_is_refused_and_says_what_to_do(cache: Path, rotated: 
         _row(cache, bounds=bounds)
     log = Segments(cache, "main")
     if rotated:
-        while not (log.closed() or log.manifest()["archives"]) or not log.active().size():
+        while not log.manifest()["archives"] or not log.active().size():
             _row(cache, bounds=bounds)
     sealed = _head_seq(cache)
     last = _file(cache).read_bytes().splitlines()[-1]
@@ -447,10 +447,13 @@ def test_a_torn_log_is_not_rotated_or_archived(cache: Path) -> None:
     for _ in range(2):
         _record_past(cache, bounds=bounds)
     audit_mod.run_archive(cache_dir=cache, bounds=bounds)
-    assert not Segments(cache, "main").closed()
+    log = Segments(cache, "main")
+    assert log.closed() == [] and log.manifest()["archives"] == []
     assert reseal_chain(cache_dir=cache, apply=True).applied
     _row(cache, bounds=bounds)
-    assert Segments(cache, "main").closed() or Segments(cache, "main").manifest()["archives"]
+    # rows 1-6 (two sealed, two unsealed, repair, re-seal) are closed and then archived
+    assert log.closed() == []
+    assert [(a["first_seq"], a["last_seq"]) for a in log.manifest()["archives"]] == [(1, 6)]
     assert verify_chain(cache_dir=cache).ok
 
 
