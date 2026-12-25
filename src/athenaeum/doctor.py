@@ -2475,6 +2475,7 @@ def _checks_without_store(
     reason: str,
     config: dict | None,
     *,
+    fix: str = "fix the storage settings in athenaeum.yaml (or the knowledge root)",
     cache_dir: Path | None,
     claude_config_dir: Path | None,
     home: Path | None,
@@ -2497,8 +2498,7 @@ def _checks_without_store(
             "knowledge_store",
             "fail",
             f"the knowledge store could not be opened, so its checks were skipped: {reason}",
-            fix="fix the storage settings in athenaeum.yaml (or the knowledge root), "
-            "then run `athenaeum doctor` again",
+            fix=f"{fix}, then run `athenaeum doctor` again",
         ),
         check_package_version(),
         check_interpreter_version(),
@@ -2512,12 +2512,17 @@ def _checks_without_store(
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),
+        check_page_dedup(),
+        check_access_log(resolved_cache_dir),
+        check_access_ledgers(resolved_cache_dir, config),
     ] + (
         []
         if config is None
         else [
             check_key_mode(config, resolved_cache_dir),
             check_search_index(resolved_cache_dir, config),
+            check_witness_package(config, resolved_cache_dir),
+            check_witness_hook_errors(config, resolved_cache_dir),
             check_removed_config_keys(config),
             check_spend_limits(config),
             check_placement_conflicts(config),

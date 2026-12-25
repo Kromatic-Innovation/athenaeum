@@ -194,6 +194,7 @@ from athenaeum.models import (
 )
 from athenaeum.request_context import internal_listing
 from athenaeum.storage import (
+    AccessDenied,
     BackendKeyError,
     ConflictError,
     StorageTargetError,
@@ -1718,6 +1719,8 @@ def scan_corpus_pii(
     ):
         try:
             text = _read_file_text(path)
+        except AccessDenied:
+            raise  # a refused read is not a clean file: the gate must not pass over it
         except (*_STORAGE_ERRORS, UnicodeDecodeError):
             continue  # unreadable / binary asset — not a text PII finding
         emails = find_inline_emails(text)

@@ -1574,11 +1574,15 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     # ledger would otherwise turn every recorded verdict into a fresh,
     # unexplained finding about itself.
     ledger_exclude_paths = [allowlist_path, *ledger_scan_exclusions(store)]
-    findings = scan_corpus_pii(
-        store,
-        exclude=ledger_exclude_paths,
-        exclude_names=scan_exclude_names,
-    )
+    try:
+        findings = scan_corpus_pii(
+            store,
+            exclude=ledger_exclude_paths,
+            exclude_names=scan_exclude_names,
+        )
+    except storage.AccessDenied as exc:
+        print(f"error: `storage lint-pii` could not read the corpus: {exc}", file=sys.stderr)
+        return 1
     result = adjudicate_corpus_pii(findings, entries, errors=errors)
 
     # Issue athenaeum#2063 (Vitruvius design): mode "shadow" scores the
