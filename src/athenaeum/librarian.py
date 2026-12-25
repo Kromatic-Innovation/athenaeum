@@ -7152,6 +7152,8 @@ class RunContext:
     collect_in_flight: int = 0
     #: athenaeum#4188: files of a batch only its reservation record names.
     orphaned_refs: set[str] = field(default_factory=set)
+    #: athenaeum#4189: ``id:attempts:reason`` per batch this run retired.
+    retired_batches: list[str] = field(default_factory=list)
     #: athenaeum#4159: True while a delivered signal should commit partial work
     #: (the entity phase, including the pending-batch collect).
     interrupt_commit: bool = False
@@ -11657,50 +11659,9 @@ def _in_flight_handles(ctx: "RunContext") -> dict[str, object]:
     )
     if failing:
         fields["failing_batches"] = failing
+    if ctx.retired_batches:
+        fields["retired_batches"] = ",".join(ctx.retired_batches)
     return fields
-
-
-def _raise_failing_batches(ctx: "RunContext") -> None:
-    """File one decision for each batch that keeps failing (athenaeum#4189).
-
-    The handle is kept: retiring it would resubmit, and pay again for, a batch
-    that may still be running.
-    """
-    from athenaeum.answers import raise_pending_question
-
-    cache_dir = batch_state.resolve_cache_dir()
-    after = resolve_batch_failure_report_after(ctx.config)
-    for handle in batch_state.load(cache_dir).values():
-        if handle.failed_attempts < after:
-            continue
-        log.warning(
-            "pending batch %s has failed %d time(s), last: %s",
-            handle.batch_id,
-            handle.failed_attempts,
-            handle.last_failure,
-        )
-        if handle.decision_raised:
-            continue
-        try:
-            raised = raise_pending_question(
-                ctx.wiki_root / "_pending_questions.md",
-                f"Pending batch {handle.batch_id} keeps failing. Has someone "
-                "looked into why?",
-                f"{handle.failed_attempts} attempts to collect it have failed, the "
-                f"last with {handle.last_failure}. It was submitted "
-                f"{handle.submitted_at} and holds {len(handle.refs)} request(s); "
-                "their files are not compiled while it is kept. Answering this "
-                "changes nothing by itself. The batch is retried with backoff and "
-                "retired when the retention window ends. Removing its entry from "
-                "pending_batches.json in the cache directory frees its files "
-                "sooner, and they are then submitted and billed again.",
-                entity=f"batch {handle.batch_id}",
-                source="librarian",
-            )
-            if raised["ok"]:
-                batch_state.mark_decision_raised(cache_dir, handle.batch_id)
-        except Exception:  # reporting must never stop a run
-            log.exception("could not raise the failing batch %s", handle.batch_id)
 
 
 def _stopped_on_a_failed_poll(ctx: "RunContext") -> bool:
@@ -11794,8 +11755,6 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             excluded_indexes=_batch_excluded_indexes(ctx),
             on_file_done=ctx.batch_file_counter(),
         )
-        # Inside the store scope: it writes a wiki file.
-        _raise_failing_batches(ctx)
 
     ctx.total_created = _base[0] + outcome.created
     ctx.total_updated = _base[1] + outcome.updated
@@ -11815,6 +11774,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.total_type_rejected += outcome.type_rejected  # issue athenaeum#1196
     ctx.collected_refs = list(outcome.collected_refs)
     ctx.batch_reconciliation = dict(outcome.reconciliation)
+    ctx.retired_batches = list(outcome.retired_failing)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -16341,6 +16301,9 @@ class IngestResult:
     #: with this unset did nothing (nothing new, a batch still in flight, a
     #: failed poll), whatever its exit code. Not part of the summary.
     did_work: bool = False
+    #: athenaeum#4192: waiting files the next tick could take now (not leased to
+    #: a batch, orphan-held, stuck, refused or backing off). Not in the summary.
+    takeable: int = 0
 
     def summary(self) -> dict[str, object]:
         """One-line JSON-serializable summary (counts + duration)."""
@@ -17124,6 +17087,50 @@ def _classify_ingest_backlog(
     return pending, set_aside, jsonl
 
 
+def _untakeable_raws(
+    raw_at: "_storage.Resolved",
+    wiki_at: "_storage.Resolved",
+    *,
+    config: dict[str, object],
+    reader: ContentReader,
+) -> set[Path]:
+    """Waiting raw files no tick would claim now (athenaeum#4192).
+
+    Fails open to none, so an unreadable state leaves the triggers overdue.
+    """
+    from athenaeum.batch import orphaned_refs
+
+    try:
+        raws = discover_raw_files(
+            raw_at.store, config, reader=reader, location=raw_at.location
+        )
+        busy = batch_state.leased_refs(batch_state.resolve_cache_dir())
+        busy |= orphaned_refs(wiki_at.store)
+        busy |= set(
+            held_raw_refs(
+                wiki_at.store,
+                raws,
+                stuck_threshold=librarian_stuck_file_threshold(config),
+                location=wiki_at.location,
+            )
+        )
+        ledger = _load_stuck_ledger(wiki_at.store, wiki_at.location)
+        base = librarian_stuck_file_backoff_base_seconds(config)
+        now = datetime.now(timezone.utc)
+        for raw in raws:
+            entry = ledger.get(raw.ref)
+            if (
+                entry is not None
+                and entry.get("hash") == _stuck_content_hash(raw)
+                and _stuck_backoff_window_open(entry, base_seconds=base, now=now)
+            ):
+                busy.add(raw.ref)
+        return {_resolved(r.path) for r in raws if r.ref in busy}
+    except (OSError, ValueError, TypeError) as exc:
+        log.warning("ingest: could not tell which waiting files are held (%s)", exc)
+        return set()
+
+
 def _merge_set_aside(
     reported: dict[str, str],
     set_aside: dict[str, str],
@@ -17489,6 +17496,22 @@ def ingest(
     if session is None:
         still += [OWNER_ENTITY for p in jsonl_paths if _path_exists(p)]
     waiting = _counts(still)
+    takeable = len(still)
+    if recorded and still:
+        untakeable = _untakeable_raws(
+            raw_at,
+            wiki_at,
+            config=config,
+            reader=content_reader_for(knowledge_root, config),
+        )
+        left = [
+            located[r][0]
+            for r in pending
+            if r not in processed and r not in handled and r not in aside
+        ]
+        if session is None:
+            left += [_resolved(p) for p in jsonl_paths if _path_exists(p)]
+        takeable = sum(1 for path in left if path not in untakeable)
     if recorded and exit_code == EXIT_GRACEFUL_PARTIAL:
         _write_ingest_manifest(
             manifest_path,
@@ -17553,6 +17576,7 @@ def ingest(
         waiting=waiting,
         set_aside=_counts(set_aside.values()),
         did_work=bool(processed or handled.keys() - aside.keys()),
+        takeable=takeable,
     )
 
 

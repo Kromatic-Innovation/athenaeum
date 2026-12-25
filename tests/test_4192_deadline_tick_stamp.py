@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from athenaeum import librarian
+from athenaeum import batch_state, librarian, stuck_ledger
 from athenaeum.cli import main
+from athenaeum.intake import discover_raw_files
+from athenaeum.storage import content_reader_for, facade_for
 
 _STAMP = "reasoning-trigger-stamp.json"
 _CONFIG = "librarian:\n  reasoning_triggers:\n    backlog_files: 5\n"
@@ -102,3 +105,57 @@ def test_dry_run_does_not_advance_the_stamp(
     _tick(root, cache, capsys, "--dry-run")
 
     assert not (cache / _STAMP).exists()
+
+
+def _hold(root: Path, how: str, count: int) -> None:
+    """Make the first *count* waiting files ones no tick would take now."""
+    config = {"librarian": {}}
+    raws = sorted(
+        discover_raw_files(
+            facade_for(root, config),
+            config,
+            reader=content_reader_for(root, config),
+        ),
+        key=lambda r: r.ref,
+    )[:count]
+    if how == "leased":
+        batch_state.record_handle(
+            batch_state.resolve_cache_dir(),
+            batch_id="b1",
+            knob="classify",
+            refs={f"c{n}": raw for n, raw in enumerate(raws)},
+        )
+        return
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stuck_ledger.write_stuck_ledger(
+        facade_for(root, config),
+        {
+            raw.ref: {
+                "hash": stuck_ledger.stuck_content_hash(raw),
+                "failures": 99 if how == "stuck" else 1,
+                "last_failed": now,
+            }
+            for raw in raws
+        },
+    )
+
+
+@pytest.mark.parametrize("how", ["stuck", "backoff", "leased"])
+@pytest.mark.parametrize(("count", "stamps"), [(3, True), (2, False)])
+def test_only_a_file_a_tick_could_take_keeps_the_triggers_overdue(
+    how: str,
+    count: int,
+    stamps: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, cache = _root(tmp_path)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "batch-cache"))
+    _hold(root, how, count)
+    monkeypatch.setattr(librarian, "run", _fake_run(root, 0, 0))
+
+    rc, _payload = _tick(root, cache, capsys)
+
+    assert rc == 0
+    assert (cache / _STAMP).exists() is stamps

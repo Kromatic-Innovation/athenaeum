@@ -211,17 +211,24 @@ class PendingBatch:
     #: whether one of them got there through a failed or timed-out poll.
     runs_in_flight: int = 0
     poll_failed: bool = False
-    #: athenaeum#4189: consecutive failed attempts to collect, why the last one
-    #: failed, when the next may be made, and whether a decision was raised.
+    #: athenaeum#4189: consecutive failed attempts to collect, when the first of
+    #: them was made, why the last one failed, and when the next may be made.
     failed_attempts: int = 0
+    first_failed_at: str | None = None
     last_failure: str = ""
     next_attempt_at: str | None = None
-    decision_raised: bool = False
 
     def backing_off(self, now: datetime | None = None) -> bool:
         """Whether the next attempt on this handle is not due yet."""
         until = _parse(self.next_attempt_at) if self.next_attempt_at else None
         return until is not None and until > _as_utc(now or _now())
+
+    def failing_for_days(self, now: datetime | None = None) -> float:
+        """Days since the first of the failures in a row, or ``0``."""
+        since = _parse(self.first_failed_at) if self.first_failed_at else None
+        if since is None:
+            return 0.0
+        return (_as_utc(now or _now()) - since).total_seconds() / 86400.0
 
     def lease_active(self, now: datetime | None = None) -> bool:
         """Whether this handle's lease is still holding its refs."""
@@ -319,7 +326,9 @@ def _handle_from_json(batch_id: str, raw: Any) -> PendingBatch | None:
         next_attempt_at=raw.get("next_attempt_at")
         if isinstance(raw.get("next_attempt_at"), str)
         else None,
-        decision_raised=raw.get("decision_raised") is True,
+        first_failed_at=raw.get("first_failed_at")
+        if isinstance(raw.get("first_failed_at"), str)
+        else None,
     )
 
 
@@ -348,10 +357,9 @@ def _handle_to_json(handle: PendingBatch) -> dict[str, Any]:
     if handle.failed_attempts:
         out["failed_attempts"] = handle.failed_attempts
         out["last_failure"] = handle.last_failure
+        out["first_failed_at"] = handle.first_failed_at
     if handle.next_attempt_at:
         out["next_attempt_at"] = handle.next_attempt_at
-    if handle.decision_raised:
-        out["decision_raised"] = True
     return out
 
 
@@ -576,16 +584,8 @@ def _recovered(handle: PendingBatch) -> PendingBatch:
         failed_attempts=0,
         last_failure="",
         next_attempt_at=None,
-        decision_raised=False,
+        first_failed_at=None,
     )
-
-
-def mark_decision_raised(cache_dir: Path, batch_id: str) -> None:
-    """Record that *batch_id*'s failures were raised for a decision."""
-    handles = load(cache_dir)
-    if batch_id in handles:
-        handles[batch_id] = replace(handles[batch_id], decision_raised=True)
-        _save(cache_dir, handles)
 
 
 def _narrow(
@@ -778,6 +778,7 @@ def mark_in_flight(
         updated = replace(
             updated,
             failed_attempts=attempts,
+            first_failed_at=handle.first_failed_at or _fmt(stamp),
             last_failure=failure,
             next_attempt_at=_fmt(stamp + timedelta(seconds=wait)) if wait else None,
         )

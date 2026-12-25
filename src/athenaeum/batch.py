@@ -89,7 +89,11 @@ from athenaeum.compile_routing import (
     correspondent_from_raw,
     resolved_correspondent_uid,
 )
-from athenaeum.config import resolve_drop_log, resolve_page_size_threshold_chars
+from athenaeum.config import (
+    resolve_batch_failure_report_after,
+    resolve_drop_log,
+    resolve_page_size_threshold_chars,
+)
 from athenaeum.identity_resolution import carries_email_shape, prepare_excluded_index
 from athenaeum.intake import tier0_passthrough
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
@@ -3462,6 +3466,8 @@ class BatchCollectResult:
     #: Batch ids retired (results consumed) and kept (still in flight).
     retired_handles: list[str] = field(default_factory=list)
     kept_handles: list[str] = field(default_factory=list)
+    #: athenaeum#4189: ``id:attempts:reason`` per batch retired for failing.
+    retired_failing: list[str] = field(default_factory=list)
     #: Issue athenaeum#1146 AC7: every reconciliation outcome, counted by reason.
     #: Keys are reconciliation reasons (``collected``, ``in-flight``,
     #: ``raw-mutated``, …). None of these is silent —
@@ -3777,6 +3783,11 @@ def _failure_text(reason: str, exc: BaseException) -> str:
     return f"{reason}({type(cause).__name__})"
 
 
+#: athenaeum#4189: a batch that keeps failing is retired once it has also been
+#: failing for this long.
+BATCH_FAILURE_RETIRE_AFTER_DAYS = 3
+
+
 def _keep_handle(
     cache_dir: Path,
     handle: batch_state.PendingBatch,
@@ -3787,13 +3798,39 @@ def _keep_handle(
     extend: bool,
     error: BaseException | None = None,
     now: "datetime | None" = None,
+    store: "storage.StorageFacade | None" = None,
+    reservation: "_SpendReservation | None" = None,
 ) -> None:
     """Keep a handle (and, when *extend*, push its lease out) — AC1.
 
     Keeping without extending is a resubmit decision in disguise: the lease
     runs out, the claim loop hands the refs back, and the next run submits
     work that is still in flight and already paid for.
+
+    The one exception (athenaeum#4189): a failed attempt that reaches the report
+    threshold, at least :data:`BATCH_FAILURE_RETIRE_AFTER_DAYS` after the first
+    failure in a row, retires the handle through :func:`_retire_uncollected`.
+    A batch only reported as still running is never retired here.
     """
+    attempts = handle.failed_attempts + 1
+    if (
+        error is not None
+        and store is not None
+        and attempts >= resolve_batch_failure_report_after(config)
+        and handle.failing_for_days(now) >= BATCH_FAILURE_RETIRE_AFTER_DAYS
+    ):
+        out.retired_failing.append(
+            f"{handle.batch_id}:{attempts}:{_failure_text(reason, error)}"
+        )
+        _retire_uncollected(
+            cache_dir,
+            store,
+            handle,
+            reason="repeated-failure",
+            out=out,
+            reservation=reservation,
+        )
+        return
     if extend:
         # "in-flight" is the one reason where the poll answered; "deadline",
         # "held-by-orphan" and "backoff" did not poll (athenaeum#4189).
@@ -4001,6 +4038,8 @@ def collect_pending_batches(
                     extend=True,
                     error=exc,
                     now=now,
+                    store=wiki_res.store,
+                    reservation=reservation,
                 )
             continue
 
@@ -4099,6 +4138,8 @@ def collect_pending_batches(
                 extend=True,
                 error=exc,
                 now=now,
+                store=wiki_res.store,
+                reservation=reservation,
             )
             continue
 

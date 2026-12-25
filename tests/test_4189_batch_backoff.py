@@ -90,39 +90,94 @@ def test_consecutive_runs_retrieve_less_often_than_they_run(
     assert len(_raws(root)) == 5
 
 
-def test_repeated_failures_are_named_and_raised_once(
+def _age_failures(days: float) -> None:
+    """Move the stored first failure *days* into the past."""
+    path = batch_state.store_path(_cache())
+    document = json.loads(path.read_text(encoding="utf-8"))
+    then = datetime.now(timezone.utc) - timedelta(days=days)
+    for entry in document["handles"].values():
+        entry["first_failed_at"] = then.strftime("%Y-%m-%dT%H:%M:%SZ")
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
+def _failing_batch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    root, client, _real, calls = _stuck_batch(tmp_path, monkeypatch)
+) -> tuple[Path, Any, Any, list[str]]:
+    """A pending batch that has failed twice, with the report threshold at 2."""
+    root, client, real_retrieve, calls = _stuck_batch(tmp_path, monkeypatch)
     monkeypatch.setattr(client.batches, "retrieve", _failing_retrieve(calls))
     monkeypatch.setenv("ATHENAEUM_BATCH_FAILURE_REPORT_AFTER", "2")
-
-    for run_number in (1, 2, 3):
+    for number in (1, 2):
         _expire_backoff()
         caplog.clear()
         with caplog.at_level(logging.INFO):
             _run(root)
-        named = "failing_batches=" in _summary(caplog)
-        assert named is (run_number >= 2)
-
-    batch_id = _handle().batch_id
-    assert f"failing_batches={batch_id}:3:retrieve-error(RuntimeError)" in _summary(caplog)
-    assert _questions(root).count(f'Entity: "batch {batch_id}"') == 1
+        assert ("failing_batches=" in _summary(caplog)) is (number >= 2)
+    return root, client, real_retrieve, calls
 
 
-def test_the_decision_is_filed_by_a_run_given_plain_paths(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_failing_batch_is_retired_after_the_bound_and_never_collected_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    root, client, _real, calls = _stuck_batch(tmp_path, monkeypatch)
-    monkeypatch.setattr(client.batches, "retrieve", _failing_retrieve(calls))
-    monkeypatch.setenv("ATHENAEUM_BATCH_FAILURE_REPORT_AFTER", "1")
+    root, client, real_retrieve, calls = _failing_batch(tmp_path, monkeypatch, caplog)
+    batch_id = _handle().batch_id
+    _age_failures(3.5)
     _expire_backoff()
 
-    librarian.run(
-        raw_store=root / "raw", wiki_store=root / "wiki", store=root, batch_mode=True
-    )
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        _run(root)
 
-    assert f'Entity: "batch {_handle().batch_id}"' in _questions(root)
+    assert f"retired_batches={batch_id}:3:retrieve-error(RuntimeError)" in _summary(
+        caplog
+    )
+    # Its files were claimed again by the same run, under a new batch.
+    assert batch_id not in batch_state.load(_cache())
+    assert _raws(root) == [] or batch_state.leased_refs(_cache())
+    assert not (root / "wiki" / "_pending_questions.md").exists()
+
+    asked: list[str] = []
+    monkeypatch.setattr(
+        client.batches,
+        "retrieve",
+        lambda made: asked.append(made) or real_retrieve(made),
+    )
+    _run(root)
+    assert batch_id not in asked
+
+
+def test_a_failing_batch_is_kept_before_the_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, _client, _real, _calls = _failing_batch(tmp_path, monkeypatch, caplog)
+    batch_id = _handle().batch_id
+    _age_failures(2.5)
+    _expire_backoff()
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        _run(root)
+
+    assert "retired_batches=" not in _summary(caplog)
+    assert _handle().batch_id == batch_id
+
+
+def test_a_poll_that_answers_in_between_starts_the_count_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, client, real_retrieve, calls = _failing_batch(tmp_path, monkeypatch, caplog)
+    batch_id = _handle().batch_id
+    _age_failures(10)
+    _expire_backoff()
+    monkeypatch.setattr(client.batches, "retrieve", _still_running(real_retrieve))
+    _run(root)
+    assert (_handle().failed_attempts, _handle().first_failed_at) == (0, None)
+
+    monkeypatch.setattr(client.batches, "retrieve", _failing_retrieve(calls))
+    _run(root)
+
+    assert _handle().batch_id == batch_id
+    assert _handle().failed_attempts == 1
 
 
 def test_a_running_batch_is_no_failure_and_is_collected_when_it_ends(
