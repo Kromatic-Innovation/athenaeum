@@ -69,6 +69,7 @@ from athenaeum.config import (
 from athenaeum.entity_index_cache import entity_index_for_uid
 from athenaeum.entity_schema import (
     QUERYABLE_FIELDS,
+    EntityTypesNotUtf8,
     declared_entity_classes,
     resolve_entity_classes_cached,
 )
@@ -2329,11 +2330,14 @@ def _recall_via_backend(
         # scan on EVERY `recall(type=...)` call — ~28s per call against the
         # real corpus. Under `serve` it is now computed at most once per
         # process; a one-shot CLI is unaffected (it resolves once either way).
-        known_names = {
-            c.name
-            for c in resolve_entity_classes_cached(store, location=location)
-        }
-        unrecognized = [t for t in normalized_types if t not in known_names]
+        try:
+            known_names = {
+                c.name for c in resolve_entity_classes_cached(store, location=location)
+            }
+            unrecognized = [t for t in normalized_types if t not in known_names]
+        except EntityTypesNotUtf8 as exc:
+            unrecognized = []
+            unrecognized_note = f"\n\nNote: the type filter was not checked: {exc}."
         if unrecognized:
             classes_str = ", ".join(sorted(known_names)) if known_names else "(none)"
             unrecognized_note = (
@@ -3957,9 +3961,6 @@ def _remember_session_dir(source: str | None, default_subdir: str) -> str:
     return default_subdir
 
 
-_TYPES_NOT_UTF8 = "wiki/_schema/types.md is not UTF-8 text; save it as UTF-8"
-
-
 def create_server(
     store: storage.StoreArg | None = None,
     wiki_store: storage.StoreArg | None = None,
@@ -4236,12 +4237,9 @@ def create_server(
             _declared_class_names = sorted(
                 declared_entity_classes(_wiki_store_arg, location=_wiki_location)
             )
-        except UnicodeDecodeError:
+        except EntityTypesNotUtf8 as exc:
             _declared_class_names = []
-            log.warning(
-                "%s; the server starts without the declared entity classes",
-                _TYPES_NOT_UTF8,
-            )
+            log.warning("%s; the server starts without the declared entity classes", exc)
         except storage.AccessDenied:
             # Even the operator is refused the store (no read grant, or a broken
             # policy). The server still starts, with no classes to describe, and
@@ -5070,8 +5068,8 @@ def create_server(
         """
         try:
             classes = _entity_classes()
-        except UnicodeDecodeError:
-            return {"error": _TYPES_NOT_UTF8, "queryable_fields": list(QUERYABLE_FIELDS)}
+        except EntityTypesNotUtf8 as exc:
+            return {"error": str(exc), "queryable_fields": list(QUERYABLE_FIELDS)}
         return {
             "classes": [
                 {
