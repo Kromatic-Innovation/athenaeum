@@ -75,6 +75,10 @@ and update the "Vendored from athenaeum commit" line in its README. The thin
 repo's `CI Required` workflow checks JSON validity, script syntax and hook
 path resolution, so a PR there must be green to merge.
 
+Open that PR against the thin repo's `develop` branch, not `main`. Plugin
+installs read `main`, so the sync reaches users only when `develop` is
+promoted with the thin repo's Promote Main workflow.
+
 `hooks.json`'s `${CLAUDE_PLUGIN_ROOT}` substitution and `.mcp.json`'s
 `command` path both assume `hooks/launcher.sh` sits at the same relative
 location in the thin repo (`hooks/launcher.sh` under the repo root).
