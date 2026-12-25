@@ -131,6 +131,7 @@ from athenaeum.page_recompile_plan import (
     invalid_plan_skip_reason,
     page_content_hash,
     record_apply_refusal,
+    record_plan_failure,
 )
 from athenaeum.page_recompile_queue import (
     build_plan_outline,
@@ -491,6 +492,7 @@ def run_nightly_page_recompile(
             continue
 
         summary.input_chars += candidate.chars
+        calls_before = _api_calls(usage)
         try:
             result = plan_page(
                 store=store,
@@ -513,6 +515,17 @@ def run_nightly_page_recompile(
             )
             summary.invalid += 1
             summary.errors.append(f"{candidate.uid}: {type(exc).__name__}")
+            # athenaeum#4159: a model answered and the planner then failed, so
+            # the same bytes would be asked about again every run.
+            if not dry_run and _api_calls(usage) > calls_before:
+                record_plan_failure(
+                    store,
+                    uid=candidate.uid,
+                    content_hash=page_content_hash(body),
+                    reason=type(exc).__name__,
+                    ledger_path=ledger_path,
+                    location=location,
+                )
             continue
 
         plan = result.plan

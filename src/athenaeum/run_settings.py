@@ -475,8 +475,9 @@ def resolve_maintenance_scan_interval_hours(config: dict[str, Any] | None) -> fl
     maintenance scan (name collisions, qualified names, wiki dedup, signal
     mining with its dimension proposals, tier-movement proposals). A tick
     skips a scan that already ran within this many hours, and records the skip
-    in the run summary. The nightly ``run`` is not affected: it runs every
-    scan. ``0`` or a negative number turns the skip off, so every tick runs
+    in the run summary. Page recompile follows the same interval on a tick,
+    though it is not proposal-only. The nightly ``run`` is not affected: it
+    runs every scan. ``0`` or a negative number turns the skip off, so every tick runs
     every scan; a bool or a non-number resolves to the default.
     """
     default = 24.0

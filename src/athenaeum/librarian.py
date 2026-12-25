@@ -89,7 +89,7 @@ import signal
 import sys
 import time
 from collections import Counter
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -139,6 +139,7 @@ from athenaeum.compile_routing import (
     resolve_correspondent_page,
     resolved_correspondent_uid,
 )
+from athenaeum.compiled_exempt import load_exempt
 from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT as _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE,
 )
@@ -218,6 +219,13 @@ from athenaeum.intake_audit import (
     run_intake_audit,
 )
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
+from athenaeum.intake_waiting import (
+    OWNER_AUTO_MEMORY,
+    OWNER_ENTITY,
+    OWNER_STORE_INTAKE,
+    classify_waiting,
+    held_raw_refs,
+)
 from athenaeum.logconf import run_id_var
 from athenaeum.merge import (
     RunDeadlineExceeded,
@@ -9472,6 +9480,10 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
             ("page-recompile", 0.0, {"reason": "deadline-tripped", "mode": mode})
         )
         return
+    # athenaeum#4159: page recompile is maintenance, not intake. A triggered tick
+    # runs it at most once per maintenance interval; the nightly run always does.
+    if _skip_maintenance_scan(ctx, "page-recompile"):
+        return
 
     _start = time.monotonic()
     try:
@@ -9518,9 +9530,12 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
         return
 
     ctx.page_recompile_summary = summary.to_dict()
-    ctx.run_profile.append(
-        ("page-recompile", time.monotonic() - _start, summary.as_profile_fields())
-    )
+    fields = summary.as_profile_fields()
+    if fields.get("reason") == "deadline-tripped" and summary.api_calls:
+        # A pass that spent counts toward the maintenance interval; the
+        # ``deadline-tripped`` reason reads as "did not run".
+        fields["reason"] = "deadline-partial"
+    ctx.run_profile.append(("page-recompile", time.monotonic() - _start, fields))
 
 
 def _run_signal_mining_phase(ctx: RunContext) -> None:
@@ -13691,6 +13706,8 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             ctx.never_ingest_summary["by_class"],
         )
     if not auto_memory_files:
+        if ctx.out_run_stats is not None and not ctx.dry_run:
+            ctx.out_run_stats["auto_memory_compiled"] = {}
         return None
 
     # Issue athenaeum#753: durable transcript-receipt ledger. OFF by default
@@ -13831,6 +13848,16 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     _merge_stats: dict = {}  # issue athenaeum#464
     _embedder_counts: dict[str, int] = {}  # issue athenaeum#1279
     _auto_memory_start = time.monotonic()  # issue athenaeum#464
+    # athenaeum#4159: what `ingest` may stamp, hashed after the passes above
+    # have rewritten frontmatter and before the retire pass removes files.
+    compiled_snapshot = None
+    if ctx.out_run_stats is not None and not ctx.dry_run:
+        try:
+            compiled_snapshot = _auto_memory_hash_snapshot(
+                auto_memory_files, _knowledge_store(ctx)
+            )
+        except Exception as exc:  # noqa: BLE001 — stamp input must not break the run
+            log.warning("auto-memory hash snapshot failed (non-fatal): %s", exc)
     try:
         ctx.merged_entries = _compile_auto_memory(
             auto_memory_files,
@@ -13893,6 +13920,8 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             )
         )
         return ctx.stop_on_deadline(exc.phase)
+    if compiled_snapshot is not None and ctx.out_run_stats is not None:
+        ctx.out_run_stats["auto_memory_compiled"] = compiled_snapshot
     ctx.run_profile.append(
         (
             "auto-memory",
@@ -15694,6 +15723,11 @@ class IngestResult:
     #: ``--raw`` ingest was asked to compile. ``None`` on every other ingest, so
     #: their summary is byte-identical to before.
     file_outcomes: list[dict[str, Any]] | None = None
+    #: Issue athenaeum#4159: ``{owner: count}`` of counted files still waiting
+    #: after this call, and ``{reason: count}`` of files left out of the count
+    #: because no phase will compile them. Omitted from the summary when empty.
+    waiting: dict[str, int] | None = None
+    set_aside: dict[str, int] | None = None
     #: Issue athenaeum#3399: ``{phase: {"wall_s", "cpu_s"}}`` for each librarian
     #: phase the compile ran. ``None`` when no compile ran (a no-op or a
     #: dry-run preview), so those summaries stay byte-identical to before.
@@ -15714,6 +15748,10 @@ class IngestResult:
             data["session"] = self.session
         if self.file_outcomes is not None:
             data["files"] = [dict(o) for o in self.file_outcomes]
+        if self.waiting:
+            data["waiting"] = dict(self.waiting)
+        if self.set_aside:
+            data["set_aside"] = dict(self.set_aside)
         if self.phase_durations is not None:
             data["phase_durations"] = {k: dict(v) for k, v in self.phase_durations.items()}
         return data
@@ -16131,6 +16169,7 @@ def _write_ingest_manifest(
     path: Path,
     hashes: dict[str, str],
     stats: dict[str, tuple[int, int]] | None = None,
+    set_aside: dict[str, str] | None = None,
 ) -> None:
     """Atomically write the ingest stamp manifest (temp file + rename).
 
@@ -16142,6 +16181,8 @@ def _write_ingest_manifest(
     payload: dict[str, Any] = {"version": version, "hashes": hashes}
     if stats is not None:
         payload["stats"] = {k: [v[0], v[1]] for k, v in stats.items()}
+    if set_aside:
+        payload["set_aside"] = set_aside  # athenaeum#4159: already reported
     _write_state(path, payload)
 
 
@@ -16354,6 +16395,77 @@ def _write_timestamp_stamp(path: Path, at: datetime) -> None:
     _write_state(path, payload)
 
 
+def _load_reported_set_aside(path: Path) -> dict[str, str]:
+    """``rel -> reason`` for set-aside files the stamp has already reported."""
+    data = _read_state(path)
+    rows = data.get("set_aside") if isinstance(data, dict) else None
+    return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
+
+
+def _report_set_aside(set_aside: dict[str, str], reported: dict[str, str]) -> None:
+    """Log each newly set-aside raw file once, grouped by reason (athenaeum#4159)."""
+    new: dict[str, list[str]] = {}
+    for rel, reason in sorted(set_aside.items()):
+        if reported.get(rel) != reason:
+            new.setdefault(reason, []).append(rel)
+    for reason, rels in new.items():
+        log.warning(
+            "ingest-set-aside reason=%s count=%d files=%s -- no phase will compile "
+            "these as they stand; they are not counted as waiting (athenaeum#4159)",
+            reason,
+            len(rels),
+            ",".join(rels),
+        )
+
+
+def _classify_ingest_backlog(
+    raw_at: "_storage.Resolved",
+    store: _storage.StorageFacade,
+    *,
+    wiki_at: "_storage.Resolved",
+    config: dict[str, object],
+    reader: ContentReader,
+    extra_roots: Sequence[Path],
+    files: dict[str, tuple[Path, tuple[str, ...]]],
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    """``(rel -> owner, rel -> set-aside reason, pending *.jsonl rels)``.
+
+    Fails open: if the classification cannot be made, every file in *rels*
+    stays counted and owned by the entity tier.
+    """
+    try:
+        raws = discover_raw_files(
+            raw_at.store,
+            config,
+            reader=reader,
+            location=raw_at.location,
+        )
+        held = held_raw_refs(
+            wiki_at.store,
+            raws,
+            stuck_threshold=librarian_stuck_file_threshold(config),
+            location=wiki_at.location,
+        )
+        pending, set_aside = classify_waiting(
+            files,
+            claimable={_resolved(r.path): r.ref for r in raws},
+            held=held,
+            extra_roots=extra_roots,
+            exempt_refs=load_exempt(store),
+        )
+        # The hash snapshot lists ``*.md`` only; a ``*.jsonl`` record the
+        # entity tier will claim must keep the run from reading as a no-op.
+        jsonl = [
+            r.ref for r in raws if r.path.suffix.lower() == ".jsonl" and r.ref not in held
+        ]
+    except (_storage.AccessDenied, _storage_local.LocalRefusal, _storage.BackendKeyError):
+        raise
+    except (OSError, ValueError, TypeError) as exc:
+        log.warning("ingest: could not classify waiting files (%s)", exc)
+        return {rel: OWNER_ENTITY for rel in files}, {}, []
+    return pending, set_aside, jsonl
+
+
 def ingest(
     raw_store: _storage.StoreArg = _MISSING,
     wiki_store: _storage.StoreArg = _MISSING,
@@ -16476,7 +16588,30 @@ def ingest(
     baseline = stored or {}
     added = [k for k in before if k not in baseline]
     changed = [k for k, h in before.items() if k in baseline and baseline[k] != h]
-    new_or_changed = len(added) + len(changed)
+    # athenaeum#4159: a file no phase will compile is not waiting work.
+    raw_base = _resolved(raw_root)
+    located: dict[str, tuple[Path, tuple[str, ...]]] = {}
+    for rel in (*added, *changed):
+        path = _resolved(knowledge_root / rel)
+        inside = path.is_relative_to(raw_base)
+        located[rel] = (path, path.relative_to(raw_base).parts if inside else ())
+    pending, set_aside, jsonl = _classify_ingest_backlog(
+        raw_at,
+        snapshot_store,
+        wiki_at=_root_res(_fwd(wiki_store, wiki_root), "wiki_root"),
+        config=config,
+        reader=content_reader_for(knowledge_root, config),
+        extra_roots=resolve_extra_intake_roots(knowledge_root, config=config),
+        files=located,
+    )
+    added = [k for k in added if k in pending]
+    changed = [k for k in changed if k in pending]
+    new_or_changed = len(added) + len(changed) + (len(jsonl) if session is None else 0)
+    reported = _load_reported_set_aside(manifest_path)
+    _report_set_aside(set_aside, reported)
+
+    def _counts(values: Iterable[str]) -> dict[str, int] | None:
+        return dict(sorted(Counter(values).items())) or None
 
     # Issue athenaeum#370: a dry-run is a pure manifest-diff PREVIEW — report the delta
     # counts WITHOUT invoking the heavy compile (no clustering, no merge, no
@@ -16492,6 +16627,8 @@ def ingest(
             exit_code=0,
             duration_ms=int((time.monotonic() - start) * 1000),
             session=session,
+            waiting=_counts(pending.values()),
+            set_aside=_counts(set_aside.values()),
         )
 
     # Incremental fast no-op: a prior stamp exists and nothing is new/changed.
@@ -16500,6 +16637,10 @@ def ingest(
     # files as "seen" (they were never compiled). The stamp only grows when a
     # real compile runs and actually processes every pending file.
     if incremental and stored is not None and new_or_changed == 0:
+        if set_aside != reported:
+            _write_ingest_manifest(
+                manifest_path, stored, stats=stored_stats, set_aside=set_aside
+            )
         return IngestResult(
             mode=mode,
             new_or_changed=0,
@@ -16508,6 +16649,7 @@ def ingest(
             exit_code=0,
             duration_ms=int((time.monotonic() - start) * 1000),
             session=session,
+            set_aside=_counts(set_aside.values()),
         )
 
     # Issue athenaeum#370 PR2: thread the auto-memory delta into ``run`` so the cluster +
@@ -16598,12 +16740,35 @@ def ingest(
     # leaves the stamp entirely untouched.
     beyond_window = int(run_stats.get("beyond_window", 0) or 0)
     run_deferred = run_stats.get("deferred_refs") or []
-    remaining = len(before_all) - len(processed)
+    # athenaeum#4159: stamp what a non-entity phase of this run handled and left
+    # on disk -- auto-memory once its compile finished, a store's intake once
+    # its dispatch ran. A phase that did not get there reports nothing.
+    am_compiled = run_stats.get("auto_memory_compiled")
+    handled: dict[str, str] = {}
+    for rel, owner in pending.items():
+        if rel in processed:
+            continue
+        if owner == OWNER_AUTO_MEMORY and am_compiled is not None:
+            handled[rel] = am_compiled.get(rel, before_all[rel])
+        elif owner == OWNER_STORE_INTAKE and exit_code == 0:
+            handled[rel] = before_all[rel]
+    waiting = _counts(o for r, o in pending.items() if r not in processed and r not in handled)
+    remaining = sum(1 for k in before_all if k not in processed and k in pending and k not in handled)
+    if handled and exit_code == EXIT_GRACEFUL_PARTIAL and not dry_run:
+        stamp = dict(stored or {})
+        stamp.update(handled)
+        _write_ingest_manifest(
+            manifest_path, stamp, stats=dict(stored_stats), set_aside=set_aside
+        )
     if exit_code == 0 and not dry_run:
         stamp = dict(stored or {})
         stamp_stats = dict(stored_stats)
         for rel in processed:
             stamp[rel] = before_all[rel]
+            if rel in before_all_stats:
+                stamp_stats[rel] = before_all_stats[rel]
+        for rel, digest in handled.items():
+            stamp[rel] = digest
             if rel in before_all_stats:
                 stamp_stats[rel] = before_all_stats[rel]
         # A stat row without a matching hash row is inert for the athenaeum#370
@@ -16612,8 +16777,10 @@ def ingest(
         # Nothing drained and a stamp already exists → the stamp is unchanged;
         # skip the rewrite. With no stamp at all, write even an empty one so the
         # "a prior successful ingest exists" signal is recorded exactly as before.
-        if processed or stored is None:
-            _write_ingest_manifest(manifest_path, stamp, stats=stamp_stats)
+        if processed or handled or stored is None or set_aside != reported:
+            _write_ingest_manifest(
+                manifest_path, stamp, stats=stamp_stats, set_aside=set_aside
+            )
         if remaining:
             log.info(
                 "ingest: stamped %d compiled file(s); %d file(s) left uncompiled "
@@ -16634,6 +16801,8 @@ def ingest(
         duration_ms=int((time.monotonic() - start) * 1000),
         session=session,
         phase_durations=run_stats.get("phase_durations"),
+        waiting=waiting,
+        set_aside=_counts(set_aside.values()),
     )
 
 

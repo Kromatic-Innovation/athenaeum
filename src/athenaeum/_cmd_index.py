@@ -204,7 +204,8 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "compile intake only: raw files not yet in the ingest stamp, leaving out raw/answers/ "
         "(decision-answer records, applied in place and never compiled) and any directory "
         "listed in librarian.non_intake_sources; a second run with no new compile intake "
-        "reports 0.",
+        "reports 0. A file no phase will compile is not counted: it is counted by reason under "
+        "set_aside and logged once. Files still waiting are counted by owner under waiting.",
     )
     ingest_parser.add_argument(
         "--path",
@@ -1098,7 +1099,12 @@ def _evaluate_ingest_trigger(
     from datetime import datetime, timezone
 
     from athenaeum.intake import discover_raw_backlog_bytes, discover_raw_files
-    from athenaeum.librarian import REASONING_TRIGGER_STAMP_NAME, _load_timestamp_stamp
+    from athenaeum.intake_waiting import held_raw_refs
+    from athenaeum.librarian import (
+        REASONING_TRIGGER_STAMP_NAME,
+        _load_timestamp_stamp,
+        librarian_stuck_file_threshold,
+    )
     from athenaeum.quiesce import read_quiesce_state
     from athenaeum.reasoning_triggers import evaluate_triggers
     from athenaeum.storage import content_reader_for
@@ -1109,10 +1115,14 @@ def _evaluate_ingest_trigger(
     knowledge_dir = store.directory()
     quiesce_state = read_quiesce_state(knowledge_dir)
     reader = content_reader_for(knowledge_dir, config)
-    backlog_files = len(discover_raw_files(store, config, reader=reader, location=raw_location))
+    raws = discover_raw_files(store, config, reader=reader, location=raw_location)
+    # athenaeum#4159: a raw the entity tier holds out for good (stuck, or refused
+    # by a never-ingest class) is not backlog; a tick can never drain it.
+    held = held_raw_refs(store, raws, stuck_threshold=librarian_stuck_file_threshold(config))
+    backlog_files = len(raws) - sum(1 for r in raws if r.ref in held)
     backlog_bytes = discover_raw_backlog_bytes(
         store, config, reader=reader, location=raw_location
-    )
+    ) - sum(storage.local.probe(r.path).size or 0 for r in raws if r.ref in held)
     stamp_path = resolve_cache_dir(cache_dir) / REASONING_TRIGGER_STAMP_NAME
     last_run = _load_timestamp_stamp(stamp_path)
     since_last_run = (

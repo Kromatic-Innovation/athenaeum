@@ -227,6 +227,7 @@ intake_check 7 orchestration
 intake_decision 2 policy
 intake_destination 6 routines
 intake_settings 1 settings
+intake_waiting 6 routines
 json_utils 0 foundation
 killswitch 1 settings
 layout_migrate 6 routines
