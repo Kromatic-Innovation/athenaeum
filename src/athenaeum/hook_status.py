@@ -174,7 +174,7 @@ def record_degradation(
     degradation-tracking write must never itself become a second failure for
     a hook whose whole contract is "never block a turn/session."
     """
-    record = {
+    record: dict[str, object] = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "hook": hook,
         "event": event,
