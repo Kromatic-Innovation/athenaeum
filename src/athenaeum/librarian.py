@@ -412,6 +412,7 @@ from athenaeum.tiers import (
     TIER2_ADDRESS_RESOLVED_MARKER,
     TIER2_ADDRESS_UNRESOLVED_MARKER,
     Tier2ParseStats,
+    attach_contradiction_writeback_copy,
     gate_create_name_classifications,
     partition_code_artifact_classifications,
     refuse_merge_that_drops_page,
@@ -3334,6 +3335,18 @@ def _apply_tier3_results(
             page_name=_update_path.name,
         )
         if _shrunk is not None:
+            # The block names the page the way every contradiction block does,
+            # and keeps its own copy of the text.
+            _kept = _shrunk.conflicting_claims
+            attach_contradiction_writeback_copy(
+                _shrunk,
+                existing_path=_update_path,
+                store=_wres.store,
+                observations="",
+                existing_body="",
+                location=_wres.location,
+            )
+            _shrunk.conflicting_claims = _kept
             escalations.append(_shrunk)
             if raw is None:
                 result.retain_raw = True

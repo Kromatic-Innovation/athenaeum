@@ -555,6 +555,32 @@ def definition_end(body: str, line_end: int) -> int:
     return end
 
 
+#: A write that would leave less than this share of a page's prose loses most of it.
+_MIN_KEPT_SHARE = 0.5
+#: Below this many characters of prose a page is too short for the share to say anything.
+_SHRINK_GUARD_MIN_CHARS = 200
+
+
+def _prose_length(body: str) -> int:
+    """Length of *body* without its footnote definitions."""
+    kept: list[str] = []
+    pos = 0
+    for match in FOOTNOTE_DEF_RE.finditer(body):
+        if match.start() < pos:
+            continue
+        kept.append(body[pos : match.start()])
+        line_end = body.find("\n", match.start())
+        pos = definition_end(body, len(body) if line_end == -1 else line_end)
+    kept.append(body[pos:])
+    return len("".join(kept).strip())
+
+
+def merge_drops_most_of_page(existing_body: str, new_body: str) -> bool:
+    """True when writing *new_body* would lose most of *existing_body*'s prose."""
+    old = _prose_length(existing_body)
+    return old >= _SHRINK_GUARD_MIN_CHARS and _prose_length(new_body) < old * _MIN_KEPT_SHARE
+
+
 def _first_definition_index(lines: Sequence[str]) -> int | None:
     """Index of the first footnote-definition line outside a code fence."""
     fence: str | None = None

@@ -65,8 +65,6 @@ from typing import (
 
 import yaml
 
-from athenaeum.sidecar_blocks import escape_block_text, one_line
-
 if TYPE_CHECKING:
     # Annotation-only (athenaeum#1126) — mirrors the lazy-import convention
     # athenaeum.identity_resolution already follows: the real import stays
@@ -127,7 +125,11 @@ from athenaeum.fingerprint import (
     normalize_side,
     record_resolution,
 )
-from athenaeum.footnote_markers import definition_end, relocate_trailing_prose
+from athenaeum.footnote_markers import (
+    definition_end,
+    merge_drops_most_of_page,
+    relocate_trailing_prose,
+)
 from athenaeum.generic_headings import (
     is_generic_heading_name,
     is_plural_role_name,
@@ -198,6 +200,7 @@ from athenaeum.schema_text import (  # noqa: F401
     _load_schema_text,
 )
 from athenaeum.search import embed_texts
+from athenaeum.sidecar_blocks import escape_block_text, one_line
 from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
@@ -4632,21 +4635,7 @@ def attach_contradiction_writeback_copy(
         escalation.conflicting_claims += f"\n\n{unapplied}"
 
 
-#: A merge that would leave less than this share of a page's text is refused and queued.
-_MERGE_MIN_KEPT_SHARE = 0.5
-#: Below this many characters a page is too short for the share to say anything.
-_MERGE_SHRINK_GUARD_MIN_CHARS = 200
-
 _UNAPPLIED_TEXT_LABEL = "Model text returned by the merge, NOT applied to the page:"
-
-
-def _merge_drops_most_of_page(existing_body: str, new_body: str) -> bool:
-    """True when writing *new_body* would lose most of *existing_body*."""
-    old = len(existing_body.strip())
-    return (
-        old >= _MERGE_SHRINK_GUARD_MIN_CHARS
-        and len(new_body.strip()) < old * _MERGE_MIN_KEPT_SHARE
-    )
 
 
 def _keep_unapplied_text(escalation: EscalationItem, text: str) -> None:
@@ -4673,7 +4662,7 @@ def refuse_merge_that_drops_page(
         return None
     meta, current_body = parse_frontmatter(current_page)
     _, new_body = parse_frontmatter(new_page)
-    if not _merge_drops_most_of_page(current_body, new_body):
+    if not merge_drops_most_of_page(current_body, new_body):
         return None
     log.warning(
         "tier3-merge-shrink-refused page=%s source=%s — the merge result is %d "
@@ -4693,7 +4682,6 @@ def refuse_merge_that_drops_page(
             "is unchanged."
         ),
     )
-    escalation.compiled_page = page_name
     escalation.conflicting_claims = (
         f"New information (raw source {source_ref}):\n{source_text.strip()}\n\n"
         f"{_UNAPPLIED_TEXT_LABEL}\n{new_body.strip()}"
@@ -6952,6 +6940,21 @@ def tier3_merge_full(
         stop_reason=full_stop_reason,
         usage=usage,
     )
+    if full_escalation is not None and full_escalation.conflicting_claims:
+        kept = full_escalation.conflicting_claims.removeprefix(f"{_UNAPPLIED_TEXT_LABEL}\n")
+        full_escalation.conflicting_claims = ""
+        _keep_unapplied_text(
+            full_escalation,
+            _scrub_prose_compile_body(
+                kept,
+                subject_uid=action.existing_uid or "",
+                target_name=action.name,
+                target_type=target_type,
+                source_ref=source_ref,
+                attribution_context=attribution_context,
+            )
+            or "",
+        )
     full_body = _scrub_prose_compile_body(
         full_body,
         subject_uid=action.existing_uid or "",
@@ -7195,7 +7198,7 @@ def parse_tier3_merge(
             text = parts[1].strip()
         else:
             return None, escalation
-        if _merge_drops_most_of_page(existing_body, text):
+        if merge_drops_most_of_page(existing_body, text):
             _keep_unapplied_text(escalation, text)
             return None, escalation
 
