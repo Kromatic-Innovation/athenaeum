@@ -6344,6 +6344,45 @@ def _model_waits(ledger: dict[str, dict[str, Any]], raw: Any) -> int:
     return int(entry.get("model_waits", 0))
 
 
+def _clear_model_waits(ledger: dict[str, dict[str, Any]]) -> None:
+    """The embedding model answered: no file is waiting for it any more."""
+    for ref, entry in list(ledger.items()):
+        if entry.pop("model_waits", None) and set(entry) <= {"hash", "failures", "escalated"}:
+            if not entry.get("failures"):
+                del ledger[ref]
+
+
+def _record_uncompared(ctx: "RunContext", created: list[Any]) -> None:
+    """Note pages created without a name comparison, for a later one (athenaeum#4190)."""
+    wiki = _wiki_res(ctx)
+    waiting = stuck_ledger_mod.load_uncompared_names(wiki.store, wiki.location)
+    for entity in created:
+        waiting[entity.uid] = {"name": entity.name, "since": now_iso(ctx.now)}
+    stuck_ledger_mod.write_uncompared_names(wiki.store, waiting, wiki.location)
+    ctx.names_not_compared += len(created)
+
+
+def _queue_uncompared_pages(ctx: "RunContext") -> None:
+    """Compare the pages left uncompared, once the embedding model answers."""
+    if ctx.dry_run:
+        return
+    wiki = _wiki_res(ctx)
+    try:
+        from athenaeum.name_collisions import queue_uncompared_names
+
+        if not stuck_ledger_mod.load_uncompared_names(wiki.store, wiki.location):
+            return
+        counts = queue_uncompared_names(
+            wiki.store,
+            location=wiki.location,
+            embedder=_name_vector_cache(ctx).embedder(entity_resolution.embed_texts),
+            config=ctx.config,
+        )
+        log.info("librarian: late duplicate-name check %s", counts)
+    except Exception:
+        log.exception("late duplicate-name check failed; continuing run")
+
+
 def _record_model_wait(ledger: dict[str, dict[str, Any]], raw: Any) -> None:
     """Count one wait. It is not a failure: it never makes a file stuck."""
     entry = ledger.get(raw.ref)
@@ -7237,6 +7276,8 @@ class RunContext:
     name_cache_unavailable: str | None = None
     #: athenaeum#4190: of ``deferred_refs``, the files held for the embedding model.
     name_model_refs: list[str] = field(default_factory=list)
+    #: athenaeum#4190: pages this run created without a name comparison.
+    names_not_compared: int = 0
     # Issue athenaeum#1144: refs whose Batch API submission was still running when
     # the run's wall-clock deadline arrived. Batch transport only. Distinct
     # from BOTH neighbours above: ``failed_files`` means "retry from scratch",
@@ -11012,6 +11053,8 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
     """
     if not _path_is_dir(ctx.wiki_root):
         return
+    # athenaeum#4190: not gated on changed pages; it waits on the model.
+    _queue_uncompared_pages(ctx)
     if _skip_maintenance_scan(ctx, "name-collisions"):
         return
     _start = time.monotonic()
@@ -11769,6 +11812,8 @@ def _name_cache_fields(ctx: "RunContext") -> dict[str, str]:
         fields["names_stored"] = f"{stored}/{total}"
     if ctx.name_model_refs:
         fields["name_model_down"] = str(len(ctx.name_model_refs))
+    if ctx.names_not_compared:
+        fields["names_not_compared"] = str(ctx.names_not_compared)
     if ctx.name_cache_unavailable:
         fields["name_cache"] = f"unavailable:{ctx.name_cache_unavailable.split(':')[0]}"
     return fields
@@ -12462,6 +12507,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     _drops_store = _storage.facade_for(ctx.knowledge_root, ctx.config)
                     _names_prefilled = False
                     _name_model_down = False
+                    #: Refs of the files being compiled without a name comparison.
+                    _unchecked: set[str] = set()
                     for i, raw in enumerate(ctx.raw_files):
                         # Issue athenaeum#526 (H10): heartbeat at every per-file boundary
                         # so a long healthy entity phase keeps the lock's
@@ -12744,7 +12791,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     _name_model_down = (
                                         answered is False and embedder_installed()
                                     )
+                                    if answered:
+                                        _clear_model_waits(stuck_ledger)
                                 if _name_model_down:
+                                    _unchecked.add(raw.ref)
                                     if _model_waits(stuck_ledger, raw) < _NAME_MODEL_WAITS:
                                         raise NameModelUnavailable
                                     log.warning(
@@ -13061,6 +13111,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # (a lesson from the pre-review shape of this code —
                         # see RawFileOverBudgetError's docstring).
                         ctx.total_created += len(result.created)
+                        if raw.ref in _unchecked and result.created:
+                            _record_uncompared(ctx, result.created)
                         ctx.total_updated += len(result.updated)
                         ctx.total_escalated += len(result.escalated)
                         ctx.total_skipped += len(result.skipped)

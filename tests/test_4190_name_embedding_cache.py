@@ -23,7 +23,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import search, storage
+from athenaeum import search, storage, stuck_ledger
+from athenaeum.doctor import check_name_comparison
 from athenaeum.entity_resolution import (
     Ambiguous,
     Match,
@@ -36,18 +37,21 @@ from athenaeum.entity_resolution import (
 from athenaeum.librarian import (
     EXIT_GRACEFUL_PARTIAL,
     EXIT_LIBRARIAN_REFUSAL,
+    _clear_model_waits,
     _record_stuck_failure,
     _release_name_check_holds,
     _zero_yield_tripped,
     run,
 )
 from athenaeum.models import ClassifiedEntity
+from athenaeum.name_collisions import queue_uncompared_names
 from athenaeum.name_embeddings import (
     KIND,
     NameCheckStopped,
     NameVectorCache,
     embedder_installed,
 )
+from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import local
 from athenaeum.tiers import (
@@ -1326,3 +1330,63 @@ def test_the_names_are_looked_ahead_once_per_run(
 
     assert calls[0] == 3
     assert len(looked) == 1
+
+
+def test_waiting_and_uncompared_names_are_reported_and_cleared(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False)
+    store = storage.open_facade(storage.load_config(root), root)
+    with storage.acting_as(RequestContext.system("cli")):
+        _compile(root)
+        first = check_name_comparison(store)
+        for _tick in range(3):
+            _compile(root)
+        second = check_name_comparison(store)
+        listed = list(stuck_ledger.load_uncompared_names(store).values())
+
+    assert (first.status, second.status) == ("warn", "warn")
+    assert "1 file(s) waiting" in first.detail
+    assert "0 file(s) waiting" in second.detail and "1 page(s) created" in second.detail
+    assert [entry["name"] for entry in listed] == ["Delta Person"]
+
+
+def test_the_counter_clears_when_the_model_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False)
+    _compile(root)
+    assert [e["model_waits"] for e in _stuck_entries(root)] == [1]
+    ledger: dict[str, dict[str, Any]] = {
+        "waited.md": {"hash": "h", "failures": 0, "escalated": False, "model_waits": 2},
+        "failed.md": {"hash": "h", "failures": 1, "escalated": False, "model_waits": 2},
+    }
+    _clear_model_waits(ledger)
+    assert ledger == {"failed.md": {"hash": "h", "failures": 1, "escalated": False}}
+    slow.down = False
+    _compile(root)
+    assert _stuck_entries(root) == []
+
+
+def test_an_uncompared_page_is_queued_beside_its_near_name_once(tmp_path: Path) -> None:
+    wiki = _wiki(tmp_path, ["Delta Person", "Alpha Person"])
+    _write_page(wiki, "new00001", "Delta P. Person")
+    store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+    embedder = Embedder(same={"delta p. person": "delta person"})
+    down = [True]
+
+    def embed(texts: list[str]) -> list[list[float]] | None:
+        return None if down[0] else embedder(texts)
+
+    with storage.acting_as(RequestContext.system("cli")):
+        stuck_ledger.write_uncompared_names(store, {"new00001": {"name": "x"}})
+        assert queue_uncompared_names(store, embedder=embed)["waiting"] == 1
+        assert not (wiki / "_pending_merges.md").exists()
+        down[0] = False
+        counts = queue_uncompared_names(store, embedder=embed)
+        assert queue_uncompared_names(store, embedder=embed) == {}
+
+    assert counts == {"compared": 1, "queued": 1, "waiting": 0}
+    (pending,) = parse_pending_merges(wiki / "_pending_merges.md")
+    assert sorted(Path(s).name for s in pending.sources) == ["new00001.md", "uid00000.md"]
+    assert not pending.resolved

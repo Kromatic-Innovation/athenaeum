@@ -1939,6 +1939,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="uncompared-names",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="wiki root",
+        source_ref="stuck_ledger.py UNCOMPARED_NAMES_MANIFEST_NAME",
+        face="store",
+        namespace="state",
+        anchor="knowledge-root",
+        path="wiki/_uncompared_names.json",
+        owners=(
+            "stuck_ledger.py:UNCOMPARED_NAMES_MANIFEST_NAME",
+        ),
+    ),
+    ArtifactDeclaration(
         name="subject-registry",
         persistence_class="operational",
         operational_scope="store-durable",

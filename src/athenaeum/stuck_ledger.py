@@ -473,6 +473,28 @@ def latest_failure(
 NEVER_INGEST_HOLDOUT_MANIFEST_NAME = "_never_ingest_holdouts.json"
 
 
+#: athenaeum#4190: pages created while their names could not be compared.
+UNCOMPARED_NAMES_MANIFEST_NAME = "_uncompared_names.json"
+
+
+def load_uncompared_names(
+    store: StorageFacade, location: str | None = None
+) -> dict[str, dict[str, Any]]:
+    """``uid -> {"name", "since"}`` of pages still to be compared. Missing/corrupt -> empty."""
+    data = _read_manifest(store, UNCOMPARED_NAMES_MANIFEST_NAME, location)
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict):
+        return {}
+    return {uid: entry for uid, entry in files.items() if isinstance(entry, dict)}
+
+
+def write_uncompared_names(
+    store: StorageFacade, ledger: dict[str, dict[str, Any]], location: str | None = None
+) -> None:
+    """Persist the pages still to be compared, or remove the file when there are none."""
+    _write_manifest(store, UNCOMPARED_NAMES_MANIFEST_NAME, ledger, location)
+
+
 def load_never_ingest_holdouts(
     store: StorageFacade, location: str | None = None
 ) -> dict[str, dict[str, Any]]:
