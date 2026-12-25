@@ -362,7 +362,7 @@ def _iter_off_corpus_pii_entries(
                     record = json.loads(line.decode("utf-8"))
                     if record.get("verdict") in PII_CLASSES:
                         out.append(VerdictEntry.from_dict(record))
-                except (ValueError, AttributeError):
+                except (ValueError, AttributeError, TypeError, RecursionError):
                     continue
         except (OSError, UnicodeDecodeError, ValueError, BackendKeyError, local.LocalRefusal):
             continue
