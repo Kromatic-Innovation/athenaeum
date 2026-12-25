@@ -612,6 +612,11 @@ def _synthesize_checkbox_block(lines: list[str]) -> list[str] | None:
     return [lines[0], f"- [ ] {question}", *lines[1:]]
 
 
+def _stamp() -> str:
+    """Local timestamp for the bare stderr warnings below (athenaeum#4159)."""
+    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def _parse_block(
     block_text: str, *, quiet: bool = False, block_index: int | None = None
 ) -> PendingQuestion | None:
@@ -662,7 +667,7 @@ def _parse_block(
             )
             if not quiet:
                 print(
-                    f"[warn] skipping pending-question {location} with malformed "
+                    f"{_stamp()} [warn] skipping pending-question {location} with malformed "
                     f"header: {lines[0][:80]!r}",
                     file=sys.stderr,
                 )
@@ -695,7 +700,7 @@ def _parse_block(
                 lines[0][:80],
             )
             print(
-                f"[warn] skipping pending-question block without `- [ ]` line: "
+                f"{_stamp()} [warn] skipping pending-question block without `- [ ]` line: "
                 f"{lines[0][:80]!r}",
                 file=sys.stderr,
             )
@@ -706,7 +711,7 @@ def _parse_block(
             lines[0][:80],
         )
         print(
-            f"[warn] recovering pending-question block without `- [ ]` line "
+            f"{_stamp()} [warn] recovering pending-question block without `- [ ]` line "
             f"(synthesized checkbox from description): {lines[0][:80]!r}",
             file=sys.stderr,
         )
