@@ -227,7 +227,7 @@ def test_a_short_name_answer_names_who_answered(
     assert _only(kb).answered_by_agent == ("triage-bot" if kind == "agent" else "")
 
 
-@pytest.mark.parametrize("kind", ["agent", "human"])
+@pytest.mark.parametrize("kind", ["agent", "human", "unknown"])
 def test_a_fold_answer_names_who_answered_in_the_merge_record(
     kb: Path, capsys: pytest.CaptureFixture[str], kind: str
 ) -> None:
@@ -244,6 +244,7 @@ def test_a_fold_answer_names_who_answered_in_the_merge_record(
     assert ("agent:triage-bot answered" in records) is (kind == "agent")
     assert ("by agent:triage-bot" in records) is (kind == "agent")
     assert ("operator answered" in records) is (kind == "human")
+    assert ("an unidentified answerer answered" in records) is (kind == "unknown")
 
 
 @pytest.mark.parametrize("kind", ["agent", "human"])
@@ -545,7 +546,7 @@ def test_a_held_folds_proposal_still_takes_a_checked_answer(
     assert len(list_pending_decisions_page(storage.facade_for(kb))["items"]) == left
 
 
-@pytest.mark.parametrize("kind", ["agent", "human"])
+@pytest.mark.parametrize("kind", ["agent", "human", "unknown"])
 def test_an_enacting_verdict_on_a_source_names_who_ratified_it(
     kb: Path,
     capsys: pytest.CaptureFixture[str],
@@ -574,6 +575,8 @@ def test_an_enacting_verdict_on_a_source_names_who_ratified_it(
 
     [rationale] = rationales
     assert rationale.startswith("answered by agent:triage-bot") is (kind == "agent")
+    assert rationale.startswith("human-ratified") is (kind == "human")
+    assert rationale.startswith("answered by an unidentified") is (kind == "unknown")
 
 
 def test_an_answer_tagged_by_earlier_triage_is_the_agents(

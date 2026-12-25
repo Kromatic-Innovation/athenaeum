@@ -467,7 +467,11 @@ def _resolve_fold_question(
         merge_id = _make_id(sources, merge_target_name)
         merges_path = wiki_dir / "_pending_merges.md"
 
-        answerer = f"agent:{pq.answered_by_agent}" if pq.answered_by_agent else "operator"
+        answerer = (
+            f"agent:{pq.answered_by_agent}"
+            if pq.answered_by_agent
+            else "an unidentified answerer" if pq.answerer_unknown else "operator"
+        )
         try:
             write_pending_merge(
                 merges_path,

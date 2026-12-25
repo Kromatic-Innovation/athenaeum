@@ -1833,6 +1833,8 @@ def _writeback_source(
                 rationale=(
                     f"answered by agent:{pq.answered_by_agent} via pending question"
                     if pq.answered_by_agent
+                    else "answered by an unidentified answerer via pending question"
+                    if pq.answerer_unknown
                     else "human-ratified via pending-question answer"
                 ),
                 confidence=1.0,
@@ -2442,6 +2444,9 @@ def _apply_one_field_correction(
         ratified_source = (
             f"agent-observed:pending-question:{pq.id}:agent:{pq.answered_by_agent}"
         )
+    elif pq.answerer_unknown:
+        # athenaeum#4044: not known to be a person's, so not sourced as one.
+        ratified_source = f"agent-observed:pending-question:{pq.id}:unknown"
     raw_record = {
         "record": "correction",
         "target": parsed.target,
