@@ -2806,6 +2806,30 @@ class TestEmbedTextsFallbackObservability:
         embedder(["three"])
         assert isinstance(instances[2], _Replaced)
 
+    def test_a_batch_is_padded_to_its_longest_text(self) -> None:
+        """athenaeum#4190: chromadb pads every name to 256 tokens."""
+        padded: list[int] = []
+
+        class _Tokenizer:
+            def no_padding(self) -> None:
+                pass
+
+            def encode_batch(self, texts: list[str]) -> list[Any]:
+                return [types.SimpleNamespace(ids=t.split()) for t in texts]
+
+            def enable_padding(self, *, length: int, **_kwargs: Any) -> None:
+                padded.append(length)
+
+        class _Model:
+            tokenizer = _Tokenizer()
+
+            def _download_model_if_not_exists(self) -> None:
+                pass
+
+        search_module._pad_to_longest(_Model(), ["a b", "c d e", "f"])
+
+        assert padded == [3]
+
     def test_get_ef_warns_once_naming_exception_class_and_message(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:

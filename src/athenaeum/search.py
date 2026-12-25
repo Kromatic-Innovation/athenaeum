@@ -4393,6 +4393,21 @@ def _kept_model(base: type) -> Any:
     return _Kept()
 
 
+def _pad_to_longest(model: Any, texts: list[str]) -> None:
+    """Pad *texts* to the longest of them, not to the model's 256 tokens.
+
+    chromadb pads every text to 256, so a page name costs as much as a page.
+    Padding is masked out of the vector, which differs only in float rounding.
+    """
+    if not texts or not hasattr(type(model), "tokenizer"):
+        return
+    model._download_model_if_not_exists()
+    tokenizer = model.tokenizer
+    tokenizer.no_padding()
+    longest = max(len(encoded.ids) for encoded in tokenizer.encode_batch(list(texts)))
+    tokenizer.enable_padding(pad_id=0, pad_token="[PAD]", length=longest)
+
+
 class _KeptEmbedder:
     """chromadb's default model, loaded once and used by one call at a time.
 
@@ -4413,7 +4428,9 @@ class _KeptEmbedder:
             base = self._module.ONNXMiniLM_L6_V2
             if self._built is None or self._built[0] is not base:
                 self._built = (base, _kept_model(base))
-            return self._built[1](texts)
+            model = self._built[1]
+            _pad_to_longest(model, texts)
+            return model(texts)
 
 
 def _kept_embedder(embedding_functions: Any) -> Any:
