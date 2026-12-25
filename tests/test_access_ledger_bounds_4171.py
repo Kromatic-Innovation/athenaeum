@@ -1563,3 +1563,38 @@ def test_protected_paths_survive_a_cache_inside_a_store_and_a_bad_manifest(
         ledger_bounds._PATHS.clear()
         assert expected <= set(log.paths())
     del store
+
+
+def test_a_segment_closed_after_the_first_listing_is_protected(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 6, ROTATE)
+    log = ledger_bounds.Segments(cache, "main")
+    first = set(log.paths())
+    _segmented(cache, 8, ROTATE)
+    segments = set((cache / "access-decision-segments").iterdir())
+    assert segments - first, "a rotation made a new segment after the first listing"
+    assert segments <= set(log.paths())
+
+
+def test_doctor_warns_when_archiving_is_stuck_under_the_size_bound(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _legacy(cache)
+    bounds = ledger_bounds.Bounds(max_bytes=4000, max_age_days=0)
+    monkeypatch.setattr(
+        ledger_bounds.Bounds, "from_config", classmethod(lambda cls, config: bounds)
+    )
+    monkeypatch.setattr(audit_mod, "INLINE_ARCHIVE_BYTES", 100)
+    # no ledger counts as over its bound, so only the stuck archive can warn
+    monkeypatch.setattr(ledger_bounds.Segments, "live_bytes", lambda self: 0)
+    monkeypatch.setattr(ledger_bounds.Segments, "due", lambda self, b: [("x", 200)])
+    result = doctor.check_access_ledgers(cache, {})
+    assert result.status == "warn" and "too large for an ordinary append" in result.detail
+
+
+def test_the_settings_block_is_a_known_config_section() -> None:
+    from athenaeum.config_core import find_unknown_config_keys
+
+    assert find_unknown_config_keys({"access_ledgers": {"at_limit": "drop"}}) == []
