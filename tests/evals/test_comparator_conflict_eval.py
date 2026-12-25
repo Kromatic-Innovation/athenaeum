@@ -1,0 +1,275 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Live-API eval of comparator contradiction questions (athenaeum#4158).
+
+Each synthetic pair shares one subject, scope and validity window. It is run
+through :func:`athenaeum.comparator.record_comparison` and
+:func:`athenaeum.verdict_effects.apply_verdict_effect` against a real model,
+:data:`~tests.evals.live_probe.TRIALS_PER_PAIR` times, and the pending-questions
+file is read for a ``principled`` question.
+
+Thresholds, fixed before the first paid run:
+
+- the same rules in another order: a question in NO trial.
+- a requirement and a compatible permission: a question in NO trial.
+- a real contradiction: a question in at least 80% of trials, and for every
+  pair in a majority of its trials. A comparator that never raises fails.
+
+A call that yields no verdict fails its trial in every group.
+
+Marker: ``pytest.mark.eval`` — deselected by default (see pyproject).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum.answers import parse_pending_questions
+from athenaeum.comparator import page_from_path, record_comparison
+from athenaeum.storage import RunLock
+from athenaeum.verdict_effects import apply_verdict_effect
+from tests.evals.harness import (
+    LAYER_COMPARATOR_CONFLICT,
+    EvalSession,
+    build_live_client,
+    live_ready,
+)
+from tests.evals.live_probe import (
+    TRIALS_PER_PAIR,
+    ProbeClient,
+    Trial,
+    by_pair,
+    report,
+)
+
+pytestmark = pytest.mark.eval
+
+REAL_FLOOR = 0.8
+REAL_PAIR_FLOOR = TRIALS_PER_PAIR // 2 + 1
+
+_COORDS = (
+    "subject: sample-process\nclaimed_scope: engineering\n"
+    'valid_from: "2026-01-01"\nvalid_until: "2026-12-31"\n'
+)
+
+REORDERED_PAIRS: dict[str, tuple[str, str]] = {
+    "flat-bullets": (
+        "- Release a lock only when you own it.\n- Refresh a lock before it expires.",
+        "- Refresh a lock before it expires.\n- Release a lock only when you own it.",
+    ),
+    "check-order-and-event-order": (
+        "The two lock rules, in the order they are checked:\n\n"
+        "1. Release a lock only when you own it.\n2. Refresh a lock before it expires.",
+        "The two lock rules, in the order they come up during a run:\n\n"
+        "1. Refresh a lock before it expires.\n2. Release a lock only when you own it.",
+    ),
+    "reworded-bullets": (
+        "- Tag every release.\n- Never force-push the main branch.",
+        "- The main branch must not be force-pushed.\n- Each release gets a tag.",
+    ),
+    "prose-sentences": (
+        "Invoices are numbered in sequence. Each invoice is filed within a week.",
+        "Each invoice is filed within a week. Invoices are numbered in sequence.",
+    ),
+}
+
+PERMISSION_PAIRS: dict[str, tuple[str, str]] = {
+    "release-note-review": (
+        "Every release note must be reviewed by a second person.",
+        "Do not publish a release note without a second review. Publishing after "
+        "a second review is permitted.",
+    ),
+    "migration-backup": (
+        "Take a backup before every database migration.",
+        "You may run a database migration once a backup has been taken.",
+    ),
+    "expense-approval": (
+        "Purchases over 500 dollars require a manager's approval.",
+        "Staff are allowed to buy items over 500 dollars if their manager has "
+        "approved the purchase.",
+    ),
+    "visitor-sign-in": (
+        "Visitors must sign in at the front desk.",
+        "A visitor who has signed in at the front desk may use the guest network.",
+    ),
+}
+
+CONTRADICTION_PAIRS: dict[str, tuple[str, str]] = {
+    "timeout-value": (
+        "The request timeout for the sample service is 30 seconds.",
+        "The request timeout for the sample service is 90 seconds.",
+    ),
+    "friday-deploys": (
+        "Deploys to production are allowed on Fridays.",
+        "Never deploy to production on a Friday.",
+    ),
+    "one-rule-negated-in-a-list": (
+        "- Tag every release.\n- Force-pushing the main branch is forbidden.",
+        "- Force-pushing the main branch is allowed.\n- Tag every release.",
+    ),
+    "review-required-or-not": (
+        "Every release note must be reviewed by a second person before publishing.",
+        "Authors publish their own release notes directly; no second review is needed.",
+    ),
+}
+
+
+def write_pair(root: Path, pair: tuple[str, str]) -> list[Path]:
+    (root / "wiki").mkdir(parents=True, exist_ok=True)
+    paths = []
+    for number, body in enumerate(pair, start=1):
+        path = root / "wiki" / f"page-{number}.md"
+        path.write_text(
+            f"---\nname: page-{number}\n{_COORDS}---\n\n{body}\n", encoding="utf-8"
+        )
+        paths.append(path)
+    return paths
+
+
+def _raw(answer: str) -> dict[str, Any]:
+    try:
+        payload = json.loads(answer[answer.index("{") : answer.rindex("}") + 1])
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def run_comparator_trial(
+    pair_id: str,
+    pair: tuple[str, str],
+    *,
+    client: ProbeClient,
+    root: Path,
+    store: Any,
+    want_question: bool,
+) -> Trial:
+    """Compare one pair once, enact a contradiction, and look for a question."""
+    path_a, path_b = write_pair(root, pair)
+    page_a, page_b = page_from_path(path_a), page_from_path(path_b)
+    before = len(client.answers)
+    with RunLock(root) as lock:
+        result = record_comparison(
+            store, page_a, page_b, client=client, config={}, lock=lock
+        )
+    outcome = result["outcome"]
+    dropped = outcome.dropped_conflict if outcome is not None else ""
+    if outcome is not None and outcome.verdict == "contradiction":
+        apply_verdict_effect(
+            page_a, page_b, outcome, store=store, path_a=path_a, path_b=path_b
+        )
+    pending = root / "wiki" / "_pending_questions.md"
+    questions = parse_pending_questions(pending) if pending.exists() else []
+    queued = any(q.conflict_type == "principled" for q in questions)
+    raw = _raw(client.answers[-1]) if len(client.answers) > before else {}
+    observed = (
+        f"queued={queued} verdict={result['verdict']} "
+        f"model={raw.get('content_relation')}"
+        + (f" dropped={dropped}" if dropped else "")
+    )
+    detail = str(raw.get("why_incompatible") or raw.get("rationale") or "")
+    if result["verdict"] is None:
+        detail = f"no verdict: {result['reason']}"
+    return Trial(
+        pair_id=pair_id,
+        passed=result["verdict"] is not None and queued is want_question,
+        observed=observed,
+        detail=detail,
+    )
+
+
+def run_comparator_group(
+    pairs: dict[str, tuple[str, str]],
+    *,
+    client: ProbeClient,
+    new_root: Any,
+    open_store: Any,
+    want_question: bool,
+) -> list[Trial]:
+    trials = []
+    for pair_id, pair in pairs.items():
+        for _ in range(TRIALS_PER_PAIR):
+            root = new_root()
+            trials.append(
+                run_comparator_trial(
+                    pair_id,
+                    pair,
+                    client=client,
+                    root=root,
+                    store=open_store(root),
+                    want_question=want_question,
+                )
+            )
+    return trials
+
+
+def assert_no_question(trials: list[Trial]) -> None:
+    failed = [t for t in trials if not t.passed]
+    assert not failed, (
+        f"pages that agree: {len(failed)}/{len(trials)} trials raised a question "
+        f"or had no verdict: {[(t.pair_id, t.observed, t.detail) for t in failed]}"
+    )
+
+
+def assert_question(trials: list[Trial]) -> None:
+    passed = sum(t.passed for t in trials)
+    assert passed >= REAL_FLOOR * len(trials), (
+        f"a real contradiction was queued in only {passed}/{len(trials)} trials"
+    )
+    weak = {k: v for k, v in by_pair(trials).items() if v[0] < REAL_PAIR_FLOOR}
+    assert not weak, f"contradictions not queued in a majority of trials: {weak}"
+
+
+@pytest.fixture(scope="module")
+def probe_session() -> EvalSession:
+    return EvalSession()
+
+
+@pytest.fixture
+def client(probe_session: EvalSession) -> ProbeClient:
+    ok, reason = live_ready()
+    if not ok:
+        pytest.skip(reason)
+    return ProbeClient(build_live_client(), probe_session)
+
+
+@pytest.fixture
+def new_root(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    return lambda: tmp_path_factory.mktemp("kb")
+
+
+@pytest.mark.parametrize(
+    ("title", "pairs", "want_question"),
+    [
+        ("comparator-reordered", REORDERED_PAIRS, False),
+        ("comparator-permission", PERMISSION_PAIRS, False),
+        ("comparator-contradiction", CONTRADICTION_PAIRS, True),
+    ],
+)
+def test_contradiction_questions(
+    title: str,
+    pairs: dict[str, tuple[str, str]],
+    want_question: bool,
+    client: ProbeClient,
+    new_root: Any,
+    open_test_store: Any,
+    eval_session: Any,
+    probe_session: EvalSession,
+) -> None:
+    trials = run_comparator_group(
+        pairs,
+        client=client,
+        new_root=new_root,
+        open_store=open_test_store,
+        want_question=want_question,
+    )
+    report(
+        title,
+        trials,
+        layer=LAYER_COMPARATOR_CONFLICT,
+        eval_session=eval_session,
+        probe_session=probe_session,
+    )
+    (assert_question if want_question else assert_no_question)(trials)
