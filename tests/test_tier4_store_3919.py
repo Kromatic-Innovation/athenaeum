@@ -175,3 +175,52 @@ def test_a_correction_applies_only_from_a_folder_the_store_owns(
 
     assert (page.read_bytes() != before) is owned, report
     assert report.held == (0 if owned else 1), report
+
+
+_CONFLICT = "They differ.\nPassage 1: Acme is in Oslo.\nPassage 2: Acme is in Rome."
+
+
+def test_an_answer_settled_at_the_store_root_is_not_asked_again_on_a_surface(
+    tmp_path: Path,
+) -> None:
+    root = _root(tmp_path)
+    store = storage.facade_for(root)
+    pending = root / "shared" / "_pending_questions.md"
+    item = EscalationItem("sessions/a.md", "Acme", "factual", _CONFLICT)
+
+    with scratch_store(root):
+        record_resolution(
+            store,
+            fingerprint=fingerprint_from_description(_CONFLICT, "factual"),
+            verdict="not_a_conflict",
+            resolved_by="human",
+        )
+        suppressed = tiers.tier4_escalate([item], pending, store=store)
+
+    assert suppressed == 1
+    assert not pending.exists() or "Acme" not in pending.read_text(encoding="utf-8")
+
+
+def test_an_answer_applied_on_a_surface_is_recorded_at_the_store_root(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    store = storage.facade_for(root)
+    proposal = ResolutionProposal("a", "keep_a", "why", 0.99)
+    item = EscalationItem("sessions/a.md", "Acme", "factual", _CONFLICT, proposal=proposal)
+
+    with scratch_store(root):
+        tiers.tier4_escalate(
+            [item],
+            root / "shared" / "_pending_questions.md",
+            store=store,
+            config={"resolve": {"auto_apply": True}},
+        )
+        record = find_resolved_record(
+            store,
+            fingerprint=fingerprint_from_description(_CONFLICT, "factual"),
+            member_key=None,
+            pair_text=None,
+            threshold=0.9,
+        )
+
+    assert record is not None and record["resolved_by"] == "auto", record
+    assert not [p for p in (root / "shared").iterdir() if "resolved" in p.name]
