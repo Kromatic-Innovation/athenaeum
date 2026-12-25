@@ -1226,13 +1226,6 @@ def _queue_contradiction(
     location: str | None = None,
 ) -> EffectResult:
     pair_key = make_pair_key(page_a.id, page_b.id)
-    if outcome.dropped_conflict:
-        # athenaeum#4158: no shown conflict, so no question and no contested flag.
-        return EffectResult(
-            verdict=VERDICT_CONTRADICTION,
-            action=CONFLICT_DROPPED_ACTION,
-            details={**details, "dropped_conflict": outcome.dropped_conflict},
-        )
     passages = list(outcome.conflicting_passages)
     blocked_by = details.get("blocked_by") or []
     lines = [
@@ -1378,6 +1371,26 @@ def _apply_contradiction(
     ``try/except ImportError`` (never at module scope) so this module's own
     import and test suite never depend on it landing first.
     """
+    if outcome.dropped_conflict:
+        # athenaeum#4158: no shown conflict, so no question, no contested flag
+        # and no supersession.
+        return EffectResult(
+            verdict=VERDICT_CONTRADICTION,
+            action=CONFLICT_DROPPED_ACTION,
+            details={"dropped_conflict": outcome.dropped_conflict},
+        )
+    if outcome.queue_only:
+        return _queue_contradiction(
+            page_a,
+            page_b,
+            outcome,
+            store=store,
+            location=location,
+            path_a=path_a,
+            path_b=path_b,
+            config=config,
+            details={"reason": "passages-not-located"},
+        )
     try:
         from athenaeum.supersession import SUPERSESSION_APPLIED, decide_supersession
     except ImportError:
