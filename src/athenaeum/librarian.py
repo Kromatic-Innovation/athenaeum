@@ -6202,11 +6202,8 @@ def _apply_pending_batch_leases(ctx: "RunContext") -> None:
     if not ctx.dry_run:
         _sweep_pending_batch_leases()
     leased = batch_state.leased_refs(cache_dir)
-    if not ctx.dry_run:  # the ledger read may migrate a legacy file
-        from athenaeum.batch import orphaned_refs
-
-        # athenaeum#4188: a batch only its reservation names holds its files too.
-        leased |= orphaned_refs(_wiki_res(ctx).store)
+    # athenaeum#4188: a batch only its reservation names holds its files too.
+    leased |= getattr(ctx, "orphaned_refs", set())
     if not leased:
         return
     kept = [raw for raw in ctx.raw_files if raw.ref not in leased]
@@ -7123,6 +7120,8 @@ class RunContext:
     #: They are not in this run's window, so they are not subtracted from it.
     collect_failed: int = 0
     collect_in_flight: int = 0
+    #: athenaeum#4188: files of a batch only its reservation record names.
+    orphaned_refs: set[str] = field(default_factory=set)
     #: athenaeum#4159: True while a delivered signal should commit partial work
     #: (the entity phase, including the pending-batch collect).
     interrupt_commit: bool = False
@@ -10951,10 +10950,11 @@ def _reconcile_batch_spend(ctx: "RunContext") -> None:
     """
     if ctx.dry_run:
         return
-    from athenaeum.batch import reconcile_batch_spend
+    from athenaeum.batch import orphaned_refs, reconcile_batch_spend
 
     try:
         reconcile_batch_spend(_wiki_res(ctx).store, config=ctx.config)
+        ctx.orphaned_refs = orphaned_refs(_wiki_res(ctx).store)
     except Exception:  # bookkeeping must never stop a run
         log.exception("could not reconcile the batch spend records")
 

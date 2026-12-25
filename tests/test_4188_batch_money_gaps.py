@@ -232,7 +232,7 @@ def test_the_ledger_lock_holds_across_processes(
             "-c",
             "import sys\n"
             "from athenaeum.storage import local\n"
-            "with local.lock('spend_ledger', override=sys.argv[1]):\n"
+            "with local.lock('spend_ledger_lock', override=sys.argv[1] + '.lock'):\n"
             "    print('held', flush=True)\n"
             "    sys.stdin.read()\n",
             str(target),
@@ -275,6 +275,7 @@ def test_a_mixed_provider_run_names_its_batches_on_their_rows(
     _sweep(root)
 
     assert _batch_entries() == Counter({"b-split": 1})
+    assert sum(r["input_tokens"] for r in _ledger()) == 12  # booked once
 
 
 # ---------------------------------------------------------------------------
@@ -574,3 +575,72 @@ def test_a_sync_run_leaves_an_orphaned_batchs_files_claimed(
     assert client.sync_calls == []
     assert len(_raws(root)) == 5
     monkeypatch.setattr(batch_state, "_save", real_save)
+
+
+def test_a_write_orphan_takes_its_files_from_the_classify_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The handle store fails from the write submit on, and the cancel fails too."""
+    root, _clock, client = _run_setup(tmp_path, monkeypatch)
+    _quick_polls(monkeypatch, timeout=60.0)
+    real_create, real_retrieve = _slow_batches(client, monkeypatch, "t3-")
+    monkeypatch.setattr(client.batches, "retrieve", _refuse_poll)
+
+    def refused(batch_id: str) -> None:
+        raise RuntimeError("cancel refused")
+
+    monkeypatch.setattr(client.batches, "cancel", refused)
+    real_save = batch_state._save
+    slow_create = client.batches.create
+
+    def store_fails(*, requests: list[dict[str, Any]]) -> Any:
+        if requests[0]["custom_id"].startswith("t3-"):
+            _unwritable(monkeypatch)
+        return slow_create(requests=requests)
+
+    monkeypatch.setattr(client.batches, "create", store_fails)
+    assert _run(root) == 1
+    monkeypatch.setattr(client.batches, "create", real_create)
+
+    _run(root)  # the store is still failing and the batch still out
+    assert len(_requests(client, "t3-")) == 5
+
+    monkeypatch.setattr(batch_state, "_save", real_save)
+    monkeypatch.setattr(client.batches, "retrieve", real_retrieve)
+    assert _run(root) == 0
+
+    assert _raws(root) == []
+    assert len(_requests(client, "t3-")) == 5
+    assert batch_state.load(_cache()) == {}
+    _assert_settled_and_booked_once(root, client)
+
+
+def test_the_ledger_lock_respects_the_disabled_ledger_and_the_file_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER", str(tmp_path / "ledger.jsonl"))
+    usage = TokenUsage()
+    usage.book_batch("b-mode", "write", _COUNTS)
+    monkeypatch.setenv("ATHENAEUM_SPEND_LEDGER_ENABLED", "false")
+    assert not spend.record_spend(usage, run_type="librarian", provider="api")
+    assert not (tmp_path / "ledger.jsonl").exists()
+
+    monkeypatch.delenv("ATHENAEUM_SPEND_LEDGER_ENABLED")
+    before = os.umask(0o077)
+    try:
+        assert spend.record_spend(usage, run_type="librarian", provider="api")
+    finally:
+        os.umask(before)
+    assert (tmp_path / "ledger.jsonl").stat().st_mode & 0o777 == 0o644
+
+
+def test_a_ledger_path_that_cannot_be_resolved_never_breaks_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("no path")
+
+    monkeypatch.setattr(spend, "resolve_ledger_path", broken)
+    usage = TokenUsage()
+    usage.book_batch("b-x", "write", _COUNTS)
+    assert not spend.record_spend(usage, run_type="librarian", provider="api")

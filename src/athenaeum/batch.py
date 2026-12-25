@@ -72,7 +72,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence, cast
@@ -425,6 +425,7 @@ def _restore_orphans(
             refs=refs,
             config=cast("dict[str, Any] | None", config),
             work=orphan.get("work"),
+            supersedes=str(orphan.get("supersedes") or ""),
             now=datetime.fromisoformat(str(record["ts"])),
         ):
             batch_state.extend_lease(
@@ -576,9 +577,9 @@ class _SpendReservation:
         knob: str,
         requests: list[BatchRequest],
         orphan: dict[str, Any] | None = None,
-    ) -> None:
+    ) -> bool:
         if not batch_id:
-            return
+            return False
         est_in, est_out, model = _estimate_batch_tokens(
             requests,
             config=self.config,
@@ -594,7 +595,7 @@ class _SpendReservation:
         # they do for real spend.
         priced = TokenUsage()
         priced.add_batch_tokens(est_in, est_out, model=model, knob=knob)
-        spend.record_reservation(
+        return spend.record_reservation(
             self.store,
             batch_id=batch_id,
             knob=knob,
@@ -1108,8 +1109,9 @@ def _abandon_unrecorded(
     except Exception as exc:  # noqa: BLE001 — reported in the error below
         log.error("could not cancel batch %s (%s: %s)", batch_id, type(exc).__name__, exc)
         cancelled = False
+    recorded = False
     if reservation is not None:
-        reservation.reserve(
+        recorded = reservation.reserve(
             batch_id=batch_id,
             knob=knob,
             requests=requests,
@@ -1125,6 +1127,9 @@ def _abandon_unrecorded(
             "the batch was cancelled"
             if cancelled
             else "the cancel failed, so a later run collects it from its reservation"
+            if recorded
+            else "the cancel and the reservation write failed, so nothing records "
+            "it: its files are submitted again and its cost is not booked"
         )
     )
 
@@ -1523,7 +1528,11 @@ def _record_submitted(
         written = None
     if written is not None:
         return None
-    return {"refs": {cid: asdict(rec) for cid, rec in refs.items()}, "work": work}
+    return {
+        "refs": {cid: asdict(rec) for cid, rec in refs.items()},
+        "work": work,
+        "supersedes": supersedes,
+    }
 
 
 def _book_in_flight(
@@ -3835,6 +3844,9 @@ def collect_pending_batches(
     handles = batch_state.load(effective_cache_dir)
     if not handles:
         return out
+    # athenaeum#4188: files of a batch whose handle could not be restored; an
+    # older handle that still lists them must not apply or resubmit them.
+    held_elsewhere = orphaned_refs(store, cache_dir=effective_cache_dir)
     # The raw files a handle points at are re-read through the store (athenaeum#3486).
     reader = content_reader_for(wiki_dir.parent, config)
 
@@ -3854,6 +3866,19 @@ def collect_pending_batches(
                 extend=True,
             )
             continue
+        if held_elsewhere:
+            own = {c: r for c, r in handle.refs.items() if r.ref not in held_elsewhere}
+            if handle.refs and not own:
+                _keep_handle(
+                    effective_cache_dir,
+                    handle,
+                    reason="held-by-orphan",
+                    config=config,
+                    out=out,
+                    extend=True,
+                )
+                continue
+            handle = replace(handle, refs=own)
         knob = handle.knob
         batch_api = (
             write_client if knob == "write" and write_client is not None else client

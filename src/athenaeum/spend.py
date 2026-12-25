@@ -811,10 +811,14 @@ _ledger_lock_held = threading.local()
 
 
 @contextmanager
-def _once_per_batch(usage: "TokenUsage", target: Path) -> Iterator["TokenUsage"]:
+def _once_per_batch(
+    usage: "TokenUsage", target: Path, config: dict[str, Any] | None
+) -> Iterator["TokenUsage"]:
     """Yield *usage* without the batches *target* already names, holding its lock."""
-    if not usage.batch_ids:
-        yield usage
+    from athenaeum.config import resolve_spend_ledger_enabled
+
+    if not usage.batch_ids or not resolve_spend_ledger_enabled(config):
+        yield usage  # nothing to dedupe, or the append writes nothing
         return
 
     def unbooked() -> "TokenUsage":
@@ -831,7 +835,7 @@ def _once_per_batch(usage: "TokenUsage", target: Path) -> Iterator["TokenUsage"]
         return
     _ledger_lock_held.value = True
     try:
-        with local.lock("spend_ledger", override=target):
+        with local.lock("spend_ledger_lock", override=f"{target}.lock"):
             yield unbooked()
     finally:
         _ledger_lock_held.value = False
@@ -867,13 +871,13 @@ def record_spend(
     removed the stranded-ledger warning it used to feed); it never changes
     where this write lands. Resolution is the cache dir either way.
     """
-    target = (
-        ledger_path
-        if ledger_path is not None
-        else resolve_ledger_path(config, cache_dir=cache_dir, store=store)
-    )
     try:
-        with _once_per_batch(usage, target) as unbooked:
+        target = (
+            ledger_path
+            if ledger_path is not None
+            else resolve_ledger_path(config, cache_dir=cache_dir, store=store)
+        )
+        with _once_per_batch(usage, target, config) as unbooked:
             return _append_spend(
                 unbooked,
                 run_type=run_type,
@@ -887,9 +891,9 @@ def record_spend(
                 ts=ts,
                 late=late,
             )
-    except (OSError, local.LocalRefusal) as exc:
+    except Exception as exc:  # noqa: BLE001 — ledger must never break a run
         log.warning(
-            "spend ledger write FAILED (%s): %s — could not lock the ledger",
+            "spend ledger write FAILED (%s): %s",
             type(exc).__name__,
             exc,
         )
@@ -1044,13 +1048,13 @@ def record_spend_per_knob_provider(
             ledger_path=ledger_path,
         )
 
-    target = (
-        ledger_path
-        if ledger_path is not None
-        else resolve_ledger_path(config, cache_dir=cache_dir, store=store)
-    )
     try:
-        with _once_per_batch(usage, target) as unbooked:
+        target = (
+            ledger_path
+            if ledger_path is not None
+            else resolve_ledger_path(config, cache_dir=cache_dir, store=store)
+        )
+        with _once_per_batch(usage, target, config) as unbooked:
             return _append_split(
                 unbooked,
                 knob_providers,
@@ -1065,9 +1069,9 @@ def record_spend_per_knob_provider(
                 store=store,
                 ledger_path=target,
             )
-    except (OSError, local.LocalRefusal) as exc:
+    except Exception as exc:  # noqa: BLE001 — ledger must never break a run
         log.warning(
-            "spend ledger write FAILED (%s): %s — could not lock the ledger",
+            "spend ledger write FAILED (%s): %s",
             type(exc).__name__,
             exc,
         )

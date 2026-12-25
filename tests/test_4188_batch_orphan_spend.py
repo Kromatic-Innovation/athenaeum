@@ -331,7 +331,8 @@ def test_results_that_fail_partway_are_booked_once(
             yield entry
 
     monkeypatch.setattr(client.batches, "results", partway)
-    assert _run(root) == 0
+    # Submitted but unreadable: left for a later run, like a failed poll.
+    assert _run(root) == librarian.EXIT_GRACEFUL_PARTIAL
     assert _booked_tokens() == 0
     monkeypatch.setattr(client.batches, "results", real)
 
