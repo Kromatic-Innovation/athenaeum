@@ -774,8 +774,21 @@ def resolve_name_collisions(
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
     location: str | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    only_unambiguous: bool = False,
 ) -> dict[str, int]:
     """Scan, propose, and (when enabled) auto-resolve name collisions.
+
+    *only_unambiguous* limits the pass to collisions classified
+    ``unambiguous``: an ambiguous one is counted and left for a later full
+    pass, with nothing written for it. The librarian uses it, with
+    *auto_merge*, to fold exact and empty duplicates before it compiles, so
+    the compile never writes into a page the fold is about to remove.
+
+    *should_stop* is asked before each collision is proposed (a proposal can
+    audit every page it names). Once it returns true the loop ends; the
+    collisions not reached are counted as ``not_reached``, left out of
+    ``queued``, and found again by the next scan.
 
     ``client`` / ``config`` (issue athenaeum#2364, both keyword-only,
     ``None`` default): wired into :func:`_content_comparator_confidence`
@@ -963,7 +976,11 @@ def resolve_name_collisions(
 
     merges_path = wiki_path / "_pending_merges.md"
     vanished = 0
-    for collision in collisions:
+    not_reached = 0
+    for position, collision in enumerate(collisions):
+        if should_stop is not None and should_stop():
+            not_reached = len(collisions) - position
+            break
         if not _collision_pages_still_live(collision):
             # Issue athenaeum#2072: a page this collision named at scan
             # time vanished (deleted/renamed) or was folded/tombstoned by
@@ -999,6 +1016,9 @@ def resolve_name_collisions(
         # name only, so approving never removes a value nobody was told about.
         draft = _merged_draft(collision, canonical, config)
         verdict = _verdict_for(store, collision, canonical, draft, location=location)
+        if only_unambiguous and verdict != "unambiguous":
+            ambiguous += 1
+            continue
         type_note = f" (type: {collision.type})" if collision.type else " (type: unknown)"
         rationale = (
             f"{NAME_COLLISION_RATIONALE_PREFIX}: {len(collision.pages)} pages "
@@ -1224,6 +1244,7 @@ def resolve_name_collisions(
         "merged": merged,
         "vanished": vanished,
         "ruled_out": ruled_out,
-        "queued": len(collisions) - merged - vanished - ruled_out,
+        "queued": len(collisions) - merged - vanished - ruled_out - not_reached,
         **({"edited_left": edited_left} if edited_left else {}),
+        **({"not_reached": not_reached} if not_reached else {}),
     }

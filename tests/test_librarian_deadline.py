@@ -410,22 +410,30 @@ def test_wiki_dedup_phase_boundary_deadline_exits_75(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The athenaeum#290 wiki-dedup pass is a listed wedge site. It swallows its own
-    exceptions, so the deadline "covers" it via a between-phase check right
-    after it — a long wiki-dedup stops the run before the heavier phases."""
+    exceptions, so the deadline "covers" it via a check right after it. The
+    pass runs after the compile phases, so the raw file is compiled first; a
+    dedup that ran long then stops the run through finalize (exit 75, partial
+    progress committed) and no later phase starts."""
     root = _seed_knowledge_root(tmp_path, n_files=1)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
     monkeypatch.delenv("ATHENAEUM_MAX_API_CALLS", raising=False)
 
     clock = _FakeClock(start=0.0)
     monkeypatch.setattr("athenaeum.librarian.time.monotonic", clock.monotonic)
+    monkeypatch.setattr(
+        "athenaeum.librarian.process_one",
+        _writing_process_one_factory(root / "wiki"),
+    )
 
     # Deadline armed at now=0 → run_deadline=1000. Simulate a wiki-dedup pass
     # that ran long by jumping the clock past the deadline inside it; the
     # boundary check right after it then trips.
-    def _slow_dedup(*_a, **_k) -> None:
+    def _slow_dedup(*_a, **_k) -> list:
         clock.now = 5000.0
+        return []
 
     monkeypatch.setattr("athenaeum.wiki_dedupe.propose_wiki_page_merges", _slow_dedup)
+    stats: dict = {}
 
     rc = run(
         raw_store=_store_over(root),
@@ -433,11 +441,15 @@ def test_wiki_dedup_phase_boundary_deadline_exits_75(
         store=_store_over(root),
         max_api_calls=100,
         max_runtime=1000,
+        out_run_stats=stats,
     )
 
     assert rc == EXIT_GRACEFUL_PARTIAL
+    assert (root / "wiki" / "entity-1.md").exists(), "the backlog is compiled before the scan"
     assert _porcelain(root) == ""
-    assert "athenaeum#290 wiki-dedup" in _last_subject(root)
+    assert "finalize" in stats["phase_durations"], "a deadline stop still reaches finalize"
+    # The partial progress is in the entity phase's own commit.
+    assert _last_subject(root).startswith("librarian: processed 1 file(s)")
 
 
 def test_run_catches_merge_deadline_and_exits_75(

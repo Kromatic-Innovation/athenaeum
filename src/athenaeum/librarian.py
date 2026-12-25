@@ -166,12 +166,14 @@ from athenaeum.config import (
     resolve_heartbeat_interval,
     resolve_hold_unscreened_raw,
     resolve_intake_runtime_floor,
+    resolve_maintenance_scan_interval_hours,
     resolve_max_api_calls,
     resolve_max_files,
     resolve_model_rates,
     resolve_owner_bridge_memory_types,
     resolve_page_recompile_mode,
     resolve_person_registry_root,
+    resolve_pre_entity_runtime_share,
     resolve_pull_before_run,
     resolve_push_after_run,
     resolve_push_branch,
@@ -275,7 +277,7 @@ from athenaeum.pii import (
     mask_contact_address,
     record_observed_contact_value,
 )
-from athenaeum.progress import PhaseHeartbeat
+from athenaeum.progress import DeadlineWatch, PhaseHeartbeat
 from athenaeum.provider import (
     ClaudeCliNotLoggedInError,
     LLMBackend,
@@ -315,8 +317,10 @@ from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home 
     CORRECTIONS_PHASE,
     CORRECTIONS_PROCESSED_FIELD,
     REASON_SKIPPED_DEADLINE,
+    REASON_SKIPPED_INTERVAL,
     REGRESSION_ALERT_PREFIX,
     RUN_SUMMARY_PREFIX,
+    SCAN_STORE_FIELD,
     STALL_ALERT_PREFIX,
     STALL_FIELD,
     STALL_STREAK_THRESHOLD,
@@ -325,8 +329,10 @@ from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home 
     STARVATION_STREAK_THRESHOLD,
     build_economics_and_alerts,
     build_page_recompile_entry,
+    last_phase_pass,
     read_combined_starvation_priority,
     read_corrections_backlog_growth_streak,
+    read_run_summary_history,
     read_stall_streaks,
     read_starvation_streaks,
     render_unsupported_format_fields,
@@ -7127,6 +7133,15 @@ class RunContext:
     interrupt_commit: bool = False
     #: athenaeum#4159: seconds spent before the run deadline started counting.
     pre_deadline_secs: float | None = None
+    #: The instant the phases ahead of the entity tier must have stopped by, on
+    #: a run with raw intake waiting (``None``: they keep only their own shares).
+    pre_entity_deadline: float | None = None
+    #: True on an ordinary run, where the wiki scans run after the compile
+    #: phases and a deadline they meet ends the run through finalize. False on a
+    #: ``merge_only`` / ``cluster_only`` run, which keeps them first.
+    scans_after_compile: bool = False
+    #: Run-summary history, read once, for the triggered-tick scan skip.
+    _scan_history: "list[dict[str, Any]] | None" = field(default=None, init=False, repr=False)
     # Issue athenaeum#440: the entity phase stopped on its OWN runtime share rather than
     # on the run deadline. Deliberately distinct from ``deadline_tripped``:
     # that flag skips the auto-memory block and exits EXIT_GRACEFUL_PARTIAL
@@ -7512,6 +7527,32 @@ class RunContext:
 
     def deadline_exceeded(self) -> bool:
         return self.run_deadline is not None and time.monotonic() >= self.run_deadline
+
+    def note_deadline_stop(self, phase: str) -> None:
+        """Record that the run deadline stopped *phase*.
+
+        The run deadline covers the whole run: once it has passed, no later
+        phase starts new work (each is gated on ``deadline_tripped``), finalize
+        still commits and writes the summary, and the run exits
+        ``EXIT_GRACEFUL_PARTIAL`` (75).
+        """
+        if not self.deadline_tripped:
+            log.warning(
+                "librarian: wall-clock deadline (%ss) reached at %s; no "
+                "further phase starts new work (resumable)",
+                self.max_runtime,
+                phase,
+            )
+        self.deadline_tripped = True
+
+    def deadline_watch(self, phase: str, *, total: int | None = None) -> DeadlineWatch:
+        """A stop check on the run deadline for *phase*'s loop, logging progress each minute."""
+        return DeadlineWatch(
+            phase,
+            self.run_deadline,
+            total=total,
+            interval_s=resolve_heartbeat_interval(self.config),
+        )
 
     def note_batch_deadline_trip(self) -> None:
         """Classify a between-files batch stop (athenaeum#4159).
@@ -8666,6 +8707,103 @@ def _run_git_vcs_io(ctx: RunContext) -> None:
         )
 
 
+def _arm_pre_entity_limit(ctx: RunContext) -> None:
+    """Hold the phases ahead of the entity tier to one joint limit.
+
+    Compiling the backlog comes first: unless an ingest already found no new
+    or changed raw file, the shape-rule and field-correction passes together may use at most
+    ``librarian.pre_entity_runtime_share`` of ``max_runtime``, counted from the
+    moment the deadline is armed, whatever their own ``runtime_share`` settings
+    say. Each of those shares used to be counted from its own phase's start, so
+    two generous shares (or one, after a slow scan) could spend the entity
+    tier's whole window before it claimed a file. Shares that sum past the
+    limit are not refused: they are held to it, in phase order, and the run
+    says so once.
+
+    The limit is also never more than half of the entity tier's own window, so
+    a small ``entity_runtime_share`` (or a large ``intake_runtime_floor``)
+    cannot leave the entity tier with nothing either.
+    """
+    ctx.pre_entity_deadline = None
+    if (
+        ctx.run_deadline is None
+        or not ctx.max_runtime
+        or ctx.skip_entity_tiers
+        or ctx.targeted
+        # An ingest that listed the raw intake and found nothing new or
+        # changed has nothing to compile. Any other run is taken to have
+        # intake waiting: looking would cost a second listing of the raw tree.
+        or (ctx.entity_changed_paths is not None and not ctx.entity_changed_paths)
+    ):
+        return
+    armed_at = ctx.run_deadline - ctx.max_runtime
+    share = resolve_pre_entity_runtime_share(ctx.config)
+    entity_window = (
+        ctx.entity_deadline if ctx.entity_deadline is not None else ctx.run_deadline
+    ) - armed_at
+    limit = share * ctx.max_runtime
+    if limit > entity_window / 2:
+        log.warning(
+            "librarian: pre_entity_runtime_share %.2f would leave the entity tier "
+            "less than half of its %.0fs window (set by entity_runtime_share %.2f "
+            "and intake_runtime_floor %.2f); the earlier phases are held to "
+            "%.0fs instead",
+            share,
+            entity_window,
+            librarian_entity_runtime_share(ctx.config),
+            resolve_intake_runtime_floor(ctx.config),
+            entity_window / 2,
+        )
+        limit = entity_window / 2
+    ctx.pre_entity_deadline = armed_at + limit
+    configured = {
+        "shape_rules": resolve_shape_rules_runtime_share(ctx.config),
+        "corrections": resolve_corrections_runtime_share(ctx.config),
+    }
+    if sum(configured.values()) * ctx.max_runtime > limit + 1e-9:
+        log.warning(
+            "librarian: the runtime shares ahead of the entity tier (%s) sum to "
+            "%.2f of max_runtime, past the %.2f those phases may use together "
+            "while raw intake is waiting; they are held to that limit so the "
+            "entity tier keeps its window (librarian.pre_entity_runtime_share)",
+            ", ".join(f"{name}={value:.2f}" for name, value in configured.items()),
+            sum(configured.values()),
+            limit / ctx.max_runtime,
+        )
+
+
+def _held_to_pre_entity(ctx: RunContext, deadline: float | None) -> float | None:
+    """*deadline*, or the joint pre-entity limit when that is earlier."""
+    if ctx.pre_entity_deadline is None:
+        return deadline
+    return ctx.pre_entity_deadline if deadline is None else min(deadline, ctx.pre_entity_deadline)
+
+
+def _reserve_entity_window(ctx: RunContext, start: float) -> None:
+    """Give the entity tier its share of what is LEFT when it starts.
+
+    ``entity_deadline`` is counted from the moment the run deadline was armed,
+    so every second an earlier phase spent came out of the entity tier's share
+    and none out of the reserve behind it. A run whose earlier phases took
+    longer than that share reached the entity tier with its window already
+    closed: it deferred every file and compiled nothing while most of the run
+    was still ahead. The entity tier now always gets at least its share of the
+    time remaining at its own start. The intake floor
+    (``librarian.intake_runtime_floor``) still binds when it is set.
+    """
+    if ctx.entity_deadline is None or ctx.run_deadline is None or not ctx.max_runtime:
+        return
+    share = librarian_entity_runtime_share(ctx.config)
+    if share <= 0.0:
+        return
+    reserved = start + share * max(0.0, ctx.run_deadline - start)
+    floor = resolve_intake_runtime_floor(ctx.config)
+    if floor > 0.0:
+        reserved = min(reserved, ctx.run_deadline - floor * ctx.max_runtime)
+    if reserved > ctx.entity_deadline:
+        ctx.entity_deadline = reserved
+
+
 def _arm_run_deadline(ctx: RunContext) -> None:
     """Build the shared LLM client, initialize ``usage``, and arm the
     run-level wall-clock deadline. Issue athenaeum#330/#396 seam.
@@ -8751,11 +8889,11 @@ def _arm_run_deadline(ctx: RunContext) -> None:
     # Issue athenaeum#440: carve the entity phase's share out of that same window, so the
     # phases AFTER it (auto-memory C2/C3, the C4 contradiction detector) have a
     # structural budget instead of whatever the entity loop happens to leave.
-    # Derived from the run deadline rather than from the entity phase's own
-    # start instant on purpose: an upstream phase that ran long (the athenaeum#290
-    # wiki-dedup pass) eats into the ENTITY share, never into the reserve C4
-    # depends on. ``None`` whenever the run deadline is disabled or the share is
-    # opted out of.
+    # Derived from the run deadline here; ``_reserve_entity_window`` moves it
+    # later when the entity phase starts, to that share of the time then left,
+    # because an upstream phase that ran long used to eat the whole ENTITY
+    # share and leave it nothing. ``None`` whenever the run deadline is
+    # disabled or the share is opted out of.
     _entity_share = librarian_entity_runtime_share(ctx.config)
     _entity_deadline_from_share = (
         ctx.run_deadline - (1.0 - _entity_share) * ctx.max_runtime
@@ -8789,6 +8927,7 @@ def _arm_run_deadline(ctx: RunContext) -> None:
     ctx.entity_deadline = (
         min(_entity_deadline_candidates) if _entity_deadline_candidates else None
     )
+    _arm_pre_entity_limit(ctx)
 
     # Issue athenaeum#530 (H2): surface truncation/deferral to callers (e.g. ingest())
     # so a max_files-truncated OR budget/deadline-deferred run — which still
@@ -8861,6 +9000,7 @@ def _run_shape_rule_phase(ctx: RunContext) -> None:
             and ctx.max_runtime is not None
         ):
             shape_rules_deadline = time.monotonic() + _shape_rules_share * ctx.max_runtime
+        shape_rules_deadline = _held_to_pre_entity(ctx, shape_rules_deadline)
 
         def _deadline_check() -> bool:
             return (
@@ -9443,8 +9583,17 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
         return
     if ctx.deadline_tripped or ctx.deadline_exceeded():
         ctx.signal_mining_summary = {"skipped_deadline_tripped": True}
+        ctx.run_profile.append(("signal-mining", 0.0, {"reason": REASON_SKIPPED_DEADLINE}))
+        return
+    if _skip_maintenance_scan(ctx, "signal-mining"):
+        ctx.signal_mining_summary = {"skipped": ctx.run_profile[-1][2]["reason"]}
         return
 
+    # The run deadline covers this phase too: resolving one ledger entry can
+    # walk the whole wiki, and this loop once ran 28 minutes past the deadline
+    # without a log line.
+    _start = time.monotonic()
+    _stop = ctx.deadline_watch("signal-mining")
     try:
         from athenaeum.dimension_proposals import run_dimension_proposal_drafting
         from athenaeum.signal_mining import (
@@ -9456,8 +9605,17 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
 
         mining_store = _wiki_store(ctx)
         verdict_shapes = mine_underdetermined_shapes(
-            mining_store, config=ctx.config, now=ctx.now
+            mining_store, config=ctx.config, now=ctx.now, should_stop=_stop
         )
+        if _stop():
+            # Shapes counted over part of the ledger are not evidence: draft nothing.
+            _stop.done()
+            ctx.note_deadline_stop("signal-mining")
+            ctx.signal_mining_summary = {"stopped_deadline": True}
+            ctx.run_profile.append(
+                ("signal-mining", time.monotonic() - _start, {"reason": "deadline"})
+            )
+            return
         decision_shapes = mine_decision_shapes(mining_store, config=ctx.config, now=ctx.now)
         shapes = verdict_shapes + decision_shapes
         # Decision-sourced shapes' `example_pairs` holds decision ids, not
@@ -9488,8 +9646,13 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
     except Exception:
         log.exception("signal-mining phase failed; continuing run")
         ctx.signal_mining_summary = {"skipped_failed": True}
+        ctx.run_profile.append(("signal-mining", time.monotonic() - _start, {"reason": "failed"}))
         return
 
+    _stop.done()
+    ctx.run_profile.append(
+        ("signal-mining", time.monotonic() - _start, {"reason": "completed", **_scan_inputs(ctx)})
+    )
     ctx.signal_mining_summary = {
         "shapes_seen": summary.shapes_seen,
         "candidates_seen": summary.candidates_seen,
@@ -9550,7 +9713,11 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
     if ctx.deadline_tripped or ctx.deadline_exceeded():
         ctx.tier_movement_proposals_summary = {"skipped_deadline_tripped": True}
         return
+    if _skip_maintenance_scan(ctx, "tier-movement-proposals"):
+        ctx.tier_movement_proposals_summary = {"skipped": ctx.run_profile[-1][2]["reason"]}
+        return
 
+    _start = time.monotonic()
     try:
         from athenaeum.store_decisions import open_store_scope
         from athenaeum.tier_movement_proposals import run_tier_movement_proposal_drafting
@@ -9571,6 +9738,13 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
         ctx.tier_movement_proposals_summary = {"skipped_failed": True}
         return
 
+    ctx.run_profile.append(
+        (
+            "tier-movement-proposals",
+            time.monotonic() - _start,
+            {"reason": "completed", **_scan_inputs(ctx)},
+        )
+    )
     ctx.tier_movement_proposals_summary = {
         "candidates_seen": summary.candidates_seen,
         "proposed": summary.proposed,
@@ -10177,6 +10351,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
             and ctx.max_runtime is not None
         ):
             corrections_deadline = time.monotonic() + _corrections_share * ctx.max_runtime
+        corrections_deadline = _held_to_pre_entity(ctx, corrections_deadline)
 
         def _deadline_check() -> bool:
             return (
@@ -10267,6 +10442,62 @@ def _note_correction_backlog(ctx: RunContext, summary: dict[str, Any]) -> None:
         )
 
 
+def _scan_store_id(ctx: RunContext) -> str:
+    """A short, stable name for the store this run scans (its resolved root)."""
+    return hashlib.sha256(str(_resolved(ctx.knowledge_root)).encode("utf-8")).hexdigest()[:12]
+
+
+def _scan_inputs(ctx: RunContext) -> dict[str, Any]:
+    """What a maintenance scan's run-profile entry records about its pass.
+
+    The store it ran over, so a later tick can tell this pass from one over
+    another store that shares the cache directory. A dry run records nothing:
+    it wrote no proposal, so it is not a pass. Nor does a phase run outside an
+    ordinary pipeline run (``merge_only`` / ``cluster_only``).
+    """
+    if ctx.dry_run or not ctx.scans_after_compile:
+        return {}
+    return {SCAN_STORE_FIELD: _scan_store_id(ctx)}
+
+
+def _skip_maintenance_scan(ctx: RunContext, phase: str) -> bool:
+    """True (with a run-profile entry saying why) when *phase* must not run now.
+
+    Two reasons. The run deadline has passed: no phase starts new work after
+    it. Or this is a triggered ``ingest`` tick and the scan, which only writes
+    proposals for the decision queue, COMPLETED a pass over this store within
+    ``librarian.maintenance_scan_interval_hours`` (``skipped-interval``). A
+    tick fires every few minutes to compile a backlog; re-running every scan
+    on every tick is what used to spend the tick. A pass that stopped early
+    is not a completed pass, so it is taken up again on the next tick. The
+    nightly ``run`` is never skipped this way, and an interval of ``0`` turns
+    the skip off.
+    """
+    if ctx.scans_after_compile and (ctx.deadline_tripped or ctx.deadline_exceeded()):
+        ctx.note_deadline_stop(phase)
+        ctx.run_profile.append((phase, 0.0, {"reason": REASON_SKIPPED_DEADLINE}))
+        return True
+    if ctx.run_type != spend.RUN_TYPE_LIBRARIAN_TRIGGERED or ctx.dry_run:
+        return False
+    interval_hours = resolve_maintenance_scan_interval_hours(ctx.config)
+    if interval_hours <= 0:
+        return False
+    if ctx._scan_history is None:
+        ctx._scan_history = read_run_summary_history()
+    last = last_phase_pass(ctx._scan_history, phase, store=_scan_store_id(ctx))
+    if last is None or last[0] is None:
+        return False
+    now = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
+    age_hours = (now - last[0]).total_seconds() / 3600.0
+    if not 0 <= age_hours < interval_hours:
+        return False
+    log.info("%s: not re-run on this triggered tick (%s)", phase, REASON_SKIPPED_INTERVAL)
+    ctx.run_profile.append(
+        (phase, 0.0, {"reason": REASON_SKIPPED_INTERVAL, "last_ran_hours_ago": round(age_hours, 1)})
+    )
+    return True
+
+
 def _run_name_collision_phase(ctx: RunContext) -> None:
     """Issue athenaeum#1170 AC2: the nightly deterministic name-collision scan.
 
@@ -10304,8 +10535,11 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
     """
     if not _path_is_dir(ctx.wiki_root):
         return
+    if _skip_maintenance_scan(ctx, "name-collisions"):
+        return
     _start = time.monotonic()
     _fields: dict[str, Any] = {"reason": "completed"}
+    _stop = ctx.deadline_watch("name-collisions")
     try:
         from athenaeum.config import resolve_name_collision_automerge_enabled
         from athenaeum.name_collisions import resolve_name_collisions
@@ -10339,8 +10573,10 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
             audit_counters=ctx.audit_on_touch_counters,
             audit_freshness_hours=resolve_audit_on_touch_freshness_hours(ctx.config),
             audit_now=(lambda: _run_now) if _run_now is not None else None,
+            should_stop=_stop,
         )
-        _fields = {"reason": "completed", **counts}
+        _fields = {"reason": "deadline" if _stop.stopped else "completed", **counts}
+        _fields.update(_scan_inputs(ctx))
     except Exception:
         log.exception("name-collision scan failed; continuing run")
         # Issue athenaeum#1170 code review: a phase that crashed must not read
@@ -10350,7 +10586,64 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
         # found zero collisions.
         _fields = {"reason": "failed"}
     finally:
+        _stop.done()
         ctx.run_profile.append(("name-collisions", time.monotonic() - _start, _fields))
+
+
+def _run_name_collision_automerge_phase(ctx: RunContext) -> None:
+    """Fold exact and empty duplicate pages BEFORE the compile, when opted in.
+
+    The name-collision scan proposes; with
+    ``librarian.name_collision_automerge`` on it also enacts the folds it
+    classifies ``unambiguous``. That part is not a proposal-only scan, and it
+    must keep its place ahead of the entity tier: run after it, the compile
+    can write new content into a duplicate first, which then no longer reads
+    as an empty copy and is queued for a human instead of folded. So an
+    opted-in run folds those duplicates here, inside the joint pre-entity
+    limit, and leaves every ambiguous collision to the full scan that runs
+    after the compile. Off (the default), this phase does nothing.
+    """
+    from athenaeum.config import resolve_name_collision_automerge_enabled
+
+    if (
+        ctx.dry_run
+        or not _path_is_dir(ctx.wiki_root)
+        or not resolve_name_collision_automerge_enabled(ctx.config)
+    ):
+        return
+    _start = time.monotonic()
+    _fields: dict[str, Any] = {"reason": "completed"}
+    _stop = DeadlineWatch(
+        "name-collision-automerge",
+        _held_to_pre_entity(ctx, ctx.run_deadline),
+        interval_s=resolve_heartbeat_interval(ctx.config),
+    )
+    try:
+        from athenaeum.name_collisions import resolve_name_collisions
+
+        _nc_wiki = _wiki_res(ctx)
+        counts = resolve_name_collisions(
+            _nc_wiki.store,
+            location=_nc_wiki.location,
+            auto_merge=True,
+            dry_run=False,
+            config=ctx.config,
+            should_stop=_stop,
+            only_unambiguous=True,
+        )
+        _fields = {
+            "reason": "phase-limit" if _stop.stopped else "completed",
+            "merged": counts.get("merged", 0),
+            "unambiguous": counts.get("unambiguous", 0),
+        }
+    except Exception:
+        log.exception("name-collision auto-merge failed; continuing run")
+        _fields = {"reason": "failed"}
+    finally:
+        _stop.done()
+        ctx.run_profile.append(
+            ("name-collision-automerge", time.monotonic() - _start, _fields)
+        )
 
 
 def _run_qualified_name_phase(ctx: RunContext) -> None:
@@ -10381,8 +10674,11 @@ def _run_qualified_name_phase(ctx: RunContext) -> None:
     """
     if not _path_is_dir(ctx.wiki_root):
         return
+    if _skip_maintenance_scan(ctx, "qualified-names"):
+        return
     _start = time.monotonic()
     _fields: dict[str, Any] = {"reason": "completed"}
+    _stop = ctx.deadline_watch("qualified-names")
     try:
         from athenaeum.name_structure import propose_qualified_name_merges
 
@@ -10392,12 +10688,15 @@ def _run_qualified_name_phase(ctx: RunContext) -> None:
             config=ctx.config,
             dry_run=ctx.dry_run,
             location=_qn_wiki.location,
+            should_stop=_stop,
         )
-        _fields = {"reason": "completed", **counts}
+        _fields = {"reason": "deadline" if _stop.stopped else "completed", **counts}
+        _fields.update(_scan_inputs(ctx))
     except Exception:
         log.exception("qualified-name scan failed; continuing run")
         _fields = {"reason": "failed"}
     finally:
+        _stop.done()
         ctx.run_profile.append(("qualified-names", time.monotonic() - _start, _fields))
 
 
@@ -10467,7 +10766,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
     short-circuit ``run()`` when the deadline trips immediately after this
     phase, or ``None`` to continue.
     """
-    if _path_is_dir(ctx.wiki_root):
+    if _path_is_dir(ctx.wiki_root) and not _skip_maintenance_scan(ctx, "wiki-dedup"):
         _wiki_dedup_start = time.monotonic()
         # Issue athenaeum#2132 (AC2): declared OUTSIDE the ``try`` so the
         # ``finally`` below can read whatever the pass published even when it
@@ -10590,6 +10889,8 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             for _key in ("pairs_examined", "pairs_remaining", "conflicts_dropped"):
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
+            if _dedup_reason == "completed":
+                _fields.update(_scan_inputs(ctx))
             ctx.run_profile.append(
                 (
                     "wiki-dedup",
@@ -10605,6 +10906,12 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
     # rather than starting the (heavier) merge + entity phases past the cap.
     ctx.tick_heartbeat()  # issue athenaeum#526: progress past the athenaeum#290 wiki-dedup phase
     if ctx.deadline_exceeded():
+        if ctx.scans_after_compile:
+            # The scan ran after the compile phases: finalize must still
+            # run (spend ledger, deferred manifest, terminal commit), and it
+            # exits 75 because the deadline is recorded here.
+            ctx.note_deadline_stop("wiki-dedup")
+            return None
         return ctx.stop_on_deadline("post-compile (after athenaeum#290 wiki-dedup)")
     return None
 
@@ -11119,6 +11426,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
     assert ctx.max_files is not None
     assert ctx.max_api_calls is not None
     _entity_phase_start = time.monotonic()  # issue athenaeum#464
+    _reserve_entity_window(ctx, _entity_phase_start)
     _entity_phase_calls_before = ctx.usage.api_calls  # issue athenaeum#464
     # Issue athenaeum#1177: snapshot the ATTEMPTED counter too, mirroring
     # ``_entity_phase_calls_before`` above -- see the ``_entity_attempted``
@@ -14332,6 +14640,15 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         else:
             maybe_notify(_notify_res.store, ctx.config, location=_notify_res.location)
 
+    # Everything a run writes is committed by that run. The wiki scans and the
+    # phases after them run after the entity phase's own commit, so their queue
+    # and ledger writes are committed here, before the push, whether or not
+    # anything was compiled.
+    if not ctx.dry_run:
+        open_store(ctx.config, ctx.knowledge_root).snapshot(
+            "librarian: queue and ledger writes from the phases after the compile"
+        )
+
     # Issue athenaeum#2040: witness anchoring + off-machine mirror, BEFORE the
     # push so this run's own records are what gets pushed.
     _maybe_run_nightly_anchor(ctx)
@@ -14557,11 +14874,34 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     _librarian_refusal = ctx.librarian_refusal
     if _librarian_refusal:
         _spend_window = _format_budget_window_spend(ctx)
+        # A refusal for want of TIME says what used the run: naming only the
+        # entity tier's own share hides the phases that spent it beforehand.
+        _phase_secs = (
+            ",".join(
+                f"{_name}:{_secs['wall_s']:.0f}s"
+                for _name, _secs in ctx.phase_durations.items()
+                if _secs.get("wall_s", 0.0) >= 1.0
+            )
+            if ctx.entity_exit_reason in ("entity-share", "deadline")
+            else ""
+        )
         log.error(
-            "librarian-run-degraded reason=%s files=0%s",
+            "librarian-run-degraded reason=%s files=0%s%s",
             ctx.entity_exit_reason,
             f" spend={_spend_window}" if _spend_window else "",
+            f" phase_secs={_phase_secs}" if _phase_secs else "",
         )
+
+    # A run that compiled nothing because a resource refused it (the call
+    # budget, a spend ceiling, the entity tier's share) is a refusal even when a
+    # LATER phase then met the deadline: that mark must not turn exit 3 into a
+    # "partial progress" 75. The entity loop's own deadline trip keeps 75.
+    if (
+        _librarian_refusal
+        and not ctx.allow_degraded
+        and ctx.entity_exit_reason != "deadline"
+    ):
+        return EXIT_LIBRARIAN_REFUSAL
 
     if ctx.deadline_tripped:
         log.warning(
@@ -14699,6 +15039,24 @@ def _install_interrupt_guard(ctx: RunContext) -> None:
         log.debug("librarian: interrupt-commit guard skipped (not main thread)")
 
 
+#: The phases that run after the compile phases (entity tier, auto-memory) on
+#: an ordinary run, by their ``_timed_phase`` name.
+_POST_COMPILE_PHASES = frozenset(
+    {
+        "name_collision",
+        "qualified_name",
+        "wiki_dedup",
+        "rule_proposal",
+        "audit_nightly_drain",
+        "page_recompile",
+        "signal_mining",
+        "tier_movement_proposals",
+        "auto_apply_proposals",
+        "attribution_shadow",
+    }
+)
+
+
 def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> _T:
     """Run ``fn(ctx)`` and record its wall-clock and CPU seconds (athenaeum#3399).
 
@@ -14715,6 +15073,16 @@ def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> 
     try:
         return fn(ctx)
     finally:
+        # The run deadline is for the whole run: a phase after the compile
+        # phases that ends past it marks the run stopped there, so every later
+        # phase's own gate holds and the run exits 75 through finalize.
+        if (
+            name in _POST_COMPILE_PHASES
+            and ctx.scans_after_compile
+            and not ctx.deadline_tripped
+            and ctx.deadline_exceeded()
+        ):
+            ctx.note_deadline_stop(name)
         wall, cpu = log_phase_done(name, start)
         ctx.phase_durations[name] = {"wall_s": round(wall, 3), "cpu_s": round(cpu, 3)}
         # Exported as each phase ends, not only in finalize, so a run stopped
@@ -15016,6 +15384,19 @@ def _restoring_signals(saved: Sequence[tuple[int, Any]]) -> Iterator[None]:
                 pass
 
 
+def _run_wiki_scans(ctx: RunContext) -> int | None:
+    """The three proposal-only wiki scans, in their fixed order.
+
+    athenaeum#1170 name collisions (deterministic), athenaeum#1577 qualified
+    names (deterministic), then the athenaeum#290 wiki-page dedup pass, whose
+    return is an exit code when a ``merge_only`` / ``cluster_only`` run must
+    stop at the deadline right after it.
+    """
+    _timed_phase(ctx, "name_collision", _run_name_collision_phase)
+    _timed_phase(ctx, "qualified_name", _run_qualified_name_phase)
+    return _timed_phase(ctx, "wiki_dedup", _run_wiki_dedup_phase)
+
+
 def _run_pipeline(
     raw_store: _storage.StoreArg | None = None,
     wiki_store: _storage.StoreArg | None = None,
@@ -15116,6 +15497,7 @@ def _run_pipeline(
         out_run_stats=out_run_stats,
     )
     ctx.skip_entity_tiers = cluster_only or merge_only
+    ctx.scans_after_compile = not ctx.skip_entity_tiers
     # Issue athenaeum#900: the caller's own new raw files, seeded ahead of the
     # backlog by the entity phase. Set after construction (rather than as a
     # constructor arg) to keep the positional field order of this long
@@ -15266,19 +15648,17 @@ def _run_pipeline(
     # sibling of the wiki-dedup pass immediately below, called BEFORE it
     # (deterministic/zero-cost, never folded into the expensive vector/LLM
     # dedup pass; see _run_name_collision_phase's docstring).
-    if not targeted:
-        _timed_phase(ctx, "name_collision", _run_name_collision_phase)
-
-    # Phase: athenaeum#1577 qualified-name entity-split scan. Runs right after
-    # its exact-match sibling and before the expensive dedup pass, for the
-    # reasons in _run_qualified_name_phase's docstring.
-    if not targeted:
-        _timed_phase(ctx, "qualified_name", _run_qualified_name_phase)
-
-    # Phase: athenaeum#290 wiki-page dedup pass (independent of the C1-C4 auto-memory
-    # pipeline; runs on every mode) + the deadline check right after it.
-    if not targeted:
-        _rc = _timed_phase(ctx, "wiki_dedup", _run_wiki_dedup_phase)
+    #
+    # Compiling the backlog comes first. On an ordinary run these three scans
+    # (name collisions, qualified names, wiki dedup) run AFTER the entity tier
+    # and auto-memory, further down: each reads the compiled wiki and writes
+    # proposals for the decision queue (folding a pair itself only where an
+    # operator opted in), so nothing the compile phases do this run depends
+    # on them, and ahead of the entity tier they spent its window before it
+    # claimed a file. A ``merge_only`` / ``cluster_only`` run has no entity
+    # tier and keeps them here.
+    if not ctx.scans_after_compile and not targeted:
+        _rc = _run_wiki_scans(ctx)
         if _rc is not None:
             return _rc
 
@@ -15297,6 +15677,8 @@ def _run_pipeline(
     # Phase: the ENTITY tier loop (tier1-4 routing INCLUDING the Batch API
     # fan-out branch), ahead of auto-memory so it claims the shared deadline
     # / budget first (issue athenaeum#461).
+    if ctx.scans_after_compile and not targeted:
+        _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
     _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
 
     # Phase: auto-memory block (C1 discover + C2 cluster / C3 merge / C4
@@ -15311,6 +15693,12 @@ def _run_pipeline(
         # Issue athenaeum#3223: nothing after the entity loop touches files the
         # caller did not name; go straight to finalize (spend ledger, exit codes).
         return _timed_phase(ctx, "finalize", _run_finalize_phase)
+
+    # Phases: the proposal-only wiki scans, after the compile phases (see the
+    # note at their old position above). Each is skipped once the run deadline
+    # has passed, and on a triggered tick when it has nothing new to do.
+    if ctx.scans_after_compile:
+        _run_wiki_scans(ctx)
 
     if cluster_only:
         # Same contract as the merge-only early return above: a clean
