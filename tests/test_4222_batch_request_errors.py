@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -86,7 +87,11 @@ def _tick(root: Path, capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
         ["ingest", "--if-triggered", "--path", str(root)]
         + ["--cache-dir", str(root.parent / "tick-cache")]
     )
-    return json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    captured = capsys.readouterr()
+    lines = captured.out.strip().splitlines()
+    out = json.loads(lines[-1]) if lines else {}
+    assert "trigger" in out, (out, captured.err[-1500:])
+    return out
 
 
 def test_ten_ticks_of_errors_submit_one_batch(
@@ -107,10 +112,25 @@ def test_ten_ticks_of_errors_submit_one_batch(
     assert stamp.exists()
 
     _end_waits(root)
-    stamp.unlink()  # the interval is due again
-    _tick(root, capsys)
+    assert _tick(root, capsys)["trigger"] == "retry-due"
 
     assert len(client.batches.submitted) == 2
+
+
+def test_waiting_files_are_not_backlog(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    (root / "athenaeum.yaml").write_text(
+        "librarian:\n  reasoning_triggers:\n    backlog_files: 5\n", encoding="utf-8"
+    )
+    _erroring(client, monkeypatch)
+    _tick(root, capsys)  # the errored run: no stamp
+    _tick(root, capsys)  # nothing left to take: stamps
+
+    assert [_tick(root, capsys)["trigger"] for _ in range(3)] == ["none"] * 3
 
 
 @pytest.mark.parametrize("ticks", [False, True], ids=["run", "poll-tick"])
@@ -124,16 +144,27 @@ def test_an_error_a_later_run_collects_is_not_resubmitted_at_once(
     _erroring(client, monkeypatch)
     _create, real_retrieve = _slow_batches(client, monkeypatch, "t2-")
     monkeypatch.setattr(client.batches, "retrieve", _still_running(real_retrieve))
-    _run(root)
+    if ticks:
+        _tick(root, capsys)  # submits; the batch is still running
+        _tick(root, capsys)  # nothing left to take: stamps
+    else:
+        _run(root)
     monkeypatch.setattr(client.batches, "retrieve", real_retrieve)
 
     if ticks:
-        assert _tick(root, capsys)["trigger"]
+        assert _tick(root, capsys)["trigger"] == "batch-poll"
     else:
         _run(root)
 
     assert len(client.batches.submitted) == 1
     assert len(_ledger(root)) == 5
+    if (root / ".git").exists():
+        status = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "wiki"],
+            capture_output=True,
+            text=True,
+        ).stdout
+        assert stuck_ledger.STUCK_MANIFEST_NAME not in status, status
 
 
 def test_a_write_stage_error_is_recorded_too(
@@ -164,7 +195,8 @@ def test_the_wait_grows_then_the_file_is_set_aside_with_the_error_type(
         with caplog.at_level(logging.INFO):
             _run(root)  # still waiting
         assert len(client.batches.submitted) == attempt
-        assert "request_error_waiting=5" in _summary(caplog)
+        line = _summary(caplog)
+        assert ("request_error_waiting=5" in line) is (attempt < threshold)
         _end_waits(root)
 
     _run(root)

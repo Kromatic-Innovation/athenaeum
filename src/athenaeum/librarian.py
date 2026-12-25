@@ -5870,12 +5870,41 @@ def _record_request_errors(
         if not about:
             entry["failures"] = int(previous.get("failures", 0))
         entry["waits"] = int(previous.get("waits", 0)) + 1
-        ctx.request_error_waiting.add(ref)
+        if entry["failures"] < threshold:
+            ctx.request_error_waiting.add(ref)
         if crossed is not None:
             _surface_newly_stuck(ctx, raw, crossed)
     _write_stuck_ledger(
         ledger_wiki.store, ledger, config=ctx.config, location=ledger_wiki.location
     )
+
+
+def request_error_waits(
+    store: _storage.StorageFacade, raws: list[Any], config: dict[str, object]
+) -> tuple[set[str], set[str]]:
+    """``(waiting, due)`` refs of files a batch request errored (athenaeum#4222).
+
+    *waiting* cannot be taken yet; *due* have finished their wait. A file set
+    aside, or edited since, is in neither.
+    """
+    ledger = _load_stuck_ledger(store)
+    threshold = librarian_stuck_file_threshold(config)
+    base = librarian_stuck_file_backoff_base_seconds(config)
+    now = datetime.now(timezone.utc)
+    waiting: set[str] = set()
+    due: set[str] = set()
+    for raw in raws:
+        entry = ledger.get(raw.ref)
+        if (
+            entry is None
+            or "waits" not in entry
+            or int(entry.get("failures", 0)) >= threshold
+            or entry.get("hash") != _stuck_content_hash(raw)
+        ):
+            continue
+        busy = _stuck_backoff_window_open(entry, base_seconds=base, now=now)
+        (waiting if busy else due).add(raw.ref)
+    return waiting, due
 
 
 def _surface_newly_stuck(ctx: "RunContext", raw: Any, entry: dict[str, Any]) -> None:
@@ -6454,8 +6483,10 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
             # Content unchanged but not (yet) stuck/in-backoff falls through
             # to the never-ingest check below, same as a file with no stuck
             # entry at all -- a file is never held out twice.
-        if held and str((entry or {}).get("last_error", "")).startswith(
-            _BATCH_REQUEST_ERROR
+        if (
+            held
+            and str((entry or {}).get("last_error", "")).startswith(_BATCH_REQUEST_ERROR)
+            and int((entry or {}).get("failures", 0)) < threshold  # not set aside
         ):
             ctx.request_error_waiting.add(raw.ref)
         if not held:

@@ -282,6 +282,9 @@ that answers "still running" ends this. After
 `librarian.batch_failure_report_after` failures the entity segment names it as
 `failing_batches=<id>:<attempts>:<reason>`. Files held by a batch whose handle
 could not be restored are counted as `orphan_held`.
+Files waiting after a batch request error are counted as
+`request_error_waiting`; one set aside is reported as stuck instead. A tick
+with no other trigger fires (`retry-due`) once such a wait ends.
 
 A triggered `ingest` tick that exits `75` advances the trigger stamp only if it
 compiled something. A tick of any exit code that compiled nothing while files
