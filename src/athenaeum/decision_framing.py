@@ -1855,6 +1855,29 @@ ANSWERABLE_AS: dict[str, str] = {
 }
 
 
+#: ``type -> (one, many)``: the words a count uses for each type (athenaeum#4238).
+_DECISION_NOUNS: dict[str, tuple[str, str]] = {
+    "question": ("question", "questions"),
+    "confirmation": ("confirmation", "confirmations"),
+    "merge": ("merge", "merges"),
+    "retraction": ("retraction", "retractions"),
+    "audit": ("audit", "audits"),
+    "proposed-rule": ("proposed rule", "proposed rules"),
+    "coordinate": ("coordinate question", "coordinate questions"),
+    "auto-apply-threshold": ("auto-apply threshold change", "auto-apply threshold changes"),
+    "dimension-proposal": ("proposed dimension", "proposed dimensions"),
+    "page-recompile": ("page recompile", "page recompiles"),
+    "relevance-policy-edit": ("relevance policy edit", "relevance policy edits"),
+    "quarantine": ("quarantined item", "quarantined items"),
+}
+
+
+def counted(decision_type: str, n: int) -> str:
+    """*n* items of *decision_type*, in plain words."""
+    one, many = _DECISION_NOUNS.get(decision_type, (decision_type, f"{decision_type}s"))
+    return f"{n} {one if n == 1 else many}"
+
+
 def split_answerable(items: list[dict]) -> tuple[list[dict], list[dict]]:
     """*items* as ``(answerable, unanswerable)`` by their type (athenaeum#4238)."""
     answerable: list[dict] = []

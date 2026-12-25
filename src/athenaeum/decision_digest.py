@@ -70,6 +70,7 @@ from athenaeum.decision_framing import (
     STATE_HELD,
     STATE_PENDING,
     answerable_as,
+    counted,
     priority_for,
     reversibility_for,
     routing_for,
@@ -120,17 +121,18 @@ def _page_recompile_backlog(
         return None
 
 
-def _headline(actionable: list[dict[str, Any]]) -> str:
+def _headline(actionable: list[dict[str, Any]], not_offered: int = 0) -> str:
+    # athenaeum#4239: an item left out of the daily ones is never left out quietly.
+    left_out = f"; {not_offered} not offered (see `decisions list`)" if not_offered else ""
     if not actionable:
-        return "No decisions need you"
+        return f"No decisions need you{left_out}"
     counts = Counter(str(item["type"]) for item in actionable)
     parts = [
-        f"{n} {t}" if n == 1 else f"{n} {t}s"
-        for t, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        counted(t, n) for t, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
     ]
     total = len(actionable)
     noun = "decision needs" if total == 1 else "decisions need"
-    return f"{total} {noun} you — {', '.join(parts)}"
+    return f"{total} {noun} you — {', '.join(parts)}{left_out}"
 
 
 def queue_digest(
@@ -176,7 +178,9 @@ def queue_digest(
     for item in pending:
         route = routing_for(str(item.get("type") or ""))
         by_routing[route] = by_routing.get(route, 0) + 1
-    unanswerable_total = len(split_answerable(pending)[1])
+    answerable, unanswerable = split_answerable(pending)
+    unanswerable_total = len(unanswerable)
+    not_offered_total = sum(1 for item in answerable if item.get("not_offered"))
 
     all_ages = (age_days(str(i.get("created_at") or ""), today=today) for i in pending)
     ages = [a for a in all_ages if a is not None]
@@ -250,13 +254,14 @@ def queue_digest(
         "held_total": held_total,
         "hidden_total": stats.get("hidden_total", 0),
         "unanswerable_total": unanswerable_total,
+        "not_offered_total": not_offered_total,
         "by_type": dict(sorted(by_type.items())),
         "by_routing": by_routing,
         "backlog": backlog,
         "budget": {"per_type_daily": per_type_daily, "answered_today": sum(answered.values())},
         "actionable_now": actionable,
         "oldest_age_days": max(ages) if ages else 0,
-        "headline": _headline(actionable),
+        "headline": _headline(actionable, not_offered_total),
     }
 
 

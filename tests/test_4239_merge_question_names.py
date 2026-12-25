@@ -3,12 +3,17 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from athenaeum.cli import main
 from athenaeum.decision_digest import queue_digest
 from athenaeum.decisions import list_pending_decisions, merge_to_decision
-from athenaeum.pending_merges import PendingMerge
+from athenaeum.pending_merges import PendingMerge, render_block
+from athenaeum.storage import facade_for
 
 HEX_A = "0a1b2c3d4e5f6071"
 HEX_B = "9f8e7d6c5b4a3021"
@@ -33,6 +38,17 @@ def _merge(sources: list[str], target: str = "auth", display: str = "") -> Pendi
         resolved=False,
         decision="",
         raw_block="",
+    )
+
+
+def _block(sources: list[str]) -> str:
+    return render_block(
+        merge_target_name="auth",
+        sources=sources,
+        rationale="r",
+        draft_merged_body="d",
+        confidence=0.9,
+        created_at="2026-01-01",
     )
 
 
@@ -70,7 +86,7 @@ def test_identifier_names_show_their_paths_and_are_not_offered(tmp_path: Path) -
     assert item["summary"].startswith("Merge these 2 pages into one page? — ")
     assert f'"{HEX_A}" ({a})' in item["summary"]
     assert f'"{HEX_B}" ({b})' in item["summary"]
-    assert item["not_offered"] == "its pages cannot be told apart"
+    assert item["not_offered"] == "its pages are named only by identifiers and have no text"
 
 
 def test_identifier_names_with_different_words_are_offered(tmp_path: Path) -> None:
@@ -163,3 +179,85 @@ def test_a_relative_source_in_the_wiki_is_not_called_missing(store: Any) -> None
 
     assert "file not found" not in item["summary"]
     assert '"Auth design": Public auth.' in item["summary"]
+
+
+@pytest.mark.parametrize(
+    "words", ["", "Same first line."], ids=["no-text", "same-first-line"]
+)
+def test_ordinary_duplicates_are_offered(words: str, tmp_path: Path) -> None:
+    a = _page(tmp_path / f"{HEX_A}-acme-corp.md", "Acme Corp", words)
+    b = _page(tmp_path / f"{HEX_B}-acme-corp.md", "Acme Corp", words)
+
+    item = merge_to_decision(_merge([a, b]))
+
+    assert "not_offered" not in item
+    assert a in item["summary"] and b in item["summary"]
+
+
+def test_pages_titled_with_digits_are_not_identifiers(tmp_path: Path) -> None:
+    a = _page(tmp_path / "20260101.md", "20260101")
+    b = _page(tmp_path / "20260102.md", "20260102")
+
+    item = merge_to_decision(_merge([a, b]))
+
+    assert "not_offered" not in item and a not in item["summary"]
+
+
+def test_whether_to_offer_is_judged_on_every_source_not_the_shown_ones(
+    tmp_path: Path,
+) -> None:
+    a = _page(tmp_path / f"{HEX_A}.md", HEX_A)
+    b = _page(tmp_path / f"{HEX_B}.md", "Token rotation", "Refresh tokens.")
+
+    item = merge_to_decision(_merge([a, b]), max_sources=1)
+
+    assert "not_offered" not in item
+
+
+def test_an_item_not_offered_is_named_in_the_digest_count_and_list(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "knowledge"
+    a = _page(root / "wiki" / f"{HEX_A}.md", HEX_A)
+    b = _page(root / "wiki" / f"{HEX_B}.md", HEX_B)
+    (root / "wiki" / "_pending_merges.md").write_text(
+        "# Pending Merges\n\n" + _block([a, b]), encoding="utf-8"
+    )
+
+    digest = queue_digest(facade_for(root, {}))
+    assert digest["not_offered_total"] == 1
+    assert digest["headline"] == (
+        "No decisions need you; 1 not offered (see `decisions list`)"
+    )
+    main(["decisions", "count", "--path", str(root)])
+    assert capsys.readouterr().out.startswith("1 decision pending (0 questions, 1 merge")
+    main(["decisions", "list", "--path", str(root)])
+    assert "not offered: its pages are named only by identifiers" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("private", [True, False], ids=["private", "shared"])
+def test_a_page_found_on_a_more_private_surface_shows_its_path_alone(
+    private: bool, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = tmp_path / "knowledge"
+    other = tmp_path / "vault"
+    (root / "wiki").mkdir(parents=True)
+    a = _page(root / "wiki" / "auth.md", "Auth design", "Public auth.")
+    b = _page(other / "secret.md", "Secret plan", "Do not show this.")
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  adapters:\n    vault:\n      backing_store: markdown\n"
+        f"      surface_root: {other}\n"
+        f"      corpus_policy:\n        recallable: {'false' if private else 'true'}\n",
+        encoding="utf-8",
+    )
+    (root / "wiki" / "_pending_merges.md").write_text(
+        "# Pending Merges\n\n" + _block([a, b]), encoding="utf-8"
+    )
+
+    main(["decisions", "list", "--json", "--path", str(root)])
+    (item,) = json.loads(capsys.readouterr().out)
+
+    shown = json.dumps(item)
+    assert ("Do not show this." in shown) is not private
+    assert ("Secret plan" in shown) is not private
+    assert b in shown

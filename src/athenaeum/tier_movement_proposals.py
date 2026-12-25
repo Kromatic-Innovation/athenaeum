@@ -163,7 +163,8 @@ def read_tier_movement_proposals_ledger(
         return []
     if raw_bytes is None:
         return []
-    raw_text = raw_bytes.decode("utf-8")
+    # One bad byte spoils its own line, not the ledger.
+    raw_text = raw_bytes.decode("utf-8", errors="replace")
     records: list[dict[str, Any]] = []
     for line in raw_text.splitlines():
         line = line.strip()
@@ -239,16 +240,21 @@ def withdraw_unanswerable_tier_movement_proposals(
     return len(ids)
 
 
-def _reported_claims(wiki_dir: Path) -> set[str]:
-    """Claim ids in the previous report (empty when there is none to read)."""
+def _reported_rows(wiki_dir: Path) -> list[dict[str, Any]] | None:
+    """The claim rows of the previous report; ``None`` when there is none to read."""
     try:
         raw = storage.read_file(wiki_dir / TIER_MOVEMENT_REPORT_FILENAME)
-        rows = json.loads(raw.decode("utf-8"))["claims"] if raw is not None else []
-        return {str(row["claim_id"]) for row in rows}
+        rows = json.loads(raw.decode("utf-8"))["claims"] if raw is not None else None
+        return None if rows is None else [{**row, "claim_id": str(row["claim_id"])} for row in rows]
     except (storage.AccessDenied, _local_storage.LocalRefusal, storage.BackendKeyError):
         raise
     except (OSError, ValueError, KeyError, TypeError):
-        return set()
+        return None
+
+
+def _claims_of(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*rows* without the time each was drafted, to tell whether they changed."""
+    return [{k: v for k, v in row.items() if k != "created_at"} for row in rows]
 
 
 @dataclass(frozen=True)
@@ -355,9 +361,9 @@ def run_tier_movement_proposal_drafting(
     window — the ONE sanctioned read of the push-metrics ledgers (see module
     docstring).
 
-    The report is rewritten whole, so a claim has at most one row and a claim
-    that no longer crosses the threshold drops out. ``proposed`` counts claims
-    the previous report did not have, ``skipped_pending`` those it did. A
+    The report is written whole, and only when its claims changed, so a claim
+    has at most one row and one that no longer crosses the threshold drops out.
+    ``proposed`` counts claims the previous report did not have, ``skipped_pending`` those it did. A
     rejected (claim, usage snapshot, window) triple is left out.
 
     *dry_run* (default ``False``): drafts are computed and returned in the
@@ -394,7 +400,8 @@ def run_tier_movement_proposal_drafting(
     )
     records = read_tier_movement_proposals_ledger(store, ledger_path=target)
     rejected_ids = _kind_ids(records, REJECT_KIND)
-    reported = _reported_claims(wiki_dir)
+    previous = _reported_rows(wiki_dir)
+    reported = {row["claim_id"] for row in previous or []}
 
     for usage in usages.values():
         summary.candidates_seen += 1
@@ -422,6 +429,9 @@ def run_tier_movement_proposal_drafting(
     if not dry_run:
         ordered = sorted(summary.drafts, key=lambda d: d.claim_id)
         rows = [d.to_ledger_record(now=now) for d in ordered]
+        # The file is committed to git: an unchanged report is left alone.
+        if previous is not None and _claims_of(previous) == _claims_of(rows):
+            return summary
         report = {"generated_at": now_iso(now), "claims": rows}
         storage.dir_view(wiki_dir).files.put(
             TIER_MOVEMENT_REPORT_FILENAME,

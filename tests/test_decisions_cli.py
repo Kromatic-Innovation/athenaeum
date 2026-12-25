@@ -75,7 +75,7 @@ def test_count_text(knowledge_root: Path) -> None:
     rc, out = _run(["decisions", "count", "--path", str(knowledge_root)])
     assert rc == 0
     # 1 unanswered question + 1 unresolved merge (resolved [x] excluded).
-    assert "2 decisions pending (1 questions, 1 merges" in out
+    assert "2 decisions pending (1 question, 1 merge" in out
     assert "oldest" in out and "d)" in out
 
 
@@ -141,6 +141,7 @@ def test_count_empty(tmp_path: Path) -> None:
         "answerable": 0,
         "unanswerable": 0,
         "held": 0,
+        "not_offered": 0,
         "by_type": {},
         "questions": 0,
         "merges": 0,
@@ -200,7 +201,7 @@ def test_count_warns_about_malformed_block_at_most_once_across_repeated_calls(
         rc, out = _run(["decisions", "count", "--path", str(tmp_path)])
         assert rc == 0
         # The malformed block never counts as a pending decision.
-        assert "1 decisions pending (1 questions, 0 merges" in out
+        assert "1 decision pending (1 question, 0 merges" in out
 
     err = capsys.readouterr().err
     assert err.count("malformed header") == 1

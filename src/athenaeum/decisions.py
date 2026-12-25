@@ -265,18 +265,27 @@ def _first_body_line(body: str) -> str:
     return ""
 
 
-# A whole title or file stem that is only a machine identifier (athenaeum#4239).
-_IDENTIFIER_RE = re.compile(
-    r"(?=[a-f-]*[0-9])(?:[0-9a-f]{8,}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})",
-    re.IGNORECASE,
-)
+# A whole title or file stem that is only a machine identifier (athenaeum#4239):
+# a hexadecimal run or a UUID that mixes letters and digits.
+_HEX_GROUPS_RE = re.compile(r"[0-9a-f]+(?:-[0-9a-f]+)*", re.IGNORECASE)
+_UUID_GROUPS = [8, 4, 4, 4, 12]
 
 
 def _is_identifier(text: str) -> bool:
-    return _IDENTIFIER_RE.fullmatch(text) is not None
+    if _HEX_GROUPS_RE.fullmatch(text) is None:
+        return False
+    groups = [len(part) for part in text.split("-")]
+    if groups != _UUID_GROUPS and (len(groups) > 1 or groups[0] < 8):
+        return False
+    return any(c.isdigit() for c in text) and any(c.isalpha() for c in text)
 
 
-def source_info(source: str, *, resolve: Callable[[str], Path | None] | None = None) -> dict:
+def source_info(
+    source: str,
+    *,
+    resolve: Callable[[str], Path | None] | None = None,
+    hidden: Callable[[Path], bool] | None = None,
+) -> dict:
     """Resolve one merge source path to ``{path, title, gist}``.
 
     ``title`` prefers the frontmatter ``name:``; ``gist`` prefers the
@@ -287,7 +296,8 @@ def source_info(source: str, *, resolve: Callable[[str], Path | None] | None = N
 
     athenaeum#4239: ``problem`` (only then) is ``"file not found"`` or ``"file
     could not be read"``. *resolve* finds the file a stored source names; without
-    it only an absolute path is ever called missing.
+    it only an absolute path is ever called missing. A file *hidden* answers
+    true for is named by its path alone (``private``).
     """
     path = (resolve(source) if resolve else None) or Path(source).expanduser()
     problem = ""
@@ -312,9 +322,14 @@ def source_info(source: str, *, resolve: Callable[[str], Path | None] | None = N
                 gist = _one_line(raw_desc)
         if not gist:
             gist = _one_line(_first_body_line(body))
+    private = text is not None and hidden is not None and hidden(path)
+    if private:
+        title = gist = ""
     if not title:
         title = _fallback_title(source)
     info = {"path": source, "title": title, "gist": gist}
+    if private:
+        info["private"] = True
     if problem:
         info["problem"] = problem
     return info
@@ -451,24 +466,37 @@ def _subjects_text(subjects: list[dict]) -> str:
     )
 
 
-def _source_words(info: dict) -> tuple[str, str, str]:
-    """What a source says about itself, identifiers left out."""
-    title, stem = info["title"], _fallback_title(info["path"])
-    return (
-        "" if _is_identifier(title) else title,
-        info["gist"],
-        "" if _is_identifier(stem) else stem,
-    )
-
-
 def _not_offered(source_infos: list[dict]) -> str:
     """Why a merge question should not be one of the daily items, else ``""``."""
-    if source_infos and all("problem" in info for info in source_infos):
+    if not source_infos:
+        return ""
+    if all("problem" in info for info in source_infos):
         return "none of its source files can be read"
-    words = [_source_words(info) for info in source_infos]
-    if len(set(words)) < len(words):
-        return "its pages cannot be told apart"
+    if all(_is_identifier(info["title"]) and not info["gist"] for info in source_infos):
+        return "its pages are named only by identifiers and have no text"
     return ""
+
+
+def _more_private_than_wiki(
+    store: storage.StorageFacade, location: str | None
+) -> Callable[[Path], bool]:
+    """Whether a file lies on a surface fewer may read than the wiki (athenaeum#4239)."""
+    home = store.directory()
+    adapters = storage.available_adapters(storage.load_config(home))
+    wiki = adapters[location or storage.DEFAULT_ADAPTER_NAME]
+    private = [
+        storage.local.probe(adapter.resolve_root(home)).resolved
+        for adapter in adapters.values()
+        if adapter.sensitive
+        or not adapter.corpus_policy.recallable
+        or adapter.store_id not in (None, wiki.store_id)
+    ]
+
+    def hidden(path: Path) -> bool:
+        found = storage.local.probe(path).resolved
+        return any(found.is_relative_to(root) for root in private)
+
+    return hidden
 
 
 def _merge_question(target_name: str, source_infos: list[dict]) -> str:
@@ -484,6 +512,9 @@ def _merge_question(target_name: str, source_infos: list[dict]) -> str:
     parts = []
     for info in source_infos:
         title, gist, problem = info["title"], info["gist"], info.get("problem")
+        if info.get("private"):
+            parts.append(info["path"])
+            continue
         part = f'"{title}"'
         if problem or titles[title] > 1 or _is_identifier(title):
             part += f' ({info["path"]})'
@@ -497,7 +528,10 @@ def _merge_question(target_name: str, source_infos: list[dict]) -> str:
 
 
 def merge_to_rich(
-    pm: PendingMerge, *, resolve: Callable[[str], Path | None] | None = None
+    pm: PendingMerge,
+    *,
+    resolve: Callable[[str], Path | None] | None = None,
+    hidden: Callable[[Path], bool] | None = None,
 ) -> dict:
     """Convert a :class:`PendingMerge` to the ``merges`` CLI/MCP dict.
 
@@ -519,7 +553,7 @@ def merge_to_rich(
     the mechanical slug-derivation value, not the display one — so a
     caller resolving/approving by that field is unaffected.
     """
-    source_infos = [source_info(s, resolve=resolve) for s in pm.sources]
+    source_infos = [source_info(s, resolve=resolve, hidden=hidden) for s in pm.sources]
     # athenaeum#4239: an identifier is not printed as though it were a name.
     display = pm.display_name or (
         "" if _is_identifier(pm.merge_target_name) else pm.merge_target_name
@@ -540,6 +574,7 @@ def merge_to_decision(
     *,
     max_sources: int = _DECISIONS_MAX_SOURCES_DEFAULT,
     resolve: Callable[[str], Path | None] | None = None,
+    hidden: Callable[[Path], bool] | None = None,
 ) -> dict:
     """Convert a :class:`PendingMerge` to a unified decision dict.
 
@@ -558,7 +593,7 @@ def merge_to_decision(
             :func:`athenaeum.config.resolve_decisions_max_sources_per_merge`
             for the config-resolved default (env > yaml > 20).
     """
-    rich = merge_to_rich(pm, resolve=resolve)
+    rich = merge_to_rich(pm, resolve=resolve, hidden=hidden)
     all_sources = rich["sources"]
     if max_sources > 0 and len(all_sources) > max_sources:
         shown_sources = all_sources[:max_sources]
@@ -2134,6 +2169,7 @@ def migrate_legacy_queues(
                     pm,
                     max_sources=max_sources_per_merge,
                     resolve=lambda s: resolve_source_path(s, store=store, location=location),
+                    hidden=_more_private_than_wiki(store, location),
                 ),
             }
         )

@@ -15,6 +15,7 @@ from athenaeum import decision_framing, storage, tier_movement_proposals
 from athenaeum.cli import main
 from athenaeum.decision_digest import queue_digest
 from athenaeum.decisions import list_pending_decisions
+from athenaeum.librarian import _run_tier_movement_proposals_phase
 from athenaeum.tier_movement_proposals import (
     default_tier_movement_proposals_ledger_path,
     list_pending_tier_movement_proposals,
@@ -23,6 +24,7 @@ from athenaeum.tier_movement_proposals import (
 )
 from athenaeum.usage_report import ClaimUsage
 from tests.test_held_approve_listing_4195 import _held_approve, kb  # noqa: F401
+from tests.test_sibling_proposal_rail_phases import _make_ctx, _master_config
 
 CONFIG = {"librarian": {"tier_movement_proposals_enabled": True}}
 
@@ -159,8 +161,9 @@ def test_count_agrees_with_the_digest_and_counts_held_apart(
     assert counted["by_type"] == {"policy-pack-edit": 1}
     assert counted["count"] == 1
     assert main(["decisions", "count", "--path", str(kb)]) == 0
-    assert capsys.readouterr().out.strip() == (
-        "0 decisions pending; 1 held answer to finish; 1 more cannot be answered yet"
+    assert capsys.readouterr().out.startswith(
+        "0 decisions pending; 1 held answer to finish; 1 more cannot be answered yet; "
+        "oldest pending "
     )
 
 
@@ -180,5 +183,106 @@ def test_count_text_leads_with_what_can_be_answered(
     assert main(["decisions", "count", "--path", str(kb)]) == 0
     text = capsys.readouterr().out.strip()
 
-    assert text.startswith("1 decisions pending (1 questions, 0 merges; oldest ")
-    assert text.endswith("); 1 more cannot be answered yet")
+    assert text.startswith(
+        "1 decision pending (1 question, 0 merges); 1 more cannot be answered yet; "
+        "oldest pending "
+    )
+
+
+def _ledger_bytes(store: Any) -> bytes:
+    return default_tier_movement_proposals_ledger_path(store).read_bytes()
+
+
+def test_an_unchanged_report_is_not_written_again(store: Any) -> None:
+    _draft(store, 10)
+    path = store.directory("wiki") / "_tier_movement_report.json"
+    path.write_text(path.read_text(encoding="utf-8") + " \n", encoding="utf-8")
+    first = path.read_bytes()
+
+    _draft(store, 10)
+    assert path.read_bytes() == first
+    _draft(store, 11)
+    assert path.read_bytes() != first
+
+
+def test_a_damaged_report_is_replaced(store: Any) -> None:
+    path = store.directory("wiki") / "_tier_movement_report.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\xff not json")
+
+    _draft(store, 10)
+
+    assert [r["claim_id"] for r in _report(store)] == ["claim-1"]
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [b'{"kind": "proposal", "id": "torn', b"\xff\n"],
+    ids=["torn-last-line", "invalid-byte"],
+)
+def test_a_spoiled_line_does_not_stop_the_withdrawal(tail: bytes, store: Any) -> None:
+    _old_proposals(store, 3)
+    path = default_tier_movement_proposals_ledger_path(store)
+    path.write_bytes(path.read_bytes() + tail)
+
+    assert withdraw_unanswerable_tier_movement_proposals(store=store) == 3
+    assert list_pending_tier_movement_proposals(store) == []
+
+
+def test_an_answered_proposal_is_not_withdrawn(store: Any) -> None:
+    _old_proposals(store, 3)
+    path = default_tier_movement_proposals_ledger_path(store)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"kind": "approve", "id": "old-0"}) + "\n")
+
+    assert withdraw_unanswerable_tier_movement_proposals(store=store) == 2
+    assert b'"id": "old-0", "kind": "withdraw"' not in _ledger_bytes(store)
+
+
+def test_a_dry_librarian_run_neither_withdraws_nor_reports(tmp_path: Path, store: Any) -> None:
+    ctx = _make_ctx(tmp_path, config=_master_config(enabled=True), dry_run=True)
+    path = ctx.wiki_root / "_tier_movement_proposals.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"kind": "proposal", "id": "old-1", "claim_id": "c"}) + "\n",
+        encoding="utf-8",
+    )
+    before = path.read_bytes()
+
+    _run_tier_movement_proposals_phase(ctx)
+
+    assert path.read_bytes() == before
+    assert not (ctx.wiki_root / "_tier_movement_report.json").exists()
+
+
+def test_a_surface_keeps_its_own_ledger_and_report(tmp_path: Path) -> None:
+    other = tmp_path / "surface"
+    other.mkdir()
+    config = {
+        "storage": {
+            "history": "none",
+            "adapters": {
+                "notes": {"backing_store": "markdown", "surface_root": str(other)}
+            },
+        },
+        **CONFIG,
+    }
+    (tmp_path / "knowledge" / "wiki").mkdir(parents=True)
+    with storage.acting_as(storage.Caller.system("cli")):
+        facade = storage.facade_for(tmp_path / "knowledge", config)
+        (other / "_tier_movement_proposals.jsonl").write_text(
+            json.dumps({"kind": "proposal", "id": "old-1", "claim_id": "c"}) + "\n",
+            encoding="utf-8",
+        )
+
+        run_tier_movement_proposal_drafting(
+            store=facade,
+            location="notes",
+            config=config,
+            usages={"claim-1": _usage("claim-1", 10)},
+        )
+        count = withdraw_unanswerable_tier_movement_proposals(store=facade, location="notes")
+
+    assert count == 1
+    assert (other / "_tier_movement_report.json").exists()
+    assert not (tmp_path / "knowledge" / "wiki" / "_tier_movement_report.json").exists()
