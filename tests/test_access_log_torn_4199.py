@@ -1051,3 +1051,47 @@ def test_the_rotation_warning_recommends_only_a_re_seal_that_works(
     assert reseal_chain(cache_dir=cache, apply=True).applied or lost
     assert verify_chain(cache_dir=cache).ok is not lost
 
+
+
+# -- the head record's note alone, and a stray line in a closed segment ----------
+
+
+def _noted_torn(cache: Path) -> str:
+    """Sealed rows, the head record's torn note, and no fragment in the file."""
+    for _ in range(3):
+        _row(cache)
+    record = audit_mod._record("main", cache)
+    assert record is not None
+    audit_mod._mark_torn("main", cache, record)
+    return record[1]
+
+
+def test_export_head_keeps_to_the_sealed_head_while_the_log_is_noted_torn(cache: Path) -> None:
+    sealed = _noted_torn(cache)
+    _record_past(cache)
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and result.torn and result.unsealed == 1
+    assert access.export_head(cache_dir=cache) == sealed != result.head
+
+
+def test_a_re_seal_clears_the_note_when_there_is_no_row_to_seal(cache: Path) -> None:
+    _noted_torn(cache)
+    assert verify_chain(cache_dir=cache).torn
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert not audit_mod._head_torn("main", cache)
+    assert not verify_chain(cache_dir=cache).torn
+
+
+def test_a_stray_line_in_a_closed_segment_is_not_read_as_one_in_the_active_file(
+    cache: Path,
+) -> None:
+    for _ in range(3):
+        _row(cache)
+    log, _ = _close(cache)
+    _, segment = log.closed()[0]
+    segment.path.write_bytes(segment.path.read_bytes() + b"garbage\n")
+    _row(cache)
+    status = log_status(cache_dir=cache)
+    assert not status.torn and not status.refuses
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and not result.torn
