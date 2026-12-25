@@ -152,20 +152,24 @@ def _hold(
     )
 
 
-def test_exit_75_with_nothing_takeable_does_not_stamp(
+def test_exit_75_with_nothing_takeable_stamps_and_still_polls(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     root, cache = _root(tmp_path)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "batch-cache"))
-    _hold(root, "stuck", 3, monkeypatch)
+    monkeypatch.setenv("ATHENAEUM_BATCH_MODE", "1")
+    _hold(root, "leased", 3, monkeypatch)
     monkeypatch.setattr(librarian, "run", _fake_run(root, 75, 0))
 
     rc, _payload = _tick(root, cache, capsys)
 
     assert rc == 75
-    assert not (cache / _STAMP).exists()
+    assert (cache / _STAMP).exists()
+    # The batch holding the files still triggers the run that collects it.
+    _rc, payload = _tick(root, cache, capsys)
+    assert payload["trigger"] == "batch-poll"
 
 
 @pytest.mark.parametrize("how", ["stuck", "backoff", "leased", "refused", "orphaned"])

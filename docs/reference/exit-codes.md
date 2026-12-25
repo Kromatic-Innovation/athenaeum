@@ -286,9 +286,9 @@ Files waiting after a batch request error are counted as
 `request_error_waiting`; one set aside is reported as stuck instead. A tick
 with no other trigger fires (`retry-due`) once such a wait ends.
 
-A triggered `ingest` tick that exits `75` advances the trigger stamp only if it
-compiled something. A tick of any exit code that compiled nothing while files
-it could take now are waiting does not advance it.
+A triggered `ingest` tick that exits `0` or `75` advances the trigger stamp if
+it compiled something or no file is left that a tick could take now. A tick
+that compiled nothing while such files wait does not advance it.
 With no other trigger firing, a batch due for a poll fires the tick
 (`batch-poll`); it only polls and collects, and leaves the stamp alone. New
 files wait for a trigger of their own. A run that skipped a poll because the batch is backing off does not
