@@ -6394,7 +6394,7 @@ def create_server(
 
         from athenaeum.calibration import calibration_summary as _summary
 
-        return _summary(wiki_path)
+        return _summary(_wiki_store_arg, location=_wiki_location)
 
     @_register_tool(annotations=_ADJUDICATION_TOOL_ANNOTATIONS)
     def review_audit_item(

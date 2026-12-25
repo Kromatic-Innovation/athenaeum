@@ -236,6 +236,7 @@ wb05-mcp-memory,tests/test_cache_dir_resolver.py
 wb27-cli-ledgers,tests/test_calibration.py
 wb27-cli-ledgers,tests/test_calibration_cli.py
 wb27-cli-ledgers,tests/test_calibration_default_acceptance_source.py
+wb27-cli-ledgers,tests/test_calibration_summary_mcp.py
 wx-shared,tests/test_changelog_contract.py
 wx-shared,tests/test_check_doc_links.py
 wx-shared,tests/test_chromadb_embedded_only.py
