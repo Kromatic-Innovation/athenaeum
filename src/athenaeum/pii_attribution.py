@@ -94,7 +94,9 @@ import os
 import re
 import uuid
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -872,6 +874,74 @@ def _person_name_forms(name: str) -> frozenset[str]:
     return frozenset({spaced, collapsed_full, flast, first_dot_last, first_last})
 
 
+#: ``path -> ((stat, secret), (value keys, name forms))``. Holds keyed hashes
+#: and name forms, never a value read off a page.
+PageScans = dict[Path, tuple[tuple[object, ...], "tuple[tuple[str, ...], tuple[str, ...]]"]]
+
+_PAGE_SCANS: "ContextVar[PageScans | None]" = ContextVar(
+    "athenaeum_attribution_page_scans", default=None
+)
+
+
+@contextmanager
+def reusing_page_scans(memo: PageScans) -> Iterator[None]:
+    """Let a context built inside the block re-read only changed pages.
+
+    For a pass that rebuilds its context after its own writes
+    (athenaeum#4197). *memo* is filled and kept by the caller.
+    """
+    token = _PAGE_SCANS.set(memo)
+    try:
+        yield
+    finally:
+        _PAGE_SCANS.reset(token)
+
+
+def _page_scan(
+    path: Path, value_key_secret: bytes, memo: PageScans | None
+) -> "tuple[tuple[str, ...], tuple[str, ...]] | None":
+    """What one page adds to the C1 and C2/C3 indexes; ``None`` if unreadable."""
+    stamp: tuple[object, ...] | None = None
+    if memo is not None:
+        seen = local.probe(path)
+        if seen.exists:
+            stamp = (seen.mtime_ns, seen.ctime_ns, seen.size, seen.ino, value_key_secret)
+            prior = memo.get(path)
+            if prior is not None and prior[0] == stamp:
+                return prior[1]
+    try:
+        text = _read_text_at(path)
+    except (*_READ_ERRORS, UnicodeDecodeError):
+        return None
+    if text is None:
+        return None
+    meta, body = parse_frontmatter(text)
+
+    # C1: every email/phone-shaped token in the page BODY (never
+    # frontmatter — a page's own declared contact fields are not an
+    # "inline elsewhere" leak).
+    value_keys = tuple(
+        _hmac_value_key(value_key_secret, pii.normalize_identifier(token))
+        for token in pii.find_inline_emails(body) + pii.find_inline_phones(body)
+    )
+
+    # C2/C3: person-name forms, person pages only.
+    name_forms: list[str] = []
+    if resolve_page_type(meta) == "person":
+        name_raw = meta.get("name") if isinstance(meta, dict) else None
+        display_names = [str(name_raw)] if name_raw else []
+        aliases_raw = meta.get("aliases") if isinstance(meta, dict) else None
+        if isinstance(aliases_raw, list):
+            display_names.extend(str(a) for a in aliases_raw if a)
+        for display_name in display_names:
+            name_forms.extend(_person_name_forms(display_name))
+
+    found = (value_keys, tuple(name_forms))
+    if memo is not None and stamp is not None:
+        memo[path] = (stamp, found)
+    return found
+
+
 def _build_child_c_indexes(
     entity_index: EntityIndex | None,
     value_key_secret: bytes,
@@ -906,35 +976,19 @@ def _build_child_c_indexes(
     if entity_index is None:
         return {}, {}
 
+    memo = _PAGE_SCANS.get()
     for uid, path in entity_index._by_uid.items():
-        try:
-            text = _read_text_at(path)
-        except (*_READ_ERRORS, UnicodeDecodeError):
+        found = _page_scan(path, value_key_secret, memo)
+        if found is None:
             continue
-        if text is None:
-            continue
-        meta, body = parse_frontmatter(text)
-
-        # C1: every email/phone-shaped token in the page BODY (never
-        # frontmatter — a page's own declared contact fields are not an
-        # "inline elsewhere" leak).
-        for token in pii.find_inline_emails(body) + pii.find_inline_phones(body):
-            key = _hmac_value_key(value_key_secret, pii.normalize_identifier(token))
+        value_keys, name_forms = found
+        for key in value_keys:
             holders = inline_index.setdefault(key, [])
             if uid not in holders:
                 holders.append(uid)
 
-        # C2/C3: person-name forms, person pages only.
-        if resolve_page_type(meta) != "person":
-            continue
-        name_raw = meta.get("name") if isinstance(meta, dict) else None
-        display_names = [str(name_raw)] if name_raw else []
-        aliases_raw = meta.get("aliases") if isinstance(meta, dict) else None
-        if isinstance(aliases_raw, list):
-            display_names.extend(str(a) for a in aliases_raw if a)
-        for display_name in display_names:
-            for form in _person_name_forms(display_name):
-                name_index.setdefault(form, set()).add(uid)
+        for form in name_forms:
+            name_index.setdefault(form, set()).add(uid)
 
     frozen_inline = {key: tuple(uids) for key, uids in inline_index.items()}
     frozen_names = {form: frozenset(uids) for form, uids in name_index.items()}

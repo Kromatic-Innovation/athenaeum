@@ -75,7 +75,9 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
+    from athenaeum.entity_index_cache import PageMemo
     from athenaeum.models import EntityIndex, TokenUsage
+    from athenaeum.pii_attribution import PageScans
     from athenaeum.provider import LLMBackend
 
 from athenaeum import storage
@@ -2043,6 +2045,9 @@ class _CorrectionPass:
         self._config: "dict | None" = None
         self._content: Any = None
         self._registry: "dict[str, Any] | None" = None
+        # athenaeum#4197: what a rebuild does not have to read again.
+        self._page_records: "PageMemo" = {}
+        self._page_scans: "PageScans" = {}
         self.filename_only = False
         self.invalidate()
 
@@ -2080,11 +2085,15 @@ class _CorrectionPass:
         return self._registry
 
     def index(self) -> "EntityIndex":
-        from athenaeum.storage import load_entity_index
+        from athenaeum.entity_index_cache import load_reusing
 
         if self._index is None:
-            self._index = load_entity_index(
-                self._store, reader=self._content, location=self._location
+            assert self._store is not None
+            self._index = load_reusing(
+                self._store,
+                self._page_records,
+                reader=self._content,
+                location=self._location,
             )
         return self._index
 
@@ -2093,12 +2102,13 @@ class _CorrectionPass:
 
         if self._context is None:
             assert self._store is not None
-            self._context = pii_attribution.build_attribution_context(
-                self._store,
-                self._config,
-                excluded_index=self.surfaces.contacts(self._store, self._config),
-                entity_index=self.index(),
-            )
+            with pii_attribution.reusing_page_scans(self._page_scans):
+                self._context = pii_attribution.build_attribution_context(
+                    self._store,
+                    self._config,
+                    excluded_index=self.surfaces.contacts(self._store, self._config),
+                    entity_index=self.index(),
+                )
         return self._context
 
     def lookup(self, store: Any, uid: str, location: str | None) -> "EntityIndex | None":
@@ -2805,9 +2815,11 @@ def ingest_answers(
                 )
             else:
                 fold_outcome = fold_applier(pq)
-                # Whatever the outcome: a refusal or an error can follow a
-                # partial write (athenaeum#4184).
-                shared.invalidate()
+                # athenaeum#4197: a refusal or an error can follow a partial
+                # write, so the applier says whether it wrote; one that does
+                # not say is taken to have.
+                if getattr(fold_outcome, "wrote", True):
+                    shared.invalidate()
             if fold_outcome[0] == "held":
                 will_hold = True
 

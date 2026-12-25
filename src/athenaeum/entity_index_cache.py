@@ -235,7 +235,47 @@ def load_with_stats(
     cache_was_valid = cached is not None
     old = cached or {}
 
-    fresh: dict[str, tuple[_Stamp, PageIndexRecord | None]] = {}
+    fresh, ordered, reparsed = _records_reusing(locator, old, reader)
+    removed = len(set(old) - set(fresh))
+    wrote = False
+    if not cache_was_valid or reparsed or removed:
+        wrote = _write_cache(cache_dir, wiki_root, fresh)
+
+    index = EntityIndex.from_page_records(store, ordered, locator, location=location)
+    return index, LoadStats(
+        pages=len(fresh),
+        reparsed=reparsed,
+        removed=removed,
+        cache_was_valid=cache_was_valid,
+        wrote=wrote,
+    )
+
+
+#: ``page key -> (stat stamp, record)``: what a caller keeps between loads.
+PageMemo = dict[str, tuple[_Stamp, "PageIndexRecord | None"]]
+
+
+def load_reusing(
+    store: WikiStore, memo: PageMemo, *, reader: ContentReader, location: str | None = None
+) -> EntityIndex:
+    """:func:`load_with_stats` against records the caller holds in memory.
+
+    *memo* is updated in place, so the next call re-reads only the pages whose
+    file changed since this one. For a pass that rebuilds its index after its
+    own writes (athenaeum#4197). Covers the wiki only.
+    """
+    locator = PageLocator(store.directory("wiki", location=location), reader=reader)
+    fresh, ordered, _reparsed = _records_reusing(locator, memo, reader)
+    memo.clear()
+    memo.update(fresh)
+    return EntityIndex.from_page_records(store, ordered, locator, location=location)
+
+
+def _records_reusing(
+    locator: PageLocator, old: PageMemo, reader: ContentReader
+) -> tuple[PageMemo, list[tuple[Path, PageIndexRecord]], int]:
+    """Every page *locator* visits, reading only those whose stamp changed."""
+    fresh: PageMemo = {}
     ordered: list[tuple[Path, PageIndexRecord]] = []
     reparsed = 0
     for key, fpath in locator.iter_pages():
@@ -262,19 +302,7 @@ def load_with_stats(
         if record is not None:
             ordered.append((fpath, record))
 
-    removed = len(set(old) - set(fresh))
-    wrote = False
-    if not cache_was_valid or reparsed or removed:
-        wrote = _write_cache(cache_dir, wiki_root, fresh)
-
-    index = EntityIndex.from_page_records(store, ordered, locator, location=location)
-    return index, LoadStats(
-        pages=len(fresh),
-        reparsed=reparsed,
-        removed=removed,
-        cache_was_valid=cache_was_valid,
-        wrote=wrote,
-    )
+    return fresh, ordered, reparsed
 
 
 def load_entity_index(

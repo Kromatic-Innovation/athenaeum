@@ -182,6 +182,17 @@ class _FoldPageLookup:
         return self._names.get(page_id)
 
 
+class _FoldResult(tuple):
+    """``(outcome, detail)``, plus whether a wiki page changed (athenaeum#4197)."""
+
+    wrote: bool
+
+    def __new__(cls, outcome: str, detail: str, *, wrote: bool) -> "_FoldResult":
+        result = super().__new__(cls, (outcome, detail))
+        result.wrote = wrote
+        return result
+
+
 def _resolve_fold_question(
     pq: "PendingQuestion",
     store: storage.StorageFacade | None = None,
@@ -325,6 +336,16 @@ def _resolve_fold_question(
         log.exception("fold question %s: unusable store argument", pq.id)
         return "held", f"unexpected error resolving fold question: {exc}"
 
+    # athenaeum#4197: the versions of the pair's pages before the merge path
+    # ran, which is the only step here that writes a page.
+    pair_names: list[str] = []
+    before: list[str | None] = []
+
+    def _versions() -> list[str | None]:
+        pages_view = storage.dir_view(wiki_dir).pages
+        found = [pages_view.meta(name) for name in pair_names]
+        return [None if meta is None else meta.version for meta in found]
+
     def _attempt() -> tuple[str, str]:
         # "approve"/"accept"/"yes"/... -> "ratify"; "reject"/"decline"/... ->
         # "reject"; anything else (including empty) -> None. Same closed
@@ -459,6 +480,8 @@ def _resolve_fold_question(
         decision: Literal["approve", "reject"] = (
             "approve" if answer_token == "ratify" else "reject"
         )
+        pair_names[:] = [n for n in names if n is not None]
+        before[:] = _versions()
         result = resolve_merge(
             merges_path,
             merge_id,
@@ -517,8 +540,15 @@ def _resolve_fold_question(
             return "rejected", f"merge {merge_id} recorded; no pages changed"
         return "folded", f"folded into {canonical_path.name} (merge {merge_id})"
 
+    def _wrote() -> bool:
+        try:
+            return bool(pair_names) and _versions() != before
+        except Exception:  # noqa: BLE001 - unknown is taken as written
+            return True
+
     try:
-        return _attempt()
+        outcome, detail = _attempt()
+        return _FoldResult(outcome, detail, wrote=_wrote())
     except Exception as exc:  # mirrors _writeback_source's own "never
         # raises" contract (issue athenaeum#2518 review finding,
         # MEDIUM): an unreadable/corrupt/vanished-mid-run page file (OSError,
@@ -528,7 +558,9 @@ def _resolve_fold_question(
         log.exception(
             "fold question %s: unexpected error resolving fold answer", pq.id
         )
-        return "held", f"unexpected error resolving fold question: {exc}"
+        return _FoldResult(
+            "held", f"unexpected error resolving fold question: {exc}", wrote=_wrote()
+        )
 
 
 #: Longest gap between two progress lines is this plus one poll.
