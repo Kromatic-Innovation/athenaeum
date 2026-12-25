@@ -1215,9 +1215,9 @@ class _Pages:
             return None
         descends = self._view._guarded(_everything, access)
         found: dict[str, tuple[int, int, int, int]] = {}
-        pending = [""]
-        while pending:
-            directory = pending.pop()
+        targets = [""]
+        while targets:
+            directory = targets.pop()
             try:
                 with os.scandir(os.path.join(self._view._root, directory)) as entries:
                     for entry in entries:
@@ -1228,7 +1228,7 @@ class _Pages:
                             return None
                         if entry.is_dir(follow_symlinks=False):
                             if descends(name):
-                                pending.append(name)
+                                targets.append(name)
                         elif _is_hidden_page(name) and entry.is_file(follow_symlinks=False):
                             try:
                                 st = entry.stat(follow_symlinks=False)
