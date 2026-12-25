@@ -4085,6 +4085,24 @@ def resolve_merge(
             "resolved_block": None,
         }
 
+    # A question acts only on files of its own store. Refused before any write.
+    for src in target_pm.sources:
+        named = Path(src).expanduser()
+        places = [named if named.is_absolute() else wiki_path / named, named]
+        if any(
+            _file_present(p) and not storage.question_may_act_on(store, p)
+            for p in places
+        ):
+            return {
+                "ok": False,
+                "error_code": "source_outside_store",
+                "message": (
+                    f"{src} is not a file of this store, and a question acts only "
+                    "on files of its own store. Nothing was written."
+                ),
+                "resolved_block": None,
+            }
+
     # athenaeum#2619: a merge (or attach) never crosses a surface. Refused before
     # any write, checkbox unflipped, as a named error code.
     if decision in ("approve", "attach-as-subpage"):

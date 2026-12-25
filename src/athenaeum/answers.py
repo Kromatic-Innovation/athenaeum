@@ -2948,6 +2948,17 @@ def ingest_answers(
     except Exception:  # noqa: BLE001 -- extra intake roots are best-effort; defaults suffice
         pass
 
+    # A question acts only on files of its own store: the knowledge root's, the
+    # answer store's, and the one that holds the pending file.
+    try:
+        wiki_res = storage.resolve_store_arg(pending_path.parent, "wiki_root")
+    except TypeError:
+        wiki_res = None
+    own_stores = [root_store, store] + ([wiki_res.store] if wiki_res else [])
+
+    def _may_act(path: Path) -> bool:
+        return any(storage.question_may_act_on(s, path, config=cfg) for s in own_stores)
+
     # athenaeum#3295: the checkbox answers are the recorded actor's, not the
     # librarian's; with no right to approve, none of them is applied.
     from athenaeum import access as _access
@@ -3118,7 +3129,18 @@ def ingest_answers(
         # resolved` (before this class existed) has existing_state "held"
         # and is re-applied here on its next run.
         reingest_outcome: tuple[str, str] | None = None
-        if writeback_class == "reingest" and existing_state != "waived":
+        foreign: str | None = None
+        acts_on_files = writeback_class in ("source", "reingest")
+        if acts_on_files and existing_state != "waived" and _answer_body(pq):
+            named = _resolve_source_files(_block_source_refs(pq), source_roots)
+            for path in named:
+                if not _may_act(path):
+                    foreign = (
+                        f"{path} is not a file of this store, and a question acts "
+                        "only on files of its own store; nothing was written"
+                    )
+                    break
+        if writeback_class == "reingest" and existing_state != "waived" and not foreign:
             reingest_outcome = _apply_reingest_answer(
                 pq,
                 store,
@@ -3135,7 +3157,9 @@ def ingest_answers(
                     pq.id,
                     reingest_outcome[1],
                 )
-        if writeback_class == "source" and existing_state != "waived":
+        if foreign is not None:
+            will_hold, dead_hold = True, foreign
+        elif writeback_class == "source" and existing_state != "waived":
             hold_body = _answer_body(pq)
             hold_refs = _block_source_refs(pq)
             if hold_body and not _resolve_source_files(hold_refs, source_roots):
@@ -3158,8 +3182,7 @@ def ingest_answers(
                 # The pending file's folder names the wiki: the store that holds it, and
                 # the location in it. A folder no store owns has no knowledge root of its
                 # own, so the run's knowledge root is used.
-                wiki_res = storage.resolve_store_arg(pending_path.parent, "wiki_root")
-                if wiki_res.store._detached is None:
+                if wiki_res is not None and wiki_res.store._detached is None:
                     field_correction_outcome = _apply_field_correction(
                         pq,
                         wiki_res.store,

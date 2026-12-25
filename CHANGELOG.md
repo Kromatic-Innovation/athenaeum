@@ -189,6 +189,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Fixed
 
 - The agent triage lane's default researcher now finds pages named `<uid>-<slug>.md`: pair ids are filename slugs, and it looked them up as uids, so it declined every such coordinate item (athenaeum#4155).
+- A question acts only on files of its own store: the wikis, raw roots, declared surfaces and intake roots. An answered question that names another file is held with that file in its reason, a merge that names one is refused (`source_outside_store`), and the re-resolve pass leaves such a question open.
 - `athenaeum repair --wiki-root <surface> --apply` writes to that surface; it used to rewrite the default `wiki/` (athenaeum#3919).
 - `athenaeum repair --wiki-root <folder>` no longer creates a stray `wiki/athenaeum.yaml` (athenaeum#3919).
 - A triage answer to a question with a closed answer set (a widen option, or a short-name notice answered with a page uid) is submitted without the appended `decided_by` text, which made the applier refuse or misread it (athenaeum#4155).

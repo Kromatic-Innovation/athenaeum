@@ -264,6 +264,7 @@ __all__ = [
     "dir_view",
     "facade_for",
     "location_of",
+    "question_may_act_on",
     "as_store",
     "as_ref",
     "Resolved",
@@ -518,6 +519,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     ),
     "facade_for": ("athenaeum.storage.facade", "facade_for"),
     "location_of": ("athenaeum.storage.facade", "location_of"),
+    "question_may_act_on": ("athenaeum.storage.facade", "question_may_act_on"),
     "as_ref": ("athenaeum.storage.facade", "as_ref"),
     # athenaeum#3940: the transitional store-argument seam.
     **dict.fromkeys(

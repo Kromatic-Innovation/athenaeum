@@ -9378,7 +9378,7 @@ def _reresolve_open_questions_impl(
     # recovered refs might use. Use the defaulted disk config so intake roots
     # resolve even when the caller's config omits ``recall.extra_intake_roots``.
     am_files = discover_auto_memory_files(
-        storage.as_store(knowledge_root),
+        own_store := storage.as_store(knowledge_root),
         config=disk_config,
         reader=content_reader_for(knowledge_root, disk_config),
     )
@@ -9485,6 +9485,24 @@ def _reresolve_open_questions_impl(
         passages = extract_passages(pq.description)
         refs = _member_refs_from_block(pq)
         members = _resolve_members_for_block(refs, am_by_ref)
+        named = [Path(r) for r in refs if Path(r).is_absolute()]
+        foreign = next(
+            (
+                p
+                for p in [*named, *(m.path for m in members)]
+                if local.probe(p).exists
+                and not storage.question_may_act_on(own_store, p, config=disk_config)
+            ),
+            None,
+        )
+        if foreign is not None:
+            log.warning(
+                "reresolve: entity=%s left open: %s is not a file of this store, and "
+                "a question acts only on files of its own store",
+                pq.entity,
+                foreign,
+            )
+            continue
         if len(passages) < 2 or len(members) < 2:
             log.info(
                 "reresolve: block for entity=%s not reconstructable "

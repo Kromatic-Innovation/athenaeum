@@ -1359,6 +1359,65 @@ def location_of(
     )
 
 
+def _own_roots(store: StorageFacade, config: dict[str, Any] | None) -> list[str]:
+    """Every folder *store* and its settings name as holding pages or intake."""
+    from athenaeum.config import resolve_extra_intake_roots
+    from athenaeum.storage.loading import load_config
+    from athenaeum.storage.routing import available_adapters
+
+    home = Path(store._knowledge_root)
+    default = store._locations[DEFAULT_ADAPTER_NAME]
+    # A detached store over one wiki/ or raw/ folder holds its names at its top.
+    whole = store._detached is None or default.layout is KNOWLEDGE_ROOT_LAYOUT
+    roots = [home / "wiki", home / "raw"] if whole else [home]
+    for name, loc in store._locations.items():
+        root = loc.root if loc.root is not None else loc.token
+        if name != DEFAULT_ADAPTER_NAME and root is not None:
+            roots.append(Path(root))
+    if whole:
+        if config is None:
+            config = store._config if store._config is not None else load_config(home)
+        roots += [
+            adapter.resolve_root(home)
+            for name, adapter in available_adapters(config).items()
+            if name != DEFAULT_ADAPTER_NAME
+        ]
+        roots += resolve_extra_intake_roots(home, config)
+        roots += [
+            Path(declared.target)
+            for declared in _intake_roots.intake_roots_in_use(
+                config, home, store._cache_dir
+            )
+        ]
+    # The store's own directory is not one of them: it also holds settings and history.
+    return [
+        os.fspath(root)
+        for root in roots
+        if not (whole and os.path.realpath(root) == os.path.realpath(home))
+    ]
+
+
+def question_may_act_on(
+    store: StorageFacade,
+    path: str | os.PathLike[str],
+    *,
+    config: dict[str, Any] | None = None,
+) -> bool:
+    """Whether a queued question may act on *path*: a question acts only on files
+    of its own store.
+
+    True when *path*, with symlinks followed, is under a wiki, a raw root, a declared
+    surface or an intake root of *store*. *config* is the store's settings; ``None``
+    uses the ones it was opened with, or reads them from its directory. A path that
+    cannot be resolved answers ``False``.
+    """
+    try:
+        found = _paths.names_within(os.fspath(path), _own_roots(store, config))
+    except (_paths.PathRefused, OSError):
+        return False
+    return any(names is not None for names in found)
+
+
 def _detached_facade(directory: Path, layout: Mapping[str, NamespaceLayout]) -> StorageFacade:
     """A store whose one location is *directory*, carrying *layout* (athenaeum#3940).
 
