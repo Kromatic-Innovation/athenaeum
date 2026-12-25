@@ -185,6 +185,7 @@ LEDGER_FREE_TEXT: Mapping[str, frozenset[str]] = {
     "_calibration.jsonl": _f("reason", "note"),
     "_auto_apply_proposals.jsonl": _f("note"),
     "_decision_presentations.jsonl": _f("presentation"),
+    "_triage_recommendations.jsonl": _f("value", "rationale", "evidence", "basis", "ref"),
     "_decisions_queue.jsonl": _f(ALL),
     "_dimension_proposals.jsonl": _f(
         "separates", "example_pairs", "name", "reason", "applies_to", "backfill_plan"
@@ -1521,6 +1522,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="wiki/_decision_budget_shapes.jsonl",
         owners=(
             "decision_budget.py:DECISION_BUDGET_SHAPES_FILENAME",
+        ),
+    ),
+    ArtifactDeclaration(
+        name="triage-recommendations-ledger",
+        persistence_class="operational",
+        operational_scope="store-durable",
+        location="wiki root",
+        source_ref="triage_recommendations.py RECOMMENDATIONS_FILENAME (athenaeum#4155)",
+        face="store",
+        namespace="ledgers",
+        anchor="knowledge-root",
+        path="wiki/_triage_recommendations.jsonl",
+        owners=(
+            "triage_recommendations.py:RECOMMENDATIONS_FILENAME",
         ),
     ),
     ArtifactDeclaration(

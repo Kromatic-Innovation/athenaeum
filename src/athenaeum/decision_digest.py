@@ -18,6 +18,9 @@ What it is and is not:
   counted in ``held_total`` and never offered. Items no applier can take
   (``retraction``, ``quarantine``, ...) are counted in ``pending_total`` /
   ``by_type`` and ``unanswerable_total`` and never offered.
+* **Items that still need thought come first.** An item with no triage
+  recommendation, or a low-confidence one, ranks ahead of one with a medium or
+  high one, whatever their priority scores (athenaeum#4155).
 * **Caps limit what is offered, never what may be answered.** Per-type caps
   come from ``decisions.surface_caps`` (see
   :func:`athenaeum.config.resolve_decisions_surface_caps`). Nothing in this
@@ -74,6 +77,7 @@ from athenaeum.decision_framing import (
 )
 from athenaeum.decision_presentations import load_presentations, stored_presentation
 from athenaeum.decisions import age_days, collect_unframed_decisions
+from athenaeum.triage_recommendations import CONFIDENCE_HIGH, CONFIDENCE_MEDIUM
 
 log = logging.getLogger(__name__)
 
@@ -187,20 +191,26 @@ def queue_digest(
         for t, cap in sorted(caps.items())
     }
 
-    ranked: list[tuple[float, str, str, dict[str, Any], dict[str, Any]]] = []
+    ranked: list[tuple[bool, float, str, str, dict[str, Any], dict[str, Any]]] = []
     for item in pending:
         dtype = str(item.get("type") or "")
         if answerable_as(dtype) is None:
             continue
         prio = priority_for(item, routing=routing_for(dtype), today=today)
         created = str(item.get("created_at") or "")
-        ranked.append((-prio["score"], created, str(item.get("id")), item, prio))
-    ranked.sort(key=lambda r: r[:3])
+        presentation = stored_presentation(stored, item.get("id"), state_digest_for(item))
+        recommendation = (presentation or {}).get("recommendation")
+        confident = isinstance(recommendation, dict) and recommendation.get("confidence") in (
+            CONFIDENCE_HIGH,
+            CONFIDENCE_MEDIUM,
+        )
+        ranked.append((confident, -prio["score"], created, str(item.get("id")), item, prio))
+    ranked.sort(key=lambda r: r[:4])
 
     remaining = {t: v["remaining"] for t, v in per_type_daily.items()}
     actionable: list[dict[str, Any]] = []
     digest_basis: list[list[str]] = []
-    for _neg, _created, _iid, item, prio in ranked:
+    for _confident, _neg, _created, _iid, item, prio in ranked:
         if len(actionable) >= batch_size:
             break
         dtype = str(item.get("type") or "")
