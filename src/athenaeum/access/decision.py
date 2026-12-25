@@ -96,6 +96,7 @@ __all__ = [
     "Decision",
     "allowed_providers",
     "decide",
+    "names_operator",
 ]
 
 #: The advisory a decision carries when a host condition exists but the channel
@@ -251,9 +252,24 @@ def _grantees(
         out.add("everyone")
     if is_owner:
         out.add("owner")
-    if principal_id and policy.operator and principal_id == policy.operator:
+    if policy.operator and names_operator(principal_id, policy.operator):
         out.add("operator")
     return frozenset(out)
+
+
+def names_operator(principal_id: str | None, operator: str) -> bool:
+    """Whether *operator*, as a policy spells it, names the principal *principal_id*.
+
+    A policy may write its operator as a grant names a principal (``person:me``,
+    ``service:bot``) or as the principals file lists it (``me``). Both name the
+    same registry principal, so a bare spelling matches that id under either
+    kind. Registry ids are unique across people and services.
+    """
+    if not principal_id:
+        return False
+    if principal_id == operator:
+        return True
+    return ":" not in operator and principal_id in (f"person:{operator}", f"service:{operator}")
 
 
 def _held(

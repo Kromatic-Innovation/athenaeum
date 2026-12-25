@@ -197,17 +197,20 @@ class CheckRow:
     after: int
     widened: tuple[str, ...]
     narrowed: tuple[str, ...]
+    #: The policy grants to this subject by a name no caller resolves to, so the
+    #: grant would never be honoured (checked only when a registry is given).
+    unmatched: bool = False
 
 
 @dataclass(frozen=True)
 class CheckResult:
-    """The outcome of :func:`check_read_sets`: ``ok`` means no row widened."""
+    """The outcome of :func:`check_read_sets`: ``ok`` means no row widened or is unmatched."""
 
     rows: tuple[CheckRow, ...]
 
     @property
     def ok(self) -> bool:
-        return all(not row.widened for row in self.rows)
+        return all(not row.widened and not row.unmatched for row in self.rows)
 
 
 @dataclass(frozen=True)
@@ -264,7 +267,14 @@ class MigrationPlan:
         if self.nothing_to_do:
             return (
                 "nothing to migrate: no audience, allow-list, client list or store "
-                "declaration is set, so the install behaves as before. Nothing was changed.\n"
+                "declaration is set in athenaeum.yaml, so the install behaves as before. "
+                "Nothing was changed.\n"
+                "A pin or an allow-list passed only as `athenaeum serve` flags or "
+                "environment variables (in a service unit, for example) is not in the "
+                "file and cannot be seen from here. If `athenaeum serve` sent you here "
+                "and this is one owner serving their own remote identity, write the "
+                "policy by hand: see 'Single owner, one remote identity' in "
+                "docs/guides/access-migration.md.\n"
             )
         lines = ["access migrate plan", ""]
         lines.append(f"audience-using install: {'yes' if self.audience_using else 'no'}")
@@ -302,6 +312,14 @@ class MigrationPlan:
         verdict = "PASS: nothing becomes readable that was not before."
         if not self.check.ok:
             verdict = "FAIL: --apply is refused; some page would become readable."
+        unmatched = [row.subject for row in self.check.rows if row.unmatched]
+        if unmatched:
+            verdict = (
+                "FAIL: --apply is refused; the policy grants to "
+                + ", ".join(unmatched)
+                + ", a name no caller in the principals registry resolves to, so the "
+                "grant would never be honoured."
+            )
         lines.append(verdict)
         return "\n".join(lines) + "\n"
 
@@ -447,7 +465,7 @@ class _Directory:
             PrincipalKind.SERVICE.value,
         ):
             return None
-        return f"{principal.kind}:{principal.id}"
+        return principal.grant_id
 
 
 def _load_directory(config: dict[str, Any] | None, store: storage.StorageFacade) -> _Directory:
@@ -635,8 +653,16 @@ def check_read_sets(
     pages: Iterable[PageInfo],
     layout: Mapping[str, str],
     subjects: Iterable[Subject],
+    registry: PrincipalRegistry | None = None,
 ) -> CheckResult:
     """Prove the policy reads nothing that was not readable before, for every subject.
+
+    With *registry*, a ``person:`` or ``service:`` subject is evaluated as the
+    principal id a live caller linked to it resolves to
+    (:attr:`~athenaeum.access.principals.Principal.grant_id`, the spelling the
+    authorizer uses), not as its label. A subject the policy grants to under a
+    name no registry principal resolves to is ``unmatched`` and fails the check:
+    the after set would be reported for a grant nobody could ever use.
 
     *layout* maps a page key to the location it sits on under the policy. For each
     subject the old rule (``Subject.before``) gives the before set and
@@ -658,17 +684,25 @@ def check_read_sets(
         for host_id, block in sorted(policy.hosts.items())
     ] or [(None, None)]
     rows: list[CheckRow] = []
+    live_ids = (
+        {principal.grant_id for principal in registry.principals} if registry is not None else None
+    )
+    granted_to = {grant.to for grant in policy.grants}
     for subject in subjects:
         kind = PrincipalKind.PERSON
         before = {p.key for p in page_list if subject.before(p)}
         after: set[str] = set()
+        named = subject.label.startswith(("person:", "service:"))
+        # The id a live caller resolves to, or none when the registry has no such principal.
+        resolves = not named or live_ids is None or subject.label in live_ids
+        unmatched = not resolves and subject.label in granted_to
         for host, client_type in [(None, None)] if subject.is_owner else host_ids:
             ctx = AccessContext(
                 policy=policy,
-                principal_id=None if subject.is_owner else subject.label,
+                principal_id=None if subject.is_owner or not resolves else subject.label,
                 kind=PrincipalKind.SERVICE if subject.label.startswith("service:") else kind,
-                known=True,
-                active=True,
+                known=resolves,
+                active=resolves,
                 groups=tuple(subject.groups),
                 is_owner=subject.is_owner,
                 channel=Channel.HTTP if not subject.is_owner else Channel.CLI,
@@ -688,6 +722,7 @@ def check_read_sets(
                 after=len(after),
                 widened=tuple(sorted(after - before)),
                 narrowed=tuple(sorted(before - after)),
+                unmatched=unmatched,
             )
         )
     return CheckResult(tuple(rows))
@@ -1102,7 +1137,7 @@ def plan_migration(config: dict[str, Any] | None, store: storage.StorageFacade) 
     block["grants"] = grants
     # round-trip through YAML, as the config loader will read it
     block = yaml.safe_load(yaml.safe_dump(block, sort_keys=False))
-    check = check_read_sets(block, pages, layout, subjects)
+    check = check_read_sets(block, pages, layout, subjects, directory.registry)
     return MigrationPlan(
         nothing_to_do=False,
         audience_using=audience_using,

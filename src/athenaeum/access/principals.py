@@ -17,6 +17,7 @@ Format (version 2):
         identities:
           - {iss: https://idp.example.org, sub: u-1}
           - {ldap: {base: "dc=example,dc=org", uid: ada}, valid_from: 2026-03-01}
+          - {iss: https://old-idp.example.org, sub: u-9, revoked_at: 2026-05-01}
     services:
       - id: release-bot
         label: Release bot
@@ -278,6 +279,17 @@ class Principal:
     kind: str
     owner: str | None = None
     asserter_type: str | None = None
+
+    @property
+    def grant_id(self) -> str:
+        """The id a grant and the policy's ``operator`` name this principal by.
+
+        The registry file lists a bare id (``ada``); the policy grammar names the
+        same principal ``person:ada`` or ``service:ada``. An id that already
+        carries a prefix is kept as it is. A caller is resolved to this spelling,
+        and the migration writes it, so the two cannot differ.
+        """
+        return self.id if ":" in self.id else f"{self.kind}:{self.id}"
 
 
 @dataclass(frozen=True)
@@ -549,9 +561,13 @@ def parse_principals(text: str) -> PrincipalRegistry:
         for j, ident in enumerate(raw_ids):
             iwhere = f"{where}.identities[{j}]"
             key = _identity_key(ident, where=iwhere)
-            links.append(
-                Link(key, pid, _parse_time(ident.get("valid_from"), "valid_from", where=iwhere))
-            )
+            valid_from = _parse_time(ident.get("valid_from"), "valid_from", where=iwhere)
+            # An identity can be ended in place, as an installation can: from
+            # ``revoked_at`` on it resolves to nobody.
+            revoked_at = _parse_time(ident.get("revoked_at"), "revoked_at", where=iwhere)
+            if revoked_at is not None and valid_from is not None and revoked_at <= valid_from:
+                raise PrincipalsError(f"principals: {iwhere} revoked_at must be after valid_from")
+            links.append(Link(key, pid, valid_from, revoked_at))
 
     for idx, entry in enumerate(_entries(raw, "people")):
         add(entry, PrincipalKind.PERSON.value, f"people[{idx}]", None)

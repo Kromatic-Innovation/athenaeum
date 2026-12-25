@@ -793,7 +793,10 @@ def _authorizer(tmp_path: Path, cache: Path, *, multi: bool) -> authz.AccessAuth
                     "main": {"location": DEFAULT_ADAPTER_NAME, "scope": "shared"}
                 },
                 "roles": {"all": ["read", "compile"]},
-                "grants": [{"to": "owner", "role": "all", "on": "main"}],
+                "grants": [
+                    {"to": "owner", "role": "all", "on": "main"},
+                    {"to": "anyone", "rights": ["read"], "on": "main"},
+                ],
             }
         }
     return authz.authorizer(config, root, cache_dir=cache)
@@ -824,12 +827,15 @@ def test_allow_and_deny_are_unchanged_and_the_row_is_on_disk(
         gate.check(caller, "put", DEFAULT_ADAPTER_NAME)
     rows = len(_rows(cache))
     unsealed = gate.check(caller, "put", DEFAULT_ADAPTER_NAME)
-    # develop: a single-user install allows, a multi-user install denies
-    assert unsealed.allowed is not multi
-    if multi:
-        assert unsealed.reason == "audit-unwritable"
+    # develop: a single-user install allows, and so does a policy's local owner;
+    # the row says what the caller was told
+    assert unsealed.allowed
     assert len(_rows(cache)) == rows + 1
-    assert _rows(cache)[-1]["outcome"] == ("denied" if multi else "granted")
+    assert _rows(cache)[-1]["outcome"] == "granted"
+    if multi:  # anyone else under a policy is refused, and the row says so
+        other = gate.check(RequestContext.system("serve"), "read", DEFAULT_ADAPTER_NAME)
+        assert not other.allowed and other.reason == "audit-unwritable"
+        assert _rows(cache)[-1]["outcome"] == "denied"
 
 
 def test_many_unsealed_decisions_warn_once(

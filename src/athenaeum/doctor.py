@@ -1458,6 +1458,240 @@ def check_interval_schedule_state(
     )
 
 
+#: A unit file larger than this is not a unit `doctor` reads.
+_UNIT_MAX_BYTES = 256 * 1024
+
+_FLAG_NAME = re.compile(r"--[A-Za-z0-9][A-Za-z0-9-]{0,47}")
+_UNIT_NAME_UNSAFE = re.compile(r"[^A-Za-z0-9._@+-]")
+
+
+def _unit_label(name: str) -> str:
+    """*name* as it is printed: anything but plain file-name characters becomes ``?``."""
+    return _UNIT_NAME_UNSAFE.sub("?", name)[:80]
+
+
+def _unit_command(kind: str, data: bytes) -> list[str] | None:
+    """The command a unit file starts, as an argument list.
+
+    Empty when the unit names no command; ``None`` when the file cannot be read
+    as a unit (not a plist, or an ``ExecStart`` whose quotes do not balance).
+    """
+    import plistlib
+    import shlex
+
+    if kind == "service_units_launchd":
+        try:
+            loaded = plistlib.loads(data)
+        except Exception:  # noqa: BLE001 - whatever plistlib raises, the file is not a plist
+            return None
+        args = loaded.get("ProgramArguments") if isinstance(loaded, dict) else None
+        return [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
+    for line in data.decode("utf-8", errors="replace").splitlines():
+        if line.strip().startswith("ExecStart="):
+            try:
+                return shlex.split(line.strip()[len("ExecStart=") :].lstrip("-@:+!"))
+            except ValueError:
+                return None
+    return []
+
+
+def _athenaeum_arguments(command: list[str]) -> list[str] | None:
+    """The arguments *command* passes to athenaeum, or ``None`` when it starts something else.
+
+    Only a unit whose own program is the ``athenaeum`` executable, or a Python
+    interpreter run as ``-m athenaeum``, is recognised. A unit that reaches
+    athenaeum through a shell or a wrapper script is not judged.
+    """
+    if not command:
+        return None
+    program = command[0].rpartition("/")[2]
+    if program == "athenaeum":
+        return command[1:]
+    if program.startswith("python") and command[1:3] == ["-m", "athenaeum"]:
+        return command[3:]
+    return None
+
+
+def _unaccepted_flags(arguments: list[str], parser: Any) -> list[str]:
+    """The flag names in *arguments* that *parser* (the whole command line) does not accept.
+
+    Only a flag's name is ever returned, never a value: the text after ``=`` is
+    dropped, and the argument that follows a flag is skipped, because it may be
+    that flag's value even when it starts with ``--``. A name that is not
+    plainly a flag name is returned as ``(an option)``.
+    """
+    import argparse
+
+    options: dict[str, Any] = dict(parser._option_string_actions)
+    for token in arguments:
+        if token.startswith("-"):
+            continue
+        choices = next(
+            (
+                action.choices
+                for action in parser._actions
+                if isinstance(action, argparse._SubParsersAction)
+            ),
+            None,
+        )
+        if not choices or token not in choices:
+            break
+        parser = choices[token]
+        options.update(parser._option_string_actions)
+    unknown: list[str] = []
+    skip = False
+    for token in arguments:
+        if skip:
+            skip = False
+            continue
+        if token == "--":
+            break
+        if not token.startswith("--"):
+            continue
+        flag, has_value, _ = token.partition("=")
+        # argparse also takes an unambiguous prefix of a flag; never report one.
+        matches = [option for option in options if option.startswith(flag)]
+        if matches:
+            action = options.get(flag) or options[matches[0]]
+            # Its value, when it takes one, is the next argument: never a flag to judge.
+            skip = not has_value and getattr(action, "nargs", None) != 0
+            continue
+        skip = not has_value
+        shown = flag if _FLAG_NAME.fullmatch(flag) else "(an option)"
+        if shown not in unknown:
+            unknown.append(shown)
+    return unknown
+
+
+def check_service_unit_flags(
+    *, home: Path | None = None, cli_parser: Callable[[], Any] | None = None
+) -> CheckResult:
+    """FAIL when a service unit starts athenaeum with a flag the command line no longer takes.
+
+    Such a unit exits as soon as its service manager starts it, and is started
+    again, for as long as nobody looks at its log. The units read are the
+    launchd agents and systemd user units in the user's own directories whose
+    program is athenaeum itself (:func:`_athenaeum_arguments`). Nothing is
+    written. A unit that is a symbolic link, is larger than
+    :data:`_UNIT_MAX_BYTES` or cannot be parsed is not judged and is listed as
+    not read (a warning). Only flag names are printed, never a value, and a
+    unit's file name is printed with unusual characters replaced.
+
+    *cli_parser* builds the whole command-line parser. The command line passes
+    its own builder; this module sits below it and cannot import it. Without
+    one nothing is judged, and the row says so.
+    """
+    if cli_parser is None:
+        return CheckResult(
+            name="service_unit_flags",
+            status="ok",
+            detail="not checked: no command-line parser was given to compare units against",
+        )
+    parser = cli_parser()
+    judged = 0
+    problems: list[str] = []
+    unread: list[str] = []
+    for kind, pattern in (
+        ("service_units_launchd", "*.plist"),
+        ("service_units_systemd", "*.service"),
+    ):
+        folder = local.host_dir(kind, home=home)
+        directory = folder.probe().resolved
+        for name in folder.list(pattern):
+            label = _unit_label(name)
+            if local.probe(directory / name).is_symlink:
+                unread.append(f"{label} (a symbolic link)")
+                continue
+            try:
+                data = folder.file(name).read(_UNIT_MAX_BYTES + 1)
+            except (OSError, local.KindError):
+                unread.append(f"{label} (unreadable)")
+                continue
+            if len(data) > _UNIT_MAX_BYTES:
+                unread.append(f"{label} (larger than {_UNIT_MAX_BYTES} bytes)")
+                continue
+            command = _unit_command(kind, data)
+            if command is None:
+                unread.append(f"{label} (not a readable unit)")
+                continue
+            arguments = _athenaeum_arguments(command)
+            if arguments is None:
+                continue
+            judged += 1
+            unknown = _unaccepted_flags(arguments, parser)
+            if unknown:
+                problems.append(f"{label} passes {', '.join(unknown)}")
+    not_read = f" Not read: {'; '.join(unread)}." if unread else ""
+    if problems:
+        return CheckResult(
+            name="service_unit_flags",
+            status="fail",
+            detail=(
+                "a service unit starts athenaeum with a flag this version does not "
+                "accept, so it exits every time it is started: "
+                + "; ".join(problems)
+                + ". Remove the flag from the unit and reload it; "
+                "docs/guides/upgrading.md lists what replaced each removed flag." + not_read
+            ),
+        )
+    return CheckResult(
+        name="service_unit_flags",
+        status="warn" if unread else "ok",
+        detail=f"{judged} unit(s) start athenaeum; none passes a flag it does not accept."
+        + not_read,
+    )
+
+
+def check_access_operator(store: StorageFacade, config: dict) -> CheckResult:
+    """Say who the ``access:`` policy's operator is, and whether a remote sign-in is the owner.
+
+    The policy's ``operator:`` may be written ``me`` or ``person:me``; both name
+    the registry principal ``me``. A caller the principals registry links to
+    that principal is the install's owner over HTTP too, and holds whatever
+    ``owner`` is granted. This row states that plainly, so nobody finds it out
+    from a grant taking effect.
+    """
+    from athenaeum import access
+
+    name = "access_operator"
+    try:
+        policy = access.load_policy(config)
+    except access.PolicyError as exc:
+        return CheckResult(name, "warn", f"the access: policy is invalid ({exc})")
+    if policy.is_single_owner:
+        return CheckResult(name, "ok", "no access: policy; the owner is the local account")
+    if not policy.operator:
+        return CheckResult(
+            name,
+            "ok",
+            "the policy names no operator: the owner is the local account only, and no "
+            "remote sign-in is the owner",
+        )
+    try:
+        registry = access.load_configured_principals(store, config)
+    except access.PrincipalsError as exc:
+        return CheckResult(name, "warn", f"the principals registry is invalid ({exc})")
+    found = next(
+        (p for p in registry.principals if access.names_operator(p.grant_id, policy.operator)),
+        None,
+    )
+    if found is None:
+        return CheckResult(
+            name,
+            "warn",
+            f"operator: {policy.operator} names no person or service in the principals "
+            "registry, so no remote sign-in is the owner",
+        )
+    links = len(registry.identity_keys(found.id))
+    return CheckResult(
+        name,
+        "ok",
+        f"operator: {policy.operator} is the registry {found.kind} {found.grant_id}, with "
+        f"{links} linked identity key(s). A caller signed in as one of them is the owner "
+        "over HTTP and holds what `owner` is granted there",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Orchestration + rendering.
 # ---------------------------------------------------------------------------
@@ -2201,6 +2435,7 @@ def run_checks(
     claude_config_dir: Path | None = None,
     fetch: FetchFn | None = None,
     home: Path | None = None,
+    cli_parser: Callable[[], Any] | None = None,
 ) -> list[CheckResult]:
     """Run every check and return the full list (issue athenaeum#2298 AC1-AC3).
 
@@ -2239,6 +2474,8 @@ def run_checks(
         check_last_compile(resolved_cache_dir),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
+        check_service_unit_flags(home=home, cli_parser=cli_parser),
+        check_access_operator(store, config),
         check_page_relations(store),
         check_merge_rejected_with_targets(store),
         check_removed_config_keys(config),

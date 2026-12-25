@@ -873,6 +873,33 @@ def _required_store(store: object, function: str) -> storage.StorageFacade:
     )
 
 
+#: The whole answer a remote caller gets for anything it may not do.
+REMOTE_NOT_PERMITTED = "athenaeum: not-permitted"
+
+
+def read_refused_message(reason: str, *, local: bool) -> str:
+    """What a caller refused the read of a whole store is told, instead of "no results".
+
+    A caller on this machine (the command line, a local stdio server) is told
+    the reason and what to do about it. A remote caller is told only
+    ``not-permitted``: the same answer an unknown store gets, so the reply
+    cannot be used to find out what exists.
+    """
+    if not local:
+        return REMOTE_NOT_PERMITTED
+    if reason == "audit-unwritable":
+        hint = (
+            "the access decision log cannot be written, and this read needs its "
+            "row. Run `athenaeum access log verify`"
+        )
+    else:
+        hint = (
+            "the access: block of athenaeum.yaml does not let this caller read the "
+            "store. Check its grants"
+        )
+    return f"athenaeum: the read was refused ({reason}): {hint}."
+
+
 def recall_search(
     store: storage.StorageFacade,
     query: str,
@@ -4167,9 +4194,48 @@ def create_server(
     # A ``types.md`` or corpus edit still takes effect on the NEXT server start
     # (unchanged from athenaeum#964; nothing here precludes wiring
     # `notifications/tools/list_changed` later for a live refresh).
-    _declared_class_names = sorted(
-        declared_entity_classes(_wiki_store_arg, location=_wiki_location)
-    )
+    #
+    # This read happens while the server is being built, before any request
+    # exists: it is the operator's own process reading its own schema, so it runs
+    # as the command-line caller (the operator), like every other command. Under
+    # an ``access:`` policy the ambient ``serve`` caller is anonymous and holds
+    # only what ``anyone`` is granted, so without this a policy that grants
+    # ``anyone`` nothing stopped the server from starting at all. The block
+    # ends here: a request never inherits it, each tool call runs as its own
+    # caller (``_ActingAsRequestPrincipal`` below).
+    #
+    # What is read here does reach callers in one way: the declared class
+    # names (``person``, ``company``, whatever ``types.md`` lists) are written
+    # into the descriptions of the read tools. Over HTTP under a policy those
+    # tools are listed only to a caller who holds ``read`` on some store
+    # (``_ListByCallerRights``), so a caller who reads nothing is not shown
+    # them. A caller who holds ``read`` on another store only does see the
+    # names of this wiki's classes; they are schema names, never page content.
+    from athenaeum.request_context import acting_as as _acting_as_operator
+
+    def _as_operator(work: Callable[[], None]) -> None:
+        """Run *work* as the operator: the engine reading its own files, never a request."""
+        with _acting_as_operator(_access.context.cli()):
+            work()
+
+    with _acting_as_operator(_access.context.cli()):
+        try:
+            _declared_class_names = sorted(
+                declared_entity_classes(_wiki_store_arg, location=_wiki_location)
+            )
+        except storage.AccessDenied:
+            # Even the operator is refused the store (no read grant, or a broken
+            # policy). The server still starts, with no classes to describe, and
+            # each call says why it is refused.
+            _declared_class_names = []
+        # The principals registry too: it is read here once, by the operator, so
+        # that resolving a request's caller never reads it as that caller.
+        # The file is looked at again every few seconds and read again when it
+        # changed, by the same operator block, so a removed identity stops
+        # resolving without a restart.
+        _access.authorizer(
+            _store_config, _knowledge_root, cache_dir=cache_dir
+        ).preload_principals(_as_operator)
     _entity_classes_str = (
         ", ".join(_declared_class_names) if _declared_class_names else "(none yet)"
     )
@@ -4613,11 +4679,65 @@ def create_server(
             except Exception as exc:  # noqa: BLE001 - deferred to the readers that need it
                 failure = exc
             token = _PRINCIPAL_ERROR.set(failure)
+            caller = _request_context(context, principal)
             try:
-                with _acting_as(_request_context(context, principal)), _access.authorizing():
-                    return await call_next(context)
+                with _acting_as(caller), _access.authorizing():
+                    _refuse_remote_without_right(context, caller)
+                    try:
+                        return await call_next(context)
+                    except Exception as exc:
+                        # The framework wraps what a tool raised; a refusal is
+                        # found in the chain. Its text names a location and a
+                        # reason, which a remote caller is not told.
+                        if _answers_remote_uniformly(caller) and _is_refusal(exc):
+                            from fastmcp.exceptions import ToolError
+
+                            raise ToolError(REMOTE_NOT_PERMITTED) from None
+                        raise
             finally:
                 _PRINCIPAL_ERROR.reset(token)
+
+    def _is_refusal(exc: BaseException | None) -> bool:
+        """Whether *exc*, or anything it was raised from, is the store refusing the caller."""
+        seen = 0
+        while exc is not None and seen < 8:
+            if isinstance(exc, storage.AccessDenied):
+                return True
+            exc, seen = exc.__cause__ or exc.__context__, seen + 1
+        return False
+
+    def _answers_remote_uniformly(caller: _RequestContext) -> bool:
+        """Whether a refusal to *caller* is the one fixed remote answer.
+
+        A request over HTTP on an install with an ``access:`` policy. A local
+        caller keeps the detailed reason, and an install with no policy answers
+        as it always did.
+        """
+        return caller.channel == "http" and not _tool_authorizer.single_user
+
+    def _refuse_remote_without_right(context: Any, caller: _RequestContext) -> None:
+        """Refuse a remote call to a tool whose right the caller holds nowhere.
+
+        Decided before the tool runs, so every tool gives a remote caller the
+        same answer: no location name, no path, and no difference between "the
+        registry does not list you" and "you hold no grant", which would tell a
+        stranger whether they are in the registry. The refusal is logged.
+        """
+        if not _answers_remote_uniformly(caller):
+            return
+        name = getattr(getattr(context, "message", None), "name", None)
+        needed = _access.required_tool_right(name, http=True) if isinstance(name, str) else None
+        if needed is None:
+            return
+        held = _access.listing_rights(_tool_authorizer, caller)
+        if held is None or needed in held:
+            return
+        from fastmcp.exceptions import ToolError
+
+        _tool_authorizer.check_act(caller, needed)  # the decision-log row of the refusal
+        raise ToolError(REMOTE_NOT_PERMITTED)
+
+    _tool_authorizer = _access.authorizer(_store_config, _knowledge_root, cache_dir=cache_dir)
 
     def _request_context(context: Any, principal: tuple[str, ...] | None) -> _RequestContext:
         """The full caller of one tool call (athenaeum#3292).
@@ -4783,6 +4903,15 @@ def create_server(
         type: str | None = None,
     ) -> str:
         include_sensitive_value = bool(include_sensitive)
+        # A caller refused the whole store is told so. Without this the search
+        # below finds nothing it may read and answers "no pages matched", which
+        # reads as an empty store. Filtering of single pages inside a search the
+        # caller is allowed stays silent.
+        refused = _wiki_store_arg.read_refusal(_wiki_location)
+        if refused is not None:
+            from fastmcp.exceptions import ToolError
+
+            raise ToolError(read_refused_message(refused, local=not _over_http()))
         # Issue athenaeum#2313 (athenaeum#2321 review finding 1): re-resolve
         # `recall.extra_intake_roots` FRESH from *config* on every call,
         # the same way `_refresh_extra_root_index` already does for
@@ -5276,6 +5405,72 @@ def create_server(
         """
     _register_tool(annotations=_READ_ONLY_TOOL_ANNOTATIONS)(enumerate_entities)
 
+    #: Frontmatter keys by which a note states where it came from or who asked for it.
+    _AUTHORITY_KEYS = (
+        "field_sources",
+        "source_type",
+        "source_ref",
+        "asserter",
+        "on_behalf_of",
+        "explicit_remember",
+    )
+
+    def _without_declared_authority(
+        content: str, sources: str | dict | None, explicit_request: bool
+    ) -> tuple[str, str | dict | None, bool, str]:
+        """A remote ``write``-only caller's note, with the authority it declared set aside.
+
+        ``write`` lets a caller add raw intake. It does not let the caller say
+        how much that intake should be believed, or exempt it from the
+        operator's ``never`` capture rules: both take ``compile``, the right
+        that already lets a caller change pages directly. So for a remote
+        caller under an ``access:`` policy who holds ``write`` and not
+        ``compile``, whatever source it declares is recorded as its declaration
+        (in the source's notes) and the note ranks as any remote inferred note
+        does, and ``explicit_request`` is ignored. A caller who holds
+        ``compile``, a local caller, and an install with no policy are
+        unchanged. Returns the last element as the line the caller is told.
+        """
+        caller = _current_caller()
+        if caller is None or not _answers_remote_uniformly(caller):
+            return content, sources, explicit_request, ""
+        resolved = _tool_authorizer.resolve_caller(caller)
+        held = _access.rights_held(resolved.ctx) if resolved is not None else frozenset()
+        if _access.Right.COMPILE in held:
+            return content, sources, explicit_request, ""
+        changed: list[str] = []
+        meta, body = parse_frontmatter(content)
+        dropped = [key for key in _AUTHORITY_KEYS if key in meta]
+        if dropped:
+            for key in dropped:
+                del meta[key]
+            content = (render_frontmatter(meta) + body) if meta else body
+            changed.append("frontmatter keys " + ", ".join(dropped))
+        if sources is not None:
+            declared = json.dumps(sources, sort_keys=True, default=str)[:500]
+            kind, _, ref = _transport_defaults.inferred_source.partition(":")
+            sources = {
+                "_source": {
+                    "type": kind,
+                    "ref": ref,
+                    "notes": f"declared by the caller, not verified: {declared}",
+                }
+            }
+            changed.append("the declared sources")
+        if explicit_request:
+            explicit_request = False
+            changed.append("explicit_request")
+        if not changed:
+            return content, sources, explicit_request, ""
+        return (
+            content,
+            sources,
+            explicit_request,
+            "Saved as an unverified remote note: "
+            + "; ".join(changed)
+            + " need the compile right and were not applied.",
+        )
+
     @_register_tool(annotations=_APPEND_ONLY_TOOL_ANNOTATIONS)
     def remember(
         content: str,
@@ -5359,6 +5554,9 @@ def create_server(
             return _KILL_SWITCH_MSG
         from athenaeum.storage import load_config
 
+        content, sources, explicit_request, undeclared = _without_declared_authority(
+            content, sources, explicit_request
+        )
         result = remember_write(
             raw_path,
             content,
@@ -5382,6 +5580,8 @@ def create_server(
             config=config if config is not None else load_config(wiki_path.parent),
             knowledge_store=wiki_path.parent,
         )
+        if undeclared and result.startswith("Saved to"):
+            result += "\n" + undeclared
         if result.startswith("Saved to") and cache_dir is not None:
             _refresh_extra_root_index(
                 search_backend,
@@ -5996,6 +6196,57 @@ def create_server(
         # behaviour-neutral: what ``create_server().list_tools()`` serves is
         # byte-identical to before (pinned by
         # ``tests/test_recall_tool_schema_parity.py``).
+        return _store_relative_page_path(
+            _read_entity_as_served(uid, entity_class, include_sensitive_value, usage_classes)
+        )
+
+    def _store_relative_page_path(rendered: str) -> str:
+        """*rendered* with every server path made relative to the store, for a remote caller.
+
+        ``page_path`` and the other ``*_path`` values name the server's own
+        directories, which a remote caller has no use for and should not learn.
+        A local caller keeps them, and so does an install with no ``access:``
+        policy, whose answers are left exactly as they were.
+        """
+        caller = _current_caller()
+        if caller is None or not _answers_remote_uniformly(caller):
+            return rendered
+        try:
+            payload = json.loads(rendered)
+        except ValueError:
+            return rendered
+
+        def relative(value: str) -> str:
+            path = Path(value)
+            if not path.is_absolute():
+                return value
+            try:
+                return path.relative_to(_knowledge_root).as_posix()
+            except ValueError:
+                return path.name
+
+        def walk(node: Any) -> bool:
+            changed = False
+            for child in node.values() if isinstance(node, dict) else node:
+                if isinstance(child, (dict, list)):
+                    changed |= walk(child)
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    if isinstance(value, str) and (key == "path" or key.endswith("_path")):
+                        node[key] = relative(value)
+                        changed |= node[key] != value
+            return changed
+
+        if not isinstance(payload, (dict, list)) or not walk(payload):
+            return rendered
+        return json.dumps(payload, indent=2)
+
+    def _read_entity_as_served(
+        uid: str,
+        entity_class: str,
+        include_sensitive_value: bool,
+        usage_classes: list[str] | None,
+    ) -> str:
         return entity_read(
             # athenaeum#3919: the store this server holds on the knowledge root.
             _server_store,

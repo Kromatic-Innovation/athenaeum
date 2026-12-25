@@ -29,9 +29,10 @@ and `at_limit` change the bounds. See
 
 ## I want to know why remote claims of `user` no longer outrank other sources
 
-This applies only to an install with an `access:` block that has more than one
-principal. A single-user install with no `access:` block ranks sources exactly
-as before.
+This applies to every install whose `athenaeum.yaml` has an `access:` block, even
+when the block names one person: the block is what switches it on, not the number
+of people in it. An install with no `access:` block ranks sources exactly as
+before.
 
 **What changed.** Field corrections and supersession used to rank a claim by
 the source type it declared, so a remote `remember` that said `user` ranked at
@@ -276,6 +277,53 @@ step. Then apply again.
   requires signed commits, or you rely on a hook running on those commits, set
   `storage.git.hooks_and_signing: true`; see
   [Git hooks and commit signing](git-hooks-and-signing.md).
+
+## I want to know what `operator:` in my access policy does now
+
+Read this if your `athenaeum.yaml` has an `access:` block with an `operator:`
+line and your `principals.yaml` links a remote sign-in to that person or
+service.
+
+**What changed.** `operator: person:ada` (or `service:<id>`) used to have no
+effect for a caller over HTTP when the registry listed the bare id `ada`: the
+caller never matched it. It now does. `operator: ada` and `operator:
+person:ada` name the same registry principal, and a caller signed in as one of
+that principal's identities is the install's owner over HTTP. That caller holds
+whatever your policy grants to `owner` and to `operator`, including `compile`
+and `write` if they are granted. This is wider than before. Acts are still
+accepted only from the machine that holds the store.
+
+**What to check.** Run `athenaeum doctor` and read the `access_operator` row. It
+says which registry principal the operator is and how many identities are linked
+to it. If a remote sign-in should not be the owner, remove the `operator:` line
+(the owner is then the local account only) or unlink the identity, and grant
+that person only what they need by name.
+
+**Also changed.** A registry person whose id is literally `owner` is no longer
+taken for the owner when the policy has no `operator:` line. An identity link
+may carry `revoked_at:`, and a running server picks up an edit to
+`principals.yaml` within five seconds; see
+[Moving to an access policy](access-migration.md).
+
+## I want to know that a service unit still passes a flag that was removed
+
+A unit that starts `athenaeum` with a flag this version no longer accepts exits
+as soon as it is started, and its service manager starts it again, for as long
+as nobody reads its log. `athenaeum doctor` reports it:
+
+- `[FAIL] service_unit_flags` (exit `1`): names each unit and the flags it
+  passes that the command line does not accept. Remove the flag from the unit
+  (this guide says what replaced each removed flag) and reload the unit.
+- `[WARN] service_unit_flags` (exit `0`): a unit was not read (it is a symbolic
+  link, is larger than 256 KiB, or does not parse). It is named, not judged.
+- `[OK] service_unit_flags`: says how many units start athenaeum.
+
+Only flag names are printed, never a value.
+
+It reads the launchd agents in `~/Library/LaunchAgents` and the systemd user
+units in `~/.config/systemd/user`, and judges only a unit whose own program is
+`athenaeum` (or `python -m athenaeum`). A unit that reaches athenaeum through a
+shell or a wrapper script, and a unit installed system-wide, is not read.
 
 ## I want to check my config for removed or unknown keys before an upgrade takes over
 

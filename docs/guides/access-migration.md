@@ -25,6 +25,129 @@ move and where, the `access:` block it would write, the entries it could not
 map, its notes, and the read-set check. An install with no audience, no allow-list, no client list and no store
 declaration has nothing to migrate and says so.
 
+The migration reads `athenaeum.yaml`. A pin or an allow-list that exists only as
+`athenaeum serve` flags or environment variables (in a service unit, for example)
+is not in the file, so the migration cannot see it and reports nothing to
+migrate. If that is your install and you are its only user, write the policy by
+hand: see the next section.
+
+## Single owner, one remote identity
+
+This is the policy for one person who uses their own store locally and also
+reaches it from one remote sign-in (`athenaeum serve --transport http --profile
+remote` with an OAuth issuer and one allowed identity). It is written by hand.
+Do not run `access migrate` for this case: for a remote profile it plans for a
+team, moves every untagged page out of the default wiki and leaves the remote
+identity only the pages marked `access: open`.
+
+Add this to `athenaeum.yaml`:
+
+<!-- recipe:single-owner-policy -->
+```yaml
+access:
+  version: 2
+  contact_details: readable
+  stores:
+    main:
+      location: wiki-markdown-embedded
+    excluded:
+      location: excluded
+  roles:
+    full: [read, propose, write, compile, approve, manage-policy, manage-identities, erase, break-glass]
+    remote: [read, propose, write]
+  grants:
+    - to: owner
+      role: full
+      "on": [main, excluded]
+    - to: person:me-remote
+      role: remote
+      "on": [main]
+```
+
+And this to `principals.yaml` in the knowledge directory, with the issuer and subject
+of your own sign-in:
+
+<!-- recipe:single-owner-principals -->
+```yaml
+version: 2
+people:
+  - id: me-remote
+    label: Me (remote sign-in)
+    identities:
+      - {iss: "https://idp.example.org/", sub: "auth0|example-subject"}
+```
+
+What it says:
+
+- `owner` is you on the machine that holds the store: the command line, hooks,
+  nightly runs and a local MCP server. It holds every right on the wiki and on
+  the `excluded` location, where contact details and other sensitive values live.
+- `person:me-remote` is your remote sign-in. The registry file lists the bare id
+  (`me-remote`); a grant names it `person:me-remote`. It reads the wiki, and
+  `remember` works for it, because `remember` needs `write`. It holds nothing
+  on `excluded`, and it cannot answer a decision queue or change the policy: those
+  are acts, accepted only from the machine that holds the store.
+- Nothing is granted to `anyone`. A caller the issuer signs in but the registry
+  does not list is refused.
+- `contact_details: readable` leaves contact details where they are. Keep
+  `--sensitive-reads off` on the server (the `remote` profile sets it), so no
+  sensitive value reaches a remote caller.
+
+To end the remote sign-in, remove its entry from `identities:` or add
+`revoked_at:` with a past time to it. A running server looks at
+`principals.yaml` again at most every five seconds and reads it again when it
+has changed, so the identity stops resolving within that time, with no restart.
+If the file is deleted or no longer parses, nobody resolves until it is fixed,
+and the server log says so. An identity whose `valid_from:` is in the future
+does not resolve yet.
+
+### What the remote sign-in can and cannot do with `write`
+
+`write` lets it add notes with `remember`. It does not let it say how much a
+note should be believed. Whatever `sources` it declares (`user`, `witnessed`, an
+API or a site) is recorded as its declaration and the note ranks as any remote
+note does; `explicit_request`, which exempts a note from your `never` capture
+rules, is ignored. Both need `compile`. This recipe does not give the remote
+sign-in `compile`, on purpose: `compile` lets a caller change pages.
+
+### If you want the remote sign-in to be you
+
+Set `operator:` in the policy to the registry id, written either way:
+
+```yaml
+access:
+  operator: me-remote        # or: person:me-remote
+```
+
+A caller signed in as that registry person is then the install's owner over
+HTTP and holds everything `owner` is granted there, including `compile`. Acts
+(answering a decision queue, changing the policy) are still accepted only from
+the machine that holds the store. With no `operator:` line the owner is the
+local account only, whatever ids the registry uses. `athenaeum doctor` shows who
+the operator resolves to in its `access_operator` row.
+
+What changes locally once the file has an `access:` block, even though you are
+still the only user:
+
+- **The decision log is kept.** Every write, every act, every refusal and every
+  read of a sensitive location is recorded in the access decision log. Ordinary
+  reads are recorded too, unless a store sets `audit_reads: false`.
+- **Your own local work does not depend on that log.** If a row cannot be written,
+  the owner working from this machine keeps the answer and a warning says so
+  once. A remote caller is refused until the log is writable again; run
+  `athenaeum access log verify` to see what is wrong.
+- **Sources are ranked as on a shared install.** A remote `remember` that claims
+  `user` ranks as `claude`. See "why remote claims of `user` no longer outrank
+  other sources" in [Upgrading](upgrading.md).
+- **The server needs the policy to start.** `athenaeum serve --profile remote`
+  over HTTP refuses to start without one.
+
+To check it, sign in from the remote client and call `recall`; then call it with a
+second account the registry does not list, which must answer `not-permitted`.
+That is the whole answer a remote caller gets from any tool it may not use: it
+names no location and no path, and it does not say whether the registry lists
+the caller.
+
 ## How today's settings map
 
 | Today | After |

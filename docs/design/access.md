@@ -713,8 +713,8 @@ make the log **unsealed** (athenaeum#4160):
 - The log keeps accepting rows. Each chains to the row before it, and the head
   record does not move.
 - Allow and deny do not change. A single-user install keeps its answer and warns
-  once per process. A multi-user install denies (`audit-unwritable`), and the row
-  it records says `denied`.
+  once per process, and so does the local owner under an `access:` block. Anyone
+  else is denied (`audit-unwritable`), and the row it records says `denied`.
 - `athenaeum access log verify` reports `sealed through seq N; M unsealed row(s)
   after it; they chain correctly` and exits 3 (0 sealed, 1 broken, 2 bad chain
   name). `--expect-head` is compared with the sealed head.
@@ -841,8 +841,8 @@ until the counts fail to write, and then each needs its row again. Allow and den
 under an `access:` block are unchanged.
 
 **Under an `access:` block every read is a row**, and `own_reads` has no effect
-there. Such an install refuses a read whose row cannot be written; a count would
-grant it.
+there. Such an install refuses a caller other than the local owner when the read's
+row cannot be written; a count would grant it.
 
 ### Segments, bounds and archives
 

@@ -410,6 +410,8 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
         "transaction",
         "sweep_vault",
         "requeue_journal",
+        # Asks the authorizer whether the caller may read a location; returns the reason.
+        "read_refusal",
     }
     store = facade(tmp_path, VAULT_CONFIG, authorizer=RecordingAuthorizer(deny_all=True))
     public = {n for n in dir(store) if not n.startswith("_")}
@@ -454,6 +456,7 @@ def test_the_facade_has_no_ungated_data_path(tmp_path: Path) -> None:
             attempt()
     assert store.list("pages") == []
     assert store.recall("q") == []
+    assert store.read_refusal() is not None and store.read_refusal("vault") is not None
     assert calls == []
     # an unknown name is not forwarded to the legacy store
     with pytest.raises(AttributeError):

@@ -376,6 +376,14 @@ def _reset_unlogged_access_decisions() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _reset_preloaded_principals() -> Iterator[None]:
+    """A principals registry a server read at start-up belongs to that server's test."""
+    yield
+    module = sys.modules.get("athenaeum.access.authorization")
+    getattr(module, "_PRELOADED", {}).clear()
+
+
+@pytest.fixture(autouse=True)
 def _witness_signing_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Write witness lines unsigned unless a test asks for signing (athenaeum#3307).
 
