@@ -749,9 +749,9 @@ DEFAULT_BATCH_FAILURE_REPORT_AFTER = 5
 def resolve_batch_failure_report_after(config: dict[str, Any] | None) -> int:
     """Failed attempts on one batch before the run reports it (athenaeum#4189).
 
-    At that count the run summary names the batch, and the next failed attempt
-    at least three days after the first one retires it, so its files are
-    classified again::
+    At that count the run summary names the batch. A batch with that many
+    failures about itself, the first at least three days ago, is retired, so its
+    files are classified again::
 
         librarian:
           batch_failure_report_after: 5

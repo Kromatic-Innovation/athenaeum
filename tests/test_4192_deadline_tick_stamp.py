@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import batch_state, librarian, stuck_ledger
+from athenaeum import batch, batch_state, librarian, stuck_ledger
 from athenaeum.cli import main
 from athenaeum.intake import discover_raw_files
 from athenaeum.storage import content_reader_for, facade_for
@@ -107,7 +107,9 @@ def test_dry_run_does_not_advance_the_stamp(
     assert not (cache / _STAMP).exists()
 
 
-def _hold(root: Path, how: str, count: int) -> None:
+def _hold(
+    root: Path, how: str, count: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Make the first *count* waiting files ones no tick would take now."""
     config = {"librarian": {}}
     raws = sorted(
@@ -126,6 +128,16 @@ def _hold(root: Path, how: str, count: int) -> None:
             refs={f"c{n}": raw for n, raw in enumerate(raws)},
         )
         return
+    if how == "refused":
+        stuck_ledger.write_never_ingest_holdouts(
+            facade_for(root, config),
+            {r.ref: {"hash": stuck_ledger.stuck_content_hash(r)} for r in raws},
+        )
+        return
+    if how == "orphaned":
+        refs = {raw.ref for raw in raws}
+        monkeypatch.setattr(batch, "orphaned_refs", lambda *a, **k: refs)
+        return
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     stuck_ledger.write_stuck_ledger(
         facade_for(root, config),
@@ -140,7 +152,7 @@ def _hold(root: Path, how: str, count: int) -> None:
     )
 
 
-@pytest.mark.parametrize("how", ["stuck", "backoff", "leased"])
+@pytest.mark.parametrize("how", ["stuck", "backoff", "leased", "refused", "orphaned"])
 @pytest.mark.parametrize(("count", "stamps"), [(3, True), (2, False)])
 def test_only_a_file_a_tick_could_take_keeps_the_triggers_overdue(
     how: str,
@@ -152,7 +164,7 @@ def test_only_a_file_a_tick_could_take_keeps_the_triggers_overdue(
 ) -> None:
     root, cache = _root(tmp_path)
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "batch-cache"))
-    _hold(root, how, count)
+    _hold(root, how, count, monkeypatch)
     monkeypatch.setattr(librarian, "run", _fake_run(root, 0, 0))
 
     rc, _payload = _tick(root, cache, capsys)

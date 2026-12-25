@@ -211,9 +211,12 @@ class PendingBatch:
     #: whether one of them got there through a failed or timed-out poll.
     runs_in_flight: int = 0
     poll_failed: bool = False
-    #: athenaeum#4189: consecutive failed attempts to collect, when the first of
-    #: them was made, why the last one failed, and when the next may be made.
+    #: athenaeum#4189: consecutive failed attempts to collect, why the last one
+    #: failed, and when the next may be made.
     failed_attempts: int = 0
+    #: athenaeum#4189: how many of those failures were about this batch itself,
+    #: and when the first of them happened. Only these count toward retirement.
+    batch_failures: int = 0
     first_failed_at: str | None = None
     last_failure: str = ""
     next_attempt_at: str | None = None
@@ -224,7 +227,7 @@ class PendingBatch:
         return until is not None and until > _as_utc(now or _now())
 
     def failing_for_days(self, now: datetime | None = None) -> float:
-        """Days since the first of the failures in a row, or ``0``."""
+        """Days since the first failure about this batch itself, or ``0``."""
         since = _parse(self.first_failed_at) if self.first_failed_at else None
         if since is None:
             return 0.0
@@ -326,6 +329,7 @@ def _handle_from_json(batch_id: str, raw: Any) -> PendingBatch | None:
         next_attempt_at=raw.get("next_attempt_at")
         if isinstance(raw.get("next_attempt_at"), str)
         else None,
+        batch_failures=_as_count(raw.get("batch_failures")),
         first_failed_at=raw.get("first_failed_at")
         if isinstance(raw.get("first_failed_at"), str)
         else None,
@@ -357,6 +361,8 @@ def _handle_to_json(handle: PendingBatch) -> dict[str, Any]:
     if handle.failed_attempts:
         out["failed_attempts"] = handle.failed_attempts
         out["last_failure"] = handle.last_failure
+    if handle.batch_failures:
+        out["batch_failures"] = handle.batch_failures
         out["first_failed_at"] = handle.first_failed_at
     if handle.next_attempt_at:
         out["next_attempt_at"] = handle.next_attempt_at
@@ -584,6 +590,7 @@ def _recovered(handle: PendingBatch) -> PendingBatch:
         failed_attempts=0,
         last_failure="",
         next_attempt_at=None,
+        batch_failures=0,
         first_failed_at=None,
     )
 
@@ -744,6 +751,7 @@ def mark_in_flight(
     *,
     poll_failed: bool | None,
     failure: str = "",
+    about_batch: bool = False,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
 ) -> None:
@@ -753,7 +761,8 @@ def mark_in_flight(
     a poll that answered "still running" (which clears the failure state), and
     ``None`` when this run did not poll. *failure* names why an attempt to
     collect failed; it is counted and backed off (athenaeum#4189). A timeout
-    names none: the batch is still running.
+    names none: the batch is still running. *about_batch* marks a failure that
+    says something about this batch, not about the API being reachable.
     """
     handles = load(cache_dir)
     handle = handles.get(batch_id)
@@ -778,9 +787,14 @@ def mark_in_flight(
         updated = replace(
             updated,
             failed_attempts=attempts,
-            first_failed_at=handle.first_failed_at or _fmt(stamp),
             last_failure=failure,
             next_attempt_at=_fmt(stamp + timedelta(seconds=wait)) if wait else None,
+        )
+    if failure and about_batch:
+        updated = replace(
+            updated,
+            batch_failures=handle.batch_failures + 1,
+            first_failed_at=handle.first_failed_at or _fmt(stamp),
         )
     handles[batch_id] = updated
     _save(cache_dir, handles)

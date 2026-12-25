@@ -2126,6 +2126,7 @@ def process_batch_run(
                     exc.batch_id,
                     poll_failed=True,
                     failure="" if exc.still_running else _failure_text("poll-error", exc),
+                    about_batch=_is_about_the_batch(exc),
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
@@ -2751,6 +2752,7 @@ def process_batch_run(
                     exc.batch_id,
                     poll_failed=True,
                     failure="" if exc.still_running else _failure_text("poll-error", exc),
+                    about_batch=_is_about_the_batch(exc),
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
@@ -3788,6 +3790,32 @@ def _failure_text(reason: str, exc: BaseException) -> str:
 BATCH_FAILURE_RETIRE_AFTER_DAYS = 3
 
 
+def _status_of(exc: BaseException) -> int | None:
+    status = getattr(exc.__cause__ or exc, "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def _is_about_the_batch(exc: BaseException) -> bool:
+    """Whether a failed attempt says something about this batch (athenaeum#4189).
+
+    A 4xx other than 401, 403, 408 and 429, or results that cannot be read or
+    parsed. A connection error, a timeout, a 5xx or anything unrecognised says
+    the API could not be asked, so it never retires a batch.
+    """
+    root = exc.__cause__ or exc
+    if isinstance(root, anthropic.APIResponseValidationError):
+        return True
+    status = _status_of(exc)
+    if status is not None:
+        return 400 <= status < 500 and status not in (401, 403, 408, 429)
+    if isinstance(root, anthropic.APIError):
+        return False
+    return isinstance(
+        root,
+        (anthropic.AnthropicError, ValueError, KeyError, TypeError, AttributeError),
+    )
+
+
 def _keep_handle(
     cache_dir: Path,
     handle: batch_state.PendingBatch,
@@ -3807,14 +3835,24 @@ def _keep_handle(
     runs out, the claim loop hands the refs back, and the next run submits
     work that is still in flight and already paid for.
 
-    The one exception (athenaeum#4189): a failed attempt that reaches the report
-    threshold, at least :data:`BATCH_FAILURE_RETIRE_AFTER_DAYS` after the first
-    failure in a row, retires the handle through :func:`_retire_uncollected`.
-    A batch only reported as still running is never retired here.
+    The one exception (athenaeum#4189): a failure about this batch itself (see
+    :func:`_is_about_the_batch`) that reaches the report threshold, at least
+    :data:`BATCH_FAILURE_RETIRE_AFTER_DAYS` after the first such failure in a
+    row, retires the handle through :func:`_retire_uncollected`. A batch that
+    is still running, or an API that cannot be reached, is never retired here.
     """
-    attempts = handle.failed_attempts + 1
+    attempts = handle.batch_failures + 1
+    about_batch = error is not None and _is_about_the_batch(error)
+    if error is not None and _status_of(error) in (401, 403):
+        log.error(
+            "collect: the API refused the credentials for batch %s (HTTP %s); "
+            "it is kept until they are fixed",
+            handle.batch_id,
+            _status_of(error),
+        )
     if (
         error is not None
+        and about_batch
         and store is not None
         and attempts >= resolve_batch_failure_report_after(config)
         and handle.failing_for_days(now) >= BATCH_FAILURE_RETIRE_AFTER_DAYS
@@ -3839,6 +3877,7 @@ def _keep_handle(
             handle.batch_id,
             poll_failed=True if error else (False if reason == "in-flight" else None),
             failure=_failure_text(reason, error) if error else "",
+            about_batch=about_batch,
             config=cast("dict[str, Any] | None", config),
             now=now,
         )
