@@ -3194,6 +3194,17 @@ def process_batch_run(
                 if _shrunk is None:
                     _admitted.append(_idx)
                 else:
+                    # The same page path every contradiction block names.
+                    _kept = _shrunk.conflicting_claims
+                    attach_contradiction_writeback_copy(
+                        _shrunk,
+                        existing_path=_path,
+                        store=wiki_res.store,
+                        observations="",
+                        existing_body="",
+                        location=wiki_res.location,
+                    )
+                    _shrunk.conflicting_claims = _kept
                     escalations.append(_shrunk)
             _route = classify_route(
                 correspondent_uid=resolved_correspondent_uid(

@@ -35,6 +35,7 @@ from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal
 from athenaeum.storage.filestore import append_line_durable
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
+from tests.conftest import as_stored_plain
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -142,6 +143,7 @@ def _escalate_proposalless(
         ],
         pending,
     )
+    as_stored_plain(pending)
     return pending
 
 
@@ -194,6 +196,7 @@ class TestTier4EscalateLedgerOverride:
             proposal=_make_proposal("keep_a", 0.87),
         )
         tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}})
+        as_stored_plain(pending)
         text = pending.read_text(encoding="utf-8")
         assert "- [ ]" in text
         assert "**Auto-resolved**" not in text
@@ -225,6 +228,7 @@ class TestTier4EscalateLedgerOverride:
             proposal=_make_proposal("keep_a", 0.87),
         )
         tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}})
+        as_stored_plain(pending)
         text = pending.read_text(encoding="utf-8")
         assert "- [x]" in text
         assert "**Auto-resolved**: true" in text

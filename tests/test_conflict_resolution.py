@@ -262,7 +262,7 @@ class TestTier3MergeLLMMediated:
         assert esc is None
         assert body == "# Acme\n\nHQ: Austin (updated)."
 
-    def test_tier3_merge_principled_with_separator_returns_body_and_escalation(
+    def test_tier3_merge_principled_with_separator_keeps_the_text_unapplied(
         self,
     ) -> None:
         action = EntityAction(
@@ -282,7 +282,8 @@ class TestTier3MergeLLMMediated:
         assert esc is not None
         assert esc.conflict_type == "principled"
         assert "commit" in esc.description.lower()
-        assert body == "# X\n\nMerged."
+        assert body is None  # a patch reply is never the page
+        assert "Merged." in esc.conflicting_claims
 
     def test_tier3_merge_principled_without_separator_returns_none_body(
         self,

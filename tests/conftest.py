@@ -1157,3 +1157,15 @@ def open_test_store() -> Iterator[Any]:
         yield opener
     finally:
         opener.close()
+
+
+def as_stored_plain(pending: Path) -> None:
+    """Give a queue file the shape of a stored block with a plain source line.
+
+    Escalations now write a quoted ``Members involved:`` line escaped. Blocks
+    stored before that hold it plain, and are still read.
+    """
+    if pending.exists():
+        text = pending.read_text(encoding="utf-8")
+        text = text.replace("\\Members involved:", "Members involved:")
+        pending.write_text(text, encoding="utf-8")

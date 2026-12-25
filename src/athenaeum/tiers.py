@@ -126,7 +126,11 @@ from athenaeum.fingerprint import (
     normalize_side,
     record_resolution,
 )
-from athenaeum.footnote_markers import definition_end, relocate_trailing_prose
+from athenaeum.footnote_markers import (
+    definition_end,
+    merge_drops_most_of_page,
+    relocate_trailing_prose,
+)
 from athenaeum.generic_headings import (
     is_generic_heading_name,
     is_plural_role_name,
@@ -197,6 +201,7 @@ from athenaeum.schema_text import (  # noqa: F401
     _load_schema_text,
 )
 from athenaeum.search import embed_texts
+from athenaeum.sidecar_blocks import escape_block_text, one_line, outside_fences
 from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
@@ -4653,21 +4658,7 @@ def attach_contradiction_writeback_copy(
         escalation.conflicting_claims += f"\n\n{unapplied}"
 
 
-#: A merge that would leave less than this share of a page's text is refused and queued.
-_MERGE_MIN_KEPT_SHARE = 0.5
-#: Below this many characters a page is too short for the share to say anything.
-_MERGE_SHRINK_GUARD_MIN_CHARS = 200
-
 _UNAPPLIED_TEXT_LABEL = "Model text returned by the merge, NOT applied to the page:"
-
-
-def _merge_drops_most_of_page(existing_body: str, new_body: str) -> bool:
-    """True when writing *new_body* would lose most of *existing_body*."""
-    old = len(existing_body.strip())
-    return (
-        old >= _MERGE_SHRINK_GUARD_MIN_CHARS
-        and len(new_body.strip()) < old * _MERGE_MIN_KEPT_SHARE
-    )
 
 
 def _keep_unapplied_text(escalation: EscalationItem, text: str) -> None:
@@ -4694,7 +4685,7 @@ def refuse_merge_that_drops_page(
         return None
     meta, current_body = parse_frontmatter(current_page)
     _, new_body = parse_frontmatter(new_page)
-    if not _merge_drops_most_of_page(current_body, new_body):
+    if not merge_drops_most_of_page(current_body, new_body):
         return None
     log.warning(
         "tier3-merge-shrink-refused page=%s source=%s — the merge result is %d "
@@ -4714,7 +4705,6 @@ def refuse_merge_that_drops_page(
             "is unchanged."
         ),
     )
-    escalation.compiled_page = page_name
     escalation.conflicting_claims = (
         f"New information (raw source {source_ref}):\n{source_text.strip()}\n\n"
         f"{_UNAPPLIED_TEXT_LABEL}\n{new_body.strip()}"
@@ -7131,6 +7121,21 @@ def tier3_merge_full(
         stop_reason=full_stop_reason,
         usage=usage,
     )
+    if full_escalation is not None and full_escalation.conflicting_claims:
+        kept = full_escalation.conflicting_claims.removeprefix(f"{_UNAPPLIED_TEXT_LABEL}\n")
+        full_escalation.conflicting_claims = ""
+        _keep_unapplied_text(
+            full_escalation,
+            _scrub_prose_compile_body(
+                kept,
+                subject_uid=action.existing_uid or "",
+                target_name=action.name,
+                target_type=target_type,
+                source_ref=source_ref,
+                attribution_context=attribution_context,
+            )
+            or "",
+        )
     full_body = _scrub_prose_compile_body(
         full_body,
         subject_uid=action.existing_uid or "",
@@ -7335,7 +7340,7 @@ def parse_tier3_merge(
             return None, escalation
         if after is None:
             return None, escalation
-        if _merge_drops_most_of_page(existing_body, text):
+        if merge_drops_most_of_page(existing_body, text):
             _keep_unapplied_text(escalation, text)
             return None, escalation
     else:
@@ -8264,6 +8269,7 @@ def _append_also_affects(block: str, entity_name: str) -> str:
     answer body) verbatim.
     """
     # Extract primary entity from the header to avoid self-listing.
+    entity_name = one_line(entity_name)
     lines = block.splitlines()
     primary_entity = ""
     if lines and lines[0].startswith("## "):
@@ -8706,7 +8712,8 @@ def tier4_escalate(
             question = _question_from_description(
                 item.description, item.entity_name, item.conflict_type
             )
-        escaped_entity = item.entity_name.replace("\\", "\\\\").replace('"', '\\"')
+        entity = one_line(item.entity_name)
+        escaped_entity = entity.replace("\\", "\\\\").replace('"', '\\"')
         # Issue athenaeum#198: embed the claim-pair fingerprint so the resolution
         # path (human ingest / auto-apply) can recover it and persist the
         # adjudication to the cache.
@@ -8725,7 +8732,7 @@ def tier4_escalate(
         # every pre-athenaeum#1993 block (and every other verdict's escalation)
         # renders byte-for-byte unchanged.
         decision_kind_line = (
-            f"**Decision kind**: {item.decision_kind}\n"
+            f"**Decision kind**: {one_line(item.decision_kind)}\n"
             if item.decision_kind and item.decision_kind != "question"
             else ""
         )
@@ -8745,7 +8752,9 @@ def tier4_escalate(
         # for every other item, so a pre-athenaeum#2519 block's rendering is
         # byte-for-byte unchanged.
         compiled_page_line = (
-            f"**Compiled page**: {item.compiled_page}\n" if item.compiled_page else ""
+            f"**Compiled page**: {one_line(item.compiled_page)}\n"
+            if item.compiled_page
+            else ""
         )
         pages_as_asked_line = (
             f"**Pages as asked**: {item.pages_as_asked}\n" if item.pages_as_asked else ""
@@ -8764,7 +8773,9 @@ def tier4_escalate(
         # different ids. `seen_ids` is primed from every id already on
         # disk and grown below so two items minted in THIS batch can't
         # collide with each other either.
-        header_line = f'## [{today}] Entity: "{escaped_entity}" (from {item.raw_ref})'
+        header_line = (
+            f'## [{today}] Entity: "{escaped_entity}" (from {one_line(item.raw_ref)})'
+        )
         id_salt, _new_block_id = mint_unique_block_id(
             header_line, question, item.description, seen_ids
         )
@@ -8772,9 +8783,9 @@ def tier4_escalate(
         id_salt_line = f"{_ID_SALT_PREFIX} {id_salt}\n"
         return (
             f"{header_line}\n"
-            f"- [ ] {question}\n\n"
-            f"**Conflict type**: {item.conflict_type}\n"
-            f"**Description**: {_desc_head}\n"
+            f"- [ ] {one_line(question)}\n\n"
+            f"**Conflict type**: {one_line(item.conflict_type)}\n"
+            f"**Description**: {escape_block_text(_desc_head)}\n"
             f"{observation_field}"
             f"{compiled_page_line}"
             f"{pages_as_asked_line}"
@@ -9268,7 +9279,7 @@ def _member_refs_from_block(pq: Any) -> list[str]:
             seen.add(ref)
             refs.append(ref)
 
-    for m in _MEMBER_PATHS_LINE_RE.finditer(pq.raw_block):
+    for m in _MEMBER_PATHS_LINE_RE.finditer(outside_fences(pq.raw_block)):
         for part in m.group("payload").split(","):
             _add(part)
     # ``Members involved:`` lives inside the description text.
@@ -9848,7 +9859,7 @@ def _append_dropped_to_archive(
             rendered.append(
                 f"{raw_block.rstrip()}\n\n"
                 f"**Auto-dropped**: {today} "
-                f"({reason or 're-resolved as not_a_conflict, issue athenaeum#188'})\n"
+                f"({one_line(reason or 're-resolved as not_a_conflict, issue athenaeum#188')})\n"
             )
         if not rendered:
             return None
