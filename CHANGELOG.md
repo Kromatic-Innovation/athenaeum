@@ -232,6 +232,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   and exits `75`. When the file cannot be written, the per-file limit does not
   cut the fill, and a file cut by a deadline counts toward the stuck-file
   threshold. Match results and model requests are unchanged.
+- The time spent embedding page names is no longer counted against a raw
+  file's own time limit, so a file that was waiting on that work is not recorded
+  as over its limit or quarantined for it (athenaeum#4190). Names are now
+  embedded before the run's first classify call, so a fill cut by a deadline does
+  not pay for classifying the same file again. A file held as stuck whose last
+  failure was an unusable name cache is tried again once the cache takes writes.
 - Approving a queued name-collision merge no longer drops the other pages' field values (athenaeum#4152). The proposal's draft is now the union of the group's frontmatter, canonical page first, with per-value sources where pages record them. Conflicting fields, and fields the draft cannot carry (a page with different `access`/`audience`/`embedded`), are named in the rationale. Every fold is now checked where it is applied, whoever queued it: a draft that would drop a field value is refused (`fold_drops_values`) and the proposal stays open, unless a person answers the new verdict `approve-drop-values`. An unedited scan draft is rewritten in place on the next scan; an edited one is left alone. Owner addresses are not unioned onto other people's pages. The qualified-name scan builds its draft with the same union, so folding the qualified page keeps its fields (tags among them).
 - `athenaeum schedule install` on the cron backend now stops, writing nothing,
   when `crontab -l` fails for any reason other than "no crontab for user"; it
@@ -242,6 +248,22 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A trigger evaluation that raises now writes its cause to stderr and exits 1,
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).
+- Two lists of the same items in different orders no longer raise a
+  contradiction question when the order carries no conflict (athenaeum#4158).
+  The comparator reads both lists from the pages, at the place the model
+  quoted, and asks the model whether either page means the order, whether both
+  order the same thing, and whether they disagree about anything else. The
+  question is dropped only on an explicit answer that shows no conflict; for a
+  numbered list that means the two orders are of different things. Numbered
+  lists under identical text, and numbers that do not count from 1, are queued
+  without asking. Flat bulleted lists are no longer dropped on their shape
+  alone, so two pages ordering the steps of one procedure differently now raise
+  the question. A dropped pair is compared again once either page changes. A
+  conflict the model does not show is asked about at most twice for the same
+  pages: a misquoted one is then queued, and one with no stated claims is set
+  aside until a page changes. A failed second call records nothing, automatic
+  supersession never acts on a dropped or unlocated conflict, and
+  `recompare --apply` records the drop instead of a contradiction.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date

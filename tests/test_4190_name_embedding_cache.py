@@ -32,7 +32,12 @@ from athenaeum.entity_resolution import (
     _near_threshold,
     resolve_same_subject,
 )
-from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, EXIT_LIBRARIAN_REFUSAL, run
+from athenaeum.librarian import (
+    EXIT_GRACEFUL_PARTIAL,
+    EXIT_LIBRARIAN_REFUSAL,
+    _zero_yield_tripped,
+    run,
+)
 from athenaeum.models import ClassifiedEntity
 from athenaeum.name_embeddings import KIND, NameCheckStopped, NameVectorCache
 from athenaeum.request_context import RequestContext
@@ -621,6 +626,8 @@ def test_a_compile_run_cut_in_the_fill_writes_nothing_and_the_next_one_decides(
             if not p.name.startswith("_")
         }
 
+    if bound == "file":
+        _no_prefill(monkeypatch)
     before = pages()
     cut = compile_once(max_runtime=150) if bound == "run" else compile_once()
     assert cut == EXIT_GRACEFUL_PARTIAL
@@ -706,6 +713,180 @@ def _compile(root: Path, **kwargs: Any) -> int:
     kstore = storage.open_facade(storage.load_config(root), root)
     with storage.acting_as(RequestContext.system("cli")):
         return run(raw_store=kstore, wiki_store=kstore, store=kstore, **kwargs)
+
+
+def _no_prefill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave every name to the check's own fill, as for names added mid-run."""
+    monkeypatch.setattr(NameVectorCache, "prefill", lambda self, embed, texts: None)
+
+
+def _full_path(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    """A fake model client, and a fixed confirmation, so the file goes on to write."""
+    monkeypatch.setattr("anthropic.Anthropic", lambda *_a, **_k: _client("# Page\n\nBody."))
+    real_resolve = resolve_same_subject
+
+    def resolve(*args: Any, **kwargs: Any) -> Any:
+        confirm = (
+            (lambda _c, top: Match(top[0][0].uid))
+            if answer == "match"
+            else (lambda _c, _top: NoMatch())
+        )
+        return real_resolve(*args, **{**kwargs, "confirm": confirm})
+
+    monkeypatch.setattr("athenaeum.tiers.resolve_same_subject", resolve)
+
+
+def _counted_classify(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    from athenaeum import librarian
+
+    real = librarian.tier2_classify
+    calls = [0]
+
+    def classify(*args: Any, **kwargs: Any) -> Any:
+        calls[0] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(librarian, "tier2_classify", classify)
+    return calls
+
+
+@pytest.mark.parametrize("answer", ["match", "nomatch"])
+@pytest.mark.parametrize("mode", ["writable", "read-only"])
+def test_filling_names_is_not_charged_to_the_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+    mode: str,
+    answer: str,
+) -> None:
+    """athenaeum#4190: a fill longer than the file's limit is not an overrun."""
+    root, _slow, raws = _cold_tick_setup(tmp_path, monkeypatch, clock, pages=600)
+    _break_cache(monkeypatch, mode)
+    _full_path(monkeypatch, answer)
+    caplog.set_level(logging.WARNING, logger="athenaeum")
+
+    _compile(root, max_runtime=100_000)
+
+    assert "over-bound" not in caplog.text
+    assert not (root / "wiki" / "_quarantine_candidates.json").exists()
+    if answer == "nomatch":
+        assert not raws[0].exists()
+
+
+def test_a_cut_fill_does_not_pay_for_classifying_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, _raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=600, file_limit=100_000.0
+    )
+    calls = _counted_classify(monkeypatch)
+    decided = _decide_only(monkeypatch)
+    ticks = 0
+    while not decided and ticks < 8:
+        _compile(root, max_runtime=400)
+        ticks += 1
+    assert decided == ["Match uid00599"]
+    assert ticks > 1
+    assert calls[0] == 1
+
+
+def test_a_file_that_never_classifies_waits_for_no_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    """A structured page is written without a classify call, on a cold cache."""
+    root, slow, raws = _cold_tick_setup(tmp_path, monkeypatch, clock, pages=600)
+    raws[0].write_text("---\nuid: cafe0001\ntype: person\nname: Casey Example\n---\n\nA note.\n")
+    calls = _counted_classify(monkeypatch)
+
+    _compile(root, max_runtime=90)
+
+    assert not raws[0].exists()
+    assert calls[0] == 0
+    assert slow.batches == 0
+
+
+def test_a_file_held_for_an_unusable_cache_is_tried_again_once_it_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, _raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=200, file_limit=100_000.0
+    )
+    decided = _decide_only(monkeypatch)
+    ledger = root / "wiki" / "_stuck_files.json"
+    with monkeypatch.context() as broken:
+        _break_cache(broken, "read-only")
+        _compile(root, max_runtime=90)
+        assert "NameCheckStopped" in ledger.read_text()
+        # Still unusable: the file stays held, in its backoff window.
+        _compile(root, max_runtime=100_000)
+        assert decided == []
+
+    _compile(root, max_runtime=100_000)
+
+    assert decided == ["Match uid00199"]
+
+
+@pytest.mark.parametrize(("bound", "files", "deferred"), [("file", 1, 1), ("run", 3, 3)])
+def test_a_cut_check_defers_its_file_and_a_run_cut_stops_the_loop(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    bound: str,
+    files: int,
+    deferred: int,
+) -> None:
+    root, _slow, _raws = _cold_tick_setup(
+        tmp_path,
+        monkeypatch,
+        clock,
+        pages=600,
+        files=files,
+        file_limit=150.0 if bound == "file" else 100_000.0,
+    )
+    _no_prefill(monkeypatch)
+    calls = _counted_classify(monkeypatch)
+    _decide_only(monkeypatch)
+    stats: dict[str, Any] = {}
+
+    _compile(root, out_run_stats=stats, **({} if bound == "file" else {"max_runtime": 90}))
+
+    assert len(stats["deferred_refs"]) == deferred
+    assert calls[0] == 1
+
+
+@pytest.mark.parametrize(("progress", "tripped"), [((64, 600), False), (None, True)])
+def test_stored_names_are_progress_to_the_zero_yield_alarm(
+    progress: tuple[int, int] | None, tripped: bool
+) -> None:
+    ctx = SimpleNamespace(
+        usage=SimpleNamespace(api_calls=1, attempted_calls=1),
+        files_processed_count=0,
+        in_flight_refs=[],
+        deferred_refs=["a"],
+        name_fill_progress=progress,
+    )
+    assert _zero_yield_tripped(ctx, []) is tripped
+
+
+@pytest.mark.parametrize(
+    ("error", "tries"),
+    [(sqlite3.OperationalError("database is locked"), 2), (PermissionError(13, "no"), 1)],
+)
+def test_only_a_lock_is_retried_and_only_once(clock: Clock, error: Exception, tries: int) -> None:
+    opens: list[int] = []
+
+    def refuse() -> Any:
+        opens.append(1)
+        raise error
+
+    cache = NameVectorCache(connect=refuse, embedder_id="stub-1")
+    embed = cache.embedder(Embedder())
+    for text in ("a", "b", "c"):
+        embed([text])
+        clock.now += 61
+    assert len(opens) == tries
+    assert not cache._purged
 
 
 def _break_cache(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:

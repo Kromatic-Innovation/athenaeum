@@ -56,6 +56,7 @@
 src/athenaeum/audit.py::audit_page
 src/athenaeum/batch.py::execute_batch
 src/athenaeum/claim_kind.py::classify_claim_kind
+src/athenaeum/comparator.py::_order_is_no_conflict
 src/athenaeum/comparator.py::content_relation
 src/athenaeum/contradictions.py::detect_contradictions
 src/athenaeum/decay_bucket.py::classify_decay_bucket
@@ -379,3 +380,11 @@ src/athenaeum/decay_sweep.py
 # `tests/test_prompt_goldens.py`, so designating it made the gate fire on
 # a file no human edits and no eval reads. The prompts themselves are
 # designated by D2 above.
+# athenaeum#4158: the second Gate-2 question, its prompt and when it is asked.
+src/athenaeum/comparator.py::_ORDER_CHECK_SYSTEM
+src/athenaeum/comparator.py::_reordered_lists
+src/athenaeum/comparator.py::_quoted_list
+src/athenaeum/comparator.py::_lines_quoted
+src/athenaeum/comparator.py::_list_blocks
+src/athenaeum/comparator.py::_contradiction_drop_reason
+src/athenaeum/comparator.py::_item_text

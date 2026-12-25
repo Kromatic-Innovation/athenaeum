@@ -360,6 +360,37 @@ def test_a_fold_that_renames_a_file_name_link_does_not_hold_the_answer(
     assert parse_pending_questions(_pending(kb)) == []
 
 
+@pytest.mark.parametrize(
+    ("other", "other_name", "applied"),
+    [
+        ("acme", "Acme", False),  # another page owns the new link by file and name
+        ("ohio", "Acme", False),  # or by name alone
+        (None, "", True),  # only the page the old link named answers to it
+    ],
+)
+def test_a_link_changed_to_a_shared_name_is_not_taken_for_a_fold(
+    kb: Path,
+    capsys: pytest.CaptureFixture[str],
+    other: str | None,
+    other_name: str,
+    applied: bool,
+) -> None:
+    alpha = _write(kb, "alpha", "The Texas one.")
+    _edit(alpha, "name: alpha", "name: Acme")
+    if other:
+        page = _write(kb, other, "In Ohio.")
+        _edit(page, f"name: {other}", f"name: {other_name}")
+    c, d = _write(kb, "ccc", "Works at [[alpha]]."), _write(kb, "ddd", "D.")
+    _git(kb)
+    _raise(kb, c, d, CompareOutcome(verdict="specialization", separator=["scope"]))
+    _edit(c, "[[alpha]]", "[[acme]]")
+    assert resolve_by_id(_pending(kb), _only(kb).id, "A")["ok"]
+
+    _ingest(kb, capsys)
+
+    assert _meta(c).get("refines") == (["ddd"] if applied else None)
+
+
 # --- "unchanged" needs a record from when it was asked ------------------------
 
 
@@ -839,6 +870,22 @@ def test_a_corrected_answer_updates_the_note_written_at_the_hold(
     body = note.read_text(encoding="utf-8").split("---\n", 2)[2].strip()
     assert body == ("perhaps" if still_held else "A")
     assert _notes(kb) == [note]
+
+
+def test_a_correction_is_noted_again_when_the_first_note_is_gone(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _direction(kb)
+    _file_answer(kb, _only(kb).id, "maybe")
+    _ingest(kb, capsys)
+    [note] = _notes(kb)
+    note.unlink()
+    _edit(_pending(kb), "\nmaybe\n", "\nA\n")
+
+    _ingest(kb, capsys)
+
+    [again] = _notes(kb)
+    assert again.read_text(encoding="utf-8").split("---\n", 2)[2].strip() == "A"
 
 
 def test_a_held_block_is_not_rewritten_when_only_the_date_moves(
