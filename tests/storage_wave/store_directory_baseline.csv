@@ -370,6 +370,7 @@ schedule,generate_cron_line,1
 schedule,generate_launchd_plist,1
 schedule,generate_systemd_service,1
 schedule,install,1
+schedule_interval,install,1
 schema_amendment_proposals,default_schema_amendment_proposals_ledger_path,1
 schema_migrate,_page,1
 schema_migrate,apply_migrations,1

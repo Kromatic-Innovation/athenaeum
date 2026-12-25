@@ -313,7 +313,9 @@ Stated plainly, because you will hit these:
   no per-user memory isolation **yet**. See
   [Moving to an access policy](docs/guides/access-migration.md).
 - **The librarian is a batch job.** Compilation runs nightly once scheduling is installed (`athenaeum schedule install`); `session-end` closes
-  the same-day gap, but there is no streaming write path to the wiki.
+  the same-day gap (as does `athenaeum schedule install --interval`, which compiles
+  [during the day](docs/guides/daily-operation.md#i-want-intake-compiled-during-the-day)),
+  but there is no streaming write path to the wiki.
 - **Storage is markdown on disk.** The storage-adapter seam exists, but no database-backed
   wiki ships in-tree today.
 - **Reasoning-tier screening is off by default.** The T2 tier can auto-apply a merge with

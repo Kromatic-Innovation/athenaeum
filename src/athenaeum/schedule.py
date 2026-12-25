@@ -162,6 +162,9 @@ SYSTEMD_UNIT_NAME = "athenaeum-run"
 #: status can find (and ONLY touch) the line this module itself wrote,
 #: leaving every other crontab entry byte-for-byte untouched.
 CRON_TAG = "athenaeum-schedule-managed"
+#: The tag on the interval line (:mod:`athenaeum.schedule_interval`, athenaeum#4163).
+#: Neither tag contains the other: each unit finds its own line by substring.
+INTERVAL_CRON_TAG = "athenaeum-interval-managed"
 
 
 @dataclass(frozen=True)
@@ -593,6 +596,29 @@ def _cron_line(
     )
 
 
+class CrontabReadError(RuntimeError):
+    """``crontab -l`` failed for a reason other than "no crontab for user", so
+    writing a new crontab could discard entries that could not be read."""
+
+
+def _split_crontab(text: str) -> list[str]:
+    """The lines of a crontab, exactly: rejoined with ``\\n`` they give it back."""
+    return text.removesuffix("\n").split("\n") if text else []
+
+
+def _read_crontab_for_write(loader: LoaderFn) -> tuple[list[str], bool]:
+    """``(lines, had_no_crontab)`` for a caller about to replace the crontab."""
+    result = loader(["crontab", "-l"], None)
+    if result.returncode == 0:
+        return _split_crontab(result.stdout), False
+    if "no crontab" in result.output.lower():
+        return [], True
+    raise CrontabReadError(
+        f"`crontab -l` exited {result.returncode}: {result.output.strip()[:500]} "
+        "-- the crontab was left as it was"
+    )
+
+
 def _crontab_lines(loader: LoaderFn) -> list[str]:
     """Current crontab, split into lines; a non-zero exit (typically "no
     crontab for user") reads as an empty crontab, never an error -- that is
@@ -600,7 +626,7 @@ def _crontab_lines(loader: LoaderFn) -> list[str]:
     result = loader(["crontab", "-l"], None)
     if result.returncode != 0:
         return []
-    return result.stdout.splitlines()
+    return _split_crontab(result.stdout)
 
 
 # ---------------------------------------------------------------------------
@@ -754,26 +780,18 @@ def install(
         )
 
     # cron
+    listed, had_no_crontab = _read_crontab_for_write(loader_fn)  # may refuse
     log_path = _state_log_path(resolved_home)
     # Finding athenaeum#2408 review (HIGH): the shell's own `>> {log_path}`
     # redirect fails if the directory is missing, same reasoning as the
     # systemd branch above.
     local.host_dir("schedule_state_dir", home=resolved_home).ensure()
-    listing = loader_fn(["crontab", "-l"], None)
     marker = _host_file("schedule_no_prior_crontab", resolved_home)
-    if (
-        listing.returncode != 0
-        and "no crontab" in listing.output.lower()
-        and not marker.probe().exists
-    ):
+    if had_no_crontab and not marker.probe().exists:
         # athenaeum#2596: the user had no crontab before this install --
         # remember it so `remove` can delete the crontab it would leave empty.
         marker.write("athenaeum created this user's crontab\n")
-    existing = [
-        line
-        for line in (listing.stdout.splitlines() if listing.returncode == 0 else [])
-        if CRON_TAG not in line
-    ]
+    existing = [line for line in listed if CRON_TAG not in line]
     new_line = _cron_line(
         bin_path, run_dir, key_source, hour=hour, minute=minute, log_path=log_path
     )
@@ -782,7 +800,9 @@ def install(
     return InstallResult(plat, (), result.returncode, result.output, bin_path)
 
 
-def _remove_logs(home: Path, plat: Platform) -> tuple[Path, ...]:
+def _remove_logs(
+    home: Path, plat: Platform, *, keep_marker: bool = False
+) -> tuple[Path, ...]:
     """Delete the run log(s) ``install`` / the scheduled run created
     (athenaeum#2596). Only athenaeum's own files are touched: the specific log
     path (and the no-prior-crontab marker), then the Linux log directory only
@@ -793,10 +813,11 @@ def _remove_logs(home: Path, plat: Platform) -> tuple[Path, ...]:
         candidates = [(_launchd_log_path(home), "schedule_launchd_log")]
         log_dir = None
     else:
-        candidates = [
-            (_state_log_path(home), "schedule_run_log"),
-            (_no_prior_crontab_marker_path(home), "schedule_no_prior_crontab"),
-        ]
+        candidates = [(_state_log_path(home), "schedule_run_log")]
+        if not keep_marker:
+            candidates.append(
+                (_no_prior_crontab_marker_path(home), "schedule_no_prior_crontab")
+            )
         log_dir = _state_log_path(home).parent
     for path, kind in candidates:
         if _unlink_if_present(_host_file(kind, home)):
@@ -904,14 +925,17 @@ def remove(
     else:
         new_text = "\n".join(filtered) + ("\n" if filtered else "")
         result = loader_fn(["crontab", "-"], new_text)
+    # The interval unit (athenaeum#4163) shares the marker: keep it while that
+    # line remains, so removing it later can still delete the emptied crontab.
+    keep_marker = any(INTERVAL_CRON_TAG in line for line in filtered)
     if keep_logs:
         # The marker is athenaeum's own bookkeeping, not a log: once the
         # schedule is gone it is stale either way.
-        if _is_file(marker):
+        if _is_file(marker) and not keep_marker:
             marker.remove()
         logs = ()
     else:
-        logs = _remove_logs(resolved_home, plat)
+        logs = _remove_logs(resolved_home, plat, keep_marker=keep_marker)
     return RemoveResult(plat, (), result.returncode, result.output, True, logs, delete_crontab)
 
 
@@ -963,6 +987,7 @@ def status(
 
 __all__ = [
     "CRON_TAG",
+    "CrontabReadError",
     "DEFAULT_HOUR",
     "DEFAULT_MINUTE",
     "InstallResult",

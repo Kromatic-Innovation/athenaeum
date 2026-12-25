@@ -1101,6 +1101,9 @@ class TestIngestEvaluateOnlyCLI:
             )
         assert rc == 2
         payload = json.loads(capsys.readouterr().out.strip())
+        for fact in ("backlog_files", "backlog_bytes", "seconds_since_last_run"):
+            payload.pop(fact)  # pinned in test_4161_trigger_entry_point
+
         assert payload == {
             "command": "ingest",
             "mode": "evaluate-only",
@@ -1178,6 +1181,9 @@ class TestIngestEvaluateOnlyCLI:
         )
         assert rc == 0
         payload = json.loads(capsys.readouterr().out.strip())
+        for fact in ("backlog_files", "backlog_bytes", "seconds_since_last_run"):
+            payload.pop(fact)  # pinned in test_4161_trigger_entry_point
+
         assert payload == {
             "command": "ingest",
             "mode": "evaluate-only",

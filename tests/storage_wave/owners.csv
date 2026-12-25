@@ -725,6 +725,8 @@ wx-shared,tests/test_run_tests_runner.py
 wl1-wl3-librarian,tests/test_runlock.py
 wb27-cli-ledgers,tests/test_runlock_contention.py
 wb25-ops-host,tests/test_schedule.py
+wb25-ops-host,tests/test_schedule_interval.py
+wb25-ops-host,tests/test_schedule_trigger_entry_point.py
 wb27-cli-ledgers,tests/test_schema_amendment_proposals.py
 wa2-models,tests/test_schema_fragment_hardening.py
 wa1-config,tests/test_schema_migrate.py

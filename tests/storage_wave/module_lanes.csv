@@ -222,6 +222,7 @@ rules,wb18-relevance-rules
 run_settings,wa1-config
 run_summary_log,wb23-spend-batch
 schedule,wb25-ops-host
+schedule_interval,wb25-ops-host
 schema_amendment_proposals,wb27-cli-ledgers
 schema_migrate,wa1-config
 schema_text,wa1-config

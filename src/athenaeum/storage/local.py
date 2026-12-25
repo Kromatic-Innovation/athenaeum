@@ -841,6 +841,50 @@ register_kind(
     anchor="home",
     apis=("host_file",),
 )
+# The periodic `ingest --if-triggered` unit (athenaeum#4163). The unit's name is the
+# operator's choice, so these kinds are keyed by it.
+register_kind(
+    "schedule_interval_launchd_plist",
+    private=True,
+    relpath="Library/LaunchAgents/{key}.plist",
+    anchor="home",
+    apis=("host_file",),
+)
+register_kind(
+    "schedule_interval_launchd_log",
+    private=False,
+    relpath="Library/Logs/athenaeum-ingest.log",
+    anchor="home",
+    apis=("host_file",),
+)
+register_kind(
+    "schedule_interval_systemd_service",
+    private=True,
+    relpath=".config/systemd/user/{key}.service",
+    anchor="home",
+    apis=("host_file",),
+)
+register_kind(
+    "schedule_interval_systemd_timer",
+    private=False,
+    relpath=".config/systemd/user/{key}.timer",
+    anchor="home",
+    apis=("host_file",),
+)
+register_kind(
+    "schedule_interval_log",
+    private=False,
+    relpath=".local/state/athenaeum/schedule-interval.log",
+    anchor="home",
+    apis=("host_file",),
+)
+register_kind(
+    "schedule_interval_record",
+    private=False,
+    relpath=".local/state/athenaeum/schedule-interval.json",
+    anchor="home",
+    apis=("host_file",),
+)
 register_kind(
     "notify_config",
     private=False,
@@ -1169,13 +1213,18 @@ def _host_base(anchor: str, home: Path | str | None) -> Path:
 
 
 def _host_location(
-    k: Kind, *, home: Path | str | None = None, root: Path | str | None = None
+    k: Kind,
+    *,
+    home: Path | str | None = None,
+    root: Path | str | None = None,
+    key: str | None = None,
 ) -> Path:
     """Where the host kind *k* is. *root* (a read-only directory kind only) replaces it."""
     if root is not None:
         return Path(root).expanduser()
     base = _host_base(k.anchor, home)
-    return base / k.relpath if k.relpath else base
+    relpath = _check_key(k, key)
+    return base / relpath if relpath else base
 
 
 def _anchor(k: Kind, path: Path, cache_dir: Path | str | None) -> Path:
@@ -2961,6 +3010,11 @@ def _cwd(value: Any) -> Any:
     return value.path if isinstance(value, TempArea) else value
 
 
+def check_argv(argv: Sequence[str]) -> None:
+    """Raise :class:`LocalRefusal` if :func:`run` would refuse *argv*."""
+    _vet_argv("local.run", argv, None)
+
+
 def run(
     argv: Sequence[str | os.PathLike[str]], *, operator_command: bool = False, **kw: Any
 ) -> subprocess.CompletedProcess[Any]:
@@ -3399,15 +3453,18 @@ def _host_need(name: str, apis: tuple[str, str], *, shape: str) -> tuple[Kind, b
     return k, present[0] == apis[0]
 
 
-def host_file(name: str, *, home: Path | str | None = None) -> HostFile:
+def host_file(
+    name: str, *, home: Path | str | None = None, key: str | None = None
+) -> HostFile:
     """The file of the host kind *name*.
 
     *home* replaces the home directory (for a test, or a caller that takes a ``home``
     argument); when it is given the XDG and Claude environment variables are ignored, so a
-    test can never reach the real home. A path inside a store location is refused.
+    test can never reach the real home. A path inside a store location is refused. A kind
+    whose relpath names ``{key}`` takes *key*.
     """
     k, writable = _host_need(name, ("host_file", "host_file_read"), shape="file")
-    path = _host_location(k, home=home)
+    path = _host_location(k, home=home, key=key)
     _guard(k, path)
     return HostFile(k, path, writable=writable)
 
