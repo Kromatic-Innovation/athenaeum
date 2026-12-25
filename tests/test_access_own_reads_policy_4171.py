@@ -17,8 +17,15 @@ from typing import Any
 import pytest
 
 from athenaeum import access
+from athenaeum.access import admin
+from athenaeum.access.policy import Policy
 from athenaeum.access.vocab import Channel
-from athenaeum.request_context import RequestContext, acting_as, internal_listing
+from athenaeum.request_context import (
+    RequestContext,
+    acting_as,
+    current_caller,
+    internal_listing,
+)
 from athenaeum.storage import DEFAULT_ADAPTER_NAME, ledger_bounds, local
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.facade import open_store
@@ -78,11 +85,16 @@ def _knowledge(tmp_path: Path) -> Path:
 
 def _store(tmp_path: Path, config: dict[str, Any]) -> Any:
     root, cache = _knowledge(tmp_path), tmp_path / "cache"
-    authz = access.authorizer(config, root, cache_dir=cache)
+    # A server passes its own vault read check; here the policy is the whole answer.
+    authz = access.authorizer(
+        config, root, cache_dir=cache, vault_read_allowed=lambda _caller, _location: True
+    )
+    assert isinstance(authz.policy, Policy), authz.policy
     store = open_store(config, root, create=True, cache_dir=cache, authorizer=authz)
     # As a server does while it starts: read the registry now, then drop the rows
     # that reading it made, so each test sees only what it asks for.
-    authz.preload_principals()
+    with acting_as(access.context.cli()):
+        authz.preload_principals()
     ledger_bounds._reset()
     shutil.rmtree(cache, ignore_errors=True)
     return store
@@ -147,10 +159,14 @@ NOT_COUNTED: list[tuple[str, RequestContext]] = [
 ]
 
 
+#: The callers above the recipe refuses on both locations.
+REFUSED = {"serve", "unattributed", "remote-unmapped", "anonymous", "file-drop"}
+
+
 @pytest.mark.parametrize("operator", [None, "me-remote"])
-@pytest.mark.parametrize("caller", [c for _, c in NOT_COUNTED], ids=[n for n, _ in NOT_COUNTED])
+@pytest.mark.parametrize("who, caller", NOT_COUNTED, ids=[n for n, _ in NOT_COUNTED])
 def test_nobody_elses_read_is_ever_counted(
-    tmp_path: Path, caller: RequestContext, operator: str | None
+    tmp_path: Path, who: str, caller: RequestContext, operator: str | None
 ) -> None:
     extra = {} if operator is None else {"operator": operator}
     store = _store(tmp_path, _config(**extra))
@@ -161,7 +177,12 @@ def test_nobody_elses_read_is_ever_counted(
             except AccessDenied:
                 pass
     assert ledger_bounds.pending() == 0
-    assert len(_decisions(tmp_path)) == 4 and len(_audit(tmp_path)) == 2
+    main = "denied" if who in REFUSED else "granted"
+    # the recipe's remote sign-in reads the wiki and nothing else, unless it is
+    # named as the operator
+    excluded = "denied" if who == "remote-person" and operator is None else main
+    assert [r["outcome"] for r in _decisions(tmp_path)] == [main] * 2 + [excluded] * 2
+    assert [r["outcome"] for r in _audit(tmp_path)] == [excluded] * 2
     assert _counted(_decisions(tmp_path) + _audit(tmp_path)) == []
 
 
@@ -170,7 +191,8 @@ def test_a_listing_made_while_serving_a_request_is_rows(tmp_path: Path) -> None:
     for outer in (access.context.stdio("editor"), access.context.hook()):
         with acting_as(outer), internal_listing() as caller:
             store._gate(caller, "list", [EXCLUDED])
-    assert ledger_bounds.pending() == 0 and len(_audit(tmp_path)) == 2
+    assert ledger_bounds.pending() == 0
+    assert [r["outcome"] for r in _audit(tmp_path)] == ["granted"] * 2
 
 
 def test_the_owners_writes_and_refusals_are_rows(tmp_path: Path) -> None:
@@ -184,13 +206,14 @@ def test_the_owners_writes_and_refusals_are_rows(tmp_path: Path) -> None:
         with pytest.raises(AccessDenied):
             store._gate(_CLI, "read", [MAIN])
     assert ledger_bounds.pending() == 0 and len(_decisions(tmp_path)) == 4
+    assert sorted(r["outcome"] for r in _decisions(tmp_path)) == ["denied"] * 2 + ["granted"] * 2
 
 
 def test_rows_can_still_be_asked_for_under_a_policy(tmp_path: Path) -> None:
     store = _store(tmp_path, _config({"own_reads": "rows"}))
     for _ in range(3):
         store._gate(_CLI, "read", [EXCLUDED])
-    assert len(_decisions(tmp_path)) == 3 and len(_audit(tmp_path)) == 3
+    assert [r["outcome"] for r in _decisions(tmp_path) + _audit(tmp_path)] == ["granted"] * 6
 
 
 @pytest.mark.parametrize("own_reads", [None, "counts"])
@@ -203,6 +226,7 @@ def test_a_store_that_writes_audit_reads_true_keeps_its_rows(
         store._gate(_CLI, "read", [EXCLUDED])
         store._gate(_CLI, "read", [MAIN])  # the other store says nothing: counted
     assert [r["resource"] for r in _decisions(tmp_path)] == ["loc:excluded"] * 3
+    assert {r["outcome"] for r in _decisions(tmp_path) + _audit(tmp_path)} == {"granted"}
     assert len(_audit(tmp_path)) == 3 and _counted(_audit(tmp_path)) == []
     ledger_bounds.flush()
     assert [r["resource"] for r in _counted(_decisions(tmp_path))] == [
@@ -241,7 +265,8 @@ def test_a_store_opened_without_the_policys_authorizer_writes_rows(tmp_path: Pat
     store = open_store(_config(), _knowledge(tmp_path), create=True, cache_dir=tmp_path / "cache")
     for _ in range(3):
         store._gate(_CLI, "read", [EXCLUDED])
-    assert ledger_bounds.pending() == 0 and len(_audit(tmp_path)) == 3
+    assert ledger_bounds.pending() == 0
+    assert [r["outcome"] for r in _audit(tmp_path)] == ["granted"] * 3
 
 
 def test_an_audit_ledger_that_stops_opening_still_refuses_the_owners_next_read(
@@ -255,6 +280,79 @@ def test_an_audit_ledger_that_stops_opening_still_refuses_the_owners_next_read(
     ledger.mkdir()
     with pytest.raises(OSError):
         store._gate(_CLI, "read", [EXCLUDED])
+
+
+@pytest.mark.parametrize("mid_window", [False, True])
+def test_an_audit_lock_that_cannot_be_opened_still_refuses_the_owners_read(
+    tmp_path: Path, mid_window: bool
+) -> None:
+    store = _store(tmp_path, _config())
+    if mid_window:
+        store._gate(_CLI, "read", [EXCLUDED])
+    lock = tmp_path / "cache" / "access-audit.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    if lock.is_file():
+        lock.unlink()
+    lock.mkdir()
+    with pytest.raises(OSError):
+        store._gate(_CLI, "read", [EXCLUDED])
+
+
+def test_the_owners_break_glass_read_is_a_row_in_both_ledgers(tmp_path: Path) -> None:
+    config = _config(operator="person:ada")
+    config["access"]["grants"] = [
+        {"to": "owner", "rights": ["break-glass"], "on": ["excluded"]},
+        {"to": "owner", "rights": ["read"], "on": ["main"]},
+    ]
+    store = _store(tmp_path, config)
+    with pytest.raises(AccessDenied):
+        store._gate(_CLI, "read", [EXCLUDED])
+    admin.grant(
+        store._authorizer,
+        access.context.cli(),
+        to="person:ada",
+        store="excluded",
+        expires="4h",
+        approver="person:cleo",
+        reason="test",
+        cache_dir=tmp_path / "cache",
+    )
+    decisions, audit = len(_decisions(tmp_path)), len(_audit(tmp_path))
+    for _ in range(2):
+        store._gate(_CLI, "read", [EXCLUDED])
+    assert ledger_bounds.pending() == 0
+    assert [r["reason"] for r in _decisions(tmp_path)[decisions:]] == ["granted-break-glass"] * 2
+    assert [r["outcome"] for r in _audit(tmp_path)[audit:]] == ["granted"] * 2
+    assert _counted(_audit(tmp_path)) == []
+
+
+def test_a_read_the_viewer_makes_while_answering_is_a_row(tmp_path: Path) -> None:
+    import threading
+    import urllib.request
+
+    from athenaeum import _cmd_viewer
+
+    store = _store(tmp_path, _config())
+
+    def read(self: Any) -> None:
+        store._gate(current_caller(), "read", [EXCLUDED])
+        self._reject(200, "read")
+
+    server = _cmd_viewer.make_server(
+        session_id=None, path=tmp_path / "knowledge", cache_dir=tmp_path / "cache", port=0
+    )
+    server.RequestHandlerClass.do_GET = read  # type: ignore[method-assign]
+    url = f"http://127.0.0.1:{server.server_address[1]}/data.json"
+    with acting_as(access.context.cli()):
+        # the server answers on this thread, as the command does, so it has the caller
+        client = threading.Thread(target=lambda: urllib.request.urlopen(url, timeout=10).read())
+        client.start()
+        server.handle_request()
+        client.join(10)
+    server.server_close()
+    assert ledger_bounds.pending() == 0
+    (row,) = _audit(tmp_path)
+    assert row["request_id"].startswith("viewer-")
 
 
 # -- the served surface ----------------------------------------------------------------
@@ -345,6 +443,16 @@ def test_a_remote_caller_cannot_get_its_reads_summarised(
     assert len(_decisions(tmp_path)) > decisions and len(_audit(tmp_path)) > audit
     new = _decisions(tmp_path)[decisions:] + _audit(tmp_path)[audit:]
     assert _counted(new) == []
+    # one id for the call, in both ledgers, internal listings included; a second
+    # call has another one
+    (first,) = {r.get("request_id") for r in new}
+    assert first and first != "served-request"
+    decisions, audit = len(_decisions(tmp_path)), len(_audit(tmp_path))
+    _call(app, issuer, tool, **args)
+    (second,) = {r.get("request_id") for r in _decisions(tmp_path)[decisions:]} | {
+        r.get("request_id") for r in _audit(tmp_path)[audit:]
+    }
+    assert second and second != first
 
 
 def test_a_registry_read_made_by_a_remote_tools_list_is_a_row(
@@ -388,8 +496,8 @@ def test_another_persons_read_is_a_row_on_every_channel(
 ) -> None:
     config = _config()
     config["access"]["grants"] += [
-        {"to": "person:ada", "rights": ["read"], "on": [MAIN, EXCLUDED]},
-        {"to": "service:bot", "rights": ["read"], "on": [MAIN, EXCLUDED]},
+        {"to": "person:ada", "rights": ["read"], "on": ["main", "excluded"]},
+        {"to": "service:bot", "rights": ["read"], "on": ["main", "excluded"]},
     ]
     store = _store(tmp_path, config)
     registry = tmp_path / "knowledge" / "principals.yaml"
@@ -405,7 +513,8 @@ def test_another_persons_read_is_a_row_on_every_channel(
         ),
         encoding="utf-8",
     )
-    store._authorizer.preload_principals()
+    with acting_as(access.context.cli()):
+        store._authorizer.preload_principals()
     ledger_bounds._reset()
     shutil.rmtree(tmp_path / "cache", ignore_errors=True)
     sub = {"person:ada": "ada", "service:bot": "bot", "agent-of-ada": "ada"}[who]
@@ -418,9 +527,7 @@ def test_another_persons_read_is_a_row_on_every_channel(
         proof="token-verified",
     )
     for location in (MAIN, EXCLUDED):
-        try:
-            store._gate(caller, "read", [location])
-        except AccessDenied:
-            pass
+        store._gate(caller, "read", [location])
     assert ledger_bounds.pending() == 0
-    assert len(_decisions(tmp_path)) == 2 and len(_audit(tmp_path)) == 1
+    assert [r["outcome"] for r in _decisions(tmp_path)] == ["granted"] * 2
+    assert [r["outcome"] for r in _audit(tmp_path)] == ["granted"]

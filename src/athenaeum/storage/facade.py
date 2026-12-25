@@ -2000,6 +2000,8 @@ class StorageFacade:
             "location": location,
             "outcome": "granted" if decision.allowed else "denied",
         }
+        if caller.request_id:
+            row["request_id"] = caller.request_id
         if (
             counts
             and decision.allowed
@@ -2010,11 +2012,16 @@ class StorageFacade:
             ledger_id, cache_root = log.id, log.id[1]
             # Under a policy the ledger is opened before every counted read, so one
             # that stops opening refuses the read at once, as a row per read did.
-            if ledger_bounds.countable(
-                ledger_id,
-                lambda: log.active().ensure_writable(),
-                every=(self._config or {}).get("access") is not None,
-            ):
+            under_policy = (self._config or {}).get("access") is not None
+
+            def opens() -> bool:
+                if not under_policy:
+                    return log.active().ensure_writable()
+                # the lock too: a row per read needs both
+                with ledger_bounds.held("access_audit_lock", cache_dir=cache_root):
+                    return log.active().ensure_writable()
+
+            if ledger_bounds.countable(ledger_id, opens, every=under_policy):
 
                 def write(count: int, since: str) -> None:
                     ledger_bounds.append_audit(

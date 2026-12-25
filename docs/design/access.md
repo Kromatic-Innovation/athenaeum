@@ -807,7 +807,13 @@ it acts for. That includes a person running the command line, because that is
 recorded as `system:cli`. A read made while serving a request is not the engine's
 own: the internal listings an MCP or HTTP call (or a hook) makes run as
 `system:cli` but carry the request's id (`served-request` when it has none), and
-are written one row each.
+are written one row each. So are the reads `athenaeum viewer` (and `demo`) makes
+while it answers a request.
+
+Each MCP tool call has its own request id. It is in the `request_id` of the
+call's decision-log rows and `access_audit` rows, its internal listings included,
+so those can be told apart from the owner's own.
+
 The read is counted in memory and written later as a summary row per location and
 operation (a long run writes one per flush):
 
@@ -837,7 +843,7 @@ is kept and tried again, and reads go back to one row each.
 This changes when a broken `access-audit.jsonl` is noticed. A row per read made a
 sensitive read fail when its row could not be written. A counted read fails only
 when the ledger cannot be opened, checked at the first read of each window (under
-an `access:` block, before every counted read); on a full disk, and with no
+an `access:` block, before every counted read, together with its lock file); on a full disk, and with no
 `access:` block also on a ledger that becomes unwritable inside a window, reads
 are granted until the counts fail to write, and then each needs its row again.
 
