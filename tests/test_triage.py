@@ -31,6 +31,7 @@ from typing import Any
 import pytest
 
 from athenaeum import storage
+from athenaeum.answers import raise_pending_question, render_observation_field
 from athenaeum.calibration import (
     TRIAGE_TIER_NAME,
     read_calibration_ledger,
@@ -46,9 +47,11 @@ from athenaeum.decision_framing import (
     ROUTING_AUTHORITY,
     ROUTING_COMPETENCE,
     ROUTING_SCHEDULED_REVIEW,
+    WIDEN_CANDIDATES_LABEL,
 )
 from athenaeum.decisions import list_pending_decisions
 from athenaeum.request_context import RequestContext
+from athenaeum.storage.runlock import RunLock
 from athenaeum.triage import (
     ACTION_ABSORBED,
     ACTION_ESCALATED,
@@ -62,6 +65,7 @@ from athenaeum.triage import (
     submit_answer,
 )
 from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
+from athenaeum.verdicts import page_id_for_path
 
 _SAMPLE_ALL_TRIAGE_CONFIG: dict[str, Any] = {
     "librarian": {"audit_sample_rate_agent_triage": 1.0}
@@ -953,3 +957,112 @@ def test_triage_resolution_is_a_plain_frozen_dataclass() -> None:
     assert res.ref == "r"
     with pytest.raises(AttributeError):
         res.verdict = "y"  # type: ignore[misc]
+
+
+# ---------------------------------------------------------------------------
+# athenaeum#4155 — defect fixes in the shipped researcher and submission
+# ---------------------------------------------------------------------------
+
+
+def _write_engine_page(wiki_root: Path, *, uid: str, slug: str, subject: str) -> str:
+    """A page named ``<uid>-<name-slug>.md``, as the engine writes it.
+
+    Returns the pair id the comparator would use for it (the filename slug).
+    """
+    path = wiki_root / f"{uid}-{slug}.md"
+    path.write_text(
+        f"---\nname: {slug}\nuid: {uid}\nsubject: {subject}\n---\nBody.\n",
+        encoding="utf-8",
+    )
+    return page_id_for_path(path)
+
+
+class TestEngineNamedPages:
+    def test_default_researcher_resolves_uid_slug_pages(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        wiki_root = knowledge_root / "wiki"
+        id_a = _write_engine_page(wiki_root, uid="aaaa1111", slug="alpha-co", subject="x")
+        id_b = _write_engine_page(wiki_root, uid="bbbb2222", slug="beta-co", subject="x")
+        _queue_coordinate_item(kstore, wiki_root, id_a=id_a, id_b=id_b)
+
+        report = run_triage(kstore, config=_SAMPLE_NONE_TRIAGE_CONFIG)
+
+        assert [o.action for o in report.outcomes] == [ACTION_ABSORBED]
+        with RunLock(knowledge_root) as lock:
+            assert apply_decision_answers(kstore, lock=lock).applied == 1
+
+
+class _Fixed:
+    """A researcher that answers every offered item with one verdict."""
+
+    def __init__(self, verdict: str) -> None:
+        self.verdict = verdict
+
+    def __call__(
+        self, item: dict[str, Any], store: Any, *, config: dict[str, Any] | None = None
+    ) -> TriageResolution:
+        return TriageResolution(verdict=self.verdict, ref="fixed")
+
+
+class TestClosedAnswersCarryNoStamp:
+    def test_widen_answer_is_submitted_verbatim_and_applies(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        # Raised as pending_merges raises it: no conflict type of its own.
+        raise_pending_question(
+            knowledge_root / "wiki" / "_pending_questions.md",
+            question="Which value?",
+            context=f'{WIDEN_CANDIDATES_LABEL}["public", "private"]',
+            entity="acme",
+            source="wiki/acme.md",
+        )
+
+        report = run_triage(
+            kstore, researcher=_Fixed("private"), config=_SAMPLE_NONE_TRIAGE_CONFIG
+        )
+
+        answer_path = report.outcomes[0].answer_path
+        assert answer_path is not None
+        assert "decided_by" not in answer_path.read_text(encoding="utf-8")
+        applied = apply_decision_answers(kstore)
+        assert (applied.applied, applied.skipped) == (1, 0)
+
+    def test_short_name_answer_is_a_bare_uid_and_applies(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        wiki_root = knowledge_root / "wiki"
+        (wiki_root / "_pending_questions.md").write_text(
+            "# Pending Questions\n\n"
+            '## [2026-04-20] Entity: "cwc" (from sessions/x.md)\n'
+            "- [ ] create suppressed for a short, generic name?\n"
+            "**Conflict type**: short_name_escalated\n"
+            "**Description**: Create for 'cwc' was suppressed.\n"
+            f"{render_observation_field('cwc is a short name.')}\n",
+            encoding="utf-8",
+        )
+        (wiki_root / "page0001.md").write_text(
+            "---\nuid: page0001\ntype: company\nname: Acme\n---\nBody.\n",
+            encoding="utf-8",
+        )
+
+        report = run_triage(
+            kstore, researcher=_Fixed("page0001"), config=_SAMPLE_NONE_TRIAGE_CONFIG
+        )
+
+        assert report.outcomes[0].action == ACTION_ABSORBED
+        applied = apply_decision_answers(kstore)
+        assert (applied.applied, applied.skipped) == (1, 0)
+
+    def test_free_text_question_keeps_the_stamp(
+        self, knowledge_root: Path, kstore: Any
+    ) -> None:
+        _write_plain_question(knowledge_root / "wiki")
+
+        report = run_triage(
+            kstore, researcher=_Fixed("Acme it is."), config=_SAMPLE_NONE_TRIAGE_CONFIG
+        )
+
+        answer_path = report.outcomes[0].answer_path
+        assert answer_path is not None
+        assert "(decided_by: agent:fixed)" in answer_path.read_text(encoding="utf-8")
