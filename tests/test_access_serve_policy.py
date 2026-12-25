@@ -1051,3 +1051,18 @@ def test_a_remote_caller_who_holds_compile_declares_as_before(
     assert not error and "unverified remote note" not in text, text
     meta = _remembered(world)
     assert meta["source"] == "api:vendor:2026-01-01" and meta["explicit_remember"] is True
+
+
+def test_a_remote_reader_is_not_told_that_the_log_is_why(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller who may read, refused because the log is unwritable, gets the same answer."""
+    from athenaeum.access import authorization
+
+    world = World(tmp_path, issuer)
+    monkeypatch.setattr(authorization, "log_decision", _unwritable)
+    error, text = world.call(ALLOWED_SUBJECT, "recall", query="widget")
+    assert error and text == NOT_PERMITTED
