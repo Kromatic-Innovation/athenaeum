@@ -1988,6 +1988,13 @@ class _CorrectionPass:
         self._context: Any = None
         self.surfaces = corrections.SurfaceRecordIndexes()
 
+    def indexes_any(self, paths: "Iterable[Path]") -> bool:
+        """Whether any of *paths* is in the wiki the built index covers."""
+        if self._index is None:
+            return False
+        wiki = local.probe(self._index.wiki_directory()).resolved
+        return any(local.probe(p).resolved.is_relative_to(wiki) for p in paths)
+
     def registry(self) -> "dict[str, Any]":
         from athenaeum import corrections
 
@@ -2702,8 +2709,9 @@ def ingest_answers(
                 )
             else:
                 fold_outcome = fold_applier(pq)
-                if fold_outcome[0] == "folded":
-                    shared.invalidate()  # pages were re-aliased and tombstoned
+                # Whatever the outcome: a refusal or an error can follow a
+                # partial write (athenaeum#4184).
+                shared.invalidate()
             if fold_outcome[0] == "held":
                 will_hold = True
 
@@ -2939,17 +2947,17 @@ def ingest_answers(
             edited = 0
         else:
             # athenaeum#4184: looked up first, as an enacted verdict can delete one.
-            wiki_at = local.probe(pending_path.parent).resolved
-            writes_wiki = any(
-                local.probe(p).resolved.is_relative_to(wiki_at)
-                for p in _resolve_source_files(_block_source_refs(pq), source_roots)
+            writes_wiki = shared.indexes_any(
+                _resolve_source_files(_block_source_refs(pq), source_roots)
             )
             edited = _writeback_source(
                 pq, source_roots, client=client, config=config, usage=usage
             )
             if report is not None:
                 report.files_written += edited
-            if edited and writes_wiki:
+            # On an attempt, not on ``edited``: a write-back that raised
+            # part-way returns 0.
+            if writes_wiki:
                 shared.invalidate()  # a later correction reads the page as it is now
         if edited:
             log.info(

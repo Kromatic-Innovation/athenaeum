@@ -57,7 +57,9 @@ def add_pending_subparsers(subparsers: argparse._SubParsersAction) -> None:
     # blocks. Idempotent — safe to run from a scheduler.
     ingest_answers_parser = subparsers.add_parser(
         "ingest-answers",
-        help="Ingest answered pending questions from _pending_questions.md",
+        help="Ingest answered pending questions from _pending_questions.md. The summary ends "
+        "with a Timing: line; without --quiet, a progress line goes to stderr at least once "
+        "a minute",
     )
     ingest_answers_parser.add_argument(
         "--path",
@@ -161,19 +163,25 @@ class _FoldPageLookup:
     """The page listing the fold questions of one pass share (athenaeum#4184).
 
     One listing, taken at the first fold question, serves the pass. The pass can
-    create or delete pages after it, so each answer is checked against the wiki
-    by name: a listed page must still be there, and an unlisted id is tried as
-    ``<id>.md``. One lookup serves one wiki.
+    create or delete pages after it, so a page that is not listed, or is listed
+    but gone, is looked for in a new listing when the wiki folder has changed
+    since the last one. One lookup serves one wiki.
     """
 
     def __init__(self) -> None:
         self._names: dict[str, str] | None = None
+        self._stamp: int | None = None
 
-    def name_of(self, view: Any, page_id: str) -> str | None:
-        if self._names is None:
-            self._names = _page_names_by_id(view)
-        name = self._names.get(page_id, f"{page_id}.md")
-        return name if view.pages.meta(name) is not None else None
+    def name_of(self, view: Any, page_id: str, stamp: int | None) -> str | None:
+        """The file name of *page_id*; *stamp* is the wiki folder's modified time."""
+        if self._names is not None:
+            name = self._names.get(page_id)
+            if name is not None and view.pages.meta(name) is not None:
+                return name
+            if stamp == self._stamp:
+                return None  # no entry added or removed since it was listed
+        self._names, self._stamp = _page_names_by_id(view), stamp
+        return self._names.get(page_id)
 
 
 def _resolve_fold_question(
@@ -336,7 +344,8 @@ def _resolve_fold_question(
 
         lookup = pages or _FoldPageLookup()
         listing = storage.dir_view(wiki_dir)
-        names = [lookup.name_of(listing, i) for i in (id_a, id_b)]
+        stamp = storage.local.probe(wiki_dir).mtime_ns
+        names = [lookup.name_of(listing, i, stamp) for i in (id_a, id_b)]
         path_a, path_b = (None if n is None else wiki_dir / n for n in names)
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b

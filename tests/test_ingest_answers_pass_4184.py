@@ -11,14 +11,19 @@ from typing import Any
 
 import pytest
 
-from athenaeum import _cmd_pending, pii_attribution, storage
+from athenaeum import _cmd_pending, answers, corrections, pii_attribution, storage
 from athenaeum.answers import IngestAnswersReport, ingest_answers
 from athenaeum.cli import main
 from athenaeum.corrections import compute_correction_id, render_correction_id_marker
 from athenaeum.librarian import _run_correction_phase
 from athenaeum.models import EntityIndex, parse_frontmatter
 from athenaeum.registry import SOURCE_HANDLE_KEYS
-from athenaeum.storage import facade_for
+from athenaeum.storage import (
+    content_reader_for,
+    entity_index_of,
+    facade_for,
+    load_entity_index,
+)
 from tests.test_corrections_pending_value_ref import SUBMITTER
 from tests.test_corrections_pending_value_ref import _config as _vault_config
 from tests.test_librarian_corrections import _batch
@@ -101,6 +106,7 @@ class _Counts:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, io_counts: Any) -> None:
         self.index_builds = 0
         self.child_builds = 0
+        self.indexed_pages = 0
         self._io = io_counts
         self._start = io_counts.counts["read"]
         real_build = EntityIndex.from_page_records.__func__
@@ -111,6 +117,14 @@ class _Counts:
             if len(records) > 1:
                 self.index_builds += 1
             return real_build(cls, store, records, locator, **kw)
+
+        real_record = EntityIndex.read_page_record
+
+        def record(*args: Any, **kwargs: Any) -> Any:
+            self.indexed_pages += 1
+            return real_record(*args, **kwargs)
+
+        monkeypatch.setattr(EntityIndex, "read_page_record", staticmethod(record))
 
         def child(*args: Any) -> Any:
             self.child_builds += 1
@@ -184,6 +198,11 @@ def test_held_blocks_cost_no_corpus_read_each(
             assert _run(root).held == held
         reads[held] = counts.page_reads
         assert counts.child_builds == 0
+        if "handle" in target(0):
+            # The registry alone rules these out: no index, no page read.
+            assert (counts.index_builds, counts.indexed_pages) == (0, 0)
+        else:
+            assert counts.index_builds == 2  # one per pass
 
     assert reads[10] - reads[1] < CORPUS
 
@@ -287,21 +306,179 @@ def test_fold_questions_list_the_wiki_once_per_pass(
     assert listings[3] == listings[1]
 
 
-@pytest.mark.parametrize("change", ["deleted", "created"])
+def _stamp(wiki: Path) -> int | None:
+    return storage.local.probe(wiki).mtime_ns
+
+
+@pytest.mark.parametrize("change", ["twin_deleted", "created", "created_other_name"])
 def test_fold_lookup_sees_pages_changed_after_the_listing(
     tmp_path: Path, change: str
 ) -> None:
     wiki = _seed(tmp_path, pages=2)
+    (wiki / "Foo Bar.md").write_text(_page("f1", "Foo Bar"), encoding="utf-8")
+    (wiki / "foo-bar.md").write_text(_page("f2", "Foo Bar Two"), encoding="utf-8")
     view = storage.dir_view(wiki)
     lookup = _cmd_pending._FoldPageLookup()
-    assert lookup.name_of(view, "p0-person-0") == "p0-person-0.md"
+    assert lookup.name_of(view, "foo-bar", _stamp(wiki)) == "Foo Bar.md"
+    assert lookup.name_of(view, "new-page", _stamp(wiki)) is None
+    # The clock of a coarse filesystem may not move between two writes.
+    before = _stamp(wiki)
 
-    if change == "deleted":
-        (wiki / "p1-person-1.md").unlink()
-        assert lookup.name_of(view, "p1-person-1") is None
+    if change == "twin_deleted":
+        (wiki / "Foo Bar.md").unlink()
+        page_id, expected = "foo-bar", "foo-bar.md"
     else:
-        (wiki / "new-page.md").write_text(_page("n1", "New Page"), encoding="utf-8")
-        assert lookup.name_of(view, "new-page") == "new-page.md"
+        name = "new-page.md" if change == "created" else "New Page.md"
+        (wiki / name).write_text(_page("n1", "New Page"), encoding="utf-8")
+        page_id, expected = "new-page", name
+    after = _stamp(wiki)
+    assert before is not None and after is not None
+
+    assert lookup.name_of(view, page_id, max(after, before + 1)) == expected
+
+
+@pytest.mark.parametrize("outcome", ["folded", "refused", "held"])
+def test_every_fold_applier_call_drops_the_shared_index(
+    tmp_path: Path, outcome: str
+) -> None:
+    """A fold can re-alias a page and then report any outcome."""
+    wiki = _seed(tmp_path)
+    by_alias = {"type": "person", "name": "Folded Away"}
+    _pending(
+        wiki,
+        [
+            _block(0, {"uid": "p0"}),
+            _fold_block(1, "p1-person-1+p2-person-2"),
+            _block(1, by_alias, value="CTO"),
+        ],
+    )
+
+    def fold(_pq: Any) -> tuple[str, str]:
+        (wiki / "p1-person-1.md").write_text(
+            _page("p1", "Person Number1", "aliases:\n- Folded Away\n"), encoding="utf-8"
+        )
+        return outcome, "partly written"
+
+    ingest_answers(
+        wiki / "_pending_questions.md",
+        facade_for(tmp_path, CONFIG),
+        config=CONFIG,
+        fold_applier=fold,
+    )
+
+    assert _title(wiki, 1) == "CTO"
+
+
+_FREE_TEXT = (
+    '## [2026-04-20] Entity: "Person Number5" (from {ref})\n'
+    "- [x] Which is right?\n"
+    "**Conflict type**: principled\n"
+    "**Description**: Conflicting info.\n"
+    "\nThe second statement is right.\n"
+)
+
+
+@pytest.mark.parametrize("detached", [False, True], ids=["store_wiki", "loose_pending_folder"])
+def test_a_write_back_that_fails_part_way_drops_the_shared_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detached: bool
+) -> None:
+    """``_writeback_source`` returns 0 when it raises after writing."""
+    root = tmp_path / "kb"
+    wiki = _seed(root)
+    folder = tmp_path / "loose" if detached else wiki
+    folder.mkdir(exist_ok=True)
+    page = wiki / "p5-person-5.md"
+    by_alias = {"type": "person", "name": "Written Then Raised"}
+    pending = _pending(
+        folder,
+        [
+            _block(0, {"uid": "p0"}),
+            _FREE_TEXT.format(ref=page if detached else page.name),
+            _block(1, by_alias, value="CTO"),
+        ],
+    )
+
+    def writeback(*_args: Any, **_kwargs: Any) -> int:
+        page.write_text(
+            _page("p5", "Person Number5", "aliases:\n- Written Then Raised\n"),
+            encoding="utf-8",
+        )
+        return 0
+
+    monkeypatch.setattr(answers, "_writeback_source", writeback)
+
+    ingest_answers(pending, facade_for(root, CONFIG), config=CONFIG)
+
+    assert _title(wiki, 5) == "CTO"
+
+
+_TARGET_TABLE: list[Any] = [
+    None,
+    {},
+    "p1",
+    {"uid": "p1"},
+    {"uid": "gone"},
+    {"uid": ""},
+    {"uid": 7},
+    {"type": "person", "name": "Person Number1"},
+    {"type": "person", "name": "Nobody"},
+    {"name": "Person Number1"},
+    {"type": "person", "handle": {}},
+    {"type": "person", "handle": "x"},
+    {"type": "person", "handle": {HANDLE_KEY: "plain"}},
+    {"type": "person", "handle": {HANDLE_KEY: " plain "}},
+    {"type": "person", "handle": {HANDLE_KEY: "pad "}},
+    {"type": "person", "handle": {HANDLE_KEY: "pad"}},
+    {"type": "person", "handle": {HANDLE_KEY: "listed"}},
+    {"type": "person", "handle": {HANDLE_KEY: "twice"}},
+    {"type": "person", "handle": {HANDLE_KEY: "nobody"}},
+    {"type": "person", "handle": {HANDLE_KEY: ""}},
+    {"type": "person", "handle": {HANDLE_KEY: "   "}},
+    {"type": "person", "handle": {HANDLE_KEY: 7}},
+    {"type": "company", "handle": {HANDLE_KEY: "plain"}},
+    {"handle": {HANDLE_KEY: "plain"}},
+    {"type": "person", "handle": {"unknown_key": "plain"}},
+    {"type": "person", "handle": {HANDLE_KEY: "plain", "unknown_key": "x"}},
+    {"type": "person", "handle": {"email": "someone@example.org"}},
+]
+
+_REGISTRY = {
+    "p1": {"handles": {HANDLE_KEY: "plain"}},
+    "p2": {"handles": {HANDLE_KEY: "pad "}},
+    "p3": {"handles": {HANDLE_KEY: ["listed", "twice"]}},
+    "p4": {"handles": {HANDLE_KEY: "twice"}},
+}
+
+
+@pytest.mark.parametrize("target", _TARGET_TABLE, ids=repr)
+def test_no_index_needed_only_when_the_full_index_resolves_the_same(
+    tmp_path: Path, target: Any
+) -> None:
+    wiki = _seed(tmp_path, pages=5)
+    store = facade_for(tmp_path, {})
+    full = load_entity_index(store, reader=content_reader_for(tmp_path, {}))
+    assert full.get_by_uid("p2") == wiki / "p2-person-2.md"
+    if corrections.target_needs_index(target, _REGISTRY):
+        return
+    answers_of = [
+        corrections.resolve_target_for_apply(
+            target, index=index, registry_entities=_REGISTRY, store=store, config={}
+        )
+        for index in (full, entity_index_of(store))
+    ]
+    assert answers_of[0] == answers_of[1]
+    assert answers_of[0].kind != "existing"
+
+
+def test_a_padded_handle_still_applies(tmp_path: Path) -> None:
+    wiki = _seed(tmp_path, pages=3)
+    (tmp_path / "registry.json").write_text(
+        json.dumps({"entities": {"p1": {"handles": {HANDLE_KEY: "pad "}}}}), encoding="utf-8"
+    )
+    _pending(wiki, [_block(1, {"type": "person", "handle": {HANDLE_KEY: "pad "}})])
+
+    assert _run(tmp_path).corrections_applied == 1
+    assert _title(wiki, 1) == "VP"
 
 
 class TestProgress:

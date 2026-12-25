@@ -855,14 +855,10 @@ def resolve_target(
                 config=config,
                 excluded_index=excluded_index,
             ).path
-        if key not in SOURCE_HANDLE_KEYS:
-            return None
-        if not isinstance(value, str) or not value.strip():
-            return None
-        matches = _handle_matches(registry_entities, key, value)
-        if len(matches) != 1:
-            return None  # zero or ambiguous — §3.3, raise a tier
-        path = index.get_by_uid(matches[0])
+        uid_of_handle = _source_handle_uid(registry_entities, key, value)
+        if uid_of_handle is None:
+            return None  # not a handle key, or zero or ambiguous — §3.3, raise a tier
+        path = index.get_by_uid(uid_of_handle)
         if (
             path is None
             or not _page_exists(path, dry_run_pages)
@@ -894,9 +890,22 @@ def target_needs_index(target: Any, registry_entities: dict[str, Any]) -> bool:
     (key, value), = handle.items()
     if key == EMAIL_HANDLE_KEY:
         return True  # joins through the contacts surface to a uid
+    return _source_handle_uid(registry_entities, key, value) is not None
+
+
+def _source_handle_uid(
+    registry_entities: dict[str, Any], key: str, value: Any
+) -> str | None:
+    """The one registry uid a source-handle target names, else ``None``.
+
+    *value* is matched as written. :func:`resolve_target` and
+    :func:`target_needs_index` both ask here, so the second cannot rule out a
+    target the first would resolve (athenaeum#4184).
+    """
     if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
-        return False
-    return len(_handle_matches(registry_entities, key, value.strip())) == 1
+        return None
+    matches = _handle_matches(registry_entities, key, value)
+    return matches[0] if len(matches) == 1 else None
 
 
 def _handle_matches(registry_entities: dict[str, Any], key: str, value: str) -> list[str]:
