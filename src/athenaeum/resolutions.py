@@ -85,6 +85,7 @@ from athenaeum.config import (
 from athenaeum.config import resolve_model as _resolve_model_knob
 from athenaeum.decision_provider import DecisionBackend as _DecisionBackend
 from athenaeum.env_flags import env_bool
+from athenaeum.footnote_markers import merge_drops_most_of_page
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
     OPINION_CLAIM_KIND,
@@ -3401,7 +3402,9 @@ def propose_freetext_source_edits(
         orig_path, orig_body = original_by_str[path_str]
         if new_body == orig_body:
             continue
-        if not _new_body_size_ok(orig_body, new_body):
+        if not _new_body_size_ok(orig_body, new_body) or merge_drops_most_of_page(
+            orig_body, new_body
+        ):
             # Audit H8: a proposed body wildly out of line with the original is
             # rejected (not written) and logged — the caller falls back to
             # annotation rather than overwriting a page with a truncated or
