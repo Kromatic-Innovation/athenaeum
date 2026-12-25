@@ -160,6 +160,32 @@ def test_a_triggered_tick_runs_the_phase_once_per_interval(
     assert _plan_calls(client, planning.PAGE_RECOMPILE_PLAN_SYSTEM) == 1
 
 
+@pytest.mark.parametrize("stop", ["deadline", "failure"])
+def test_a_pass_that_spent_before_stopping_still_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    from athenaeum import page_recompile_nightly as nightly
+
+    (tmp_path / "knowledge" / "wiki").mkdir(parents=True)
+    _seed(tmp_path / "knowledge" / "wiki", count=3)
+    client = _client_for(_BODY)
+    real = nightly.run_nightly_page_recompile
+
+    def _stopped(*args: Any, **kwargs: Any) -> Any:
+        summary = real(*args, **kwargs)
+        if stop == "failure":
+            raise RuntimeError("after spending")
+        summary.reason = nightly.REASON_DEADLINE_TRIPPED
+        return summary
+
+    monkeypatch.setattr(nightly, "run_nightly_page_recompile", _stopped)
+    entries = _ticks(
+        tmp_path, client, monkeypatch, 3, config={"max_pages_per_run": 1}
+    )
+
+    assert [e["reason"] for e in entries[1:]] == ["skipped-interval"] * 2
+
+
 def test_the_nightly_run_is_never_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

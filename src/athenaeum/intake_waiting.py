@@ -18,6 +18,7 @@ from typing import Any
 from athenaeum import storage, stuck_ledger
 from athenaeum.intake import unsupported_format_key
 from athenaeum.storage import STORE_RAW_DIRNAME, local
+from athenaeum.store_ids import is_store_id
 
 #: Owners of files that stay counted until the owning phase has handled them.
 OWNER_ENTITY = "entity"
@@ -32,6 +33,10 @@ NESTED_TOO_DEEP = "nested-too-deep"
 COMPILED_EXEMPT = "compiled-exempt"
 UNSUPPORTED_FORMAT = "unsupported-format"
 UNCLAIMED = "unclaimed"
+#: Under an extra intake root, and not claimed by the auto-memory compile.
+NOT_AUTO_MEMORY = "not-auto-memory"
+#: Under ``raw/_stores/`` where the store dispatch does not read.
+NOT_STORE_INTAKE = "not-store-intake"
 
 
 def held_raw_refs(
@@ -100,7 +105,14 @@ def classify_waiting(
         if not parts:
             pending[rel] = OWNER_ENTITY  # outside the raw root: cannot tell
         elif parts[0] == STORE_RAW_DIRNAME:
-            pending[rel] = OWNER_STORE_INTAKE
+            if (
+                len(parts) > 2
+                and is_store_id(parts[1])
+                and not any(part.startswith(".") for part in parts[2:])
+            ):
+                pending[rel] = OWNER_STORE_INTAKE
+            else:
+                set_aside[rel] = NOT_STORE_INTAKE
         elif len(parts) == 1:
             set_aside[rel] = NO_SOURCE_DIRECTORY
         elif len(parts) > 3:

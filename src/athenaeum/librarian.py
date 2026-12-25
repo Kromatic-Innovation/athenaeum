@@ -140,6 +140,7 @@ from athenaeum.compile_routing import (
     resolved_correspondent_uid,
 )
 from athenaeum.compiled_exempt import load_exempt
+from athenaeum.storage import STORE_RAW_DIRNAME
 from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT as _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE,
 )
@@ -222,6 +223,7 @@ from athenaeum.intake_destination import destination_for_new_entity, vault_page_
 from athenaeum.intake_waiting import (
     OWNER_AUTO_MEMORY,
     OWNER_ENTITY,
+    NOT_AUTO_MEMORY,
     OWNER_STORE_INTAKE,
     classify_waiting,
     held_raw_refs,
@@ -9486,6 +9488,7 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
         return
 
     _start = time.monotonic()
+    calls_before = ctx.usage.api_calls
     try:
         from athenaeum.page_recompile_nightly import (
             PAGE_RECOMPILE_KNOB,
@@ -9524,8 +9527,10 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
         # (`log.exception` re-raises nothing, so BLE001 does not fire on a
         # bare `except Exception:` that logs the traceback).
         log.exception("page-recompile phase failed; continuing run")
+        # A pass that failed after spending still counts toward the interval.
+        reason = "failed-partial" if ctx.usage.api_calls > calls_before else "failed"
         ctx.run_profile.append(
-            ("page-recompile", time.monotonic() - _start, {"reason": "failed"})
+            ("page-recompile", time.monotonic() - _start, {"reason": reason})
         )
         return
 
@@ -10166,6 +10171,11 @@ def _run_store_intake_phase(ctx: RunContext) -> None:
     except Exception as exc:  # noqa: BLE001 - a store's intake never stops the run
         log.warning("store intake phase failed (%s)", type(exc).__name__)
         return
+    if ctx.out_run_stats is not None:
+        # athenaeum#4159: what `ingest` may stamp; a deferred file stays waiting.
+        ctx.out_run_stats["store_intake_settled"] = sorted(
+            f"raw/{STORE_RAW_DIRNAME}/{name}" for name in report.settled
+        )
     if report.files_read:
         log.info(
             "store intake: %d file(s) read, %d handled, %d misaddressed, %d nonconforming, "
@@ -15981,7 +15991,12 @@ def _ingest_raw_targets(
         for rel in processed:
             stamp[rel] = before[rel]
         stamp_stats = {k: v for k, v in stamp_stats.items() if k in stamp}
-        _write_ingest_manifest(manifest_path, stamp, stats=stamp_stats)
+        _write_ingest_manifest(
+            manifest_path,
+            stamp,
+            stats=stamp_stats,
+            set_aside=_load_reported_set_aside(manifest_path),
+        )
     return IngestResult(
         mode="targeted",
         new_or_changed=len(files),
@@ -16427,8 +16442,8 @@ def _classify_ingest_backlog(
     reader: ContentReader,
     extra_roots: Sequence[Path],
     files: dict[str, tuple[Path, tuple[str, ...]]],
-) -> tuple[dict[str, str], dict[str, str], list[str]]:
-    """``(rel -> owner, rel -> set-aside reason, pending *.jsonl rels)``.
+) -> tuple[dict[str, str], dict[str, str], list[Path]]:
+    """``(rel -> owner, rel -> set-aside reason, pending *.jsonl paths)``.
 
     Fails open: if the classification cannot be made, every file in *rels*
     stays counted and owned by the entity tier.
@@ -16456,7 +16471,7 @@ def _classify_ingest_backlog(
         # The hash snapshot lists ``*.md`` only; a ``*.jsonl`` record the
         # entity tier will claim must keep the run from reading as a no-op.
         jsonl = [
-            r.ref for r in raws if r.path.suffix.lower() == ".jsonl" and r.ref not in held
+            r.path for r in raws if r.path.suffix.lower() == ".jsonl" and r.ref not in held
         ]
     except (_storage.AccessDenied, _storage_local.LocalRefusal, _storage.BackendKeyError):
         raise
@@ -16464,6 +16479,19 @@ def _classify_ingest_backlog(
         log.warning("ingest: could not classify waiting files (%s)", exc)
         return {rel: OWNER_ENTITY for rel in files}, {}, []
     return pending, set_aside, jsonl
+
+
+def _merge_set_aside(
+    reported: dict[str, str],
+    set_aside: dict[str, str],
+    *,
+    present: Collection[str],
+    classified: Collection[str],
+) -> dict[str, str]:
+    """The set-aside rows to keep: this call's, plus earlier rows for files that
+    are still on disk and that this call did not look at (athenaeum#4159)."""
+    kept = {k: v for k, v in reported.items() if k in present and k not in classified}
+    return {**kept, **set_aside}
 
 
 def ingest(
@@ -16595,7 +16623,7 @@ def ingest(
         path = _resolved(knowledge_root / rel)
         inside = path.is_relative_to(raw_base)
         located[rel] = (path, path.relative_to(raw_base).parts if inside else ())
-    pending, set_aside, jsonl = _classify_ingest_backlog(
+    pending, found_aside, jsonl = _classify_ingest_backlog(
         raw_at,
         snapshot_store,
         wiki_at=_root_res(_fwd(wiki_store, wiki_root), "wiki_root"),
@@ -16604,11 +16632,15 @@ def ingest(
         extra_roots=resolve_extra_intake_roots(knowledge_root, config=config),
         files=located,
     )
+    reported = _load_reported_set_aside(manifest_path)
+    _report_set_aside(found_aside, reported)
+    set_aside = _merge_set_aside(
+        reported, found_aside, present=before_all, classified=located
+    )
+    jsonl_paths = list(jsonl)
     added = [k for k in added if k in pending]
     changed = [k for k in changed if k in pending]
     new_or_changed = len(added) + len(changed) + (len(jsonl) if session is None else 0)
-    reported = _load_reported_set_aside(manifest_path)
-    _report_set_aside(set_aside, reported)
 
     def _counts(values: Iterable[str]) -> dict[str, int] | None:
         return dict(sorted(Counter(values).items())) or None
@@ -16627,7 +16659,9 @@ def ingest(
             exit_code=0,
             duration_ms=int((time.monotonic() - start) * 1000),
             session=session,
-            waiting=_counts(pending.values()),
+            waiting=_counts(
+                [*pending.values(), *([OWNER_ENTITY] * len(jsonl if session is None else []))]
+            ),
             set_aside=_counts(set_aside.values()),
         )
 
@@ -16744,22 +16778,38 @@ def ingest(
     # on disk -- auto-memory once its compile finished, a store's intake once
     # its dispatch ran. A phase that did not get there reports nothing.
     am_compiled = run_stats.get("auto_memory_compiled")
+    store_settled = set(run_stats.get("store_intake_settled") or ())
     handled: dict[str, str] = {}
+    unclaimed: dict[str, str] = {}
     for rel, owner in pending.items():
         if rel in processed:
             continue
         if owner == OWNER_AUTO_MEMORY and am_compiled is not None:
             handled[rel] = am_compiled.get(rel, before_all[rel])
-        elif owner == OWNER_STORE_INTAKE and exit_code == 0:
+            if rel not in am_compiled:
+                unclaimed[rel] = NOT_AUTO_MEMORY  # stamped, and said so
+        elif owner == OWNER_STORE_INTAKE and rel in store_settled:
             handled[rel] = before_all[rel]
-    waiting = _counts(o for r, o in pending.items() if r not in processed and r not in handled)
-    remaining = sum(1 for k in before_all if k not in processed and k in pending and k not in handled)
-    if handled and exit_code == EXIT_GRACEFUL_PARTIAL and not dry_run:
-        stamp = dict(stored or {})
-        stamp.update(handled)
-        _write_ingest_manifest(
-            manifest_path, stamp, stats=dict(stored_stats), set_aside=set_aside
-        )
+    _report_set_aside(unclaimed, reported)
+    set_aside = {**set_aside, **unclaimed}
+    still = [o for r, o in pending.items() if r not in processed and r not in handled]
+    remaining = len(still)
+    if session is None:
+        still += [OWNER_ENTITY for p in jsonl_paths if _path_exists(p)]
+    waiting = _counts(still)
+    if not dry_run:
+        # A failed run never writes a first stamp just to keep the report map.
+        if handled and exit_code == EXIT_GRACEFUL_PARTIAL:
+            _write_ingest_manifest(
+                manifest_path,
+                {**(stored or {}), **handled},
+                stats=dict(stored_stats),
+                set_aside=set_aside,
+            )
+        elif exit_code != 0 and stored is not None and set_aside != reported:
+            _write_ingest_manifest(
+                manifest_path, stored, stats=stored_stats, set_aside=set_aside
+            )
     if exit_code == 0 and not dry_run:
         stamp = dict(stored or {})
         stamp_stats = dict(stored_stats)

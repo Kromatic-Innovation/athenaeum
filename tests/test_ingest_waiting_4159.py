@@ -8,6 +8,7 @@ replaced by a fake, so no model is called.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 from typing import Any
@@ -40,12 +41,14 @@ def _fake_run(
     *,
     auto_memory: bool | str = True,
     exit_code: int = 0,
+    store_settled: tuple[str, ...] = (),
 ) -> list[int]:
     """Replace ``run``: it compiles nothing; *auto_memory* says the phase finished."""
     calls: list[int] = []
 
     def _run(**kwargs: Any) -> int:
         calls.append(1)
+        kwargs["out_run_stats"]["store_intake_settled"] = list(store_settled)
         if auto_memory:
             kwargs["out_run_stats"]["auto_memory_compiled"] = (
                 {_AUTO: auto_memory} if isinstance(auto_memory, str) else {}
@@ -108,25 +111,47 @@ def test_a_file_no_phase_compiles_is_not_counted(
     assert "ingest-set-aside" not in caplog.text  # reported once
 
 
+def test_auto_memory_is_stamped_once_its_phase_has_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _store(tmp_path)
+    note = _put(root, _AUTO)
+    digest = hashlib.sha256(note.read_bytes()).hexdigest()
+    calls = _fake_run(monkeypatch, auto_memory=digest)
+
+    first = _ingest(root, tmp_path)
+    assert first.new_or_changed == 1 and first.waiting is None and first.set_aside is None
+    assert _ingest(root, tmp_path).noop
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize(
     "rel",
     [
-        _AUTO,
         "raw/auto-memory/scope/untyped.md",
         "raw/auto-memory/scope/20240410T120000Z-aaaaaaaa.md",
     ],
 )
-def test_auto_memory_is_stamped_once_its_phase_has_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rel: str
+def test_a_file_auto_memory_does_not_claim_is_reported_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    rel: str,
 ) -> None:
     root = _store(tmp_path)
     _put(root, rel)
     calls = _fake_run(monkeypatch)
 
-    first = _ingest(root, tmp_path)
-    assert first.new_or_changed == 1 and first.waiting is None
-    assert _ingest(root, tmp_path).noop
-    assert len(calls) == 1
+    with caplog.at_level(logging.WARNING):
+        first = _ingest(root, tmp_path)
+    assert first.set_aside == {"not-auto-memory": 1} and first.waiting is None
+    assert "reason=not-auto-memory" in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        second = _ingest(root, tmp_path)
+    assert second.noop and len(calls) == 1
+    assert second.set_aside == {"not-auto-memory": 1}
+    assert "ingest-set-aside" not in caplog.text
 
 
 def test_auto_memory_stays_waiting_until_its_phase_runs(
@@ -143,8 +168,6 @@ def test_auto_memory_stays_waiting_until_its_phase_runs(
 def test_auto_memory_rewritten_by_the_phase_is_not_new_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import hashlib
-
     root = _store(tmp_path)
     note = _put(root, _AUTO)
     rewritten = "---\nclaim_kind: fact\n---\na note\n"
@@ -176,11 +199,72 @@ def test_store_intake_is_stamped_after_its_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _store(tmp_path)
-    _put(root, "raw/_stores/team/inbox.md")
-    calls = _fake_run(monkeypatch)
+    _put(root, "raw/_stores/st_aaaaaaaaaaaa/inbox.md")
+    calls = _fake_run(monkeypatch, store_settled=("raw/_stores/st_aaaaaaaaaaaa/inbox.md",))
 
     assert _ingest(root, tmp_path).new_or_changed == 1
     assert _ingest(root, tmp_path).noop and len(calls) == 1
+
+
+def test_a_deferred_store_message_stays_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real dispatch defers a message for a store this install has not mounted."""
+    from athenaeum.storage import facade_for
+    from athenaeum.store_intake_dispatch import dispatch_store_intake
+
+    root = _store(tmp_path)
+    note = _put(root, "raw/_stores/st_aaaaaaaaaaaa/inbox.md", "not a message\n")
+    report = dispatch_store_intake(facade_for(root), {}, cache_dir=tmp_path / "c")
+    assert "st_aaaaaaaaaaaa/inbox.md" not in report.settled and report.deferred >= 1
+    _fake_run(monkeypatch)
+    _ingest(root, tmp_path)
+    assert note.is_file()
+    assert _ingest(root, tmp_path).summary()["waiting"] == {"store-intake": 1}
+
+
+@pytest.mark.parametrize("rel", ["raw/_stores/stray.md", "raw/_stores/Not A Store/x.md"])
+def test_a_file_store_dispatch_never_reads_is_set_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rel: str
+) -> None:
+    root = _store(tmp_path)
+    _put(root, rel)
+    _fake_run(monkeypatch)
+    assert _ingest(root, tmp_path).set_aside == {"not-store-intake": 1}
+
+
+@pytest.mark.parametrize("how", ["session", "targeted", "deadline"])
+def test_a_reported_file_is_not_reported_again_after_other_ingests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    how: str,
+) -> None:
+    root = _store(tmp_path)
+    _put(root, "raw/loose.md")
+    _fake_run(monkeypatch)
+    _ingest(root, tmp_path)
+    target = _put(root, "raw/sessions/20240410T120000Z-aaaaaaaa.md")
+    if how == "session":
+        _ingest(root, tmp_path, session="some-session")
+    elif how == "targeted":
+
+        def _drain(**_k: Any) -> int:
+            target.unlink()
+            return 0
+
+        monkeypatch.setattr(librarian, "run", _drain)
+        _ingest(root, tmp_path, raw_targets=[str(target)])
+    else:
+        _fake_run(monkeypatch, exit_code=librarian.EXIT_GRACEFUL_PARTIAL)
+        _put(root, "raw/sessions/deep/er/x.md")
+        _ingest(root, tmp_path)
+    _fake_run(monkeypatch)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        _ingest(root, tmp_path)
+    assert "raw/loose.md" not in caplog.text
+    assert "deep/er/x.md" not in caplog.text
 
 
 def test_a_waiting_jsonl_record_is_counted(
@@ -193,6 +277,7 @@ def test_a_waiting_jsonl_record_is_counted(
 
     result = _ingest(root, tmp_path)
     assert result.new_or_changed == 1 and not result.noop
+    assert result.waiting == {"entity": 1}
     assert len(calls) == 2
 
 
