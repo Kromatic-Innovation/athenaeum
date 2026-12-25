@@ -103,6 +103,7 @@ if TYPE_CHECKING:
     )
     from athenaeum.access.audit import (
         UNSEALED_CAUTION,
+        ArchiveStatus,
         AuditRefused,
         AuditUnsealed,
         AuditUnwritable,
@@ -112,10 +113,12 @@ if TYPE_CHECKING:
         Reseal,
         append_decision,
         archive_due,
+        archive_status,
         export_head,
         log_decision,
         log_status,
         reseal_chain,
+        run_archive,
         run_log_report,
         should_log,
         verify_archives,
@@ -246,6 +249,9 @@ __all__ = [
     "should_log",
     "verify_chain",
     "verify_archives",
+    "archive_status",
+    "ArchiveStatus",
+    "run_archive",
     "compile_policy",
     "load_policy",
     "acts",
@@ -312,6 +318,9 @@ _AUDIT_NAMES = frozenset(
         "should_log",
         "verify_chain",
         "verify_archives",
+        "archive_status",
+        "ArchiveStatus",
+        "run_archive",
     }
 )
 

@@ -85,7 +85,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -93,14 +93,18 @@ from typing import Any
 from athenaeum.access.vocab import Authorship, Channel, PrincipalKind, Reason, Right
 from athenaeum.clock import now_iso
 from athenaeum.storage import (
+    INLINE_ARCHIVE_BYTES,
     Bounds,
     Segments,
+    archive_due_audit,
     defer_archive,
     flush_counts,
     held_lock,
     holding_ledger_lock,
     holds_lock,
     local,
+    rotate_audit_if_due,
+    time_bounded,
 )
 
 __all__ = [
@@ -121,6 +125,8 @@ __all__ = [
     "UNSEALED_CAUTION",
     "append_decision",
     "archive_due",
+    "archive_status",
+    "run_archive",
     "export_head",
     "log_decision",
     "log_status",
@@ -734,10 +740,12 @@ def append_decision(
         ) from exc
     if bounds is not None and archive:
         _archive_after_append(chain, cache_dir, bounds, rotated)
-    elif bounds is not None:
+    elif bounds is not None and not time_bounded():
         defer_archive(
             Segments(cache_dir, chain).id,
-            lambda: archive_due(chain, cache_dir=cache_dir, bounds=bounds),
+            lambda: archive_due(
+                chain, cache_dir=cache_dir, bounds=bounds, max_source_bytes=INLINE_ARCHIVE_BYTES
+            ),
         )
     return row
 
@@ -745,6 +753,7 @@ def append_decision(
 # -- bounds (athenaeum#4171) -------------------------------------------------
 
 _ARCHIVE_RESOURCE = "access-log:archive"
+_NOT_SEALED = "the log is not sealed"
 
 
 def _witness(seq: int, digest: str) -> str:
@@ -840,8 +849,13 @@ def archive_due(
     *,
     cache_dir: Path | str | None = None,
     bounds: Bounds,
+    max_source_bytes: int | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> None:
     """Archive (or drop) every segment of *chain* that a bound has reached.
+
+    With *max_source_bytes*, a segment that would take the call past it is left
+    for a caller that has the time: the librarian run or ``access log archive``.
 
     Compression runs outside the append lock. For each segment a row recording where
     it ended is appended and sealed first, and the file is removed only after that.
@@ -851,7 +865,15 @@ def archive_due(
     log = Segments(cache_dir, chain)
     lock = local.try_lock("access_ledger_archive_lock", cache_dir=cache_dir)
     with holding_ledger_lock(), lock as mine:
+        left = max_source_bytes
         while mine and (entry := log.due_archive(bounds)) is not None:
+            size = log.segment(entry["name"]).size()
+            if left is not None:
+                if size > left:
+                    return
+                left -= size
+            if progress is not None:
+                progress(f"decision log {chain}: {bounds.at_limit} {entry['name']}, {size} bytes")
             made = _prepare_retire(chain, cache_dir, log, entry, bounds)
             if made is None:
                 return
@@ -897,7 +919,7 @@ def _segment_rows(
 
 
 def _may_advance(
-    chain: str, cache_dir: Path | str | None, log: Segments, entry: dict[str, Any]
+    chain: str, cache_dir: Path | str | None, log: Segments, entry: dict[str, Any] | None
 ) -> str | None:
     """Why *entry* must not be removed, or ``None``.
 
@@ -905,13 +927,14 @@ def _may_advance(
     chain, *entry* must be the first listed segment and follow that start, and the
     head record must be at that start (or at *entry*'s end, an archive cut short).
     Otherwise archiving would write a fresh record over a removal and hide it.
+    With *entry* ``None`` only the rules that do not depend on one are applied.
     """
     with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
         if nested:
             return "an append was interrupted"
         tail, record, broken = _check_tail(chain, cache_dir)
         if broken is not None or tail != record:
-            return "the log is not sealed"
+            return _NOT_SEALED
         manifest = log.manifest()
         sealed_start = _head_start(chain, cache_dir)
         start = manifest["start"][0], manifest["start"][1]
@@ -926,9 +949,12 @@ def _may_advance(
     problem = _start_problem(manifest, sealed_start, recorded)
     if problem is not None:
         return problem
-    end = entry["last_seq"], entry["last_hash"]
+    first = entry or next(iter(manifest["segments"]), None)
+    end = (first["last_seq"], first["last_hash"]) if first else None
     if sealed_start not in (start if start[0] else (0, GENESIS), end):
         return "the head record and the manifest disagree about what was removed"
+    if entry is None:
+        return None
     follows = (entry["first_seq"], entry["start_hash"]) == (start[0] + 1, start[1])
     if manifest["segments"][0] != entry or not follows:
         return "a segment before the oldest one left is missing"
@@ -970,13 +996,151 @@ def _prepare_retire(
     return None
 
 
+# -- archive maintenance (athenaeum#4171) ------------------------------------
+
+#: A deliberately slow rate for planning whether an archive fits in the time left.
+ARCHIVE_SECONDS_PER_GIB = 120.0
+
+#: Named wherever an operator is told archiving is waiting on them.
+ARCHIVE_COMMAND = "athenaeum access log archive --apply"
+
+
+@dataclass(frozen=True)
+class ArchiveStatus:
+    """One ledger's waiting archive work.
+
+    ``bytes`` is what a bound says should leave now. ``large`` means an ordinary
+    append will not do it. ``refused`` says why archiving will not happen at all.
+    """
+
+    ledger: str
+    bytes: int = 0
+    large: bool = False
+    refused: str | None = None
+    applied: bool = False
+    deferred: str | None = None
+
+    def describe(self) -> str:
+        """One line an operator can act on; ``""`` when there is nothing to say."""
+        if self.refused:
+            hint = (
+                "; run `athenaeum access log reseal --apply`"
+                if self.refused == _NOT_SEALED
+                else "; run `athenaeum access log verify`"
+            )
+            return f"{self.ledger}: archiving is REFUSED: {self.refused}{hint}"
+        if self.deferred:
+            return (
+                f"{self.ledger}: archiving of {self.bytes} bytes is due and deferred: "
+                f"{self.deferred}; run `{ARCHIVE_COMMAND}`"
+            )
+        if self.applied:
+            return f"{self.ledger}: archived {self.bytes} bytes"
+        if not self.bytes:
+            return ""
+        how = "too large for an ordinary append" if self.large else "due"
+        return f"{self.ledger}: {self.bytes} bytes to archive ({how}); run `{ARCHIVE_COMMAND}`"
+
+
+def archive_status(
+    chain: str = DEFAULT_CHAIN,
+    *,
+    cache_dir: Path | str | None = None,
+    bounds: Bounds,
+) -> list[ArchiveStatus]:
+    """The :class:`ArchiveStatus` of the decision chain and of the audit ledger.
+
+    Changes nothing and compresses nothing.
+    """
+    _check_chain(chain)
+    found = []
+    for label, which in ((f"decision log {chain}", chain), ("access audit ledger", None)):
+        try:
+            log = Segments(cache_dir, which)
+            due = log.due(bounds)
+            size = sum(n for _, n in due)
+            refused = None
+            if which is not None and log.manifest()["segments"] + log.manifest()["archives"]:
+                refused = _may_advance(which, cache_dir, log, None)
+            elif which is not None and due:
+                refused = _may_advance(which, cache_dir, log, None)
+            if refused == _NOT_SEALED and not due:
+                refused = None
+            found.append(
+                ArchiveStatus(label, size, any(n > INLINE_ARCHIVE_BYTES for _, n in due), refused)
+            )
+        except Exception as exc:  # noqa: BLE001 - a status reports, it never crashes
+            found.append(ArchiveStatus(label, refused=f"it cannot be read: {type(exc).__name__}"))
+    return found
+
+
+def run_archive(
+    chain: str = DEFAULT_CHAIN,
+    *,
+    cache_dir: Path | str | None = None,
+    bounds: Bounds,
+    seconds_left: Callable[[], float | None] = lambda: None,
+    progress: Callable[[str], None] | None = None,
+) -> list[ArchiveStatus]:
+    """Do every due rotation and archive of both ledgers now, however large.
+
+    *seconds_left* says how long the caller has (``None``: no limit). A ledger
+    whose estimated time is longer is deferred, not started. A refused ledger is
+    left exactly as it is.
+    """
+    done = []
+    for status, which in zip(
+        archive_status(chain, cache_dir=cache_dir, bounds=bounds), (chain, None), strict=True
+    ):
+        if status.refused or not status.bytes:
+            done.append(status)
+            continue
+        left = seconds_left()
+        needed = 10 + status.bytes / 2**30 * ARCHIVE_SECONDS_PER_GIB
+        if left is not None and needed > left:
+            why = f"about {needed:.0f}s needed and {max(left, 0):.0f}s left"
+            done.append(replace(status, deferred=why))
+            continue
+        try:
+            if which is None:
+                rotate_audit_if_due(cache_dir=cache_dir, bounds=bounds)
+                archive_due_audit(cache_dir=cache_dir, bounds=bounds, progress=progress)
+            else:
+                _rotate_now(which, cache_dir, bounds)
+                archive_due(which, cache_dir=cache_dir, bounds=bounds, progress=progress)
+            remaining = sum(n for _, n in Segments(cache_dir, which).due(bounds))
+        except Exception as exc:  # noqa: BLE001 - one ledger's failure is reported
+            done.append(replace(status, refused=f"it failed: {type(exc).__name__}: {exc}"))
+            continue
+        if remaining:
+            why = "it did not finish (another process may be archiving)"
+            done.append(replace(status, bytes=remaining, deferred=why))
+        else:
+            done.append(replace(status, applied=True))
+    return done
+
+
+def _rotate_now(chain: str, cache_dir: Path | str | None, bounds: Bounds) -> None:
+    """Close the active file of *chain* when it is due, without a decision to append."""
+    with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
+        if nested:
+            return
+        tail, record, problem = _check_tail(chain, cache_dir)
+        if problem is None and record == tail:
+            _rotate_if_due(chain, cache_dir, bounds, tail)
+
+
 def _archive_after_append(
     chain: str, cache_dir: Path | str | None, bounds: Bounds, rotated: bool
 ) -> None:
     try:
+        if time_bounded():
+            return
         log = Segments(cache_dir, chain)
         if log.check_due(rotated=rotated, clock=time.monotonic()):
-            archive_due(chain, cache_dir=cache_dir, bounds=bounds)
+            archive_due(
+                chain, cache_dir=cache_dir, bounds=bounds, max_source_bytes=INLINE_ARCHIVE_BYTES
+            )
     except Exception as exc:  # noqa: BLE001 - the decision stands whatever this does
         _LOGGER.warning("access decision log not archived: %s", type(exc).__name__)
 

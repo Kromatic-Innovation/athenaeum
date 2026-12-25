@@ -19,6 +19,7 @@ import sys
 import time
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1249,3 +1250,268 @@ def test_absurd_bounds_keep_the_defaults() -> None:
     assert read({"access_ledgers": {"max_bytes": 1, "max_age_days": 1e-9}}) == (
         ledger_bounds.Bounds()
     )
+
+
+# -- large ledgers are not archived inside a short call -------------------------
+
+
+def _legacy(cache: Path) -> None:
+    """A ledger as the previous writer left it, over the bounds of :func:`_tiny`."""
+    for _ in range(20):
+        _row(cache)
+        ledger_bounds.append_audit(
+            {"at": "2026-01-01T00:00:00+00:00", "n": 1, "pad": "x" * 400}, cache_dir=cache
+        )
+
+
+def _tiny() -> ledger_bounds.Bounds:
+    return ledger_bounds.Bounds(max_bytes=4000, max_age_days=0)
+
+
+def _no_compression(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    packed: list[int] = []
+    monkeypatch.setattr(local.Ledger, "compress_to", lambda *a, **k: packed.append(1))
+    return packed
+
+
+def _gz(cache: Path) -> list[Path]:
+    return sorted(cache.glob("access-*-archive/*.gz"))
+
+
+def _append_both(cache: Path, bounds: ledger_bounds.Bounds) -> None:
+    _row(cache, bounds)
+    ledger_bounds.append_audit(
+        {"at": "2026-01-01T00:00:00+00:00", "n": 2}, cache_dir=cache, bounds=bounds
+    )
+
+
+@pytest.mark.parametrize("where", ["hook", "listing inside a hook"])
+def test_a_hook_rotates_but_never_archives(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    _legacy(cache)
+    packed = _no_compression(monkeypatch)
+    with acting_as(access.context.hook()):
+        if where == "hook":
+            _append_both(cache, _tiny())
+            _append_both(cache, _tiny())
+        else:
+            with internal_listing():
+                _append_both(cache, _tiny())
+                _append_both(cache, _tiny())
+    assert packed == [] and _gz(cache) == []
+    assert _closed(cache), "the file was still closed, which is only a rename"
+    assert ledger_bounds._DEFERRED == {}
+    assert verify_chain(cache_dir=cache).ok
+
+
+def test_an_ordinary_append_leaves_a_large_segment_alone(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _legacy(cache)
+    monkeypatch.setattr(audit_mod, "INLINE_ARCHIVE_BYTES", 100)
+    monkeypatch.setattr(ledger_bounds, "INLINE_ARCHIVE_BYTES", 100)
+    packed = _no_compression(monkeypatch)
+    with acting_as(access.context.cli()):
+        _append_both(cache, _tiny())
+        _append_both(cache, _tiny())
+    assert packed == [] and verify_chain(cache_dir=cache).ok
+
+
+def test_an_ordinary_append_still_archives_a_small_segment(cache: Path) -> None:
+    _legacy(cache)
+    with acting_as(access.context.cli()):
+        _append_both(cache, _tiny())
+    assert len(_gz(cache)) == 2 and verify_chain(cache_dir=cache).ok
+
+
+def _cli_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    bounds = _tiny()
+    monkeypatch.setattr(
+        ledger_bounds.Bounds, "from_config", classmethod(lambda cls, config: bounds)
+    )
+    monkeypatch.setattr(audit_mod, "INLINE_ARCHIVE_BYTES", 100)
+    return ["--path", str(tmp_path)]
+
+
+def test_the_archive_command_archives_and_a_second_run_does_nothing(
+    tmp_path: Path,
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _legacy(cache)
+    before = (cache / "access-decisions" / "main.jsonl").read_bytes()
+    args = ["access", "log", "archive", "--cache-dir", str(cache)]
+    args += _cli_config(tmp_path, monkeypatch)
+    assert main(args) == 0  # dry run
+    out = capsys.readouterr().out
+    assert "bytes to archive (too large for an ordinary append)" in out
+    assert "Nothing was changed" in out and _gz(cache) == []
+    assert (cache / "access-decisions" / "main.jsonl").read_bytes() == before
+
+    assert main([*args, "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert "decision log main: archive main." in out and "access audit ledger: archive" in out
+    assert len(_gz(cache)) == 2
+    assert verify_chain(cache_dir=cache).ok and verify_archives(cache_dir=cache).ok
+    files = {p: p.read_bytes() for p in cache.rglob("*.gz")}
+    assert main([*args, "--apply"]) == 0
+    assert capsys.readouterr().out.count("nothing to archive") == 2
+    assert {p: p.read_bytes() for p in cache.rglob("*.gz")} == files
+
+
+def test_the_archive_command_refuses_an_unsealed_chain(
+    tmp_path: Path,
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _legacy(cache)
+
+    def boom(self: Any, *a: Any, **k: Any) -> str:
+        raise OSError("crash")
+
+    with monkeypatch.context() as m:
+        m.setattr(local.State, "put", boom)
+        for _ in range(2):
+            with pytest.raises(access.AuditUnwritable):
+                _row(cache, stands_unsealed=True)
+    before = (cache / "access-decisions" / "main.jsonl").read_bytes()
+    args = ["access", "log", "archive", "--apply", "--cache-dir", str(cache)]
+    assert main(args + _cli_config(tmp_path, monkeypatch)) == 1
+    assert "REFUSED: the log is not sealed; run `athenaeum access log reseal --apply`" in (
+        capsys.readouterr().out
+    )
+    assert (cache / "access-decisions" / "main.jsonl").read_bytes() == before
+
+
+def _librarian_ctx(cache: Path, seconds: float | None) -> Any:
+    deadline = None if seconds is None else time.monotonic() + seconds
+    return SimpleNamespace(
+        dry_run=False, run_deadline=deadline, cache_dir=cache, config={}, run_profile=[]
+    )
+
+
+def test_the_librarian_archives_when_it_has_the_time_and_defers_when_not(
+    tmp_path: Path,
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from athenaeum import librarian
+
+    _legacy(cache)
+    _cli_config(tmp_path, monkeypatch)
+    short = _librarian_ctx(cache, 1.0)
+    with caplog.at_level(logging.WARNING):
+        librarian._run_access_archive(short)
+    assert _gz(cache) == [] and "due and deferred" in caplog.text
+    assert short.run_profile[0][2]["waiting"] == 2
+    enough = _librarian_ctx(cache, 3600.0)
+    librarian._run_access_archive(enough)
+    assert len(_gz(cache)) == 2 and enough.run_profile[0][2]["archived_bytes"] > 0
+
+
+def test_the_librarian_finalize_phase_runs_the_archive() -> None:
+    import inspect
+
+    from athenaeum import librarian
+
+    assert "_run_access_archive(ctx)" in inspect.getsource(librarian._run_finalize_phase)
+
+
+def test_doctor_and_verify_say_archiving_is_waiting(
+    tmp_path: Path,
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _legacy(cache)
+    extra = _cli_config(tmp_path, monkeypatch)
+    result = doctor.check_access_ledgers(cache, {})
+    assert result.status == "warn" and "too large for an ordinary append" in result.detail
+    assert "athenaeum access log archive --apply" in result.detail
+    assert main(["access", "log", "verify", "--cache-dir", str(cache), *extra]) == 0
+    assert "athenaeum access log archive --apply" in capsys.readouterr().out
+
+
+def test_doctor_and_verify_say_archiving_is_refused(
+    tmp_path: Path,
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 40, _archiving())
+    head = json.loads(_head_path(cache).read_text())
+    head["start"] = [head["start"][0] + 2, "f" * 64]  # ahead of the manifest
+    _head_path(cache).write_text(json.dumps(head))
+    extra = _cli_config(tmp_path, monkeypatch)
+    assert main(["access", "log", "verify", "--cache-dir", str(cache), *extra]) == 0
+    assert "archiving is REFUSED: the head record and the manifest disagree" in (
+        capsys.readouterr().out
+    )
+    result = doctor.check_access_ledgers(cache, {})
+    assert result.status == "warn" and "REFUSED" in result.detail
+
+
+_RETURNS = """
+import os, signal, sys
+from pathlib import Path
+from athenaeum.request_context import RequestContext
+from athenaeum.storage import local
+from tests.test_access_ledger_bounds_4171 import _config, _store
+
+tmp, cache, where = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+store = _store(tmp, cache, _config({"own_reads": "rows"}))
+librarian = RequestContext.system("librarian")
+
+def handler(signum, frame):
+    store._gate(librarian, "put", ["vault"])  # and return: the append goes on
+    print("handled")
+
+signal.signal(signal.SIGTERM, handler)
+target = "access-decisions" if where == "decision" else "access-audit"
+method = "append_line" if where == "decision" else "append"
+real = getattr(local.Ledger, method)
+fired = []
+
+def interrupted(self, *a, **k):
+    if target in str(self.path) and not fired:
+        fired.append(1)
+        os.kill(os.getpid(), signal.SIGTERM)
+    return real(self, *a, **k)
+
+setattr(local.Ledger, method, interrupted)
+store._gate(librarian, "put", ["vault"])
+print("finished")
+"""
+
+
+def test_a_handler_that_returns_cannot_fork_the_decision_chain(
+    tmp_path: Path, cache: Path
+) -> None:
+    done = _child(_RETURNS, str(tmp_path), str(cache), "decision")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["handled", "finished"]
+    assert verify_chain(cache_dir=cache).ok
+    assert [r["seq"] for r in _decisions(cache)] == [1]  # the nested one was refused
+
+
+def test_a_handlers_audit_row_inside_an_interrupted_audit_append_is_kept(
+    tmp_path: Path, cache: Path
+) -> None:
+    done = _child(_RETURNS, str(tmp_path), str(cache), "audit")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.split() == ["handled", "finished"]
+    assert [r["op"] for r in _audit_rows(cache)] == ["put", "put"]
+
+
+def test_the_protected_ledger_paths_never_refuse(tmp_path: Path) -> None:
+    """A cache folder inside a store location: asking which files to protect answers."""
+    store = open_store({"storage": {"history": "none"}}, tmp_path, create=True)
+    inside = tmp_path / "wiki" / "cache"
+    for chain in (None, "main"):
+        assert ledger_bounds.Segments(inside, chain).paths() == []
+    del store

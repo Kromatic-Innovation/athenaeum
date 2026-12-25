@@ -61,6 +61,16 @@ def _chain_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _root_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--path",
+        type=Path,
+        default=DEFAULT_KNOWLEDGE_ROOT,
+        help="Knowledge root whose access_ledgers settings give the bounds "
+        "(default: ~/knowledge).",
+    )
+
+
 #: ``verify``: the chain is intact but has rows the head record does not cover.
 EXIT_UNSEALED = 3
 
@@ -79,6 +89,49 @@ def _verify_archived(args: argparse.Namespace) -> int:
         f"{result.rows} row(s){dropped}"
     )
     return 0
+
+
+def _ledger_bounds(args: argparse.Namespace) -> Any:
+    """The bounds the knowledge root's settings ask for, else the defaults."""
+    from athenaeum.storage import Bounds
+
+    try:
+        config = load_config(args.path.expanduser(), enforce_spend_ledger=False)
+    except Exception:  # noqa: BLE001 - no readable settings: the defaults apply
+        config = None
+    return Bounds.from_config(config)
+
+
+def cmd_access_log_archive(args: argparse.Namespace) -> int:
+    """List (default) or do (``--apply``) the due rotation and archiving of both ledgers.
+
+    Exit 0 done or nothing due; 1 when a ledger is refused or did not finish; 2 for
+    a bad chain name.
+    """
+    from athenaeum.access import archive_status, run_archive
+
+    bounds = _ledger_bounds(args)
+    try:
+        if args.apply:
+            results = run_archive(
+                args.chain,
+                cache_dir=args.cache_dir,
+                bounds=bounds,
+                progress=lambda line: print(line, flush=True),
+            )
+        else:
+            results = archive_status(args.chain, cache_dir=args.cache_dir, bounds=bounds)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    failed = False
+    for result in results:
+        line = result.describe()
+        failed = failed or bool(result.refused or (args.apply and result.deferred))
+        print(line or f"{result.ledger}: nothing to archive")
+    if not args.apply and any(r.bytes and not r.refused for r in results):
+        print("Nothing was changed. Re-run with --apply to archive.")
+    return 1 if failed else 0
 
 
 def cmd_access_log_verify(args: argparse.Namespace) -> int:
@@ -100,6 +153,11 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    from athenaeum.access import archive_status
+
+    for status in archive_status(args.chain, cache_dir=args.cache_dir, bounds=_ledger_bounds(args)):
+        if status.refused or status.bytes:
+            print(status.describe())
     if args.archived:
         archived = _verify_archived(args)
         if archived:
@@ -553,7 +611,20 @@ def add_access_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Also check every archived segment against the seq and hash recorded when it "
         "was archived.",
     )
+    _root_arg(verify)
     verify.set_defaults(func=cmd_access_log_verify)
+    archive = actions.add_parser(
+        "archive",
+        help="Rotate and archive both access ledgers past their bounds; dry run unless --apply.",
+    )
+    _chain_args(archive)
+    _root_arg(archive)
+    archive.add_argument(
+        "--apply",
+        action="store_true",
+        help="Do it now, however large (default: list what is due).",
+    )
+    archive.set_defaults(func=cmd_access_log_archive)
     reseal = actions.add_parser(
         "reseal",
         help="Seal rows recorded after the head record; dry run unless --apply.",

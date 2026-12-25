@@ -132,7 +132,9 @@ def internal_listing() -> Iterator[RequestContext]:
     """
     outer = current_caller()
     listing = RequestContext.system("cli")
-    if outer is not None and outer.system_name not in ("cli", "scheduled", "librarian"):
+    if outer is not None and outer.system_name == "hook":
+        listing = replace(listing, request_id="hook-request")
+    elif outer is not None and outer.system_name not in ("cli", "scheduled", "librarian"):
         # athenaeum#4171: made for a request (or a hook), so it is not one of the
         # engine's own reads: the access ledgers write it as a row, not a count.
         listing = replace(listing, request_id=outer.request_id or "served-request")

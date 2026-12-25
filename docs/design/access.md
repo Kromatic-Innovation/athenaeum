@@ -872,9 +872,32 @@ ledger is not touched until the next row. Nothing is compressed while counts are
 being written at the end of a run: that is left to the next ordinary row or to the
 interval timer. The
 archive itself is not bounded; `athenaeum doctor` reports its size. A segment's
-age is read from its last row, not from the manifest. On a very large existing
-ledger the first append after upgrading closes it and compresses it before
-returning, which takes tens of seconds per gigabyte, once.
+age is read from its last row, not from the manifest.
+
+### Who compresses, and what it costs
+
+Closing a file is a rename and costs nothing at any size. Compressing and checking
+a closed segment costs time in proportion to it: on one machine about 40 seconds
+per gigabyte of decision log and about 5 per gigabyte of `access_audit`, so
+minutes for a ledger of several gigabytes written by an earlier release. So:
+
+- a hook (and anything run inside one) never compresses;
+- any other ordinary append compresses at most 64 MiB before it returns, and
+  leaves a larger segment where it is;
+- the librarian run archives whatever is due, however large, in its finalize
+  phase. When its deadline leaves less than a deliberately slow estimate (10
+  seconds plus 120 per gigabyte) it does not start, and says so in the log and the
+  run summary;
+- `athenaeum access log archive` lists what is due for both ledgers, and with
+  `--apply` does it now.
+
+A deferred archive leaves the ledger over its bound; appends go on working.
+`athenaeum doctor` and `athenaeum access log verify` say when archiving is due,
+and when it is refused (the log is unsealed, or the head record and the manifest
+disagree), and name the command to run. An unsealed log is neither closed nor
+archived: after `athenaeum access log reseal --apply` on an install with large
+ledgers from an earlier release, run `athenaeum access log archive --apply` once,
+or let the nightly run do it.
 
 For the decision log:
 

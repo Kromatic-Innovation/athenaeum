@@ -2169,7 +2169,7 @@ def check_access_ledgers(cache_dir: Path, config: dict[str, Any] | None) -> Chec
         log = Segments(cache_dir, chain)
         try:
             live, archived = log.live_bytes(), log.archived_bytes()
-        except (OSError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - a check reports, it never crashes
             return CheckResult(
                 "access_ledgers", "warn", f"the access {label} cannot be sized: {exc}"
             )
@@ -2178,11 +2178,20 @@ def check_access_ledgers(cache_dir: Path, config: dict[str, Any] | None) -> Chec
     size = f"{bounds.max_bytes} bytes" if bounds.max_bytes else "no size bound"
     age = f"{bounds.max_age_days:g} days" if bounds.max_age_days else "no age bound"
     own = resolve_access_own_reads(config)
+    from athenaeum.access import archive_status
+
+    waiting = [
+        status
+        for status in archive_status(cache_dir=cache_dir, bounds=bounds)
+        if status.refused or status.bytes
+    ]
     detail = (
         f"{'; '.join(parts)}. Each ledger keeps {size} and {age}, then "
         f"{bounds.at_limit}s the oldest segment; own reads recorded as {own}"
     )
-    return CheckResult("access_ledgers", "warn" if over else "ok", detail)
+    stuck = [status for status in waiting if status.refused or status.large]
+    detail = " ".join([detail, *(status.describe() for status in waiting)])
+    return CheckResult("access_ledgers", "warn" if over or stuck else "ok", detail)
 
 
 def run_checks(

@@ -2,6 +2,30 @@
 
 # Upgrading and data lifecycle
 
+## I want to know what happens to a large access ledger after upgrading
+
+The two access ledgers (`access-audit.jsonl` and the decision log, in the cache
+directory) are now bounded: 256 MiB of live rows and 90 days each, then the
+oldest segment is compressed into an archive. A ledger an earlier release left
+larger than that becomes the first segment unchanged.
+
+Compressing it takes minutes at several gigabytes (about 40 seconds per gigabyte
+of decision log, about 5 per gigabyte of audit ledger, on one machine), so no
+hook and no ordinary command does it. It waits for the librarian run, which does
+it when its deadline leaves time, or for you:
+
+```sh
+athenaeum access log archive           # what is due
+athenaeum access log archive --apply   # do it now
+```
+
+If `athenaeum doctor` says the decision log is unsealed, nothing is archived until
+you have checked and re-sealed it. Run `athenaeum access log reseal`, then
+`athenaeum access log reseal --apply`, then `athenaeum access log archive --apply`
+once (or let the nightly run do it). `access_ledgers.max_bytes`, `max_age_days`
+and `at_limit` change the bounds. See
+[section 13 of the access design](../design/access.md).
+
 ## I want to know why remote claims of `user` no longer outrank other sources
 
 This applies only to an install with an `access:` block that has more than one

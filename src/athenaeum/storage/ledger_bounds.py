@@ -40,11 +40,12 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.clock import now_iso
-from athenaeum.request_context import RequestContext
+from athenaeum.request_context import RequestContext, current_caller
 from athenaeum.storage import local
 
 __all__ = [
     "Bounds",
+    "INLINE_ARCHIVE_BYTES",
     "FLUSH_BUDGET",
     "FLUSH_SECONDS",
     "OWN_SYSTEM_CALLERS",
@@ -77,8 +78,21 @@ FLUSH_BUDGET = 10_000
 #: How often a process that is not rotating looks for a segment past its age.
 _ARCHIVE_CHECK_SECONDS = 3600.0
 
+#: The most source bytes one ordinary append compresses before it returns. A
+#: larger segment waits for the librarian run or ``athenaeum access log archive``.
+INLINE_ARCHIVE_BYTES = 64 * 1024 * 1024
+
 _GENESIS = "0" * 64
 _SEGMENT_NAME = re.compile(r"(?:[a-z0-9][a-z0-9_-]{0,63}\.)?[0-9]{12,}")
+
+
+def time_bounded() -> bool:
+    """Whether this work is a hook's: it runs under a short time limit, so it
+    rotates a ledger (a rename) but never compresses one."""
+    caller = current_caller()
+    return caller is not None and (
+        caller.system_name == "hook" or caller.request_id == "hook-request"
+    )
 
 
 def is_own_read(caller: RequestContext, op: str) -> bool:
@@ -541,8 +555,14 @@ class Segments:
 
     def paths(self) -> list[Path]:
         """This ledger's manifest, segments and archives; ``[]`` before the first
-        rotation. The manifest is read again only when it changes."""
-        state = self._state().path
+        rotation. The manifest is read again only when it changes.
+
+        Never refuses: a facade asks this while it serves ordinary file operations,
+        also over a store that contains the cache folder. The manifest's path is
+        therefore built, not asked of the accessor, which refuses such a place.
+        """
+        relpath = local.kind(f"{self._prefix}_manifest").relpath
+        state = local.cache_root(self.cache_dir) / relpath.replace("{key}", self.chain or "")
         try:
             seen = state.stat()
         except OSError:
@@ -617,6 +637,31 @@ class Segments:
             return None
         return entry if _older(self._newest(closed[0][1]), bounds.max_age_days) else None
 
+    def due(self, bounds: Bounds) -> list[tuple[str | None, int]]:
+        """What a bound says should leave now, oldest first, as ``(name, bytes)``.
+
+        A ``None`` name is the active file, which has to be closed first.
+        """
+        closed = [(entry["name"], led, led.size()) for entry, led in self.closed()]
+        live = self.active().size() + sum(size for _, _, size in closed)
+        found: list[tuple[str | None, int]] = []
+
+        def leaves(newest: object) -> bool:
+            if bounds.max_bytes and live > bounds.max_bytes:
+                return True
+            return _older(newest, bounds.max_age_days)
+
+        for name, ledger, size in closed:
+            if not leaves(self._newest(ledger)):
+                return found
+            found.append((name, size))
+            live -= size
+        active = self.active()
+        field = "at" if self.chain is None else "ts"
+        if self.due_rotation(bounds, field) and leaves(self._newest(active)):
+            found.append((None, active.size()))
+        return found
+
     def check_due(self, *, rotated: bool, clock: float) -> bool:
         """Whether this process should look for a segment to archive now."""
         last = _CHECKED.get(self.id)
@@ -680,25 +725,56 @@ def append_audit(
             except Exception as exc:  # noqa: BLE001 - the row is appended whatever happens
                 _LOGGER.warning("access audit ledger not rotated: %s", type(exc).__name__)
         log.active().append(record)
-    if bounds is not None and not archive:
-        defer_archive(log.id, lambda: archive_due_audit(cache_dir=cache_dir, bounds=bounds))
-    elif bounds is not None:
+    if bounds is None or time_bounded():
+        return
+
+    def inline() -> None:
+        archive_due_audit(
+            cache_dir=cache_dir, bounds=bounds, max_source_bytes=INLINE_ARCHIVE_BYTES
+        )
+
+    if not archive:
+        defer_archive(log.id, inline)
+    else:
         try:
             if log.check_due(rotated=rotated, clock=_now().timestamp()):
-                archive_due_audit(cache_dir=cache_dir, bounds=bounds)
+                inline()
         except Exception as exc:  # noqa: BLE001 - a read never fails for an archive
             _LOGGER.warning("access audit ledger not archived: %s", type(exc).__name__)
 
 
-def archive_due_audit(*, cache_dir: Path | str | None = None, bounds: Bounds) -> None:
+def rotate_audit_if_due(*, cache_dir: Path | str | None = None, bounds: Bounds) -> None:
+    """Close the ``access_audit`` active file when it is due, without appending."""
+    log = Segments(cache_dir)
+    with held("access_audit_lock", cache_dir=cache_dir) as nested:
+        if not nested and log.due_rotation(bounds, "at"):
+            log.rotate({"name": log.name(log.manifest()["next"])})
+
+
+def archive_due_audit(
+    *,
+    cache_dir: Path | str | None = None,
+    bounds: Bounds,
+    max_source_bytes: int | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> None:
     """Archive (or drop) every ``access_audit`` segment a bound has reached.
 
     Compression runs outside the writers' lock. Another process already archiving
-    is left to it.
+    is left to it. With *max_source_bytes*, a segment that would take the call past
+    it is left for a caller that has the time.
     """
     log = Segments(cache_dir)
     with busy(), local.try_lock("access_ledger_archive_lock", cache_dir=cache_dir) as mine:
+        left = max_source_bytes
         while mine and (entry := log.due_archive(bounds)) is not None:
+            size = log.segment(entry["name"]).size()
+            if left is not None:
+                if size > left:
+                    return
+                left -= size
+            if progress is not None:
+                progress(f"access audit ledger: {bounds.at_limit} {entry['name']}, {size} bytes")
             if bounds.at_limit != "drop":
                 log.compress(entry)
             with held("access_audit_lock", cache_dir=cache_dir) as nested:
