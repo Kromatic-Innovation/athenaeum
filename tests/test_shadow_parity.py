@@ -55,6 +55,7 @@ from athenaeum.shadow_parity import (
     write_report,
 )
 from athenaeum.storage import dir_view
+from tests.conflict_fakes import conflict_client
 from tests.evals.harness import EVAL_DATA_ROOT
 
 # ---------------------------------------------------------------------------
@@ -692,7 +693,9 @@ class TestMemoizedPairsFoldIntoTheRollup:
 
         # First pass: nothing ledgered yet, so this pair is freshly decided
         # -- one real Gate-2 dispatch, landing in `outcomes`.
-        first_comparator_client = _uniform_client(_content_relation_payload("conflicting"))
+        first_comparator_client = conflict_client(
+            json.dumps({"content_relation": "conflicting"})
+        )
         first_report = run_shadow_parity(
             [case],
             detector_client=_exploding_detector_client(),
