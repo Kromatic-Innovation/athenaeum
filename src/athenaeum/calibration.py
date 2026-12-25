@@ -80,6 +80,7 @@ CALIBRATION_LEDGER_FILENAME = "_calibration.jsonl"
 #: Record kinds in the single calibration ledger.
 AUDIT_KIND = "audit"
 REVIEW_KIND = "review"
+RECOMMENDATION_KIND = "recommendation"
 
 #: The watched verdict(s) per tier — the direction(s) that never escalate and
 #: so would otherwise go unaudited. A T1 *reject* is the false-reject risk; a
@@ -574,12 +575,8 @@ def record_audit_review(
     note: str = "",
     ledger_path: Path | None = None,
     location: str | None = None,
-    reviewed_by: str = "",
 ) -> dict[str, Any]:
     """Record a human's review of an audit item (confirm or overturn).
-
-    *reviewed_by* names an answerer who is not a person; it is recorded only
-    when given.
 
     Looks up the sampled audit item by ``audit_id``; ``human_verdict`` is
     compared against the tier's original verdict — an audit item is
@@ -640,8 +637,6 @@ def record_audit_review(
         "overturned_applied": overturned and applied,
         "note": note,
     }
-    if reviewed_by:
-        record["reviewed_by"] = reviewed_by
     if audit.get("question_class") is not None:
         # Issue athenaeum#2219: carried through from the sampled audit record
         # so calibration_summary's per-class attribution breakdown can bucket
@@ -652,6 +647,42 @@ def record_audit_review(
         else default_calibration_ledger_path(store, location=location)
     )
     _append_jsonl_line(target, json.dumps(record, separators=(",", ":")) + "\n")
+    return record
+
+
+def record_audit_recommendation(
+    store: storage.StorageFacade,
+    *,
+    audit_id: str,
+    verdict: str,
+    recommended_by: str,
+    note: str = "",
+    location: str | None = None,
+) -> dict[str, Any]:
+    """Record what an answerer who is not a person would decide.
+
+    Not a review: the item stays open for a person and no calibration count
+    moves (athenaeum#4044). Raises ``ValueError`` as
+    :func:`record_audit_review` does.
+    """
+    records = read_calibration_ledger(store, location=location)
+    if not any(r.get("kind") == AUDIT_KIND and str(r.get("id")) == audit_id for r in records):
+        raise ValueError(f"unknown audit item id: {audit_id!r}")
+    if audit_id in _reviewed_ids(records):
+        raise ValueError(f"audit item already reviewed: {audit_id!r}")
+    record = {
+        "v": CALIBRATION_LEDGER_VERSION,
+        "kind": RECOMMENDATION_KIND,
+        "id": audit_id,
+        "created_at": now_iso(),
+        "verdict": verdict,
+        "recommended_by": recommended_by,
+        "note": note,
+    }
+    _append_jsonl_line(
+        default_calibration_ledger_path(store, location=location),
+        json.dumps(record, separators=(",", ":")) + "\n",
+    )
     return record
 
 
@@ -1178,6 +1209,7 @@ __all__ = [
     "CALIBRATION_LEDGER_FILENAME",
     "AUDIT_KIND",
     "REVIEW_KIND",
+    "RECOMMENDATION_KIND",
     "ATTRIBUTION_TIER_NAME",
     "ATTRIBUTION_THRESHOLD_ACTION_PREFIX",
     "attribution_threshold_action_id",
@@ -1194,6 +1226,7 @@ __all__ = [
     "triage_confirmed_wrong_threshold_breached",
     "list_pending_audit",
     "record_audit_review",
+    "record_audit_recommendation",
     "calibration_summary",
     "DEFAULT_ACCEPTANCE_TIER",
     "HUMAN_ANSWER_SOURCES",

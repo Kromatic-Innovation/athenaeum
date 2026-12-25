@@ -2449,9 +2449,6 @@ def _apply_one_field_correction(
         ratified_source = (
             f"agent-observed:pending-question:{pq.id}:agent:{pq.answered_by_agent}"
         )
-    elif pq.answerer_unknown:
-        # athenaeum#4044: not known to be a person's, so not sourced as one.
-        ratified_source = f"agent-observed:pending-question:{pq.id}:unknown"
     raw_record = {
         "record": "correction",
         "target": parsed.target,
@@ -2589,6 +2586,8 @@ class IngestAnswersReport:
     #: One "<id> (<pages>): <effect>" per comparator ruling applied.
     rulings_applied: list[str] = field(default_factory=list)
     could_not_apply: list[str] = field(default_factory=list)
+    #: athenaeum#4044: one line per answer applied that a person should check.
+    notes: list[str] = field(default_factory=list)
     erasure_refused: int = 0
 
 
@@ -3361,6 +3360,11 @@ def ingest_answers(
             elif not will_hold:
                 assert field_correction_outcome is not None
                 outcome, detail = field_correction_outcome
+                if outcome == "applied" and pq.answerer_unknown and report is not None:
+                    report.notes.append(
+                        f"{pq.id}: ratified by an answerer of unknown kind and kept as a "
+                        "person's ratification; give --answerer-kind to record who answered"
+                    )
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:
                     if outcome == "applied":

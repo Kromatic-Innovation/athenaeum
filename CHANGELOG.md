@@ -200,10 +200,10 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - One bad file in `raw/answers/` (invalid UTF-8, or a value of the wrong type) no
   longer stops the whole `ingest-answers` pass: it is reported as malformed and
   every other answer applies (athenaeum#4044).
-- Overturning an attribution-tier audit, through `decisions answer` or An overturn by an agent or unknown answerer is recorded but moves no contact value, and an overturn that files nothing says why and what to run.
+- Overturning an attribution-tier audit, through `decisions answer` or
   `calibration review`, now re-files the contact value. When it cannot (the verdict
   needs an owner or a relation), the review is still recorded and you are told
-  which `athenaeum attribution place` command to run (athenaeum#4044).
+  which `athenaeum attribution place` command to run (athenaeum#4044). An overturn by an agent or unknown answerer is recorded as a recommendation: nothing moves, calibration does not count it and the item stays open for a person. An overturn that files nothing says why and what to run, and the review routes refuse to file undeclared vault data as `attribution place` does.
 - A retire pass no longer retires the raw memory a question names between the
   answer and `ingest-answers`. A checked block in `_pending_questions.md` with no
   `**Write-back**:` stamp counts as not applied yet (athenaeum#4044).
@@ -347,7 +347,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A merge decided by an answerer of unknown kind is recorded as `unknown:unattributed`, not as `human:unattributed`. A decision given on the command line without naming an answerer is still recorded as a person's (athenaeum#4044).
 - A ratified field correction or fold answered by an answerer of unknown kind is no longer sourced or described as the operator's (athenaeum#4044).
 - Held answers are no longer easy to miss: the queue digest headline and `athenaeum decisions next` say that they need a correction. The reply to a question answer says it was recorded rather than applied, and the "already answered" refusal names the file to edit (athenaeum#4044).
-- A link changed to a shared name is checked against one table of the wiki per pass rather than by reading the wiki for each answer, and an unreadable page holds the answer only when its file name or recorded name could be the linked one (athenaeum#4044).
+- A link changed to a shared name is checked against one table of the wiki per pass rather than by reading the wiki for each answer, and a page that cannot be read holds the answer when its file name or recorded name could be the linked one, or its name cannot be read at all, and the reason names the file (athenaeum#4044).
 - A correction to an answer held by an earlier version is written to intake when no earlier note is left to update (athenaeum#4044).
 - The librarian's wiki-page dedup pass now has its own time limit, `librarian.wiki_dedup_runtime_share` (default `0.25` of `max_runtime`, counted from the start of that pass), so a large dedup backlog can no longer use the whole run and leave the entity and auto-memory phases skipped every night; the run summary reports `reason=phase-limit` for wiki-dedup when this limit stopped it, and `reason=deadline` only when the run deadline did (athenaeum#4135).
 - The access decision log keeps recording when its head record is two or more rows behind, instead of refusing every append for good. Allow and deny are unchanged: a multi-user install still denies until the log is re-sealed (athenaeum#4160).

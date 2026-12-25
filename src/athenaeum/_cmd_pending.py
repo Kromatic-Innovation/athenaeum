@@ -955,6 +955,8 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         f"{report.unrecoverable} unrecoverable."
     )
     print(summary)
+    for note in report.notes:
+        print(f"Note: {note}")
     # athenaeum#4158: printed only when there is something to say.
     if report.comparator_applied or report.coordinates_archived or report.could_not_apply:
         print(
