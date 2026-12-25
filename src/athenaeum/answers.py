@@ -612,6 +612,11 @@ def _synthesize_checkbox_block(lines: list[str]) -> list[str] | None:
     return [lines[0], f"- [ ] {question}", *lines[1:]]
 
 
+def _stamp() -> str:
+    """Local timestamp for the bare stderr warnings below (athenaeum#4159)."""
+    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def _parse_block(
     block_text: str, *, quiet: bool = False, block_index: int | None = None
 ) -> PendingQuestion | None:
@@ -662,7 +667,7 @@ def _parse_block(
             )
             if not quiet:
                 print(
-                    f"[warn] skipping pending-question {location} with malformed "
+                    f"{_stamp()} [warn] skipping pending-question {location} with malformed "
                     f"header: {lines[0][:80]!r}",
                     file=sys.stderr,
                 )
@@ -695,7 +700,7 @@ def _parse_block(
                 lines[0][:80],
             )
             print(
-                f"[warn] skipping pending-question block without `- [ ]` line: "
+                f"{_stamp()} [warn] skipping pending-question block without `- [ ]` line: "
                 f"{lines[0][:80]!r}",
                 file=sys.stderr,
             )
@@ -706,7 +711,7 @@ def _parse_block(
             lines[0][:80],
         )
         print(
-            f"[warn] recovering pending-question block without `- [ ]` line "
+            f"{_stamp()} [warn] recovering pending-question block without `- [ ]` line "
             f"(synthesized checkbox from description): {lines[0][:80]!r}",
             file=sys.stderr,
         )
@@ -1148,6 +1153,29 @@ _NO_SOURCE_WRITEBACK_CONFLICT_TYPES: frozenset[str] = frozenset(
 # `tests/test_import_graph_acyclic.py`, `ALLOWED_SCCS = []`).
 _FOLD_CONFLICT_TYPE = "duplicate"
 
+# Issue athenaeum#4158: the other two refs that name no file. A comparator pair's
+# answer is applied by the injected `comparator_applier`
+# (`athenaeum.comparator_answers`); a coordinate batch was already applied by
+# `decision_answers._apply_coordinate_answer` and only needs archiving.
+_COMPARATOR_REF_PREFIX = "comparator:"
+# Mirrors `verdict_effects.COORDINATE_BATCH_PREFIX`, which this module cannot import.
+_COORDINATE_REF_PREFIX = "coordinate-batch:"
+#: How `_apply_coordinate_answer` opens the answer it records.
+_COORDINATE_APPLIED_PREFIXES = ("Coordinate(s) recorded", "dismissed (out of scope)")
+#: The stamp a run before athenaeum#4158 left on these blocks.
+_UNRESOLVED_HOLD_RE = re.compile(
+    r"^\*\*Write-back\*\*: held — no source ref resolved.*$", re.MULTILINE
+)
+
+
+def _coordinate_outcome(pq: PendingQuestion) -> tuple[str, str]:
+    if _answer_body(pq).startswith(_COORDINATE_APPLIED_PREFIXES):
+        return "applied", "the coordinate answer was applied when it was submitted"
+    return "held", (
+        "a coordinate batch takes a structured answer; submit it with "
+        "`athenaeum decisions answer`"
+    )
+
 # Issue athenaeum#2705: a `classification_failed` notice (raised by the
 # athenaeum#1126 address gate in `librarian.process_one` /
 # `batch.process_batch_run`) is raised AGAINST a raw note the librarian goes
@@ -1343,7 +1371,9 @@ def _writeback_class(pq: PendingQuestion) -> str:
     to a source), ``"fold"`` for a `duplicate`-verdict fold question (issue
     athenaeum#2518 — never a source write-back; approve/reject is handed to
     the normal merge path instead, see the ``"fold"`` branch in
-    :func:`ingest_answers`), ``"field-correction"`` / ``"schema-amendment"``
+    :func:`ingest_answers`), ``"comparator"`` / ``"coordinate"`` (issue
+    athenaeum#4158 — refs that name pages or a batch, never a file),
+    ``"field-correction"`` / ``"schema-amendment"``
     / ``"short_name_escalated"`` (issue athenaeum#2526 — already applied
     directly by :func:`athenaeum.decision_answers._apply_short_name_escalated_answer`)
     for a block whose source ref is unresolvable by design, or already
@@ -1358,6 +1388,10 @@ def _writeback_class(pq: PendingQuestion) -> str:
         return "agent"
     if pq.conflict_type == _FOLD_CONFLICT_TYPE:
         return "fold"
+    if pq.source.startswith(_COORDINATE_REF_PREFIX):
+        return "coordinate"
+    if pq.source.startswith(_COMPARATOR_REF_PREFIX):
+        return "comparator"
     if pq.conflict_type in _REINGEST_CONFLICT_TYPES:
         return "reingest"
     if pq.conflict_type in _NO_SOURCE_WRITEBACK_CONFLICT_TYPES:
@@ -2138,6 +2172,13 @@ class IngestAnswersReport:
     reingested: int = 0
     reingest_dismissed: int = 0
     unrecoverable: int = 0
+    #: athenaeum#4158: comparator rulings applied, coordinate blocks archived, and
+    #: one "<id>: <why>" for each of either that is still held.
+    comparator_applied: int = 0
+    coordinates_archived: int = 0
+    #: One "<id> (<pages>): <effect>" per comparator ruling applied.
+    rulings_applied: list[str] = field(default_factory=list)
+    could_not_apply: list[str] = field(default_factory=list)
     erasure_refused: int = 0
 
 
@@ -2247,6 +2288,7 @@ def ingest_answers(
     quiet: bool = False,
     report: IngestAnswersReport | None = None,
     fold_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
+    comparator_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
     edit: Any = None,
 ) -> int:
     """Parse resolved items from ``pending_path``, write raw intake, archive.
@@ -2314,6 +2356,10 @@ def ingest_answers(
             fold question instead of crashing, so a caller that does not
             thread this through degrades safely rather than silently
             dropping the answer.
+
+        comparator_applier: Issue athenaeum#4158 — the same seam for a comparator
+            pair's ``principled`` / ``ambiguous`` question; returns
+            ``("applied" | "held", detail)``. ``None`` holds the block.
 
         edit: Issue athenaeum#3295 — who the ``[x]`` edits are attributed to when
             they did not happen on this machine: the
@@ -2489,6 +2535,9 @@ def ingest_answers(
         # whether this run needs to write anything) so a fold's
         # folded/refused/rejected/held status is known up front.
         fold_outcome: tuple[str, str] | None = None
+        # Issue athenaeum#4158: ("applied" | "held", detail) for a comparator
+        # pair or a coordinate batch.
+        ruling_outcome: tuple[str, str] | None = None
         # Issue athenaeum#2705: the classification_failed twin -- never
         # held. A block an earlier run stamped `held — no source ref
         # resolved` (before this class existed) has existing_state "held"
@@ -2551,6 +2600,18 @@ def ingest_answers(
             if fold_outcome[0] == "held":
                 will_hold = True
 
+        elif writeback_class in ("comparator", "coordinate") and existing_state != "waived":
+            if writeback_class == "coordinate":
+                ruling_outcome = _coordinate_outcome(pq)
+            elif comparator_applier is None:
+                ruling_outcome = ("held", "no comparator applier wired into this run")
+            else:
+                ruling_outcome = comparator_applier(pq)
+            if ruling_outcome[0] == "held":
+                will_hold = True
+                if report is not None:
+                    report.could_not_apply.append(f"{pq.id}: {ruling_outcome[1]}")
+
         if will_hold and existing_state == "held":
             # Still unresolved/unactionable, nothing changed this run: no
             # provenance rewrite, no fingerprint, no archive — leave the
@@ -2559,6 +2620,14 @@ def ingest_answers(
             # field-correction block that still cannot act, including
             # keeping the FIRST held line even when this run's reason text
             # differs from what produced it).
+            # Issue athenaeum#4158: a "no source ref resolved" stamp on a ref
+            # that never could resolve is replaced once with the real reason.
+            if ruling_outcome is not None and _UNRESOLVED_HOLD_RE.search(pq.raw_block):
+                line = f"**Write-back**: held — {ruling_outcome[1]} as of {iso_ts}"
+                restamped = _UNRESOLVED_HOLD_RE.sub(lambda _: line, pq.raw_block)
+                held_rewrites[pq.raw_block] = restamped
+                primary_dirty = True
+                pq = replace(pq, raw_block=restamped)
             unanswered.append(pq)
             if report is not None:
                 report.held += 1
@@ -2686,6 +2755,21 @@ def ingest_answers(
                         report.folds_rejected += 1
                     else:
                         report.folds_refused += 1
+        elif writeback_class in ("comparator", "coordinate"):
+            skip_writeback = True
+            if existing_state == "waived":
+                if report is not None:
+                    report.waived += 1
+            elif not will_hold:
+                assert ruling_outcome is not None
+                outcome, detail = ruling_outcome
+                archive_status_line = f"**Write-back**: {outcome} — {detail}"
+                if report is not None:
+                    if writeback_class == "comparator":
+                        report.comparator_applied += 1
+                        report.rulings_applied.append(f"{pq.id} ({pq.entity}): {detail}")
+                    else:
+                        report.coordinates_archived += 1
         elif writeback_class == "reingest":
             # Issue athenaeum#2705: applied above by `_apply_reingest_answer`
             # (never via _writeback_source -- the raw note it would annotate
@@ -2756,6 +2840,11 @@ def ingest_answers(
                     f"**Write-back**: held — {hold_detail} as of {iso_ts}; answer "
                     '"approve" or "reject", or change "held" to "waived" to '
                     "archive without a write"
+                )
+            elif ruling_outcome is not None:
+                held_line = (
+                    f"**Write-back**: held — {ruling_outcome[1]} as of {iso_ts}; "
+                    'change "held" to "waived" to archive without applying it'
                 )
             else:
                 held_line = (
@@ -2851,8 +2940,14 @@ def ingest_answers(
                 pair_text=_answer_pair_text,
             )
 
+        archived_pq = pq
+        if ruling_outcome is not None:
+            # athenaeum#4158: the archive states what happened, not the old hold.
+            archived_pq = replace(
+                pq, raw_block=_UNRESOLVED_HOLD_RE.sub("", pq.raw_block).rstrip("\n") + "\n"
+            )
         archived_new.append(
-            _render_archive_block(pq, iso_ts, status_line=archive_status_line)
+            _render_archive_block(archived_pq, iso_ts, status_line=archive_status_line)
         )
         _archived_entities.append(pq.entity)
         _archived_raw_blocks.append(pq.raw_block)

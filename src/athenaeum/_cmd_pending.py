@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Literal
 from athenaeum import storage
 from athenaeum._cli_shared import _acquire_or_exit, _add_lock_args
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.tombstone_sources import sources_are_settled, tombstoned_sources
 
 if TYPE_CHECKING:
     from athenaeum.answers import PendingQuestion
@@ -315,6 +316,16 @@ def _resolve_fold_question(
             missing = id_a if path_a is None else id_b
             return "held", f"fold page {missing!r} not found under {wiki_dir}"
 
+        pair_paths = [str(path_a), str(path_b)]
+        if sources_are_settled(pair_paths):
+            # athenaeum#4154: neither answer writes anything for such a pair.
+            return "refused", "this pair is already folded or retired; nothing to fold"
+        if answer_token == "ratify" and tombstoned_sources(pair_paths):
+            return "held", (
+                "approve refused while a page of this pair is retired; restore it "
+                "with `athenaeum retire --restore`, or answer reject"
+            )
+
         match = _FOLD_CANONICAL_RE.search(pq.description)
         canonical_id = match.group("id") if match else id_a
         canonical_path, other_path = (
@@ -407,6 +418,7 @@ def _resolve_fold_question(
                 draft_merged_body=_read_page_text(canonical_path),
                 confidence=1.0,
                 store=_wiki_store_of(res),
+                for_rejection=answer_token != "ratify",
             )
         except ValueError as exc:
             return "held", f"could not queue fold proposal: {exc}"
@@ -524,6 +536,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     function.
     """
     from athenaeum.answers import IngestAnswersReport, ingest_answers
+    from athenaeum.comparator_answers import apply_comparator_answer
     from athenaeum.decision_answers import apply_decision_answers
     from athenaeum.provider import ProviderConfigError, build_llm_client
     from athenaeum.provider_gate import store_allowed_providers
@@ -654,6 +667,10 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
                 fold_applier=lambda pq: _resolve_fold_question(
                     pq, store, config=cfg
                 ),
+                # Issue athenaeum#4158: the ledger append needs the lock held here.
+                comparator_applier=lambda pq: apply_comparator_answer(
+                    pq, store, pending_path=pending_path, lock=lock
+                ),
             )
         finally:
             if quiet:
@@ -745,6 +762,15 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         f"{report.unrecoverable} unrecoverable."
     )
     print(summary)
+    # athenaeum#4158: printed only when there is something to say.
+    if report.comparator_applied or report.coordinates_archived or report.could_not_apply:
+        print(
+            f"Rulings: {report.comparator_applied} comparator ruling(s) applied, "
+            f"{report.coordinates_archived} coordinate block(s) archived, "
+            f"{len(report.could_not_apply)} could not be applied"
+            + "".join(f"\n  - applied {ruling}" for ruling in report.rulings_applied)
+            + "".join(f"\n  - held {reason}" for reason in report.could_not_apply)
+        )
     # athenaeum#3526: an answer that re-ingests an off-corpus recall is refused, and left
     # pending, while no off-corpus surface is configured. Said here, not only in the log.
     if report.erasure_refused:

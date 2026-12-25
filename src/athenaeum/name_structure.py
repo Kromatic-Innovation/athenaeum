@@ -756,7 +756,7 @@ def propose_qualified_name_merges(
         # T1 would be a new architecture, not a fix. Recorded here so the
         # gap is attributable rather than silent (AC3).
         get_t1_census().record_unscreened(T1_UNSCREENED_NAME_STRUCTURE)
-        write_pending_merge(
+        written = write_pending_merge(
             merges_path,
             merge_target_name=split.bare_path.stem,
             display_name=split.bare_name,
@@ -773,6 +773,8 @@ def propose_qualified_name_merges(
             write_kind=None,
             store=_wiki_store_of(storage.Resolved(store, location)),
         )
+        if not written:
+            continue  # athenaeum#4154: a tombstoned source queues nothing
         queued += 1
 
     log.info(

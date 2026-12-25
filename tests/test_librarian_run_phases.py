@@ -1803,6 +1803,24 @@ class TestWikiDedupPhaseReportsItsOwnEarlyStop:
             "pairs_remaining": 0,
         }
 
+    def test_dropped_conflicts_reach_the_profile(self, tmp_path: Path) -> None:
+        """athenaeum#4158: pairs dropped by the conflict check are counted."""
+        wiki_root = tmp_path / "wiki"
+        wiki_root.mkdir()
+        ctx = _make_ctx(tmp_path, wiki_root=wiki_root)
+
+        def _fake_dedup(*_a, out_stop=None, **_kw):
+            if out_stop is not None:
+                out_stop.update(reason="completed", conflicts_dropped=2)
+            return []
+
+        with patch(
+            "athenaeum.wiki_dedupe.propose_wiki_page_merges", side_effect=_fake_dedup
+        ):
+            _run_wiki_dedup_phase(ctx)
+
+        assert self._profile_fields(ctx) == {"reason": "completed", "conflicts_dropped": 2}
+
     def test_pass_that_never_entered_its_loop_renders_the_bare_reason(
         self, tmp_path: Path
     ) -> None:

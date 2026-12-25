@@ -292,8 +292,10 @@ class TestCoordinateItemsOnRetire:
             "--path", str(root), "--cache-dir", str(root.parent / "cache"),
         )
         assert rc == 0
-        pending = parse_pending_questions(wiki / "_pending_questions.md")
-        assert pending and all(q.answered for q in pending)
+        # Archived unanswered (athenaeum#4154), not answered in place.
+        assert parse_pending_questions(wiki / "_pending_questions.md") == []
+        archive = (wiki / "_pending_questions_archive.md").read_text(encoding="utf-8")
+        assert "**Retired**: withdrawn: every pair names a retired page" in archive
 
 
 class TestCoordinateDismiss:

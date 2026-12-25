@@ -398,6 +398,15 @@ def _queue(
         description=description,
         decision_kind=decision_kind,
     )
+    # athenaeum#4158: none of these refs names a file, so an answer is only applied
+    # when an applier knows the shape. Refuse any other here, not after the
+    # operator has answered.
+    pair = raw_ref.removeprefix("comparator:").split("+")
+    if not (
+        raw_ref.startswith(f"{COORDINATE_BATCH_PREFIX}:")
+        or (raw_ref.startswith("comparator:") and len(pair) == 2 and all(pair))
+    ):
+        raise ValueError(f"no applier can act on a question with source {raw_ref!r}")
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     wiki_dir = store.directory("wiki", location=location)
@@ -800,7 +809,8 @@ def _apply_specialization(
                 "Which side is the more specific claim? The comparator found "
                 f"strict containment on {outcome.separator} but could not "
                 "determine direction from the recorded coordinates.\n"
-                f"Side A: {page_a.id}\nSide B: {page_b.id}"
+                f"Side A: {page_a.id}\nSide B: {page_b.id}\n"
+                'Answer with "A", "B" (the more specific side) or "no conflict".'
             ),
         )
         return EffectResult(
@@ -1174,6 +1184,9 @@ def member_provenance_for_batch(
 # tests/test_verdict_effects.py asserts these two literals stay equal.
 CONTRADICTION_STATUS_FLAGGED = "contradiction-flagged"
 
+#: ``EffectResult.action`` for a contradiction that was not queued (athenaeum#4158).
+CONFLICT_DROPPED_ACTION = "conflict-dropped"
+
 
 def write_contested_flag(path: Path) -> Path:
     """Set BOTH contested-page trigger fields on *path*'s frontmatter.
@@ -1211,6 +1224,13 @@ def _queue_contradiction(
     location: str | None = None,
 ) -> EffectResult:
     pair_key = make_pair_key(page_a.id, page_b.id)
+    if outcome.dropped_conflict:
+        # athenaeum#4158: no shown conflict, so no question and no contested flag.
+        return EffectResult(
+            verdict=VERDICT_CONTRADICTION,
+            action=CONFLICT_DROPPED_ACTION,
+            details={**details, "dropped_conflict": outcome.dropped_conflict},
+        )
     passages = list(outcome.conflicting_passages)
     blocked_by = details.get("blocked_by") or []
     lines = [
@@ -1222,9 +1242,11 @@ def _queue_contradiction(
     if passages:
         lines.append("Located conflicting passages:")
         for p in passages[:2]:
-            lines.append(f"- {p}")
+            # A blank line would end the description when the block is read back.
+            lines.append(f"- {' '.join(p.split())}")
     if blocked_by:
         lines.append(f"Blocked by: {', '.join(str(b) for b in blocked_by)}")
+    lines.append('Answer with "no conflict", "A supersedes B" or "B supersedes A".')
     _queue(
         store,
         location=location,

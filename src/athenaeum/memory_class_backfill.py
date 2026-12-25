@@ -45,7 +45,6 @@ site in athenaeum already does.
 from __future__ import annotations
 
 import logging
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,17 +56,11 @@ from athenaeum.memory_class import (
     TYPE_TO_MEMORY_CLASS,
     memory_class_for_type,
 )
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import _FM_RE, parse_frontmatter
 from athenaeum.storage import BackendKeyError, ConflictError, dir_view, local
 
 log = logging.getLogger(__name__)
 
-#: Same shape as ``models._FM_RE`` but re-declared rather than imported: this
-#: module needs the MATCH SPANS (to insert a line inside the block without
-#: re-rendering it), which ``parse_frontmatter`` does not return, and it needs
-#: to tell "no delimiter at all" apart from "delimiter present, YAML
-#: unparseable" — ``parse_frontmatter`` collapses both to ``({}, text)``.
-_FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
 
 #: ``type:`` values that reach the classifier instead of the rule map. These
 #: are intake/lifecycle markers, not entity kinds — athenaeum#972's live scan put
@@ -233,7 +226,7 @@ def _classify_page(
     final word for this page. ``outcome is None`` means "residual" — the
     caller may send ``meta``/``body_excerpt`` to the classifier.
     """
-    match = _FRONTMATTER_RE.match(text)
+    match = _FM_RE.match(text)
     if match is None:
         # AC4: counted, never given synthetic frontmatter.
         return PageOutcome(path, None, "no-frontmatter"), None, ""
@@ -536,7 +529,7 @@ def insert_memory_class(text: str, memory_class: str) -> str | None:
     other byte of the file, which is what makes a second run a no-op at the
     byte level rather than merely at the field level.
     """
-    match = _FRONTMATTER_RE.match(text)
+    match = _FM_RE.match(text)
     if match is None:
         return None
     end = match.end(1)

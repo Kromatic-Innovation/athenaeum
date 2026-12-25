@@ -98,7 +98,7 @@ def set_frontmatter_scalar(fm: str, key: str, value_literal: str) -> str:
     byte-for-byte (the ``repair --legacy-source-slugs`` discipline). *fm* is a
     frontmatter body WITHOUT the ``---`` fences and without a trailing newline
     (as returned by ``repair._split_frontmatter``, or as captured by
-    ``intake._ORIGIN_SESSION_FRONTMATTER_RE``'s group 1). The anchored
+    ``models._FM_RE``'s group 1). The anchored
     ``^key:`` match never touches an indented (nested) key of the same name.
 
     Both callers reach this through ``Path.read_text``, which reads in
