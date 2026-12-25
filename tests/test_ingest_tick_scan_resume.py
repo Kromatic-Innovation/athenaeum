@@ -18,6 +18,7 @@ All model calls are faked; nothing here sleeps or touches the network.
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,10 +26,11 @@ from typing import Any
 
 import pytest
 
+import athenaeum.librarian as librarian
 import athenaeum.signal_mining as signal_mining
 import athenaeum.wiki_dedupe as wiki_dedupe
 from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL
-from athenaeum.run_summary_log import entity_seconds_per_file, last_phase_seconds
+from athenaeum.run_summary_log import entity_pace, last_phase_seconds
 from athenaeum.signal_mining import (
     ShapeKey,
     entry_id,
@@ -36,6 +38,7 @@ from athenaeum.signal_mining import (
     mine_underdetermined_shapes,
     save_mining_progress,
 )
+from athenaeum.storage import local
 from athenaeum.wiki_dedupe import propose_wiki_page_merges
 from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse: closes stores)
 from tests.test_ingest_tick_compiles_first import SCANS, _Harness
@@ -437,15 +440,355 @@ def test_a_nightly_run_keeps_its_window_and_share(
 
 
 def test_history_readers() -> None:
+    def _pace(store: str, files: int, mean: float, most: float) -> dict[str, Any]:
+        fields = {"store": store, "files": files, "mean": mean, "max": most}
+        return {"phases": {"entity-pace": fields, "entity": {"secs": 1.0, "files": 9999}}}
+
     history = [
-        {"phases": {"entity": {"secs": 100.0, "files": 10}, "wiki-dedup": {"secs": 7.0}}},
-        {"phases": {"entity": {"secs": 5.0, "files": 0}, "wiki-dedup": {"reason": "failed"}}},
-        {"phases": {"entity": {"secs": 60.0, "files": 30}}},
-        {"phases": {"wiki-dedup": {"secs": 0.0, "reason": "skipped-interval"}}},
+        _pace("mine", 10, 10.0, 30.0),
+        _pace("other", 500, 0.01, 0.02),  # another store sharing the cache directory
+        {"phases": {"entity": {"secs": 1.0, "files": 5000}}},  # a nightly run writes no pace
+        _pace("mine", 30, 2.0, 5.0),
     ]
 
-    assert entity_seconds_per_file(history) == pytest.approx(4.0)
-    assert entity_seconds_per_file(history, runs=1) == pytest.approx(2.0)
-    assert entity_seconds_per_file([]) is None
-    assert last_phase_seconds(history, "wiki-dedup") == 7.0
-    assert last_phase_seconds(history, "signal-mining") is None
+    assert entity_pace(history, store="mine") == (pytest.approx(4.0), 5.0)
+    assert entity_pace(history, store="mine", runs=1) == (pytest.approx(2.0), 5.0)
+    assert entity_pace(history, store="nobody") is None
+
+    def _dedup(**fields: Any) -> dict[str, Any]:
+        return {"phases": {"wiki-dedup": fields}}
+
+    timed = [
+        _dedup(secs=900.0, reason="completed"),
+        _dedup(secs=7.0, reason="completed"),
+        _dedup(reason="failed", secs=3000.0),
+        _dedup(secs=0.0, reason="skipped-interval"),
+    ]
+    assert last_phase_seconds(timed, "wiki-dedup") == (900.0, False), "the longest recent pass"
+    assert last_phase_seconds(timed, "wiki-dedup", runs=1) == (7.0, False)
+    assert last_phase_seconds([*timed, _dedup(secs=60.0, reason="deadline")], "wiki-dedup") == (
+        900.0,
+        True,
+    ), "a cut pass is a lower bound"
+    assert last_phase_seconds(timed, "signal-mining") is None
+
+
+# ---------------------------------------------------------------------------
+# Second review round
+# ---------------------------------------------------------------------------
+
+
+def test_a_dedup_pass_that_raises_is_not_a_pass(harness: _Harness) -> None:
+    """It used to be recorded ``completed``, and an unchanged store then skipped it for good."""
+    calls: list[int] = []
+
+    def _boom(*_a: Any, **_k: Any) -> list:
+        calls.append(1)
+        raise RuntimeError("boom")
+
+    harness.monkeypatch.setattr("athenaeum.wiki_dedupe.propose_wiki_page_merges", _boom)
+
+    for tick in range(3):
+        assert harness.run(max_runtime=1000, now=_later(hours=25 * tick)) == 0
+        assert harness.last_phases()["wiki-dedup"] == {"secs": 0.0, "reason": "failed"}
+
+    assert len(calls) == 3, "it runs again on every tick until it completes"
+
+
+def _inputs_ctx(root: Path, config: dict[str, Any] | None = None) -> Any:
+    return SimpleNamespace(
+        _wiki_inputs=None, wiki_root=root / "wiki", config=config or {}, cache_dir=root / "cache"
+    )
+
+
+def _touch(path: Path, *, later_ns: int = 5_000_000_000) -> None:
+    stat = path.stat()
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + later_ns))
+
+
+def test_the_fingerprint_sees_every_input_of_the_scans(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    (wiki / "_verdicts").mkdir(parents=True)
+    page = wiki / "acme.md"
+    page.write_text("---\nname: Acme\n---\nbody\n", encoding="utf-8")
+    queue = wiki / "_pending_merges.md"
+    queue.write_text("# Pending Merges\n", encoding="utf-8")
+    verdicts = wiki / "_verdicts" / "2026.jsonl"
+    verdicts.write_text("{}\n", encoding="utf-8")
+    provenance = wiki / "_merge_provenance.jsonl"
+    provenance.write_text("{}\n", encoding="utf-8")
+
+    def _now(config: dict[str, Any] | None = None) -> str:
+        return librarian._wiki_inputs(_inputs_ctx(tmp_path, config))
+
+    seen = {_now()}
+    assert _now() in seen, "stable while nothing changes"
+
+    def _changed(what: str) -> None:
+        value = _now()
+        assert value not in seen, what
+        seen.add(value)
+
+    _touch(page)
+    _changed("a page rewritten with the same size (mtime)")
+    stamp = page.stat()
+    page.write_text("---\nname: Acme\n---\nbody!\n", encoding="utf-8")
+    os.utime(page, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    _changed("a page whose size changed under the same mtime")
+    (wiki / "bolt.md").write_text("x", encoding="utf-8")
+    _changed("a page added")
+    with_bolt = _now()
+    (wiki / "bolt.md").unlink()
+    assert _now() != with_bolt, "a page removed"
+    _touch(queue)
+    _changed("a queue file")
+    _touch(verdicts)
+    _changed("the verdict ledger signal mining reads")
+    _touch(provenance)
+    _changed("the merge provenance ledger")
+    assert _now({"librarian": {"cluster_threshold": 0.5}}) not in seen, "a changed setting"
+
+
+def test_push_ledgers_count_for_tier_movement_only(tmp_path: Path) -> None:
+    (tmp_path / "wiki").mkdir()
+    (tmp_path / "cache").mkdir()
+    ctx = _inputs_ctx(tmp_path)
+    before_all = librarian._phase_inputs(ctx, "name-collisions")
+    before_tier = librarian._phase_inputs(ctx, "tier-movement-proposals")
+
+    (tmp_path / "cache" / "_push_records.jsonl").write_text("{}\n", encoding="utf-8")
+    ctx = _inputs_ctx(tmp_path)
+
+    assert librarian._phase_inputs(ctx, "name-collisions") == before_all
+    assert librarian._phase_inputs(ctx, "tier-movement-proposals") != before_tier
+
+
+def test_an_unchanged_store_is_still_rescanned_after_seven_intervals(harness: _Harness) -> None:
+    assert harness.run(max_runtime=1000) == 0
+    harness.events.clear()
+    assert harness.run(max_runtime=1000, now=_later(hours=24 * 7 - 1)) == 0
+    assert harness.events == [], "still inside the ceiling"
+
+    assert harness.run(max_runtime=1000, now=_later(hours=24 * 7 + 1)) == 0
+
+    assert harness.events == list(SCANS)
+
+
+def test_the_fingerprint_is_of_what_a_scan_read_not_what_it_wrote(harness: _Harness) -> None:
+    """The name scan queues a proposal on the first tick. Its record must be
+    of the wiki before that write, so the next tick sees a change and looks
+    again; and the scan after it must record the wiki as that write left it."""
+    harness.seed_pages(
+        ("acme.md", "Acme", "Acme makes anvils."), ("acme-two.md", "Acme", "A railway.")
+    )
+    harness.real_name_scans()
+
+    assert harness.run(max_runtime=1000) == 0
+    first = harness.last_phases()
+    assert first["name-collisions"]["queued"] == 1
+    assert first["name-collisions"]["inputs"] != first["qualified-names"]["inputs"]
+
+    assert harness.run(max_runtime=1000, now=_later(hours=25)) == 0
+    assert harness.last_phases()["name-collisions"]["reason"] == "completed"
+
+    assert harness.run(max_runtime=1000, now=_later(hours=50)) == 0
+    assert harness.last_phases()["name-collisions"]["reason"] == "skipped-unchanged"
+
+
+def test_page_recompile_is_never_skipped_as_unchanged(harness: _Harness) -> None:
+    assert harness.run(max_runtime=1000) == 0
+
+    assert harness.run(max_runtime=1000, now=_later(hours=25)) == 0
+
+    assert harness.last_phases()["name-collisions"]["reason"] == "skipped-unchanged"
+    assert harness.last_phases()["page-recompile"]["reason"] != "skipped-unchanged"
+
+
+def test_a_finished_mining_pass_clears_its_progress(harness: _Harness) -> None:
+    harness.signal_mining(entries=15, per_entry=100.0)
+    assert harness.run(max_runtime=1000) == EXIT_GRACEFUL_PARTIAL
+    kept = local.state("signal_mining_progress").get().value
+    assert kept["v"] == 1 and len(kept["keys"]) == 10
+    harness.clock.now = 0.0
+
+    assert harness.run(max_runtime=1000, now=_later(minutes=30)) == 0
+
+    assert harness.last_phases()["signal-mining"]["reason"] == "completed"
+    assert local.state("signal_mining_progress").get().value["keys"] == {}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"v": 2, "store": "mine", "keys": {}},
+        {"v": 1, "store": "mine", "keys": ["not", "a", "mapping"]},
+        {"v": 1, "store": "mine", "keys": {"a+b||x": "not a row"}},
+        {"v": 1, "store": "mine", "keys": {"a+b||x": ["u", "text", [None, None], [None, None]]}},
+        {"v": 1, "store": "mine", "keys": {"a+b||x": ["u", ["x"], [1, 2], [None, None]]}},
+        {"v": 1, "store": "mine", "keys": {"a+b||x": ["u", ["x"], [None], [None, None]]}},
+        {"store": "mine", "keys": {}},
+        ["not", "a", "mapping"],
+    ],
+)
+def test_a_progress_file_of_any_unexpected_shape_restarts_the_pass(
+    tmp_path: Path, payload: Any
+) -> None:
+    cache = tmp_path / "cache"
+    local.state("signal_mining_progress", cache_dir=cache).put(payload, expect=local.ANY)
+
+    assert load_mining_progress(cache, store_id="mine") == {}
+
+
+def test_a_broken_progress_file_does_not_break_the_tick(harness: _Harness) -> None:
+    harness.signal_mining(entries=3, per_entry=1.0)
+    store_id = librarian._scan_store_id(SimpleNamespace(knowledge_root=harness.root))
+    local.state("signal_mining_progress").put(
+        {"v": 1, "store": store_id, "keys": {"a00+b00||place": ["u", "oops", 3, None]}},
+        expect=local.ANY,
+    )
+
+    assert harness.run(max_runtime=1000) == 0
+
+    assert harness.last_phases()["signal-mining"]["reason"] == "completed"
+    assert len(harness.mined) == 3
+
+
+def _costs(harness: _Harness, cost_of: Any) -> None:
+    """A compile whose n-th file (counted across ticks) takes ``cost_of(n)`` seconds."""
+    from types import SimpleNamespace as _NS
+
+    wiki = harness.root / "wiki"
+    state = {"n": 0}
+
+    def _process_one(raw: Any, *_a: Any, **_k: Any) -> Any:
+        state["n"] += 1
+        harness.events.append("entity")
+        harness.clock.now += cost_of(state["n"])
+        page = wiki / f"entity-{state['n']}.md"
+        page.write_text(f"# Entity {state['n']}\n", encoding="utf-8")
+        return _NS(created=[page.name], updated=[], escalated=[], skipped=[])
+
+    harness.monkeypatch.setattr("athenaeum.librarian.process_one", _process_one)
+
+
+@pytest.mark.parametrize(
+    ("name", "cost_of", "typical"),
+    [
+        ("flat 200s", lambda n: 200.0, 200.0),
+        ("uniform 60-690s", lambda n: 60.0 + 90.0 * (n % 8), 375.0),
+        ("200s with a 900s file every twelfth", lambda n: 900.0 if n % 12 == 0 else 200.0, 200.0),
+    ],
+)
+def test_the_compile_does_not_start_a_file_its_window_cannot_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, cost_of: Any, typical: float
+) -> None:
+    limit = 2700
+    harness = _Harness(tmp_path, monkeypatch, n_files=60)
+    _costs(harness, cost_of)
+    for tick in range(3):
+        harness.clock.now = 0.0
+        rc = harness.run(max_runtime=limit, now=_later(minutes=30 * tick))
+        assert harness.clock.now <= limit + typical, (name, tick, harness.clock.now)
+        assert "auto_memory" in harness.stats["phase_durations"], "the phases after it still run"
+        assert rc == 0, (name, tick)
+    assert harness.compiled() >= 6, "and it still compiles"
+
+
+def _window_spy(harness: _Harness, *, batch: bool = False) -> list[tuple[int, float]]:
+    """Record ``(file window, entity seconds)`` as each run's entity tier starts."""
+    seen: list[tuple[int, float]] = []
+    real = librarian._reserve_entity_window
+
+    def _spy(ctx: Any, start: float) -> None:
+        was = ctx.batch_mode
+        ctx.batch_mode = batch or was
+        try:
+            real(ctx, start)
+        finally:
+            ctx.batch_mode = was
+        seen.append((ctx.max_files, ctx.entity_deadline - start))
+
+    harness.monkeypatch.setattr(librarian, "_reserve_entity_window", _spy)
+    return seen
+
+
+def test_the_sized_window_is_capped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = _Harness(tmp_path, monkeypatch, n_files=60)
+    harness.entity(per_file=0.5)  # 2,500s of window would hold 5,000 such files
+    seen = _window_spy(harness)
+    assert harness.run(max_runtime=2700) == 0
+    harness.clock.now = 0.0
+
+    assert harness.run(max_runtime=2700, now=_later(minutes=30)) == 0
+
+    assert seen[0][0] == 50, "no history: the configured window"
+    assert seen[1][0] == 500, "ten times the configured window, no more"
+
+
+def test_a_slow_pace_sizes_the_window_from_the_time_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = _Harness(tmp_path, monkeypatch, n_files=60)
+    harness.entity(per_file=20.0)
+    seen = _window_spy(harness)
+    assert harness.run(max_runtime=2700) == 0
+    harness.clock.now = 0.0
+
+    assert harness.run(max_runtime=2700, now=_later(minutes=30)) == 0
+
+    window, seconds = seen[1]
+    assert window == int(seconds / 20.0), "the files that fit before the entity deadline"
+    assert 50 < window < 135
+
+
+def test_batch_mode_keeps_the_configured_window(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = _Harness(tmp_path, monkeypatch, n_files=60)
+    harness.entity(per_file=0.5)
+    assert harness.run(max_runtime=2700) == 0
+    seen = _window_spy(harness, batch=True)
+    harness.clock.now = 0.0
+
+    assert harness.run(max_runtime=2700, now=_later(minutes=30)) == 0
+
+    assert seen[0][0] == 50
+
+
+def test_a_fast_nightly_run_does_not_size_the_next_tick(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = _Harness(tmp_path, monkeypatch, n_files=120)
+    harness.entity(per_file=0.01)
+    seen = _window_spy(harness)
+    assert harness.run(max_runtime=2700, triggered=False) == 0
+    harness.clock.now = 0.0
+
+    assert harness.run(max_runtime=2700, now=_later(minutes=30)) == 0
+
+    assert [window for window, _secs in seen] == [50, 50]
+    # The nightly run keeps its plain share of the limit, with history or without.
+    assert harness.run(max_runtime=2700, triggered=False) == 0
+    assert seen[2] == (50, pytest.approx(0.6 * 2700))
+
+
+def test_the_reserve_counts_the_phases_after_the_entity_tier() -> None:
+    def _ctx(history: list[dict[str, Any]]) -> Any:
+        return SimpleNamespace(
+            _scan_history=history,
+            max_runtime=1000,
+            config={},
+            run_type=None,
+            dry_run=False,
+        )
+
+    quick = [{"phases": {"auto-memory": {"secs": 0.0, "reason": "completed"}}}]
+    slow = [{"phases": {"auto-memory": {"secs": 200.0, "reason": "completed"}}}]
+
+    assert librarian._time_needed_after_entity(_ctx([])) is None
+    difference = librarian._time_needed_after_entity(
+        _ctx(slow)
+    ) - librarian._time_needed_after_entity(_ctx(quick))
+    assert difference == pytest.approx(300.0), "one and a half times its last duration"
+    # A phase never timed is still given a little; a scan never timed, a tenth of the limit.
+    assert librarian._time_needed_after_entity(_ctx(quick)) >= 60.0 + 4 * 20.0 + 2 * 100.0

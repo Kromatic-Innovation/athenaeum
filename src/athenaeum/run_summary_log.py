@@ -1019,50 +1019,89 @@ REASON_SKIPPED_UNCHANGED = "skipped-unchanged"
 SCAN_INPUTS_FIELD = "inputs"
 
 
-def last_phase_seconds(history: "list[dict[str, Any]]", phase: str) -> float | None:
-    """Seconds *phase* took the last time it did work, by any outcome.
+#: Reasons of a pass that stopped before it was done: its duration is a lower bound.
+_CUT_REASONS = frozenset({"deadline", "phase-limit", "budget"})
 
-    A skipped, failed or switched-off phase did no work and is passed over.
-    ``None`` when *history* never saw the phase work.
+
+def _phase_did_no_work(entry: dict[str, Any]) -> bool:
+    reason = str(entry.get("reason") or "")
+    return reason.startswith("skipped") or reason in ("failed", "off", "deadline-tripped")
+
+
+def last_phase_seconds(
+    history: "list[dict[str, Any]]", phase: str, *, runs: int = 5
+) -> "tuple[float, bool] | None":
+    """How long *phase* takes, from the last *runs* runs in which it did work.
+
+    ``(seconds, lower_bound)``: the LONGEST of those durations, and whether the
+    most recent of them was cut short (by the deadline, a phase limit or a
+    budget), in which case the phase needs more than that. A skipped, failed or
+    switched-off phase did no work and is passed over. ``None`` when *history*
+    never saw the phase work.
     """
-    for record in reversed(history):
-        phases = record.get("phases")
-        entry = phases.get(phase) if isinstance(phases, dict) else None
-        if not isinstance(entry, dict):
-            continue
-        reason = str(entry.get("reason") or "")
-        if reason.startswith("skipped") or reason in ("failed", "off", "deadline-tripped"):
-            continue
-        secs = entry.get("secs")
-        if isinstance(secs, (int, float)) and not isinstance(secs, bool):
-            return float(secs)
-    return None
-
-
-def entity_seconds_per_file(history: "list[dict[str, Any]]", *, runs: int = 5) -> float | None:
-    """Entity-phase seconds per compiled file over the last *runs* runs that compiled any."""
-    total_secs = 0.0
-    total_files = 0
+    longest: float | None = None
+    lower_bound = False
     seen = 0
     for record in reversed(history):
         phases = record.get("phases")
-        entry = phases.get("entity") if isinstance(phases, dict) else None
-        if not isinstance(entry, dict):
+        entry = phases.get(phase) if isinstance(phases, dict) else None
+        if not isinstance(entry, dict) or _phase_did_no_work(entry):
             continue
-        secs, files = entry.get("secs"), entry.get("files")
-        if (
-            not isinstance(secs, (int, float))
-            or not isinstance(files, int)
-            or isinstance(files, bool)
-            or files <= 0
-        ):
+        secs = entry.get("secs")
+        if not isinstance(secs, (int, float)) or isinstance(secs, bool):
             continue
-        total_secs += float(secs)
-        total_files += files
+        if longest is None:
+            lower_bound = str(entry.get("reason") or "") in _CUT_REASONS
+        longest = float(secs) if longest is None else max(longest, float(secs))
         seen += 1
         if seen >= runs:
             break
-    return total_secs / total_files if total_files else None
+    return None if longest is None else (longest, lower_bound)
+
+
+#: Run-profile entry a triggered tick writes about how fast it compiled:
+#: ``store``, ``files``, ``mean`` and ``max`` seconds a file.
+ENTITY_PACE_PHASE = "entity-pace"
+
+
+def entity_pace(
+    history: "list[dict[str, Any]]", *, store: str, runs: int = 5
+) -> "tuple[float, float] | None":
+    """``(mean, max)`` seconds a file over the last *runs* ticks that compiled on *store*.
+
+    Read only from :data:`ENTITY_PACE_PHASE` entries, which only a triggered
+    tick writes and which name their store: a nightly run's pace, or another
+    store's, never sizes a tick. The mean is weighted by files; the max is the
+    slowest file of the most recent of those ticks.
+    """
+    total_secs = 0.0
+    total_files = 0
+    slowest: float | None = None
+    seen = 0
+    for record in reversed(history):
+        phases = record.get("phases")
+        entry = phases.get(ENTITY_PACE_PHASE) if isinstance(phases, dict) else None
+        if not isinstance(entry, dict) or entry.get(SCAN_STORE_FIELD) != store:
+            continue
+        files, mean, most = entry.get("files"), entry.get("mean"), entry.get("max")
+        if (
+            not isinstance(files, int)
+            or isinstance(files, bool)
+            or files <= 0
+            or not isinstance(mean, (int, float))
+            or not isinstance(most, (int, float))
+        ):
+            continue
+        total_secs += float(mean) * files
+        total_files += files
+        if slowest is None:
+            slowest = float(most)
+        seen += 1
+        if seen >= runs:
+            break
+    if not total_files or slowest is None:
+        return None
+    return total_secs / total_files, slowest
 
 
 def read_run_summary_history(cache_dir: Path | None = None) -> "list[dict[str, Any]]":

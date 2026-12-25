@@ -201,33 +201,59 @@ def entry_id(entry: dict[str, Any]) -> str:
     return f"{entry.get('pair') or ''}|{entry.get('at') or ''}|{missing}"
 
 
+#: Version of the progress file's shape. A file of any other version is ignored.
+PROGRESS_VERSION = 1
+
+
+def _coordinate_pair(value: Any) -> tuple[str | None, str | None]:
+    if (
+        not isinstance(value, list)
+        or len(value) != 2
+        or not all(item is None or isinstance(item, str) for item in value)
+    ):
+        raise ValueError("not a pair of coordinate values")
+    return (value[0], value[1])
+
+
 def load_mining_progress(cache_dir: Path | None, *, store_id: str) -> dict[str, ShapeKey]:
     """The shape keys an unfinished pass over *store_id* already worked out.
 
-    Empty when there is none, when the file is unreadable, or when it belongs
-    to another store sharing the cache directory.
+    Empty, so the pass starts again from the first entry, when there is no
+    file, when it is unreadable, when it belongs to another store sharing the
+    cache directory, or when ANYTHING in it is not exactly the shape this
+    version writes (another version, a row of the wrong type). A half-trusted
+    file would otherwise break every later pass.
     """
     try:
         found = local.state("signal_mining_progress", cache_dir=cache_dir).get()
     except (OSError, ValueError, KeyError, local.LocalRefusal):
         return {}
     value = None if found is None else found.value
-    if not isinstance(value, dict) or value.get("store") != store_id:
+    if (
+        not isinstance(value, dict)
+        or value.get("v") != PROGRESS_VERSION
+        or value.get("store") != store_id
+        or not isinstance(value.get("keys"), dict)
+    ):
         return {}
-    keys = value.get("keys")
     progress: dict[str, ShapeKey] = {}
-    if isinstance(keys, dict):
-        for name, row in keys.items():
-            try:
-                verdict_type, missing, memory_classes, scopes = row
-                progress[str(name)] = ShapeKey(
-                    verdict_type=str(verdict_type),
-                    missing_dimensions=tuple(str(m) for m in missing),
-                    memory_classes=(memory_classes[0], memory_classes[1]),
-                    scopes=(scopes[0], scopes[1]),
-                )
-            except (TypeError, ValueError, IndexError):
-                continue
+    try:
+        for name, row in value["keys"].items():
+            if not isinstance(name, str) or not isinstance(row, list) or len(row) != 4:
+                raise ValueError("not a progress row")
+            verdict_type, missing, memory_classes, scopes = row
+            if not isinstance(verdict_type, str) or not isinstance(missing, list):
+                raise ValueError("not a progress row")
+            if not all(isinstance(item, str) for item in missing):
+                raise ValueError("not a progress row")
+            progress[name] = ShapeKey(
+                verdict_type=verdict_type,
+                missing_dimensions=tuple(missing),
+                memory_classes=_coordinate_pair(memory_classes),
+                scopes=_coordinate_pair(scopes),
+            )
+    except (TypeError, ValueError):
+        return {}
     return progress
 
 
@@ -236,6 +262,7 @@ def save_mining_progress(
 ) -> None:
     """Keep *progress* for the next pass over *store_id*; an empty one clears it."""
     payload = {
+        "v": PROGRESS_VERSION,
         "store": store_id,
         "keys": {
             name: [

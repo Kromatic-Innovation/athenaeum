@@ -330,6 +330,7 @@ from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home 
     CORRECTIONS_CARRIED_FIELD,
     CORRECTIONS_PHASE,
     CORRECTIONS_PROCESSED_FIELD,
+    ENTITY_PACE_PHASE,
     REASON_SKIPPED_DEADLINE,
     REASON_SKIPPED_INTERVAL,
     REASON_SKIPPED_UNCHANGED,
@@ -346,7 +347,7 @@ from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home 
     STARVATION_STREAK_THRESHOLD,
     build_economics_and_alerts,
     build_page_recompile_entry,
-    entity_seconds_per_file,
+    entity_pace,
     last_phase_pass,
     last_phase_seconds,
     read_combined_starvation_priority,
@@ -7165,6 +7166,14 @@ class RunContext:
     #: Fingerprint of the wiki as the next scan will read it; dropped whenever
     #: a scan runs, since a scan may write.
     _wiki_inputs: str | None = field(default=None, init=False, repr=False)
+    #: True on a triggered tick: the entity loop does not start a file its
+    #: window cannot hold (see :meth:`next_file_will_not_fit`).
+    entity_pace_guard: bool = False
+    #: ``(mean, max)`` seconds a file from recent ticks, until this run has its own.
+    _pace_seed: "tuple[float, float] | None" = field(default=None, init=False, repr=False)
+    #: When the entity loop last stood at a file boundary, and what each file took.
+    _file_boundary: float | None = field(default=None, init=False, repr=False)
+    _file_secs: list[float] = field(default_factory=list, init=False, repr=False)
     # Issue athenaeum#440: the entity phase stopped on its OWN runtime share rather than
     # on the run deadline. Deliberately distinct from ``deadline_tripped``:
     # that flag skips the auto-memory block and exits EXIT_GRACEFUL_PARTIAL
@@ -7613,6 +7622,30 @@ class RunContext:
             self.entity_deadline is not None
             and time.monotonic() >= self.entity_deadline
         )
+
+    def next_file_will_not_fit(self) -> bool:
+        """True when the entity window cannot hold one more file at the pace seen.
+
+        Asked once at each file boundary of the entity loop. The window used to
+        be checked only for having ended, so the last file started with a
+        second to spare and ran its whole length past the deadline. A file is
+        expected to take the larger of this run's mean and its slowest recent
+        file: the last five of this run, and the slowest file of the last
+        tick that compiled. Off unless :attr:`entity_pace_guard` is set.
+        """
+        if not self.entity_pace_guard or self.entity_deadline is None:
+            return False
+        now = time.monotonic()
+        if self._file_boundary is not None:
+            self._file_secs.append(now - self._file_boundary)
+        self._file_boundary = now
+        seen = [max(self._pace_seed)] if self._pace_seed is not None else []
+        if self._file_secs:
+            seen += [sum(self._file_secs) / len(self._file_secs), max(self._file_secs[-5:])]
+        if not seen:
+            return False
+        expected = max(seen)
+        return now + expected > self.entity_deadline
 
     def tick_heartbeat(self) -> None:
         # Issue athenaeum#526 (H10): refresh the run lock's heartbeat at phase/file
@@ -8813,6 +8846,34 @@ def _held_to_pre_entity(ctx: RunContext, deadline: float | None) -> float | None
     return ctx.pre_entity_deadline if deadline is None else min(deadline, ctx.pre_entity_deadline)
 
 
+#: A tick's file window is never sized past this many times ``max_files``.
+ENTITY_WINDOW_CEILING = 10
+
+
+def _note_entity_pace(ctx: RunContext) -> None:
+    """Record how fast this tick compiled, for the next tick's window and guard."""
+    if not ctx.entity_pace_guard or ctx.dry_run:
+        return
+    if ctx._file_boundary is not None and ctx.processed_count > len(ctx._file_secs):
+        # The loop ran out of files: its last file ended with the phase.
+        ctx._file_secs.append(time.monotonic() - ctx._file_boundary)
+    if not ctx._file_secs:
+        return
+    ctx.run_profile.append(
+        (
+            ENTITY_PACE_PHASE,
+            0.0,
+            {
+                "reason": "completed",
+                SCAN_STORE_FIELD: _scan_store_id(ctx),
+                "files": len(ctx._file_secs),
+                "mean": round(sum(ctx._file_secs) / len(ctx._file_secs), 3),
+                "max": round(max(ctx._file_secs), 3),
+            },
+        )
+    )
+
+
 def _reserve_entity_window(ctx: RunContext, start: float) -> None:
     """Give the entity tier its share of what is LEFT when it starts.
 
@@ -8848,9 +8909,16 @@ def _reserve_entity_window(ctx: RunContext, start: float) -> None:
         # stopped there with time left. Size the window from the time this
         # tick has, at the pace recent runs compiled: the deadline, the call
         # budget and the spend ceilings still bound the work.
-        pace = entity_seconds_per_file(ctx._scan_history or [])
-        if pace is not None and pace > 0:
-            fits = int(max(0.0, ctx.entity_deadline - start) / pace)
+        ctx.entity_pace_guard = True
+        ctx._pace_seed = entity_pace(ctx._scan_history or [], store=_scan_store_id(ctx))
+        # Batch mode assembles the whole window before any call is counted, so
+        # its window stays as configured.
+        if ctx._pace_seed is not None and ctx._pace_seed[0] > 0 and not ctx.batch_mode:
+            pace = ctx._pace_seed[0]
+            fits = min(
+                int(max(0.0, ctx.entity_deadline - start) / pace),
+                ENTITY_WINDOW_CEILING * ctx.max_files,
+            )
             if fits > ctx.max_files:
                 log.info(
                     "librarian: file window raised from %d to %d for this tick "
@@ -9747,6 +9815,15 @@ def _run_signal_mining_phase(ctx: RunContext) -> None:
     except Exception:
         log.exception("signal-mining phase failed; continuing run")
         ctx.signal_mining_summary = {"skipped_failed": True}
+        # Whatever went wrong, the next pass starts clean rather than from a
+        # progress file that may be what broke this one.
+        if not ctx.dry_run:
+            try:
+                from athenaeum.signal_mining import save_mining_progress as _clear
+
+                _clear(_resolve_cache_dir(ctx.cache_dir), store_id=_scan_store_id(ctx), progress={})
+            except Exception as exc:  # noqa: BLE001 — best effort
+                log.debug("signal-mining progress not cleared: %s", exc)
         ctx.run_profile.append(("signal-mining", time.monotonic() - _start, {"reason": "failed"}))
         return
 
@@ -9819,7 +9896,7 @@ def _run_tier_movement_proposals_phase(ctx: RunContext) -> None:
         return
 
     _start = time.monotonic()
-    _inputs = _scan_inputs(ctx)
+    _inputs = _scan_inputs(ctx, phase="tier-movement-proposals")
     try:
         from athenaeum.store_decisions import open_store_scope
         from athenaeum.tier_movement_proposals import run_tier_movement_proposal_drafting
@@ -10555,33 +10632,60 @@ def _scan_store_id(ctx: RunContext) -> str:
     return hashlib.sha256(str(_resolved(ctx.knowledge_root)).encode("utf-8")).hexdigest()[:12]
 
 
-def _wiki_inputs(ctx: RunContext) -> str:
-    """A fingerprint of what the wiki scans read: every page and both queue files.
+#: An unchanged store is still re-scanned once this many intervals have
+#: passed, so no skip is ever indefinite (rulings that lapse with time, such as
+#: a rejection cooldown, are not in any fingerprint).
+SCAN_UNCHANGED_CEILING_INTERVALS = 7
 
-    The name, size and modification time of each, so a page written, added or
-    removed changes it whether or not the change was committed: a hand edit
-    left uncommitted in the working tree is a change. One stat per file, no
-    read. Kept until a scan runs in this run (a scan may write).
+
+def _wiki_inputs(ctx: RunContext) -> str:
+    """A fingerprint of everything the maintenance scans read.
+
+    Every file under the wiki, at any depth (pages, the queue files, the
+    verdict and provenance ledgers, the proposal ledgers), by relative name,
+    size and modification time, plus a digest of the run's configuration. A
+    page written, added or removed changes it whether or not the change was
+    committed, and so does a changed threshold or switch. Deliberately one
+    superset for every scan: a scan re-run for a file it does not read costs a
+    pass, and one skipped over a file it does read is a missed proposal.
+
+    One directory walk and one stat per file; nothing is read. Taken once and
+    kept until a phase that may write to the wiki has run.
     """
     if ctx._wiki_inputs is None:
-        view = _storage.dir_view(ctx.wiki_root)
-        names = sorted(
-            {entry.key.name for entry in view.pages.list(hidden=True)}
-            | {"_pending_merges.md", "_pending_questions.md"}
-        )
-        digest = hashlib.sha256()
-        for name in names:
-            try:
-                found = view.files.stamp(name)
-            except _STORAGE_REFUSALS:
-                found = None
-            if found is not None:
-                digest.update(f"{name}:{found.size}:{found.mtime_ns}\n".encode("utf-8"))
+        settings = json.dumps(ctx.config, sort_keys=True, default=str)
+        digest = hashlib.sha256(settings.encode("utf-8"))
+        digest.update(_storage_local.tree_stamp(ctx.wiki_root).encode("utf-8"))
         ctx._wiki_inputs = digest.hexdigest()[:16]
     return ctx._wiki_inputs
 
 
-def _scan_inputs(ctx: RunContext, *, fingerprint: bool = True) -> dict[str, Any]:
+def _phase_inputs(ctx: RunContext, phase: str | None) -> str:
+    """:func:`_wiki_inputs`, plus what *phase* alone reads outside the wiki.
+
+    Tier-movement proposals read the push-metrics ledgers in the cache
+    directory. They grow with every recall, so they are counted for that
+    scan only: counted for all, no scan on a store in use would ever be
+    found unchanged.
+    """
+    base = _wiki_inputs(ctx)
+    if phase != "tier-movement-proposals":
+        return base
+    from athenaeum.push_metrics import PUSH_RECORDS_FILENAME, REFERENCE_RECORDS_FILENAME
+
+    digest = hashlib.sha256(base.encode("utf-8"))
+    for name in (PUSH_RECORDS_FILENAME, REFERENCE_RECORDS_FILENAME):
+        try:
+            found = _file_stamp(_resolve_cache_dir(ctx.cache_dir) / name)
+            digest.update(f"{name}:{found.size}:{found.mtime_ns}".encode("utf-8"))
+        except OSError:
+            digest.update(f"{name}:absent".encode("utf-8"))
+    return digest.hexdigest()[:16]
+
+
+def _scan_inputs(
+    ctx: RunContext, *, fingerprint: bool = True, phase: str | None = None
+) -> dict[str, Any]:
     """What a maintenance scan's run-profile entry records about its pass.
 
     The store it ran over, so a later tick can tell this pass from one over
@@ -10601,7 +10705,7 @@ def _scan_inputs(ctx: RunContext, *, fingerprint: bool = True) -> dict[str, Any]
     if not fingerprint:
         return fields
     try:
-        fields[SCAN_INPUTS_FIELD] = _wiki_inputs(ctx)
+        fields[SCAN_INPUTS_FIELD] = _phase_inputs(ctx, phase)
     except Exception as exc:  # noqa: BLE001 — no fingerprint only means no unchanged-skip later
         log.debug("wiki fingerprint skipped: %s", exc)
     ctx._wiki_inputs = None
@@ -10633,15 +10737,18 @@ def _scan_tick_skip(
     if last is None:
         return None
     when, entry = last
+    age_hours = 0.0
     if when is not None:
         now = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
         age_hours = (now - when).total_seconds() / 3600.0
         if 0 <= age_hours < interval_hours:
             return {"reason": REASON_SKIPPED_INTERVAL, "last_ran_hours_ago": round(age_hours, 1)}
-    if interval_only or not entry.get(SCAN_INPUTS_FIELD):
+    if interval_only or not entry.get(SCAN_INPUTS_FIELD) or when is None:
         return None
+    if age_hours >= SCAN_UNCHANGED_CEILING_INTERVALS * interval_hours or age_hours < 0:
+        return None  # unchanged or not, it is time to look again
     try:
-        unchanged = entry.get(SCAN_INPUTS_FIELD) == _wiki_inputs(ctx)
+        unchanged = entry.get(SCAN_INPUTS_FIELD) == _phase_inputs(ctx, phase)
     except Exception as exc:  # noqa: BLE001 — cannot tell: run the scan
         log.debug("wiki fingerprint skipped: %s", exc)
         return None
@@ -10710,7 +10817,9 @@ def _time_needed_after_entity(ctx: RunContext) -> float | None:
             and _scan_tick_skip(ctx, phase, interval_only=True) is not None
         ):
             continue  # not due on this tick
-        needed += 1.5 * (last_phase_seconds(history, phase) or 0.0)
+        timed = last_phase_seconds(history, phase)
+        # Never timed: keep a little back for it all the same.
+        needed += 0.02 * ctx.max_runtime if timed is None else 1.5 * timed[0]
     mining_on = resolve_signal_mining_enabled(ctx.config)
     switched_off = {
         "signal-mining": not (mining_on and resolve_dimension_proposals_enabled(ctx.config)),
@@ -10719,13 +10828,18 @@ def _time_needed_after_entity(ctx: RunContext) -> float | None:
     for phase in _TICK_SCANS:
         if switched_off.get(phase) or _scan_tick_skip(ctx, phase, interval_only=True) is not None:
             continue
-        seconds = last_phase_seconds(history, phase)
         limit = 0.1 * ctx.max_runtime
         if phase == "wiki-dedup":
             limit = (librarian_wiki_dedup_runtime_share(ctx.config) or 1.0) * ctx.max_runtime
-        if seconds is None or phase == "signal-mining":
-            seconds = limit if seconds is None else min(seconds, limit)
-        needed += min(seconds, limit) if phase == "wiki-dedup" else seconds
+        timed = last_phase_seconds(history, phase)
+        if timed is None:
+            seconds = limit
+        else:
+            # A pass that was cut short needs more than it was given.
+            seconds = max(timed[0], limit) if timed[1] else timed[0]
+        if phase in ("wiki-dedup", "signal-mining"):
+            seconds = min(seconds, limit)  # bounded by its own share / resumable
+        needed += seconds
     return needed
 
 
@@ -11102,6 +11216,9 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             }
         except Exception:
             log.exception("wiki-page dedup pass failed; continuing run")
+            # A pass that raised did not complete: recorded as failed, with no
+            # store or fingerprint, so no later tick takes it for a pass.
+            _wiki_dedup_stop = {"reason": "failed"}
         finally:
             # Issue athenaeum#464: recorded even on the swallowed-exception path so the
             # summary still reflects the wall-clock this phase actually spent.
@@ -12367,7 +12484,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # starving. Placed AFTER the run-deadline check so a run
                         # that blew the real deadline still reports that (the
                         # more severe condition), never this.
-                        if not ctx.dry_run and ctx.entity_budget_exceeded():
+                        if not ctx.dry_run and (
+                            ctx.entity_budget_exceeded() or ctx.next_file_will_not_fit()
+                        ):
                             # Issue athenaeum#800: name the resource that actually
                             # tripped (the entity phase's runtime SHARE, not the
                             # run-level API call budget) and give both numbers for
@@ -15350,6 +15469,14 @@ _POST_COMPILE_PHASES = frozenset(
 )
 
 
+#: The scans, by ``_timed_phase`` name. Each drops the wiki fingerprint itself
+#: when it runs (and keeps it when it is skipped); every other phase may write
+#: to the wiki, so the fingerprint is dropped after it.
+_FINGERPRINT_KEEPING_PHASES = frozenset(
+    {"name_collision", "qualified_name", "wiki_dedup", "signal_mining", "tier_movement_proposals"}
+)
+
+
 def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> _T:
     """Run ``fn(ctx)`` and record its wall-clock and CPU seconds (athenaeum#3399).
 
@@ -15376,6 +15503,8 @@ def _timed_phase(ctx: RunContext, name: str, fn: Callable[[RunContext], _T]) -> 
             and ctx.deadline_exceeded()
         ):
             ctx.note_deadline_stop(name)
+        if name not in _FINGERPRINT_KEEPING_PHASES:
+            ctx._wiki_inputs = None  # the phase may have written to the wiki
         wall, cpu = log_phase_done(name, start)
         ctx.phase_durations[name] = {"wall_s": round(wall, 3), "cpu_s": round(cpu, 3)}
         # Exported as each phase ends, not only in finalize, so a run stopped
@@ -15973,6 +16102,7 @@ def _run_pipeline(
     if ctx.scans_after_compile and not targeted:
         _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
     _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
+    _note_entity_pace(ctx)
 
     # Phase: auto-memory block (C1 discover + C2 cluster / C3 merge / C4
     # detect, retire, athenaeum#188 reresolve) — skipped entirely if the entity loop
