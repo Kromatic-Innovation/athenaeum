@@ -88,7 +88,15 @@ from athenaeum.fingerprint import (
     record_resolution,
 )
 from athenaeum.pagination import paginate
-from athenaeum.sidecar_blocks import FENCE_CLOSE_RE, GENERIC_FENCE_OPEN_RE, split_blocks
+from athenaeum.sidecar_blocks import (
+    FENCE_CLOSE_RE,
+    GENERIC_FENCE_OPEN_RE,
+    escape_answer_text,
+    escape_block_headers,
+    escape_block_text,
+    one_line,
+    split_blocks,
+)
 from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
@@ -240,7 +248,8 @@ def _render_fenced_field(prefix: str, text: str) -> str:
     """
     longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
     fence = "`" * max(3, longest + 1)
-    return f"{prefix}\n{fence}text\n{text.strip(chr(10))}\n{fence}"
+    body = escape_block_headers(text.strip(chr(10)))
+    return f"{prefix}\n{fence}text\n{body}\n{fence}"
 
 
 def render_observation_field(text: str) -> str:
@@ -2889,7 +2898,7 @@ def ingest_answers(
             elif not will_hold:
                 assert field_correction_outcome is not None
                 outcome, detail = field_correction_outcome
-                archive_status_line = f"**Write-back**: {outcome} — {detail}"
+                archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:
                     if outcome == "applied":
                         report.corrections_applied += 1
@@ -2911,7 +2920,7 @@ def ingest_answers(
             elif not will_hold:
                 assert fold_outcome is not None
                 outcome, detail = fold_outcome
-                archive_status_line = f"**Write-back**: {outcome} — {detail}"
+                archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:
                     if outcome == "folded":
                         report.folds_applied += 1
@@ -2927,7 +2936,7 @@ def ingest_answers(
             elif not will_hold:
                 assert ruling_outcome is not None
                 outcome, detail = ruling_outcome
-                archive_status_line = f"**Write-back**: {outcome} — {detail}"
+                archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:
                     if writeback_class == "comparator":
                         report.comparator_applied += 1
@@ -2945,7 +2954,7 @@ def ingest_answers(
             else:
                 assert reingest_outcome is not None
                 outcome, detail = reingest_outcome
-                archive_status_line = f"**Write-back**: {outcome} — {detail}"
+                archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if report is not None:
                     if outcome == "reingested":
                         report.reingested += 1
@@ -3400,6 +3409,7 @@ def raise_pending_question(
     entity: str = "",
     source: str = "",
     now: datetime | None = None,
+    fingerprint: str = "",
     kind: str = "question",
     raiser: str = "",
     repo: str = "",
@@ -3579,8 +3589,8 @@ def raise_pending_question(
     # Same escaping tier4_escalate applies to a header entity name, so an
     # entity containing a literal `"` or `\` round-trips through the header
     # grammar (`_HEADER_RE`) instead of corrupting it.
-    escaped_entity = ent.replace("\\", "\\\\").replace('"', '\\"')
-    header = f'## [{created_at}] Entity: "{escaped_entity}" (from {ref})'
+    escaped_entity = one_line(ent).replace("\\", "\\\\").replace('"', '\\"')
+    header = f'## [{created_at}] Entity: "{escaped_entity}" (from {one_line(ref)})'
 
     for _attempt in range(_RMW_ATTEMPTS):
         existing_text_raw, existing_version = _read_versioned(pending_path)
@@ -3599,19 +3609,26 @@ def raise_pending_question(
         # exactly that determinism.
         id_salt, decision_id = mint_unique_block_id(header, q, ctx, existing_ids)
 
-        lines = [header, f"- [ ] {q}", "", f"**Description**: {ctx}"]
+        lines = [
+            header,
+            f"- [ ] {one_line(q)}",
+            "",
+            f"**Description**: {escape_block_text(ctx)}",
+        ]
         if kind == "confirmation":
             raised_at_iso = now_iso(when)
             lines += [
                 f"{_DECISION_KIND_PREFIX} {_DECISION_KIND_CONFIRMATION}",
-                f"{_RAISER_PREFIX} {raiser.strip()}",
-                f"{_REPO_PREFIX} {repo.strip()}",
-                f"{_ISSUE_REF_PREFIX} {issue_ref.strip()}",
-                f"{_NARROWED_SCOPE_PREFIX} {narrowed_scope.strip()}",
-                f"{_IMPLEMENTED_BEHAVIOR_PREFIX} {implemented_behavior.strip()}",
-                f"{_ALTERNATIVE_PREFIX} {alternative.strip()}",
+                f"{_RAISER_PREFIX} {one_line(raiser.strip())}",
+                f"{_REPO_PREFIX} {one_line(repo.strip())}",
+                f"{_ISSUE_REF_PREFIX} {one_line(issue_ref.strip())}",
+                f"{_NARROWED_SCOPE_PREFIX} {one_line(narrowed_scope.strip())}",
+                f"{_IMPLEMENTED_BEHAVIOR_PREFIX} {one_line(implemented_behavior.strip())}",
+                f"{_ALTERNATIVE_PREFIX} {one_line(alternative.strip())}",
                 f"{_RAISED_AT_PREFIX} {raised_at_iso}",
             ]
+        if fingerprint:
+            lines += ["", f"**Fingerprint**: {one_line(fingerprint)}"]
         lines.append(f"{_ID_SALT_PREFIX} {id_salt}")
         lines.append(f"{_RAISED_BY_PREFIX} {_RAISED_BY_AGENT}")
         block = ("\n".join(lines)).rstrip() + "\n"
@@ -3760,7 +3777,7 @@ def _rewrite_block_as_answered(
         if match and not answer_inserted:
             new_lines.append(f"- [x] {match.group('question').strip()}")
             new_lines.append("")
-            for answer_line in answer.rstrip().splitlines():
+            for answer_line in escape_answer_text(answer.rstrip()).splitlines():
                 new_lines.append(answer_line)
             new_lines.append("")
             new_lines.append(f"{_ANSWERED_AT_PREFIX} {stamp}")

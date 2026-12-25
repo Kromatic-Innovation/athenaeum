@@ -145,6 +145,7 @@ from athenaeum.models import (
     tombstone_target,
 )
 from athenaeum.page_relations import RelationError, set_relation
+from athenaeum.sidecar_blocks import escape_block_headers, escape_block_text, one_line
 
 if TYPE_CHECKING:
     # Annotation-only (issue athenaeum#1627) — the real import stays local to
@@ -1140,24 +1141,26 @@ def render_block(
     existed.
     """
     today = created_at or date.today().isoformat()
-    target_escaped = _escape_quotes(merge_target_name)
+    target_escaped = _escape_quotes(one_line(merge_target_name))
+    sources = [one_line(s) for s in sources]
     sources_line = ", ".join(Path(s).name for s in sources) or "(none)"
     parts: list[str] = [
         f'## [{today}] Merge: "{target_escaped}"',
         f"- [ ] Approve this merge? Sources: {sources_line}",
         "",
-        f"**Rationale**: {rationale or '(none provided)'}",
-        f"**Write kind**: {write_kind}",
+        f"**Rationale**: {escape_block_text(rationale or '(none provided)')}",
+        f"**Write kind**: {one_line(write_kind)}",
     ]
     if embedder:
-        parts.append(f"**Embedder**: {embedder}")
+        parts.append(f"**Embedder**: {one_line(embedder)}")
     if display_name:
-        parts.append(f"**Display name**: {display_name}")
+        parts.append(f"**Display name**: {one_line(display_name)}")
     parts.append("**Sources**:")
     for src in sources:
         parts.append(f"- {src}")
     parts.append(f"**Confidence**: {confidence:.2f}")
     parts.append("**Draft**:")
+    draft_merged_body = escape_block_headers(draft_merged_body)
     fence = _outer_draft_fence(draft_merged_body)
     parts.append(f"{fence}markdown")
     parts.append(draft_merged_body.rstrip("\n"))
@@ -1954,7 +1957,7 @@ def _rewrite_block_resolved(
     new_lines.append("")
     new_lines.append(f"**Decision**: {decision}")
     if note:
-        new_lines.append(f"**Note**: {note}")
+        new_lines.append(f"**Note**: {escape_block_text(note)}")
     if auto_applied:
         new_lines.append("**Auto-applied**: true")
     new_lines.append(f"**Answered at**: {stamp}")

@@ -109,6 +109,7 @@ from athenaeum.provider import (
     response_text,
 )
 from athenaeum.scoped_claims import ScopeTree, ScopeVerdict, scope_comparison
+from athenaeum.sidecar_blocks import escape_block_text, one_line
 from athenaeum.transcript_receipts import (
     classify_for_correct_gate,
     member_claim_and_origin,
@@ -2330,10 +2331,10 @@ def render_proposal_block(proposal: ResolutionProposal) -> str:
         return ""
     precedence = " ; ".join(proposal.source_precedence_used) or "(unspecified)"
     return (
-        f"**Proposed resolution**: {proposal.action}\n"
+        f"**Proposed resolution**: {one_line(proposal.action)}\n"
         f"**Confidence**: {proposal.confidence:.2f}\n"
-        f"**Rationale**: {proposal.rationale or '(none provided)'}\n"
-        f"**Source precedence**: {precedence}"
+        f"**Rationale**: {escape_block_text(proposal.rationale or '(none provided)')}\n"
+        f"**Source precedence**: {one_line(precedence)}"
     )
 
 
@@ -2387,7 +2388,7 @@ def apply_auto_resolution(
 
     model_id = model or _get_model()
     answer_block = (
-        f"**Answer:** {proposal.rationale or '(none provided)'}\n"
+        f"**Answer:** {escape_block_text(proposal.rationale or '(none provided)')}\n"
         f"**Auto-resolved**: true\n"
         f"**Resolver model**: {model_id}\n"
         f"**Resolver confidence**: {proposal.confidence:.2f}"

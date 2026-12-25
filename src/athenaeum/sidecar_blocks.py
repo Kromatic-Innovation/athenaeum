@@ -87,6 +87,62 @@ def scan_fence_state(line: str, fence_len: int, *, fence_open_re: re.Pattern[str
     return len(open_match.group("fence")) if open_match else 0
 
 
+#: Every character :meth:`str.splitlines` breaks a line at.
+_LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+_HEADER_AT_LINE_START_RE = re.compile(f"(^|[{_LINE_BREAKS}])(?=## \\[)")
+#: A line a block reader takes for a field, or for the start of a fence.
+_FIELD_OR_FENCE_RE = re.compile(r"^(\s*)(?=\*\*[^*\n]+?(?:\*\*\s*:|:\*\*)|`{3,})")
+
+
+def one_line(text: str) -> str:
+    """*text* for a single-line block field: every line break becomes a space."""
+    return " ".join(str(text).splitlines())
+
+
+def escape_block_headers(text: str) -> str:
+    """Indent any line of *text* that reads as a block header by one space.
+
+    For text inside a fence, where nothing else is read as structure.
+    """
+    return _HEADER_AT_LINE_START_RE.sub(r"\1 ", text)
+
+
+def escape_block_text(text: str, *, inline_first: bool = True) -> str:
+    """*text* made safe to write unfenced into a block.
+
+    No line of the result starts a block, ends one, opens a fence or reads as a
+    ``**Key**:`` field. *inline_first* says the first line follows a field label
+    on the same line, so only the rest can be read as structure.
+    """
+    out: list[str] = []
+    for index, line in enumerate(str(text).splitlines()):
+        if not (inline_first and index == 0):
+            if line.strip() == "---":
+                line = line.replace("---", "\\---", 1)
+            elif line.startswith("## ["):
+                line = f" {line}"
+            else:
+                line = _FIELD_OR_FENCE_RE.sub(r"\1\\", line, count=1)
+        out.append(line)
+    return "\n".join(out)
+
+
+def escape_answer_text(text: str) -> str:
+    """An answer made safe to write into its block.
+
+    Kept as written apart from header lines and, outside a fence, bare ``---``
+    lines: the answer may be applied to a page.
+    """
+    out: list[str] = []
+    fence_len = 0
+    for line in escape_block_headers(text).splitlines():
+        if not fence_len and line.strip() == "---":
+            line = line.replace("---", "\\---", 1)
+        fence_len = scan_fence_state(line, fence_len, fence_open_re=GENERIC_FENCE_OPEN_RE)
+        out.append(line)
+    return "\n".join(out)
+
+
 def split_blocks(
     text: str,
     *,

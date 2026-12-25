@@ -65,6 +65,8 @@ from typing import (
 
 import yaml
 
+from athenaeum.sidecar_blocks import escape_block_text, one_line
+
 if TYPE_CHECKING:
     # Annotation-only (athenaeum#1126) — mirrors the lazy-import convention
     # athenaeum.identity_resolution already follows: the real import stays
@@ -8081,6 +8083,7 @@ def _append_also_affects(block: str, entity_name: str) -> str:
     answer body) verbatim.
     """
     # Extract primary entity from the header to avoid self-listing.
+    entity_name = one_line(entity_name)
     lines = block.splitlines()
     primary_entity = ""
     if lines and lines[0].startswith("## "):
@@ -8523,7 +8526,8 @@ def tier4_escalate(
             question = _question_from_description(
                 item.description, item.entity_name, item.conflict_type
             )
-        escaped_entity = item.entity_name.replace("\\", "\\\\").replace('"', '\\"')
+        entity = one_line(item.entity_name)
+        escaped_entity = entity.replace("\\", "\\\\").replace('"', '\\"')
         # Issue athenaeum#198: embed the claim-pair fingerprint so the resolution
         # path (human ingest / auto-apply) can recover it and persist the
         # adjudication to the cache.
@@ -8542,7 +8546,7 @@ def tier4_escalate(
         # every pre-athenaeum#1993 block (and every other verdict's escalation)
         # renders byte-for-byte unchanged.
         decision_kind_line = (
-            f"**Decision kind**: {item.decision_kind}\n"
+            f"**Decision kind**: {one_line(item.decision_kind)}\n"
             if item.decision_kind and item.decision_kind != "question"
             else ""
         )
@@ -8562,7 +8566,9 @@ def tier4_escalate(
         # for every other item, so a pre-athenaeum#2519 block's rendering is
         # byte-for-byte unchanged.
         compiled_page_line = (
-            f"**Compiled page**: {item.compiled_page}\n" if item.compiled_page else ""
+            f"**Compiled page**: {one_line(item.compiled_page)}\n"
+            if item.compiled_page
+            else ""
         )
         conflicting_claims_field = (
             f"{render_conflicting_claims_field(item.conflicting_claims)}\n"
@@ -8578,7 +8584,9 @@ def tier4_escalate(
         # different ids. `seen_ids` is primed from every id already on
         # disk and grown below so two items minted in THIS batch can't
         # collide with each other either.
-        header_line = f'## [{today}] Entity: "{escaped_entity}" (from {item.raw_ref})'
+        header_line = (
+            f'## [{today}] Entity: "{escaped_entity}" (from {one_line(item.raw_ref)})'
+        )
         id_salt, _new_block_id = mint_unique_block_id(
             header_line, question, item.description, seen_ids
         )
@@ -8586,9 +8594,9 @@ def tier4_escalate(
         id_salt_line = f"{_ID_SALT_PREFIX} {id_salt}\n"
         return (
             f"{header_line}\n"
-            f"- [ ] {question}\n\n"
-            f"**Conflict type**: {item.conflict_type}\n"
-            f"**Description**: {_desc_head}\n"
+            f"- [ ] {one_line(question)}\n\n"
+            f"**Conflict type**: {one_line(item.conflict_type)}\n"
+            f"**Description**: {escape_block_text(_desc_head)}\n"
             f"{observation_field}"
             f"{compiled_page_line}"
             f"{conflicting_claims_field}"
@@ -9661,7 +9669,7 @@ def _append_dropped_to_archive(
             rendered.append(
                 f"{raw_block.rstrip()}\n\n"
                 f"**Auto-dropped**: {today} "
-                f"({reason or 're-resolved as not_a_conflict, issue athenaeum#188'})\n"
+                f"({one_line(reason or 're-resolved as not_a_conflict, issue athenaeum#188')})\n"
             )
         if not rendered:
             return None
