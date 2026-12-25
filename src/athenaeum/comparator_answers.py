@@ -43,7 +43,13 @@ from athenaeum.comparator import (
     passages_located,
     ruling_hash,
 )
-from athenaeum.models import is_retired, is_tombstone, slugify, tombstone_target
+from athenaeum.models import (
+    aliases_of,
+    is_retired,
+    is_tombstone,
+    slugify,
+    tombstone_target,
+)
 from athenaeum.pii import is_pii_flagged
 from athenaeum.storage import RunLock
 from athenaeum.supersession import SUPERSESSION_APPLIED, SupersessionDecision
@@ -172,12 +178,34 @@ def _folded_to(old: str, new: str, pending_path: Path, pages: _PageNames | None)
         target = tombstone_target(page.meta) if page else None
         if page and not target:
             # A fold rewrites links to the canonical page's name, not its file name.
-            return slugify(str(page.meta.get("name") or "")) == new
+            return slugify(str(page.meta.get("name") or "")) == new and not _owned_elsewhere(
+                pending_path, new, page.id
+            )
         old = slugify(target or "")
         if not old or old in seen:
             return False
         seen.add(old)
     return True
+
+
+def _owned_elsewhere(pending_path: Path, slug: str, page_id: str) -> bool:
+    """Whether a live page other than *page_id* also answers to the link *slug*.
+
+    A link to a name two pages share may mean either one. Reads every page, on
+    the rare path where a link changed to a page's name.
+    """
+    view = storage.dir_view(pending_path.parent)
+    for info in view.pages.list(hidden=True):
+        name = info.key.name
+        if name.startswith("_") or page_id_for_path(Path(name)) == page_id:
+            continue
+        page = page_from_path(pending_path.parent / name)
+        if is_retired(page.meta) or tombstone_target(page.meta):
+            continue
+        names = [page.id, str(page.meta.get("name") or ""), *aliases_of(page.meta)]
+        if slug in {slugify(n) for n in names}:
+            return True
+    return False
 
 
 def _find_folded(
