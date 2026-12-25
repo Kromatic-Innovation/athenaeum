@@ -1062,7 +1062,7 @@ def append_decision(
             if torn and not _head_torn(chain, cache_dir):
                 try:  # before the row: it outlasts a stop
                     _mark_torn(chain, cache_dir, record)
-                except Exception as exc:  # noqa: BLE001 - the row is still written
+                except Exception as exc:  # the row is still written
                     # with no head record at all, a row would leave a log that no
                     # append or re-seal accepts: nothing is written instead
                     if record is None:
@@ -1173,7 +1173,7 @@ def _rotate_if_due(
         key = str(cache_dir), chain
         # an inode can be used again, so the first line is part of the mark
         mark = (
-            log.active().path.stat().st_ino,
+            log.active().file_id(),
             next(log.active().iter_lines_from(0), b""),
         )
         if _DAMAGED.get(key) == mark:  # read once; a repair replaces the file

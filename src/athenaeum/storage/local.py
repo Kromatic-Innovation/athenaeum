@@ -1783,6 +1783,11 @@ class Ledger:
                 carry = lines[0] if pos > 0 else b""
                 yield from reversed(lines[1:] if pos > 0 else lines)
 
+    def file_id(self) -> int:
+        """A number that changes when the file is replaced, though it may be used
+        again later. ``OSError`` when the ledger does not exist."""
+        return self._path.stat().st_ino
+
     def size(self) -> int:
         """The ledger's length in bytes; ``0`` when it does not exist."""
         try:
