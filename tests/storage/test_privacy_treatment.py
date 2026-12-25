@@ -43,6 +43,10 @@ _OLD_FREE_TEXT: dict[str, frozenset[str]] = {
     "_calibration.jsonl": frozenset({"reason", "note"}),
     "_auto_apply_proposals.jsonl": frozenset({"note"}),
     "_decision_presentations.jsonl": frozenset({"presentation"}),
+    # athenaeum#4155: added after athenaeum#3521.
+    "_triage_recommendations.jsonl": frozenset(
+        {"value", "rationale", "evidence", "basis", "ref"}
+    ),
     "_decisions_queue.jsonl": frozenset({"*"}),
     "_dimension_proposals.jsonl": frozenset(
         {"separates", "example_pairs", "name", "reason", "applies_to", "backfill_plan"}

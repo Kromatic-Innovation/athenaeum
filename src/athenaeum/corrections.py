@@ -855,14 +855,10 @@ def resolve_target(
                 config=config,
                 excluded_index=excluded_index,
             ).path
-        if key not in SOURCE_HANDLE_KEYS:
-            return None
-        if not isinstance(value, str) or not value.strip():
-            return None
-        matches = _handle_matches(registry_entities, key, value)
-        if len(matches) != 1:
-            return None  # zero or ambiguous — §3.3, raise a tier
-        path = index.get_by_uid(matches[0])
+        uid_of_handle = _source_handle_uid(registry_entities, key, value)
+        if uid_of_handle is None:
+            return None  # not a handle key, or zero or ambiguous — §3.3, raise a tier
+        path = index.get_by_uid(uid_of_handle)
         if (
             path is None
             or not _page_exists(path, dry_run_pages)
@@ -874,6 +870,42 @@ def resolve_target(
         return path
 
     return None
+
+
+def target_needs_index(target: Any, registry_entities: dict[str, Any]) -> bool:
+    """Whether resolving *target* can depend on the entity index (athenaeum#4184).
+
+    ``False`` for a handle target that ``registry.json`` alone rules out (not
+    exactly one match, or a handle shape :func:`resolve_target` refuses):
+    :func:`resolve_target_for_apply` then answers the same for any index, so an
+    empty one will do.
+    """
+    if not isinstance(target, dict):
+        return False
+    if target.get("uid") is not None or target.get("name") is not None:
+        return True
+    handle = target.get("handle")
+    if not isinstance(handle, dict) or len(handle) != 1:
+        return False
+    (key, value), = handle.items()
+    if key == EMAIL_HANDLE_KEY:
+        return True  # joins through the contacts surface to a uid
+    return _source_handle_uid(registry_entities, key, value) is not None
+
+
+def _source_handle_uid(
+    registry_entities: dict[str, Any], key: str, value: Any
+) -> str | None:
+    """The one registry uid a source-handle target names, else ``None``.
+
+    *value* is matched as written. :func:`resolve_target` and
+    :func:`target_needs_index` both ask here, so the second cannot rule out a
+    target the first would resolve (athenaeum#4184).
+    """
+    if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
+        return None
+    matches = _handle_matches(registry_entities, key, value)
+    return matches[0] if len(matches) == 1 else None
 
 
 def _handle_matches(registry_entities: dict[str, Any], key: str, value: str) -> list[str]:
@@ -1752,7 +1784,7 @@ def _process_correction_record(
     otherwise unchanged (design ``docs/design/attribution-verification.md``
     §9.1). :func:`process_correction_batch` and :func:`retry_parked_corrections`
     build one context per batch and thread it through; a caller processing a
-    single ratified correction (:mod:`athenaeum.answers`) builds its own.
+    single ratified correction (:mod:`athenaeum.answers`) shares one per pass.
 
     ``dry_run_pages`` (issue athenaeum#873) is the per-run dry-run page overlay
     — see :data:`DryRunPageOverlay`. Optional and defaulting to ``None`` so

@@ -91,7 +91,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum fold-migrate`](#athenaeum-fold-migrate) (command) — One-time migration: move the bodies of existing fold tombstones and the draft bodies of archived merge blocks into the undo area, leaving the redirect stub and the decision record. Dry run by default.
 - [`athenaeum import-memory`](#athenaeum-import-memory) (command) — Opt-in: discover existing Claude Code memory across projects and offer to compile it. Off by default — nothing is read without an explicit yes, and only the projects you select.
 - [`athenaeum ingest`](#athenaeum-ingest) (command) — Compile new/changed raw intake into the wiki on demand. --incremental (default) compiles only files new/changed since the last ingest; --full recompiles. When a compile ran, the one-line JSON summary carries phase_durations: each librarian phase the run reached, with wall_s and cpu_s (process-wide CPU seconds), in run order, including a run stopped early by its deadline. The summary's new_or_changed counts compile intake only: raw files not yet in the ingest stamp, leaving out raw/answers/ (decision-answer records, applied in place and never compiled) and any directory listed in librarian.non_intake_sources; a second run with no new compile intake reports 0.
-- [`athenaeum ingest-answers`](#athenaeum-ingest-answers) (command) — Ingest answered pending questions from _pending_questions.md
+- [`athenaeum ingest-answers`](#athenaeum-ingest-answers) (command) — Ingest answered pending questions from _pending_questions.md. The summary ends with a Timing: line; without --quiet, a progress line goes to stderr at least once a minute
 - [`athenaeum ingest-merges`](#athenaeum-ingest-merges) (command) — Archive resolved pending merges from wiki/_pending_merges.md
 - [`athenaeum init`](#athenaeum-init) (command) — Initialize a new knowledge directory
 - [`athenaeum intake`](#athenaeum-intake) (group) — Read-only checks on raw intake files. Modes: check.
@@ -184,7 +184,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum test-mcp`](#athenaeum-test-mcp) (command) — Smoke-test MCP remember/recall against a synthetic knowledge dir
 - [`athenaeum triage`](#athenaeum-triage) (group) — Agent triage lane over the unified decision queue: prepares authority items for the human, absorbs research-resolvable competence items through the same `decisions answer` interface. Modes: run, report.
 - [`athenaeum triage report`](#athenaeum-triage-report) (command) — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state.
-- [`athenaeum triage run`](#athenaeum-triage-run) (command) — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves for a competence question item.
+- [`athenaeum triage run`](#athenaeum-triage-run) (command) — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
 - [`athenaeum uid-collision-lint`](#athenaeum-uid-collision-lint) (command) — Read-only: list every uid carried by more than one page inside a single surface (tombstones count). The same uid on two different surfaces is not reported. Exits 2 when any collision is found.
 - [`athenaeum usage-report`](#athenaeum-usage-report) (command) — Per-claim usage report (pushed / referenced / last-referenced) computed from the push-metrics ledgers — ids-only, no content.
 - [`athenaeum verdicts`](#athenaeum-verdicts) (group) — Inspect the verdict ledger (`wiki/_verdicts/`) — pairwise comparison verdicts with their justification basis. Four modes: count, list-by-verdict, show-one-pair, show-stale.
@@ -1215,7 +1215,7 @@ Compile new/changed raw intake into the wiki on demand. --incremental (default) 
 
 ## `athenaeum ingest-answers`
 
-Ingest answered pending questions from _pending_questions.md
+Ingest answered pending questions from _pending_questions.md. The summary ends with a Timing: line; without --quiet, a progress line goes to stderr at least once a minute
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -2391,7 +2391,7 @@ Agent triage lane over the unified decision queue: prepares authority items for 
 Subcommands:
 
 - `athenaeum triage report` — Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-rolling-quarter threshold state.
-- `athenaeum triage run` — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves for a competence question item.
+- `athenaeum triage run` — Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
 
 ## `athenaeum triage report`
 
@@ -2404,11 +2404,11 @@ Read-only agent-triage calibration summary, including the confirmed-wrong-in-a-r
 
 ## `athenaeum triage run`
 
-Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves for a competence question item.
+Walk the pending-decisions queue once: prepare authority items for the human, submit whatever the default researcher resolves, and store what a researcher only recommends.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--dry-run` | off (flag absent) | — | Report what would be absorbed without submitting or sampling anything. |
+| `--dry-run` | off (flag absent) | — | Report what would happen without submitting, sampling or storing anything. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 
