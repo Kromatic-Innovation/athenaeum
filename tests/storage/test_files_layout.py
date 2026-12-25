@@ -44,6 +44,7 @@ from athenaeum.storage.routing import (
     surface_root_for_class,
 )
 from athenaeum.stuck_ledger import STUCK_MANIFEST_NAME, write_stuck_ledger
+from tests.store_support import queue_store
 
 
 @pytest.fixture
@@ -186,6 +187,7 @@ def test_the_real_pending_merge_writer_writes_a_queue_object(
 ) -> None:
     write_pending_merge(
         root / "wiki" / "_pending_merges.md",
+        store=queue_store(root / "wiki" / "_pending_merges.md"),
         merge_target_name="Ada",
         sources=["a.md", "b.md"],
         rationale="same person",

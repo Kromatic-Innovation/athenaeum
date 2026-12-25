@@ -33,6 +33,7 @@ from athenaeum.storage.registry import (
 )
 from athenaeum.storage.routing import Ref
 from tests.storage.facade_support import _store_locations  # noqa: F401
+from tests.store_support import queue_store
 
 OLD = b"old bytes that must be restorable\n"
 NEW = b"new bytes\n"
@@ -417,7 +418,7 @@ def test_scrub_pii_leaves_no_pre_scrub_bytes_in_the_undo_area(tmp_path: Path) ->
     merges = wiki / "_pending_merges.md"
     for target in ("first", "second"):  # the second write copies the first queue
         write_pending_merge(
-            merges,
+            merges, store=queue_store(merges),
             merge_target_name=target,
             sources=sources,
             rationale="duplicates",

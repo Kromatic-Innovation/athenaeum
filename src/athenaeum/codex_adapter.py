@@ -262,7 +262,9 @@ def refresh(
         print(f"codex-context: refresh failed: {type(exc).__name__}", file=sys.stderr)
         # A database error is the index refusing to be read (athenaeum#4046); this
         # module may not import sqlite3, so it goes by the exception's home.
-        if type(exc).__module__.startswith("sqlite3") or isinstance(exc, PermissionError):
+        # the system refusing the read, not the access layer (AccessDenied, a subclass)
+        unreadable = isinstance(exc, PermissionError) and not isinstance(exc, AccessDenied)
+        if type(exc).__module__.startswith("sqlite3") or unreadable:
             unavailable = str(exc)
         code = 1
         text = render_snapshot(

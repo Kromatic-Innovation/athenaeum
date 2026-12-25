@@ -21,7 +21,7 @@ Two pieces:
 - The JSONL cache helpers (:func:`record_resolution`,
   :func:`load_resolved_records`) over ``raw/_resolved_contradictions.jsonl``.
   One JSON object per line, appended on every resolution (human OR auto).
-  The ``resolved_by`` field ("human" | "auto") is load-bearing for sibling
+  The ``resolved_by`` field ("human" | "agent" | "auto") is load-bearing for sibling
   athenaeum#199 (only human verdicts auto-apply there) — record it accurately.
 
 The module deliberately has NO heavy imports so both the escalation path
@@ -150,7 +150,8 @@ def record_resolution(
 
     Best-effort: a write failure is logged and swallowed — recording the
     fingerprint must never block the human-answer or auto-apply path. The
-    ``resolved_by`` value MUST be ``"human"`` or ``"auto"``
+    ``resolved_by`` value MUST be ``"human"``, ``"agent"`` (athenaeum#4194; read
+    as not human) or ``"auto"``
     (load-bearing for sibling athenaeum#199). A record an older release wrote as
     ``"human-unverified"`` is read as it always was: not ``"human"``, so not
     auto-applied.
@@ -205,7 +206,7 @@ def record_resolution(
         # Byte-exact append on the directory view: a facade append would screen ``note``.
         storage.dir_view(path.parent).files.append(
             path.name, (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
-        )
+        , whole_lines=True)
     except OSError as exc:  # pragma: no cover - filesystem edge
         log.warning(
             "fingerprint: failed to record resolved contradiction %s (%s)",
@@ -242,14 +243,16 @@ def load_resolved_records(store: storage.StorageFacade) -> dict[str, dict]:
         return records
     if raw is None:
         return records
-    text = raw.decode("utf-8")
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
+    # Decoded line by line: a write cut inside a character must not raise for the
+    # whole file (athenaeum#4219). Split on bytes, which leaves U+2028 inside a line.
+    for line in raw.splitlines():
+        if not line.strip():
             continue
         try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
+            obj = json.loads(line.decode("utf-8"))
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
             continue
         fp = obj.get("fingerprint")
         if not (isinstance(fp, str) and fp):

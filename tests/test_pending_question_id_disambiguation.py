@@ -33,6 +33,7 @@ from athenaeum.answers import (
 )
 from athenaeum.models import EscalationItem
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 
 @pytest.fixture
@@ -121,8 +122,8 @@ def test_tier4_escalate_gives_different_ids_to_same_header_same_question(
         conflict_type="field_correction",
         description="Field correction needed.\nAmount: should be $5M, not $4M.",
     )
-    tier4_escalate([item_a], pending_path)
-    tier4_escalate([item_b], pending_path)
+    tier4_escalate([item_a], pending_path, store=queue_store(pending_path))
+    tier4_escalate([item_b], pending_path, store=queue_store(pending_path))
 
     parsed = parse_pending_questions(pending_path)
     assert len(parsed) == 2
@@ -243,8 +244,8 @@ def test_tier4_escalate_disambiguates_true_duplicate_blocks(
     # normally collapse via the athenaeum#157 dedup path when they share a
     # members/passage key -- this description has neither, so both are
     # appended as distinct blocks (matching today's non-dedup behaviour).
-    tier4_escalate([item], pending_path)
-    tier4_escalate([item], pending_path)
+    tier4_escalate([item], pending_path, store=queue_store(pending_path))
+    tier4_escalate([item], pending_path, store=queue_store(pending_path))
 
     parsed = parse_pending_questions(pending_path)
     assert len(parsed) == 2

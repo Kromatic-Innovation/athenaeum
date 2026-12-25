@@ -18,6 +18,7 @@ from athenaeum.pending_merges import (
     write_pending_merge,
 )
 from tests.conftest import init_git_repo
+from tests.store_support import queue_store
 from tests.test_name_collision_union_4152 import _page, _proposal, _run, _store
 
 
@@ -31,6 +32,7 @@ def _queue(wiki: Path, one: Path, two: Path, draft: str | None = None, **kwargs:
     """Queue a proposal the way the other writers do: the canonical page's own text."""
     write_pending_merge(
         wiki / "_pending_merges.md",
+        store=queue_store(wiki / "_pending_merges.md"),
         merge_target_name=one.stem,
         sources=[str(one), str(two)],
         rationale=kwargs.pop("rationale", "queued by another writer"),
@@ -327,9 +329,15 @@ def test_supersession_leaves_other_writers_and_non_subsets_open(tmp_path: Path) 
     )
     merges = wiki / "_pending_merges.md"
     single = {"sources": [str(two)], "confidence": 0.5, "draft_merged_body": "new page\n"}
-    write_pending_merge(merges, merge_target_name="brand-new", rationale="foreign", **single)
     write_pending_merge(
         merges,
+        store=queue_store(merges),
+        merge_target_name="brand-new",
+        rationale="foreign",
+        **single,
+    )
+    write_pending_merge(
+        merges, store=queue_store(merges),
         merge_target_name=outside.stem,
         sources=[str(one), str(outside)],
         rationale=f"{NAME_COLLISION_RATIONALE_PREFIX}: overlaps, is not a subset",
@@ -352,7 +360,7 @@ def test_item_shows_the_drop_for_a_name_keyed_proposal_on_a_uid_page(tmp_path: P
     one = _page(wiki, "abc-example-record.md", "Body.\n", uid="abc", a="alpha")
     two = _page(wiki, "def-example-record.md", uid="def", b="beta")
     write_pending_merge(
-        wiki / "_pending_merges.md",
+        wiki / "_pending_merges.md", store=queue_store(wiki / "_pending_merges.md"),
         merge_target_name="Example Record",
         sources=[str(one), str(two)],
         rationale="queued by name",

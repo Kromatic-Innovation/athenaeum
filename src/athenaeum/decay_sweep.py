@@ -462,7 +462,7 @@ def write_sweep_ledger(records: list[SweepLedgerRecord], *, store: Any) -> None:
     )
     if not lines:
         return
-    store.ledgers.append(SWEEP_LEDGER_FILENAME, lines.encode("utf-8"))
+    store.ledgers.append(SWEEP_LEDGER_FILENAME, lines.encode("utf-8"), whole_lines=True)
 
 
 def read_sweep_ledger(store: Any) -> list[dict[str, Any]]:

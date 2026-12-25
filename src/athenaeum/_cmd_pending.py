@@ -59,8 +59,11 @@ def add_pending_subparsers(subparsers: argparse._SubParsersAction) -> None:
     ingest_answers_parser = subparsers.add_parser(
         "ingest-answers",
         help="Ingest answered pending questions from _pending_questions.md. The summary ends "
-        "with a Timing: line; without --quiet, a progress line goes to stderr at least once "
-        "a minute",
+        "with a Timing: line (total elapsed seconds); without --quiet, a progress line goes to "
+        "stderr at least once a minute. Holds the run lock for the whole pass, so a run started "
+        "meanwhile waits or exits 75. A pass with nothing to write takes time in proportion to "
+        "the pending-questions file, plus one listing of the wiki (and one read of it when an "
+        "answered correction names a page): seconds, or a few minutes on a very large wiki",
     )
     ingest_answers_parser.add_argument(
         "--path",
@@ -146,40 +149,61 @@ def _read_page_text(path: Path) -> str:
     return raw.decode("utf-8")
 
 
-def _page_names_by_id(view: Any) -> dict[str, str]:
-    """``{page id: file name}`` of the wiki; the first name in path order wins."""
+def _page_names_by_id(view: Any) -> dict[str, list[str]]:
+    """``{page id: file names}`` of the wiki, the names in path order."""
     from athenaeum.verdicts import page_id_for_path
 
     names = sorted(
         (m.key.name for m in view.pages.list(hidden=True)),
         key=lambda n: Path(n).parts,
     )
-    found: dict[str, str] = {}
+    found: dict[str, list[str]] = {}
     for name in names:
-        found.setdefault(page_id_for_path(Path(name)), name)
+        found.setdefault(page_id_for_path(Path(name)), []).append(name)
     return found
 
 
 class _FoldPageLookup:
-    """The page listing the fold questions of one pass share (athenaeum#4184).
+    """The page listing the fold and comparator questions of one pass share
+    (athenaeum#4184, athenaeum#4164).
 
-    One listing, taken at the first fold question, serves every page it holds.
-    The pass can create or delete pages afterwards, so an id it does not hold,
-    or holds under a file that is gone, is looked for in a new listing. Pages
-    nest, so no stat of the wiki folder could say that nothing changed. One
+    One listing, taken at the first question, serves every page it holds. An id
+    it holds under a file that is gone is looked for in a new listing. An id it
+    does not hold is too, unless *trust_misses*: ``ingest-answers`` creates no
+    wiki page once its questions start, and a page another process creates
+    meanwhile is found by the next run, which tries a held answer again. One
     lookup serves one wiki.
     """
 
-    def __init__(self) -> None:
-        self._names: dict[str, str] | None = None
+    def __init__(self, *, trust_misses: bool = False) -> None:
+        self._names: dict[str, list[str]] | None = None
+        self._trust_misses = trust_misses
+
+    def names_of(self, view: Any, page_id: str) -> list[str]:
+        if self._names is not None:
+            names = self._names.get(page_id)
+            if names is None:
+                if self._trust_misses:
+                    return []
+            elif all(view.pages.meta(name) is not None for name in names):
+                return names
+        self._names = _page_names_by_id(view)
+        return self._names.get(page_id, [])
 
     def name_of(self, view: Any, page_id: str) -> str | None:
-        if self._names is not None:
-            name = self._names.get(page_id)
-            if name is not None and view.pages.meta(name) is not None:
-                return name
-        self._names = _page_names_by_id(view)
-        return self._names.get(page_id)
+        names = self.names_of(view, page_id)
+        return names[0] if names else None
+
+
+class _FoldResult(tuple):
+    """``(outcome, detail)``, plus whether a wiki page changed (athenaeum#4197)."""
+
+    wrote: bool
+
+    def __new__(cls, outcome: str, detail: str, *, wrote: bool) -> "_FoldResult":
+        result = super().__new__(cls, (outcome, detail))
+        result.wrote = wrote
+        return result
 
 
 def _resolve_fold_question(
@@ -251,7 +275,6 @@ def _resolve_fold_question(
     from athenaeum.models import parse_frontmatter, slugify
     from athenaeum.pending_merges import (
         _make_id,
-        _wiki_store_of,
         filename_slug_by_uid,
         find_fold_target_collisions,
         fold_key_for_canonical,
@@ -324,6 +347,16 @@ def _resolve_fold_question(
     except Exception as exc:  # converted to the "held" outcome
         log.exception("fold question %s: unusable store argument", pq.id)
         return "held", f"unexpected error resolving fold question: {exc}"
+
+    # athenaeum#4197: the versions of the pair's pages before the merge path
+    # ran, which is the only step here that writes a page.
+    pair_names: list[str] = []
+    before: list[str | None] = []
+
+    def _versions() -> list[str | None]:
+        pages_view = storage.dir_view(wiki_dir).pages
+        found = [pages_view.meta(name) for name in pair_names]
+        return [None if meta is None else meta.version for meta in found]
 
     def _attempt() -> tuple[str, str]:
         # "approve"/"accept"/"yes"/... -> "ratify"; "reject"/"decline"/... ->
@@ -433,6 +466,7 @@ def _resolve_fold_question(
         merge_id = _make_id(sources, merge_target_name)
         merges_path = wiki_dir / "_pending_merges.md"
 
+        answerer = f"agent:{pq.answered_by_agent}" if pq.answered_by_agent else "operator"
         try:
             write_pending_merge(
                 merges_path,
@@ -440,7 +474,8 @@ def _resolve_fold_question(
                 display_name=display_name,
                 sources=sources,
                 rationale=(
-                    f'Fold question {pq.id} (athenaeum#2518): operator answered '
+                    f'Fold question {pq.id} (athenaeum#2518): '
+                    f"{answerer} answered "
                     f'"{answer_token}" via ingest-answers.'
                 ),
                 # The canonical page's current text, verbatim — a fold's value
@@ -449,7 +484,8 @@ def _resolve_fold_question(
                 # --draft-file).
                 draft_merged_body=_read_page_text(canonical_path),
                 confidence=1.0,
-                store=_wiki_store_of(res),
+                store=res.store,
+                location=res.location,
                 for_rejection=answer_token != "ratify",
             )
         except ValueError as exc:
@@ -458,11 +494,16 @@ def _resolve_fold_question(
         decision: Literal["approve", "reject"] = (
             "approve" if answer_token == "ratify" else "reject"
         )
+        pair_names[:] = [n for n in names if n is not None]
+        before[:] = _versions()
         result = resolve_merge(
             merges_path,
             merge_id,
             decision,
-            note=f"{decision} via fold question {pq.id} (athenaeum#2518)",
+            note=(
+                f"{decision} via fold question {pq.id} (athenaeum#2518)"
+                + (f", by agent:{pq.answered_by_agent}" if pq.answered_by_agent else "")
+            ),
             store=res.store,
             location=res.location,
             # Issue athenaeum#2546 review finding: consistent with every
@@ -513,8 +554,15 @@ def _resolve_fold_question(
             return "rejected", f"merge {merge_id} recorded; no pages changed"
         return "folded", f"folded into {canonical_path.name} (merge {merge_id})"
 
+    def _wrote() -> bool:
+        try:
+            return bool(pair_names) and _versions() != before
+        except Exception:  # noqa: BLE001 - unknown is taken as written
+            return True
+
     try:
-        return _attempt()
+        outcome, detail = _attempt()
+        return _FoldResult(outcome, detail, wrote=_wrote())
     except Exception as exc:  # mirrors _writeback_source's own "never
         # raises" contract (issue athenaeum#2518 review finding,
         # MEDIUM): an unreadable/corrupt/vanished-mid-run page file (OSError,
@@ -524,7 +572,9 @@ def _resolve_fold_question(
         log.exception(
             "fold question %s: unexpected error resolving fold answer", pq.id
         )
-        return "held", f"unexpected error resolving fold question: {exc}"
+        return _FoldResult(
+            "held", f"unexpected error resolving fold question: {exc}", wrote=_wrote()
+        )
 
 
 #: Longest gap between two progress lines is this plus one poll.
@@ -635,8 +685,13 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     function.
     """
     from athenaeum.answers import IngestAnswersReport, ingest_answers
-    from athenaeum.comparator_answers import apply_comparator_answer
-    from athenaeum.decision_answers import apply_decision_answers
+    from athenaeum.comparator_answers import (
+        apply_comparator_answer,
+        direction_pages_as_asked,
+    )
+    from athenaeum.decision_answers import answer_file_names, apply_decision_answers
+    from athenaeum.logconf import configure_logging
+    from athenaeum.pii_attribution import deciding_enforced_classes_once
     from athenaeum.provider import ProviderConfigError, build_llm_client
     from athenaeum.provider_gate import store_allowed_providers
     from athenaeum.storage import facade_for, load_config
@@ -727,9 +782,13 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     lock = _acquire_or_exit(store, args, cfg)  # issue athenaeum#309
     if isinstance(lock, int):
         return lock
+    # athenaeum#4164: the log lines of a long pass say when they happened.
+    configure_logging(level=logging.WARNING)
     progress = _PassProgress(sys.stderr)  # athenaeum#4184
     if not quiet:
         progress.start()
+    once = deciding_enforced_classes_once()  # athenaeum#4164
+    once.__enter__()
     try:
         progress.phase("decision answers")
         # Issue athenaeum#908: apply pending decision-answer files FIRST, in the same
@@ -758,7 +817,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         report = IngestAnswersReport()  # issue athenaeum#1804
         progress.blocks = lambda: (report.blocks_done, report.blocks_total)
         progress.phase("answered questions")
-        fold_pages = _FoldPageLookup()
+        fold_pages = _FoldPageLookup(trust_misses=True)
         try:
             count = ingest_answers(
                 pending_path,
@@ -775,7 +834,11 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
                 ),
                 # Issue athenaeum#4158: the ledger append needs the lock held here.
                 comparator_applier=lambda pq: apply_comparator_answer(
-                    pq, store, pending_path=pending_path, lock=lock
+                    pq, store, pending_path=pending_path, lock=lock, pages=fold_pages
+                ),
+                answer_files=lambda decision_id: answer_file_names(store, decision_id),
+        comparator_stamper=lambda pq: direction_pages_as_asked(
+                    pq, pending_path=pending_path, pages=fold_pages
                 ),
             )
         finally:
@@ -788,6 +851,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         )
         return 2
     finally:
+        once.__exit__(None, None, None)
         progress.stop()
         lock.release()
     timing = progress.timing_line()
@@ -1016,6 +1080,7 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
     try:
         count = reresolve_open_questions(
             pending_path,
+            store=store,
             client=anthropic_client,
             config=cfg,
             decision_backend=decision_backend,

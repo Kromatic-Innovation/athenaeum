@@ -8055,19 +8055,19 @@ def _append_also_affects(block: str, entity_name: str) -> str:
     return "\n".join(lines) + ("\n" if block.endswith("\n") else "")
 
 
-def _pending_wiki(pending_path: Path) -> storage.Resolved:
-    """The wiki store and location behind *pending_path* (athenaeum#3919).
+def _pending_wiki(store: storage.StorageFacade, pending_path: Path) -> str:
+    """The location of *store* behind *pending_path* (athenaeum#3919).
 
     ``_pending_questions.md`` sits at the top of its wiki, so its folder IS that wiki
     (default or a surface); the resolver seam functions take the store and the location.
-    Called at each use, not up front: a folder inside a store's location is refused, and
-    a run that never reaches a resolver call must not trip it.
+    Called at each use, not up front: a folder that is no wiki of *store* is refused,
+    and a run that never reaches a resolver call must not trip it.
     """
-    return storage.resolve_store_arg(pending_path.parent, "wiki_root")
+    return storage.location_of(store, pending_path.parent, "wiki")
 
 
 def _correct_gate_wiki(
-    pending_path: Path, config: dict[str, Any] | None
+    store: storage.StorageFacade, pending_path: Path, config: dict[str, Any] | None
 ) -> tuple[storage.StorageFacade | None, str | None]:
     """The store and location the correct-gate reads receipts from, or ``(None, None)``.
 
@@ -8079,8 +8079,7 @@ def _correct_gate_wiki(
 
     if not resolve_transcript_receipts_enabled(config):
         return None, None
-    wiki = _pending_wiki(pending_path)
-    return wiki.store, wiki.location
+    return store, _pending_wiki(store, pending_path)
 
 
 def tier4_escalate(
@@ -8089,15 +8088,13 @@ def tier4_escalate(
     *,
     config: dict[str, Any] | None = None,
     projects_root: Path | None = None,
-    store: storage.StorageFacade | None = None,
+    store: storage.StorageFacade,
 ) -> int:
     """Append escalation items to ``_pending_questions.md``.
 
-    ``store`` (athenaeum#3919) is the store whose knowledge root the resolved-record
-    cache is read from and written to; a caller passes it only when *pending_path* is
-    that store's ``wiki/_pending_questions.md``. It is a store, never a path: a folder
-    raises :class:`TypeError`. Without it the knowledge root is derived from
-    *pending_path* as before.
+    ``store`` (athenaeum#3919) is the store *pending_path* belongs to: the
+    resolved-record cache is read from and written to it. It is a store, never a
+    path: anything else raises :class:`TypeError`.
 
     ``projects_root`` overrides the transcript home used by the
     ``correct_a``/``correct_b`` authorship gate (issue athenaeum#752); tests inject a
@@ -8134,22 +8131,19 @@ def tier4_escalate(
     Callers that pass ``config=None`` (test fixtures, legacy callers)
     get the pre-athenaeum#156 behavior: every block is written as ``- [ ]``.
     """
-    if store is not None and not isinstance(store, storage.StorageFacade):
+    if not isinstance(store, storage.StorageFacade):
         raise TypeError(
-            "tier4_escalate(store=) takes a StorageFacade, not "
-            f"{type(store).__name__}; to read the cache beside the pending file's own "
-            "knowledge root, leave store out (athenaeum#3919)"
+            f"tier4_escalate(store=) takes a StorageFacade, not {type(store).__name__} "
+            "(athenaeum#3919)"
         )
     if not items:
         return 0
 
-    # Issue athenaeum#198/#211: resolved-contradiction suppression. Derive the knowledge
-    # root from the pending-questions path (``<root>/wiki/_pending_questions.md``).
+    # Issue athenaeum#198/#211: resolved-contradiction suppression. Read through
+    # *store*.
     # Issue athenaeum#211 replaces the bare set-membership gate with find_resolved_record
     # (3 strategies: exact fingerprint, member-pair key, embedding cosine), so
     # load_resolved / load_resolved_records are no longer called directly here.
-    knowledge_root = knowledge_root_from_pending(pending_path)
-    resolved_store = store if store is not None else storage.as_store(knowledge_root)
     suppressed_count = 0
 
     # Issue athenaeum#211: embedder resolved once per call (not per item). The
@@ -8232,7 +8226,7 @@ def tier4_escalate(
             _pair_text_from_passages(norms2[0], norms2[1]) if norms2 else None
         )
         record_resolution(
-            resolved_store,
+            store,
             fingerprint=fp,
             verdict=str(getattr(prop, "action", "") or "auto-applied"),
             resolved_by="auto",
@@ -8263,9 +8257,9 @@ def tier4_escalate(
         """
         if config is None:
             return None
-        wiki = _pending_wiki(pending_path)
+        wiki_location = _pending_wiki(store, pending_path)
         return resolve_auto_apply_threshold_for(
-            config, action, store=wiki.store, location=wiki.location
+            config, action, store=store, location=wiki_location
         )
 
     def _should_auto_apply(
@@ -8303,7 +8297,7 @@ def tier4_escalate(
         if not isinstance(action, str):
             return (False, None)
         if action in _CORRECT_ACTIONS:
-            gate_store, gate_location = _correct_gate_wiki(pending_path, config)
+            gate_store, gate_location = _correct_gate_wiki(store, pending_path, config)
             authorized, channel_ref = _transcript_authorizes_correct(
                 prop,
                 members,
@@ -8485,6 +8479,9 @@ def tier4_escalate(
         compiled_page_line = (
             f"**Compiled page**: {item.compiled_page}\n" if item.compiled_page else ""
         )
+        pages_as_asked_line = (
+            f"**Pages as asked**: {item.pages_as_asked}\n" if item.pages_as_asked else ""
+        )
         conflicting_claims_field = (
             f"{render_conflicting_claims_field(item.conflicting_claims)}\n"
             if item.conflicting_claims.strip()
@@ -8512,6 +8509,7 @@ def tier4_escalate(
             f"**Description**: {_desc_head}\n"
             f"{observation_field}"
             f"{compiled_page_line}"
+            f"{pages_as_asked_line}"
             f"{conflicting_claims_field}"
             f"{fingerprint_line}"
             f"{decision_kind_line}"
@@ -8579,7 +8577,7 @@ def tier4_escalate(
         # gate. Old records that lack member_key/pair_text still match via the
         # exact-fingerprint strategy (back-compat).
         record = find_resolved_record(
-            resolved_store,
+            store,
             fingerprint=item_fingerprint,
             member_key=item_member_key,
             pair_text=item_pair_text,
@@ -9153,6 +9151,7 @@ def reresolve_open_questions(
     projects_root: Path | None = None,
     decision_backend: "DecisionBackend | None" = None,
     decision_redact_outbound: bool = True,
+    store: storage.StorageFacade,
 ) -> int:
     """Re-resolve open proposal-less questions; first close moot notices.
 
@@ -9164,6 +9163,7 @@ def reresolve_open_questions(
     closed = close_moot_notices(pending_path)
     return closed + _reresolve_open_questions_impl(
         pending_path,
+        store=store,
         client=client,
         config=config,
         usage=usage,
@@ -9182,6 +9182,7 @@ def _reresolve_open_questions_impl(
     projects_root: Path | None = None,
     decision_backend: "DecisionBackend | None" = None,
     decision_redact_outbound: bool = True,
+    store: storage.StorageFacade,
 ) -> int:
     """Re-resolve OPEN, PROPOSAL-LESS pending questions (issue athenaeum#188).
 
@@ -9284,7 +9285,7 @@ def _reresolve_open_questions_impl(
     # recovered refs might use. Use the defaulted disk config so intake roots
     # resolve even when the caller's config omits ``recall.extra_intake_roots``.
     am_files = discover_auto_memory_files(
-        storage.as_store(knowledge_root),
+        store,
         config=disk_config,
         reader=content_reader_for(knowledge_root, disk_config),
     )
@@ -9326,7 +9327,7 @@ def _reresolve_open_questions_impl(
         # human authorship, not confidence — the per-action threshold is not
         # consulted for these two actions. See resolutions._transcript_authorizes_correct.
         if action in _CORRECT_ACTIONS:
-            gate_store, gate_location = _correct_gate_wiki(pending_path, resolved_config)
+            gate_store, gate_location = _correct_gate_wiki(store, pending_path, resolved_config)
             authorized, channel_ref = _transcript_authorizes_correct(
                 prop,
                 members,
@@ -9350,12 +9351,12 @@ def _reresolve_open_questions_impl(
                     channel_ref,
                 )
             return authorized
-        wiki = _pending_wiki(pending_path)
+        wiki_location = _pending_wiki(store, pending_path)
         thr = resolve_auto_apply_threshold_for(
             resolved_config,
             action,
-            store=wiki.store,
-            location=wiki.location,
+            store=store,
+            location=wiki_location,
             as_of=as_of,
         )
         if thr is None:

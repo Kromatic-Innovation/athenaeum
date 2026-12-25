@@ -21,6 +21,7 @@ from pathlib import Path
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal
 from athenaeum.tiers import _disambiguation_question, tier4_escalate
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # _disambiguation_question helper
@@ -83,7 +84,8 @@ def _disambig_proposal(options: list[str]) -> ResolutionProposal:
 
 class TestTier4Disambiguation:
     def test_enumerated_question_rendered(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         item = EscalationItem(
             raw_ref="wiki/identity.md",
             entity_name="Nationality",
@@ -91,7 +93,12 @@ class TestTier4Disambiguation:
             description="Morning note says German; evening note says English.",
             proposal=_disambig_proposal(["German", "English"]),
         )
-        tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}})
+        tier4_escalate(
+            [item],
+            pending,
+            store=queue_store(pending),
+            config={"resolve": {"auto_apply": True}},
+        )
         text = pending.read_text(encoding="utf-8")
 
         assert (
@@ -103,7 +110,8 @@ class TestTier4Disambiguation:
         assert "**Auto-resolved**" not in text
 
     def test_falls_back_to_free_text_without_options(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         item = EscalationItem(
             raw_ref="wiki/identity.md",
             entity_name="Nationality",
@@ -111,7 +119,12 @@ class TestTier4Disambiguation:
             description="Some free-text rationale line.",
             proposal=_disambig_proposal([]),  # no options
         )
-        tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}})
+        tier4_escalate(
+            [item],
+            pending,
+            store=queue_store(pending),
+            config={"resolve": {"auto_apply": True}},
+        )
         text = pending.read_text(encoding="utf-8")
 
         assert "- [ ] Some free-text rationale line." in text
@@ -120,14 +133,15 @@ class TestTier4Disambiguation:
     def test_no_proposal_uses_free_text(self, tmp_path: Path) -> None:
         # Legacy escalation with no proposal at all renders the free-text
         # question — disambiguation is strictly opt-in.
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         item = EscalationItem(
             raw_ref="wiki/x.md",
             entity_name="X",
             conflict_type="factual",
             description="Just a description.",
         )
-        tier4_escalate([item], pending)
+        tier4_escalate([item], pending, store=queue_store(pending))
         text = pending.read_text(encoding="utf-8")
 
         assert "- [ ] Just a description." in text

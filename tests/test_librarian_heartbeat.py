@@ -28,6 +28,7 @@ from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.models import EscalationItem
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
 from athenaeum.wiki_dedupe import propose_wiki_page_merges
+from tests.store_support import queue_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
     _store_over,
@@ -328,7 +329,7 @@ def _escalate_proposalless(knowledge_root: Path) -> Path:
                 description=description,
             )
         ],
-        pending,
+        pending, store=queue_store(pending),
     )
     return pending
 
@@ -351,7 +352,10 @@ class TestReresolveHeartbeat:
 
         client = _fake_client(_payload("keep_a", confidence=0.5))
         count = reresolve_open_questions(
-            pending, client=client, config={"librarian": {"heartbeat_interval": 0}}
+            pending,
+            store=queue_store(pending),
+            client=client,
+            config={"librarian": {"heartbeat_interval": 0}}
         )
         assert count == 1
 
@@ -372,7 +376,12 @@ class TestReresolveHeartbeat:
         pending.write_text("# Pending Questions\n", encoding="utf-8")
 
         client = _fake_client(_payload("keep_a"))
-        count = reresolve_open_questions(pending, client=client, config={})
+        count = reresolve_open_questions(
+            pending,
+            store=queue_store(pending),
+            client=client,
+            config={},
+        )
         assert count == 0
 
         lines = _heartbeat_lines(caplog)

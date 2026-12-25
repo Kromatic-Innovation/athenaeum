@@ -55,7 +55,7 @@ from athenaeum.compile_routing import CORRESPONDENT_EMAIL_KEY
 from athenaeum.corrections import resolve_target
 from athenaeum.librarian import process_one
 from athenaeum.models import ClassifiedEntity, RawFile, TokenUsage
-from tests.store_support import wiki_index
+from tests.store_support import queue_store, wiki_index
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 VALID_TYPES = ["person", "company", "concept", "reference"]
@@ -996,8 +996,9 @@ class TestMaskedEscalationsNeverLeakTheAddress:
     def _rendered(self, tmp_path: Path, escalated: list[object]) -> str:
         from athenaeum.tiers import tier4_escalate
 
-        pending = tmp_path / "pending" / "_pending_questions.md"
-        tier4_escalate(escalated, pending)  # type: ignore[arg-type]
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
+        tier4_escalate(escalated, pending, store=queue_store(pending))  # type: ignore[arg-type]
         return pending.read_text(encoding="utf-8")
 
     def test_no_display_name_decline_masks_the_title(

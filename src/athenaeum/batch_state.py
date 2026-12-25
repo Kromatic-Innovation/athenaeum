@@ -97,6 +97,29 @@ COLLECTED_PHASE = "collected"
 
 _TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 
+#: athenaeum#4189: the wait after a batch's second consecutive failed attempt;
+#: it doubles with each further one, up to the cap.
+BACKOFF_BASE_SECONDS = 3600.0
+BACKOFF_CAP_SECONDS = 86400.0
+
+
+def backoff_seconds(failed_attempts: int) -> float:
+    """Seconds to wait after *failed_attempts* failures in a row (athenaeum#4189).
+
+    The first failure is retried by the next run.
+    """
+    if failed_attempts < 2:
+        return 0.0
+    doublings = min(failed_attempts - 2, 30)
+    return min(BACKOFF_BASE_SECONDS * 2**doublings, BACKOFF_CAP_SECONDS)
+
+
+def _as_count(value: Any) -> int:
+    """*value* as a non-negative count; anything else reads as ``0``."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return 0
+    return max(0, value)
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -188,6 +211,32 @@ class PendingBatch:
     #: whether one of them got there through a failed or timed-out poll.
     runs_in_flight: int = 0
     poll_failed: bool = False
+    #: athenaeum#4189: consecutive failed attempts to collect, why the last one
+    #: failed, and when the next may be made.
+    failed_attempts: int = 0
+    #: athenaeum#4189: how many of those failures were about this batch itself,
+    #: and when the first of them happened. Only these count toward retirement.
+    batch_failures: int = 0
+    first_failed_at: str | None = None
+    last_failure: str = ""
+    next_attempt_at: str | None = None
+
+    def backing_off(self, now: datetime | None = None) -> bool:
+        """Whether the next attempt on this handle is not due yet."""
+        until = _parse(self.next_attempt_at) if self.next_attempt_at else None
+        if until is None:
+            return False
+        # No wait is longer than the cap, so a longer one means the clock moved
+        # backwards: due now.
+        wait = (until - _as_utc(now or _now())).total_seconds()
+        return 0 < wait <= BACKOFF_CAP_SECONDS
+
+    def failing_for_days(self, now: datetime | None = None) -> float:
+        """Days since the first failure about this batch itself, or ``0``."""
+        since = _parse(self.first_failed_at) if self.first_failed_at else None
+        if since is None:
+            return 0.0
+        return (_as_utc(now or _now()) - since).total_seconds() / 86400.0
 
     def lease_active(self, now: datetime | None = None) -> bool:
         """Whether this handle's lease is still holding its refs."""
@@ -278,8 +327,17 @@ def _handle_from_json(batch_id: str, raw: Any) -> PendingBatch | None:
         # that is not an object reads as absent, which degrades the collect to
         # "retire and re-claim" rather than raising.
         work=work if isinstance(work, dict) else None,
-        runs_in_flight=int(raw.get("runs_in_flight") or 0),
+        runs_in_flight=_as_count(raw.get("runs_in_flight")),
         poll_failed=raw.get("poll_failed") is True,
+        failed_attempts=_as_count(raw.get("failed_attempts")),
+        last_failure=str(raw.get("last_failure") or ""),
+        next_attempt_at=raw.get("next_attempt_at")
+        if isinstance(raw.get("next_attempt_at"), str)
+        else None,
+        batch_failures=_as_count(raw.get("batch_failures")),
+        first_failed_at=raw.get("first_failed_at")
+        if isinstance(raw.get("first_failed_at"), str)
+        else None,
     )
 
 
@@ -305,6 +363,14 @@ def _handle_to_json(handle: PendingBatch) -> dict[str, Any]:
         out["runs_in_flight"] = handle.runs_in_flight
     if handle.poll_failed:
         out["poll_failed"] = True
+    if handle.failed_attempts:
+        out["failed_attempts"] = handle.failed_attempts
+        out["last_failure"] = handle.last_failure
+    if handle.batch_failures:
+        out["batch_failures"] = handle.batch_failures
+        out["first_failed_at"] = handle.first_failed_at
+    if handle.next_attempt_at:
+        out["next_attempt_at"] = handle.next_attempt_at
     return out
 
 
@@ -505,7 +571,8 @@ def mark_collected(
     handle = handles.get(batch_id)
     if handle is None:
         return False
-    updated = replace(handle, phase=COLLECTED_PHASE)
+    # The results were read, so no failure is outstanding (athenaeum#4189).
+    updated = _recovered(replace(handle, phase=COLLECTED_PHASE))
     if renew_lease:
         seconds = resolve_lease_seconds(config)
         updated = replace(
@@ -518,6 +585,19 @@ def mark_collected(
         handles[batch_id] = updated
         _save(cache_dir, handles)
     return True
+
+
+def _recovered(handle: PendingBatch) -> PendingBatch:
+    """*handle* with its failure state cleared."""
+    return replace(
+        handle,
+        poll_failed=False,
+        failed_attempts=0,
+        last_failure="",
+        next_attempt_at=None,
+        batch_failures=0,
+        first_failed_at=None,
+    )
 
 
 def _narrow(
@@ -674,23 +754,56 @@ def mark_in_flight(
     cache_dir: Path,
     batch_id: str,
     *,
-    poll_failed: bool,
+    poll_failed: bool | None,
+    failure: str = "",
+    about_batch: bool = False,
     config: dict[str, Any] | None = None,
+    now: datetime | None = None,
 ) -> None:
-    """Count one more run that left *batch_id* in flight, and re-take its lease."""
+    """Count one more run that left *batch_id* in flight, and re-take its lease.
+
+    *poll_failed* is ``True`` after a failed or timed-out poll, ``False`` after
+    a poll that answered "still running" (which clears the failure state), and
+    ``None`` when this run did not poll. *failure* names why an attempt to
+    collect failed; it is counted and backed off (athenaeum#4189). A timeout
+    names none: the batch is still running. *about_batch* marks a failure that
+    says something about this batch, not about the API being reachable.
+    """
     handles = load(cache_dir)
     handle = handles.get(batch_id)
     if handle is None:
         return
+    stamp = _as_utc(now or _now())
     seconds = resolve_lease_seconds(config)
-    handles[batch_id] = replace(
+    updated = replace(
         handle,
         runs_in_flight=handle.runs_in_flight + 1,
-        poll_failed=handle.poll_failed or poll_failed,
         leased_until=None
         if seconds is None
-        else _fmt(_now() + timedelta(seconds=seconds)),
+        else _fmt(stamp + timedelta(seconds=seconds)),
     )
+    if poll_failed is False:
+        updated = _recovered(updated)
+    elif poll_failed:
+        updated = replace(updated, poll_failed=True)
+    if failure:
+        attempts = handle.failed_attempts + 1
+        wait = backoff_seconds(attempts)
+        updated = replace(
+            updated,
+            failed_attempts=attempts,
+            last_failure=failure,
+            next_attempt_at=_fmt(stamp + timedelta(seconds=wait)) if wait else None,
+        )
+    if failure and about_batch:
+        first = _parse(handle.first_failed_at) if handle.first_failed_at else None
+        updated = replace(
+            updated,
+            batch_failures=handle.batch_failures + 1,
+            # A first failure in the future means the clock moved backwards.
+            first_failed_at=_fmt(stamp if first is None or first > stamp else first),
+        )
+    handles[batch_id] = updated
     _save(cache_dir, handles)
 
 

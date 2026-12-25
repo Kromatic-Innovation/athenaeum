@@ -28,6 +28,7 @@ auto_memory_manifest,umask,baseline
 batch_reconcile,umask,baseline
 batch_reservations,umask,baseline
 body_email_index,private,baseline
+body_email_index_retry,private,born in registry (athenaeum#4046: no pre-storage writer)
 body_email_index_unkeyed,private,registry.lookup_body_email presence check; the pre-athenaeum#4046 file (no longer written)
 claude_projects,umask,baseline
 claude_settings,umask,baseline
@@ -117,3 +118,4 @@ schedule_interval_systemd_service,private,born in schedule_interval (athenaeum#4
 schedule_interval_systemd_timer,umask,born in schedule_interval (athenaeum#4163: no pre-storage writer)
 service_units_launchd,umask,read only (doctor.check_service_unit_flags: no writer)
 service_units_systemd,umask,read only (doctor.check_service_unit_flags: no writer)
+access_decision_removed,private,born in access (athenaeum#4199: no pre-storage writer)

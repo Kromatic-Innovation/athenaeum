@@ -29,6 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 __all__ = [
+    "AccessDenied",
     "Caller",
     "RequestContext",
     "SYSTEM_PREFIX",
@@ -39,6 +40,17 @@ __all__ = [
 
 #: A system caller's ``principal`` starts with this.
 SYSTEM_PREFIX = "system:"
+
+
+class AccessDenied(PermissionError):
+    """The authorizer refused an operation; no backend was called."""
+
+    def __init__(self, op: str, location: str, reason: str | None) -> None:
+        detail = f": {reason}" if reason else ""
+        super().__init__(f"{op} refused on location {location!r}{detail}")
+        self.op = op
+        self.location = location
+        self.reason = reason
 
 
 @dataclass(frozen=True)

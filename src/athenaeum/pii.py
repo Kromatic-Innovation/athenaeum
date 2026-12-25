@@ -178,7 +178,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
@@ -194,6 +194,7 @@ from athenaeum.models import (
 )
 from athenaeum.request_context import internal_listing
 from athenaeum.storage import (
+    AccessDenied,
     BackendKeyError,
     ConflictError,
     StorageTargetError,
@@ -203,6 +204,7 @@ from athenaeum.storage import (
     inside_git_repository,
     load_entity_index,
     route_for,
+    scan_checks,
     surface_read_permitted,
     target_root,
     vault_for_path,
@@ -1610,6 +1612,7 @@ def scan_excluded_by_name(
     exclude_names: Collection[str],
     *,
     location: str | None = None,
+    namespace: Literal["wiki", "raw"] = "wiki",
 ) -> list[Path]:
     """Return files under *root* skipped from the PII scan by filename exclusion.
 
@@ -1619,7 +1622,7 @@ def scan_excluded_by_name(
     why rather than the exclusion happening invisibly. Missing root or an
     empty *exclude_names* yields ``[]``.
     """
-    wiki_path = store.directory("wiki", location=location)
+    wiki_path = store.directory(namespace, location=location)
     if not _is_directory(wiki_path) or not exclude_names:
         return []
     return sorted(
@@ -1633,6 +1636,7 @@ def iter_corpus_files(
     store: storage.StorageFacade,
     *,
     location: str | None = None,
+    namespace: Literal["wiki", "raw"] = "wiki",
     exclude: Iterable[Path] = (),
     exclude_names: Collection[str] = (),
 ) -> list[Path]:
@@ -1661,7 +1665,7 @@ def iter_corpus_files(
     excluded — completeness over everything not named here is still the whole
     point of athenaeum#495.
     """
-    wiki_path = store.directory("wiki", location=location)
+    wiki_path = store.directory(namespace, location=location)
     if not _is_directory(wiki_path):
         return []
     skip = set()
@@ -1689,6 +1693,7 @@ def scan_corpus_pii(
     store: storage.StorageFacade,
     *,
     location: str | None = None,
+    namespace: Literal["wiki", "raw"] = "wiki",
     exclude: Iterable[Path] = (),
     exclude_names: Collection[str] = (),
 ) -> list[CorpusPiiFinding]:
@@ -1707,10 +1712,16 @@ def scan_corpus_pii(
     """
     findings: list[CorpusPiiFinding] = []
     for path in iter_corpus_files(
-        store, location=location, exclude=exclude, exclude_names=exclude_names
+        store,
+        location=location,
+        namespace=namespace,
+        exclude=exclude,
+        exclude_names=exclude_names,
     ):
         try:
             text = _read_file_text(path)
+        except AccessDenied:
+            raise  # a refused read is not a clean file: the gate must not pass over it
         except (*_STORAGE_ERRORS, UnicodeDecodeError):
             continue  # unreadable / binary asset — not a text PII finding
         emails = find_inline_emails(text)
@@ -2139,9 +2150,9 @@ def _append_jsonl_line(
         except ValueError:
             pass
         else:
-            view.files.append(relative.as_posix(), data)
+            view.files.append(relative.as_posix(), data, whole_lines=True)
             return
-    append_file(path, data)
+    append_file(path, data, whole_lines=True)
 
 
 def _placement_root(where: "storage.Destination | Path") -> Path:
@@ -3059,8 +3070,10 @@ class ExcludedRecordIndex:
         # Set BEFORE indexing so a re-entrant call (a log handler that reads
         # the index, say) cannot trigger a second scan mid-load.
         self._loaded = True
+        once: dict[Any, Any] = {}
         for path in iter_contact_records(self.contacts_root):
-            self._index_record(path)
+            with scan_checks(once):
+                self._index_record(path)
         self._warn_collisions()
 
     def _index_record(self, path: Path) -> None:
@@ -3083,7 +3096,7 @@ class ExcludedRecordIndex:
     def _record_keys(meta: dict[str, Any]) -> list[tuple[bool, str]]:
         """``(is_uid_key, key)`` for every key a record with *meta* is indexed under."""
         keys: list[tuple[bool, str]] = []
-        uid = str(meta.get("uid", "")).strip()
+        uid = _normalize_frontmatter_uid(meta.get("uid"))
         if uid:
             keys.append((True, uid))
         for identifier in identifiers_on_record(meta):
@@ -5739,12 +5752,14 @@ def resolve_contact_record_for_uid(contacts_root: Path, uid: str) -> Path | None
     # per-vault gate decides which values a request principal receives.
     with internal_listing():
         records = iter_contact_records(contacts_root)
+    once: dict[Any, Any] = {}
+    matches = []
     with internal_listing():
-        matches = [
-            path
-            for path in records
-            if _normalize_frontmatter_uid(read_bounce_record(path).get("uid")) == wanted
-        ]
+        for path in records:
+            with scan_checks(once):
+                meta = read_bounce_record(path)
+            if _normalize_frontmatter_uid(meta.get("uid")) == wanted:
+                matches.append(path)
     if not matches:
         return None
     if len(matches) > 1:
@@ -5825,8 +5840,11 @@ def build_contact_record_uid_index(contacts_root: Path) -> dict[str, Path]:
     """
     index: dict[str, Path] = {}
     duplicates: dict[str, int] = {}
+    once: dict[Any, Any] = {}
     for path in iter_contact_records(contacts_root):
-        uid = _normalize_frontmatter_uid(read_bounce_record(path).get("uid"))
+        with scan_checks(once):
+            meta = read_bounce_record(path)
+        uid = _normalize_frontmatter_uid(meta.get("uid"))
         if not uid:
             continue
         if uid in index:
@@ -6965,9 +6983,17 @@ def read_entity(
         from athenaeum.storage import require_declared_for_sensitive_read
 
         require_declared_for_sensitive_read(config)
+    record_path = None
+    stale = False
     if excluded_index is not None:
-        record_path = excluded_index.by_uid(uid)
-    else:
+        # athenaeum#4229: the index is a cache; the record it names is read again and
+        # its uid compared, and a candidate that carries another uid sends the read
+        # to the records themselves.
+        record_path = _indexed_record_for_uid(excluded_index, uid)
+        if record_path is None and _normalize_frontmatter_uid(uid):
+            with internal_listing():  # whether the index named any record at all
+                stale = bool(excluded_index.all_by_uid(_normalize_frontmatter_uid(uid)))
+    if excluded_index is None or stale:
         contacts_root = storage.records_root_for_read(
             store, config, surface_class=surface_class
         )
