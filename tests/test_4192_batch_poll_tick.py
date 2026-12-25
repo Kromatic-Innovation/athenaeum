@@ -68,10 +68,9 @@ def test_a_failing_batch_does_not_make_every_tick_compile(
             _expire_backoff()
         _tick(root, capsys)
 
-    full = runs.count(False)
-    # The first runs, until one has nothing left to take; then only due polls.
-    assert full <= 3, runs
-    assert runs[full:] == [True, True], runs
+    # One full run leaves nothing to take, so it stamps; then only the due polls:
+    # the second failure, and one after each of the two expiries.
+    assert runs == [False, True, True, True], runs
     assert (root.parent / "tick-cache" / _STAMP).exists()
     assert len(_raws(root)) == 5  # still leased, none compiled twice
 
