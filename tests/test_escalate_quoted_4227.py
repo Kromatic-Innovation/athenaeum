@@ -59,6 +59,13 @@ _FAILING = {
         "NEW_QUOTE: Release branches are cut weekly."
     ),
     "markup-only": f"ESCALATE: Disputed.\nPAGE_QUOTE: ** __\n{_NEW_QUOTE}",
+    "single-letters": "ESCALATE: Disputed.\nPAGE_QUOTE: e\nNEW_QUOTE: a",
+    "punctuation": "ESCALATE: Disputed.\nPAGE_QUOTE: .\nNEW_QUOTE: a",
+    "short-part-of-a-line": "ESCALATE: Disputed.\nPAGE_QUOTE: Release\nNEW_QUOTE: never cut",
+    "broken-words": "ESCALATE: Disputed.\nPAGE_QUOTE: elease branches are cu\n" + _NEW_QUOTE,
+    "one-invented-line": (
+        f"ESCALATE: Disputed.\n{_PAGE_QUOTE}\nReleases are daily.\n{_NEW_QUOTE}"
+    ),
 }
 
 
@@ -136,8 +143,17 @@ def test_a_quoted_separator_does_not_split_the_body(parser: Any) -> None:
 
     body, escalation = parser(text, TokenUsage())
 
-    assert body == "# X\n\nMerged."
+    _assert_body(parser, body, escalation, "# X\n\nMerged.")
     assert escalation.conflict_type == "principled"
+
+
+def _assert_body(parser: Any, body: Any, escalation: Any, expected: str) -> None:
+    """A section-level request never yields a body; the text goes in the block."""
+    if parser is _patch:
+        assert body is None
+        assert escalation.conflicting_claims.endswith(expected)
+    else:
+        assert body == expected
 
 
 @pytest.mark.parametrize(
@@ -205,7 +221,7 @@ def test_quote_lines_below_the_separator_do_not_reach_the_page(parser: Any) -> N
 
     body, escalation = parser(text, TokenUsage())
 
-    assert body == "# X\n\nMerged."
+    _assert_body(parser, body, escalation, "# X\n\nMerged.")
     assert escalation.conflict_type == "principled"
 
 
@@ -248,3 +264,129 @@ def test_an_unverified_item_keeps_the_whole_observation(
     tier4_escalate([escalation], pending)
 
     assert ("The last sentence." in pending.read_text(encoding="utf-8")) is kept_whole
+
+
+_REPLIES_WITH_A_LEAD = {
+    "bold": "**ESCALATE:** Disputed.",
+    "bold-word": "**ESCALATE**: Disputed.",
+    "after-a-sentence": "These two cannot both stand.\nESCALATE: Disputed.",
+    "after-ops": '{"ops": [{"op": "append_section", "text": "Never cut."}]}\nESCALATE: Disputed.',
+    "after-no-new-claim": "ADDS_NEW_CLAIM: false\nESCALATE: Disputed.",
+    "after-no-merge": "NO_MERGE: nothing to add\nESCALATE: Disputed.",
+}
+
+
+@pytest.mark.parametrize(
+    "lead", list(_REPLIES_WITH_A_LEAD.values()), ids=list(_REPLIES_WITH_A_LEAD)
+)
+def test_an_escalation_anywhere_in_the_reply_is_queued_and_nothing_written(
+    parse: Any, lead: str
+) -> None:
+    body, escalation = parse(f"{lead}\n{_PAGE_QUOTE}\n{_NEW_QUOTE}", TokenUsage())
+
+    assert body is None
+    assert escalation.conflict_type == "principled"
+    before = lead.partition("ESCALATE")[0].strip().rstrip("*").strip()
+    if before and before != "ADDS_NEW_CLAIM: false":
+        assert before in escalation.conflicting_claims
+
+
+def test_an_escalate_line_the_page_already_has_is_page_text() -> None:
+    page = "# X\n\nESCALATE: page the on-call person.\n"
+
+    body, escalation = parse_tier3_merge(page + "\nMore.", _action(), "s/x.md", page)
+
+    assert escalation is None
+    assert body.startswith("# X")
+
+
+@pytest.mark.parametrize(
+    "labels",
+    [
+        ("**PAGE_QUOTE:**", "**NEW_QUOTE:**"),
+        ("- PAGE_QUOTE:", "- NEW_QUOTE:"),
+        ("**PAGE_QUOTE**:", "**NEW_QUOTE**:"),
+    ],
+    ids=["bold", "bulleted", "bold-word"],
+)
+def test_dressed_up_labels_are_read(parse: Any, labels: tuple[str, str]) -> None:
+    text = (
+        f"ESCALATE: Disputed.\n{labels[0]} Release branches are cut weekly.\n"
+        f"{labels[1]} Release branches are never cut."
+    )
+
+    _, escalation = parse(text, TokenUsage())
+
+    assert escalation.conflict_type == "principled"
+
+
+def test_curly_quotes_and_dashes_compare_as_plain_ones() -> None:
+    page = "- The team's on-call rota - weekly - is fixed."
+    text = (
+        "ESCALATE: Disputed.\n"
+        "PAGE_QUOTE: \u201cThe team\u2019s on\u2013call rota \u2014 weekly \u2014 is fixed.\u201d\n"
+        f"{_NEW_QUOTE}"
+    )
+
+    escalation = parse_tier3_merge_append(text, _action(), "s/x.md", page)[1]
+
+    assert escalation.conflict_type == "principled"
+
+
+def test_a_pair_that_reads_the_same_both_ways_round_is_not_believed() -> None:
+    page = "- Releases are cut weekly.\n- Releases are never cut."
+    observation = "Releases are never cut. Releases are cut weekly."
+    text = (
+        "ESCALATE: Disputed.\nPAGE_QUOTE: Releases are cut weekly.\n"
+        "NEW_QUOTE: Releases are never cut."
+    )
+
+    escalation = parse_tier3_merge_append(text, _action(observation), "s/x.md", page)[1]
+
+    assert escalation.conflict_type == "principled_unverified"
+
+
+def test_an_unbelieved_quote_stays_in_the_description(parse: Any) -> None:
+    text = "ESCALATE: Disputed.\nPAGE_QUOTE: Releases are daily."
+
+    _, escalation = parse(text, TokenUsage())
+
+    assert 'Page says: "Releases are daily."' in escalation.description
+
+
+def test_a_label_further_down_the_body_stays_on_the_page() -> None:
+    merged = "# X\n\nThe form has a field.\nNEW_QUOTE: what the field is called."
+    text = f"ESCALATE: Disputed.\n{_PAGE_QUOTE}\n{_NEW_QUOTE}\n---\n{merged}"
+
+    body, escalation = _full(text, TokenUsage())
+
+    assert body == merged
+    assert escalation.conflict_type == "principled"
+
+
+@pytest.mark.parametrize("conflict_type", ["principled", "principled_unverified"])
+def test_a_cut_observation_is_replaced_by_the_whole_raw_text(
+    tmp_path: Path, conflict_type: str
+) -> None:
+    raw = "A long note. " * 400 + "The last sentence."
+    store = MagicMock()
+    store.directory.return_value = tmp_path
+    escalation = EscalationItem(
+        raw_ref="s/x.md", entity_name="X", conflict_type=conflict_type, description="d"
+    )
+
+    attach_contradiction_writeback_copy(
+        escalation,
+        existing_path=tmp_path / "x.md",
+        store=store,
+        observations=raw[:2000],
+        existing_body="body",
+        source_text=raw,
+    )
+
+    assert "The last sentence." in escalation.conflicting_claims
+
+
+def test_the_rule_does_not_tell_the_model_to_drop_a_conflict() -> None:
+    assert "still return `ESCALATE:` with the quote you have" in MERGE_SYSTEM
+    assert "do not return `ESCALATE:`" not in MERGE_SYSTEM

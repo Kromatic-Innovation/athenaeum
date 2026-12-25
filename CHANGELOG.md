@@ -217,6 +217,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   and exits `75`. When the file cannot be written, the per-file limit does not
   cut the fill, and a file cut by a deadline counts toward the stuck-file
   threshold. Match results and model requests are unchanged.
+- The time spent embedding page names is no longer counted against a raw
+  file's own time limit, so a file that was waiting on that work is not recorded
+  as over its limit or quarantined for it (athenaeum#4190). Names are now
+  embedded before the run's first classify call, so a fill cut by a deadline does
+  not pay for classifying the same file again. A file held as stuck whose last
+  failure was an unusable name cache is tried again once the cache takes writes.
 - Approving a queued name-collision merge no longer drops the other pages' field values (athenaeum#4152). The proposal's draft is now the union of the group's frontmatter, canonical page first, with per-value sources where pages record them. Conflicting fields, and fields the draft cannot carry (a page with different `access`/`audience`/`embedded`), are named in the rationale. Every fold is now checked where it is applied, whoever queued it: a draft that would drop a field value is refused (`fold_drops_values`) and the proposal stays open, unless a person answers the new verdict `approve-drop-values`. An unedited scan draft is rewritten in place on the next scan; an edited one is left alone. Owner addresses are not unioned onto other people's pages. The qualified-name scan builds its draft with the same union, so folding the qualified page keeps its fields (tags among them).
 - `athenaeum schedule install` on the cron backend now stops, writing nothing,
   when `crontab -l` fails for any reason other than "no crontab for user"; it
@@ -227,6 +233,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A trigger evaluation that raises now writes its cause to stderr and exits 1,
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).
+- An `ESCALATE:` reply to a section-level merge could replace a whole page with
+  whatever the model put after a `---` line. That reply now never writes to the
+  page; the returned text is kept in the queued question. As a last guard, any
+  merge that would cut a page of 200 characters or more to under half its length
+  is left unwritten and queued, with the raw note and the refused text.
 - Two lists of the same items in different orders no longer raise a
   contradiction question when the order carries no conflict (athenaeum#4158).
   The comparator reads both lists from the pages, at the place the model
@@ -258,7 +269,11 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   passage of the page and one of the new observation and both are found there
   (athenaeum#4227). Any other is queued as `principled_unverified` and counted
   as `unverified_escalations` in the run summary; no call is retried. The merged
-  body after an escalation now starts only at a line that is just `---`.
+  body after an escalation now starts only at a line that is just `---`. A quote
+  is a whole line or bullet, or at least 10 characters of whole words. An
+  `ESCALATE:` line further down a reply is now found, and text ahead of it is
+  queued instead of written. Where only the start of a raw file was compared,
+  the queued block now carries the whole file.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date

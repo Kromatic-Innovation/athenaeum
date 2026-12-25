@@ -162,7 +162,7 @@ wb05-mcp-memory,tests/test_3878_routing_import_guard.py
 wa2-models,tests/test_4159_run_cost.py
 wb23-spend-batch,tests/test_4188_batch_money_gaps.py
 wb23-spend-batch,tests/test_4188_batch_orphan_spend.py
-wa2-models,tests/test_4190_name_embedding_cache.py
+wl1-wl3-librarian,tests/test_4190_name_embedding_cache.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py

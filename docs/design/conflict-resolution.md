@@ -78,7 +78,9 @@ GitHub permalinks below all anchor on `b0ee25c`.
     optionally followed by `---\n<merged body>`. `tier3_merge` returns
     `(body_or_None, EscalationItem(conflict_type="principled"))`.
     The reply must also carry `PAGE_QUOTE:` and `NEW_QUOTE:` lines, each found
-    on its side (athenaeum#4227). Otherwise the item is queued with
+    on its side (athenaeum#4227): a whole line or bullet, or at least 10
+    characters of whole words. An `ESCALATE:` line further down the reply is
+    found too, and nothing of such a reply is written. Otherwise the item is queued with
     `conflict_type="principled_unverified"`, counted as
     `unverified_escalations`, and nothing is retried. Either way the raw file
     is consumed, and the queued block carries a copy of the observation.

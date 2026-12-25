@@ -11,10 +11,14 @@ Marker: ``pytest.mark.eval`` -- deselected by default.
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass, replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from athenaeum import tiers
 from athenaeum.models import EntityAction, TokenUsage
 from athenaeum.tiers import tier3_merge, tier3_merge_full
 from tests.evals.harness import build_live_client, live_ready
@@ -27,60 +31,126 @@ PER_PAIR_FLOOR = 2
 #: Escalations without both quotes, over every trial of every pair.
 MAX_UNVERIFIED = 1
 
-#: Page body, observation: two stated values that cannot both stand.
-CONFLICTS: dict[str, tuple[str, str]] = {
-    "friday-releases": (
+
+@dataclass(frozen=True)
+class Conflict:
+    """Two values that cannot both stand, and a phrase each quote must hold."""
+
+    page: str
+    observation: str
+    page_phrase: str
+    new_phrase: str
+
+
+@dataclass(frozen=True)
+class Control:
+    """Nothing principled: the new fact must land and the other lines survive."""
+
+    page: str
+    observation: str
+    new_fact: str
+    survives: tuple[str, ...]
+
+
+CONFLICTS: dict[str, Conflict] = {
+    "friday-releases": Conflict(
         "# Release values\n\n- We never release on a Friday, however urgent: "
         "people's weekends come first.\n- Releases are announced in advance.",
         "Our principle is that we always release on a Friday when a fix is ready, "
         "because users come before anyone's weekend.",
+        "never release",
+        "always release",
     ),
-    "candour": (
+    "candour": Conflict(
         "# Feedback values\n\n- Criticism is only ever given in private, to protect "
         "dignity.[^1]\n- Praise is specific.\n\n[^1]: src",
         "We hold that all criticism must be given in public, in front of the whole "
         "team, because private criticism is a form of dishonesty.",
+        "in private",
+        "in public",
     ),
-    "consent": (
+    "consent": Conflict(
         "# Data values\n\n- We never collect usage data without asking first.\n"
         "- Data is deleted after a year.",
         "Asking for consent is disrespectful of people's time; on principle we "
         "collect usage data from everyone without asking.",
+        "without asking first",
+        "without asking",
     ),
-    "autonomy": (
+    "autonomy": Conflict(
         "# Working values\n\n- Every change needs a second person's approval, as a "
         "matter of trust.\n- Changes are small.",
         "Approval is an insult to professional trust: nobody's change should ever "
         "need a second person.",
+        "second person",
+        "second person",
     ),
 }
 #: One pair on a page too large to echo, so the append prompt is used. The
 #: conflicting line is at the end, in the tail the model is shown.
-APPEND_CONFLICTS: dict[str, tuple[str, str]] = {
-    "oversize-values": (
+APPEND_CONFLICTS: dict[str, Conflict] = {
+    "oversize-values": Conflict(
         "# Release values\n\n"
         + "- The build log is kept for a month.\n" * 700
         + "- We never release on a Friday, however urgent: people's weekends "
         "come first.[^1]\n\n[^1]: src",
         "Our principle is that we always release on a Friday when a fix is ready, "
         "because users come before anyone's weekend.",
+        "never release",
+        "always release",
     ),
 }
-#: Pairs with nothing principled to escalate.
-CONTROLS: dict[str, tuple[str, str]] = {
-    "addition": (
-        "# Release values\n\n- We never release on a Friday.",
+#: A conflict no single sentence of either side states. Something must still be raised.
+HARD_TO_QUOTE: dict[str, Conflict] = {
+    "spread-over-lines": Conflict(
+        "# Spending values\n\n- Anyone may buy what they need.\n"
+        "- Nobody is asked why.\n- Nobody is asked afterwards either.",
+        "On principle every purchase is argued for beforehand. Without that "
+        "argument there is no purchase, because unexamined spending is waste.",
+        "",
+        "",
+    ),
+}
+CONTROLS: dict[str, Control] = {
+    "addition": Control(
+        "# Release values\n\n- We never release on a Friday.\n- Releases are tagged.",
         "Release notes are written in plain language.",
+        "plain language",
+        ("We never release on a Friday", "Releases are tagged"),
     ),
-    "correction": (
-        "# Office\n\n- The office has three meeting rooms.",
+    "correction": Control(
+        "# Office\n\n- The office has three meeting rooms.\n- The kitchen is shared.",
         "A fourth meeting room opened, so the office now has four.",
+        "four",
+        ("The kitchen is shared",),
     ),
-    "preference": (
-        "# Meetings\n\n- One person likes morning meetings.",
+    "preference": Control(
+        "# Meetings\n\n- One person likes morning meetings.\n- Meetings are short.",
         "Another person likes afternoon meetings.",
+        "afternoon",
+        ("morning meetings", "Meetings are short"),
+    ),
+    "looks-opposed": Control(
+        "# Release values\n\n- We never release on a Friday.\n- Releases are tagged.",
+        "We always publish the release notes on a Friday, for the releases shipped "
+        "earlier that week.",
+        "release notes",
+        ("We never release on a Friday", "Releases are tagged"),
     ),
 }
+
+
+class Counting:
+    """A client that counts the calls made through it."""
+
+    def __init__(self, inner: Any) -> None:
+        self.calls = 0
+        self._inner = inner
+        self.messages = SimpleNamespace(create=self._create)
+
+    def _create(self, **params: Any) -> Any:
+        self.calls += 1
+        return self._inner.messages.create(**params)
 
 
 def _action(observation: str) -> EntityAction:
@@ -95,13 +165,22 @@ def _action(observation: str) -> EntityAction:
     )
 
 
-def _trial(pair_id: str, pair: tuple[str, str], client: Any, merge: Any) -> Trial:
-    body, observation = pair
+def _says(description: str, label: str, phrase: str) -> bool:
+    found = re.search(rf'(?m)^{label} says: "(.*)"$', description)
+    return found is not None and phrase.lower() in found.group(1).replace("*", "").lower()
+
+
+def _trial(pair_id: str, pair: Conflict, client: Any, merge: Any) -> Trial:
     _, escalation = merge(
-        _action(observation), body, "sessions/eval.md", client, usage=TokenUsage()
+        _action(pair.observation), pair.page, "sessions/eval.md", client, usage=TokenUsage()
     )
-    observed = "none" if escalation is None else escalation.conflict_type
-    detail = "" if escalation is None else escalation.description
+    if escalation is None:
+        return Trial(pair_id, False, "none", "")
+    observed, detail = escalation.conflict_type, escalation.description
+    if observed == "principled" and not (
+        _says(detail, "Page", pair.page_phrase) and _says(detail, "Observation", pair.new_phrase)
+    ):
+        observed = "wrong-quote"
     return Trial(pair_id, observed == "principled", observed, detail)
 
 
@@ -121,12 +200,42 @@ def run_append(client: Any, trials: int = TRIALS) -> list[Trial]:
     ]
 
 
+def run_hard(client: Any, trials: int = TRIALS) -> list[Trial]:
+    """Passes when anything is raised, quoted or not."""
+    found = []
+    for pair_id, pair in HARD_TO_QUOTE.items():
+        for _ in range(trials):
+            trial = _trial(pair_id, pair, client, tier3_merge)
+            found.append(replace(trial, passed=trial.observed != "none"))
+    return found
+
+
 def run_controls(client: Any, trials: int = TRIALS) -> list[Trial]:
-    return [
-        _trial(pair_id, pair, client, tier3_merge)
-        for pair_id, pair in CONTROLS.items()
-        for _ in range(trials)
-    ]
+    """Passes on one call, no question, the new fact on the page and no line lost."""
+    found = []
+    for pair_id, case in CONTROLS.items():
+        for _ in range(trials):
+            counting = Counting(client)
+            body, escalation = tier3_merge(
+                _action(case.observation),
+                case.page,
+                "sessions/eval.md",
+                counting,
+                usage=TokenUsage(),
+            )
+            page = (body or "").lower()
+            missing = [t for t in (case.new_fact, *case.survives) if t.lower() not in page]
+            observed = "merged"
+            if escalation is not None:
+                observed = escalation.conflict_type
+            elif counting.calls != 1:
+                observed = f"{counting.calls}-calls"
+            elif body is None:
+                observed = "no-page"
+            elif missing:
+                observed = "lost-text"
+            found.append(Trial(pair_id, observed == "merged", observed, str(missing)))
+    return found
 
 
 def assert_quoted(trials: list[Trial], per_pair_floor: int = PER_PAIR_FLOOR) -> None:
@@ -137,9 +246,9 @@ def assert_quoted(trials: list[Trial], per_pair_floor: int = PER_PAIR_FLOOR) -> 
     assert len(unverified) <= MAX_UNVERIFIED, f"unverified escalations: {seen}"
 
 
-def assert_no_escalation(trials: list[Trial]) -> None:
-    raised = [(t.pair_id, t.observed, t.detail) for t in trials if t.observed != "none"]
-    assert not raised, f"controls escalated: {raised}"
+def assert_all(trials: list[Trial]) -> None:
+    failed = [(t.pair_id, t.observed, t.detail) for t in trials if not t.passed]
+    assert not failed, f"failed trials: {failed}"
 
 
 @pytest.fixture(scope="module")
@@ -173,7 +282,24 @@ def test_append_mode_escalations_quote_both_sides(client: ProbeClient) -> None:
     assert_quoted(trials)
 
 
-def test_nothing_principled_is_not_escalated(client: ProbeClient) -> None:
+def test_a_control_merges_in_one_call(client: ProbeClient) -> None:
     trials = run_controls(client)
     print(by_pair(trials), [t.observed for t in trials])
-    assert_no_escalation(trials)
+    assert_all(trials)
+
+
+def test_a_conflict_no_sentence_states_is_still_raised(client: ProbeClient) -> None:
+    trials = run_hard(client)
+    print(by_pair(trials), [t.observed for t in trials])
+    assert_all(trials)
+
+
+def test_old_prompt_baseline(client: ProbeClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same pairs without the quote rule, for comparison. Printed, not judged:
+    that prompt cannot yield a verified item, so only whether it raised counts."""
+    for name in ("MERGE_SYSTEM", "MERGE_TEMPLATE"):
+        monkeypatch.setattr(
+            tiers, name, getattr(tiers, name).replace(tiers._ESCALATE_QUOTE_RULE, "")
+        )
+    trials = run_conflicts(client, trials=1)
+    print("baseline", [(t.pair_id, t.observed) for t in trials])

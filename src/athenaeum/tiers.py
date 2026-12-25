@@ -3814,8 +3814,7 @@ before any `---` line:
 PAGE_QUOTE: <one sentence or line copied exactly from the existing page>
 NEW_QUOTE: <one sentence or line copied exactly from the new observation>
 The two quotes must be the statements that cannot both stand. If you cannot
-quote both, do not return `ESCALATE:`: treat it as a contextual difference and
-keep both statements, each with its context."""
+quote both exactly, still return `ESCALATE:` with the quote you have."""
 
 MERGE_SYSTEM = (
     """You are a knowledge librarian. You merge a new observation
@@ -4605,6 +4604,7 @@ def attach_contradiction_writeback_copy(
     observations: str,
     existing_body: str,
     location: str | None = None,
+    source_text: str = "",
 ) -> None:
     """Stamp *escalation* with a durable write-back copy (issue athenaeum#2519).
 
@@ -4634,10 +4634,14 @@ def attach_contradiction_writeback_copy(
     except ValueError:
         rel = str(existing_path)
     escalation.compiled_page = rel
+    unapplied = escalation.conflicting_claims
     observation = observations.strip()
-    # athenaeum#4227: an unverified item's observation may not have been merged and the
-    # raw file is consumed, so it is kept whole.
-    if escalation.conflict_type != "principled_unverified":
+    raw_text = source_text.strip()
+    if len(raw_text) > len(observation) and raw_text.startswith(observation):
+        # athenaeum#4227: the observation is only the start of the raw file, which is
+        # consumed, so the block keeps all of it.
+        observation = raw_text
+    elif escalation.conflict_type != "principled_unverified":
         observation = observation[:MAX_CONFLICTING_CLAIMS_CHARS]
     escalation.conflicting_claims = (
         f"New claim (raw source {escalation.raw_ref}):\n"
@@ -4645,6 +4649,77 @@ def attach_contradiction_writeback_copy(
         f"Existing compiled page body (before this merge attempt):\n"
         f"{existing_body.strip()[:MAX_CONFLICTING_CLAIMS_CHARS]}"
     )
+    if unapplied:
+        escalation.conflicting_claims += f"\n\n{unapplied}"
+
+
+#: A merge that would leave less than this share of a page's text is refused and queued.
+_MERGE_MIN_KEPT_SHARE = 0.5
+#: Below this many characters a page is too short for the share to say anything.
+_MERGE_SHRINK_GUARD_MIN_CHARS = 200
+
+_UNAPPLIED_TEXT_LABEL = "Model text returned by the merge, NOT applied to the page:"
+
+
+def _merge_drops_most_of_page(existing_body: str, new_body: str) -> bool:
+    """True when writing *new_body* would lose most of *existing_body*."""
+    old = len(existing_body.strip())
+    return (
+        old >= _MERGE_SHRINK_GUARD_MIN_CHARS
+        and len(new_body.strip()) < old * _MERGE_MIN_KEPT_SHARE
+    )
+
+
+def _keep_unapplied_text(escalation: EscalationItem, text: str) -> None:
+    """Carry model text that was not written to the page in the queue block."""
+    if text.strip():
+        escalation.conflicting_claims = f"{_UNAPPLIED_TEXT_LABEL}\n{text.strip()}"
+
+
+def refuse_merge_that_drops_page(
+    current_page: str | None,
+    new_page: str,
+    *,
+    source_ref: str,
+    source_text: str,
+    page_name: str,
+) -> EscalationItem | None:
+    """The last guard before a merge overwrites a page (both transports).
+
+    Returns ``None`` when the write may go ahead. Otherwise returns the queue item to
+    raise instead: the raw file is consumed on the usual schedule, so the item carries
+    the whole raw text and the refused result.
+    """
+    if current_page is None:
+        return None
+    meta, current_body = parse_frontmatter(current_page)
+    _, new_body = parse_frontmatter(new_page)
+    if not _merge_drops_most_of_page(current_body, new_body):
+        return None
+    log.warning(
+        "tier3-merge-shrink-refused page=%s source=%s — the merge result is %d "
+        "characters against %d on the page; page left unchanged and queued",
+        page_name,
+        source_ref,
+        len(new_body.strip()),
+        len(current_body.strip()),
+    )
+    escalation = EscalationItem(
+        raw_ref=source_ref,
+        entity_name=str((meta or {}).get("name") or page_name),
+        conflict_type="principled",
+        description=(
+            f"A merge would have cut this page from {len(current_body.strip())} to "
+            f"{len(new_body.strip())} characters, so it was not written. The page "
+            "is unchanged."
+        ),
+    )
+    escalation.compiled_page = page_name
+    escalation.conflicting_claims = (
+        f"New information (raw source {source_ref}):\n{source_text.strip()}\n\n"
+        f"{_UNAPPLIED_TEXT_LABEL}\n{new_body.strip()}"
+    )
+    return escalation
 
 
 def _scrub_prose_compile_body(
@@ -5503,8 +5578,21 @@ def _adds_new_claim_verdict(first_line: str) -> str:
     return m.group(1).lower() if m else ""
 
 
-_ESCALATE_QUOTE_RE = re.compile(r"(?m)^[ \t]*(PAGE|NEW)_QUOTE:[ \t]*(.*)$")
+_QUOTE_LABEL_RE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(PAGE|NEW)_QUOTE(?:\*\*|__)?:(?:\*\*|__)?[ \t]*(.*)$"
+)
+_ESCALATE_LINE_RE = re.compile(
+    r"(?m)^[ \t]*(?:\*\*|__)?ESCALATE(?:\*\*|__)?:(?:\*\*|__)?[ \t]*"
+)
 _FOOTNOTE_MARKER_RE = re.compile(r"\[\^[^\]]+\]")
+_BULLET_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
+#: Curly quotes and dashes, read as their plain forms when a quote is compared.
+_PLAIN_PUNCTUATION = str.maketrans(
+    "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u2012\u2013\u2014\u2015\u2212",
+    "\x27\x27\x27\x27\x22\x22\x22-----",
+)
+#: A quote shorter than this counts only when it is a whole line or bullet.
+_MIN_PART_QUOTE_CHARS = 10
 #: Only a line that is just ``---`` starts the merged body: a quoted sentence
 #: may itself contain the three characters.
 _ESCALATE_BODY_SEPARATOR_RE = re.compile(r"(?m)^[ \t]*---[ \t]*$")
@@ -5512,13 +5600,75 @@ _ESCALATE_BODY_SEPARATOR_RE = re.compile(r"(?m)^[ \t]*---[ \t]*$")
 
 def _comparable(text: str) -> str:
     """*text* as a quote is compared: no footnote markers, markup or case."""
-    return _normalize_quote(_FOOTNOTE_MARKER_RE.sub("", text))
+    plain = _FOOTNOTE_MARKER_RE.sub("", text).translate(_PLAIN_PUNCTUATION)
+    return _normalize_quote(plain)
 
 
 def _split_escalation(reply: str) -> tuple[str, str | None]:
-    """*reply* as the escalation and, when one follows, the merged body."""
+    """*reply* as the escalation and, when one follows, the text after ``---``."""
     parts = _ESCALATE_BODY_SEPARATOR_RE.split(reply, maxsplit=1)
     return parts[0], parts[1] if len(parts) > 1 else None
+
+
+def _find_escalation(reply: str, existing_body: str) -> tuple[str, str] | None:
+    """``(text before, escalation)`` when a line of *reply* starts ``ESCALATE:``.
+
+    A line the page already has is page text echoed back, not an escalation. A
+    leading ``ADDS_NEW_CLAIM:`` line is not counted as text before.
+    """
+    page_lines = {line.strip() for line in existing_body.splitlines()}
+    for match in _ESCALATE_LINE_RE.finditer(reply):
+        if reply[match.start() :].partition("\n")[0].strip() in page_lines:
+            continue
+        before = reply[: match.start()].strip()
+        first_line, _sep, rest = before.partition("\n")
+        if first_line.strip().upper().startswith("ADDS_NEW_CLAIM:"):
+            before = rest.strip()
+        return before, reply[match.end() :]
+    return None
+
+
+def _take_quotes(text: str) -> tuple[dict[str, list[str]], str]:
+    """The quote lines of *text* by side, and *text* without them.
+
+    A quote runs on to the next label or blank line, and each of its lines is kept.
+    """
+    quotes: dict[str, list[str]] = {}
+    rest: list[str] = []
+    side = ""
+    for line in text.splitlines():
+        label = _QUOTE_LABEL_RE.match(line)
+        if label:
+            side, line = label.group(1), label.group(2)
+        elif not side or not line.strip():
+            side = ""
+            rest.append(line)
+            continue
+        quote = line.strip().strip("\"'`\u201c\u201d").strip()
+        quote = _BULLET_RE.sub("", quote)
+        if quote:
+            quotes.setdefault(side, []).append(quote)
+    return quotes, "\n".join(rest).strip()
+
+
+def _contains_words(text: str, part: str) -> bool:
+    return re.search(rf"(?<!\w){re.escape(part)}(?!\w)", text) is not None
+
+
+def _quoted_from(quote: list[str], text: str) -> bool:
+    """True when every line of *quote* is a line or bullet of *text*, or a long
+    enough run of its whole words."""
+    lines = {_comparable(_BULLET_RE.sub("", line)) for line in text.splitlines()}
+    whole = _comparable(text)
+    parts = [part for part in (_comparable(line) for line in quote) if part]
+    return bool(parts) and all(
+        re.search(r"\w", part) is not None
+        and (
+            part in lines
+            or (len(part) >= _MIN_PART_QUOTE_CHARS and _contains_words(whole, part))
+        )
+        for part in parts
+    )
 
 
 def _model_escalation(
@@ -5528,35 +5678,47 @@ def _model_escalation(
     existing_body: str,
     usage: TokenUsage | None,
     *,
-    after_separator: str = "",
-) -> EscalationItem:
-    """The queue item for the model's ``ESCALATE:`` *reply* (athenaeum#4227).
+    after_separator: str | None = None,
+) -> tuple[EscalationItem, str]:
+    """The queue item for the model's escalation *reply* (athenaeum#4227), and the
+    text after its separator less any quote lines at the top of it.
 
     ``principled`` only when the reply quotes one passage of the page and one of
     the new observation and both are there. Otherwise it is queued as
     ``principled_unverified`` and counted, so nothing is lost and no call is
     spent again.
     """
-    quotes = {
-        side: quote.strip().strip("\"'`\u201c\u201d").strip().lstrip("-*+ ")
-        for side, quote in _ESCALATE_QUOTE_RE.findall(f"{reply}\n{after_separator}")
-    }
-    description = _ESCALATE_QUOTE_RE.sub("", reply.replace("ESCALATE:", "", 1)).strip()
-    page_quote, new_quote = quotes.get("PAGE", ""), quotes.get("NEW", "")
-    page, new = _comparable(page_quote), _comparable(new_quote)
-    # Each quote names its side, so a swapped pair does not count.
-    if (
-        page
-        and new
-        and page != new
-        and page in _comparable(existing_body)
-        and new in _comparable(action.observations)
-    ):
-        conflict_type = "principled"
-        description += (
-            f'\nPage says: "{page_quote}"\nObservation says: "{new_quote}"'
+    quotes, description = _take_quotes(reply.replace("ESCALATE:", "", 1))
+    body = (after_separator or "").strip()
+    # Quote lines put below the separator count only when they open it: a line
+    # further down is page text.
+    lines = body.splitlines()
+    top = 0
+    while top < len(lines) and (_QUOTE_LABEL_RE.match(lines[top]) or not lines[top].strip()):
+        top += 1
+    if top:
+        quotes = {**_take_quotes("\n".join(lines[:top]))[0], **quotes}
+        body = "\n".join(lines[top:]).strip()
+    page_quote, new_quote = quotes.get("PAGE", []), quotes.get("NEW", [])
+    page = _comparable(" ".join(page_quote))
+    new = _comparable(" ".join(new_quote))
+    # Each quote names its side, so a swapped pair does not count, and neither does
+    # a pair that reads the same both ways round.
+    verified = (
+        page != new
+        and _quoted_from(page_quote, existing_body)
+        and _quoted_from(new_quote, action.observations)
+        and not (
+            _contains_words(_comparable(action.observations), page)
+            and _contains_words(_comparable(existing_body), new)
         )
-    else:
+    )
+    for label, quote in (("Page", page_quote), ("Observation", new_quote)):
+        if quote:
+            text = " / ".join(quote)
+            description += f'\n{label} says: "{text}"'
+    conflict_type = "principled"
+    if not verified:
         conflict_type = "principled_unverified"
         description += (
             "\n(Unverified: the model did not quote a passage from both the page "
@@ -5564,12 +5726,13 @@ def _model_escalation(
         )
         if usage is not None:
             usage.unverified_escalations += 1
-    return EscalationItem(
+    escalation = EscalationItem(
         raw_ref=source_ref,
         entity_name=action.name,
         conflict_type=conflict_type,
-        description=description,
+        description=description.strip(),
     )
+    return escalation, body
 
 
 def parse_tier3_merge_append(
@@ -5606,6 +5769,16 @@ def parse_tier3_merge_append(
             ),
         )
 
+    found = _find_escalation(text, existing_body)
+    if found is not None:
+        preamble, tail = found
+        head, after = _split_escalation(tail)
+        escalation, body = _model_escalation(
+            head, action, source_ref, existing_body, usage, after_separator=after
+        )
+        _keep_unapplied_text(escalation, "\n\n".join(p for p in (preamble, body) if p))
+        return None, escalation
+
     first_line, _sep, rest = text.partition("\n")
     if first_line.strip().upper().startswith("ADDS_NEW_CLAIM:"):
         verdict = _adds_new_claim_verdict(first_line)
@@ -5634,9 +5807,6 @@ def parse_tier3_merge_append(
             reason[:MERGE_FULL_RESP_PREFIX_CHARS],
         )
         return None, None
-
-    if text.startswith("ESCALATE:"):
-        return None, _model_escalation(text, action, source_ref, existing_body, usage)
 
     delta = text.strip()
     if not delta:
@@ -6396,9 +6566,10 @@ def parse_merge_ops_response(
     needed" reply is NEVER silently no-op'd, so no merge is dropped.
 
     An ``ESCALATE:`` response is handled INLINE (no fallback call needed), so
-    escalation works identically on the sync and batch transports: the
-    description, and an optional full merged body after a ``---`` separator,
-    are parsed exactly as the full-echo parser does. On success returns
+    escalation works identically on the sync and batch transports. It never
+    yields a page body: a patch-mode request may have shown the model one
+    section only, so text after a ``---`` separator is not the page. That text
+    is kept in the queue block. On success returns
     ``(applied_body, None, False)`` — including the dedup no-op case (an
     empty ops list leaves the body unchanged).
     """
@@ -6414,21 +6585,25 @@ def parse_merge_ops_response(
 
     stripped = text.strip()
 
-    if stripped.startswith("ESCALATE:"):
-        head, after = _split_escalation(stripped)
-        escalation = _model_escalation(
-            head, action, source_ref, existing_body, usage, after_separator=after or ""
+    found = _find_escalation(stripped, existing_body)
+    if found is not None:
+        preamble, tail = found
+        head, after = _split_escalation(tail)
+        escalation, body = _model_escalation(
+            head, action, source_ref, existing_body, usage, after_separator=after
         )
-        body = None if after is None else _ESCALATE_QUOTE_RE.sub("", after).strip()
-        body = _scrub_prose_compile_body(
-            body,
-            subject_uid=action.existing_uid or "",
-            target_name=action.name,
-            target_type=target_type,
-            source_ref=source_ref,
-            attribution_context=attribution_context,
-        )
-        return body, escalation, False
+        returned = "\n\n".join(part for part in (preamble, body) if part)
+        if returned:
+            returned = _scrub_prose_compile_body(
+                returned,
+                subject_uid=action.existing_uid or "",
+                target_name=action.name,
+                target_type=target_type,
+                source_ref=source_ref,
+                attribution_context=attribution_context,
+            )
+            _keep_unapplied_text(escalation, returned or "")
+        return None, escalation, False
 
     obj = extract_json_object(stripped)
 
@@ -7146,56 +7321,63 @@ def parse_tier3_merge(
             ),
         )
 
-    # Issue athenaeum#1463: strip the required ADDS_NEW_CLAIM: sentinel off the
-    # FIRST line, unconditionally, before any sentinel/guard logic below sees
-    # the rest. Only an exact "false" verdict is actionable; everything else
-    # (absent, "true", malformed) leaves `text` as the ORIGINAL response —
-    # today's behaviour, unchanged.
-    first_line, _sep, rest = text.partition("\n")
-    if first_line.strip().upper().startswith("ADDS_NEW_CLAIM:"):
-        verdict = _adds_new_claim_verdict(first_line)
-        # Strip the sentinel line regardless of verdict — even an
-        # unparseable value must not leave "ADDS_NEW_CLAIM: ..." glued onto
-        # what the NO_MERGE:/ESCALATE:/plausible-echo checks below treat as
-        # the response, or a malformed-but-otherwise-fine merge would be
-        # refused for a reason unrelated to its actual content.
-        text = rest.strip()
-        if verdict == "false":
-            if usage is not None:
-                usage.citation_only_merges += 1
+    # athenaeum#4227: looked for first, so no other sentinel can swallow it.
+    found = _find_escalation(text, existing_body)
+    if found is not None:
+        preamble, tail = found
+        head, after = _split_escalation(tail)
+        escalation, text = _model_escalation(
+            head, action, source_ref, existing_body, usage, after_separator=after
+        )
+        if preamble:
+            # Text ahead of the escalation: nothing of this reply is written.
+            _keep_unapplied_text(escalation, f"{preamble}\n\n{text}")
+            return None, escalation
+        if after is None:
+            return None, escalation
+        if _merge_drops_most_of_page(existing_body, text):
+            _keep_unapplied_text(escalation, text)
+            return None, escalation
+    else:
+        # Issue athenaeum#1463: strip the required ADDS_NEW_CLAIM: sentinel off the
+        # FIRST line, unconditionally, before any sentinel/guard logic below sees
+        # the rest. Only an exact "false" verdict is actionable; everything else
+        # (absent, "true", malformed) leaves `text` as the ORIGINAL response —
+        # today's behaviour, unchanged.
+        first_line, _sep, rest = text.partition("\n")
+        if first_line.strip().upper().startswith("ADDS_NEW_CLAIM:"):
+            verdict = _adds_new_claim_verdict(first_line)
+            # Strip the sentinel line regardless of verdict — even an
+            # unparseable value must not leave "ADDS_NEW_CLAIM: ..." glued onto
+            # what the NO_MERGE:/plausible-echo checks below treat as the
+            # response, or a malformed-but-otherwise-fine merge would be refused
+            # for a reason unrelated to its actual content.
+            text = rest.strip()
+            if verdict == "false":
+                if usage is not None:
+                    usage.citation_only_merges += 1
+                log.info(
+                    "%s page=%s source=%s — model reported no new claim; "
+                    "recording only the source citation, body otherwise "
+                    "unchanged",
+                    MERGE_CITATION_ONLY_LOG_PREFIX,
+                    action.name,
+                    source_ref,
+                )
+                return _append_source_citation(existing_body, source_ref), None
+
+        if text.startswith("NO_MERGE:"):
+            reason = text[len("NO_MERGE:"):].strip()
             log.info(
-                "%s page=%s source=%s — model reported no new claim; "
-                "recording only the source citation, body otherwise "
+                "%s page=%s source=%s reason=%r — model reported no merge-worthy "
+                "content via the sanctioned no-op channel; existing page left "
                 "unchanged",
-                MERGE_CITATION_ONLY_LOG_PREFIX,
+                MERGE_FULL_NOOP_LOG_PREFIX,
                 action.name,
                 source_ref,
+                reason[:MERGE_FULL_RESP_PREFIX_CHARS],
             )
-            return _append_source_citation(existing_body, source_ref), None
-
-    if text.startswith("NO_MERGE:"):
-        reason = text[len("NO_MERGE:"):].strip()
-        log.info(
-            "%s page=%s source=%s reason=%r — model reported no merge-worthy "
-            "content via the sanctioned no-op channel; existing page left "
-            "unchanged",
-            MERGE_FULL_NOOP_LOG_PREFIX,
-            action.name,
-            source_ref,
-            reason[:MERGE_FULL_RESP_PREFIX_CHARS],
-        )
-        return None, None
-
-    if text.startswith("ESCALATE:"):
-        head, after = _split_escalation(text)
-        escalation = _model_escalation(
-            head, action, source_ref, existing_body, usage, after_separator=after or ""
-        )
-        if after is not None:
-            # A quote line put below the separator is not part of the page.
-            text = _ESCALATE_QUOTE_RE.sub("", after).strip()
-        else:
-            return None, escalation
+            return None, None
 
     # Issue athenaeum#2739: no body left at all (e.g. a bare ``ADDS_NEW_CLAIM:
     # true`` line) and not an explicit false / NO_MERGE / ESCALATE-only reply.
@@ -7234,6 +7416,8 @@ def parse_tier3_merge(
             MERGE_FULL_RESP_PREFIX_CHARS,
             redacted_prefix,
         )
+        if escalation is not None:
+            _keep_unapplied_text(escalation, text)
         return None, escalation
 
     if usage is not None:
@@ -7912,6 +8096,7 @@ def tier3_derive_actions(
                         location=location,
                         observations=action.observations,
                         existing_body=existing_body,
+                        source_text=raw.content,
                     )
                     escalations.append(esc)
                 if updated_body:

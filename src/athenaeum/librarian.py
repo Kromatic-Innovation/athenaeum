@@ -97,6 +97,7 @@ from typing import Any, Callable, ParamSpec, TypeVar
 
 from athenaeum import (
     batch_state,
+    entity_resolution,
     pii_attribution,
     push_state,
     raw_screening,
@@ -207,6 +208,7 @@ from athenaeum.delta import (
     compute_affected_clusters,
     splice_cluster_report,
 )
+from athenaeum.entity_resolution import normalize_name
 from athenaeum.field_constraints import guard_entity_field_constraints
 from athenaeum.intake import (
     _AUTO_MEMORY_SKIP_NAMES,
@@ -412,6 +414,7 @@ from athenaeum.tiers import (
     Tier2ParseStats,
     gate_create_name_classifications,
     partition_code_artifact_classifications,
+    refuse_merge_that_drops_page,
     resolve_address_named_classifications,
     schema_fragment_state,
     tier1_programmatic_match,
@@ -3322,6 +3325,19 @@ def _apply_tier3_results(
         if not _update_admitted:
             result.field_constraint_rejected += 1
             continue
+        _current = _storage.dir_view(_update_path.parent).pages.read(_update_path.name)
+        _shrunk = refuse_merge_that_drops_page(
+            None if _current is None else _current.decode("utf-8"),
+            _update_content,
+            source_ref=raw.ref if raw else "",
+            source_text=raw.content if raw else "",
+            page_name=_update_path.name,
+        )
+        if _shrunk is not None:
+            escalations.append(_shrunk)
+            if raw is None:
+                result.retain_raw = True
+            continue
         _field_admitted.append(_update_idx)
 
     # Issue athenaeum#1949: now ask whether this file's updates are going
@@ -3655,6 +3671,7 @@ def process_one(
     max_runtime_for_file: float | None = None,
     calls_before_file: int = 0,
     started_at_file: float | None = None,
+    before_classify: "Callable[[], None] | None" = None,
     write_client: LLMBackend | None = None,
     never_ingest_manifest: AuthorityManifest | None = None,
     relevance_policy: RelevancePolicy | None = None,
@@ -4286,6 +4303,9 @@ def process_one(
         # surfaced in the run summary instead of vanishing into a warning log.
         t2_stats = Tier2ParseStats()
         assert client is not None, "client required for non-dry-run"
+        _fill_before = getattr(index.name_vectors, "fill_seconds", 0.0)
+        if before_classify is not None:
+            before_classify()
         classified = tier2_classify(
             raw,
             matched_names,
@@ -4428,6 +4448,12 @@ def process_one(
         )
         classified = name_gate_outcome.kept
         address_escalations.extend(name_gate_outcome.escalations)
+        # athenaeum#4190: embedding the page names is work for every file, so it
+        # is left out of this file's own time limit.
+        if started_at_file is not None:
+            started_at_file += (
+                getattr(index.name_vectors, "fill_seconds", 0.0) - _fill_before
+            )
 
         # Issue athenaeum#2647: the relevance policy's post-classify gate -- the
         # SAME ``gate_classified_entities`` call sits in
@@ -6246,6 +6272,51 @@ def _apply_pending_batch_leases(ctx: "RunContext") -> None:
     ctx.raw_files = kept
 
 
+def _name_vector_cache(ctx: "RunContext") -> NameVectorCache:
+    """The run's name embedding cache, stored in its cache dir (athenaeum#4190)."""
+    directory = _resolve_cache_dir(ctx.cache_dir)
+    return NameVectorCache(
+        connect=functools.partial(
+            _storage_local.sqlite,
+            NAME_VECTOR_KIND,
+            cache_dir=directory,
+            busy_timeout_ms=5_000,
+        ),
+        set_aside=functools.partial(
+            _storage_local.sqlite_set_aside, NAME_VECTOR_KIND, cache_dir=directory
+        ),
+    )
+
+
+def _release_name_check_holds(ctx: "RunContext", ledger: dict[str, dict[str, Any]]) -> int:
+    """Forget failures recorded only because the name cache could not be used.
+
+    athenaeum#4190: once the cache takes writes again the file can get through,
+    so it is tried again. Returns the number of entries dropped from *ledger*.
+    """
+    held = [
+        ref for ref, entry in ledger.items() if entry.get("last_error") == "NameCheckStopped"
+    ]
+    if not held or not _name_vector_cache(ctx).usable():
+        return 0
+    for ref in held:
+        del ledger[ref]
+    log.info(
+        "librarian: name embedding cache usable again; retrying %d file(s) held for it",
+        len(held),
+    )
+    return len(held)
+
+
+def _create_name_texts(index: Any, entity_types: "Sequence[str]") -> list[str]:
+    """Every text the create-name check compares a new name of those types with."""
+    return [
+        normalize_name(name)
+        for entity_type in entity_types
+        for _uid, name, _path in index.pages_of_type(entity_type)
+    ]
+
+
 def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
     """Drop stuck / in-backoff / never-ingest raw files BEFORE the window fills.
 
@@ -6324,6 +6395,8 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
             n_reaped,
             "y" if n_reaped == 1 else "ies",
         )
+        _write_stuck_ledger(_wres.store, ledger, config=ctx.config, location=_wres.location)
+    if _release_name_check_holds(ctx, ledger):
         _write_stuck_ledger(_wres.store, ledger, config=ctx.config, location=_wres.location)
     ni_ledger, n_ni_reaped = _reap_for_run(ni_ledger, ctx)
     if n_ni_reaped:
@@ -12093,18 +12166,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             )
             log.info("Loaded %d wiki entries into index", len(index))
             # Page names are embedded once and kept across runs (athenaeum#4190).
-            _vec_dir = _resolve_cache_dir(ctx.cache_dir)
-            index.name_vectors = NameVectorCache(
-                connect=functools.partial(
-                    _storage_local.sqlite,
-                    NAME_VECTOR_KIND,
-                    cache_dir=_vec_dir,
-                    busy_timeout_ms=5_000,
-                ),
-                set_aside=functools.partial(
-                    _storage_local.sqlite_set_aside, NAME_VECTOR_KIND, cache_dir=_vec_dir
-                ),
-            )
+            index.name_vectors = _name_vector_cache(ctx)
 
             # Issue athenaeum#1183: built once per run, mirroring `index` above —
             # threaded into `process_one` -> `tier0_passthrough`/
@@ -12364,6 +12426,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         )
                     # athenaeum#3661: the drop ledger and quarantine live in the store.
                     _drops_store = _storage.facade_for(ctx.knowledge_root, ctx.config)
+                    _names_prefilled = False
                     for i, raw in enumerate(ctx.raw_files):
                         # Issue athenaeum#526 (H10): heartbeat at every per-file boundary
                         # so a long healthy entity phase keeps the lock's
@@ -12611,22 +12674,43 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # passing real bound values here is harmless either way.
                         _file_calls_before = ctx.usage.api_calls
                         _file_start = time.monotonic()
-                        # The create-name check stops at the entity phase's deadline
-                        # and this file's limit (athenaeum#4190).
-                        index.name_vectors.stop_at(
-                            run=min(
+                        try:
+                            # A deadline cuts the name fill at the entity
+                            # phase's own end (athenaeum#4190).
+                            _fill_deadline = min(
                                 (
                                     d
                                     for d in (ctx.run_deadline, ctx.entity_deadline)
                                     if d is not None
                                 ),
                                 default=None,
-                            ),
-                            file=None
-                            if raw_file_max_runtime_seconds is None
-                            else _file_start + raw_file_max_runtime_seconds,
-                        )
-                        try:
+                            )
+
+                            def _prefill_names(
+                                run_deadline: float | None = _fill_deadline,
+                                file_start: float = _file_start,
+                                file_limit: float | None = raw_file_max_runtime_seconds,
+                            ) -> None:
+                                """Embed the page names before the run's first
+                                classify call, so a cut fill does not pay for
+                                classifying again; then arm this file's limit."""
+                                nonlocal _names_prefilled
+                                names = index.name_vectors
+                                filled = names.fill_seconds
+                                if not _names_prefilled:
+                                    _names_prefilled = True
+                                    names.stop_at(run=run_deadline)
+                                    names.prefill(
+                                        entity_resolution.embed_texts,
+                                        _create_name_texts(index, valid_types),
+                                    )
+                                names.stop_at(
+                                    run=run_deadline,
+                                    file=None
+                                    if file_limit is None
+                                    else file_start + (names.fill_seconds - filled) + file_limit,
+                                )
+
                             result = process_one(
                                 raw,
                                 index,
@@ -12643,6 +12727,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 max_runtime_for_file=raw_file_max_runtime_seconds,
                                 calls_before_file=_file_calls_before,
                                 started_at_file=_file_start,
+                                before_classify=_prefill_names,
                                 # Issue athenaeum#841: tier3_derive_actions (the
                                 # ``write`` knob) gets its own client — ``None``
                                 # falls back to *client* (``classify``)
