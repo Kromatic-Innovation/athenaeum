@@ -398,6 +398,7 @@ def mirror_witness_anchors(
         dir_view(wiki).files.append(
             path.relative_to(wiki).as_posix(),
             (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
+            whole_lines=True,
         )
         existing.setdefault(month, set()).add((line.ledger_id, line.seq))
         _copy_proof(store, proofs.get(line.seq))

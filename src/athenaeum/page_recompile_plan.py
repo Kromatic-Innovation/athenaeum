@@ -1318,7 +1318,7 @@ def read_page_recompile_ledger(
 
 
 def _append_record(path: Path, record: Mapping[str, Any]) -> None:
-    append_file(path, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"))
+    append_file(path, (json.dumps(record, sort_keys=True) + "\n").encode("utf-8"), whole_lines=True)
 
 
 def append_plan_record(

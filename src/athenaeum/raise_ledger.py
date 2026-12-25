@@ -197,7 +197,7 @@ def record_raise(
     if problem is not None:
         raise ValueError(f"not a valid raise row: {problem}")
     line = json.dumps(row.to_dict(), sort_keys=True)
-    store.ledgers.append(RAISE_LEDGER_FILENAME, (line + "\n").encode("utf-8"))
+    store.ledgers.append(RAISE_LEDGER_FILENAME, (line + "\n").encode("utf-8"), whole_lines=True)
     return row
 
 

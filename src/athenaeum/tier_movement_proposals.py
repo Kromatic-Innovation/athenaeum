@@ -126,7 +126,7 @@ def proposal_item_id(usage: ClaimUsage, *, window_days: int) -> str:
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
-    storage.append_file(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"), whole_lines=True)
 
 
 def read_tier_movement_proposals_ledger(

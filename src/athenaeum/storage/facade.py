@@ -105,6 +105,7 @@ from athenaeum.storage.routing import (
     resolve,
 )
 from athenaeum.storage.screen import AdoptionReport, Classifier, RawScreening, ScreeningError
+from athenaeum.storage.wiki_dir import scan_memo
 
 __all__ = [
     "AccessDenied",
@@ -1551,8 +1552,10 @@ class Space:
         *,
         page_type: str | None = None,
         location: str | None = None,
+        whole_lines: bool = False,
     ) -> None:
-        self._facade.append(self.ref(name, page_type=page_type, location=location), data)
+        ref = self.ref(name, page_type=page_type, location=location)
+        self._facade.append(ref, data, whole_lines=whole_lines)
 
     def delete(
         self,
@@ -2055,6 +2058,14 @@ class StorageFacade:
             return (self._config or {}).get("access") is None
         return bool(asks(caller, op, location))
 
+    def _counts_read(self, caller: RequestContext, op: str, location: str) -> bool:
+        """Whether this granted *op* is recorded in a count rather than as a row."""
+        return (
+            self._ledger_settings()[1]
+            and ledger_bounds.is_own_read(caller, op)
+            and self._may_summarise(caller, op, location)
+        )
+
     def _ledger_settings(self) -> tuple[ledger_bounds.Bounds, bool]:
         """The access ledgers' bounds, and whether the engine's own reads are counted."""
         from athenaeum.config import resolve_access_own_reads
@@ -2190,7 +2201,19 @@ class StorageFacade:
             if op in ("put", "append", "answer"):
                 note_discard(targets.rule)
             return None
-        self._gate(caller, op, [loc for loc, _ in targets])
+        locations = [loc for loc, _ in targets]
+        # A keyed read inside a scan (athenaeum#4229) is decided once per location,
+        # by the rules a view's read follows. No other operation is remembered.
+        once = scan_memo() if op == "read" else None
+        if once is not None:
+            locations = [n for n in locations if (caller, op, self._serial, n) not in once]
+        self._gate(caller, op, locations)  # a refusal raises, so none is remembered
+        if once is not None:
+            once.update(
+                ((caller, op, self._serial, n), caller)
+                for n in locations
+                if not self._counts_read(caller, op, n)
+            )
         return caller, targets
 
     # -- keyed operations -------------------------------------------------------
@@ -2909,7 +2932,9 @@ class StorageFacade:
         screening.save(ledger)
         return report
 
-    def append(self, ref: Ref, data: bytes) -> None:
+    def append(self, ref: Ref, data: bytes, *, whole_lines: bool = False) -> None:
+        """Append *data* to *ref*. *whole_lines*: see
+        :func:`athenaeum.storage.backend.append`."""
         caller = self._caller()
         targets = self._resolve(ref, None)
         if isinstance(targets, Discard):
@@ -2924,13 +2949,13 @@ class StorageFacade:
             # A value can be split across two appends, so the whole resulting object
             # is screened and written by compare-and-swap, never a chunk on its own.
             self._gate(caller, "append", locs)
-            self._append_screened(caller, ref, data, targets)
+            self._append_screened(caller, ref, data, targets, whole_lines)
             return
         if ref.namespace == "raw" and (self._classifier is not None or self._rules):
             # The same for a raw file, which must also stay listed: the whole file is
             # screened, so it is adopted by the append (athenaeum#3457).
             self._gate(caller, "append", locs)
-            self._append_raw_screened(caller, ref, data, targets)
+            self._append_raw_screened(caller, ref, data, targets, whole_lines)
             return
         job = self._screen_job(ref, data, locs)
         self._gate(caller, "append", locs)
@@ -2947,16 +2972,22 @@ class StorageFacade:
                 # Only the write that creates an item is stamped: a chunk appended to
                 # an existing item is not a new item (athenaeum#3293).
                 chunk = self._stamper.stamp(caller, ref, data)
-            _backend.append(backend, key, chunk)
+            _backend.append(backend, key, chunk, whole_lines=whole_lines)
 
     def _append_screened(
-        self, caller: RequestContext, ref: Ref, data: bytes, targets: list[tuple[str, Key]]
+        self,
+        caller: RequestContext,
+        ref: Ref,
+        data: bytes,
+        targets: list[tuple[str, Key]],
+        whole_lines: bool,
     ) -> None:
         for location, key in targets:
             backend = self._locations[location].backend
             meta = backend.stat(key)
             current = b"" if meta is None else backend.read(key)
-            whole = current + data
+            gap = _backend.line_break(current[-1:], data) if whole_lines else b""
+            whole = current + gap + data
             job = self._screen_job(ref, whole, [location])
             if job is not None:
                 self._gate(caller, "put", list(job.vault_locations))
@@ -2964,7 +2995,12 @@ class StorageFacade:
             backend.put(key, whole, expect=None if meta is None else meta.version)
 
     def _append_raw_screened(
-        self, caller: RequestContext, ref: Ref, data: bytes, targets: list[tuple[str, Key]]
+        self,
+        caller: RequestContext,
+        ref: Ref,
+        data: bytes,
+        targets: list[tuple[str, Key]],
+        whole_lines: bool,
     ) -> None:
         """Append to a raw file by screening the whole resulting file and swapping it in.
 
@@ -2990,7 +3026,8 @@ class StorageFacade:
             )
             if adopting:
                 self._require_adoptable(key.name, current)
-            whole = current + data
+            gap = _backend.line_break(current[-1:], data) if whole_lines else b""
+            whole = current + gap + data
             job = self._screen_job(ref, whole, [location])
             screened = whole
             if job is not None:

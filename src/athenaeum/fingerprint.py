@@ -206,7 +206,7 @@ def record_resolution(
         # Byte-exact append on the directory view: a facade append would screen ``note``.
         storage.dir_view(path.parent).files.append(
             path.name, (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
-        )
+        , whole_lines=True)
     except OSError as exc:  # pragma: no cover - filesystem edge
         log.warning(
             "fingerprint: failed to record resolved contradiction %s (%s)",
@@ -243,14 +243,16 @@ def load_resolved_records(store: storage.StorageFacade) -> dict[str, dict]:
         return records
     if raw is None:
         return records
-    text = raw.decode("utf-8")
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
+    # Decoded line by line: a write cut inside a character must not raise for the
+    # whole file (athenaeum#4219). Split on bytes, which leaves U+2028 inside a line.
+    for line in raw.splitlines():
+        if not line.strip():
             continue
         try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
+            obj = json.loads(line.decode("utf-8"))
+        except ValueError:
+            continue
+        if not isinstance(obj, dict):
             continue
         fp = obj.get("fingerprint")
         if not (isinstance(fp, str) and fp):

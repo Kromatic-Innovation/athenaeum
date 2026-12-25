@@ -139,6 +139,7 @@ from athenaeum.storage import (
     as_indexed_surface,
     dir_view,
     local,
+    scan_checks,
 )
 
 if TYPE_CHECKING:
@@ -532,12 +533,16 @@ def enumerate_entities(
     ]
 
     scored: list[tuple[tuple[int, float, str], str, dict[str, Any]]] = []
+    # One decision per location for the scan; the pages returned are read again below.
+    once: dict[Any, Any] = {}
+    found_at: dict[int, tuple[Path, str]] = {}
     for filename in candidate_filenames:
         located = _resolve_candidate_path(filename, store, indexed_roots_list, location)
         if located is None:
             continue
         try:
-            raw = dir_view(located[0]).pages.read(located[1])
+            with scan_checks(once):
+                raw = dir_view(located[0]).pages.read(located[1])
             if raw is None:
                 continue
             text = raw.decode("utf-8")
@@ -570,6 +575,7 @@ def enumerate_entities(
         hit: dict[str, Any] = {"uid": uid, "type": entity_type, "name": name}
         for f in fields:
             hit[f] = _json_safe(meta.get(f))
+        found_at[id(hit)] = located
         scored.append((_sort_value(meta, sort_key), uid, hit))
 
     # Stable double sort: uid-ascending baseline, then the primary key —
@@ -609,6 +615,11 @@ def enumerate_entities(
     else:
         page = remaining
         has_more = False
+
+    # Each page handed back is read on its own, so it is checked and recorded as one.
+    for _st, _uid, hit in page:
+        root, name = found_at[id(hit)]
+        dir_view(root).pages.read(name)
 
     next_cursor = None
     if has_more and page:
