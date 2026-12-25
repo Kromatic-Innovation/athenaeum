@@ -39,7 +39,8 @@ def test_the_screen_loads_a_manifest_at_the_configured_path(
     custom.parent.mkdir()
     custom.write_text(
         "version: 1\nsources:\n  - slug: deploy-steps\n"
-        "    source: skills/deploy.md\n    location: skills/deploy.md\n    kind: skill\n    topics: [deploying]\n",
+        "    source: skills/deploy.md\n    location: skills/deploy.md\n"
+        "    kind: skill\n    topics: [deploying]\n",
         encoding="utf-8",
     )
     config: dict[str, Any] = dict(_T1_ON["librarian"])

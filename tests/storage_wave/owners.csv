@@ -156,6 +156,10 @@ wb05-mcp-memory,tests/test_3878_routing_import_guard.py
 wa2-models,tests/test_4159_run_cost.py
 wb23-spend-batch,tests/test_4188_batch_money_gaps.py
 wb23-spend-batch,tests/test_4188_batch_orphan_spend.py
+wb23-spend-batch,tests/test_4189_batch_backoff.py
+wb23-spend-batch,tests/test_4191_batch_excluded_index.py
+wb27-cli-ledgers,tests/test_4192_deadline_tick_stamp.py
+wb27-cli-ledgers,tests/test_4193_merge_screen_config.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
