@@ -7174,7 +7174,7 @@ class RunContext:
     #: True on a triggered tick: the entity loop does not start a file its
     #: window cannot hold (see :meth:`next_file_will_not_fit`).
     entity_pace_guard: bool = False
-    #: ``(mean, max)`` seconds a file from recent ticks, until this run has its own.
+    #: ``(mean, max)`` seconds a file from recent ticks: sizes the file window only.
     _pace_seed: "tuple[float, float] | None" = field(default=None, init=False, repr=False)
     #: When the entity loop last stood at a file boundary, and what each file took.
     _file_boundary: float | None = field(default=None, init=False, repr=False)
@@ -7629,27 +7629,31 @@ class RunContext:
         )
 
     def next_file_will_not_fit(self) -> bool:
-        """True when the entity window cannot hold one more file at the pace seen.
+        """True when the entity window cannot hold one more file at this run's pace.
 
         Asked once at each file boundary of the entity loop. The window used to
         be checked only for having ended, so the last file started with a
-        second to spare and ran its whole length past the deadline. A file is
-        expected to take the larger of this run's mean and its slowest recent
-        file: the last five of this run, and the slowest file of the last
-        tick that compiled. Off unless :attr:`entity_pace_guard` is set.
+        second to spare and ran its whole length past the deadline.
+
+        The first file of a run always starts: a run that reached the entity
+        tier with its window open compiles something, however slow the files
+        of an earlier run were. After that a file is expected to take this
+        run's mean plus half the gap to the slowest of its last five files: a
+        typical file, with some allowance for an uneven run, not the worst
+        file seen. Nothing from an earlier run enters the estimate, so one
+        slow file cannot hold later ticks back. Off unless
+        :attr:`entity_pace_guard` is set.
         """
         if not self.entity_pace_guard or self.entity_deadline is None:
             return False
         now = time.monotonic()
-        if self._file_boundary is not None:
-            self._file_secs.append(now - self._file_boundary)
-        self._file_boundary = now
-        seen = [max(self._pace_seed)] if self._pace_seed is not None else []
-        if self._file_secs:
-            seen += [sum(self._file_secs) / len(self._file_secs), max(self._file_secs[-5:])]
-        if not seen:
+        if self._file_boundary is None:
+            self._file_boundary = now
             return False
-        expected = max(seen)
+        self._file_secs.append(now - self._file_boundary)
+        self._file_boundary = now
+        mean = sum(self._file_secs) / len(self._file_secs)
+        expected = mean + (max(self._file_secs[-5:]) - mean) / 2
         return now + expected > self.entity_deadline
 
     def tick_heartbeat(self) -> None:
@@ -8856,7 +8860,7 @@ ENTITY_WINDOW_CEILING = 10
 
 
 def _note_entity_pace(ctx: RunContext) -> None:
-    """Record how fast this tick compiled, for the next tick's window and guard."""
+    """Record how fast this tick compiled, to size the next tick's file window."""
     if not ctx.entity_pace_guard or ctx.dry_run:
         return
     if ctx._file_boundary is not None and ctx.processed_count > len(ctx._file_secs):
