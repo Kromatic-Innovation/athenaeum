@@ -2457,12 +2457,14 @@ def check_access_ledgers(cache_dir: Path, config: dict[str, Any] | None) -> Chec
     own = resolve_access_own_reads(config)
     if own == "counts":
         # a store that writes ``audit_reads: true`` keeps a row per read
-        policy = (config or {}).get("access")
-        stores = policy.get("stores") if isinstance(policy, dict) else None
+        from athenaeum.access import PolicyError, load_policy
+
+        try:
+            stores = load_policy(config).stores
+        except PolicyError:  # a broken policy refuses every read; nothing to add
+            stores = {}
         rows = sorted(
-            str(name)
-            for name, block in (stores.items() if isinstance(stores, dict) else ())
-            if isinstance(block, dict) and block.get("audit_reads") is True
+            name for name, block in stores.items() if block.get("audit_reads") is True
         )
         if rows:
             own = f"counts, except as rows on {', '.join(rows)} (audit_reads: true)"
