@@ -1959,7 +1959,7 @@ def propose_wiki_page_merges(
                             ),
                         }
                         _write_failed_comparisons(cache_dir, failed_before)
-                    elif record.get("skipped") is None and failed_before.pop(key, None):
+                    elif record.get("skipped") is None and failed_before.pop(key, None) is not None:
                         _write_failed_comparisons(cache_dir, failed_before)
                 if client is not None and record.get("reason") == "llm-unavailable":
                     provider_failures.append({page_a.id, page_b.id})
