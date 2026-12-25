@@ -3285,8 +3285,8 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         persistence_class="operational",
         operational_scope="machine-local",
         location="cache dir",
-        source_ref="storage.local kind body_email_index_retry (athenaeum#4046): the time a "
-        "tick last failed to save a root's body-address index; no content",
+        source_ref="the time a run last failed to save a knowledge root's body-address "
+        "index (athenaeum#4046); no content",
         face="local",
         kind="body_email_index_retry",
         anchor="cache",
