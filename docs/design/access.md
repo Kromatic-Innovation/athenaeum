@@ -700,6 +700,70 @@ asserter grants. A lint then fails on any authorization decision outside
 rank at the top tier in multi-principal stores; `serve.audience` goes away. A
 single-user install with no `access:` block needs no migration.
 
+## 12. The decision log: unsealed rows and re-sealing
+
+Every row of the decision log carries the hash of the row before it, and a *head
+record* beside the log holds the `seq` and hash of the newest **sealed** row. The
+writer saves it after each row, under the lock it appends with.
+
+A crash, or a head record that cannot be saved, leaves the record behind. One row
+past it is healed by the next append. Two or more rows that chain from the record
+make the log **unsealed** (athenaeum#4160):
+
+- The log keeps accepting rows. Each chains to the row before it, and the head
+  record does not move.
+- Allow and deny do not change. A single-user install keeps its answer and warns
+  once per process. A multi-user install denies (`audit-unwritable`), and the row
+  it records says `denied`.
+- `athenaeum access log verify` reports `sealed through seq N; M unsealed row(s)
+  after it; they chain correctly` and exits 3 (0 sealed, 1 broken, 2 bad chain
+  name). `export-head` still prints the newest row's hash.
+- `athenaeum doctor` warns, and the librarian's run summary carries an
+  `access-log` entry.
+
+A row after the head record that does not chain from its predecessor, a line that
+is not a row, a log that ends before its head record, a changed row at the head
+record, and a missing head record on a non-empty log are all **broken**: appends
+are refused, and there is no command that repairs it. A first-ever append that
+crashes before any head record exists is in that last case.
+
+### Re-sealing
+
+`athenaeum access log reseal` checks that every row after the head record chains
+from it and reports the count; `--apply` appends a row recording the re-seal
+(`resource: access-log:reseal`, the count and seq range in `reason_ref`) and
+moves the head record to it. It refuses, changing nothing, if a row does not
+chain. On a sealed log it does nothing. It is a local command only and takes the
+writer's lock, so appends wait while it runs. It checks the rows after the head
+record; `verify` walks the whole chain.
+
+There is no automatic re-seal: moving the head record is an explicit act.
+
+### What an unsealed stretch does to tamper evidence
+
+The hash has no key. The chain shows that each row follows the one before it, not
+who wrote it. Below the head record, a rewrite is caught because the rewritten
+rows no longer reach the recorded hash. Above it, nothing anchors the end.
+
+- A row changed or removed in the middle of the unsealed rows is detected **only
+  if the rows after it are left as they were**: the chain breaks at the next row.
+- Someone who can write the file can rewrite every row from an edit onward, or add
+  forged rows that chain, and `verify` and `reseal` accept the result.
+- Rows cut off the **end** of the unsealed rows are not detectable until a
+  re-seal, and not by the re-seal either. This is the exposure the one-row
+  tolerance always had, now for a longer stretch.
+- A re-seal vouches for whatever chains at the moment it runs. Its row records
+  which seq range was accepted late.
+- A head hash saved outside the machine (`export-head`, `verify --expect-head`)
+  is the only check that does not live beside the log. `--expect-head` compares it
+  with the newest row, so it fails once rows have been added.
+
+Re-seal soon after you see the warning: it shortens the stretch nothing anchors.
+
+Cost: the first unsealed append in each process reads every row after the head
+record once, holding the writers' lock; later appends read only the rows added
+since. Short-lived processes pay that first read every time.
+
 ## What is out of scope
 
 Signed human-authorship evidence, witnessed approvals, trusted-assistant

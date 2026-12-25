@@ -7647,6 +7647,17 @@ class RunContext:
                 )
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: vault page counts skipped: %s", exc)
+        # athenaeum#4160: an unsealed or unwritable access decision log; omitted when sealed.
+        try:
+            from athenaeum.access import run_log_report
+
+            _access_log = run_log_report()
+            if _access_log:
+                self.run_profile.append(
+                    ("access-log", 0.0, {"reason": "completed", **_access_log})
+                )
+        except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
+            log.debug("run-summary: access log report skipped: %s", exc)
         # Issue athenaeum#2615: per-surface git pull/push outcomes (omitted
         # entirely when no extra git-backed surface took part, so a run with
         # no extra surfaces keeps an unchanged run_profile).

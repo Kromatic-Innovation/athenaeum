@@ -329,6 +329,12 @@ def _reset_unlogged_access_decisions() -> Iterator[None]:
     def reset() -> None:
         module = sys.modules.get("athenaeum.access.authorization")
         getattr(module, "_UNLOGGED", {}).clear()
+        audit = sys.modules.get("athenaeum.access.audit")
+        getattr(audit, "_CURSORS", {}).clear()
+        getattr(audit, "_UNCHAINED", {}).clear()
+        for name in ("_TALLY", "_REPORTED"):
+            counts = getattr(audit, name, {})
+            counts.update(dict.fromkeys(counts, 0))
 
     reset()
     yield

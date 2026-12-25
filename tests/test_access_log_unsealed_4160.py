@@ -1,0 +1,568 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The decision log keeps recording when its head record is behind (athenaeum#4160).
+
+Two operator rulings on athenaeum#4160: recovery is an explicit re-seal command, and
+while the head record is behind the log keeps accepting rows, each chained to the one
+before, without the head record advancing. Allow and deny are unchanged.
+
+Every log here is built with the real writer in a temporary directory and then put
+into the state under test.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import logging
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum.access import (
+    AuditUnsealed,
+    AuditUnwritable,
+    Reason,
+    Right,
+    append_decision,
+    log_status,
+    reseal_chain,
+    verify_chain,
+)
+from athenaeum.access import audit as audit_mod
+from athenaeum.access import authorization as authz
+from athenaeum.cli import main
+from athenaeum.request_context import RequestContext
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, local
+
+RESEAL = "athenaeum access log reseal"
+
+
+@pytest.fixture
+def cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("unsealed-cache")
+
+
+def _row(cache: Path, **over: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "right": Right.WRITE,
+        "outcome": "granted",
+        "reason": Reason.GRANTED,
+        "principal": "person:alice",
+        "kind": "person",
+        "resource": "people/page",
+        "channel": "cli",
+    }
+    fields.update(over)
+    return append_decision(cache_dir=cache, **fields)
+
+
+def _file(cache: Path) -> Path:
+    return cache / "access-decisions" / "main.jsonl"
+
+
+def _head(cache: Path) -> dict[str, Any]:
+    stored = local.state("access_decision_head", cache_dir=cache, key="main").get()
+    assert stored is not None
+    return stored.value
+
+
+def _rows(cache: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in _file(cache).read_text().splitlines()]
+
+
+def _crash(cache: Path, monkeypatch: pytest.MonkeyPatch, **over: Any) -> None:
+    """One append interrupted between the row and the head record."""
+
+    def boom(self: Any, *a: Any, **k: Any) -> str:
+        raise OSError("crash")
+
+    with monkeypatch.context() as m:
+        m.setattr(local.State, "put", boom)
+        with pytest.raises(AuditUnwritable):
+            _row(cache, **over)
+
+
+def _unseal(cache: Path, monkeypatch: pytest.MonkeyPatch, sealed: int = 2) -> None:
+    """*sealed* sealed rows, then two interrupted appends."""
+    for _ in range(sealed):
+        _row(cache)
+    _crash(cache, monkeypatch)
+    _crash(cache, monkeypatch)
+    assert _head(cache)["seq"] == sealed and len(_rows(cache)) == sealed + 2
+
+
+def _append_unsealed(cache: Path, **over: Any) -> dict[str, Any]:
+    with pytest.raises(AuditUnsealed) as info:
+        _row(cache, **over)
+    return info.value.row
+
+
+# -- appends while unsealed -------------------------------------------------
+
+
+def test_two_interrupted_appends_then_the_next_decision_is_logged(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unseal(cache, monkeypatch)
+    row = _append_unsealed(cache, stands_unsealed=True)
+    assert row["seq"] == 5 and _rows(cache)[-1] == row
+    assert row["prev"] == audit_mod._hash(_rows(cache)[-2])
+    assert _head(cache)["seq"] == 2  # the head stays at the last sealed row
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and (result.sealed, result.unsealed, result.rows) == (2, 3, 5)
+
+
+def test_one_row_ahead_still_heals(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _row(cache)
+    _crash(cache, monkeypatch)
+    assert _row(cache)["seq"] == 3
+    assert _head(cache)["seq"] == 3
+
+
+def test_a_row_denied_because_unsealed_says_so(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unseal(cache, monkeypatch)
+    row = _append_unsealed(cache, grant="owner")
+    assert (row["outcome"], row["reason"], row["grant"]) == (
+        "denied",
+        "audit-unwritable",
+        None,
+    )
+    denied = _append_unsealed(cache, outcome="denied", reason=Reason.NO_GRANT)
+    assert denied["reason"] == "no-grant"
+
+
+def test_a_tail_row_that_does_not_chain_is_refused(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _unseal(cache, monkeypatch)
+    lines = _file(cache).read_text().splitlines()
+    last = json.loads(lines[-1])
+    last["prev"] = "1" * 64
+    lines[-1] = audit_mod._canonical(last)
+    _file(cache).write_text("\n".join(lines) + "\n")
+    before = _file(cache).read_bytes()
+    with pytest.raises(AuditUnwritable) as info:
+        _row(cache)
+    assert not isinstance(info.value, AuditUnsealed)
+    assert _file(cache).read_bytes() == before
+    assert main(["access", "log", "verify", "--cache-dir", str(cache)]) == 1
+    assert "seq 4" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("position", [2, -1], ids=["middle", "end"])
+def test_a_garbage_line_in_the_unsealed_stretch_is_refused(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, position: int
+) -> None:
+    _unseal(cache, monkeypatch)
+    lines = _file(cache).read_text().splitlines()
+    lines.insert(len(lines) if position < 0 else position + 1, "not json")
+    _file(cache).write_text("\n".join(lines) + "\n")
+    with pytest.raises(AuditUnwritable) as info:
+        _row(cache)
+    assert not isinstance(info.value, AuditUnsealed)
+    assert not reseal_chain(cache_dir=cache, apply=True).ok
+
+
+def test_a_log_shorter_than_its_head_record_is_refused(cache: Path) -> None:
+    for _ in range(4):
+        _row(cache)
+    _file(cache).write_text("\n".join(_file(cache).read_text().splitlines()[:2]) + "\n")
+    with pytest.raises(AuditUnwritable) as info:
+        _row(cache)
+    assert not isinstance(info.value, AuditUnsealed) and "shorter" in str(info.value)
+    assert not reseal_chain(cache_dir=cache, apply=True).ok
+    assert not verify_chain(cache_dir=cache).ok
+
+
+def test_an_edited_sealed_tail_is_refused_under_unsealed_rows(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row the head record names must still hash to it."""
+    _unseal(cache, monkeypatch)
+    rows = _rows(cache)
+    rows[1]["outcome"] = "denied"  # the sealed tail, then re-chain what follows it
+    for i in range(2, 4):
+        rows[i]["prev"] = audit_mod._hash(rows[i - 1])
+    _file(cache).write_text("".join(audit_mod._canonical(r) + "\n" for r in rows))
+    with pytest.raises(AuditUnwritable) as info:
+        _row(cache)
+    assert not isinstance(info.value, AuditUnsealed)
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and result.bad_seq == 2
+
+
+def test_the_cursor_is_dropped_when_the_tail_is_cut(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A truncated unsealed stretch is judged as a fresh process would judge it."""
+    _unseal(cache, monkeypatch)
+    _append_unsealed(cache)
+    _append_unsealed(cache)
+    _file(cache).write_text(
+        "\n".join(_file(cache).read_text().splitlines()[:-1]) + "\n"
+    )
+    assert _append_unsealed(cache)["seq"] == 6
+
+
+def test_the_cursor_is_dropped_after_a_reseal(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unseal(cache, monkeypatch)
+    _append_unsealed(cache)
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert _row(cache)["seq"] == _head(cache)["seq"]
+
+
+def test_an_unsealed_append_does_not_reread_the_unsealed_stretch(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unseal(cache, monkeypatch)
+    for _ in range(50):
+        _append_unsealed(cache)
+    read: list[bytes] = []
+    original = local.Ledger.iter_lines_reversed
+
+    def counting(self: Any, **kw: Any) -> Any:
+        for line in original(self, **kw):
+            read.append(line)
+            yield line
+
+    monkeypatch.setattr(local.Ledger, "iter_lines_reversed", counting)
+    _append_unsealed(cache)
+    assert len(read) <= 4  # the tail, the cursor row, never the 52 unsealed rows
+
+
+def test_a_repeated_refusal_does_not_walk_the_stretch_again(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unseal(cache, monkeypatch)
+    for _ in range(50):
+        _append_unsealed(cache)
+    lines = _file(cache).read_text().splitlines()
+    del lines[3]  # the break is far from the end
+    _file(cache).write_text("\n".join(lines) + "\n")
+    with pytest.raises(AuditUnwritable):
+        _row(cache)
+    read: list[bytes] = []
+    original = local.Ledger.iter_lines_reversed
+
+    def counting(self: Any, **kw: Any) -> Any:
+        for line in original(self, **kw):
+            read.append(line)
+            yield line
+
+    monkeypatch.setattr(local.Ledger, "iter_lines_reversed", counting)
+    with pytest.raises(AuditUnwritable):
+        _row(cache)
+    assert len(read) <= 4  # the tail read only, none of the 50 unsealed rows
+
+
+def test_two_threads_append_while_unsealed(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unseal(cache, monkeypatch)
+    errors: list[BaseException] = []
+
+    def work() -> None:
+        for _ in range(20):
+            try:
+                _row(cache)
+            except AuditUnsealed:
+                pass
+            except BaseException as exc:  # noqa: BLE001 - surfaced below
+                errors.append(exc)
+
+    threads = [threading.Thread(target=work) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and result.rows == 44
+    assert _append_unsealed(cache) == _rows(cache)[-1]  # and the next one is accepted
+
+
+def test_two_processes_append_while_unsealed(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unseal(cache, monkeypatch)
+    script = (
+        "import sys\n"
+        "from athenaeum.access import AuditUnsealed, append_decision\n"
+        "for _ in range(25):\n"
+        "    try:\n"
+        "        append_decision(right='write', outcome='granted', reason='granted',"
+        " cache_dir=sys.argv[1])\n"
+        "    except AuditUnsealed:\n"
+        "        pass\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(Path(audit_mod.__file__).parents[2])}
+    procs = [
+        subprocess.Popen([sys.executable, "-c", script, str(cache)], env=env)
+        for _ in range(2)
+    ]
+    assert [p.wait(timeout=120) for p in procs] == [0, 0]
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and result.rows == 54 and result.sealed == 2
+    assert _append_unsealed(cache) == _rows(cache)[-1]  # and the next one is accepted
+
+
+# -- verify -----------------------------------------------------------------
+
+
+def test_verify_exit_codes_and_wording(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = ["access", "log", "verify", "--cache-dir", str(cache)]
+    _row(cache)
+    _row(cache)
+    assert main(argv) == 0
+    _crash(cache, monkeypatch)
+    capsys.readouterr()
+    assert main(argv) == 0  # one row ahead: the next append seals it
+    assert "not sealed yet" in capsys.readouterr().out
+    _crash(cache, monkeypatch)
+    assert main(argv) == 3
+    out = capsys.readouterr().out
+    assert (
+        "sealed through seq 2; 2 unsealed row(s) after it; they chain correctly" in out
+    )
+    assert RESEAL in out
+    assert main([*argv, "--expect-head", "0" * 64]) == 1
+
+
+# -- reseal -----------------------------------------------------------------
+
+
+def test_reseal_is_a_dry_run_by_default(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _unseal(cache, monkeypatch)
+    before = _file(cache).read_bytes(), _head(cache)
+    assert main(["access", "log", "reseal", "--cache-dir", str(cache)]) == 0
+    out = capsys.readouterr().out
+    assert "2 unsealed row(s), seq 3-4" in out and "--apply" in out
+    assert (_file(cache).read_bytes(), _head(cache)) == before
+
+
+def test_reseal_advances_the_head_and_records_itself(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _unseal(cache, monkeypatch)
+    argv = ["access", "log", "reseal", "--apply", "--cache-dir", str(cache)]
+    assert main(argv) == 0
+    marker = _rows(cache)[-1]
+    assert marker["seq"] == 5 and marker["right"] == "manage-policy"
+    assert marker["resource"] == "access-log:reseal"
+    assert marker["reason_ref"] == "reseal/rows:2/seq:3-4"
+    assert _head(cache) == {"seq": 5, "hash": audit_mod._hash(marker)}
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and result.unsealed == 0
+    capsys.readouterr()
+    before = _file(cache).read_bytes()
+    assert main(argv) == 0  # idempotent
+    assert "nothing to re-seal" in capsys.readouterr().out
+    assert _file(cache).read_bytes() == before
+
+
+def test_reseal_refuses_a_broken_stretch_and_changes_nothing(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _unseal(cache, monkeypatch)
+    lines = _file(cache).read_text().splitlines()
+    del lines[2]  # a row removed from the middle of the unsealed stretch
+    _file(cache).write_text("\n".join(lines) + "\n")
+    before = _file(cache).read_bytes(), _head(cache)
+    assert main(["access", "log", "reseal", "--apply", "--cache-dir", str(cache)]) == 1
+    assert "refused" in capsys.readouterr().err
+    assert (_file(cache).read_bytes(), _head(cache)) == before
+
+
+def test_reseal_can_be_rerun_after_a_crash_before_the_head_write(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unseal(cache, monkeypatch)
+
+    def boom(self: Any, *a: Any, **k: Any) -> str:
+        raise OSError("crash")
+
+    with monkeypatch.context() as m:
+        m.setattr(local.State, "put", boom)
+        with pytest.raises(AuditUnwritable):
+            reseal_chain(cache_dir=cache, apply=True)
+    done = reseal_chain(cache_dir=cache, apply=True)
+    assert done.ok and done.rows == 3
+    assert verify_chain(cache_dir=cache).unsealed == 0
+
+
+def test_reseal_waits_for_the_writers_lock(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unseal(cache, monkeypatch)
+    done = threading.Event()
+
+    def work() -> None:
+        reseal_chain(cache_dir=cache, apply=True)
+        done.set()
+
+    thread = threading.Thread(target=work)
+    with local.lock("access_decision_lock", cache_dir=cache):
+        thread.start()
+        assert not done.wait(0.3)
+    thread.join(timeout=30)
+    assert done.is_set()
+
+
+# -- allow and deny are unchanged --------------------------------------------
+
+
+def _authorizer(tmp_path: Path, cache: Path, *, multi: bool) -> authz.AccessAuthorizer:
+    root = tmp_path / "knowledge"
+    root.mkdir(exist_ok=True)
+    config: dict[str, Any] = {}
+    if multi:
+        config = {
+            "access": {
+                "version": 2,
+                "operator": "owner",
+                "stores": {
+                    "main": {"location": DEFAULT_ADAPTER_NAME, "scope": "shared"}
+                },
+                "roles": {"all": ["read", "compile"]},
+                "grants": [{"to": "owner", "role": "all", "on": "main"}],
+            }
+        }
+    return authz.authorizer(config, root, cache_dir=cache)
+
+
+@pytest.mark.parametrize("multi", [False, True], ids=["single-user", "multi-user"])
+def test_allow_and_deny_are_unchanged_and_the_row_is_on_disk(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, multi: bool
+) -> None:
+    gate = _authorizer(tmp_path, cache, multi=multi)
+    assert gate.single_user is not multi
+    caller = RequestContext.system("cli")
+    assert gate.check(caller, "put", DEFAULT_ADAPTER_NAME).allowed
+
+    def boom(self: Any, *a: Any, **k: Any) -> str:
+        raise OSError("crash")
+
+    with monkeypatch.context() as m:
+        m.setattr(local.State, "put", boom)
+        gate.check(caller, "put", DEFAULT_ADAPTER_NAME)
+    one_ahead = gate.check(
+        caller, "put", DEFAULT_ADAPTER_NAME
+    )  # one row ahead: allowed, as before
+    assert one_ahead.allowed and verify_chain(cache_dir=cache).unsealed == 0
+    with monkeypatch.context() as m:
+        m.setattr(local.State, "put", boom)
+        gate.check(caller, "put", DEFAULT_ADAPTER_NAME)
+        gate.check(caller, "put", DEFAULT_ADAPTER_NAME)
+    rows = len(_rows(cache))
+    unsealed = gate.check(caller, "put", DEFAULT_ADAPTER_NAME)
+    # develop: a single-user install allows, a multi-user install denies
+    assert unsealed.allowed is not multi
+    if multi:
+        assert unsealed.reason == "audit-unwritable"
+    assert len(_rows(cache)) == rows + 1
+    assert _rows(cache)[-1]["outcome"] == ("denied" if multi else "granted")
+
+
+def test_many_unsealed_decisions_warn_once(
+    tmp_path: Path,
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _unseal(cache, monkeypatch)
+    gate = _authorizer(tmp_path, cache, multi=False)
+    with caplog.at_level(logging.WARNING, logger=authz.__name__):
+        for _ in range(100):
+            assert gate.check(
+                RequestContext.system("cli"), "put", DEFAULT_ADAPTER_NAME
+            ).allowed
+        assert len(caplog.records) == 1
+        assert RESEAL in caplog.records[0].getMessage()
+        authz._report_unlogged()
+    assert (
+        "100 access decisions were recorded unsealed" in caplog.records[-1].getMessage()
+    )
+
+
+# -- status, run summary, doctor ----------------------------------------------
+
+
+def test_log_status(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert log_status(cache_dir=cache).state == "sealed"
+    assert not list(cache.iterdir())  # a read of a missing log creates nothing
+    _unseal(cache, monkeypatch)
+    status = log_status(cache_dir=cache)
+    assert (status.state, status.sealed, status.unsealed) == ("unsealed", 2, 2)
+    _file(cache).write_text(_file(cache).read_text().splitlines()[0] + "\n")
+    assert log_status(cache_dir=cache).state == "broken"
+
+
+def _summary(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> str:
+    from athenaeum import librarian
+
+    required = {
+        f.name: None
+        for f in dataclasses.fields(librarian.RunContext)
+        if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
+    }
+    roots = {"raw_root": tmp_path / "raw", "wiki_root": tmp_path / "wiki"}
+    ctx = librarian.RunContext(**{**required, **roots, "knowledge_root": tmp_path})
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="athenaeum"):
+        ctx.emit_run_summary()
+    return next(
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith(librarian.RUN_SUMMARY_PREFIX)
+    )
+
+
+def test_run_summary_reports_unsealed_and_unlogged(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    cache.mkdir()
+    _summary(tmp_path, caplog)  # drains what earlier tests counted
+    assert "access-log" not in _summary(tmp_path, caplog)
+    _unseal(cache, monkeypatch)
+    _summary(tmp_path, caplog)
+    _append_unsealed(cache)
+    line = _summary(tmp_path, caplog)
+    assert "access-log" in line and "state=unsealed" in line
+    assert "unsealed_rows=3" in line and "logged_unsealed=1 unlogged=0" in line
+    _file(cache).write_text("")
+    with pytest.raises(AuditUnwritable):
+        _row(cache)
+    line = _summary(tmp_path, caplog)
+    assert "state=unwritable" in line and "logged_unsealed=0 unlogged=1" in line
+
+
+def test_doctor_reports_unsealed_and_broken(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.doctor import check_access_log
+
+    assert check_access_log(cache).status == "ok"
+    _unseal(cache, monkeypatch)
+    warned = check_access_log(cache)
+    assert warned.status == "warn" and warned.fix and RESEAL in warned.fix
+    _file(cache).write_text("")
+    assert check_access_log(cache).status == "fail"

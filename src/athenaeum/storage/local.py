@@ -1600,6 +1600,17 @@ class Ledger:
         the whole of it. Tolerant like ``read(tolerant=True)``: a torn or stray line is
         skipped. ``[]``-equivalent (yields nothing) when the ledger does not exist.
         """
+        for line in self.iter_lines_reversed(block_size=block_size):
+            row = _tolerant_row(line)
+            if row is not None:
+                yield row
+
+    def iter_lines_reversed(self, *, block_size: int = 65536) -> Iterator[bytes]:
+        """Raw lines newest first, without their newline, read from the END in blocks.
+
+        Nothing is skipped or parsed (a trailing newline yields one empty line), so a
+        caller that must reject a torn or stray line sees it.
+        """
         try:
             fh = self._path.open("rb")
         except FileNotFoundError:
@@ -1615,10 +1626,7 @@ class Ledger:
                 lines = chunk.split(b"\n")
                 # lines[0] may be the tail of a line that starts in an earlier block.
                 carry = lines[0] if pos > 0 else b""
-                for line in reversed(lines[1:] if pos > 0 else lines):
-                    row = _tolerant_row(line)
-                    if row is not None:
-                        yield row
+                yield from reversed(lines[1:] if pos > 0 else lines)
 
     def read_all(self) -> str:
         """The ledger's text, byte for byte (undecodable bytes replaced); ``""`` when absent."""

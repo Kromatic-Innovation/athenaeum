@@ -17,7 +17,8 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum access break-glass revoke`](#athenaeum-access-break-glass-revoke) (command) — End a break-glass grant now.
 - [`athenaeum access log`](#athenaeum-access-log) (group) — The hash-chained access decision log.
 - [`athenaeum access log export-head`](#athenaeum-access-log-export-head) (command) — Print the chain's head hash.
-- [`athenaeum access log verify`](#athenaeum-access-log-verify) (command) — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it).
+- [`athenaeum access log reseal`](#athenaeum-access-log-reseal) (command) — Seal rows recorded after the head record; dry run unless --apply.
+- [`athenaeum access log verify`](#athenaeum-access-log-verify) (command) — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it); exit 3 if it is intact but has unsealed rows.
 - [`athenaeum access migrate`](#athenaeum-access-migrate) (command) — Write the first access: policy from today's settings, without widening any read.
 - [`athenaeum attribution`](#athenaeum-attribution) (group) — Read and answer parked contact-value attribution suspects. `show` prints one suspect through the excluded-surface read gate (the only place a raw contact value is shown); `place` files a human answer through the placement executor.
 - [`athenaeum attribution ack-observe-report`](#athenaeum-attribution-ack-observe-report) (command) — Acknowledge one contact-surface-lint --attribution observe report as clean, for the `auto` preflight (design §9.3).
@@ -264,7 +265,8 @@ The hash-chained access decision log.
 Subcommands:
 
 - `athenaeum access log export-head` — Print the chain's head hash.
-- `athenaeum access log verify` — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it).
+- `athenaeum access log reseal` — Seal rows recorded after the head record; dry run unless --apply.
+- `athenaeum access log verify` — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it); exit 3 if it is intact but has unsealed rows.
 
 ## `athenaeum access log export-head`
 
@@ -275,9 +277,19 @@ Print the chain's head hash.
 | `--cache-dir` | — | — | Cache directory the log lives under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
 | `--chain` | `main` | — | Chain name (default: main). A cross-queue pair keeps its own chain. |
 
+## `athenaeum access log reseal`
+
+Seal rows recorded after the head record; dry run unless --apply.
+
+| Flag | Default | Choices | Help |
+|---|---|---|---|
+| `--apply` | off (flag absent) | — | Seal the rows (default: report them only). |
+| `--cache-dir` | — | — | Cache directory the log lives under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
+| `--chain` | `main` | — | Chain name (default: main). A cross-queue pair keeps its own chain. |
+
 ## `athenaeum access log verify`
 
-Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it).
+Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it); exit 3 if it is intact but has unsealed rows.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|

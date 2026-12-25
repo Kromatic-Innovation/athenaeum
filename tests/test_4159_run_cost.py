@@ -81,11 +81,13 @@ def _append(cache: Path) -> dict[str, Any]:
 
 
 def _wedged_log(cache: Path, rows: int) -> None:
-    """A log two rows past its head record: "the tail was changed"."""
+    """A log whose head record does not match its newest row: "the tail was changed".
+
+    Two unrecorded appends no longer refuse (athenaeum#4160); a changed tail still does.
+    """
     written = [_append(cache) for _ in range(rows)]
-    head = written[-3]
     local.state("access_decision_head", cache_dir=cache, key="main").put(
-        {"seq": head["seq"], "hash": audit._hash(head)}, expect=local.ANY
+        {"seq": written[-1]["seq"], "hash": "1" * 64}, expect=local.ANY
     )
 
 

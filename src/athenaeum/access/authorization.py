@@ -22,10 +22,11 @@ One check, in order
    is the whole answer, so every right is kept unchanged.
 5. The decision is logged (:func:`athenaeum.access.log_decision`) before the
    answer is returned, so before any backend is touched. Under an ``access:``
-   block a row that cannot be written denies (``audit-unwritable``). A
-   single-user install keeps today's answer when its log is unwritable, and a
-   warning names the failure: no right it holds today depends on the log. The
-   warning is written once per process, and the count once at exit.
+   block a row that cannot be written, or cannot be sealed, denies
+   (``audit-unwritable``); an unsealed log still records the denied decision
+   (athenaeum#4160). A single-user install keeps today's answer, and a warning
+   names the failure: no right it holds today depends on the log. The warning is
+   written once per process, and the count once at exit.
 
 An agent is a ``(person, host)`` pair (``docs/design/access.md``): it is known
 and active exactly when its person resolves. A client the principal registry
@@ -62,7 +63,7 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.access import admin
-from athenaeum.access.audit import AuditUnwritable, log_decision
+from athenaeum.access.audit import AuditUnsealed, AuditUnwritable, log_decision
 from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, decide
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.principals import PrincipalRegistry, PrincipalsError
@@ -81,18 +82,30 @@ from athenaeum.storage import AuthzDecision as Decision
 
 _LOGGER = logging.getLogger(__name__)
 
-#: Decisions not logged in this process, by ``(cache dir, failure)``. Each key is
-#: warned about once and counted after that (athenaeum#4159, athenaeum#4160).
-_UNLOGGED: dict[tuple[str, str], int] = {}
+#: Decisions the log did not take cleanly in this process, by ``(cache dir, failure,
+#: whether the row was written)``. Each key is warned about once and counted after
+#: that (athenaeum#4159, athenaeum#4160).
+_UNLOGGED: dict[tuple[str, str, bool], int] = {}
 _UNLOGGED_LOCK = threading.Lock()
 
 
 def _warn_unlogged(cache_dir: Path | str | None, exc: AuditUnwritable) -> None:
-    """Count one decision the log could not take; warn at the first one only."""
-    key = (str(cache_dir), str(exc))
+    """Count one decision the log did not seal; warn at the first one only."""
+    written = isinstance(exc, AuditUnsealed)
+    key = (str(cache_dir), str(exc), written)
     with _UNLOGGED_LOCK:
         count = _UNLOGGED[key] = _UNLOGGED.get(key, 0) + 1
-    if count == 1:
+    if count != 1:
+        return
+    if written:
+        _LOGGER.warning(
+            "access decision recorded but not sealed: %s. Run `athenaeum access log "
+            "verify` to check the log, then `athenaeum access log reseal --apply` to "
+            "seal it. Later decisions recorded the same way are counted and reported "
+            "at exit.",
+            exc,
+        )
+    else:
         _LOGGER.warning(
             "access decision not logged: %s. Run `athenaeum access log verify` to "
             "check the log. Later decisions lost the same way are counted and "
@@ -106,9 +119,10 @@ def _report_unlogged() -> None:
     with _UNLOGGED_LOCK:
         counted = list(_UNLOGGED.items())
         _UNLOGGED.clear()
-    for (_, problem), count in counted:
+    for (_, problem, written), count in counted:
         if count > 1:
-            _LOGGER.warning("%d access decisions were not logged: %s", count, problem)
+            what = "were recorded unsealed" if written else "were not logged"
+            _LOGGER.warning("%d access decisions %s: %s", count, what, problem)
 
 
 atexit.register(_report_unlogged)
@@ -780,6 +794,8 @@ class AccessAuthorizer:
             ),
             channel=channel,
             cache_dir=self._cache_dir,
+            # a single-user install keeps its answer, so the row says what it was
+            stands_unsealed=self.single_user,
         )
 
 

@@ -18,7 +18,10 @@ Exported:
   :func:`log_decision`, :func:`should_log`, :func:`verify_chain`,
   :func:`export_head`, :class:`ChainVerification`, :class:`ChainBroken`,
   :class:`AuditUnwritable` and its
-  subclass :class:`AuditRefused` (callers deny on :class:`AuditUnwritable`).
+  subclass :class:`AuditRefused` (callers deny on :class:`AuditUnwritable`);
+  :class:`AuditUnsealed`, :func:`reseal_chain`, :class:`Reseal`,
+  :func:`log_status`, :class:`LogStatus` and :func:`run_log_report` for a log
+  whose head record is behind (athenaeum#4160).
 * :class:`Policy`, :class:`PolicyError`, :func:`compile_policy` and
   :func:`load_policy` from :mod:`athenaeum.access.policy`: the parsed and
   validated ``access:`` block.
@@ -100,12 +103,18 @@ if TYPE_CHECKING:
     )
     from athenaeum.access.audit import (
         AuditRefused,
+        AuditUnsealed,
         AuditUnwritable,
         ChainBroken,
         ChainVerification,
+        LogStatus,
+        Reseal,
         append_decision,
         export_head,
         log_decision,
+        log_status,
+        reseal_chain,
+        run_log_report,
         should_log,
         verify_chain,
     )
@@ -191,6 +200,7 @@ __all__ = [
     "SUPPORTED_REGISTRY_VERSION",
     "AsserterKind",
     "AuditRefused",
+    "AuditUnsealed",
     "AuditUnwritable",
     "Authorship",
     "Channel",
@@ -220,6 +230,11 @@ __all__ = [
     "load_writer_registry",
     "parse_principals",
     "parse_writer_registry",
+    "LogStatus",
+    "Reseal",
+    "log_status",
+    "reseal_chain",
+    "run_log_report",
     "append_decision",
     "export_head",
     "log_decision",
@@ -273,6 +288,12 @@ _PROVIDER_NAMES = frozenset(
 
 _AUDIT_NAMES = frozenset(
     {
+        "AuditUnsealed",
+        "LogStatus",
+        "Reseal",
+        "log_status",
+        "reseal_chain",
+        "run_log_report",
         "AuditRefused",
         "AuditUnwritable",
         "ChainBroken",

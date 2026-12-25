@@ -140,6 +140,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `storage.location_of(store, folder, namespace)` names the location of an open store that a folder stands for: `DEFAULT_ADAPTER_NAME` for the store's `wiki/` (`raw/`) folder, or a surface's name for that surface's root under `"wiki"` (a surface holds pages only, so it is never a raw location) (athenaeum#3919). The folder is compared by identity and only the given store is searched; any other folder raises `TypeError`. Commands use it to turn a `--wiki-root` into a location of the store they opened.
 - `storage.find_undo_for_path(store, path)` lists the undo entries of a file named by its path, and `storage.put_undo_for_path(..., refuse_outside=True)` raises `ValueError` for a path no namespace of the store owns instead of copying it by path (athenaeum#3919).
 - `athenaeum.storage.owns_path(store, path)` answers whether a store has a place for an operator-named path, and `storage.place_file` takes `store=` to write through a store the caller opened (athenaeum#3919).
+- `athenaeum access log reseal` (dry run unless `--apply`) seals decision-log rows recorded after the head record and records that it did. `verify` exits 3 for an intact but unsealed chain, `athenaeum doctor` reports the log, and the run summary carries an `access-log` entry (athenaeum#4160).
 
 ### Fixed
 
@@ -149,6 +150,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The push guard no longer refuses a push because an unpushed commit only deletes a held path; a deletion sends no content to the remote, so a retired raw file that is back on disk unscreened no longer blocks every later push. A commit that adds or changes a held path is still refused, even when a later commit deletes it (athenaeum#4134).
 - `storage.facade_for` no longer raises `TypeError` for a configuration whose mapping keys mix types (YAML reads keys such as `yes` or `1` as non-strings); its retained-store fingerprint now keeps such keys apart from their string spellings (athenaeum#3919).
 - The librarian's wiki-page dedup pass now has its own time limit, `librarian.wiki_dedup_runtime_share` (default `0.25` of `max_runtime`, counted from the start of that pass), so a large dedup backlog can no longer use the whole run and leave the entity and auto-memory phases skipped every night; the run summary reports `reason=phase-limit` for wiki-dedup when this limit stopped it, and `reason=deadline` only when the run deadline did (athenaeum#4135).
+- The access decision log keeps recording when its head record is two or more rows behind, instead of refusing every append for good. Allow and deny are unchanged: a multi-user install still denies until the log is re-sealed (athenaeum#4160).
 
 ## [0.36.0] - 2026-12-19
 

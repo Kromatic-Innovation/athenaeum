@@ -154,7 +154,8 @@ own stopped-at-ceiling code (`src/athenaeum/_cmd_subject_population.py`, see
 return the literal value `3` for a meaning that has nothing to do with
 `EXIT_LIBRARIAN_REFUSAL` and shares no call path with `run()`. A caller
 keying off `rc == 3` alone, without also knowing which command it ran,
-cannot tell any of these four apart.
+cannot tell any of these four apart. `athenaeum access log verify` also exits
+`3`, for an intact but unsealed chain (athenaeum#4160).
 
 Within `run()`'s own cascade, `3` is distinguishable from `75` (wall-clock
 deadline — already non-zero and already resumable regardless of files
