@@ -97,7 +97,7 @@ import weakref
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -115,6 +115,7 @@ from athenaeum.calibration import (
     sample_tier_decision,
 )
 from athenaeum.calibration import AUDIT_KIND as _CALIBRATION_AUDIT_KIND
+from athenaeum.calibration import REVIEW_KIND as _CALIBRATION_REVIEW_KIND
 from athenaeum.clock import now_iso
 from athenaeum.json_utils import extract_json_object
 from athenaeum.models import (
@@ -4281,6 +4282,78 @@ def record_attribution_audit_review(
     return AttributionAuditReviewOutcome(review=review, placement=placement)
 
 
+def review_sampled_audit(
+    store: storage.StorageFacade,
+    config: dict[str, Any] | None,
+    *,
+    audit_id: str,
+    human_verdict: str,
+    note: str = "",
+    location: str | None = None,
+) -> tuple[dict[str, Any], str]:
+    """Record a review of any sampled audit item, re-filing where the tier needs it.
+
+    The one call for ``decisions answer`` and ``calibration review``: an overturn
+    in the attribution tier also re-files the contact value
+    (athenaeum#4044). Returns ``(review record, follow-up)``; *follow-up* is
+    empty unless the value was not re-filed, and then says what to run. The
+    review is recorded either way. Raises :class:`ValueError` as
+    :func:`athenaeum.calibration.record_audit_review` does.
+    """
+    audit = next(
+        (
+            r
+            for r in read_calibration_ledger(store, location=location)
+            if r.get("kind") == _CALIBRATION_AUDIT_KIND and str(r.get("id")) == audit_id
+        ),
+        None,
+    )
+
+    def _record() -> dict[str, Any]:
+        return record_audit_review(
+            store,
+            location=location,
+            audit_id=audit_id,
+            human_verdict=human_verdict,
+            note=note,
+        )
+
+    if (
+        audit is None
+        or audit.get("tier") != ATTRIBUTION_TIER_NAME
+        or human_verdict == audit.get("verdict")
+    ):
+        return _record(), ""
+    recovery = (
+        f"Re-file it with `athenaeum attribution place {audit.get('proposal_id')} "
+        "--as own|other:<uid>|alias:<relation>|merge:<uid>`."
+    )
+    try:
+        context = replace(build_attribution_context(store, config), location=location)
+    except Exception as exc:  # the review must still be recorded
+        return _record(), (
+            f"the value was not re-filed ({type(exc).__name__}: {exc}). {recovery}"
+        )
+    try:
+        outcome = record_attribution_audit_review(
+            context, audit_id=audit_id, human_verdict=human_verdict, note=note
+        )
+    except AttributionAuditReviewError as exc:
+        # The re-file failed after the ledger write.
+        written = next(
+            r
+            for r in read_calibration_ledger(store, location=location)
+            if r.get("kind") == _CALIBRATION_REVIEW_KIND and str(r.get("id")) == audit_id
+        )
+        return written, str(exc)
+    placement = outcome.placement
+    if placement is not None and placement.outcome == pii.PLACEMENT_SKIPPED:
+        return outcome.review, (
+            f"the value was not re-filed ({placement.detail}). {recovery}"
+        )
+    return outcome.review, ""
+
+
 # ---------------------------------------------------------------------------
 # Observe-mode pipeline hook (design §9.1, §9.2)
 # ---------------------------------------------------------------------------
@@ -4575,6 +4648,7 @@ __all__ += [
     "AttributionAuditReviewError",
     "AttributionAuditReviewOutcome",
     "record_attribution_audit_review",
+    "review_sampled_audit",
     "ShadowEscalationSummary",
     "escalate_shadow_suspects",
     "escalate_enforced_suspects",

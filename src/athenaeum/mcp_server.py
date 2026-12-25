@@ -6429,7 +6429,8 @@ def create_server(
             human_verdict: The human's verdict. Equal to the tier's original
                 verdict = confirm (the original decision is left untouched);
                 different = overturn (recorded as a calibration signal only —
-                no merge is executed or unwound).
+                no merge is executed or unwound). An overturn in the
+                attribution tier also re-files the contact value.
             note: Optional free-text note on the review.
             apply: ``"immediate"`` (default) applies THIS
                 answer file only, synchronously, right after its record is

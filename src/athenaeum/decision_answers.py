@@ -2006,12 +2006,14 @@ def _apply_audit_answer(
     answer: DecisionAnswer,
     *,
     location: str | None = None,
+    config: dict | None = None,
 ) -> DecisionAnswerOutcome:
-    from athenaeum.calibration import record_audit_review
+    from athenaeum.pii_attribution import review_sampled_audit
 
     try:
-        record_audit_review(
+        _review, follow_up = review_sampled_audit(
             store,
+            config,
             location=location,
             audit_id=answer.decision_id,
             human_verdict=answer.verdict,
@@ -2028,13 +2030,15 @@ def _apply_audit_answer(
             error_code=error_code,
             message=msg,
         )
+    if follow_up:
+        log.warning("audit %s: %s", answer.decision_id, follow_up)
     return DecisionAnswerOutcome(
         path=answer.path,
         decision_id=answer.decision_id,
         decision_type=answer.decision_type,
         applied=True,
         error_code=None,
-        message="audit item review recorded",
+        message="; ".join(filter(None, ["audit item review recorded", follow_up])),
     )
 
 
@@ -4123,7 +4127,7 @@ def _apply_loaded_answer(
             pending_merges_path, store, answer, config=config, lock=lock, location=location
         )
     elif answer.decision_type == "audit":
-        outcome = _apply_audit_answer(store, answer, location=location)
+        outcome = _apply_audit_answer(store, answer, location=location, config=config)
     elif answer.decision_type == "coordinate":
         outcome = _apply_coordinate_answer(
             store,

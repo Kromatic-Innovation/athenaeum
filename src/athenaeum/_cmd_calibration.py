@@ -40,11 +40,11 @@ from typing import TYPE_CHECKING
 from athenaeum import storage
 from athenaeum._cli_shared import _resolve_wiki_root, add_path_json_args
 from athenaeum.calibration import (
+    ATTRIBUTION_TIER_NAME,
     DEFAULT_ACCEPTANCE_TIER,
     calibration_summary,
     list_pending_audit,
     record_audit_not_applicable,
-    record_audit_review,
 )
 from athenaeum.config import (
     resolve_reasoning_tier_any_screen_enabled,
@@ -373,8 +373,11 @@ def cmd_calibration(args: argparse.Namespace) -> int:
     # the ledger append runs under an open store
     review_store = facade_for(wiki_root.parent, config)
     try:
-        record = record_audit_review(
+        from athenaeum.pii_attribution import review_sampled_audit
+
+        record, follow_up = review_sampled_audit(
             review_store,
+            config,
             audit_id=args.id,
             human_verdict=args.verdict,
             note=getattr(args, "note", "") or "",
@@ -382,6 +385,8 @@ def cmd_calibration(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    if follow_up:
+        print(f"warning: {follow_up}", file=sys.stderr)
     if args.json:
         sys.stdout.write(json.dumps(record) + "\n")
     else:
@@ -391,7 +396,7 @@ def cmd_calibration(args: argparse.Namespace) -> int:
             f"(tier {record['tier']}: {record['original_verdict']!r} "
             f"-> human {record['human_verdict']!r})"
         )
-        if record.get("overturned_applied"):
+        if record.get("overturned_applied") and record["tier"] != ATTRIBUTION_TIER_NAME:
             line += (
                 " *** THIS MERGE WAS ALREADY AUTO-APPLIED (live in the wiki) "
                 "— automated unwinding is out of scope; a human must "
