@@ -8663,7 +8663,7 @@ def _run_raw_screen_phase(ctx: RunContext) -> None:
     if ctx.dry_run:
         return
     raw_screening.register_raw_root(_knowledge_store(ctx), _raw_res(ctx))
-    raw_screening.install_raw_hold(config, _knowledge_arg(ctx))
+    raw_screening.install_raw_hold(config, _knowledge_store(ctx))
     if not raw_screening.rules_configured(config):
         return
     raw_screening.emit_hold_messages(config, _knowledge_store(ctx))

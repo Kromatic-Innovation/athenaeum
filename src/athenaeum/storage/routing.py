@@ -386,6 +386,13 @@ class StoreBuildSpec:
     surface_history: Mapping[str, str]
     write_gate: Callable[[str], str | None]
 
+    def directory(self) -> Path:
+        """The knowledge root of the store being built (athenaeum#3919).
+
+        So the steps that run while it is built can be handed the spec, not a path.
+        """
+        return self.knowledge_root
+
 
 StoreFactory = Callable[[StoreBuildSpec], Store]
 
@@ -2106,7 +2113,7 @@ def open_store(
     # athenaeum#3178: with a routing or discard rule configured and
     # librarian.hold_unscreened_raw on, whole-directory commits leave unscreened
     # raw files out. Resolved by name at call time (raw_screening imports this module).
-    importlib.import_module("athenaeum.raw_screening").install_raw_hold(config, knowledge_root)
+    importlib.import_module("athenaeum.raw_screening").install_raw_hold(config, spec)
     return store
 
 

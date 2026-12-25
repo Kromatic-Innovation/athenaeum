@@ -44,9 +44,6 @@ mcp_server,remember_write,resolve_store_arg,4
 raise_acceptance,_pages_at_uid,param:store,1
 raise_acceptance,_pages_at_uid,resolve_store_arg,1
 raise_retract,_remove,as_store,1
-raw_screening,install_raw_hold,param:store,1
-raw_screening,install_raw_hold,resolve_store_arg,1
-raw_screening,make_raw_hold.hold,as_store,1
 tiers,_pending_wiki,resolve_store_arg,1
 tiers,_reresolve_open_questions_impl,as_store,1
 tiers,tier4_escalate,as_store,1

@@ -218,9 +218,12 @@ def _ledger_object(
 ) -> tuple[local.Area, str]:
     """The ``raw_screened`` area and the object name of the store's ledger."""
     knowledge_dir = store.directory()
-    key = hashlib.sha256(
-        str(local.probe(Path(knowledge_dir)).resolved).encode("utf-8")
-    ).hexdigest()[:16]
+    return _ledger_object_of(local.probe(Path(knowledge_dir)).resolved, cache_dir)
+
+
+def _ledger_object_of(resolved: Path, cache_dir: Path | None) -> tuple[local.Area, str]:
+    """:func:`_ledger_object` for the knowledge root that resolves to *resolved*."""
+    key = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
     return local.area("raw_screened", cache_dir=resolve_cache_dir(cache_dir)), f"{key}.json"
 
 
@@ -237,9 +240,13 @@ def _load_ledger(
     store: storage.StorageFacade,
     cache_dir: Path | None = None,
 ) -> dict[str, dict[str, str]]:
-    area, name = _ledger_object(store, cache_dir)
+    return _read_ledger(_ledger_object(store, cache_dir))
+
+
+def _read_ledger(ledger: tuple[local.Area, str]) -> dict[str, dict[str, str]]:
+    """The entries of the ledger object *ledger*; empty when it cannot be read."""
     try:
-        raw = _read_ledger_bytes(area, name)
+        raw = _read_ledger_bytes(*ledger)
     except (OSError, local.LocalRefusal):
         return {}
     return _parse_ledger(raw)
@@ -367,10 +374,12 @@ def _prefixes(
 ) -> list[str]:
     """Repository-relative raw roots: ``raw`` and any registered extra one."""
     knowledge_dir = store.directory()
-    return [
-        RAW_DIRNAME,
-        *sorted(_EXTRA_RAW_ROOTS.get(local.probe(Path(knowledge_dir)).resolved, ())),
-    ]
+    return _prefixes_of(local.probe(Path(knowledge_dir)).resolved)
+
+
+def _prefixes_of(resolved: Path) -> list[str]:
+    """:func:`_prefixes` for the knowledge root that resolves to *resolved*."""
+    return [RAW_DIRNAME, *sorted(_EXTRA_RAW_ROOTS.get(resolved, ()))]
 
 
 def _in_scope(rel: str, excluded: frozenset[str], prefixes: list[str]) -> bool:
@@ -706,7 +715,7 @@ def mark_processed(
 
 
 def make_raw_hold(
-    store: storage.StorageFacade,
+    store: "storage.StorageFacade | storage.StoreBuildSpec",
     config: dict[str, Any] | None,
 ) -> RawHold:
     """The hold :mod:`athenaeum.storage.filestore` consults before a whole-directory commit.
@@ -719,17 +728,17 @@ def make_raw_hold(
     excluded = _out_of_scope_sources(config)
 
     def hold(repo: Path, rel_paths: list[str]) -> list[str]:
-        # Resolved again per call: the hold is registered with the storage layer and
-        # outlives the store it was built for (athenaeum#3919).
-        held_store = storage.as_store(knowledge_dir)
-        ledger = _load_ledger(held_store)
+        # The hold is registered with the storage layer and outlives the store it was
+        # built for, so it keeps the folder, not the store (athenaeum#3919).
+        resolved = local.probe(Path(knowledge_dir)).resolved
+        ledger = _read_ledger(_ledger_object_of(resolved, None))
         # *repo* is the place this hold is registered for (the git backend looks a hold
         # up by directory identity), so it is this store's directory: read it through
         # the store's folder rather than the path the backend handed in (athenaeum#3919).
         view = dir_view(knowledge_dir)
         held: list[str] = []
         for rel in rel_paths:
-            if not _in_scope(rel, excluded, _prefixes(held_store)):
+            if not _in_scope(rel, excluded, _prefixes_of(resolved)):
                 continue
             here = local.probe(Path(repo) / rel)
             if here.is_symlink or not here.is_file:
@@ -878,19 +887,17 @@ def emit_hold_messages(
 
 def install_raw_hold(
     config: dict[str, Any] | None,
-    store: storage.StoreArg,
+    store: "storage.StorageFacade | storage.StoreBuildSpec",
 ) -> None:
-    """Register the hold with the store when it is active, clear it when it is not.
+    """Register the hold for *store*'s knowledge root when it is active, clear it when not.
 
-    *store* is the store, or the knowledge root's path: ``storage/routing.py`` calls this
-    while it builds the store, before any store is registered for the root.
+    *store* is the store, or the spec of the one :func:`athenaeum.storage.open_store`
+    is building, which is called before there is a store.
 
     A ``config`` of ``None`` leaves whatever is registered alone: a caller with no
     configuration to hand must not undo a hold the run installed.
     """
-    res = storage.resolve_store_arg(store, "knowledge_root")
-    knowledge_dir = res.store.directory()
     if config is None:
         return
-    hold = make_raw_hold(res.store, config) if hold_active(config) else None
-    set_raw_hold(knowledge_dir, hold)
+    hold = make_raw_hold(store, config) if hold_active(config) else None
+    set_raw_hold(store.directory(), hold)
