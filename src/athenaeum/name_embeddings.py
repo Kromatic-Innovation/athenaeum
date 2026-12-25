@@ -16,7 +16,9 @@ any failure to read or write it means the text is embedded, never a failed check
 Filling the cache for a large type can take longer than a run has left, so the fill
 stops at the deadlines set with :meth:`NameVectorCache.stop_at`, raising
 :class:`NameCheckStopped`: an unfinished comparison has no result, and must never
-be read as "no duplicate". What was embedded stays cached for the next run.
+be read as "no duplicate". What was embedded stays cached for the next run. The
+per-file limit only cuts a fill whose progress is being stored: without a store,
+a cut file would start over every run and never be decided.
 
 Layering: L3, beside :mod:`athenaeum.search`.
 """
@@ -60,6 +62,9 @@ _BATCH = 64
 #: Seconds between two progress lines of a long fill (at least one a minute).
 _HEARTBEAT_SECONDS = 30.0
 
+#: Seconds before a stored cache that was locked is tried once more.
+_RETRY_SECONDS = 60.0
+
 #: Keys per ``IN (...)`` lookup, under SQLite's bound-parameter limit.
 _LOOKUP = 500
 
@@ -69,11 +74,25 @@ EmbedFn = Callable[["list[str]"], "Sequence[Sequence[float]] | None"]
 class NameCheckStopped(Exception):
     """A deadline arrived before every name was embedded, so the check has no result.
 
-    ``bound`` is ``"run"`` (the run deadline) or ``"file"`` (the per-file time limit).
+    ``bound`` is ``"run"`` (the run or entity-phase deadline) or ``"file"`` (the
+    per-file time limit). ``stored`` counts the names of this fill, out of
+    ``total``, written to the store; ``unavailable`` says why the store is not
+    being used, or is ``None``.
     """
 
-    def __init__(self, bound: str, done: int, total: int) -> None:
+    def __init__(
+        self,
+        bound: str,
+        done: int,
+        total: int,
+        *,
+        stored: int = 0,
+        unavailable: str | None = None,
+    ) -> None:
         self.bound = bound
+        self.stored = stored
+        self.total = total
+        self.unavailable = unavailable
         super().__init__(
             f"name check stopped at the {bound} deadline with {done} of {total} names embedded"
         )
@@ -126,6 +145,11 @@ class NameVectorCache:
         self._memory: dict[Any, dict[str, array[float]]] = {}
         self._started = int(time.time())
         self._off = False
+        #: Why the stored layer is not being used, or ``None``.
+        self.unavailable: str | None = None
+        self._retry_at: float | None = None
+        self._retried = False
+        self._warned = False
         self._run_deadline: float | None = None
         self._file_deadline: float | None = None
         self._purged: set[str] = set()
@@ -134,19 +158,13 @@ class NameVectorCache:
         """Set the :func:`time.monotonic` instants at which a fill stops.
 
         *run* stops any embedding. *file*, the current file's limit, stops only a
-        fill of more than the new name itself: with the page names cached the
-        check costs next to nothing, and the file's own limit is enforced where
-        it writes.
+        fill that has stored at least one batch and can go on storing, so every
+        attempt at a file makes lasting progress. It does not stop a fill that
+        began after the limit had passed: that file takes the normal over-budget
+        path where it writes.
         """
         self._run_deadline = run
         self._file_deadline = file
-
-    def _check_deadlines(self, wanted: int, done: int) -> None:
-        now = time.monotonic()
-        if self._run_deadline is not None and now >= self._run_deadline:
-            raise NameCheckStopped("run", done, wanted)
-        if wanted > 1 and self._file_deadline is not None and now >= self._file_deadline:
-            raise NameCheckStopped("file", done, wanted)
 
     def embedder(self, embed: EmbedFn) -> EmbedFn:
         """*embed*, answering from the cache for every text it has seen.
@@ -187,8 +205,25 @@ class NameVectorCache:
             known.update(self._load(ident, wanted))
             wanted = [t for t in wanted if t not in known]
         reported = time.monotonic()
+        file_deadline = self._file_deadline
+        if file_deadline is not None and reported >= file_deadline:
+            file_deadline = None
+        stored = 0
         for start in range(0, len(wanted), _BATCH):
-            self._check_deadlines(len(wanted), start)
+            now = time.monotonic()
+            bound = None
+            if self._run_deadline is not None and now >= self._run_deadline:
+                bound = "run"
+            elif stored and not self._off and file_deadline is not None and now >= file_deadline:
+                bound = "file"
+            if bound is not None:
+                raise NameCheckStopped(
+                    bound,
+                    start,
+                    len(wanted),
+                    stored=stored,
+                    unavailable=self.unavailable if self._off else None,
+                )
             if time.monotonic() - reported >= _HEARTBEAT_SECONDS:
                 reported = time.monotonic()
                 log.info(
@@ -204,6 +239,8 @@ class NameVectorCache:
             known.update(fresh)
             if ident is not None:
                 self._save(ident, fresh)
+                if not self._off:
+                    stored += len(fresh)
         return True
 
     def _identity(self, embed: EmbedFn) -> str | None:
@@ -222,10 +259,14 @@ class NameVectorCache:
 
         After any other failure the stored layer is left alone for the rest of the
         run: a file another process holds costs one busy timeout, not one per name.
+        A locked file is the exception: it is tried once more, a minute later.
         """
         assert self._connect is not None
         if self._off:
-            return
+            if self._retry_at is None or time.monotonic() < self._retry_at:
+                return
+            self._off = False
+            self._retry_at = None
         for attempt in (1, 2):
             try:
                 with closing(self._connect()) as conn, conn:
@@ -238,6 +279,7 @@ class NameVectorCache:
                     if tuple(c[1] for c in columns) != _COLUMNS:
                         raise sqlite3.DatabaseError("name_vec has other columns")
                     work(conn)
+                self.unavailable = None
                 return
             except Exception as exc:  # noqa: BLE001 - a cache never fails a check
                 damaged = isinstance(exc, sqlite3.DatabaseError) and not isinstance(
@@ -250,10 +292,16 @@ class NameVectorCache:
                     except OSError:
                         pass
                 self._off = True
-                log.warning(
-                    "name embedding cache unavailable (%s); not using it for the rest of this run",
-                    exc,
+                self.unavailable = f"{type(exc).__name__}: {exc}"
+                locked = isinstance(exc, sqlite3.OperationalError) and (
+                    "locked" in str(exc) or "busy" in str(exc)
                 )
+                if locked and not self._retried:
+                    self._retried = True
+                    self._retry_at = time.monotonic() + _RETRY_SECONDS
+                if not self._warned:
+                    self._warned = True
+                    log.warning("name embedding cache unavailable (%s); not using it for now", exc)
                 return
 
     def _load(self, ident: str, texts: list[str]) -> "dict[str, array[float]]":
@@ -285,6 +333,7 @@ class NameVectorCache:
             now = int(time.time())
             if ident not in self._purged:
                 conn.execute("DELETE FROM name_vec WHERE embedder != ?", (ident,))
+                self._purged.add(ident)
             conn.executemany(
                 "INSERT OR REPLACE INTO name_vec VALUES (?, ?, ?, ?, ?)",
                 [(_key(ident, t), ident, now, len(v), v.tobytes()) for t, v in vectors.items()],
@@ -298,4 +347,3 @@ class NameVectorCache:
                 )
 
         self._with_db(work)
-        self._purged.add(ident)

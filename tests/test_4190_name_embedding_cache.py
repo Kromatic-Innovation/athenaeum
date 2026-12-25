@@ -32,7 +32,7 @@ from athenaeum.entity_resolution import (
     _near_threshold,
     resolve_same_subject,
 )
-from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, run
+from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, EXIT_LIBRARIAN_REFUSAL, run
 from athenaeum.models import ClassifiedEntity
 from athenaeum.name_embeddings import KIND, NameCheckStopped, NameVectorCache
 from athenaeum.request_context import RequestContext
@@ -623,12 +623,14 @@ def test_a_compile_run_cut_in_the_fill_writes_nothing_and_the_next_one_decides(
 
     before = pages()
     cut = compile_once(max_runtime=150) if bound == "run" else compile_once()
-    assert cut == (EXIT_GRACEFUL_PARTIAL if bound == "run" else 0)
+    assert cut == EXIT_GRACEFUL_PARTIAL
     assert decided == []
-    assert slow.batches == 2
+    # "run": the entity phase's own deadline falls before the run's, inside batch 1.
+    batches = 1 if bound == "run" else 2
+    assert slow.batches == batches
     assert pages() == before
     assert raw.exists()
-    assert _rows(tmp_path / "cache") == 128
+    assert _rows(tmp_path / "cache") == 64 * batches
 
     monkeypatch.setattr(
         "athenaeum.librarian.effective_raw_file_runtime_limit", lambda *_a, **_k: 100_000.0
@@ -638,6 +640,223 @@ def test_a_compile_run_cut_in_the_fill_writes_nothing_and_the_next_one_decides(
     assert decided == ["Match uid00199"]
     assert slow.seen["existing person 0"] == 0
     assert slow.seen["existing person 199"] == 1
+
+
+def _cold_tick_setup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    *,
+    pages: int,
+    files: int = 1,
+    file_limit: float = 150.0,
+    classify_seconds: float = 0.0,
+) -> tuple[Path, SlowEmbedder, list[Path]]:
+    """A cold cache over *pages* names, 100 s a batch, one new name per raw file."""
+    existing = [f"Existing Person {i}" for i in range(pages)]
+    slow = SlowEmbedder(clock, 100, same={"delta person": f"existing person {pages - 1}"})
+    monkeypatch.setattr(search, "_EF", slow)
+    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(
+        "athenaeum.librarian.effective_raw_file_runtime_limit", lambda *_a, **_k: file_limit
+    )
+
+    def classify(*_args: Any, **_kwargs: Any) -> list[ClassifiedEntity]:
+        clock.now += classify_seconds
+        return [
+            ClassifiedEntity(
+                name="Delta Person",
+                entity_type="person",
+                tags=[],
+                access="internal",
+                is_new=True,
+                existing_uid=None,
+                observations="Met.",
+            )
+        ]
+
+    monkeypatch.setattr("athenaeum.librarian.tier2_classify", classify)
+    root = _knowledge(tmp_path, existing)
+    raws = [root / "raw" / "sessions" / f"2024041{n}T120000Z-aabbccd{n}.md" for n in range(files)]
+    for raw in raws:
+        raw.write_text("Met Delta Person.\n")
+    return root, slow, raws
+
+
+def _decide_only(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Stop each file once its name is decided, recording the decision."""
+    decided: list[str] = []
+    real_resolve = resolve_same_subject
+
+    class Decided(Exception):
+        pass
+
+    def resolve(*args: Any, **kwargs: Any) -> Any:
+        result = real_resolve(*args, **{**kwargs, "confirm": lambda _c, top: Match(top[0][0].uid)})
+        decided.append(type(result).__name__ + " " + getattr(result, "uid", ""))
+        raise Decided
+
+    monkeypatch.setattr("athenaeum.tiers.resolve_same_subject", resolve)
+    return decided
+
+
+def _compile(root: Path, **kwargs: Any) -> int:
+    kstore = storage.open_facade(storage.load_config(root), root)
+    with storage.acting_as(RequestContext.system("cli")):
+        return run(raw_store=kstore, wiki_store=kstore, store=kstore, **kwargs)
+
+
+def _break_cache(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    real_sqlite = local.sqlite
+
+    def opened(name: str, **kwargs: Any) -> Any:
+        if name != KIND:
+            return real_sqlite(name, **kwargs)
+        if mode == "locked":
+            raise sqlite3.OperationalError("database is locked")
+        if mode == "read-only":
+            raise PermissionError(13, "Permission denied")
+        conn = real_sqlite(name, **kwargs)
+        if mode == "full":
+            conn.execute("PRAGMA max_page_count=3")
+        return conn
+
+    monkeypatch.setattr(local, "sqlite", opened)
+
+
+@pytest.mark.parametrize("files", [1, 3])
+@pytest.mark.parametrize("mode", ["writable", "locked", "read-only", "full"])
+def test_a_cold_cache_is_decided_within_a_few_ticks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, mode: str, files: int
+) -> None:
+    """athenaeum#4190: whatever the cache can keep, the same file is not deferred for ever.
+
+    The file limit fits two batches of 600 names. A store keeps them for the next
+    tick; without one the limit does not cut the fill.
+    """
+    root, slow, _raws = _cold_tick_setup(tmp_path, monkeypatch, clock, pages=600, files=files)
+    decided = _decide_only(monkeypatch)
+    _break_cache(monkeypatch, mode)
+    ticks = 0
+    while not decided and ticks < 6:
+        _compile(root)
+        ticks += 1
+    assert decided and decided[0] == "Match uid00599"
+    assert ticks == 1 if mode != "writable" else ticks <= 5
+
+
+@pytest.mark.parametrize(
+    ("max_runtime", "exit_code"),
+    [(90, EXIT_GRACEFUL_PARTIAL), (150, EXIT_LIBRARIAN_REFUSAL)],
+    ids=["run-deadline", "entity-deadline"],
+)
+def test_a_run_cut_with_an_unwritable_cache_is_counted_and_said(
+    max_runtime: int,
+    exit_code: int,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root, _slow, raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=600, file_limit=100_000.0
+    )
+    decided = _decide_only(monkeypatch)
+    _break_cache(monkeypatch, "read-only")
+    caplog.set_level(logging.INFO, logger="athenaeum")
+    stats: dict[str, Any] = {}
+
+    assert _compile(root, max_runtime=max_runtime, out_run_stats=stats) == exit_code
+    assert decided == []
+    assert raws[0].exists()
+    assert len(stats["deferred_refs"]) == 1
+    assert "name_cache=unavailable:PermissionError" in caplog.text
+    assert "files=0" in caplog.text
+    (ledger,) = (root / "wiki").glob("_*stuck*")
+    assert "name-check" in ledger.read_text()
+    assert "cache unavailable" in ledger.read_text()
+
+
+def test_a_cut_after_names_were_stored_is_not_counted_as_stuck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    """The store takes one batch and then fails: that run still made progress."""
+    root, _slow, _raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=600, file_limit=100_000.0
+    )
+    decided = _decide_only(monkeypatch)
+    real_sqlite = local.sqlite
+    opens: list[str] = []
+
+    def opened(name: str, **kwargs: Any) -> Any:
+        if name == KIND:
+            opens.append(name)
+            # The lookup and the first batch's save work; the disk then fails.
+            if len(opens) > 2:
+                raise PermissionError(13, "Permission denied")
+        return real_sqlite(name, **kwargs)
+
+    monkeypatch.setattr(local, "sqlite", opened)
+
+    assert _compile(root, max_runtime=400) == EXIT_GRACEFUL_PARTIAL
+    assert decided == []
+    assert _slow.batches > 1
+    assert _rows(tmp_path / "cache") == 64
+    assert not list((root / "wiki").glob("_*stuck*"))
+
+
+@pytest.mark.parametrize("pages", [40, 200])
+def test_a_file_over_its_limit_before_the_check_takes_the_over_budget_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+    pages: int,
+) -> None:
+    root, slow, raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=pages, classify_seconds=1_000
+    )
+    monkeypatch.setattr("anthropic.Anthropic", lambda *_a, **_k: _client("# Page\n\nBody."))
+    real_resolve = resolve_same_subject
+    monkeypatch.setattr(
+        "athenaeum.tiers.resolve_same_subject",
+        lambda *a, **k: real_resolve(*a, **{**k, "confirm": lambda _c, _top: NoMatch()}),
+    )
+    caplog.set_level(logging.WARNING, logger="athenaeum")
+
+    _compile(root, max_runtime=100_000)
+
+    assert sum(slow.seen.values()) == pages + 1
+    assert "over-bound" in caplog.text
+    ledger = root / "wiki" / "_quarantine_candidates.json"
+    assert raws[0].name in ledger.read_text()
+
+
+def test_a_locked_cache_is_tried_once_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    real_sqlite = local.sqlite
+    opens: list[bool] = []
+    held = [True]
+
+    def opened() -> Any:
+        opens.append(held[0])
+        if held[0]:
+            raise sqlite3.OperationalError("database is locked")
+        return real_sqlite(KIND, cache_dir=tmp_path, busy_timeout_ms=200)
+
+    cache = NameVectorCache(connect=opened, embedder_id="stub-1")
+    embed = cache.embedder(Embedder())
+    embed(["a"])
+    held[0] = False
+    embed(["b"])
+    assert len(opens) == 1
+    clock.now += 61
+    embed(["c"])
+    assert cache.unavailable is None
+    assert _rows(tmp_path) == 1
 
 
 def test_a_compile_run_keeps_name_vectors_for_the_next_run(

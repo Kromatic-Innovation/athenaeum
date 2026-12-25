@@ -7106,6 +7106,12 @@ class RunContext:
     total_misrouted_prevented: int = 0
     failed_files: list[str] = field(default_factory=list)
     deferred_refs: list[str] = field(default_factory=list)
+    # athenaeum#4190: of ``deferred_refs``, the files a create-name check time
+    # limit cut; the (stored, total) names of the last cut fill that kept
+    # progress; why the name embedding cache could not be used.
+    name_cut_refs: list[str] = field(default_factory=list)
+    name_fill_progress: tuple[int, int] | None = None
+    name_cache_unavailable: str | None = None
     # Issue athenaeum#1144: refs whose Batch API submission was still running when
     # the run's wall-clock deadline arrived. Batch transport only. Distinct
     # from BOTH neighbours above: ``failed_files`` means "retry from scratch",
@@ -11331,6 +11337,17 @@ def _in_flight_handles(ctx: "RunContext") -> dict[str, str]:
     return {"in_flight_batches": held} if held else {}
 
 
+def _name_cache_fields(ctx: "RunContext") -> dict[str, str]:
+    """The run-summary fields for a cut create-name check and an unusable cache."""
+    fields: dict[str, str] = {}
+    if ctx.name_fill_progress is not None:
+        stored, total = ctx.name_fill_progress
+        fields["names_stored"] = f"{stored}/{total}"
+    if ctx.name_cache_unavailable:
+        fields["name_cache"] = f"unavailable:{ctx.name_cache_unavailable.split(':')[0]}"
+    return fields
+
+
 def _stopped_on_a_failed_poll(ctx: "RunContext") -> bool:
     """Nothing compiled, and a batch is still out after a failed or timed-out poll."""
     return (
@@ -12162,7 +12179,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             # Issue athenaeum#220: everything from here on is
                             # deferred to the next run — record it so the
                             # manifest + summary surface it.
-                            ctx.deferred_refs = [r.ref for r in ctx.raw_files[i:]]
+                            ctx.deferred_refs += [r.ref for r in ctx.raw_files[i:]]
                             for _d in ctx.raw_files[i:]:
                                 ctx.note_outcome(_d, "deferred", "budget")
                             break
@@ -12185,7 +12202,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 i,
                                 len(ctx.raw_files) - i,
                             )
-                            ctx.deferred_refs = [r.ref for r in ctx.raw_files[i:]]
+                            ctx.deferred_refs += [r.ref for r in ctx.raw_files[i:]]
                             for _d in ctx.raw_files[i:]:
                                 ctx.note_outcome(_d, "deferred", "deadline")
                             ctx.deadline_tripped = True
@@ -12223,7 +12240,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 ),
                                 len(ctx.raw_files) - i,
                             )
-                            ctx.deferred_refs = [r.ref for r in ctx.raw_files[i:]]
+                            ctx.deferred_refs += [r.ref for r in ctx.raw_files[i:]]
                             for _d in ctx.raw_files[i:]:
                                 ctx.note_outcome(_d, "deferred", "entity-share")
                             ctx.entity_budget_tripped = True
@@ -12253,7 +12270,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     "Spend ceiling reached (%s) — stopping early",
                                     _ceiling,
                                 )
-                                ctx.deferred_refs = [r.ref for r in ctx.raw_files[i:]]
+                                ctx.deferred_refs += [r.ref for r in ctx.raw_files[i:]]
                                 for _d in ctx.raw_files[i:]:
                                     ctx.note_outcome(_d, "deferred", "spend-ceiling")
                                 # Issue athenaeum#1135: distinct from the generic
@@ -12273,10 +12290,17 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # passing real bound values here is harmless either way.
                         _file_calls_before = ctx.usage.api_calls
                         _file_start = time.monotonic()
-                        # The create-name check stops at the run deadline and this
-                        # file's limit (athenaeum#4190).
+                        # The create-name check stops at the entity phase's deadline
+                        # and this file's limit (athenaeum#4190).
                         index.name_vectors.stop_at(
-                            run=ctx.run_deadline,
+                            run=min(
+                                (
+                                    d
+                                    for d in (ctx.run_deadline, ctx.entity_deadline)
+                                    if d is not None
+                                ),
+                                default=None,
+                            ),
                             file=None
                             if raw_file_max_runtime_seconds is None
                             else _file_start + raw_file_max_runtime_seconds,
@@ -12407,17 +12431,41 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             continue
                         except NameCheckStopped as exc:
                             # athenaeum#4190: the check had no result, so nothing of
-                            # this file is written and nothing counts against it.
-                            # The names embedded so far are cached; a later attempt
-                            # carries on from there.
+                            # this file is written. The names embedded so far are
+                            # cached; a later attempt carries on from there.
                             log.warning("librarian: %s; deferring %s", exc, raw.ref)
                             entity_heartbeat.tick(raw.ref)
+                            if exc.stored:
+                                ctx.name_fill_progress = (exc.stored, exc.total)
+                                log.warning(
+                                    "librarian: names stored: %d of %d", exc.stored, exc.total
+                                )
+                            if exc.unavailable and not exc.stored and not ctx.dry_run:
+                                # Nothing is kept, so the next attempt starts over:
+                                # count it, so a file that never fits surfaces.
+                                _crossed = _record_stuck_failure(
+                                    stuck_ledger,
+                                    raw,
+                                    error="NameCheckStopped",
+                                    action="name-check",
+                                    threshold=stuck_threshold,
+                                    now=ctx.now,
+                                    error_detail=f"cache unavailable: {exc.unavailable}",
+                                )
+                                if _crossed is not None:
+                                    _surface_newly_stuck(ctx, raw, _crossed)
                             if exc.bound == "run":
-                                ctx.deferred_refs = [r.ref for r in ctx.raw_files[i:]]
+                                _why = "deadline" if ctx.deadline_exceeded() else "entity-share"
+                                ctx.deferred_refs += [r.ref for r in ctx.raw_files[i:]]
                                 for _d in ctx.raw_files[i:]:
-                                    ctx.note_outcome(_d, "deferred", "deadline")
-                                ctx.deadline_tripped = True
+                                    ctx.note_outcome(_d, "deferred", _why)
+                                if _why == "deadline":
+                                    ctx.deadline_tripped = True
+                                else:
+                                    ctx.entity_budget_tripped = True
                                 break
+                            ctx.deferred_refs.append(raw.ref)
+                            ctx.name_cut_refs.append(raw.ref)
                             ctx.note_outcome(raw, "deferred", "name-check-time-limit")
                             continue
                         except TransientAPIError as exc:
@@ -12832,6 +12880,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             ni_holdout_ledger.pop(raw.ref, None)
 
                     entity_heartbeat.done()  # issue athenaeum#800
+                    ctx.name_cache_unavailable = index.name_vectors.unavailable
                     # Issue athenaeum#663: persist the updated stuck-file ledger (or remove
                     # it when empty). Durable cross-run state, committed with the
                     # run's git snapshot exactly like the deferred manifest.
@@ -12904,6 +12953,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # ordinary call-count trip in the run summary.
                         degraded_reason = "spend ceiling exhausted"
                         manifest_reason = "spend-ceiling"
+                    elif len(ctx.name_cut_refs) == len(ctx.deferred_refs):
+                        degraded_reason = "create-name check time limit"
+                        manifest_reason = "name-check"
                     else:
                         degraded_reason = "budget exhausted"
                         manifest_reason = "budget"
@@ -13224,6 +13276,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # athenaeum#4188: per batch, the runs it has been in flight
                     # and since when (``id:runs@submitted``).
                     **_in_flight_handles(ctx),
+                    # athenaeum#4190: rendered only after a cut or a cache failure.
+                    **_name_cache_fields(ctx),
                     # athenaeum#1145: files applied from a PRIOR run's batch. Rendered
                     # only when non-zero, matching the convention above.
                     **(
@@ -14282,6 +14336,9 @@ def _zero_yield_tripped(ctx: "RunContext", previous_deferred_refs: "list[str]") 
     # here rather than left to fire a false alarm every spilled night.
     if ctx.in_flight_refs:
         return False
+    # athenaeum#4190: names stored by a cut fill are progress a later run uses.
+    if ctx.name_fill_progress is not None:
+        return False
     previously_deferred = set(previous_deferred_refs)
     currently_deferred = set(ctx.deferred_refs)
     resolved_since_last_run = previously_deferred - currently_deferred
@@ -14336,6 +14393,8 @@ def _librarian_run_refusal_tripped(ctx: "RunContext") -> bool:
     return (
         ctx.entity_exit_reason in _LIBRARIAN_EARLY_STOP_REASONS
         and ctx.files_processed_count == 0
+        # athenaeum#4190: a fill cut with its progress stored is not a refusal.
+        and ctx.name_fill_progress is None
     )
 
 
@@ -15065,6 +15124,15 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             "Failed files (will retry next run): %s", ", ".join(ctx.failed_files)
         )
         return 1
+
+    # athenaeum#4190: a cut name check left files for a later run, with progress.
+    if ctx.name_fill_progress is not None:
+        log.warning(
+            "librarian: name check cut, names stored: %d of %d; exiting %d",
+            *ctx.name_fill_progress,
+            EXIT_GRACEFUL_PARTIAL,
+        )
+        return EXIT_GRACEFUL_PARTIAL
 
     # athenaeum#4188: the work is left for a later run, so this is a graceful
     # partial, not success. Failed files (above) still exit 1.
