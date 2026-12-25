@@ -364,15 +364,19 @@ def _record(
     """Ledger the ruling against the pages as they read AFTER the edits."""
     pages = [page_from_path(s.path) for s in sides if s.path is not None]
     agent = pq.answered_by_agent
-    outcome.comparator_version = AGENT_RULING_VERSION if agent else HUMAN_RULING_VERSION
+    # An answer not known to be a person's is not ledgered as one.
+    who = "agent" if agent else "unknown" if pq.answerer_unknown else "human"
+    outcome.comparator_version = (
+        HUMAN_RULING_VERSION if who == "human" else AGENT_RULING_VERSION
+    )
     ledger_outcome(
         store,
         pages[0],
         pages[1],
         outcome,
         lock=lock,
-        authority_basis=f"agent-answer:{pq.id}" if agent else f"human:{pq.id}",
-        decided_by=f"agent:{agent}" if agent else f"human:{pq.id}",
+        authority_basis=f"human:{pq.id}" if who == "human" else f"{who}-answer:{pq.id}",
+        decided_by=f"agent:{agent}" if agent else f"{who}:{pq.id}",
         location=location,
     )
 

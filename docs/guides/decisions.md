@@ -14,6 +14,23 @@ athenaeum decisions list --json      # both queues, each tagged type, oldest fir
 athenaeum decisions next             # the single oldest decision
 ```
 
+A held item is an answer that was recorded but could not be carried out. It is
+listed last with its reason and is counted as held, not pending. A fold held
+because it would drop values is listed once, as its merge proposal, which you
+can still reject.
+
+A direction question records what each page said when it was asked, and an
+answer is applied only while the pages still say it. A question that was already
+open when this was introduced is given that record at the next
+`athenaeum ingest-answers` pass, so its answer is about the pages as they read
+from that pass on, including any change made since it was queued. An answer
+given before that pass is refused.
+
+Where this is unsure it asks again. An answer given in the same second as the
+question was put again, or stamped earlier by a host whose clock is behind, is
+refused. A change of accent, bold or an HTML comment on a page counts as a
+change.
+
 To see only what is worth your attention right now, ask for the digest:
 
 ```bash

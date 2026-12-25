@@ -5749,7 +5749,9 @@ def create_server(
                 competence-routed item and is held (``held_unconfirmed``)
                 on an authority-routed one.
             answerer: ``{"id": str, "kind": "human" | "agent" | "unknown"}``
-                -- who decided. An ``agent`` answer on an authority-routed
+                -- who decided. An agent MUST pass it, with ``kind: "agent"``:
+                an answer with no answerer is recorded as a person's. An
+                ``agent`` answer on an authority-routed
                 item is refused (``agent_on_authority``).
             channel: ``{"host", "surface", "adapter", "adapter_version"}``
                 -- where the answer was given, e.g. ``{"host":

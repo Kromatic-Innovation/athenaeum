@@ -91,7 +91,12 @@ from athenaeum.fingerprint import (
     record_resolution,
 )
 from athenaeum.pagination import paginate
-from athenaeum.sidecar_blocks import FENCE_CLOSE_RE, GENERIC_FENCE_OPEN_RE, split_blocks
+from athenaeum.sidecar_blocks import (
+    FENCE_CLOSE_RE,
+    GENERIC_FENCE_OPEN_RE,
+    scan_fence_state,
+    split_blocks,
+)
 from athenaeum.storage import local
 
 log = logging.getLogger(__name__)
@@ -298,12 +303,36 @@ _ANSWERED_AT_PREFIX = "**Answered at**:"
 _ANSWERED_BY_PREFIX = "**Answered by**:"
 _PAGES_AS_ASKED_PREFIX = "**Pages as asked**:"
 _REOPENED_PREFIX = "**Reopened**:"
+# When an open question queued without its pages was first given them.
+_ASKED_FROM_PREFIX = "**Asked from**:"
 # The engine's own line, directly under ``**Answered at**:``. The digest is of
 # the answer it was written with, so a rewritten answer is not the agent's.
 _ANSWERED_BY_RE = re.compile(
     r"^\*\*Answered by\*\*: (?:agent:(?P<agent>.*)|(?P<unknown>unknown)) "
     r"\(answer (?P<digest>[0-9a-f]{12})\)$"
 )
+
+
+# A line of an answer that would end its block, or read as one of the block's own
+# lines, is stored with one more leading backslash and read back without it.
+_CUTS = r"\\*(?:---\s*$|##\s|\*\*|```)"
+_ESCAPE_RE = re.compile(rf"^(\s*)(?={_CUTS})")
+_UNESCAPE_RE = re.compile(rf"^(\s*)\\(?={_CUTS})")
+
+
+def _escaped_answer(answer: str) -> list[str]:
+    """The lines of *answer* as the pending file stores them."""
+    lines = answer.rstrip().splitlines()
+    fence_len = 0
+    for line in lines:
+        fence_len = scan_fence_state(line, fence_len, fence_open_re=GENERIC_FENCE_OPEN_RE)
+    # A closed fence is left to render; an open one would swallow what follows.
+    return [
+        line
+        if line.lstrip().startswith("```") and not fence_len
+        else _ESCAPE_RE.sub(r"\1\\", line)
+        for line in lines
+    ]
 
 
 def _answer_digest(pq: "PendingQuestion") -> str:
@@ -910,9 +939,9 @@ def _parse_block(
             in_description = False
             answered_by = _ANSWERED_BY_RE.match(stripped)
             continue
-        if stripped.startswith(_REOPENED_PREFIX):
+        if stripped.startswith((_REOPENED_PREFIX, _ASKED_FROM_PREFIX)):
             in_description = False
-            when, _, names = stripped.removeprefix(_REOPENED_PREFIX).partition(" refused:")
+            when, _, names = stripped.partition(":")[2].partition(" refused:")
             reopened_at = when.strip()
             refused_answers = tuple(n.strip() for n in names.split(",") if n.strip())
             continue
@@ -1142,7 +1171,11 @@ def _render_answer_raw_file(
     fact's OWN provenance says where it came from rather than the next
     reader having to re-guess it from content.
     """
-    body = "\n".join(pq.answer_lines).strip()
+    body = "\n".join(
+        _UNESCAPE_RE.sub(r"\1", line)
+        for line in pq.answer_lines
+        if not _WRITEBACK_STATUS_RE.match(line)
+    ).strip()
     if not body:
         body = "(no answer body provided)"
 
@@ -1446,7 +1479,7 @@ def _answer_body(pq: PendingQuestion) -> str:
     part of the user's answer.
     """
     return "\n".join(
-        line
+        _UNESCAPE_RE.sub(r"\1", line)
         for line in pq.answer_lines
         if not _MEMBER_PATHS_RE.match(line)
         and not _MEMBERS_INVOLVED_RE.match(line)
@@ -2558,6 +2591,44 @@ def _ratifies_a_field_correction(blocks: list[str], *, quiet: bool = False) -> b
     return False
 
 
+def _refresh_answer_note(
+    store: storage.StorageFacade,
+    pq: PendingQuestion,
+    iso_ts: str,
+    location: str | None = None,
+) -> bool:
+    """Bring the note written when *pq*'s answer was held up to its current text.
+
+    Returns whether a note for *pq* was found. One that already says the same is
+    left as it is.
+    """
+    answers_dir = _answers_dir_of(store, location)
+    files = storage.dir_view(answers_dir).files
+    marks = (
+        f"original_source: raw/{pq.source}\n",
+        f"entity: {pq.entity}\n",
+        f"question: {pq.question}\n",
+    )
+
+    def _said(text: str) -> str:
+        return "".join(
+            line for line in text.splitlines(True) if not line.startswith("resolved_at:")
+        )
+
+    for info in sorted(files.list(), key=lambda i: i.key.name, reverse=True):
+        if not info.key.name.endswith(".md"):
+            continue
+        path = answers_dir / info.key.name
+        old, version = _read_versioned(path)
+        if old is None or not all(mark in old for mark in marks):
+            continue
+        new = _render_answer_raw_file(pq, iso_ts)
+        if _said(new) != _said(old):
+            _write_text(path, new, expect=version)
+        return True
+    return False
+
+
 def _answers_dir_of(store: storage.StorageFacade, location: str | None = None) -> Path:
     """The ``answers/`` directory of the raw side of *store* (at *location*)."""
     return store.directory("raw", location=location) / "answers"
@@ -2614,6 +2685,35 @@ def _with_pages_as_asked(raw_block: str, value: str, *, note: str = "") -> str:
     return "\n".join([*lines[:at], *added, *lines[at:]])
 
 
+def note_refused_answer(pending_path: Path, question_id: str, name: str) -> None:
+    """Record on an open block that the answer file *name* was refused.
+
+    It is reported once: a recorded name is skipped without a report.
+    """
+    text, version = _read_versioned(pending_path)
+    if text is None:
+        return
+    for pq in parse_pending_questions(pending_path):
+        if pq.id != question_id or pq.answered or not pq.reopened_at:
+            continue
+        refused = ", ".join(sorted({*pq.refused_answers, name}))
+        lines = [
+            f"{line.partition(' refused:')[0]} refused: {refused}"
+            if line.startswith((_REOPENED_PREFIX, _ASKED_FROM_PREFIX))
+            else line
+            for line in pq.raw_block.split("\n")
+        ]
+        try:
+            _write_text(
+                pending_path,
+                text.replace(pq.raw_block.rstrip("\n"), "\n".join(lines).rstrip("\n")),
+                expect=version,
+            )
+        except storage.ConflictError:
+            pass  # changed meanwhile: it is reported again next pass
+        return
+
+
 def _asked_again(pq: PendingQuestion, pages_line: str, answer_files: list[str]) -> str:
     """*pq* as an open question again, its answer kept as superseded.
 
@@ -2631,6 +2731,7 @@ def _asked_again(pq: PendingQuestion, pages_line: str, answer_files: list[str]) 
         _ANSWERED_BY_PREFIX,
         _PAGES_AS_ASKED_PREFIX,
         _REOPENED_PREFIX,
+        _ASKED_FROM_PREFIX,
         "**Write-back**:",
     )
     kept = [line for line in lines if not line.strip().startswith(dropped)]
@@ -2948,10 +3049,22 @@ def ingest_answers(
             # athenaeum#4194: a direction question queued without its pages.
             if comparator_stamper is not None and not pq.pages_as_asked:
                 if value := comparator_stamper(pq):
-                    stamped = _with_pages_as_asked(pq.raw_block, value)
+                    # No answer given before now was about the pages recorded.
+                    when = now_iso()
+                    refused = tuple(sorted(answer_files(pq.id) if answer_files else []))
+                    asked_from = f"{_ASKED_FROM_PREFIX} {when}"
+                    if refused:
+                        asked_from += f" refused: {', '.join(refused)}"
+                    stamped = _with_pages_as_asked(pq.raw_block, value, note=asked_from)
                     held_rewrites[pq.raw_block] = stamped
                     primary_dirty = True
-                    pq = replace(pq, raw_block=stamped, pages_as_asked=value)
+                    pq = replace(
+                        pq,
+                        raw_block=stamped,
+                        pages_as_asked=value,
+                        reopened_at=when,
+                        refused_answers=refused,
+                    )
             unanswered.append(pq)
             continue
 
@@ -3089,6 +3202,9 @@ def ingest_answers(
                 if report is not None:
                     report.could_not_apply.append(f"{pq.id}: {ruling_outcome[1]}")
 
+        refreshed = existing_state == "held" and _refresh_answer_note(
+            store, pq, iso_ts, location
+        )
         if will_hold and existing_state == "held":
             # Still unresolved/unactionable, nothing changed this run: no
             # provenance rewrite, no fingerprint, no archive — leave the
@@ -3122,7 +3238,7 @@ def ingest_answers(
         # within the same second (two answers resolved in the same run).
         # Skipped when provenance was already written on an earlier run
         # (existing_state is "held" [refs now resolve] or "waived").
-        if existing_state is None:
+        if existing_state is None or (existing_state == "held" and not refreshed):
             slug = _slugify(pq.entity)
 
             # Issue athenaeum#1116 AC2: classify by PROVENANCE, never re-guess from
@@ -3354,11 +3470,9 @@ def ingest_answers(
             edited = 0
         else:
             # athenaeum#4184: looked up first, as an enacted verdict can delete one.
+            # A redirect's survivor is in the same wiki as the ref that named it.
             writes_wiki = shared.indexes_any(
-                [
-                    *_resolve_source_files(_block_source_refs(pq), source_roots),
-                    *redirects.values(),
-                ]
+                _resolve_source_files(_block_source_refs(pq), source_roots)
             )
             edited = _writeback_source(
                 pq,
@@ -3388,7 +3502,7 @@ def ingest_answers(
         # verdicts auto-apply there). No-op when the block carried no
         # fingerprint (pre-athenaeum#198 block or no recoverable passage pair).
         if pq.fingerprint:
-            verdict, _ = _parse_verdict("\n".join(pq.answer_lines))
+            verdict, _ = _parse_verdict(_answer_body(pq))
             # Issue athenaeum#199: persist per-side anchors in the verdict's ORIGINAL
             # a/b orientation so the auto-apply lane can reconcile a swapped
             # re-surfacing of the same (order-independent-fingerprinted) pair.
@@ -4112,8 +4226,7 @@ def _rewrite_block_as_answered(
         if match and not answer_inserted:
             new_lines.append(f"- [x] {match.group('question').strip()}")
             new_lines.append("")
-            for answer_line in answer.rstrip().splitlines():
-                new_lines.append(answer_line)
+            new_lines.extend(_escaped_answer(answer))
             new_lines.append("")
             new_lines.append(f"{_ANSWERED_AT_PREFIX} {stamp}")
             answer_inserted = True

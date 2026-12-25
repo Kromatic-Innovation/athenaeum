@@ -1601,8 +1601,7 @@ def collect_unframed_decisions(
         )
     decisions: list[dict] = []
     for rec in migrated:
-        listed = ("pending", "held") if include_held else ("pending",)
-        if rec.get("disposition") not in listed or rec.get("id") in hidden:
+        if rec.get("disposition") not in ("pending", "held") or rec.get("id") in hidden:
             continue
         decisions.append({**rec["item"], "store_id": PERSONAL_STORE_ID})
 
@@ -1714,7 +1713,10 @@ def collect_unframed_decisions(
     )
     if not bare_wiki_store:
         decisions += _store_decisions(store)
-    return _list_held_fold_once(decisions) if include_held else decisions
+    decisions = _list_held_fold_once(decisions)
+    if include_held:
+        return decisions
+    return [d for d in decisions if d.get("state") != STATE_HELD]
 
 
 def _store_decisions(store: storage.StorageFacade) -> list[dict]:
@@ -1739,7 +1741,7 @@ def _list_held_fold_once(decisions: list[dict]) -> list[dict]:
     """*decisions* with a fold held on dropped values listed once.
 
     Its merge proposal stays open and takes the answer, so the proposal is kept,
-    with the reason, and the held question is not listed beside it.
+    as held and with the reason, and the held question is not listed beside it.
     """
     merges = {
         frozenset(
@@ -1758,7 +1760,7 @@ def _list_held_fold_once(decisions: list[dict]) -> list[dict]:
         ):
             continue
         if merge := merges.get(frozenset(source.removeprefix("comparator:").split("+"))):
-            merge["hold_reason"] = reason
+            merge["state"], merge["hold_reason"] = STATE_HELD, reason
             listed_elsewhere.add(id(item))
     return [d for d in decisions if id(d) not in listed_elsewhere]
 

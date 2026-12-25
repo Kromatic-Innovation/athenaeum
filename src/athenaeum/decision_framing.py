@@ -1740,11 +1740,14 @@ def frame_decision(
         else template_presentation(item)
     )
     framed["contract_version"] = CONTRACT_VERSION
-    # athenaeum#4195: a held item was answered already and cannot be again.
+    # athenaeum#4195: a held item was answered already and cannot be again, except
+    # a held fold, whose merge proposal is still open.
     held = item.get("state") == STATE_HELD
     framed["state"] = STATE_HELD if held else STATE_PENDING
     framed["hold_reason"] = item.get("hold_reason")  # also on a fold's open proposal
-    framed["answerable"] = not held and answerable_as(decision_type) is not None
+    framed["answerable"] = (
+        not held or decision_type == "merge"
+    ) and answerable_as(decision_type) is not None
     framed["presentation"] = presentation
     framed["fingerprint"] = fingerprint_for(item, presentation, digest)
     framed["priority"] = priority_for(item, routing=routing, today=today)

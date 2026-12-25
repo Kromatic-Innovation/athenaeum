@@ -13,15 +13,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from athenaeum import comparator_answers, storage
+from athenaeum import comparator_answers, corrections, storage
 from athenaeum.answers import (
+    _answer_body,
+    _CorrectionPass,
     answer_predates_reopening,
+    held_reason,
     parse_pending_questions,
     resolve_by_id,
 )
-from athenaeum.comparator import CompareOutcome, page_from_path
+from athenaeum.comparator import CompareOutcome, asked_fingerprint, page_from_path
 from athenaeum.decision_answers import check_pending_conflicts, write_decision_answer
-from athenaeum.decisions import list_pending_decisions_page
+from athenaeum.decision_digest import queue_digest
+from athenaeum.decisions import list_pending_decisions, list_pending_decisions_page
+from athenaeum.storage import content_reader_for
+from athenaeum.verdicts import iter_live_entries
 from tests.test_comparator_question_answers import (
     _archive,
     _direction,
@@ -40,6 +46,7 @@ from tests.test_direction_answers_4194 import (
     _append,
     _asked_anew,
     _at,
+    _make_legacy,
     _only,
     _submit,
 )
@@ -443,11 +450,43 @@ def test_a_fold_held_on_dropped_values_is_listed_once(
     _ingest(kb, capsys)
     assert "fold_drops_values" in _only(kb).raw_block
 
-    items = list_pending_decisions_page(storage.facade_for(kb))["items"]
+    facade = storage.facade_for(kb)
+    page = list_pending_decisions_page(facade)
 
-    [item] = items
+    [item] = page["items"]
     assert item["type"] == "merge" and item["answerable"] is True
+    assert item["state"] == "held"
     assert item["hold_reason"].startswith("fold_drops_values")
+    assert "Next:" in item["hold_reason"]
+    assert (page["pending"], page["held"]) == (0, 1)
+    digest = queue_digest(facade)
+    assert (digest["held_total"], digest["pending_total"]) == (1, 0)
+    assert digest["actionable_now"] == []
+    assert list_pending_decisions(facade) == []
+
+
+@pytest.mark.parametrize(("stale", "left"), [(False, 0), (True, 1)])
+def test_a_held_folds_proposal_still_takes_a_checked_answer(
+    kb: Path, capsys: pytest.CaptureFixture[str], stale: bool, left: int
+) -> None:
+    a, b = _pair(kb)
+    _edit(a, "---\nname:", "---\nwebsite: one.example\nname:")
+    _edit(b, "---\nname:", "---\nwebsite: two.example\nname:")
+    _raise(kb, a, b, CompareOutcome(verdict="duplicate"))
+    _git(kb)
+    assert resolve_by_id(_pending(kb), _only(kb).id, "approve")["ok"]
+    _ingest(kb, capsys)
+    [item] = list_pending_decisions_page(storage.facade_for(kb))["items"]
+
+    write_decision_answer(
+        storage.facade_for(kb), decision_id=item["id"],
+        decision_type="merge",
+        verdict="reject",
+        shown_fingerprint="sha256:" + "0" * 64 if stale else "",
+    )
+    _ingest(kb, capsys)
+
+    assert len(list_pending_decisions_page(storage.facade_for(kb))["items"]) == left
 
 
 @pytest.mark.parametrize("kind", ["agent", "human"])
@@ -499,3 +538,293 @@ def test_an_agent_id_with_a_line_break_stays_on_one_line(kb: Path) -> None:
 
     pq = _only(kb)
     assert (pq.answered_by_agent, pq.answer_lines) == ("triage bot", ["A"])
+
+
+# --- paths nothing else reached ------------------------------------------------
+
+
+def test_a_direction_answer_about_a_since_retired_page_is_held(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = _direction(kb)
+    _file_answer(kb, _only(kb).id, "A")
+    _edit(b, "---\nname:", "---\nstatus: retired\nname:")
+    pages = [a.read_bytes(), b.read_bytes()]
+
+    _ingest(kb, capsys)
+
+    assert "**Write-back**: held" in _only(kb).raw_block
+    assert [a.read_bytes(), b.read_bytes()] == pages
+
+
+@pytest.mark.parametrize(("box", "reason"), [("x", "page missing"), (" ", None)])
+def test_only_an_answered_block_is_held(tmp_path: Path, box: str, reason: str | None) -> None:
+    pending = tmp_path / "_pending_questions.md"
+    pending.write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-02] Entity: "Thing" (from notes/a.md)\n'
+        f"- [{box}] Which is right?\n\n"
+        "A\n\n"
+        "**Write-back**: held \u2014 page missing\n",
+        encoding="utf-8",
+    )
+    [pq] = parse_pending_questions(pending)
+
+    assert held_reason(pq) == reason
+
+
+def test_dropping_the_shared_index_drops_its_pointer_listing(kb: Path) -> None:
+    wiki = _pending(kb).parent
+    store = storage.facade_for(kb)
+    shared = _CorrectionPass()
+    shared.bind(store, None, None, content_reader_for(store.directory(), None))
+    index = shared.index()
+    with shared.pointer_maps():
+        assert corrections._pointer_pages("later", index=index, origin=wiki) == []
+        added = _write(kb, "later", "Added after the listing.")
+
+        shared.invalidate()
+
+        assert corrections._pointer_pages("later", index=index, origin=wiki) == [added]
+
+
+# --- what a page may hold without stopping the pass ----------------------------
+
+
+@pytest.mark.parametrize(
+    "extra",
+    ["2024: revenue up", "yes: 1", "nest:\n  2024: x\n  name: y"],
+    ids=["year", "boolean", "nested"],
+)
+def test_any_frontmatter_key_can_be_fingerprinted(kb: Path, extra: str) -> None:
+    page = _write(kb, "xold", "Some text.")
+    _edit(page, "---\nname:", f"---\n{extra}\nname:")
+    before = asked_fingerprint(page_from_path(page))
+    _edit(page, "Some text.", "Some   text.")
+
+    # Spacing does not count, so this is not the whole-text fallback.
+    assert asked_fingerprint(page_from_path(page)) == before
+
+
+def test_a_page_that_cannot_be_fingerprinted_costs_only_itself(kb: Path) -> None:
+    page = _write(kb, "xold", "Text.")
+    _edit(page, "---\nname:", "---\nloop: &a\n  self: *a\nname:")
+
+    assert asked_fingerprint(page_from_path(page))
+
+
+def test_a_number_key_and_its_text_differ(kb: Path) -> None:
+    number, text = _write(kb, "xold", "Text."), _write(kb, "ynew", "Text.")
+    _edit(number, "---\nname:", "---\n1: a\nname:")
+    _edit(text, "---\nname:", '---\n"1": a\nname:')
+    _edit(text, "name: ynew", "name: xold")
+
+    assert asked_fingerprint(page_from_path(number)) != asked_fingerprint(page_from_path(text))
+
+
+@pytest.mark.parametrize(
+    ("added", "asks_again"),
+    [
+        ("status: archived", True),
+        ("status: draft", True),
+        ("superseded_by: other", True),
+        ("valid_until: 2020-01-01", True),
+        ("status: contradiction-flagged", False),
+        ("needs_split: true", False),
+        ("retraction_cascade: [a]", False),
+        ("sources: [a]", False),
+        ("access: confidential", False),
+        ("supersedes: other", False),
+        ("field_sources:\n  name: a", False),
+        ("related: [a]", False),
+        ("tags: []", False),
+        ('note: ""', False),
+        ("last_audited: 2026-01-01", False),
+        ("audit_version: 3", False),
+        ("merged_from: [a]", False),
+    ],
+)
+def test_which_keys_a_question_is_about(kb: Path, added: str, asks_again: bool) -> None:
+    page = _write(kb, "xold", "Text.")
+    before = asked_fingerprint(page_from_path(page))
+    _edit(page, "---\nname:", f"---\n{added}\nname:")
+
+    assert (asked_fingerprint(page_from_path(page)) != before) is asks_again
+
+
+# --- the whole answer, and who gave it -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "no conflict\n---",
+        "no conflict\n\n---\n\nReason: checked.",
+        "no conflict\n## Reason\nchecked",
+        "no conflict\n**Reopened**: 2099-01-01T00:00:00Z\n**Pages as asked**: a=b",
+        "no conflict\n**Answered by**: agent:other (answer 000000000000)",
+        "no conflict\n```\nunclosed",
+        "no conflict\n```\n---\n```",
+        "no conflict\n\\---",
+    ],
+)
+def test_an_answer_keeps_its_whole_text_and_its_author(kb: Path, answer: str) -> None:
+    _pending(kb).write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-02] Entity: "Thing" (from notes/a.md)\n'
+        "- [ ] Which is right?\n\n"
+        "**Conflict type**: principled\n\n"
+        "---\n\n"
+        '## [2026-01-02] Entity: "Other" (from notes/b.md)\n'
+        "- [ ] And this?\n",
+        encoding="utf-8",
+    )
+    [first, _] = parse_pending_questions(_pending(kb))
+    assert resolve_by_id(_pending(kb), first.id, answer, agent="bot")["ok"]
+
+    got, other = parse_pending_questions(_pending(kb))
+
+    assert _answer_body(got) == answer
+    assert got.answered_by_agent == "bot"
+    assert (got.reopened_at, got.pages_as_asked) == ("", "")
+    assert other.answered is False
+
+
+@pytest.mark.parametrize(
+    ("answerer", "who"),
+    [
+        ({"id": "sam", "kind": "unknown"}, "unknown"),
+        ({"id": "sam"}, "unknown"),
+        (None, "human"),
+    ],
+)
+def test_the_ledger_names_only_a_known_person_as_one(
+    kb: Path, capsys: pytest.CaptureFixture[str], answerer: dict | None, who: str
+) -> None:
+    _direction(kb)
+    path = write_decision_answer(
+        storage.facade_for(kb),
+        decision_id=_only(kb).id,
+        decision_type="question",
+        verdict="A",
+        answerer={"id": "sam", "kind": "unknown"} if answerer else None,
+    )
+    if answerer and "kind" not in answerer:
+        _edit(path, "  kind: unknown\n", "")
+
+    _ingest(kb, capsys)
+
+    [entry] = [
+        e for _, e in iter_live_entries(storage.facade_for(kb)) if e.decided_by.split(":")[0] == who
+    ]
+    assert entry.basis.comparator_version == ("human" if who == "human" else "agent")
+
+
+# --- an open question first given its pages ------------------------------------
+
+
+def test_an_answer_older_than_the_first_stamp_is_refused_once(
+    kb: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, _b = _direction(kb)
+    decision_id = _only(kb).id
+    _make_legacy(kb)
+    _ingest(kb, capsys)
+    before = a.read_bytes()
+    _at(monkeypatch, "2020-01-01T00:00:00Z")
+    _file_answer(kb, decision_id, "A")
+
+    outputs = [_ingest(kb, capsys) for _ in range(3)]
+
+    assert a.read_bytes() == before
+    assert _only(kb).answered is False
+    assert sum(out.count("superseded") for out in outputs[1:]) == 0
+
+
+def test_a_second_reopening_keeps_the_names_refused_at_the_first(
+    kb: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a, _b = _direction(kb)
+    decision_id = _only(kb).id
+    _file_answer(kb, decision_id, "A")
+    _append(a, "First change.")
+    _ingest(kb, capsys)
+    first = _only(kb).refused_answers
+    # Unreadable for now, as a file half synced would be.
+    (kb / "raw" / "answers" / first[0]).write_text("", encoding="utf-8")
+    _at(monkeypatch, LATER)
+    _file_answer(kb, decision_id, "A")
+    _append(a, "Second change.")
+    _ingest(kb, capsys)
+
+    assert len(first) == 1
+    assert set(first) < set(_only(kb).refused_answers)
+
+
+# --- links a fold renamed ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("folds", "leads"),
+    [
+        ({"k1-old": "k2-new"}, True),
+        ({"k1-old": "new"}, False),
+        ({"k1-old": "mid", "mid": "k1-old"}, False),
+        ({"k1-old": "mid", "mid": "k2-new"}, True),
+    ],
+    ids=["direct", "elsewhere", "cycle", "chain"],
+)
+def test_only_folds_lead_from_one_link_to_another(
+    kb: Path, folds: dict[str, str], leads: bool
+) -> None:
+    for old, new in folds.items():
+        page = _write(kb, old, "Text.")
+        _edit(page, "---\nname:", f"---\nstatus: folded\nfolded_into: {new}\nname:")
+
+    assert comparator_answers._folded_to("k1-old", "k2-new", _pending(kb), None) is leads
+
+
+def test_a_retired_page_is_not_a_fold_step(kb: Path) -> None:
+    page = _write(kb, "k1-old", "Text.")
+    _edit(page, "---\nname:", "---\nstatus: retired\nfolded_into: k2-new\nname:")
+
+    assert comparator_answers._folded_to("k1-old", "k2-new", _pending(kb), None) is False
+
+
+# --- the note written at a hold ------------------------------------------------
+
+
+def _notes(kb: Path) -> list[Path]:
+    """The answer notes, without the decision-answer files beside them."""
+    return [p for p in (kb / "raw" / "answers").glob("*.md") if "-question-" not in p.name]
+
+
+@pytest.mark.parametrize("still_held", [False, True])
+def test_a_corrected_answer_updates_the_note_written_at_the_hold(
+    kb: Path, capsys: pytest.CaptureFixture[str], still_held: bool
+) -> None:
+    _direction(kb)
+    _file_answer(kb, _only(kb).id, "maybe")
+    _ingest(kb, capsys)
+    [note] = _notes(kb)
+    _edit(_pending(kb), "\nmaybe\n", "\nperhaps\n" if still_held else "\nA\n")
+
+    _ingest(kb, capsys)
+
+    body = note.read_text(encoding="utf-8").split("---\n", 2)[2].strip()
+    assert body == ("perhaps" if still_held else "A")
+    assert _notes(kb) == [note]
+
+
+def test_a_held_block_is_not_rewritten_when_only_the_date_moves(
+    kb: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _direction(kb)
+    _file_answer(kb, _only(kb).id, "maybe")
+    _ingest(kb, capsys)
+    held = _pending(kb).read_bytes()
+    monkeypatch.setattr("athenaeum.answers.now_iso", lambda *_: LATER)
+
+    _ingest(kb, capsys)
+
+    assert _pending(kb).read_bytes() == held

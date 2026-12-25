@@ -162,6 +162,7 @@ the caller that wires it into a pipeline phase.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -1266,16 +1267,36 @@ def ruling_hash(page: ComparatorPage) -> str:
     return content_hash(render_frontmatter(kept) + body)
 
 
-#: Frontmatter a question is not about: the engine's own edits, bookkeeping and
-#: timestamps, and what a fold of another page adds.
+#: Frontmatter a question is not about: the engine's own edits, bookkeeping,
+#: provenance and timestamps, and what a fold of another page adds. ``status``
+#: is handled apart, as a person sets it too.
 _NOT_ASKED_ABOUT_KEYS = (
-    _ENGINE_EDITED_KEYS
+    (_ENGINE_EDITED_KEYS - {"status"})
     | AUDIT_BOOKKEEPING_KEYS
     | PAGE_TIMESTAMP_KEYS
     | FOLD_CARRIED_KEYS
-    | {"merged_from", "merged_from_sources"}
+    | {"merged_from", "merged_from_sources", "needs_split", "retraction_cascade"}
+    | {"access", "sources", "field_sources", "related", "supersedes"}
 )
 _ASKED_LINK_RE = re.compile(r"\[\[([^\[\]|\n]+?)(\|[^\[\]\n]*)?\]\]")
+
+
+def _string_keyed(value: Any) -> Any:
+    """*value* with every mapping key a string, so it sorts and serialises.
+
+    YAML keys can be numbers, booleans or dates beside strings. A non-string key
+    is tagged with its type, so ``1`` and ``"1"`` stay different.
+    """
+    if isinstance(value, dict):
+        return {
+            k if isinstance(k, str) else f"\x00{type(k).__name__}:{k!r}": _string_keyed(v)
+            for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_string_keyed(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return sorted((_string_keyed(v) for v in value), key=repr)
+    return value
 
 
 def asked_fingerprint(page: ComparatorPage) -> str:
@@ -1285,8 +1306,24 @@ def asked_fingerprint(page: ComparatorPage) -> str:
     Link targets are left out of the hash and listed, so a caller can accept one
     that a fold has since renamed (athenaeum#4194).
     """
+    try:
+        return _asked_fingerprint(page)
+    except Exception:  # one page must never abort a pass
+        # The whole text: any change then asks again.
+        log.warning("comparator: could not fingerprint page %s", page.id, exc_info=True)
+        return hashlib.sha256(page.text.encode("utf-8")).hexdigest()
+
+
+def _asked_fingerprint(page: ComparatorPage) -> str:
     meta, body = parse_frontmatter(page.text)
-    kept = {k: v for k, v in (meta or {}).items() if k not in _NOT_ASKED_ABOUT_KEYS}
+    kept = {
+        k: v
+        for k, v in (meta or {}).items()
+        if k not in _NOT_ASKED_ABOUT_KEYS
+        # An added empty key says nothing.
+        and v not in (None, "", [], {})
+        and not (k == "status" and v == "contradiction-flagged")
+    }
     links: list[str] = []
 
     def _mask(match: "re.Match[str]") -> str:
@@ -1296,7 +1333,8 @@ def asked_fingerprint(page: ComparatorPage) -> str:
         links.append(target)
         return f"[[{match.group(2) or ''}]]"
 
-    text = json.dumps(kept, sort_keys=True, default=str) + "\n" + " ".join(body.split())
+    text = json.dumps(_string_keyed(kept), sort_keys=True, default=str)
+    text += "\n" + " ".join(body.split())
     digest = content_hash(_ASKED_LINK_RE.sub(_mask, text))
     return f"{digest}:{','.join(links)}" if links else digest
 

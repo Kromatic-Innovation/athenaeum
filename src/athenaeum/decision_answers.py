@@ -514,11 +514,27 @@ def _agent_of(answer: DecisionAnswer) -> str:
     return answer.answerer.get("id", "")
 
 
+def _unidentified(answer: DecisionAnswer) -> bool:
+    """Whether an answerer is recorded and is neither a person nor an agent.
+
+    No answerer at all is the operator's own answer.
+    """
+    return bool(answer.answerer) and answer.answerer_kind == ANSWERER_UNKNOWN
+
+
+def _batch_authority(answer: DecisionAnswer) -> str:
+    """``authority_basis`` for a coordinate answer's verdict."""
+    who = "agent" if _agent_of(answer) else "unknown" if _unidentified(answer) else "human"
+    return f"{who}-batch:{answer.decision_id}"
+
+
 def _batch_decided_by(answer: DecisionAnswer) -> str:
     """``decided_by`` for a coordinate answer's verdict (athenaeum#4194)."""
     from athenaeum.comparator import DECIDED_BY
 
     agent = _agent_of(answer)
+    if _unidentified(answer):
+        return f"unknown:{answer.answerer.get('id', '')}"
     return f"agent:{agent}" if agent else DECIDED_BY
 
 
@@ -533,6 +549,8 @@ def _decided_by(answer: DecisionAnswer, fallback: str) -> str:
     answerer_id = answer.answerer.get("id", "")
     if answer.answerer_kind == ANSWERER_AGENT and answerer_id:
         return f"agent:{answerer_id}"
+    if _unidentified(answer):
+        return f"unknown:{answerer_id}"
     if answer.actor:
         return f"human:{answer.actor}"
     return fallback
@@ -569,6 +587,8 @@ class DecisionAnswerOutcome:
     #: this same ``decision_id`` and was applied in this file's place.
     #: Empty for every other outcome.
     superseded_by: str = ""
+    #: Already reported when the question was put again: not reported again.
+    quiet: bool = False
     #: Issue athenaeum#2530: the evidence strength the answer was applied
     #: with (see :attr:`DecisionAnswer.evidence_strength`). Set on every
     #: outcome that reached the preflight; empty otherwise.
@@ -938,7 +958,7 @@ class LiveQueue:
     def _view(self, with_proposal: bool) -> dict[tuple[str, str], dict[str, Any]]:
         if with_proposal not in self._views:
             from athenaeum.config import resolve_decisions_max_sources_per_merge
-            from athenaeum.decision_framing import answerable_as
+            from athenaeum.decision_framing import STATE_HELD, answerable_as
             from athenaeum.decisions import collect_unframed_decisions
 
             items = collect_unframed_decisions(
@@ -946,11 +966,15 @@ class LiveQueue:
                 location=self._location,
                 with_proposal=with_proposal,
                 max_sources_per_merge=resolve_decisions_max_sources_per_merge(self._config),
+                include_held=True,
             )
             view: dict[tuple[str, str], dict[str, Any]] = {}
             for item in items:
                 applier = answerable_as(str(item.get("type") or ""))
                 item_id = item.get("id")
+                # A held fold's merge proposal is still open; a held question is not.
+                if item.get("state") == STATE_HELD and item.get("type") != "merge":
+                    continue
                 if applier is not None and isinstance(item_id, str):
                     view[(applier, item_id)] = item
             self._views[with_proposal] = view
@@ -1570,6 +1594,7 @@ def _apply_question_answer(
     """
     from athenaeum.answers import (
         answer_predates_reopening,
+        note_refused_answer,
         parse_pending_questions,
         resolve_by_id,
     )
@@ -1584,6 +1609,8 @@ def _apply_question_answer(
             if pq.id != answer.decision_id or pq.answered:
                 continue
             if answer_predates_reopening(pq, answer.path.name, answer.resolved_at):
+                if answer.path.name not in pq.refused_answers:
+                    note_refused_answer(pending_path, pq.id, answer.path.name)
                 return DecisionAnswerOutcome(
                     path=answer.path,
                     decision_id=answer.decision_id,
@@ -1593,6 +1620,7 @@ def _apply_question_answer(
                     message=(
                         "given before the question was put again; answer it again"
                     ),
+                    quiet=answer.path.name in pq.refused_answers,
                 )
             matched_pq = pq
             candidates = widen_candidates(pq.description)
@@ -1624,7 +1652,7 @@ def _apply_question_answer(
         answer.decision_id,
         answer.verdict,
         agent=_agent_of(answer),
-        unidentified=answer.answerer.get("kind") == ANSWERER_UNKNOWN,
+        unidentified=_unidentified(answer),
     )
     if result["ok"]:
         return DecisionAnswerOutcome(
@@ -3691,11 +3719,7 @@ def _apply_coordinate_answer(
                 ),
                 registry=registry,
                 lock=lock,
-                authority_basis=(
-                    f"agent-batch:{answer.decision_id}"
-                    if _agent_of(answer)
-                    else f"human-batch:{answer.decision_id}"
-                ),
+                authority_basis=_batch_authority(answer),
                 decided_by=_batch_decided_by(answer),
                 coord_origins={
                     dim_name: answer.decision_id
@@ -3740,11 +3764,7 @@ def _apply_coordinate_answer(
             client=None,
             config=config,
             lock=lock,
-            authority_basis=(
-                    f"agent-batch:{answer.decision_id}"
-                    if _agent_of(answer)
-                    else f"human-batch:{answer.decision_id}"
-                ),
+            authority_basis=_batch_authority(answer),
                 decided_by=_batch_decided_by(answer),
             coord_origins=pair_coord_origins,
             # Issue athenaeum#1993: Gate 1's ``subject`` (IDENTITY-kind)
@@ -4710,6 +4730,8 @@ def apply_decision_answers(
             live=live,
         )
 
+        if outcome.quiet:
+            continue
         report.outcomes.append(outcome)
         if outcome.applied:
             live.invalidate()
