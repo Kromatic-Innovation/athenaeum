@@ -29,7 +29,7 @@ from athenaeum.storage import RunLock, dir_view
 from athenaeum.t1_census import get_t1_census, reset_t1_census
 from athenaeum.verdict_effects import _queue, parse_coordinate_batch_members, queue_coordinate_batch
 from tests.conftest import init_git_repo
-from tests.store_support import open_test_store
+from tests.store_support import open_test_store, queue_store
 from tests.test_coordinate_answer_loop import _conflicting_client
 from tests.test_librarian_retire_finalize_open_store import _finalize_ctx
 
@@ -231,7 +231,7 @@ def test_unfolding_does_not_bring_the_item_back(root: Path) -> None:
 def test_no_proposal_is_written_for_a_tombstoned_source(root: Path) -> None:
     merges = root / "wiki" / "_pending_merges.md"
     block = write_pending_merge(
-        merges,
+        merges, store=queue_store(merges),
         merge_target_name="canon-z",
         sources=[str(root / "wiki" / "gone-a.md"), str(root / "wiki" / "live-a.md")],
         rationale="r",
@@ -484,7 +484,7 @@ def test_revalidate_with_the_lock_held_changes_nothing(
     _ask(root, "gone-a", "live-a")
     merges = root / "wiki" / "_pending_merges.md"
     write_pending_merge(
-        merges,
+        merges, store=queue_store(merges),
         merge_target_name="canon-z",
         sources=[str(root / "wiki" / "live-b.md"), str(root / "wiki" / "live-c.md")],
         rationale="r",

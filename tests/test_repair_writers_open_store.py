@@ -15,6 +15,7 @@ counts an unbound run reports.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -254,24 +255,22 @@ def test_repair_mode_writes_through_a_bound_view(mode: str, tmp_path: Path) -> N
     assert not writes.from_modules(*modules), writes.describe()
 
 
+def _hide_owners(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every view resolve no owning store, as a write through no open store would."""
+    from athenaeum.storage import wiki_dir
+
+    original = wiki_dir.DirView._access
+
+    def _ownerless(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        return dataclasses.replace(original(self, *args, **kwargs), facade=None)
+
+    monkeypatch.setattr(wiki_dir.DirView, "_access", _ownerless)
+
+
 @pytest.fixture
-def no_store_stays_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make every ``facade_for`` hand back a store on some other root: none owns the views.
-
-    The negative control. A repair mode's read-only planning step opens a store too
-    (``content_reader_for``), so stubbing only the handler's opener would leave
-    some modes bound by that incidental open and prove nothing.
-    """
-    from athenaeum import storage
-    from athenaeum.storage import facade, load_config
-
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    other = facade.open_store(load_config(elsewhere), elsewhere)
-
-    monkeypatch.setattr(storage, "facade_for", lambda root, config=None: other)
-    monkeypatch.setattr(facade, "facade_for", lambda root, config=None: other)
-    monkeypatch.setattr(_cmd_repair, "facade_for", lambda root, config=None: other)
+def no_store_stays_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The negative control: the run keeps its store, and the views resolve no owner."""
+    _hide_owners(monkeypatch)
 
 
 @pytest.mark.parametrize("mode", sorted(set(_SCENARIOS) - {"contact-records"}))
@@ -289,22 +288,9 @@ def test_negative_control_unopened_store_is_seen_unbound(
 def test_contact_records_negative_control_is_seen_unbound(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With the views made to resolve no owner, the run reaches each contact-record row unbound.
-
-    Its read-only planning step opens a store on its own and a store on another root
-    refuses that read, so this control hides the owner from the views instead.
-    """
-    import dataclasses
-
-    from athenaeum.storage import wiki_dir
-
-    original = wiki_dir.DirView._access
-
-    def _ownerless(self, *args, **kwargs):  # type: ignore[no-untyped-def]
-        return dataclasses.replace(original(self, *args, **kwargs), facade=None)
-
+    """With the views made to resolve no owner, the run reaches each contact-record row unbound."""
     argv, _, _ = _contact_records(tmp_path)
-    monkeypatch.setattr(wiki_dir.DirView, "_access", _ownerless)
+    _hide_owners(monkeypatch)
     with refusal_off(), record_unbound_writes() as writes:
         assert main(argv) == 0
     sites = {w.site for w in writes.writes}
@@ -331,16 +317,15 @@ def test_fold_targets_negative_control_reaches_both_rows(
     assert ("fold_target_repair.py", "_rewrite_ledger_canonical_slugs") in sites, sites
 
 
-#: Modes whose dry run reads through the opened store too (athenaeum#3919, ruling
-#: athenaeum#4109); the others' dry runs still open none.
-_DRY_RUN_OPENS = {"contact-records"}
-
-
 @pytest.mark.parametrize("mode", sorted(_SCENARIOS))
 def test_apply_opens_the_store_and_a_dry_run_does_not(
     mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The handler opens the store itself, once, before the first write of an ``--apply``."""
+    """The handler opens the store itself, once, before the first write of an ``--apply``.
+
+    A dry run opens it too: every command reads through its store (athenaeum#4109).
+    ``bounce-fold``'s dry run opens its store through ``storage.facade_for``, which this
+    spy does not see."""
     argv, _, _ = _SCENARIOS[mode](tmp_path)
     opened: list[Path] = []
     real = _cmd_repair.facade_for
@@ -353,7 +338,7 @@ def test_apply_opens_the_store_and_a_dry_run_does_not(
     monkeypatch.setattr(_cmd_repair, "facade_for", spy)
     main([a for a in argv if a != "--apply"])
     dry_opens = len(opened)
-    assert dry_opens == (1 if mode in _DRY_RUN_OPENS else 0)
+    assert dry_opens == (0 if mode == "bounce-fold" else 1)
     main(argv)
     assert len(opened) == dry_opens + 1
 
@@ -397,33 +382,23 @@ def test_backfill_sources_outside_negative_control(
     assert writes.from_modules("repair.py")
 
 
-def test_backfill_sources_symlinked_projects_root_inside_knowledge_is_in_root(
-    tmp_path: Path,
+@pytest.mark.parametrize("via_link", [False, True])
+def test_backfill_apply_refuses_a_projects_root_inside_the_knowledge_root(
+    via_link: bool, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A symlink from outside into the knowledge root is resolved, so it counts as in-root."""
-    knowledge, path = _backfill_fixture(tmp_path, tmp_path / "knowledge" / "projects")
-    link = tmp_path / "link-to-projects"
-    link.symlink_to(tmp_path / "knowledge" / "projects", target_is_directory=True)
-    with record_unbound_writes() as writes:
-        rc = main(_backfill_argv(knowledge, link))
-    assert rc == 0
-    assert _backfill_meta(path)["source"] == "user:c200#turn1"
-    assert writes.from_modules("repair.py")  # known residue: in-root runs unbound
-
-
-def test_backfill_sources_projects_root_inside_knowledge_keeps_its_counts(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """In-root transcripts are still read: no ``transcript-unavailable`` skip."""
+    """athenaeum#3919: the apply writes under the root's open store, which cannot read
+    a transcript inside its own folder, so the command says so and changes nothing. A
+    symlink from outside into the root is resolved, so it counts as inside."""
     projects = tmp_path / "knowledge" / "projects"
     knowledge, path = _backfill_fixture(tmp_path, projects)
-    rc = main(_backfill_argv(knowledge, projects))
-    captured = capsys.readouterr()
-    assert rc == 0
-    assert "user-stated:        1" in captured.out
-    assert "skipped:            0" in captured.out
-    assert "transcript-unavailable" not in captured.err
-    assert _backfill_meta(path)["source"] == "user:c200#turn1"
+    before = path.read_bytes()
+    given = projects
+    if via_link:
+        given = tmp_path / "link-to-projects"
+        given.symlink_to(projects, target_is_directory=True)
+    assert main(_backfill_argv(knowledge, given)) == 1
+    assert "is inside the knowledge root" in capsys.readouterr().err
+    assert path.read_bytes() == before
 
 
 def test_negative_control_reaches_the_named_repair_and_tombstone_rows(

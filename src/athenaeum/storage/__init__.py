@@ -381,7 +381,7 @@ _FACADE_NAMES: dict[str, tuple[str, str]] = {
     "flush_counts": ("athenaeum.storage.ledger_bounds", "flush"),
     "holding_ledger_lock": ("athenaeum.storage.ledger_bounds", "busy"),
     "is_own_read": ("athenaeum.storage.ledger_bounds", "is_own_read"),
-    "AccessDenied": ("athenaeum.storage.authz", "AccessDenied"),
+    "AccessDenied": ("athenaeum.request_context", "AccessDenied"),
     "Authorizer": ("athenaeum.storage.authz", "Authorizer"),
     "DefaultAuthorizer": ("athenaeum.storage.authz", "DefaultAuthorizer"),
     # athenaeum#3292: what the access module's authorizer needs from the seam.

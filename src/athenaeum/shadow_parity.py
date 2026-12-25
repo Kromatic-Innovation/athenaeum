@@ -66,8 +66,9 @@ imports it back.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -100,16 +101,18 @@ from athenaeum.storage import (
     ConflictError,
     DirView,
     RunLock,
+    close_facade,
     content_reader_for,
     dir_view,
     local,
-    resolve_store_arg,
+    open_facade,
     write_file,
 )
 from athenaeum.verdicts import VERDICT_VALUES
 
 if TYPE_CHECKING:
     from athenaeum.provider import LLMBackend
+    from athenaeum.storage import StorageFacade
 
 #: Directory the dated report lands under by default (``measurements/`` at
 #: the repo root, mirroring the ``docs/measurements/memory-model-measurements.md``
@@ -266,11 +269,27 @@ def materialise_members(
     return members
 
 
+@contextlib.contextmanager
+def _scratch_store(scratch: Path) -> Iterator[StorageFacade]:
+    """A store over the run's scratch folder, for the block (athenaeum#3919).
+
+    The scratch folder has no settings of its own, and the run's storage settings name
+    the operator's real folders, so the store takes none of them: files only, no history.
+    Its verdict ledger is under ``<scratch>/wiki/``.
+    """
+    store = open_facade({"storage": {"history": "none"}}, scratch)
+    try:
+        yield store
+    finally:
+        close_facade(store)
+
+
 def _case_scope_dir(workdir: Path, case: ParityCase) -> Path:
     """The on-disk materialisation directory for *case*, under *workdir*.
 
-    ``workdir / "raw" / case.source / f"scope-{case.case_id}"`` — under ``raw/`` so a
-    store opened at *workdir* classifies it (athenaeum#3486) — the LEAF name,
+    ``workdir / "wiki" / case.source / f"scope-{case.case_id}"`` — inside the wiki of
+    the store :func:`run_shadow_parity` opens at *workdir*, so a member's page id carries
+    its case folder and two cases never share a pair key (athenaeum#3919) — the LEAF name,
     ``scope-<case_id>``, is not an arbitrary choice: it is the SAME
     scope-directory convention ``tests/evals/test_detector_eval.py`` /
     ``tests/evals/test_resolver_eval.py`` already use (``scope_dir = tmp_path
@@ -298,7 +317,7 @@ def _case_scope_dir(workdir: Path, case: ParityCase) -> Path:
     identically, or their call counts and cost figures could diverge) share
     one implementation rather than two copies that could drift apart.
     """
-    return workdir / "raw" / case.source / f"scope-{case.case_id}"
+    return workdir / "wiki" / case.source / f"scope-{case.case_id}"
 
 
 # ---------------------------------------------------------------------------
@@ -1010,7 +1029,7 @@ def run_shadow_parity(
     be discovered mid-run is not a ceiling (athenaeum#1333 AC6).
 
     Per case, in order: materialise members under
-    :func:`_case_scope_dir`'s ``workdir/<source>/scope-<case_id>/`` (the
+    :func:`_case_scope_dir`'s ``workdir/wiki/<source>/scope-<case_id>/`` (the
     ``scope-<case_id>`` leaf matches the recorded-fixture convention, so
     real fixtures replay through this materialisation unchanged — see that
     function's docstring); resolve the detector verdict (a
@@ -1058,11 +1077,11 @@ def run_shadow_parity(
     already-acquired :class:`~athenaeum.storage.runlock.RunLock` plus a
     ``wiki_root``. This function acquires ONE lock over *workdir* before the
     per-case loop and holds it for the loop's whole duration, passing
-    ``wiki_root=workdir`` into every call — mirroring
+    the store over ``workdir`` into every call — mirroring
     :func:`athenaeum.merge.merge_clusters_to_wiki`'s caller-held lock
     lifecycle. A live-corpus run never reaches this function's scratch
     *workdir*, so this measurement now also exercises (and memoizes into) a
-    real, but disposable, verdict ledger under ``workdir/_verdicts/`` — a
+    real, but disposable, verdict ledger under ``workdir/wiki/_verdicts/`` — a
     side effect confined entirely to this run's own scratch directory.
     Today's ONE shipped caller (``_cmd_measure.py``) always passes a fresh
     ``tempfile.TemporaryDirectory``, so a pair is never actually memoised
@@ -1136,8 +1155,7 @@ def run_shadow_parity(
     # see this function's own docstring.
     workdir.ensure_dir()
     reader = content_reader_for(scratch)
-    workdir_res = resolve_store_arg(scratch, "wiki_root")
-    with RunLock(scratch) as lock:
+    with RunLock(scratch) as lock, _scratch_store(scratch) as workdir_store:
         for case in cases:
             dest_dir = _case_scope_dir(scratch, case)
             members = materialise_members(case, dir_view(dest_dir), reader=reader)
@@ -1171,8 +1189,7 @@ def run_shadow_parity(
                     config=config,
                     usage=usage,
                     cluster_id=f"{case.source}-{case.case_id}",
-                    store=workdir_res.store,
-                    location=workdir_res.location,
+                    store=workdir_store,
                     lock=lock,
                 )
             except _CostCeilingExceeded as exc:

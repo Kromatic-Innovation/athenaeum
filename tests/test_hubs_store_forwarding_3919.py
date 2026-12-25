@@ -20,12 +20,12 @@ import pytest
 import athenaeum.storage.transition as transition
 from athenaeum import librarian
 from athenaeum.pending_merges import (
-    _MISSING,
     classify_write_kind,
     parse_pending_merges,
     write_pending_merge,
 )
 from athenaeum.storage import StorageFacade, facade_for
+from tests.store_support import queue_store
 
 
 @pytest.fixture
@@ -50,6 +50,7 @@ def _page(wiki: Path, slug: str) -> None:
 
 
 def _propose(merges: Path, name: str, **extra: Any) -> str:
+    extra.setdefault("store", queue_store(merges))
     return write_pending_merge(
         merges,
         merge_target_name=name,
@@ -77,7 +78,7 @@ def test_write_pending_merge_with_a_store_classifies_without_a_path_seam(
     assert strict == []
 
 
-def test_write_pending_merge_without_a_store_classifies_as_it_always_did(
+def test_write_pending_merge_classifies_against_its_stores_wiki(
     tmp_path: Path,
 ) -> None:
     wiki = tmp_path / "wiki"
@@ -87,22 +88,6 @@ def test_write_pending_merge_without_a_store_classifies_as_it_always_did(
     blocks = parse_pending_merges(wiki / "_pending_merges.md")
     kinds = {b.merge_target_name: b.write_kind for b in blocks}
     assert kinds == {"taken": "fold-into-existing", "free-slug": "create-merged"}
-
-
-def test_a_path_caller_is_refused_by_the_strict_switch(tmp_path: Path, strict: list[Any]) -> None:
-    """Control: with no store the classification crosses the seam, so the switch bites."""
-    wiki = tmp_path / "wiki"
-    wiki.mkdir()
-    with pytest.raises(TypeError):
-        _propose(wiki / "_pending_merges.md", "free-slug")
-    assert strict
-
-
-def test_the_store_parameter_is_optional_and_private_sentinel_is_the_default() -> None:
-    import inspect
-
-    default = inspect.signature(write_pending_merge).parameters["store"].default
-    assert default is _MISSING
 
 
 def test_session_end_forwards_the_stores_it_was_given(
@@ -216,22 +201,14 @@ def test_session_end_hands_the_staleness_preview_paths_to_a_path_caller(
     ]
 
 
-def test_write_pending_merge_treats_store_none_as_not_given(tmp_path: Path) -> None:
-    wiki = tmp_path / "wiki"
-    _page(wiki, "taken")
-    _propose(wiki / "_pending_merges.md", "taken", store=None)
-    blocks = parse_pending_merges(wiki / "_pending_merges.md")
-    assert [b.write_kind for b in blocks] == ["fold-into-existing"]
-
-
 def _reindex_fixture(tmp_path: Path) -> tuple[Path, Path]:
     root = tmp_path / "knowledge"
     _page(root / "wiki", "one-page")
     return root, tmp_path / "cache"
 
 
-def test_rebuild_index_indexes_the_last_good_copy_when_the_store_will_not_open(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_rebuild_index_stops_when_the_store_will_not_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from athenaeum import _cmd_index
     from athenaeum.cli import main
@@ -242,11 +219,9 @@ def test_rebuild_index_indexes_the_last_good_copy_when_the_store_will_not_open(
         raise OSError("store cannot be opened")
 
     monkeypatch.setattr(_cmd_index, "facade_for", refuse)
-    rc = main(["reindex", "--path", str(root), "--cache-dir", str(cache), "--backend", "fts5"])
-    err = capsys.readouterr().err
-    assert rc == 0
-    assert "could not open the store" in err
-    assert (cache / "wiki-index.db").exists()
+    with pytest.raises(OSError, match="store cannot be opened"):
+        main(["reindex", "--path", str(root), "--cache-dir", str(cache), "--backend", "fts5"])
+    assert not (cache / "wiki-index.db").exists()
 
 
 def test_rebuild_index_builds_through_the_store_it_opened(
@@ -269,18 +244,18 @@ def test_rebuild_index_builds_through_the_store_it_opened(
     assert len(seen) == 1 and isinstance(seen[0], StorageFacade)
 
 
-def test_rebuild_index_as_of_opens_no_store(
+def test_rebuild_index_as_of_pulls_no_surface(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from athenaeum import _cmd_index
+    """An as-of rewind reads the past: it opens the store and pulls nothing."""
     from athenaeum.cli import main
 
     root, cache = _reindex_fixture(tmp_path)
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("an as-of rewind must not open a store")
+        raise AssertionError("an as-of rewind must not pull")
 
-    monkeypatch.setattr(_cmd_index, "facade_for", refuse)
+    monkeypatch.setattr(librarian, "pull_read_only_surfaces", refuse)
     rc = main(
         [
             "reindex", "--path", str(root), "--cache-dir", str(cache),

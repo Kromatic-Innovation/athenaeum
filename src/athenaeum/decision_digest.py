@@ -154,6 +154,7 @@ def queue_digest(
     stats: dict[str, int] = {}
     items = collect_unframed_decisions(
         store,
+        include_held=True,
         stats=stats,
         location=location,
         max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
