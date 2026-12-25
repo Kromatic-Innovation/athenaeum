@@ -549,8 +549,6 @@ def _decided_by(answer: DecisionAnswer, fallback: str) -> str:
     answerer_id = answer.answerer.get("id", "")
     if answer.answerer_kind == ANSWERER_AGENT and answerer_id:
         return f"agent:{answerer_id}"
-    if _unidentified(answer):
-        return f"unknown:{answerer_id}"
     if answer.actor:
         return f"human:{answer.actor}"
     return fallback

@@ -305,6 +305,10 @@ _PAGES_AS_ASKED_PREFIX = "**Pages as asked**:"
 _REOPENED_PREFIX = "**Reopened**:"
 # When an open question queued without its pages was first given them.
 _ASKED_FROM_PREFIX = "**Asked from**:"
+# The digest of the answer the note written at a hold says, so a pass reads the
+# notes only when the answer has changed since.
+_NOTED_PREFIX = "**Noted**:"
+_NOTED_LINE_RE = re.compile(r"^\*\*Noted\*\*: (?P<digest>[0-9a-f]{12})$", re.MULTILINE)
 # The engine's own line, directly under ``**Answered at**:``. The digest is of
 # the answer it was written with, so a rewritten answer is not the agent's.
 _ANSWERED_BY_RE = re.compile(
@@ -938,6 +942,9 @@ def _parse_block(
             # the answer somebody typed.
             in_description = False
             answered_by = _ANSWERED_BY_RE.match(stripped)
+            continue
+        if stripped.startswith(_NOTED_PREFIX):
+            in_description = False
             continue
         if stripped.startswith((_REOPENED_PREFIX, _ASKED_FROM_PREFIX)):
             in_description = False
@@ -2616,7 +2623,7 @@ def _refresh_answer_note(
         )
 
     for info in sorted(files.list(), key=lambda i: i.key.name, reverse=True):
-        if not info.key.name.endswith(".md"):
+        if not (info.key.name.endswith(".md") and f"-{_slugify(pq.entity)}" in info.key.name):
             continue
         path = answers_dir / info.key.name
         old, version = _read_versioned(path)
@@ -2732,6 +2739,7 @@ def _asked_again(pq: PendingQuestion, pages_line: str, answer_files: list[str]) 
         _PAGES_AS_ASKED_PREFIX,
         _REOPENED_PREFIX,
         _ASKED_FROM_PREFIX,
+        _NOTED_PREFIX,
         "**Write-back**:",
     )
     kept = [line for line in lines if not line.strip().startswith(dropped)]
@@ -3202,9 +3210,12 @@ def ingest_answers(
                 if report is not None:
                     report.could_not_apply.append(f"{pq.id}: {ruling_outcome[1]}")
 
-        refreshed = existing_state == "held" and _refresh_answer_note(
-            store, pq, iso_ts, location
-        )
+        refreshed = False
+        if existing_state == "held":
+            noted = _NOTED_LINE_RE.search(pq.raw_block)
+            # Still held: read the notes only if the answer changed since.
+            if not will_hold or (noted and noted.group("digest") != _answer_digest(pq)):
+                refreshed = _refresh_answer_note(store, pq, iso_ts, location)
         if will_hold and existing_state == "held":
             # Still unresolved/unactionable, nothing changed this run: no
             # provenance rewrite, no fingerprint, no archive — leave the
@@ -3225,6 +3236,10 @@ def ingest_answers(
                 if f"held — {shown[1]} as of " not in pq.raw_block:
                     line = _held_outcome_line(writeback_class, shown[1], iso_ts)
                     restamped = _HELD_LINE_RE.sub(lambda _: line, pq.raw_block)
+            if refreshed:
+                restamped = _NOTED_LINE_RE.sub(
+                    f"{_NOTED_PREFIX} {_answer_digest(pq)}", restamped
+                )
             if restamped != pq.raw_block:
                 held_rewrites[pq.raw_block] = restamped
                 primary_dirty = True
@@ -3451,6 +3466,7 @@ def ingest_answers(
                     + f") as of {iso_ts}; restore the source or change \"held\" to "
                     '"waived" to archive without a write'
             )
+            held_line += f"\n{_NOTED_PREFIX} {_answer_digest(pq)}"
             new_raw_block = pq.raw_block.rstrip("\n") + "\n\n" + held_line + "\n"
             unanswered.append(replace(pq, raw_block=new_raw_block))
             held_rewrites[pq.raw_block] = new_raw_block
