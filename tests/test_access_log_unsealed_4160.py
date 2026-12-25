@@ -374,6 +374,9 @@ def test_a_row_changed_before_the_cursor_is_still_caught_by_verify_and_reseal(
     lines[5] = lines[5].replace("people/page", "people/pagX")  # same length
     _file(cache).write_text("\n".join(lines) + "\n")
     _append_unsealed(cache)  # an append does not read behind its cursor
+    from athenaeum.doctor import check_access_log
+
+    assert _sidecar(cache).exists() and check_access_log(cache).status == "fail"
     result = verify_chain(cache_dir=cache)
     assert not result.ok and result.bad_seq == 7
     assert not reseal_chain(cache_dir=cache, apply=True).ok

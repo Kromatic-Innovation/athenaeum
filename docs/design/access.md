@@ -768,10 +768,11 @@ process or a new one, reads from there, so it normally reads one row. A missing,
 unreadable or mismatched cursor costs one walk back to the head record, holding
 the writers' lock.
 
-The cursor is not the head record and is not trusted: `verify` and `reseal`
-ignore it and read every row after the head record. An append does not re-read
-rows behind it, so a row changed there is found by `verify` and `reseal`, not by
-the next append.
+The cursor is not the head record and is not trusted: `verify`, `reseal` and
+`doctor` ignore it and read every row after the head record. `doctor` holds the
+writers' lock while it does. An append does not re-read rows behind the cursor,
+so a row changed there is found by those three, not by the next append (nor by
+the run summary, which asks what the next append would).
 
 ## What is out of scope
 

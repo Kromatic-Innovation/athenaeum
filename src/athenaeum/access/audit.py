@@ -458,7 +458,7 @@ def _save_cursor(
 
 
 def _check_tail(
-    chain: str, cache_dir: Path | str | None
+    chain: str, cache_dir: Path | str | None, *, use_cursor: bool = True
 ) -> tuple[tuple[int, str], tuple[int, str] | None, str | None]:
     """``(tail, head record, problem)`` for *chain*. Call under the append lock.
 
@@ -482,7 +482,7 @@ def _check_tail(
     if kept is not None and kept[0] == record:
         found.append(kept[1])
     # newest first: a sidecar that stopped being written is behind this process's copy
-    for cursor in sorted(filter(None, found), reverse=True):
+    for cursor in sorted(filter(None, found), reverse=True) if use_cursor else ():
         if tail is None and cursor[0] <= actual[0]:
             tail = _walk_forward(led, cursor)
     tail = tail or _walk_back(led, record)
@@ -741,8 +741,9 @@ def verify_chain(
 class LogStatus:
     """The cheap answer to "can this chain be appended to, and is it sealed?".
 
-    ``state`` is ``"sealed"``, ``"unsealed"`` or ``"broken"``. Only the head record
-    and the rows after it are read: :func:`verify_chain` walks the whole chain.
+    ``state`` is ``"sealed"``, ``"unsealed"`` or ``"broken"``. At most the head record
+    and the rows after it are read, and with a saved cursor only the rows from the
+    cursor on: :func:`verify_chain` walks the whole chain.
     """
 
     state: str
@@ -752,9 +753,17 @@ class LogStatus:
 
 
 def log_status(
-    chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = None
+    chain: str = DEFAULT_CHAIN,
+    *,
+    cache_dir: Path | str | None = None,
+    use_cursor: bool = True,
 ) -> LogStatus:
-    """The :class:`LogStatus` of *chain*. A chain that does not exist creates no file."""
+    """The :class:`LogStatus` of *chain*. A chain that does not exist creates no file.
+
+    By default the answer is the one the next append would get. With *use_cursor*
+    false every row after the head record is read, so a row changed behind a saved
+    cursor is reported.
+    """
     _check_chain(chain)
     try:
         led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
@@ -764,7 +773,7 @@ def log_status(
         ):
             return LogStatus("sealed")
         with local.lock("access_decision_lock", cache_dir=cache_dir):
-            tail, record, problem = _check_tail(chain, cache_dir)
+            tail, record, problem = _check_tail(chain, cache_dir, use_cursor=use_cursor)
     except Exception as exc:  # noqa: BLE001 - a status reports, it never crashes
         return LogStatus("broken", problem=f"it cannot be read: {type(exc).__name__}")
     sealed = max(record[0], 0) if record is not None else 0

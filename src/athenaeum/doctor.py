@@ -2121,12 +2121,14 @@ def check_storage_layout(
 def check_access_log(cache_dir: Path) -> CheckResult:
     """The access decision log: WARN when unsealed, FAIL when it refuses appends.
 
-    Reads the head record and the rows after it only, so it stays cheap on a large
-    log; ``athenaeum access log verify`` walks the whole chain (athenaeum#4160).
+    Reads the head record and every row after it, ignoring the saved append cursor,
+    and holds the writers' lock while it does. A sealed log costs one row however
+    large it is. ``athenaeum access log verify`` walks the whole chain
+    (athenaeum#4160).
     """
     from athenaeum.access import log_status
 
-    status = log_status(cache_dir=cache_dir)
+    status = log_status(cache_dir=cache_dir, use_cursor=False)
     if status.state == "broken":
         return CheckResult(
             "access_log",
