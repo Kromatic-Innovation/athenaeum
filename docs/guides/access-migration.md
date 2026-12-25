@@ -64,7 +64,7 @@ access:
       "on": [main]
 ```
 
-And this to `principals.yaml` in the knowledge root, with the issuer and subject
+And this to `principals.yaml` in the knowledge directory, with the issuer and subject
 of your own sign-in:
 
 <!-- recipe:single-owner-principals -->
@@ -80,7 +80,7 @@ people:
 What it says:
 
 - `owner` is you on the machine that holds the store: the command line, hooks,
-  scheduled runs and a local MCP server. It holds every right on the wiki and on
+  nightly runs and a local MCP server. It holds every right on the wiki and on
   the `excluded` location, where contact details and other sensitive values live.
 - `person:me-remote` is your remote sign-in. The registry file lists the bare id
   (`me-remote`); a grant names it `person:me-remote`. It reads the wiki, and
