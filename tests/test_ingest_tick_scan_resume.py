@@ -48,7 +48,10 @@ NOW = datetime.now(timezone.utc)
 
 
 def _later(**delta: float) -> datetime:
-    return NOW + timedelta(**delta)
+    # From the moment of the call, not of import: the run-summary ledger stamps
+    # each record with the real time, and a long test session would otherwise
+    # hand a later tick a time before the first tick's record.
+    return datetime.now(timezone.utc) + timedelta(**delta)
 
 
 @pytest.fixture
