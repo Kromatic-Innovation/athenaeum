@@ -311,8 +311,11 @@ def test_a_poll_only_tick_that_collects_work_does_not_stamp(
         assert _tick(root, capsys)[1]["trigger"] == "batch-poll"
 
     assert runs == [True]
-    # It did real work: the results were collected and carried forward.
-    assert len(_raws(root)) < waiting or len(client.batches.submitted) > submitted
+    # It did real work: the classify results were collected, the write batch for
+    # them was submitted and collected too, and all five files were compiled.
+    assert (waiting, submitted) == (5, 1)
+    assert len(client.batches.submitted) == 2
+    assert _raws(root) == []
     summary = _summary(caplog)
     for phase in ("wiki-dedup", "auto-memory", "signal-mining", "page-recompile"):
         assert f"{phase} " not in summary, summary

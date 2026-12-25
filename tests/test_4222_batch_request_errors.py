@@ -159,13 +159,13 @@ def test_an_error_a_later_run_collects_is_not_resubmitted_at_once(
 
     assert len(client.batches.submitted) == 1
     assert len(_ledger(root)) == 5
-    if (root / ".git").exists():
-        status = subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain", "wiki"],
-            capture_output=True,
-            text=True,
-        ).stdout
-        assert stuck_ledger.STUCK_MANIFEST_NAME not in status, status
+    status = subprocess.run(
+        ["git", "-C", str(root), "status", "--porcelain", "wiki"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert stuck_ledger.STUCK_MANIFEST_NAME not in status, status
 
 
 def test_a_write_stage_error_is_recorded_too(
@@ -274,9 +274,8 @@ def test_only_the_errored_file_waits(
 
     assert len(_raws(root)) == 1
     assert list(_ledger(root)) == [f"sessions/{_raws(root)[0].name}"]
-    assert len(client.batches.submitted[-1]) < 5
-    first_stage = [s for s in client.batches.submitted if len(s) == 5]
-    assert len(first_stage) == 1
+    # One classify batch of five, then one write batch for the four that passed.
+    assert [len(s) for s in client.batches.submitted] == [5, 4]
 
 
 def test_a_file_that_compiles_loses_its_entry(
