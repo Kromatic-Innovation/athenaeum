@@ -124,19 +124,6 @@ def auto_memory_root(member: AutoMemoryFile) -> Path:
     return parent
 
 
-def _id_root(member: AutoMemoryFile, wiki_path: Path | None) -> Path:
-    """The root *member*'s ledger id is taken under: the wiki it sits in, else its own.
-
-    A member outside *wiki_path* would otherwise get the bare filename stem, so two
-    clusters with the same file names would share one pair key and one verdict.
-    """
-    if wiki_path is not None:
-        resolved = storage.local.probe(member.path).resolved
-        if resolved.is_relative_to(storage.local.probe(wiki_path).resolved):
-            return wiki_path
-    return auto_memory_root(member)
-
-
 def page_from_auto_memory_file(
     member: AutoMemoryFile, *, root: Path | None = None
 ) -> ComparatorPage:
@@ -462,8 +449,8 @@ def run_cluster_comparator(
             authority_manifest=authority_manifest,
             fallback_client=client,
         ):
-            root_a = _id_root(member_a, wiki_path)
-            root_b = _id_root(member_b, wiki_path)
+            root_a = wiki_path if wiki_path is not None else auto_memory_root(member_a)
+            root_b = wiki_path if wiki_path is not None else auto_memory_root(member_b)
             screened_out.append(
                 (
                     page_id_for_path(member_a.path, root=root_a),
@@ -487,8 +474,8 @@ def run_cluster_comparator(
                 "both store= and lock= through."
             )
 
-        page_a = page_from_auto_memory_file(member_a, root=_id_root(member_a, wiki_path))
-        page_b = page_from_auto_memory_file(member_b, root=_id_root(member_b, wiki_path))
+        page_a = page_from_auto_memory_file(member_a, root=wiki_path)
+        page_b = page_from_auto_memory_file(member_b, root=wiki_path)
         record = record_comparison(
             store,
             _json_safe_page(page_a),

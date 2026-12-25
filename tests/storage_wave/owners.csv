@@ -264,7 +264,6 @@ wb25-ops-host,tests/test_cli_tool_bridge_mcp_api_guard.py
 wb25-ops-host,tests/test_cli_tool_bridge_roundtrip.py
 wx-shared,tests/test_clock.py
 wb10-merge-dedupe,tests/test_cluster_comparator.py
-wb10-merge-dedupe,tests/test_cluster_comparator_ids_3919.py
 wb10-merge-dedupe,tests/test_cluster_comparator_no_batching.py
 wb10-merge-dedupe,tests/test_cluster_comparator_t1_screen.py
 wb27-cli-ledgers,tests/test_cmd_attribution.py
