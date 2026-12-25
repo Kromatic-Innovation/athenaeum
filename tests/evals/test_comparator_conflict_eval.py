@@ -66,6 +66,21 @@ REORDERED_PAIRS: dict[str, tuple[str, str]] = {
         "The two lock rules, in the order they come up during a run:\n\n"
         "1. Refresh a lock before it expires.\n2. Release a lock only when you own it.",
     ),
+    # Added with the fix, in a domain the fix was not written against.
+    "priority-and-arrival": (
+        "Sample tickets listed by priority, most urgent first:\n\n"
+        "1. Login page is down.\n2. Export button is misaligned.",
+        "Sample tickets listed by the date they arrived, oldest first:\n\n"
+        "1. Export button is misaligned.\n2. Login page is down.",
+    ),
+    "reworded-bullets": (
+        "- Tag every release.\n- Never force-push the main branch.",
+        "- The main branch must not be force-pushed.\n- Each release gets a tag.",
+    ),
+    "prose-sentences": (
+        "Invoices are numbered in sequence. Each invoice is filed within a week.",
+        "Each invoice is filed within a week. Invoices are numbered in sequence.",
+    ),
 }
 
 _RELEASE = "Release a lock only when you own it."
@@ -88,21 +103,6 @@ _COME_UP = "The two lock rules, in the order they come up during a run:\n\n"
 ISOLATION_PAIRS: dict[str, tuple[str, str]] = {
     "numbered-no-introduction": _lists("", "", ("1.", "2.")),
     "bullets-with-introductions": _lists(_CHECKED, _COME_UP, ("-", "-")),
-    # Added with the fix, in a domain the fix was not written against.
-    "priority-and-arrival": (
-        "Sample tickets listed by priority, most urgent first:\n\n"
-        "1. Login page is down.\n2. Export button is misaligned.",
-        "Sample tickets listed by the date they arrived, oldest first:\n\n"
-        "1. Export button is misaligned.\n2. Login page is down.",
-    ),
-    "reworded-bullets": (
-        "- Tag every release.\n- Never force-push the main branch.",
-        "- The main branch must not be force-pushed.\n- Each release gets a tag.",
-    ),
-    "prose-sentences": (
-        "Invoices are numbered in sequence. Each invoice is filed within a week.",
-        "Each invoice is filed within a week. Invoices are numbered in sequence.",
-    ),
 }
 
 PERMISSION_PAIRS: dict[str, tuple[str, str]] = {

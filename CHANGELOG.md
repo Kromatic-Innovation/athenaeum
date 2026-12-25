@@ -205,13 +205,15 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A trigger evaluation that raises now writes its cause to stderr and exits 1,
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).
-- Two pages that list the same items in different orders, each saying its order
-  is of a different thing, no longer raise a contradiction question
-  (athenaeum#4158). When the located passages reorder the same items and the
-  pages differ outside their lists, the comparator asks one further question of
-  the model: do both pages order the same thing, and do they disagree about
-  anything else? The contradiction is dropped only when both answers are an
-  explicit "no"; a failed or partial answer queues the question as before.
+- The comparator now drops some contradiction questions raised by two lists of
+  the same items in different orders that order different things
+  (athenaeum#4158). When the quoted passages reorder the same items and the
+  pages differ outside their lists, it asks the model one further question: do
+  both pages order the same thing, and do they disagree about anything else?
+  The question is dropped only when both answers are an explicit "no". The
+  fault is not fully fixed: when the model quotes the lists without their first
+  marker or on one line, the check does not run and the question is still
+  queued.
 - `record_comparison` no longer fails with `TypeError` on a page whose
   `valid_from` or `valid_until` is written as an unquoted YAML date. Such a
   pair stopped `recompare --apply`.
