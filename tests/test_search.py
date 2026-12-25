@@ -2763,6 +2763,30 @@ class TestEmbedTextsFallbackObservability:
         monkeypatch.setattr(search_module, "_EF_LOADED", False)
         monkeypatch.setattr(search_module, "_EMBED_TEXTS_NONE_WARNED", False)
 
+    def test_the_model_is_built_once_and_held_to_few_threads(self) -> None:
+        """athenaeum#4190: chromadb's default function rebuilds it on every call."""
+        pytest.importorskip("chromadb")
+        built: list[Any] = []
+
+        class _Options:
+            pass
+
+        first = search_module._get_ef()
+        assert first is search_module._get_ef()
+        first.DOWNLOAD_PATH, first.EXTRACTED_FOLDER_NAME = "d", "e"
+        first.ort = types.SimpleNamespace(
+            SessionOptions=_Options,
+            GraphOptimizationLevel=types.SimpleNamespace(ORT_ENABLE_ALL=99),
+            get_available_providers=lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"],
+            InferenceSession=lambda path, **kwargs: built.append(kwargs) or object(),
+        )
+
+        assert first.model is first.model
+
+        (session,) = built
+        assert session["sess_options"].intra_op_num_threads == 2
+        assert session["providers"] == ["CPUExecutionProvider"]
+
     def test_get_ef_warns_once_naming_exception_class_and_message(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:

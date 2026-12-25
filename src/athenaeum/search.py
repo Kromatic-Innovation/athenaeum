@@ -55,6 +55,7 @@ Shell hook scripts can call the module-level convenience functions
 from __future__ import annotations
 
 import contextlib
+import functools
 import hashlib
 import importlib.util
 import os
@@ -4364,16 +4365,54 @@ _EF_LOADED: bool = False  # True once we have tried to load (even if None)
 _EMBED_TEXTS_NONE_WARNED: bool = False
 
 
+#: Threads one embedding call may use. The embedder runs in the background on a
+#: machine someone is working on, so it takes a few cores, not all of them.
+_EMBED_THREADS = 2
+
+
+def _kept_embedder(embedding_functions: Any) -> Any:
+    """chromadb's default model, loaded once and held to :data:`_EMBED_THREADS`.
+
+    ``DefaultEmbeddingFunction`` builds a new tokenizer and ONNX session on every
+    call (athenaeum#4190). The same model class is used here, so the vectors are
+    the same. A chromadb laid out differently gets the default function.
+    """
+    try:
+        from chromadb.utils.embedding_functions import onnx_mini_lm_l6_v2 as minilm
+
+        class _Kept(minilm.ONNXMiniLM_L6_V2):  # type: ignore[misc, name-defined]
+            @functools.cached_property
+            def model(self) -> Any:
+                options = self.ort.SessionOptions()
+                options.log_severity_level = 3
+                options.graph_optimization_level = self.ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                options.intra_op_num_threads = _EMBED_THREADS
+                options.inter_op_num_threads = 1
+                return self.ort.InferenceSession(
+                    os.path.join(self.DOWNLOAD_PATH, self.EXTRACTED_FOLDER_NAME, "model.onnx"),
+                    # As chromadb chooses: everything available except CoreML.
+                    providers=[
+                        p
+                        for p in self.ort.get_available_providers()
+                        if p != "CoreMLExecutionProvider"
+                    ],
+                    sess_options=options,
+                )
+
+        return _Kept()
+    except Exception:  # noqa: BLE001 - another chromadb layout: its own default
+        return embedding_functions.DefaultEmbeddingFunction()
+
+
 def _get_ef() -> Any | None:
-    """Return a memoized chromadb DefaultEmbeddingFunction, or None."""
+    """Return the memoized embedding function (chromadb's default model), or None."""
     global _EF, _EF_LOADED
     if _EF_LOADED:
         return _EF
-    _EF_LOADED = True
     try:
         from chromadb.utils import embedding_functions
 
-        _EF = embedding_functions.DefaultEmbeddingFunction()
+        _EF = _kept_embedder(embedding_functions)
     except Exception as exc:  # noqa: BLE001 — ImportError, any chromadb init error: degrade to None
         _EF = None
         # Issue athenaeum#1032: one-time WARNING (the ``_EF_LOADED`` memo above already
@@ -4391,6 +4430,7 @@ def _get_ef() -> Any | None:
             type(exc).__name__,
             exc,
         )
+    _EF_LOADED = True
     return _EF
 
 
