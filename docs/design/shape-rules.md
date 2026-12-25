@@ -975,18 +975,41 @@ type absent from `librarian.field_groups`, or present with no groups, has no fie
 groups at all — the misfit path below never fires for it, however related its field
 names look.
 
+**Which record a raw belongs to (athenaeum#4049; operator ruling 2026-12-19).** A group
+declares the field or fields that identify its record. The plain list above still loads;
+the mapping form adds `identity`:
+
+```yaml
+librarian:
+  field_groups:
+    person:
+      deal:
+        fields: [crm_deal_name, crm_deal_amount, crm_deal_stage]
+        identity: [crm_deal_name]
+      job:
+        fields: [employer, job_title, start_date]
+        identity: [employer, job_title]
+```
+
+(The `job` fields must be listed under `librarian.structured_upsert.person.set_keys` too.)
+
 **Misfit detection** lives in `athenaeum.structured_upsert._detect_field_group_misfits`,
-called from `tier0_structured_upsert` before any merge is computed. A raw's value for a
-declared group's field differing from a different, non-empty value the page already
-holds is only a MISFIT if no OTHER field in the same group still agrees between the raw
-and the page — an ordinary update to the record already on the page (the same deal's
-`crm_deal_stage` advancing while `crm_deal_name`/`crm_deal_amount` stay put) applies
-normally instead, because the raw and the page share no explicit record id this deep in
-the pipeline and the group's own other fields are the only identity signal available.
-When every comparable field in the group disagrees, the WHOLE raw is refused
-(`REASON_FIELD_GROUP_MISFIT`) rather than merged piecemeal — the page keeps its existing
-value untouched, and the raw itself (the only copy of the colliding record) stays on
-disk, so neither value is overwritten, interleaved, or lost.
+called from `tier0_structured_upsert` before any merge is computed. For a group with
+`identity`:
+
+| The raw and the page | Result |
+|---|---|
+| Every identity field is in the group, held by both, and equal | Update to the same record; applies |
+| An identity field holds different values (a renamed deal, a second employer) | Misfit |
+| An identity field is missing from the raw or the page, is not in the group's `fields`, or `identity` lists no usable name; the page already holds some of the group | Misfit if the raw would change anything in the group, filling an empty field included |
+| Same, and the page holds nothing of the group | First value; applies |
+
+A misfit refuses the whole raw, which stays on disk; nothing on the page is changed.
+
+A group with **no** `identity` keeps the earlier rule and is named in a warning: a
+differing value is a misfit only when no other field of the group agrees. One shared
+value, such as a deal stage or a job title, is then enough for a second record to
+overwrite the first, so declare `identity`. There is no majority or similarity match.
 
 **The proposal** (`athenaeum.schema_amendment_proposals`) names the page type, the field
 group, a COUNT of affected pages (never the colliding values themselves), and a proposed

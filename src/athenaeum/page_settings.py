@@ -677,8 +677,9 @@ def resolve_page_type_field_groups(
 ) -> dict[str, dict[str, tuple[str, ...]]]:
     """Resolve ``librarian.field_groups`` -- per page type, the declared
     single-valued field groups a misfit can fire against
-    (``librarian.field_groups.<page_type>.<group_name>``, a list of field
-    names).
+    (``librarian.field_groups.<page_type>.<group_name>``: a list of field
+    names, or a mapping with ``fields`` and ``identity``). Returns the fields
+    of each group.
 
     A field group names a set of frontmatter fields that, together, hold
     ONE record's worth of data for a page -- a second, distinct record's
@@ -687,17 +688,34 @@ def resolve_page_type_field_groups(
     interleave, or drop (see that module's ``field_group_misfits`` output;
     issue athenaeum#2197).
 
-    Example -- a deployment whose CRM importer flattens each person's deals
-    onto `crm_*` frontmatter fields, and wants a misfit flagged the moment a
-    second, different deal collides with the first::
+    Example -- a CRM importer flattens each person's deals onto `crm_*`
+    fields, and a person page also holds one current job::
 
         librarian:
           field_groups:
             person:
               deal:
-                - crm_deal_name
-                - crm_deal_amount
-                - crm_deal_stage
+                fields: [crm_deal_name, crm_deal_amount, crm_deal_stage]
+                identity: [crm_deal_name]
+              job:
+                fields: [employer, job_title, start_date]
+                identity: [employer, job_title]
+
+    **Which record a raw belongs to (athenaeum#4049).** With ``identity``
+    declared (one field or several), a raw updates the record already on the
+    page only when every identity field is in the group, has a value on both
+    the raw and the page, and the two values are equal. An identity field that
+    differs is a misfit. Otherwise (an identity field is missing on either
+    side, or is not one of the group's ``fields``, or ``identity`` lists no
+    usable name) the record is not confirmed, and a raw that would change any
+    field of a group the page already holds is a misfit; a group the page
+    holds nothing of takes the raw's values. A misfit refuses the whole raw,
+    which stays on disk.
+
+    A group that declares no ``identity`` (the plain list form) keeps the
+    older rule, and is named in a warning: a differing value is a misfit only
+    when no other field of the group agrees, so one shared low-variety value
+    such as a deal stage lets a second record overwrite the first.
 
     **Declared groups only -- there is no built-in grouping heuristic.** An
     importer-prefix default was considered and explicitly dropped as
@@ -735,6 +753,8 @@ def resolve_page_type_field_groups(
             continue
         type_groups: dict[str, tuple[str, ...]] = {}
         for group_name, fields in groups.items():
+            if isinstance(fields, dict):
+                fields = fields.get("fields")
             if not isinstance(group_name, str) or not group_name.strip():
                 logger.warning(
                     "librarian.field_groups.%s: ignoring group with a "
@@ -755,6 +775,67 @@ def resolve_page_type_field_groups(
             type_groups[group_name.strip()] = field_tuple
         if type_groups:
             out[page_type.strip()] = type_groups
+    return out
+
+
+#: ``(page_type, group, problem)`` already warned about, so a warning about a
+#: group's identity is not repeated for every raw of a run.
+_FIELD_GROUP_WARNED: set[tuple[str, str, str]] = set()
+
+
+def _warn_field_group(page_type: str, group: str, problem: str) -> None:
+    if (page_type, group, problem) in _FIELD_GROUP_WARNED:
+        return
+    _FIELD_GROUP_WARNED.add((page_type, group, problem))
+    logger.warning("librarian.field_groups.%s.%s: %s", page_type, group, problem)
+
+
+def _field_group_identities(
+    config: dict[str, Any] | None,
+) -> dict[str, dict[str, tuple[str, ...]]]:
+    """Per page type and group, the declared ``identity`` fields (athenaeum#4049).
+
+    A group with no ``identity`` key is left out (and warned about). A declared
+    ``identity`` that lists no usable name is kept as ``()``, which no raw can
+    confirm: a mistake in it never falls back to the rule that overwrites.
+    """
+    declared = resolve_page_type_field_groups(config)
+    if not declared:
+        return {}
+    out: dict[str, dict[str, tuple[str, ...]]] = {}
+    for raw_type, groups in config["librarian"]["field_groups"].items():  # type: ignore[index]
+        page_type = raw_type.strip() if isinstance(raw_type, str) else ""
+        for raw_group, entry in groups.items() if page_type in declared else ():
+            group = raw_group.strip() if isinstance(raw_group, str) else ""
+            if group not in declared[page_type]:
+                continue
+            if not isinstance(entry, dict) or "identity" not in entry:
+                _warn_field_group(
+                    page_type,
+                    group,
+                    "no identity field declared, so one matching field lets a "
+                    "raw for another record overwrite this group; add "
+                    "`identity: [<field>]` to the group",
+                )
+                continue
+            value = entry["identity"]
+            names = _structured_upsert_str_list([value] if isinstance(value, str) else value)
+            outside = [name for name in names if name not in declared[page_type][group]]
+            if not names:
+                _warn_field_group(
+                    page_type,
+                    group,
+                    "`identity` lists no field name, so no raw can update a "
+                    "record already held here",
+                )
+            elif outside:
+                _warn_field_group(
+                    page_type,
+                    group,
+                    f"identity field(s) {outside} are not in the group's fields, so "
+                    "no raw can update a record already held here",
+                )
+            out.setdefault(page_type, {})[group] = names
     return out
 
 

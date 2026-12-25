@@ -1674,3 +1674,206 @@ def test_intake_format_is_dropped_not_refused_and_never_lands_on_the_page(
     assert out is not None and out.status == "applied"
     assert "intake_format" not in _page(wiki)[0]
     assert "intake_format" not in (wiki / f"{UID}.md").read_text(encoding="utf-8")
+
+
+# --- Which record a field-group raw belongs to (athenaeum#4049) -----------------
+
+_DEAL = ["crm_deal_name", "crm_deal_amount", "crm_deal_stage"]
+_JOB = ["employer", "job_title", "start_date"]
+
+
+def _record_page(wiki: Path, **held: str) -> Path:
+    lines = "".join(f"{key}: {value}\n" for key, value in held.items())
+    path = wiki / f"{UID}.md"
+    path.write_text(
+        f"---\nuid: {UID}\ntype: person\nname: Dana Reyes\ncreated: '2026-10-01'\n"
+        f"updated: '2026-10-01'\n{lines}---\n\n# Dana Reyes\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _record_upsert(
+    tmp_path: Path, wiki: Path, content_reader, group: object, raw: dict[str, str],
+    *, fields: list[str] = _DEAL, ordered: bool = False,
+):
+    spec: dict[str, object] = {"set_keys": [k for k in fields]}
+    if ordered:
+        spec = {
+            "set_keys": [k for k in fields if k != "crm_deal_stage"],
+            "ordered_keys": {"crm_deal_stage": ["Lead", "Won"]},
+        }
+    config = {
+        "librarian": {
+            "structured_upsert": {"person": spec},
+            "field_groups": {"person": {"record": group}},
+        }
+    }
+    lines = "".join(f"{key}: {value}\n" for key, value in raw.items())
+    source = _raw(
+        tmp_path,
+        f"---\nuid: {UID}\ntype: person\nname: Dana Reyes\n{lines}---\n",
+        content_reader=content_reader,
+    )
+    outcome = tier0_structured_upsert(
+        source,
+        wiki_index(wiki, reader=content_reader),
+        _store_of(wiki),
+        ["person"],
+        config=config,
+    )
+    assert source.path.exists()
+    return outcome
+
+
+_HELD_DEAL = {
+    "crm_deal_name": "Acme Renewal",
+    "crm_deal_amount": "'5000'",
+    "crm_deal_stage": "Negotiation",
+}
+_BY_NAME = {"fields": _DEAL, "identity": ["crm_deal_name"]}
+_BY_NAME_AND_AMOUNT = {"fields": _DEAL, "identity": ["crm_deal_name", "crm_deal_amount"]}
+
+
+def _refused_and_untouched(outcome, page: Path, before: str) -> set[str]:
+    assert outcome.status == "refused"
+    assert page.read_text(encoding="utf-8") == before
+    return {m.field for m in outcome.field_group_misfits}
+
+
+@pytest.mark.parametrize("group", [_BY_NAME, _BY_NAME_AND_AMOUNT], ids=["one", "two"])
+def test_another_deal_sharing_a_stage_is_a_misfit(
+    tmp_path: Path, wiki: Path, content_reader, group: dict
+) -> None:
+    page = _record_page(wiki, **_HELD_DEAL)
+    before = page.read_text(encoding="utf-8")
+    outcome = _record_upsert(
+        tmp_path, wiki, content_reader, group,
+        {**_HELD_DEAL, "crm_deal_name": "Beta Pilot", "crm_deal_amount": "'900'"},
+    )
+    assert _refused_and_untouched(outcome, page, before) == {
+        "crm_deal_name",
+        "crm_deal_amount",
+    }
+
+
+@pytest.mark.parametrize("group", [_BY_NAME, _BY_NAME_AND_AMOUNT], ids=["one", "two"])
+def test_an_update_with_the_same_identity_applies(
+    tmp_path: Path, wiki: Path, content_reader, group: dict
+) -> None:
+    _record_page(wiki, **_HELD_DEAL)
+    outcome = _record_upsert(
+        tmp_path, wiki, content_reader, group,
+        {"crm_deal_name": "Acme Renewal", "crm_deal_amount": "'5000'", "crm_deal_stage": "Won"},
+    )
+    assert outcome.status == "applied"
+    assert outcome.field_group_misfits == ()
+    assert _page(wiki)[0]["crm_deal_stage"] == "Won"
+
+
+def test_one_of_two_identity_fields_differing_is_a_misfit(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
+    page = _record_page(wiki, **_HELD_DEAL)
+    before = page.read_text(encoding="utf-8")
+    outcome = _record_upsert(
+        tmp_path, wiki, content_reader, _BY_NAME_AND_AMOUNT,
+        {"crm_deal_name": "Acme Renewal", "crm_deal_amount": "'7000'"},
+    )
+    assert _refused_and_untouched(outcome, page, before) == {"crm_deal_amount"}
+
+
+def test_a_renamed_deal_is_a_misfit(tmp_path: Path, wiki: Path, content_reader) -> None:
+    page = _record_page(wiki, **_HELD_DEAL)
+    before = page.read_text(encoding="utf-8")
+    outcome = _record_upsert(
+        tmp_path, wiki, content_reader, _BY_NAME, {**_HELD_DEAL, "crm_deal_name": "Acme 2027"}
+    )
+    assert _refused_and_untouched(outcome, page, before) == {"crm_deal_name"}
+
+
+@pytest.mark.parametrize(
+    "identity, held, raw",
+    [
+        (["crm_deal_name"], _HELD_DEAL, {"crm_deal_stage": "Won"}),
+        (["crm_deal_name"], {"crm_deal_stage": "Lead"}, {**_HELD_DEAL}),
+        (["crm_deal_id"], _HELD_DEAL, {**_HELD_DEAL, "crm_deal_stage": "Won"}),
+        ([], _HELD_DEAL, {**_HELD_DEAL, "crm_deal_stage": "Won"}),
+        (7, _HELD_DEAL, {**_HELD_DEAL, "crm_deal_stage": "Won"}),
+    ],
+    ids=["missing-on-raw", "missing-on-page", "not-in-group", "empty", "not-a-list"],
+)
+def test_an_unconfirmed_identity_never_overwrites(
+    tmp_path: Path, wiki: Path, content_reader, identity: object, held: dict, raw: dict
+) -> None:
+    page = _record_page(wiki, **held)
+    before = page.read_text(encoding="utf-8")
+    group = {"fields": _DEAL, "identity": identity}
+    outcome = _record_upsert(tmp_path, wiki, content_reader, group, raw)
+    assert _refused_and_untouched(outcome, page, before)
+
+
+def test_an_unconfirmed_raw_does_not_fill_a_held_record(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
+    page = _record_page(wiki, crm_deal_name="Acme Renewal")
+    before = page.read_text(encoding="utf-8")
+    outcome = _record_upsert(
+        tmp_path, wiki, content_reader, _BY_NAME, {"crm_deal_amount": "'900'"}
+    )
+    assert _refused_and_untouched(outcome, page, before) == {"crm_deal_amount"}
+
+
+def test_an_unconfirmed_raw_does_not_advance_a_ranked_field(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
+    page = _record_page(wiki, crm_deal_name="Acme Renewal", crm_deal_stage="Lead")
+    before = page.read_text(encoding="utf-8")
+    outcome = _record_upsert(
+        tmp_path, wiki, content_reader, _BY_NAME, {"crm_deal_stage": "Won"}, ordered=True
+    )
+    assert _refused_and_untouched(outcome, page, before) == {"crm_deal_stage"}
+
+
+def test_a_group_the_page_holds_nothing_of_takes_the_first_record(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
+    _record_page(wiki)
+    outcome = _record_upsert(
+        tmp_path, wiki, content_reader, _BY_NAME, {"crm_deal_amount": "'900'"}
+    )
+    assert outcome.status == "applied"
+    assert _page(wiki)[0]["crm_deal_amount"] == "900"
+
+
+def test_a_second_job_with_the_same_title_is_a_misfit(
+    tmp_path: Path, wiki: Path, content_reader
+) -> None:
+    page = _record_page(wiki, employer="Northwind", job_title="Director", start_date="'2020-01'")
+    before = page.read_text(encoding="utf-8")
+    outcome = _record_upsert(
+        tmp_path, wiki, content_reader, {"fields": _JOB, "identity": ["employer", "job_title"]},
+        {"employer": "Contoso", "job_title": "Director", "start_date": "'2024-05'"},
+        fields=_JOB,
+    )
+    assert _refused_and_untouched(outcome, page, before) == {"employer", "start_date"}
+
+
+def test_a_group_without_identity_keeps_the_old_rule_and_is_named_once(
+    tmp_path: Path, wiki: Path, content_reader, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import athenaeum.page_settings
+
+    monkeypatch.setattr(athenaeum.page_settings, "_FIELD_GROUP_WARNED", set())
+    _record_page(wiki, **_HELD_DEAL)
+    other = {"crm_deal_name": "Beta Pilot", "crm_deal_amount": "'900'",
+             "crm_deal_stage": "Negotiation"}
+    with caplog.at_level(logging.WARNING):
+        first = _record_upsert(tmp_path, wiki, content_reader, _DEAL, other)
+        _record_upsert(tmp_path, wiki, content_reader, _DEAL, other)
+    assert first.status == "applied"
+    named = [r.getMessage() for r in caplog.records if "no identity field" in r.getMessage()]
+    assert len(named) == 1
+    assert "librarian.field_groups.person.record" in named[0]
+    assert "identity: [<field>]" in named[0]
