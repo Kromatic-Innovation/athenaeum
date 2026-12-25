@@ -742,24 +742,6 @@ def _identity_pages_in_root(
     return found
 
 
-def _store_if_its_wiki(store: Any, wiki_dir: Path) -> storage.Resolved:
-    """The store and location to read *wiki_dir* through (athenaeum#3919).
-
-    Resolves *wiki_dir* the way a callee handed the path would, and keeps *store* only
-    when that resolution lands on the same store object at its default location. Any
-    other outcome (a different or detached store, a surface) is what the path resolves
-    to, so a store the caller opened elsewhere can never redirect which wiki is read.
-    """
-    by_path = storage.resolve_store_arg(wiki_dir, "wiki_root")
-    if (
-        isinstance(store, storage.StorageFacade)
-        and by_path.store is store
-        and by_path.location in (None, storage.DEFAULT_ADAPTER_NAME)
-    ):
-        return storage.Resolved(store, None)
-    return by_path
-
-
 def find_identity_pages(
     merge_target_name: str,
     store: storage.StorageFacade,
@@ -1039,13 +1021,6 @@ def classify_write_kind(
 
 
 _MISSING: Any = object()
-
-
-def _wiki_store_of(res: storage.Resolved) -> Any:
-    """The store of *res* for :func:`write_pending_merge`'s ``store``, or ``_MISSING``."""
-    if res.location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return res.store
-    return _MISSING
 
 
 def _make_id(sources: list[str], target_name: str) -> str:
@@ -1584,17 +1559,16 @@ def write_pending_merge(
     audit_counters: "AuditOnTouchCounters | None" = None,
     audit_freshness_hours: float | None = None,
     audit_now: "Callable[[], datetime] | None" = None,
-    store: storage.StorageFacade | None = _MISSING,
+    store: storage.StorageFacade,
+    location: str | None = None,
     replace_open: bool = False,
     for_rejection: bool = False,
 ) -> str:
     """Append one merge-proposal block to ``_pending_merges.md``.
 
-    ``store`` (athenaeum#3919): the store whose wiki holds *merges_path*, for a caller
-    that has one. The write-kind classification then reads the wiki through it. Left
-    out (or ``None``), it reads the directory *merges_path* sits in, which crosses the
-    store-argument seam, as before. Pass it only when ``merges_path.parent`` is that
-    store's wiki directory.
+    ``store`` and ``location`` (athenaeum#3919): the store, and the location in it,
+    whose wiki holds *merges_path*. The write-kind classification reads the wiki
+    through them.
 
     ``audit_client`` / ``audit_model`` / ``audit_counters`` /
     ``audit_freshness_hours`` / ``audit_now`` (issue athenaeum#1627): when
@@ -1652,6 +1626,12 @@ def write_pending_merge(
     pre-existing canonical page, so an empty draft blanks it at approve
     time. ``create-merged`` is unaffected (nothing exists to overwrite).
     """
+    if not isinstance(store, storage.StorageFacade):
+        raise TypeError(
+            f"write_pending_merge(store=) takes a StorageFacade, not {type(store).__name__} "
+            "(athenaeum#3919)"
+        )
+    _require_queue_in_location(merges_path, store, location)
     dead = tombstoned_sources(sources)
     # athenaeum#4154: a rejection of a retired+live pair is still recorded (retirement
     # is reversible), so the block carrying it is written unless the pair is settled.
@@ -1659,13 +1639,7 @@ def write_pending_merge(
         # athenaeum#4154: there is nothing left to merge, so nothing is queued.
         log.info("pending_merges: not proposing, tombstoned source(s): %s", ", ".join(dead))
         return ""
-    if isinstance(store, storage.StorageFacade):
-        _classify_at = storage.Resolved(store, None)
-    else:
-        _classify_at = storage.resolve_store_arg(merges_path.parent, "wiki_root")
-    derived_write_kind = classify_write_kind(
-        merge_target_name, _classify_at.store, location=_classify_at.location
-    )
+    derived_write_kind = classify_write_kind(merge_target_name, store, location=location)
     if write_kind is None:
         write_kind = derived_write_kind
     elif write_kind not in WRITE_KINDS:
@@ -5021,10 +4995,30 @@ def _folded_into_matches(
     return normalized == target_slug
 
 
+def _require_queue_in_location(
+    merges_path: Path, store: storage.StorageFacade, location: str | None
+) -> None:
+    """Refuse a queue that is not in *location* of *store* (athenaeum#3919)."""
+    expected = location or storage.DEFAULT_ADAPTER_NAME
+    try:
+        found = storage.location_of(store, merges_path.parent, "wiki")
+    except TypeError as exc:
+        raise ValueError(
+            f"the merge queue {str(merges_path)!r} does not belong to the store it was "
+            f"given: {exc}"
+        ) from exc
+    if found != expected:
+        raise ValueError(
+            f"the merge queue {str(merges_path)!r} is in location {found!r} of the store, "
+            f"not in {expected!r}"
+        )
+
+
 def revalidate_pending_merges(
     merges_path: Path,
     *,
-    store: storage.StorageFacade | None = None,
+    store: storage.StorageFacade,
+    location: str | None = None,
     config: dict[str, Any] | None = None,
     apply: bool = False,
     now: datetime | None = None,
@@ -5094,15 +5088,17 @@ def revalidate_pending_merges(
     Dry-run by default (reports what WOULD be retired, writes nothing); pass
     ``apply=True`` to write. ``now`` is injectable for deterministic tests.
 
-    ``store`` (athenaeum#3919): the store whose wiki directory is
-    ``merges_path.parent``; the pages are then read through it. When it is not that
-    store (checked, :func:`_store_if_its_wiki`), or is ``None``, the pages are read
-    by path, as before.
+    ``store`` and ``location`` (athenaeum#3919): the store, and the location in it,
+    whose wiki holds *merges_path*; the pages are read through them.
+
+    Raises :class:`ValueError` when *merges_path* is not in that location: another
+    wiki's pages would make every block look stale and retire it.
     """
+    _require_queue_in_location(merges_path, store, location)
     result = RevalidationResult(retired=[], satisfied=[], kept=0, applied=False)
     if not _file_present(merges_path):
         return result
-    wiki_at = _store_if_its_wiki(store, merges_path.parent)
+    wiki_at = storage.Resolved(store, location)
 
     # The analysis reads the file and the pages it names; the write replaces only the
     # version that was analysed. A queue another writer changed meanwhile is analysed

@@ -37,6 +37,7 @@ from athenaeum.pending_merges import (
     write_pending_merge,
 )
 from tests.conftest import init_git_repo
+from tests.store_support import queue_store
 
 _OPENER = None
 
@@ -47,6 +48,14 @@ def _store_opener(open_test_store):
     _OPENER = open_test_store
     yield
     _OPENER = None
+
+
+@pytest.fixture
+def tmp_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """A ``wiki/`` directory under its own knowledge root, so a store can own it."""
+    wiki = tmp_path_factory.mktemp("kr") / "wiki"
+    wiki.mkdir()
+    return wiki
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -115,7 +124,7 @@ class TestWriteKindDerived:
         merges = tmp_path / "_pending_merges.md"
         # Caller passes nothing → derived.
         write_pending_merge(
-            merges,
+            merges, store=queue_store(merges),
             merge_target_name="Brand New",
             sources=["a.md"],
             rationale="r",
@@ -131,7 +140,7 @@ class TestWriteKindDerived:
         _write_wiki_page(tmp_path / "canonical.md", name="Canonical")
         merges = tmp_path / "_pending_merges.md"
         write_pending_merge(
-            merges,
+            merges, store=queue_store(merges),
             merge_target_name="Canonical",
             sources=[str(tmp_path / "src.md")],
             rationale="r",
@@ -150,7 +159,7 @@ class TestWriteKindDerived:
         merges = tmp_path / "_pending_merges.md"
         with pytest.raises(ValueError, match="write_kind mismatch"):
             write_pending_merge(
-                merges,
+                merges, store=queue_store(merges),
                 merge_target_name="Does Not Exist",
                 sources=["a.md"],
                 rationale="r",
@@ -168,7 +177,7 @@ class TestWriteKindDerived:
         merges = tmp_path / "_pending_merges.md"
         with pytest.raises(ValueError, match="write_kind mismatch"):
             write_pending_merge(
-                merges,
+                merges, store=queue_store(merges),
                 merge_target_name="Canonical",
                 sources=["a.md"],
                 rationale="r",
@@ -181,7 +190,7 @@ class TestWriteKindDerived:
         merges = tmp_path / "_pending_merges.md"
         with pytest.raises(ValueError, match="write_kind must be one of"):
             write_pending_merge(
-                merges,
+                merges, store=queue_store(merges),
                 merge_target_name="Whatever",
                 sources=["a.md"],
                 rationale="r",
@@ -219,7 +228,7 @@ class TestEmptyFoldDraftFailsClosed:
         merges = tmp_path / "_pending_merges.md"
         with pytest.raises(ValueError, match="draft_merged_body is empty"):
             write_pending_merge(
-                merges,
+                merges, store=queue_store(merges),
                 merge_target_name="Canonical",
                 sources=[str(tmp_path / "src.md")],
                 rationale="r",
@@ -238,7 +247,7 @@ class TestEmptyFoldDraftFailsClosed:
         a new guard that reds a legitimate caller is worse than no guard."""
         merges = tmp_path / "_pending_merges.md"
         write_pending_merge(
-            merges,
+            merges, store=queue_store(merges),
             merge_target_name="Brand New Target",
             sources=[str(tmp_path / "a.md"), str(tmp_path / "b.md")],
             rationale="r",
@@ -254,7 +263,7 @@ class TestEmptyFoldDraftFailsClosed:
         _write_wiki_page(tmp_path / "canonical.md", name="Canonical")
         merges = tmp_path / "_pending_merges.md"
         write_pending_merge(
-            merges,
+            merges, store=queue_store(merges),
             merge_target_name="Canonical",
             sources=[str(tmp_path / "src.md")],
             rationale="r",
@@ -342,7 +351,7 @@ class TestTargetPageNeverDeleted:
         init_git_repo(wiki)
         merges = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges,
+            merges, store=queue_store(merges),
             merge_target_name="Canonical",
             sources=[str(alias_link), str(other)],
             rationale="r",
@@ -530,7 +539,7 @@ class TestIdentityTargetResolution:
 
         merges = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges,
+            merges, store=queue_store(merges),
             merge_target_name="Learn S.I.M.P.L.E.",
             sources=[str(canonical), str(dup)],
             rationale="consolidate",

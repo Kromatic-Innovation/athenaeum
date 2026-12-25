@@ -48,6 +48,7 @@ from athenaeum.triage_recommendations import (
     read_recommendations,
 )
 from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
+from tests.store_support import queue_store
 
 QUOTE = "Alpha is a fictional cooperative."
 RATIONALE = "Both pages describe the same invented cooperative."
@@ -84,6 +85,7 @@ def _merge(root: Path, a: str = "alpha", b: str = "beta") -> list[Path]:
     pages = [_page(root, a), _page(root, b, "Beta note.")]
     write_pending_merge(
         root / "wiki" / "_pending_merges.md",
+            store=queue_store(root / "wiki" / "_pending_merges.md"),
         merge_target_name=f"{a}+{b}",
         sources=[str(p) for p in pages],
         rationale="similar",

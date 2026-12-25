@@ -109,9 +109,9 @@ def _split_frontmatter(text: str) -> tuple[str, str] | None:
     return text[4:end], text[end + 5 :]
 
 
-def _iter_wiki_files(store: StorageFacade):
+def _iter_wiki_files(store: StorageFacade, *, location: str | None = None):
     """Yield top-level ``*.md`` files, skipping ``_*`` (same as cwc scripts)."""
-    wiki_root = store.directory("wiki")
+    wiki_root = store.directory("wiki", location=location)
     names = sorted(
         m.key.name
         for m in dir_view(wiki_root).pages.list(hidden=True)
@@ -155,6 +155,7 @@ def _repair_pages(
     plan: Callable[[Path, str], tuple[str, str] | None],
     *,
     apply: bool,
+    location: str | None = None,
 ) -> None:
     """Run one repair over every top-level wiki page, planning from versioned reads.
 
@@ -165,7 +166,7 @@ def _repair_pages(
     replayed), up to ``_MAX_RETRIES`` times. Only rewrites actually made (or, in a
     dry run, proposed) are counted.
     """
-    for path in _iter_wiki_files(store):
+    for path in _iter_wiki_files(store, location=location):
         report.files_scanned += 1
         for attempt in range(_MAX_RETRIES):
             try:
@@ -255,15 +256,14 @@ def _normalize_block_lists(fm: str) -> tuple[str, bool]:
 
 
 def repair_tag_indent(
-    store: StorageFacade,
-    apply: bool = False,
+    store: StorageFacade, apply: bool = False, *, location: str | None = None
 ) -> RepairReport:
     """Normalize tag-list (and other top-level block-list) indentation.
 
     See module docstring for the corruption shape. Idempotent: files
     already at 2-space indent are left untouched.
     """
-    wiki_path = store.directory("wiki")
+    wiki_path = store.directory("wiki", location=location)
     report = RepairReport()
     if not local.probe(wiki_path).is_dir:
         report.errors.append((wiki_path, "wiki root not found"))
@@ -288,7 +288,7 @@ def repair_tag_indent(
             return None
         return "---\n" + new_fm + "\n---\n" + body, "tag-indent normalized to 2-space"
 
-    _repair_pages(store, report, plan, apply=apply)
+    _repair_pages(store, report, plan, apply=apply, location=location)
     return report
 
 
@@ -377,9 +377,7 @@ class LegacySlugReport:
 
 
 def migrate_legacy_source_slugs(
-    store: StorageFacade,
-    *,
-    apply: bool = False,
+    store: StorageFacade, *, apply: bool = False, location: str | None = None
 ) -> LegacySlugReport:
     """Migrate legacy bare-slug ``source:`` values to typed ``script:<slug>``.
 
@@ -406,7 +404,7 @@ def migrate_legacy_source_slugs(
     match :data:`_SOURCE_LINE_RE` (the regex rejects values containing a
     colon), so a re-run on a fully migrated tree finds zero candidates.
     """
-    wiki_path = store.directory("wiki")
+    wiki_path = store.directory("wiki", location=location)
     # Local import — avoids a top-level cycle between repair and provenance.
     from athenaeum.provenance import parse_source
 
@@ -421,7 +419,7 @@ def migrate_legacy_source_slugs(
     candidates: list[tuple[Path, str, str, str, str]] = []
     # entries: (path, version_read, new_text, slug, typed_form)
 
-    for path in _iter_wiki_files(store):
+    for path in _iter_wiki_files(store, location=location):
         report.files_scanned += 1
         try:
             text, version = _read_versioned(path)
@@ -813,13 +811,9 @@ def backfill_sources(
             summary = f"witnessed: source -> {new_source}"
         elif result.channel == "user-stated":
             new_source = f"user:{result.ref}"
-            new_fm = _set_frontmatter_scalar(
-                fm, "source", _yaml_scalar_literal(new_source)
-            )
+            new_fm = _set_frontmatter_scalar(fm, "source", _yaml_scalar_literal(new_source))
             new_fm = _set_frontmatter_scalar(new_fm, "source_type", "user-stated")
-            new_fm = _set_frontmatter_scalar(
-                new_fm, "source_ref", _yaml_scalar_literal(result.ref)
-            )
+            new_fm = _set_frontmatter_scalar(new_fm, "source_ref", _yaml_scalar_literal(result.ref))
             if on_behalf_of:
                 new_fm = _set_frontmatter_scalar(
                     new_fm, "on_behalf_of", _yaml_scalar_literal(on_behalf_of)
@@ -830,13 +824,9 @@ def backfill_sources(
                 new_source = f"agent-observed:{result.model}:{result.ref}"
             else:
                 new_source = f"agent-observed:{result.ref}"
-            new_fm = _set_frontmatter_scalar(
-                fm, "source", _yaml_scalar_literal(new_source)
-            )
+            new_fm = _set_frontmatter_scalar(fm, "source", _yaml_scalar_literal(new_source))
             new_fm = _set_frontmatter_scalar(new_fm, "source_type", "agent-observed")
-            new_fm = _set_frontmatter_scalar(
-                new_fm, "source_ref", _yaml_scalar_literal(result.ref)
-            )
+            new_fm = _set_frontmatter_scalar(new_fm, "source_ref", _yaml_scalar_literal(result.ref))
             if result.model:
                 new_fm = _set_frontmatter_scalar(
                     new_fm, "model", _yaml_scalar_literal(result.model)
@@ -911,15 +901,14 @@ def backfill_sources(
 
 
 def repair_value_quoting(
-    store: StorageFacade,
-    apply: bool = False,
+    store: StorageFacade, apply: bool = False, *, location: str | None = None
 ) -> RepairReport:
     """Quote unquoted YAML values that break ``safe_load``.
 
     Only rewrites a file if the original frontmatter fails to parse AND
     the rewrite parses cleanly. Idempotent on already-clean trees.
     """
-    wiki_path = store.directory("wiki")
+    wiki_path = store.directory("wiki", location=location)
     report = RepairReport()
     if not local.probe(wiki_path).is_dir:
         report.errors.append((wiki_path, "wiki root not found"))
@@ -939,7 +928,7 @@ def repair_value_quoting(
             return None
         return "---\n" + new_fm + "\n---\n" + body, "value-quoting repaired"
 
-    _repair_pages(store, report, plan, apply=apply)
+    _repair_pages(store, report, plan, apply=apply, location=location)
     return report
 
 
@@ -948,8 +937,7 @@ def repair_value_quoting(
 
 
 def repair_trailing_prose(
-    store: StorageFacade,
-    apply: bool = False,
+    store: StorageFacade, apply: bool = False, *, location: str | None = None
 ) -> RepairReport:
     """Move prose that sits after a page's footnote block up above it.
 
@@ -962,7 +950,7 @@ def repair_trailing_prose(
     and idempotent; a page with no trailing prose is not touched. Frontmatter
     bytes are preserved verbatim. Tombstones are skipped.
     """
-    wiki_path = store.directory("wiki")
+    wiki_path = store.directory("wiki", location=location)
     from athenaeum.footnote_markers import relocate_trailing_prose
     from athenaeum.models import parse_frontmatter
     from athenaeum.page_relations import is_inactive_relation_target
@@ -987,7 +975,7 @@ def repair_trailing_prose(
             return None
         return fm_block + moved, "trailing prose moved above the footnote block"
 
-    _repair_pages(store, report, plan, apply=apply)
+    _repair_pages(store, report, plan, apply=apply, location=location)
     return report
 
 
@@ -1033,6 +1021,7 @@ def find_board_retellings(
     marker: str = BOARD_SOURCE_MARKER,
     flag_for_recompile: bool = False,
     apply: bool = False,
+    location: str | None = None,
 ) -> BoardRetellingReport:
     """List live pages citing at least *min_sources* board-summary records.
 
@@ -1050,13 +1039,13 @@ def find_board_retellings(
     from athenaeum.models import parse_frontmatter
     from athenaeum.page_relations import is_inactive_relation_target
 
-    wiki_path = store.directory("wiki")
+    wiki_path = store.directory("wiki", location=location)
     report = BoardRetellingReport()
     if not local.probe(wiki_path).is_dir:
         report.errors.append((wiki_path, "wiki root not found"))
         return report
 
-    for path in _iter_wiki_files(store):
+    for path in _iter_wiki_files(store, location=location):
         report.files_scanned += 1
         listed: tuple[Path, str, int, int] | None = None
         counted_already = False
