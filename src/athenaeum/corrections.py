@@ -772,8 +772,8 @@ def resolve_target(
     """Resolve a §3.3 target shape to an existing entity-format page path.
 
     A page that is folded, retired or superseded is never returned
-    (athenaeum#4196): its pointer is followed to the one surviving page, else
-    ``None``.
+    (athenaeum#4196). A folded page is followed to the surviving page of the
+    same type; anything else is ``None``.
 
     Returns ``None`` for anything that does not resolve UNAMBIGUOUSLY to
     exactly one existing entity-format page — a target resolving to zero or
@@ -814,12 +814,12 @@ def resolve_target(
 
 @dataclass(frozen=True)
 class _LivePage:
-    """Where a target lands once folded and superseded pointers are followed.
+    """Where a target lands once folds are followed.
 
     ``path`` is ``None`` when nothing may be written; ``reason`` then says why
     where there is more to say than "no match". ``followed`` names both pages
     when ``path`` is not the page the target named. ``named`` is that dead page,
-    set whether or not its pointers led anywhere.
+    set whether or not it could be followed.
     """
 
     path: Path | None = None
@@ -828,117 +828,121 @@ class _LivePage:
     named: Path | None = None
 
 
-def _dead_page(path: Path, dry_run_pages: DryRunPageOverlay | None) -> tuple[str, str] | None:
-    """``(state, pointer)`` of a page nothing may be written to, else ``None``.
-
-    Read from the page itself: the index does not keep status or pointers. An
-    unreadable page counts as live, so the applier reports it unreadable.
-    """
+def _page_meta(path: Path, dry_run_pages: DryRunPageOverlay | None) -> dict[str, Any] | None:
+    """The frontmatter of *path*, from the dry-run overlay first; ``None`` if unreadable."""
     if dry_run_pages is not None and path in dry_run_pages:
-        meta = dry_run_pages[path][0]
-    else:
-        try:
-            meta, _ = parse_frontmatter(_read_text(path))
-        except _READ_ERRORS:
-            return None
-    return _dead_meta(meta)
+        return dry_run_pages[path][0]
+    try:
+        meta, _ = parse_frontmatter(_read_text(path))
+    except _READ_ERRORS:
+        return None
+    return meta
 
 
 def _dead_meta(meta: dict[str, Any]) -> tuple[str, str] | None:
-    """:func:`_dead_page` for frontmatter already read."""
-    superseded_by = parse_superseded_by(meta)
+    """``(state, pointer)`` of a page nothing may be written to, else ``None``.
+
+    Read from the page itself: the index does not keep status or pointers.
+    """
     if is_tombstone(meta):
-        state = "retired" if is_retired(meta) else "folded"
-        return state, tombstone_target(meta) or superseded_by
+        if is_retired(meta):
+            return "retired", ""
+        return "folded", tombstone_target(meta) or ""
+    superseded_by = parse_superseded_by(meta)
     if superseded_by:
         return "superseded", superseded_by
     return None
 
 
 def _pointer_pages(pointer: str, *, index: EntityIndex, origin: Path) -> list[Path]:
-    """The pages a ``folded_into`` / ``superseded_by`` value on *origin* can mean.
+    """The pages a ``folded_into`` value on *origin* can mean, live or dead.
 
-    An exact filename stem or uid wins. Otherwise the value is a bare slug or a
-    page name (older folds, athenaeum#2545; resolver supersession), and every
-    page it names is returned, so that two of them read as ambiguous.
+    One result resolves; several are ambiguous. A uid, or the only page with
+    the comparator id of *pointer* (the slug of its filename, as the fold
+    applier looks pages up) under its own ``<uid>-`` filename, is taken alone.
+    Otherwise every page matching by id, ``<uid>-<slug>`` or name counts.
     """
-    slug = slugify(pointer)
-    pages = index.uid_pages()
-    exact = {path for _, _, path in pages if path.stem == pointer}
-    if "/" not in pointer:
-        direct = index.wiki_directory() / f"{pointer}.md"
-        if _exists(direct):
-            exact.add(direct)
     by_uid = index.get_by_uid(pointer)
-    if by_uid is not None:
-        exact.add(by_uid)
-    exact.discard(origin)
-    if exact or not slug:
-        return sorted(exact)
+    if by_uid is not None and by_uid != origin:
+        return [by_uid]
+    slug = slugify(pointer)
+    if not slug:
+        return []
+    indexed = {path: (uid, name) for uid, name, path in index.uid_pages()}
+    wiki = index.wiki_directory()
+    # Files with no uid are not indexed, but they claim an id too.
+    paths = set(indexed)
+    paths.update(wiki / m.key.name for m in storage.dir_view(wiki).pages.list(hidden=True))
+    paths.discard(origin)
+    claimants = [path for path in paths if slugify(path.stem) == slug]
+    if len(claimants) == 1:
+        only = claimants[0]
+        if only in indexed and only.stem.startswith(f"{indexed[only][0]}-"):
+            return claimants
     named = {
         path
-        for uid, name, path in pages
-        if path.stem == f"{uid}-{slug}" or slugify(path.stem) == slug or slugify(name) == slug
+        for path, (uid, name) in indexed.items()
+        if path != origin and (path.stem == f"{uid}-{slug}" or slugify(name) == slug)
     }
-    named.discard(origin)
-    return sorted(named)
+    return sorted(named.union(claimants))
 
 
 def _follow_dead_page(
     start: Path, *, index: EntityIndex, dry_run_pages: DryRunPageOverlay | None
 ) -> _LivePage:
-    """*start*, or the one live page its pointer chain ends at (athenaeum#4196)."""
-    first = _dead_page(start, dry_run_pages)
-    if first is None:
+    """*start*, or the live page its folds lead to (athenaeum#4196).
+
+    Only a fold is followed: it says one page is the other. Supersession retires
+    a claim and does not say the winner is the same entity.
+    """
+    meta = _page_meta(start, dry_run_pages)
+    dead = None if meta is None else _dead_meta(meta)
+    if meta is None or dead is None:
         return _LivePage(path=start)
-    live: set[Path] = set()
-    seen: list[Path] = []
-    unresolved: list[str] = []
-    cycle = False
+    start_type = str(meta.get("type", "") or "").strip()
+    head = f"target page {start.name} is {dead[0]}"
+    chain = [start]
 
-    def walk(page: Path, chain: tuple[Path, ...]) -> None:
-        nonlocal cycle
-        if page in chain:
-            cycle = True
-            return
-        if page in seen:
-            return
-        seen.append(page)
-        dead = _dead_page(page, dry_run_pages)
-        if dead is None:
-            if _page_exists(page, dry_run_pages) and index.has_entity_format(page):
-                live.add(page)
-            else:
-                unresolved.append(f"{page.name} is not an entity page")
-            return
-        pointer = dead[1]
-        onward = _pointer_pages(pointer, index=index, origin=page) if pointer else []
-        if not onward:
-            unresolved.append(
-                f"{page.name} points to {pointer!r}, which names no other page"
-                if pointer
-                else f"{page.name} is {dead[0]} with no pointer"
+    def held(why: str) -> _LivePage:
+        return _LivePage(reason=f"{head}; {why}; nothing was written", named=start)
+
+    while dead is not None:
+        page, (state, pointer) = chain[-1], dead
+        if state == "retired":
+            return held(f"{page.name} is retired")
+        if not pointer:
+            return held(f"{page.name} is folded with no pointer, so the chain ends nowhere")
+        found = _pointer_pages(pointer, index=index, origin=page)
+        names = ", ".join(p.name for p in found)
+        if state == "superseded":
+            return held(
+                f"{page.name} is superseded by {pointer!r} ({names or 'no such page'}), "
+                "and a superseded page is not followed"
             )
-        for nxt in onward:
-            walk(nxt, (*chain, page))
+        if not found:
+            return held(
+                f"{page.name} points to {pointer!r}, which names no other page, "
+                "so the chain ends nowhere"
+            )
+        if len(found) > 1:
+            return held(f"{pointer!r} on {page.name} names more than one page ({names})")
+        if found[0] in chain:
+            return held(
+                f"its pointers form a cycle (pages: {', '.join(p.name for p in chain)})"
+            )
+        chain.append(found[0])
+        meta = _page_meta(found[0], dry_run_pages)
+        dead = None if meta is None else _dead_meta(meta)
 
-    walk(start, ())
-    head = f"target page {start.name} is {first[0]}"
-    # The live pages decide. Several dead pages sharing one bare pointer point
-    # back at each other, so a loop only explains why none was reached.
-    if len(live) == 1:
-        (end,) = live
-        return _LivePage(
-            path=end, followed=f"{head}; followed to surviving page {end.name}", named=start
-        )
-    if live:
-        ends = ", ".join(sorted(p.name for p in live))
-        why = f"its pointers end at more than one live page ({ends})"
-    elif cycle:
-        why = f"its pointers form a cycle (pages: {', '.join(p.name for p in seen)})"
-    else:
-        why = f"its pointer chain ends nowhere ({'; '.join(unresolved)})"
-    return _LivePage(reason=f"{head} and {why}; nothing was written", named=start)
+    end = chain[-1]
+    if not _page_exists(end, dry_run_pages) or not index.has_entity_format(end):
+        return held(f"{end.name} is not an entity page")
+    end_type = str((meta or {}).get("type", "") or "").strip()
+    if start_type and end_type and start_type != end_type:
+        return held(f"{end.name} is of type {end_type!r}, not {start_type!r}")
+    return _LivePage(
+        path=end, followed=f"{head}; followed to surviving page {end.name}", named=start
+    )
 
 
 def _resolve_live_page(
@@ -1010,7 +1014,7 @@ def _resolve_live_page(
             declared = etype.strip() if isinstance(etype, str) and etype.strip() else None
             if landed.path is not None and declared:
                 if _cross_type_guard(landed.path, declared) is None:
-                    return _LivePage(reason="email-handle-cross-type")
+                    return _LivePage(reason="email-handle-cross-type", named=landed.named)
             return landed
         if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
             return _LivePage()
@@ -1069,6 +1073,33 @@ def _follow_typed(
     if landed.path is not None and _cross_type_guard(landed.path, declared_type) is None:
         return _wrong_type(landed, declared_type)
     return landed
+
+
+def resolve_contact_page(
+    target: dict[str, Any],
+    *,
+    index: EntityIndex,
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    excluded_index: Any | None = None,
+) -> Path | None:
+    """The page an address belongs to, for a guard that writes nothing to it.
+
+    Unlike :func:`resolve_target`, a superseded or retired page is still
+    returned: the guard must go on naming it. A folded page is followed.
+    """
+    found = _resolve_live_page(
+        target,
+        index=index,
+        registry_entities={},
+        store=store,
+        config=config,
+        excluded_index=excluded_index,
+    )
+    if found.path is not None or found.named is None:
+        return found.path
+    declared = str(target.get("type", "") or "")
+    return _cross_type_guard(found.named, declared) if declared else found.named
 
 
 def target_needs_index(target: Any, registry_entities: dict[str, Any]) -> bool:
@@ -3575,8 +3606,8 @@ def _withheld_target_uid(
 
     A ``uid`` target is handed to the placement helper as it is (it resolves a
     vault-only page too); every other shape goes through :func:`resolve_target`.
-    A folded or superseded page is followed to its survivor (athenaeum#4196); where
-    there is none, the value stays under the uid named, so it is not lost.
+    A folded page is followed to its survivor (athenaeum#4196). A superseded or
+    retired page, or a fold that cannot be followed, keeps the uid named.
     """
     if not isinstance(target, dict) or not target:
         return None
@@ -3606,6 +3637,31 @@ def _withheld_target_uid(
         return None
     found = str(meta.get("uid") or "").strip()
     return found or None
+
+
+def _withheld_redirect(
+    target: Any,
+    *,
+    index: EntityIndex,
+    registry_entities: dict[str, Any],
+    store: StorageFacade | None = None,
+    config: dict[str, Any] | None,
+) -> dict[str, str] | None:
+    """The folded page a withheld value was moved off, or ``None`` if it was not."""
+    try:
+        found = _resolve_live_page(
+            target,
+            index=index,
+            registry_entities=registry_entities,
+            store=store,
+            config=config,
+        )
+        if found.followed is None or found.named is None:
+            return None
+        meta, _ = parse_frontmatter(_read_text(found.named))
+    except (*_READ_ERRORS, ValueError):
+        return None
+    return {"uid": str(meta.get("uid") or ""), "page": found.named.name}
 
 
 def store_withheld_corrections(
@@ -3648,6 +3704,13 @@ def store_withheld_corrections(
             config=config,
         )
         kind = WITHHELD_NOWHERE
+        redirect = _withheld_redirect(
+            r.target,
+            index=index,
+            registry_entities=registry_entities,
+            store=store,
+            config=config,
+        )
         if uid is not None and not r.entity_uid:
             r.entity_uid = uid
         if uid is not None:
@@ -3679,6 +3742,7 @@ def store_withheld_corrections(
                             "reason": r.reason,
                             "batch_id": outcome.batch_id,
                             "ref": correction_ref(outcome.batch_id, r.ordinal),
+                            **({"redirected_from": redirect} if redirect else {}),
                         },
                         targets=placement.targets,
                         reader=store.content_reader(),

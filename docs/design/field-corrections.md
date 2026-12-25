@@ -242,17 +242,27 @@ superseded (`superseded_by`) or retired (`status: retired`). This holds for ever
 shape, and for automatic and operator-ratified corrections alike, because it is applied
 in the shared resolver (`corrections.resolve_target`).
 
-- The page's `folded_into` or `superseded_by` pointer is followed, through a chain if
-  need be. When the chain ends at exactly one live entity page, the correction is applied
-  there and the result's reason names both pages.
+**Only a fold is followed.** A fold says one page is the other. Supersession retires one
+claim and marks the whole page, and nothing says the winner is the same entity, so a
+correction to a superseded page is held. So is one to a retired page, even one that also
+carries `folded_into`.
+
+- A folded page's `folded_into` is followed, through a chain if need be, to a live entity
+  page of the same type. The correction is applied there and the result's reason names
+  both pages.
 - Otherwise the correction is held (`raised-tier`, or `held` for a ratified one) with a
-  reason naming the pages: the chain ends nowhere (a missing page, or a retired page,
-  which carries no pointer), ends at more than one live page, or forms a cycle.
-- A pointer is matched by filename or uid first. A bare slug or a page name is matched
-  against every page it names, so two of them are held, never guessed between.
-- A declared `type` must also match the surviving page's type.
-- Supersession retires one claim of a page but marks the whole page, so a correction to
-  any field of a superseded page goes to the winner.
+  reason naming the pages: a superseded or retired page, a missing page, a cycle, a
+  pointer that names more than one page, or a survivor of another type (for every target
+  shape, including `uid`).
+- A pointer is read as a uid, or as the comparator id of one filename (the slug of its
+  stem, as the fold applier looks pages up) when that file is `<uid>-` prefixed. Failing
+  both, every page with that id, `<uid>-<slug>` filename or name counts, dead or alive,
+  and two of them are held.
+- A source handle carried by a folded page and its survivor resolves to the survivor.
+- A withheld value moves to the survivor only along such a fold, and the vault entry then
+  records `redirected_from` (uid and page). Otherwise it stays under the uid named.
+- The athenaeum#1949 correspondent guard follows a fold, and still names a superseded or
+  retired page.
 
 #### The `email` handle resolves through `pii.py` (issue athenaeum#884)
 

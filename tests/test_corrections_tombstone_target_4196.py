@@ -10,10 +10,12 @@ from typing import Any
 import pytest
 
 from athenaeum import corrections
+from athenaeum._cmd_pending import _FoldPageLookup
+from athenaeum.compile_routing import CorrespondentRef, resolve_correspondent_page
 from athenaeum.librarian import _run_correction_phase
-from athenaeum.models import parse_frontmatter, render_frontmatter, stamp_tombstone
+from athenaeum.models import parse_frontmatter, render_frontmatter, slugify, stamp_tombstone
 from athenaeum.retire_tombstone import retire_text
-from athenaeum.storage import content_reader_for, facade_for, load_entity_index
+from athenaeum.storage import content_reader_for, dir_view, facade_for, load_entity_index
 from athenaeum.supersession import (
     SUPERSESSION_APPLIED,
     SupersessionDecision,
@@ -29,6 +31,15 @@ from tests.test_corrections_pending_value_ref import (
 )
 from tests.test_corrections_pending_value_ref import _config as _vault_config
 from tests.test_corrections_pending_value_ref import _seed as _seed_vault
+from tests.test_corrections_withheld_value import (
+    OTHER_UID,
+    ROUTE_WHOLE,
+    UID,
+    _outcome,
+)
+from tests.test_corrections_withheld_value import _config as _withheld_config
+from tests.test_corrections_withheld_value import _seed as _seed_withheld
+from tests.test_corrections_withheld_value import _store as _store_withheld
 from tests.test_ingest_answers_pass_4184 import (
     CONFIG,
     HANDLE_KEY,
@@ -124,9 +135,8 @@ def _ratify(root: Path, target: dict[str, Any]) -> Any:
 # -- ratified corrections, through ingest-answers -----------------------------
 
 
-@pytest.mark.parametrize("state", ["folded", "superseded"])
-def test_ratified_correction_follows_to_the_surviving_page(tmp_path: Path, state: str) -> None:
-    dead, live = _pair(tmp_path, state)
+def test_ratified_correction_follows_to_the_surviving_page(tmp_path: Path) -> None:
+    dead, live = _pair(tmp_path, "folded")
     before = dead.read_bytes()
 
     report = _ratify(tmp_path, {"uid": "u1"})
@@ -134,6 +144,41 @@ def test_ratified_correction_follows_to_the_surviving_page(tmp_path: Path, state
     assert dead.read_bytes() == before
     assert _title(live) == "VP"
     assert (report.corrections_applied, report.held) == (1, 0)
+
+
+def test_ratified_correction_to_a_superseded_page_is_held(tmp_path: Path) -> None:
+    wiki = _wiki(tmp_path)
+    alice = _write(wiki, "u1-alice-smith", name="Alice Smith")
+    bob = _write(wiki, "u2-bob-jones", name="Bob Jones")
+    _supersede(tmp_path, alice, page_id_for_path(bob))
+    before = (alice.read_bytes(), bob.read_bytes())
+
+    report = _ratify(tmp_path, {"uid": "u1"})
+
+    assert (alice.read_bytes(), bob.read_bytes()) == before
+    assert (report.corrections_applied, report.held) == (0, 1)
+    reason = _held_reason(tmp_path, {"uid": "u1"})
+    assert "u1-alice-smith.md is superseded" in reason and "u2-bob-jones.md" in reason
+
+
+def test_a_fold_that_ends_at_a_superseded_page_is_held(tmp_path: Path) -> None:
+    wiki = _wiki(tmp_path)
+    a, b, c = (_write(wiki, s) for s in ("a1-one", "b1-two", "c1-three"))
+    _fold(a, b.stem)
+    _supersede(tmp_path, b, page_id_for_path(c))
+    before = (a.read_bytes(), b.read_bytes(), c.read_bytes())
+
+    assert _ratify(tmp_path, {"uid": "a1"}).held == 1
+    assert (a.read_bytes(), b.read_bytes(), c.read_bytes()) == before
+
+
+def test_a_retired_page_that_was_folded_is_held(tmp_path: Path) -> None:
+    dead, live = _pair(tmp_path, "folded")
+    _retire(dead)
+    before = (dead.read_bytes(), live.read_bytes())
+
+    assert _ratify(tmp_path, {"uid": "u1"}).held == 1
+    assert (dead.read_bytes(), live.read_bytes()) == before
 
 
 def test_ratified_correction_to_a_retired_page_is_held(tmp_path: Path) -> None:
@@ -145,7 +190,7 @@ def test_ratified_correction_to_a_retired_page_is_held(tmp_path: Path) -> None:
     assert (dead.read_bytes(), live.read_bytes()) == before
     assert (report.corrections_applied, report.held) == (0, 1)
     reason = _held_reason(tmp_path, {"uid": "u1"})
-    assert f"{DEAD}.md is retired" in reason and "ends nowhere" in reason
+    assert f"{DEAD}.md is retired" in reason
 
 
 @pytest.mark.parametrize(
@@ -254,51 +299,256 @@ def test_a_bare_slug_pointer_skips_the_page_it_is_on(tmp_path: Path) -> None:
     assert _title(live) == "VP" and _title(dead) is None
 
 
-def test_folded_pages_sharing_a_bare_pointer_reach_the_one_live_page(tmp_path: Path) -> None:
+def test_a_bare_pointer_with_a_dead_candidate_is_held(tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
-    one, live, three = (_write(wiki, s) for s in ("u1-jane", "u2-jane", "u3-jane"))
-    _fold(one, "jane")
-    _fold(three, "jane")
-    before = (one.read_bytes(), three.read_bytes())
+    dead = _write(wiki, "u1-jane-old", name="Jane (old)")
+    intended = _write(wiki, "u2-jane", name="Jane")
+    other = _write(wiki, "u3-jane", name="Jane")
+    _fold(dead, "jane")
+    _retire(intended)
+    before = (dead.read_bytes(), intended.read_bytes(), other.read_bytes())
 
-    assert _ratify(tmp_path, {"uid": "u1"}).corrections_applied == 1
-    assert (one.read_bytes(), three.read_bytes()) == before
-    assert _title(live) == "VP"
+    assert _ratify(tmp_path, {"uid": "u1"}).held == 1
+    assert (dead.read_bytes(), intended.read_bytes(), other.read_bytes()) == before
+    reason = _held_reason(tmp_path, {"uid": "u1"})
+    assert "u2-jane.md" in reason and "u3-jane.md" in reason
 
 
-def test_the_comparator_supersession_id_of_a_long_filename_is_followed(tmp_path: Path) -> None:
+def test_a_pointer_by_comparator_id_finds_the_file_as_the_fold_applier_does(
+    tmp_path: Path,
+) -> None:
     wiki = _wiki(tmp_path)
     dead = _write(wiki, DEAD)
-    live = _write(wiki, "u2-" + "a-very-long-page-name-" * 4 + "end")
-    winner_id = page_id_for_path(live)
-    assert winner_id != live.stem
-    _supersede(tmp_path, dead, winner_id)
+    live = wiki / "Foo Bar.md"
+    live.write_text("---\nuid: f1\ntype: person\nname: Foo Bar\n---\nB\n", encoding="utf-8")
+    assert page_id_for_path(live) == "foo-bar" == slugify(live.stem)
+    assert _FoldPageLookup().name_of(dir_view(wiki), "foo-bar") == live.name
+    _fold(dead, "foo-bar")
 
     assert _ratify(tmp_path, {"uid": "u1"}).corrections_applied == 1
     assert _title(live) == "VP"
 
 
-def test_a_superseded_by_name_pointer_is_followed(tmp_path: Path) -> None:
+def test_two_files_claiming_the_pointer_id_are_held(tmp_path: Path) -> None:
+    wiki = _wiki(tmp_path)
+    dead = _write(wiki, DEAD)
+    live = wiki / "Foo Bar.md"
+    live.write_text("---\nuid: f1\ntype: person\nname: Foo Bar\n---\nB\n", encoding="utf-8")
+    twin = wiki / "foo-bar.md"
+    twin.write_text("---\nuid: f2\ntype: person\nname: Other\n---\nB\n", encoding="utf-8")
+    _fold(dead, "foo-bar")
+    before = (live.read_bytes(), twin.read_bytes())
+
+    assert _ratify(tmp_path, {"uid": "u1"}).held == 1
+    assert (live.read_bytes(), twin.read_bytes()) == before
+
+
+def test_a_folded_into_name_pointer_is_followed(tmp_path: Path) -> None:
     wiki = _wiki(tmp_path)
     dead = _write(wiki, DEAD)
     live = _write(wiki, "u2-renamed-file", name="Jane Doe")
-    _supersede(tmp_path, dead, "Jane Doe")
+    _fold(dead, "Jane Doe")
 
     assert _ratify(tmp_path, {"uid": "u1"}).corrections_applied == 1
     assert _title(live) == "VP"
 
 
-def test_a_survivor_of_another_type_is_held(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "target",
+    [
+        {"uid": "u1"},
+        {"type": "person", "name": DEAD},
+        {"type": "person", "handle": {HANDLE_KEY: "h1"}},
+    ],
+    ids=["uid", "name", "handle"],
+)
+def test_a_survivor_of_another_type_is_held(tmp_path: Path, target: dict[str, Any]) -> None:
     wiki = _wiki(tmp_path)
     dead = _write(wiki, DEAD)
     live = _write(wiki, LIVE, page_type="company")
     _fold(dead, LIVE)
+    (tmp_path / "registry.json").write_text(
+        json.dumps({"entities": {"u1": {"handles": {HANDLE_KEY: "h1"}}}}), encoding="utf-8"
+    )
     before = (dead.read_bytes(), live.read_bytes())
 
-    assert _ratify(tmp_path, {"type": "person", "name": DEAD}).held == 1
+    assert _ratify(tmp_path, target).held == 1
     assert (dead.read_bytes(), live.read_bytes()) == before
-    reason = _held_reason(tmp_path, {"type": "person", "name": DEAD})
-    assert f"{DEAD}.md" in reason and f"{LIVE}.md" in reason
+    reason = _held_reason(tmp_path, target)
+    assert f"{DEAD}.md" in reason and f"{LIVE}.md" in reason and "company" in reason
+
+
+@pytest.mark.parametrize("state", ["live", "folded"])
+def test_a_registry_handle_of_another_declared_type_does_not_resolve(
+    tmp_path: Path, state: str
+) -> None:
+    dead, _live = _pair(tmp_path, "folded")
+    uid = "u1" if state == "folded" else "u2"
+    store = facade_for(tmp_path, {})
+    index = load_entity_index(store, reader=content_reader_for(tmp_path, {}))
+
+    assert (
+        corrections.resolve_target(
+            {"type": "company", "handle": {HANDLE_KEY: "h1"}},
+            index=index,
+            registry_entities={uid: {"handles": {HANDLE_KEY: "h1"}}},
+            store=store,
+            config={},
+        )
+        is None
+    )
+
+
+def test_a_chain_may_not_end_at_a_file_that_is_no_entity_page(tmp_path: Path) -> None:
+    wiki = _wiki(tmp_path)
+    dead = _write(wiki, DEAD)
+    plain = wiki / "plain.md"
+    plain.write_text("Notes.\n", encoding="utf-8")
+    _fold(dead, "plain")
+
+    assert _ratify(tmp_path, {"uid": "u1"}).held == 1
+    assert plain.read_text(encoding="utf-8") == "Notes.\n"
+    assert "not an entity page" in _held_reason(tmp_path, {"uid": "u1"})
+
+
+def test_a_shared_handle_with_one_unresolved_end_is_held(tmp_path: Path) -> None:
+    dead, live = _pair(tmp_path, "folded")
+    other = _write(tmp_path / "wiki", "u3-other")
+    _retire(other)
+    entry = {"handles": {HANDLE_KEY: "h1"}}
+    (tmp_path / "registry.json").write_text(
+        json.dumps({"entities": {"u1": entry, "u2": entry, "u3": entry}}), encoding="utf-8"
+    )
+    before = (dead.read_bytes(), live.read_bytes(), other.read_bytes())
+
+    report = _ratify(tmp_path, {"type": "person", "handle": {HANDLE_KEY: "h1"}})
+
+    assert report.held == 1
+    assert (dead.read_bytes(), live.read_bytes(), other.read_bytes()) == before
+
+
+def test_the_dead_page_check_reads_the_dry_run_overlay(tmp_path: Path) -> None:
+    wiki = _wiki(tmp_path)
+    page = _write(wiki, DEAD)
+    _write(wiki, LIVE)
+    store = facade_for(tmp_path, {})
+    index = load_entity_index(store, reader=content_reader_for(tmp_path, {}))
+    overlay = {page: ({"uid": "u1", "type": "person", "status": "retired"}, "")}
+
+    landed = corrections._follow_dead_page(page, index=index, dry_run_pages=overlay)
+
+    assert landed.path is None and landed.named == page
+
+
+@pytest.mark.parametrize("state", ["folded", "superseded"])
+def test_a_page_that_dies_between_resolution_and_write_is_resolved_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, state: str
+) -> None:
+    wiki = _wiki(tmp_path)
+    dead, live = _write(wiki, DEAD), _write(wiki, LIVE)
+    store = facade_for(tmp_path, CONFIG)
+    index = load_entity_index(store, reader=content_reader_for(tmp_path, CONFIG))
+    real = corrections.resolve_target_for_apply
+    before: list[bytes] = []
+
+    def resolve(*args: Any, **kwargs: Any) -> Any:
+        found = real(*args, **kwargs)
+        if not before:
+            if state == "folded":
+                _fold(dead, LIVE)
+            else:
+                _supersede(tmp_path, dead, LIVE)
+            before.append(dead.read_bytes())
+        return found
+
+    monkeypatch.setattr(corrections, "resolve_target_for_apply", resolve)
+    result = corrections.process_correction_record(
+        {"record": "correction", "target": {"uid": "u1"}, "op": "set",
+         "field": "current_title", "value": "VP", "source": "user:x",
+         "observed_at": "2026-01-01"},
+        {"schema_version": 1, "submitter": None, "defaults": {}},
+        index=index,
+        store=store,
+        registry_entities={},
+        config=CONFIG,
+        ratified_source="user:x",
+    )
+
+    assert dead.read_bytes() == before[0]
+    expected = ("applied", "VP") if state == "folded" else ("raised-tier", None)
+    assert (result.disposition, _title(live)) == expected
+
+
+@pytest.mark.parametrize(
+    "state,expected",
+    [("live", DEAD), ("folded", LIVE), ("superseded", DEAD), ("retired", DEAD)],
+)
+def test_the_correspondent_page_of_a_dead_contact(
+    tmp_path: Path, state: str, expected: str
+) -> None:
+    if state == "live":
+        wiki = _wiki(tmp_path)
+        _write(wiki, DEAD)
+    else:
+        _pair(tmp_path, state)
+    contacts = tmp_path / "contacts"
+    contacts.mkdir()
+    (contacts / "u1.md").write_text(
+        "---\nuid: u1\nemails:\n  - a@example.org\n---\n", encoding="utf-8"
+    )
+    cfg = {
+        "storage": {
+            "adapters": {"vault": {"backing_store": "markdown", "surface_root": "contacts"}},
+            "mapping": {"pii": "vault"},
+        }
+    }
+    store = facade_for(tmp_path, cfg)
+    index = load_entity_index(store, reader=content_reader_for(tmp_path, cfg))
+
+    page = resolve_correspondent_page(
+        CorrespondentRef(address="a@example.org"), index=index, store=store, config=cfg
+    )
+
+    assert page is not None and page.stem == expected
+
+
+@pytest.mark.parametrize("state", ["superseded", "retired"])
+def test_a_withheld_value_for_a_superseded_or_retired_uid_stays_there(
+    tmp_path: Path, state: str
+) -> None:
+    _pair(tmp_path, state)
+    store = facade_for(tmp_path, {})
+    index = load_entity_index(store, reader=content_reader_for(tmp_path, {}))
+    kwargs: dict[str, Any] = {
+        "index": index, "registry_entities": {}, "store": store, "config": {}
+    }
+
+    assert corrections._withheld_target_uid({"uid": "u1"}, **kwargs) == "u1"
+    assert corrections._withheld_redirect({"uid": "u1"}, **kwargs) is None
+
+
+@pytest.mark.parametrize("state", ["live", "superseded", "folded"])
+def test_the_vault_entry_records_a_redirected_withheld_value(
+    tmp_path: Path, content_reader: Any, state: str
+) -> None:
+    _seed_withheld(tmp_path, UID, OTHER_UID)
+    page = tmp_path / "wiki" / f"{UID}.md"
+    if state == "folded":
+        _fold(page, OTHER_UID)
+    elif state == "superseded":
+        _supersede(tmp_path, page, OTHER_UID)
+    config = _withheld_config(ROUTE_WHOLE)
+    outcome = _outcome(tmp_path, config, {"uid": UID}, content_reader=content_reader)
+
+    _store_withheld(tmp_path, config, outcome, content_reader=content_reader)
+
+    home = OTHER_UID if state == "folded" else UID
+    meta, _ = parse_frontmatter(
+        (tmp_path / "vault" / f"{home}.md").read_text(encoding="utf-8")
+    )
+    (entry,) = meta["sections"]["withheld_corrections"].values()
+    expected = {"uid": UID, "page": page.name} if state == "folded" else None
+    assert entry.get("redirected_from") == expected
 
 
 def test_two_blocks_in_one_pass_both_land_on_the_survivor(tmp_path: Path) -> None:
@@ -493,7 +743,7 @@ def test_automatic_correction_never_writes_the_dead_page(tmp_path: Path, state: 
     _run_correction_phase(_make_ctx(tmp_path, cfg))
 
     assert dead.read_bytes() == before
-    assert _title(live) == (None if state == "retired" else "VP")
+    assert _title(live) == ("VP" if state == "folded" else None)
 
 
 # -- the shared resolver ------------------------------------------------------
