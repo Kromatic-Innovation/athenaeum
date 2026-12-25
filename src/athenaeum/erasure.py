@@ -1385,6 +1385,10 @@ def erase_pages_and_commit(root: Path, pages: Collection[tuple[Path, str]]) -> s
     paths = [Path(p) for p, _ in pages]
     for path in paths:
         erase_file(path)  # no undo copy, and none filed earlier survives (athenaeum#3790)
+    from athenaeum.registry import prune_body_email_index
+
+    for wiki in {path.parent for path in paths}:  # athenaeum#4241
+        prune_body_email_index(wiki)
     message = "athenaeum: erasure\n\n" + "\n".join(lines) + "\n"
     repo = repository(root)
     return None if repo is None else repo.commit_paths(paths, message)

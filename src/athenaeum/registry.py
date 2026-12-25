@@ -358,6 +358,41 @@ def body_email_index_state(wiki: Path) -> local.State:
     return local.state("body_email_index", key=key)
 
 
+def prune_body_email_index(wiki: Path) -> None:
+    """Take the pages that are gone from *wiki* out of its body-address index
+    (athenaeum#4241). Call after removing a page.
+
+    An entry holds the uid, the page file name and a hash of the address, so it must
+    not outlive the page. The unkeyed file of an older version is emptied: nothing
+    reads its entries. A failure is logged, never raised: the page is already gone.
+    """
+    try:
+        state = body_email_index_state(wiki)
+        if local.probe(state.path).is_file:
+            try:
+                stored = state.get()
+            except ValueError:
+                state.delete()  # unreadable: the next lookup or registry run rebuilds
+            else:
+                value = stored.value if stored is not None else None
+                addresses = value.get("addresses") if isinstance(value, dict) else None
+                kept = {
+                    key: live
+                    for key, entries in (addresses or {}).items()
+                    if (live := [e for e in entries if local.probe(wiki / e[1]).is_file])
+                }
+                if kept != addresses:
+                    state.put({"version": REGISTRY_VERSION, "addresses": kept}, expect=local.ANY)
+        unkeyed = local.state("body_email_index_unkeyed")
+        if local.probe(unkeyed.path).is_file:
+            unkeyed.put({"version": REGISTRY_VERSION, "addresses": {}}, expect=local.ANY)
+    except (OSError, ValueError, TypeError, IndexError, local.LocalRefusal) as exc:
+        log.error(
+            "body-address index still names a removed page (%s); run `athenaeum registry`",
+            type(exc).__name__,
+        )
+
+
 _SAVES_BODY_EMAIL_INDEX = ("cli", "hook", "librarian", "scheduled")
 
 

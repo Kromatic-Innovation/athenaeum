@@ -495,6 +495,13 @@ class TwoCommitArchiveResult:
     errors: list[str] = field(default_factory=list)
 
 
+def _prune_index(knowledge_path: Path) -> None:
+    """A removed page leaves the body-address index in the same run (athenaeum#4241)."""
+    from athenaeum.registry import prune_body_email_index
+
+    prune_body_email_index(knowledge_path / "wiki")
+
+
 # One undo copy per object this operation replaces: the explicit copy filed below is
 # the operation's copy, so the storage layer does not file a second (athenaeum#3790).
 @undo_operation()
@@ -613,6 +620,7 @@ def archive_via_two_commit_git_rm(
             view.files.delete(rel)
             removed += 1
     except (OSError, BackendKeyError) as exc:
+        _prune_index(knowledge_path)
         msg = (
             f"archive removal failed after {removed} of {len(rel_paths)} page(s): {exc} "
             "(the undo area holds every page)"
@@ -621,6 +629,7 @@ def archive_via_two_commit_git_rm(
         result.errors.append(msg)
         return result
 
+    _prune_index(knowledge_path)
     commit_paths = [p for p in rel_paths if p not in untracked]
     if after_remove is not None:
         extra_paths, err = after_remove()
