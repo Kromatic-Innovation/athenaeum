@@ -252,6 +252,7 @@ metrics 0 foundation
 migrate_ledger_merge 6 routines
 models 0 foundation
 name_collisions 6 routines
+name_embeddings 5 recall
 name_structure 6 routines
 never_ingest 2 policy
 note_corrections 6 routines
