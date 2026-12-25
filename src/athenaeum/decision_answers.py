@@ -3680,10 +3680,17 @@ def _apply_coordinate_answer(
             # unconditionally, and never for any other dimension kind
             # (every other comparator ignores the flag by construction).
             subject_ratified="subject" in dims_for_pair,
+            may_reopen_changed=False,
+            may_retry_unshown=False,
             location=location,
         )
         if result.get("ok") and not result.get("skipped"):
             recompared.append(f"{pair_key}: {result.get('verdict')}")
+        elif result.get("skipped") == "waiting":
+            recompared.append(
+                f"{pair_key}: {result.get('verdict')} (awaiting the next wiki "
+                "comparison pass)"
+            )
         elif result.get("skipped") == "fresh":
             recompared.append(f"{pair_key}: fresh (unexpected — not re-compared)")
         else:

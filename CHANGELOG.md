@@ -239,14 +239,21 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   alone, so two pages ordering the steps of one procedure differently now raise
   the question. A dropped pair is compared again once either page changes. A
   conflict the model does not show is asked about at most twice for the same
-  pages: a misquoted one is then queued, and one with no stated claims is left
-  stale and not asked again until a page changes. A failed second call records nothing, automatic
-  supersession never acts on a dropped or unlocated conflict, and
+  pages: one that either try stated claims for is then queued, and one neither did
+  is left stale and not asked again until a page changes. A failed second call
+  records nothing, automatic supersession never acts on a dropped or unlocated
+  conflict, and
   `recompare --apply` records the drop instead of a contradiction.
 - The wiki-page dedup pass stops between pairs once a spend ceiling is reached
   (athenaeum#4228). It reports `reason=spend-ceiling`, logs
   `librarian-run-degraded reason=spend-ceiling phase=wiki-dedup`, and leaves the
   remaining pairs for a later run.
+- An engine-made `distinct` verdict is compared again once a page body changes
+  (athenaeum#4226). The wiki dedup pass takes these up after its other pairs, at
+  most 50 to a pass, and second tries of conflicts the model did not show at most
+  10 to a pass. The run summary counts the rest as `pairs_waiting`, and pairs set
+  aside for want of stated claims as `pairs_set_aside`. A row written by an
+  earlier version whose pages have since had any edit is compared once more.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date
@@ -284,7 +291,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A field correction addressed to a folded page is applied to the surviving page of the same
   type instead of the dead one. One addressed to a superseded or retired page, or whose fold
   names no single live page, is held (athenaeum#4196).
-- The comparator no longer queues a contradiction question for a conflict that is not shown: the model is asked to state both claims and why both cannot be true and to quote each page, the same flat bulleted items reordered are not a conflict, and the `wiki-dedup` run summary counts the pairs dropped as `conflicts_dropped`. The prompt half of this change is not measured against a live model (athenaeum#4158).
+- The comparator no longer queues a contradiction question for a conflict that is not shown: the model is asked to state both claims and why both cannot be true and to quote each page, and the `wiki-dedup` run summary counts the pairs dropped as `conflicts_dropped`. The prompt was measured against a live model with the change to reordered lists (athenaeum#4158).
 - An answered comparator question (`principled` or `ambiguous`) is now applied instead of being held as `no source ref resolved`: "no conflict" records a ruling that holds while both pages are unchanged, "A supersedes B" retires a side through the supersession path, and "A" or "B" writes `refines:`. An answer is applied only when it is one line, the quoted passages are still on their pages and neither page is pii-flagged; each applied ruling is listed in the run output. Answered coordinate blocks are archived, blocks already held are applied on the next `ingest-answers` run (or the run says why not), and a question with a source no applier knows is refused when raised (athenaeum#4158).
 - The librarian's wiki-page dedup pass now has its own time limit, `librarian.wiki_dedup_runtime_share` (default `0.25` of `max_runtime`, counted from the start of that pass), so a large dedup backlog can no longer use the whole run and leave the entity and auto-memory phases skipped every night; the run summary reports `reason=phase-limit` for wiki-dedup when this limit stopped it, and `reason=deadline` only when the run deadline did (athenaeum#4135).
 - The access decision log keeps recording when its head record is two or more rows behind, instead of refusing every append for good. Allow and deny are unchanged: a multi-user install still denies until the log is re-sealed (athenaeum#4160).

@@ -949,10 +949,10 @@ with two gates, cheapest first:
   Before a `conflicting` pair is queued as a contradiction it must quote a
   passage from each page and, where the answer carries the claim fields, state
   both claims and why they cannot both hold. One that does not is not queued and
-  is compared again, at most twice for the same pages: then a misquoted passage
-  is queued for a human (and no page is superseded on it), and an answer with no
-  stated claims is left stale, so it authorizes nothing, and is not asked again
-  until a page changes. One that says both can be true is
+  is compared again, at most twice for the same pages: then, if either answer
+  stated claims, it is queued for a human (and no page is superseded on it), and
+  if neither did it is left stale, so it authorizes nothing, and is not asked
+  again until a page changes. One that says both can be true is
   not queued and coexists. Where the two quotes point at lists holding the same items in
   different orders, the lists are read from the pages and a second question is
   asked: is the order meant, is it of the same thing, and do the pages disagree
@@ -965,7 +965,9 @@ with two gates, cheapest first:
   are not subject to any of this.
 
 Every verdict is memoized in the athenaeum#712 verdict ledger, so a pair whose
-verdict is fresh is never re-compared and never re-spends an LLM call.
+verdict is fresh is never re-compared and never re-spends an LLM call. One
+exception (athenaeum#4226): an engine-made `distinct` verdict is compared again
+once a page body changes. Other engine verdicts stay fresh after a rewrite.
 **There are no confidence thresholds anywhere** in the new path: model
 self-reported confidence never ranks correctness (the two highest-confidence
 historical merge proposals were both wrong, at 0.84 and 0.82, while the one

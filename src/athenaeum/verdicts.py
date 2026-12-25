@@ -85,7 +85,7 @@ import hashlib
 import json
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, TypeVar
@@ -432,6 +432,15 @@ def build_verdict_entry(
         raise ValueError(f"verdict must be one of {VERDICT_VALUES!r}, got {verdict!r}")
     if not decided_by or not decided_by.strip():
         raise ValueError("decided_by is required (e.g. 'comparator', 'human:<ref>')")
+    if id_a > id_b:
+        # The pair key sorts the ids, and side ``i`` of the basis is read as
+        # the page at position ``i`` of that key (athenaeum#4226).
+        basis = replace(
+            basis,
+            content_hashes=list(reversed(basis.content_hashes)),
+            coords=list(reversed(basis.coords)),
+            predicate_instrument=list(reversed(basis.predicate_instrument)),
+        )
     return VerdictEntry(
         pair=make_pair_key(id_a, id_b),
         verdict=verdict,
@@ -697,7 +706,14 @@ def select_stale_for_changed_page(
     new_content_hash: str | None = None,
     new_coords: Any = None,
 ) -> dict[str, str]:
-    """Rule: content hash OR coordinates changed for *page_id* -> that pair re-compares."""
+    """Rule: content hash OR coordinates changed for *page_id* -> that pair re-compares.
+
+    *new_content_hash* must be of the same kind the row stored (the page body
+    for comparator rows since athenaeum#4226, the whole file for human merge
+    rows). *new_coords* is compared with the stored per-side snapshot
+    (``comparator._coord_snapshot`` output), not raw frontmatter. Rows written
+    before athenaeum#4226 may hold their sides in call order.
+    """
     out: dict[str, str] = {}
     for e in entries:
         sides = e.pair.split("+", 1)

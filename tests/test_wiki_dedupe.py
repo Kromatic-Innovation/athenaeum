@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from athenaeum.verdicts import lookup_pair
 from tests.conflict_fakes import conflict_client
 
 
@@ -1987,3 +1988,185 @@ def test_pairs_left_at_the_spend_ceiling_are_decided_by_a_later_run(
 
     assert client.messages.create.call_count == 6
     assert stop["reason"] == "completed"
+
+
+def _rewritten_after_a_compatible_pass(tmp_path: Path) -> Path:
+    """Six ledgered ``distinct`` pairs, then every page rewritten (athenaeum#4226)."""
+    root = _four_identical_pages(tmp_path)
+    _run_pass(root, client=_billed_client(_COMPATIBLE, input_tokens=1))
+    for name in ("page-a", "page-b", "page-c", "page-d"):
+        _write_page(root / "wiki", f"{name}.md", body=_BODY_B)
+    return root
+
+
+def test_the_pass_compares_a_bounded_number_of_changed_pairs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 2)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+
+    waiting = []
+    calls = []
+    for _ in range(3):
+        stop: dict[str, Any] = {}
+        _run_pass(root, client=client, out_stop=stop)
+        waiting.append(stop.get("pairs_waiting", 0))
+        calls.append(client.messages.create.call_count)
+
+    assert waiting == [4, 2, 0]
+    assert calls == [2, 4, 6]
+    _run_pass(root, client=client)
+    assert client.messages.create.call_count == 6
+
+
+def test_new_pairs_are_compared_before_changed_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.models import TokenUsage
+
+    monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 2)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    _write_page(root / "wiki", "page-e.md", body=_BODY_B)
+
+    _run_pass(
+        root,
+        client=_billed_client(_COMPATIBLE, input_tokens=1),
+        usage=TokenUsage(),
+        max_api_calls=4,
+    )
+
+    store = _store(root)
+    for other in ("a", "b", "c", "d"):
+        assert lookup_pair(store, f"page-{other}+page-e") is not None
+
+
+def _four_coordinated_pages(tmp_path: Path) -> Path:
+    """Four pages Gate 1 cannot separate and whose conflicts can be asked about."""
+    root = _four_identical_pages(tmp_path)
+    coords = "subject: locks\nclaimed_scope: engineering\nvalid_from: '2026-01-01'\n"
+    for name in ("page-a", "page-b", "page-c", "page-d"):
+        page = root / "wiki" / f"{name}.md"
+        page.write_text(
+            page.read_text(encoding="utf-8").replace("---\n", f"---\n{coords}", 1),
+            encoding="utf-8",
+        )
+    return root
+
+
+def test_the_pass_bounds_second_tries_and_counts_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows already unshown must not all queue their questions in one run."""
+    monkeypatch.setattr("athenaeum.wiki_dedupe.RETRY_UNSHOWN_PAIRS_PER_PASS", 2)
+    root = _four_coordinated_pages(tmp_path)
+    misquoted = json.dumps(
+        {
+            "content_relation": "conflicting",
+            "claim_a": "claim of A",
+            "claim_b": "claim of B",
+            "why_incompatible": "one denies the other",
+            "conflicting_passages": ["not on a page", "not on a page either"],
+        }
+    )
+    client = _billed_client(misquoted, input_tokens=1)
+    first: dict[str, Any] = {}
+    _run_pass(root, client=client, out_stop=first)
+    assert client.messages.create.call_count == 6
+    # A first try is waiting too, so the run records no unchanged fingerprint.
+    assert first["pairs_waiting"] == 6
+
+    stop: dict[str, Any] = {}
+    results = _run_pass(root, client=client, out_stop=stop)
+
+    assert client.messages.create.call_count == 8
+    assert stop["pairs_waiting"] == 4
+    assert len(results) == 2
+
+
+def test_pairs_set_aside_are_counted_on_every_pass(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _four_coordinated_pages(tmp_path)
+    unstated = {"content_relation": "conflicting", "why_incompatible": ""}
+    client = _billed_client(json.dumps(unstated), input_tokens=1)
+    _run_pass(root, client=client)
+
+    with caplog.at_level("INFO"):
+        second: dict[str, Any] = {}
+        _run_pass(root, client=client, out_stop=second)
+    third: dict[str, Any] = {}
+    _run_pass(root, client=client, out_stop=third)
+
+    assert second["pairs_set_aside"] == 6
+    assert third["pairs_set_aside"] == 6
+    assert client.messages.create.call_count == 12
+    assert "dropped=claims-not-stated" in caplog.text
+
+
+def test_a_rechecked_duplicate_reports_the_verdict_that_was_written(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "knowledge"
+    coords = "subject: locks\nclaimed_scope: engineering\nvalid_from: '2026-01-01'\n"
+    (root / "wiki").mkdir(parents=True)
+    for name, body in (
+        ("page-a", "- Release a lock.\n- Refresh a lock."),
+        ("page-b", "- Refresh a lock.\n- Release a lock."),
+    ):
+        (root / "wiki" / f"{name}.md").write_text(
+            f"---\nname: {name}\ntype: concept\n{coords}---\n\n{body}\n", encoding="utf-8"
+        )
+    kw: dict[str, Any] = {"config": {"librarian": {"wiki_dedupe_min_body_chars": 0}}}
+    _run_pass(root, client=conflict_client(json.dumps({"content_relation": "equivalent"})), **kw)
+    (evidence,) = (root / "wiki" / "_fold_evidence").glob("*.md")
+    evidence.unlink()
+
+    no_order = {"order_matters": False, "same_thing": False, "other_contradiction": False}
+    results = _run_pass(
+        root,
+        client=conflict_client(json.dumps({"content_relation": "conflicting"} | no_order)),
+        **kw,
+    )
+
+    assert [(r["verdict"], r["action"]) for r in results] == [("distinct", "conflict-dropped")]
+
+
+def test_an_order_checks_spend_stops_the_pair_loop(tmp_path: Path) -> None:
+    """athenaeum#4228: a pair's extra call counts toward the same check."""
+    from types import SimpleNamespace
+
+    root = _four_coordinated_pages(tmp_path)
+    one, two = "- Release a lock.\n- Refresh a lock.", "- Refresh a lock.\n- Release a lock."
+    for name, body in (("page-a", one), ("page-b", two), ("page-c", one), ("page-d", two)):
+        page = root / "wiki" / f"{name}.md"
+        page.write_text(
+            page.read_text(encoding="utf-8").replace(_BODY_A, body), encoding="utf-8"
+        )
+
+    quoting = conflict_client(json.dumps({"content_relation": "conflicting"}))
+    no_order = {"order_matters": False, "same_thing": False, "other_contradiction": False}
+    ordering = conflict_client(json.dumps(no_order))
+    calls: list[int] = []
+
+    def _create(**kwargs: Any) -> Any:
+        first = not calls
+        calls.append(1)
+        answer = (quoting if first else ordering).messages.create(**kwargs)
+        answer.usage = SimpleNamespace(
+            input_tokens=0 if first else 1_000_000,
+            output_tokens=0,
+            cache_creation_input_tokens=0,
+            cache_read_input_tokens=0,
+        )
+        return answer
+
+    client = MagicMock()
+    client.messages.create.side_effect = _create
+    stop: dict[str, Any] = {}
+
+    _run_pass(root, config=_ceiling_config(0.01), client=client, out_stop=stop)
+
+    assert client.messages.create.call_count == 2
+    assert stop["reason"] == "spend-ceiling"
+    assert stop["pairs_examined"] == 1

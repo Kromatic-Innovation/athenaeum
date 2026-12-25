@@ -11251,7 +11251,13 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             if _dedup_reason == "deadline" and _phase_limit_binds:
                 _dedup_reason = "phase-limit"
             _fields: dict[str, Any] = {"reason": _dedup_reason}
-            for _key in ("pairs_examined", "pairs_remaining", "conflicts_dropped"):
+            for _key in (
+                "pairs_examined",
+                "pairs_remaining",
+                "conflicts_dropped",
+                "pairs_waiting",
+                "pairs_set_aside",
+            ):
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
             if _dedup_reason == "spend-ceiling":
@@ -11259,6 +11265,10 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                 log.error("librarian-run-degraded reason=spend-ceiling phase=wiki-dedup")
             if _dedup_reason == "completed":
                 _fields.update(_dedup_inputs)
+                if _fields.get("pairs_waiting"):
+                    # athenaeum#4226: pairs still waiting, so an unchanged wiki
+                    # must not skip the next pass.
+                    _fields.pop(SCAN_INPUTS_FIELD, None)
             ctx.run_profile.append(
                 (
                     "wiki-dedup",
