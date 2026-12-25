@@ -220,7 +220,9 @@ def test_who_is_the_engine() -> None:
         assert ledger_bounds.is_own_read(caller, "list")
 
 
-def test_a_multi_user_install_writes_every_read(tmp_path: Path, cache: Path) -> None:
+def test_a_multi_user_install_counts_only_the_local_owners_own_reads(
+    tmp_path: Path, cache: Path
+) -> None:
     block = {
         "version": 2,
         "operator": "person:ada",
@@ -231,9 +233,10 @@ def test_a_multi_user_install_writes_every_read(tmp_path: Path, cache: Path) -> 
     store = _store(tmp_path, cache, config)
     for _ in range(3):
         store._gate(CLI, "read", [MAIN])
-        store._ledger_settings()
-    assert store._ledger_settings()[1] is False
-    assert len(_decisions(cache)) == 3 and ledger_bounds.pending() == 0
+        with pytest.raises(AccessDenied):
+            store._gate(RequestContext.system("serve"), "read", [MAIN])
+    assert [r["outcome"] for r in _decisions(cache)] == ["denied"] * 3
+    assert ledger_bounds.pending() == 3
 
 
 def test_rows_can_be_asked_for_on_a_single_user_install(tmp_path: Path, cache: Path) -> None:
