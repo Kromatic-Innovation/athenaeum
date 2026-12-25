@@ -822,7 +822,7 @@ wb08-corrections,tests/test_store_reference_corrections.py
 wb11-fold-repair,tests/test_store_reference_fold_repair.py
 wb12-page-recompile,tests/test_store_reference_page_structure.py
 wb03-pii-attribution,tests/test_store_reference_pii.py
-wb02-pii,tests/test_store_rename_commands_3919.py
+wb04-pending-merges,tests/test_store_rename_commands_3919.py
 wb19-sync-federation,tests/test_store_reviews.py
 wb19-sync-federation,tests/test_store_rights.py
 wb19-sync-federation,tests/test_store_rights_run_start.py

@@ -119,3 +119,31 @@ def test_a_surface_queue_is_classified_against_the_surface(tmp_path: Path) -> No
         confidence=0.9,
     )
     assert [b.write_kind for b in parse_pending_merges(queue)] == ["fold-into-existing"]
+
+
+@pytest.mark.parametrize("present", [True, False], ids=["queue-present", "queue-absent"])
+def test_revalidate_refuses_a_queue_of_another_store(present: bool, tmp_path: Path) -> None:
+    """Read through another store, every source looks deleted and would be retired."""
+    from athenaeum.pending_merges import revalidate_pending_merges
+
+    queue = _root(tmp_path / "a") / "wiki" / "_pending_merges.md"
+    if present:
+        queue.write_text("# Pending merges\n", encoding="utf-8")
+    other = storage.facade_for(_root(tmp_path / "b"))
+    with pytest.raises(ValueError, match="does not belong to the store"):
+        revalidate_pending_merges(queue, store=other, apply=True)
+    assert queue.exists() is present
+
+
+def test_revalidate_refuses_the_wrong_location_of_its_store(tmp_path: Path) -> None:
+    from athenaeum.pending_merges import revalidate_pending_merges
+
+    root = _root(
+        tmp_path,
+        "storage:\n  history: none\n  adapters:\n"
+        "    team: {backing_store: markdown, surface_root: team}\n",
+    )
+    (root / "team").mkdir()
+    queue = root / "wiki" / "_pending_merges.md"
+    with pytest.raises(ValueError, match="not in 'team'"):
+        revalidate_pending_merges(queue, store=storage.facade_for(root), location="team")

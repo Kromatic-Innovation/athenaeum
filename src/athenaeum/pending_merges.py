@@ -4989,6 +4989,25 @@ def _folded_into_matches(
     return normalized == target_slug
 
 
+def _require_queue_in_location(
+    merges_path: Path, store: storage.StorageFacade, location: str | None
+) -> None:
+    """Refuse a queue that is not in *location* of *store* (athenaeum#3919)."""
+    expected = location or storage.DEFAULT_ADAPTER_NAME
+    try:
+        found = storage.location_of(store, merges_path.parent, "wiki")
+    except TypeError as exc:
+        raise ValueError(
+            f"the merge queue {str(merges_path)!r} does not belong to the store it was "
+            f"given: {exc}"
+        ) from exc
+    if found != expected:
+        raise ValueError(
+            f"the merge queue {str(merges_path)!r} is in location {found!r} of the store, "
+            f"not in {expected!r}"
+        )
+
+
 def revalidate_pending_merges(
     merges_path: Path,
     *,
@@ -5065,7 +5084,11 @@ def revalidate_pending_merges(
 
     ``store`` and ``location`` (athenaeum#3919): the store, and the location in it,
     whose wiki holds *merges_path*; the pages are read through them.
+
+    Raises :class:`ValueError` when *merges_path* is not in that location: another
+    wiki's pages would make every block look stale and retire it.
     """
+    _require_queue_in_location(merges_path, store, location)
     result = RevalidationResult(retired=[], satisfied=[], kept=0, applied=False)
     if not _file_present(merges_path):
         return result
