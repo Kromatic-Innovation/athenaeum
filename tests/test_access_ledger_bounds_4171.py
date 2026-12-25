@@ -751,3 +751,55 @@ def test_a_flush_that_fails_at_exit_does_not_raise(tmp_path: Path, cache: Path) 
     assert done.returncode == 0, done.stderr
     assert "not yet recorded" in done.stderr
     assert "Traceback" not in done.stderr
+
+
+def test_a_forged_archive_row_does_not_hide_a_removed_segment(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 16, ROTATE)
+    log = ledger_bounds.Segments(cache, "main")
+    manifest = log.manifest()
+    gone = manifest["segments"].pop(0)
+    manifest["start"] = [gone["last_seq"], gone["last_hash"]]
+    log.save(manifest)
+    log.segment(gone["name"]).path.unlink()
+    last = _decisions(cache)[-1]
+    forged = dict.fromkeys(audit_mod.FIELDS)
+    forged.update(
+        seq=last["seq"] + 1,
+        prev=audit_mod._hash(last),
+        ts=last["ts"],
+        channel="cli",
+        resource="access-log:archive",
+        reason_ref=f"through:{gone['last_seq']}/hash:{gone['last_hash']}",
+    )
+    log.active().append_line(audit_mod._canonical(forged) + "\n")  # head untouched
+    found = verify_chain(cache_dir=cache)
+    assert not found.ok and "without being archived" in found.problem
+    _row(cache)  # an ordinary append seals the forged row and changes nothing
+    assert not verify_chain(cache_dir=cache).ok
+
+
+def test_the_head_records_start_survives_appends_and_a_reseal(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 30, ledger_bounds.Bounds(max_bytes=5000, max_age_days=0))
+    head = cache / "access-decisions" / "main.head.json"
+    start = json.loads(head.read_text())["start"]
+    assert start[0] > 0
+    _row(cache)
+    assert json.loads(head.read_text())["start"] == start
+
+    def boom(self: Any, *a: Any, **k: Any) -> str:
+        raise OSError("crash")
+
+    with monkeypatch.context() as m:
+        m.setattr(local.State, "put", boom)
+        for _ in range(2):
+            with pytest.raises(access.AuditUnwritable):
+                _row(cache, stands_unsealed=True)
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert json.loads(head.read_text())["start"] == start
+    assert verify_chain(cache_dir=cache).ok

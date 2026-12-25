@@ -844,7 +844,9 @@ A ledger is its active file, at the path it has always had, plus closed segments
 The active file is closed, only while the log is sealed, once it reaches one
 eighth of the size bound or its first row is a quarter of the age bound old. A ledger written by an earlier
 release becomes the first segment unchanged. An earlier release reads only the
-active file, so its `verify` reports a rotated chain as broken.
+active file, so its `verify` reports a rotated chain as broken, and an append it
+makes after an archive drops `start` from the head record, which leaves `verify`
+failing after the upgrade too.
 
 Defaults, per ledger (the decision log: per chain), under `access_ledgers:`:
 
@@ -882,9 +884,14 @@ For the decision log:
 - A segment is closed or removed only while the log is sealed. An unsealed stretch
   stays in the active file, however large, until it is re-sealed (section 12).
 
-The tamper-evidence limit is the one in section 12: whoever can rewrite the log
-and its head record can rewrite what they hold, and that includes writing an
-archive row. With `drop`, the removed rows can no longer be checked; only where
+The head record also holds `start`, the seq and hash the newest removal went
+through. Ordinary appends and re-seals carry it forward; only archiving moves it,
+when it seals the archive row. `verify` exits 1 when the retained chain begins
+past it, so an archive row added to the log does not by itself hide a removal.
+
+The tamper-evidence limit is the one in section 12: hiding a removal takes
+rewriting both the log and its head record, and whoever can do that can rewrite
+what they hold. With `drop`, the removed rows can no longer be checked; only where
 they ended is recorded. The `access_audit` ledger is not chained, before or after.
 
 ## What is out of scope

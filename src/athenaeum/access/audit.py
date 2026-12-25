@@ -62,7 +62,8 @@ log, so an attacker who can rewrite both is only caught by an external anchor
 active file once it is full or old, only while the chain is sealed, so an unsealed
 stretch always sits in the active file. A segment past a bound is archived
 (compressed) or dropped, and a row in the chain records the seq and hash it ended
-at: :func:`verify_chain` accepts a chain that begins after seq 1 only with that row.
+at: :func:`verify_chain` accepts a chain that begins after seq 1 only with that row
+and only up to the ``start`` the head record holds.
 
 **Unsealed rows** (athenaeum#4160). One row past the record (a crash between the line
 and the record) is healed by the next append. Two or more, all chaining from the
@@ -568,11 +569,39 @@ def _unsealed_rows(tail: tuple[int, str], record: tuple[int, str] | None) -> int
     return 0 if record is None else tail[0] - record[0]
 
 
+def _head_start(chain: str, cache_dir: Path | str | None) -> tuple[int, str]:
+    """The newest anchor the head record says rows were removed through."""
+    try:
+        stored = local.state("access_decision_head", cache_dir=cache_dir, key=chain).get()
+    except ValueError:  # a corrupt record is reported by :func:`_record`
+        return 0, GENESIS
+    value = stored.value if stored is not None else None
+    start = value.get("start") if isinstance(value, dict) else None
+    if (
+        isinstance(start, list)
+        and len(start) == 2
+        and isinstance(start[0], int)
+        and isinstance(start[1], str)
+    ):
+        return start[0], start[1]
+    return 0, GENESIS
+
+
 def _save_head(
-    chain: str, cache_dir: Path | str | None, row: Mapping[str, Any]
+    chain: str,
+    cache_dir: Path | str | None,
+    row: Mapping[str, Any],
+    *,
+    start: tuple[int, str] | None = None,
 ) -> None:
+    """Seal *row*. The head record's ``start`` is carried forward; only
+    :func:`archive_due` gives a new one (athenaeum#4171)."""
+    start = start or _head_start(chain, cache_dir)
+    value: dict[str, Any] = {"seq": row["seq"], "hash": _hash(row)}
+    if start[0]:
+        value["start"] = list(start)
     local.state("access_decision_head", cache_dir=cache_dir, key=chain).put(
-        {"seq": row["seq"], "hash": _hash(row)}, expect=local.ANY
+        value, expect=local.ANY
     )
 
 
@@ -786,7 +815,8 @@ def archive_due(
                     reason_ref=_witness(entry["last_seq"], entry["last_hash"]),
                 )
                 log.active().append_line(_canonical(row) + "\n")
-                _save_head(chain, cache_dir, row)
+                removed = entry["last_seq"], entry["last_hash"]
+                _save_head(chain, cache_dir, row, start=removed)
                 log.retire(entry, bounds.at_limit)
 
 
@@ -998,7 +1028,22 @@ def verify_chain(
                 )
             lines = log.snapshot_lines()
             record = _record(chain, cache_dir)
-        return _walk_chain(chain, lines, record, (start_seq, start_hash), expect_head)
+            sealed_start = _head_start(chain, cache_dir)
+        result = _walk_chain(chain, lines, record, (start_seq, start_hash), expect_head)
+    # The manifest is not covered by the chain, so the head record says how far rows
+    # have really been removed. A manifest behind it is an archive cut short.
+    if result.ok and (
+        start_seq > sealed_start[0]
+        or (start_seq == sealed_start[0] and start_seq and start_hash != sealed_start[1])
+    ):
+        return replace(
+            result,
+            ok=False,
+            bad_seq=sealed_start[0] + 1,
+            problem="the retained chain starts past what the head record says was "
+            "removed: rows were removed without being archived",
+        )
+    return result
 
 
 def _walk_chain(
