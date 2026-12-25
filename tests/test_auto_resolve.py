@@ -33,6 +33,7 @@ from athenaeum.resolutions import (
     resolve_auto_apply_threshold,
 )
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 
 def _make_proposal(
@@ -213,7 +214,7 @@ class TestRoundTrip:
             proposal=_make_proposal(0.95, rationale="user direct overrides unsourced"),
         )
         cfg = {"resolve": {"auto_apply": True, "auto_apply_threshold": 0.90}}
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
 
         written = pending.read_text(encoding="utf-8")
         assert "- [x]" in written
@@ -270,7 +271,7 @@ class TestTier4Integration:
                 proposal=_make_proposal(0.50),
             ),
         ]
-        tier4_escalate(items, pending, config=cfg)
+        tier4_escalate(items, pending, store=queue_store(pending), config=cfg)
         text = pending.read_text(encoding="utf-8")
 
         # High-conf block flipped.
@@ -295,7 +296,7 @@ class TestTier4Integration:
             description="exactly at threshold",
             proposal=_make_proposal(0.90),
         )
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
         text = pending.read_text(encoding="utf-8")
         assert "- [x]" in text
         assert "**Auto-resolved**: true" in text
@@ -310,7 +311,7 @@ class TestTier4Integration:
             description="confidence one point oh",
             proposal=_make_proposal(1.0),
         )
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
         text = pending.read_text(encoding="utf-8")
         assert "- [ ]" in text
         assert "**Auto-resolved**" not in text
@@ -325,7 +326,7 @@ class TestTier4Integration:
             description="d",
             proposal=_make_proposal(0.99),
         )
-        tier4_escalate([item], pending)
+        tier4_escalate([item], pending, store=queue_store(pending))
         text = pending.read_text(encoding="utf-8")
         assert "- [ ]" in text
         assert "**Auto-resolved**" not in text

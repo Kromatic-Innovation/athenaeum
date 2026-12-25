@@ -69,7 +69,7 @@ from athenaeum.tiers import (
     tier3_merge_full,
     tier4_escalate,
 )
-from tests.store_support import wiki_index
+from tests.store_support import queue_store, wiki_index
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -4648,7 +4648,7 @@ class TestTier3PrincipledEscalationIsAnswerable:
         # Route the producer's EscalationItem through the single canonical
         # renderer — no config (legacy path), so no auto-apply interferes.
         pending = tmp_path / "_pending_questions.md"
-        tier4_escalate([esc], pending)
+        tier4_escalate([esc], pending, store=queue_store(pending))
 
         text = pending.read_text(encoding="utf-8")
         # The block carries the answerable checkbox AND the principled keys.
@@ -5464,7 +5464,7 @@ class TestTier4:
                 description="Conflicting info about Acme's Series status.",
             ),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         assert pending.exists()
         content = pending.read_text()
         assert "Acme Corp" in content
@@ -5483,7 +5483,7 @@ class TestTier4:
                 description="Unclear classification.",
             ),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         content = pending.read_text()
         assert "Existing content here." in content
         assert "New Entity" in content
@@ -5491,7 +5491,7 @@ class TestTier4:
 
     def test_empty_items_noop(self, tmp_path: Path) -> None:
         pending = tmp_path / "_pending_questions.md"
-        tier4_escalate([], pending)
+        tier4_escalate([], pending, store=queue_store(pending))
         assert not pending.exists()
 
     def test_multiple_items(self, tmp_path: Path) -> None:
@@ -5500,7 +5500,7 @@ class TestTier4:
             EscalationItem("ref1", "Entity Alpha", "principled", "Conflict Alpha"),
             EscalationItem("ref2", "Entity Beta", "ambiguous", "Conflict Beta"),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         content = pending.read_text()
         assert "Entity Alpha" in content
         assert "Entity Beta" in content
@@ -5521,7 +5521,7 @@ class TestTier4:
                 description="Conflicting info about Acme's Series status.",
             ),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         content = pending.read_text()
         lines = content.splitlines()
 
@@ -5550,7 +5550,7 @@ class TestTier4:
                 description="",
             ),
         ]
-        tier4_escalate(items, pending)
+        tier4_escalate(items, pending, store=queue_store(pending))
         content = pending.read_text()
         assert "- [ ] Resolve ambiguous conflict for Silent Co" in content
 
@@ -6491,7 +6491,7 @@ class TestTier4EscalateConflict:
     def _open_block(self, pending: Path) -> None:
         from athenaeum.tiers import tier4_escalate
 
-        tier4_escalate([_two_member_item("First")], pending)
+        tier4_escalate([_two_member_item("First")], pending, store=queue_store(pending))
         assert "- [ ]" in pending.read_text(encoding="utf-8")
 
     def test_unrelated_concurrent_append_is_kept_and_merge_applied(
@@ -6504,7 +6504,7 @@ class TestTier4EscalateConflict:
         raced = _race_first_write(
             monkeypatch, pending, lambda t: t.rstrip() + "\n\n---\n\nconcurrent note\n"
         )
-        tier4_escalate([_two_member_item("Second")], pending)
+        tier4_escalate([_two_member_item("Second")], pending, store=queue_store(pending))
 
         text = pending.read_text(encoding="utf-8")
         assert raced == [True]
@@ -6521,7 +6521,7 @@ class TestTier4EscalateConflict:
         pending = tmp_path / "_pending_questions.md"
         self._open_block(pending)
         _race_first_write(monkeypatch, pending, lambda t: t.replace("- [ ]", "- [x]", 1))
-        tier4_escalate([_two_member_item("Second")], pending)
+        tier4_escalate([_two_member_item("Second")], pending, store=queue_store(pending))
 
         parsed = parse_pending_questions(pending)
         assert sorted((pq.entity, pq.answered) for pq in parsed) == [
@@ -6544,7 +6544,12 @@ class TestReresolveConflict:
         pending = _escalate_proposalless(tmp_path)
         _race_first_write(monkeypatch, pending, change)
         client = _fake_client(_payload("not_a_conflict", winner="neither", confidence=0.9))
-        return reresolve_open_questions(pending, client=client, config={}), pending
+        return reresolve_open_questions(
+            pending,
+            store=queue_store(pending),
+            client=client,
+            config={},
+        ), pending
 
     def test_unrelated_concurrent_append_is_kept_and_drop_applied(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -6696,7 +6701,7 @@ def test_tier4_escalate_reads_the_resolved_record_cache_of_the_store_it_is_given
     elsewhere = tmp_path / "elsewhere"
     control = elsewhere / "control" / "wiki" / "_pending_questions.md"
     control.parent.mkdir(parents=True)
-    assert tier4_escalate([_item()], control) == 0
+    assert tier4_escalate([_item()], control, store=queue_store(control)) == 0
     assert "AcmeElsewhere" in control.read_text(encoding="utf-8")
 
     given = elsewhere / "given" / "wiki" / "_pending_questions.md"

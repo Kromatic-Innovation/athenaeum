@@ -39,6 +39,3 @@ mcp_server,remember_write,param:knowledge_store,1
 mcp_server,remember_write,param:store,1
 mcp_server,remember_write,param:wiki_store,1
 mcp_server,remember_write,resolve_store_arg,4
-tiers,_pending_wiki,resolve_store_arg,1
-tiers,_reresolve_open_questions_impl,as_store,1
-tiers,tier4_escalate,as_store,1

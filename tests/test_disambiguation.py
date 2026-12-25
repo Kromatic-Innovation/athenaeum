@@ -21,6 +21,7 @@ from pathlib import Path
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal
 from athenaeum.tiers import _disambiguation_question, tier4_escalate
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # _disambiguation_question helper
@@ -91,7 +92,12 @@ class TestTier4Disambiguation:
             description="Morning note says German; evening note says English.",
             proposal=_disambig_proposal(["German", "English"]),
         )
-        tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}})
+        tier4_escalate(
+            [item],
+            pending,
+            store=queue_store(pending),
+            config={"resolve": {"auto_apply": True}},
+        )
         text = pending.read_text(encoding="utf-8")
 
         assert (
@@ -111,7 +117,12 @@ class TestTier4Disambiguation:
             description="Some free-text rationale line.",
             proposal=_disambig_proposal([]),  # no options
         )
-        tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}})
+        tier4_escalate(
+            [item],
+            pending,
+            store=queue_store(pending),
+            config={"resolve": {"auto_apply": True}},
+        )
         text = pending.read_text(encoding="utf-8")
 
         assert "- [ ] Some free-text rationale line." in text
@@ -127,7 +138,7 @@ class TestTier4Disambiguation:
             conflict_type="factual",
             description="Just a description.",
         )
-        tier4_escalate([item], pending)
+        tier4_escalate([item], pending, store=queue_store(pending))
         text = pending.read_text(encoding="utf-8")
 
         assert "- [ ] Just a description." in text

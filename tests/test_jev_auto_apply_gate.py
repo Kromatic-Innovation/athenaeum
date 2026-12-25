@@ -16,6 +16,7 @@ import pytest
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 
 def _jev_proposal(action: str, confidence: float) -> ResolutionProposal:
@@ -62,7 +63,7 @@ def test_jev_routed_never_auto_applies_at_confidence_1_0(action: str, tmp_path: 
         _jev_proposal(action, 1.0),
         members=[str(member_a), str(member_b)],
     )
-    tier4_escalate([item], pending, config=cfg)
+    tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
     text = pending.read_text(encoding="utf-8")
 
     assert "- [ ]" in text
@@ -87,7 +88,7 @@ def test_non_jev_proposal_at_same_confidence_does_auto_apply(tmp_path: Path) -> 
         jev_routed=False,
     )
     item = _escalation("TextModelEntity", proposal)
-    tier4_escalate([item], pending, config=cfg)
+    tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
     text = pending.read_text(encoding="utf-8")
 
     assert "- [x]" in text

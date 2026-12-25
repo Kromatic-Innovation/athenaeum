@@ -1016,6 +1016,7 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
     try:
         count = reresolve_open_questions(
             pending_path,
+            store=store,
             client=anthropic_client,
             config=cfg,
             decision_backend=decision_backend,

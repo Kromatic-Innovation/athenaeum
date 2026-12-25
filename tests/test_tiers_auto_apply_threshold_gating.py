@@ -35,6 +35,7 @@ from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal
 from athenaeum.storage.filestore import append_line_durable
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -140,7 +141,7 @@ def _escalate_proposalless(
                 description=description,
             )
         ],
-        pending,
+        pending, store=queue_store(pending),
     )
     return pending
 
@@ -193,7 +194,12 @@ class TestTier4EscalateLedgerOverride:
             description="d",
             proposal=_make_proposal("keep_a", 0.87),
         )
-        tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}})
+        tier4_escalate(
+            [item],
+            pending,
+            store=queue_store(pending),
+            config={"resolve": {"auto_apply": True}},
+        )
         text = pending.read_text(encoding="utf-8")
         assert "- [ ]" in text
         assert "**Auto-resolved**" not in text
@@ -224,7 +230,12 @@ class TestTier4EscalateLedgerOverride:
             description="d",
             proposal=_make_proposal("keep_a", 0.87),
         )
-        tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}})
+        tier4_escalate(
+            [item],
+            pending,
+            store=queue_store(pending),
+            config={"resolve": {"auto_apply": True}},
+        )
         text = pending.read_text(encoding="utf-8")
         assert "- [x]" in text
         assert "**Auto-resolved**: true" in text
@@ -256,7 +267,7 @@ class TestReresolveOpenQuestionsAsOfCutoff:
             approved_at=datetime(2026, 1, 2, 0, 0, 0),  # T1 > T0
         )
         client = _fake_client(_payload("keep_a", confidence=0.87))
-        reresolve_open_questions(pending, client=client, config={})
+        reresolve_open_questions(pending, store=queue_store(pending), client=client, config={})
 
         parsed = parse_pending_questions(pending)
         assert len(parsed) == 1
@@ -282,7 +293,7 @@ class TestReresolveOpenQuestionsAsOfCutoff:
         _inject_raised_at(pending, "2026-01-02T00:00:00Z")  # T2 > T1
 
         client = _fake_client(_payload("keep_a", confidence=0.87))
-        reresolve_open_questions(pending, client=client, config={})
+        reresolve_open_questions(pending, store=queue_store(pending), client=client, config={})
 
         parsed = parse_pending_questions(pending)
         assert len(parsed) == 1
@@ -306,7 +317,7 @@ class TestReresolveOpenQuestionsAsOfCutoff:
             approved_at=datetime(2026, 1, 1, 0, 0, 0),
         )
         client = _fake_client(_payload("keep_a", confidence=0.87))
-        reresolve_open_questions(pending, client=client, config={})
+        reresolve_open_questions(pending, store=queue_store(pending), client=client, config={})
 
         parsed = parse_pending_questions(pending)
         assert parsed[0].answered is False

@@ -2728,14 +2728,16 @@ def ingest_answers(
                 )
             else:
                 # The pending file's folder names the wiki location of this store. A
-                # folder that is none of its wikis leaves the run's default wiki in use.
+                # folder that is none of its wikis is refused: the block stays pending
+                # rather than correcting a page of another wiki (athenaeum#3919).
                 try:
                     found = storage.location_of(store, pending_path.parent, "wiki")
-                except TypeError:
-                    found = None
-                field_correction_outcome = _apply_field_correction(
-                    pq, store, location=found, config=config, shared=shared
-                )
+                except TypeError as exc:
+                    field_correction_outcome = ("held", str(exc))
+                else:
+                    field_correction_outcome = _apply_field_correction(
+                        pq, store, location=found, config=config, shared=shared
+                    )
             if field_correction_outcome[0] == "held":
                 will_hold = True
         elif writeback_class == "fold" and existing_state != "waived":

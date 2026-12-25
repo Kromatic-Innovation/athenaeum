@@ -3624,9 +3624,7 @@ def _apply_tier3_results(
             escalations,
             wiki_root / "_pending_questions.md",
             config=config if config is not None else load_config(wiki_root.parent),
-            # athenaeum#3919: a store's wiki is ``<root>/wiki``, so its root is the
-            # knowledge root the pending path implies.
-            store=store if isinstance(store, _storage.StorageFacade) else None,
+            store=knowledge_store,
         )
 
 
@@ -5146,7 +5144,7 @@ def _run_reresolve_pass(
         return 0
     try:
         return reresolve_open_questions(
-            pending_path, client=client, config=config, usage=usage
+            pending_path, store=store, client=client, config=config, usage=usage
         )
     except Exception as exc:  # noqa: BLE001 — heal pass must not fail the run
         log.warning("reresolve pass failed (%s); leaving questions untouched", exc)
@@ -10100,7 +10098,7 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
                     ctx.wiki_root / "_pending_questions.md",
                     config=ctx.config,
                     projects_root=ctx.projects_root,
-                    store=_one_store(ctx, raw=False),
+                    store=_wiki_res(ctx).store,
                 )
     except Exception:
         log.exception("attribution escalation phase failed; continuing run")
@@ -10364,7 +10362,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
                 pending_path,
                 config=ctx.config,
                 projects_root=ctx.projects_root,
-                store=_one_store(ctx, raw=False),
+                store=_wiki_res(ctx).store,
             )
         except Exception:
             if stored_ref is not None:

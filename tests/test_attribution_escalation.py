@@ -67,6 +67,7 @@ from athenaeum.decisions import list_pending_decisions
 from athenaeum.models import TokenUsage, parse_frontmatter, render_frontmatter
 from athenaeum.tiers import tier4_escalate
 from tests.conftest import FakeLLMClient
+from tests.store_support import queue_store
 
 EXCLUDED_CONFIG: dict[str, Any] = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -1495,7 +1496,7 @@ class TestRawValueNeverReachesPendingQuestions:
         )
         assert outcome.queue_items
         pending = tmp_path / "knowledge" / "wiki" / "_pending_questions.md"
-        tier4_escalate(list(outcome.queue_items), pending)
+        tier4_escalate(list(outcome.queue_items), pending, store=queue_store(pending))
         return pending.read_text(encoding="utf-8")
 
     def test_the_raw_value_is_absent(

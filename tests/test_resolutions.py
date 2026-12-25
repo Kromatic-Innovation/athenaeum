@@ -42,6 +42,7 @@ from athenaeum.resolutions import (
     resolve_max_per_run,
 )
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -790,7 +791,7 @@ class TestPendingQuestionsBackwardCompat:
                 description="Plain description with no proposal.",
             )
         ]
-        tier4_escalate(items, path)
+        tier4_escalate(items, path, store=queue_store(path))
         parsed = parse_pending_questions(path)
         assert len(parsed) == 1
         assert parsed[0].entity == "Acme Corp"
@@ -818,7 +819,7 @@ class TestPendingQuestionsBackwardCompat:
             )
         ]
         path = tmp_path / "_pending_questions.md"
-        tier4_escalate(items, path)
+        tier4_escalate(items, path, store=queue_store(path))
         parsed = parse_pending_questions(path)
         assert len(parsed) == 1
         # The header + checkbox + Conflict type + Description must still

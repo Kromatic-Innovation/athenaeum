@@ -30,6 +30,7 @@ from athenaeum.resolutions import (
     resolve_auto_apply_threshold_for,
 )
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # resolve_auto_apply_threshold_for — pure config resolution
@@ -337,7 +338,7 @@ class TestTier4PerActionGate:
             _escalation("KeepAEntity", _proposal("keep_a", 0.80)),
             _escalation("ProposeMergeEntity", _merge_proposal(0.80)),
         ]
-        tier4_escalate(items, pending, config=cfg)
+        tier4_escalate(items, pending, store=queue_store(pending), config=cfg)
         text = pending.read_text(encoding="utf-8")
 
         nac_idx = text.index("NotAConflictEntity")
@@ -366,7 +367,7 @@ class TestTier4PerActionGate:
         pending = tmp_path / "_pending_questions.md"
         cfg = {"resolve": {"auto_apply": True}}
         item = _escalation("PerfectMergeEntity", _merge_proposal(1.0))
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
         text = pending.read_text(encoding="utf-8")
 
         assert "- [ ]" in text
@@ -379,7 +380,7 @@ class TestTier4PerActionGate:
         pending = tmp_path / "_pending_questions.md"
         cfg = {"resolve": {"auto_apply": True, "auto_apply_threshold": 0.85}}
         item = _escalation("LegacyEntity", _proposal("keep_a", 0.86))
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
         text = pending.read_text(encoding="utf-8")
 
         assert "- [x]" in text
@@ -401,7 +402,7 @@ class TestTier4PerActionGate:
         pending = tmp_path / "_pending_questions.md"
         cfg = {"resolve": {"auto_apply": True}}  # defaults — 0.95 floor.
         item = _escalation(f"{action}Entity", _proposal(action, 0.96))
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
         text = pending.read_text(encoding="utf-8")
 
         assert "- [x]" in text
@@ -425,7 +426,7 @@ class TestTier4PerActionGate:
         pending = tmp_path / "_pending_questions.md"
         cfg = {"resolve": {"auto_apply": True}}
         item = _escalation(f"{action}Entity", _proposal(action, 0.80))
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
         text = pending.read_text(encoding="utf-8")
 
         assert "- [ ]" in text
@@ -465,7 +466,7 @@ class TestTier4PerActionGate:
             proposal=_proposal(action, 0.92),
             members=[str(member_a), str(member_b)],
         )
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
         text = pending.read_text(encoding="utf-8")
 
         assert "- [ ]" in text
@@ -505,7 +506,7 @@ class TestTier4PerActionGate:
             proposal=_proposal(action, 0.96),
             members=[str(members[0]), str(members[1])],
         )
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
         text = pending.read_text(encoding="utf-8")
 
         assert "- [x]" in text

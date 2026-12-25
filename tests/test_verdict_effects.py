@@ -51,6 +51,7 @@ from athenaeum.verdict_effects import (
     write_refines_declaration,
 )
 from athenaeum.verdicts import make_pair_key
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -1145,7 +1146,7 @@ class TestEF17HouseStyle:
                     description="A small question.",
                 )
             ],
-            pending,
+            pending, store=queue_store(pending),
         )
         assert pending.is_file()
 
