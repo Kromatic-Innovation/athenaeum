@@ -183,6 +183,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).
 - The push guard no longer refuses a push because an unpushed commit only deletes a held path; a deletion sends no content to the remote, so a retired raw file that is back on disk unscreened no longer blocks every later push. A commit that adds or changes a held path is still refused, even when a later commit deletes it (athenaeum#4134).
+- A failed refresh of the vector index is no longer treated as fresh, and no longer drops the page that changed. The session-start hook judged freshness by the index files' modification times, which a failed build also advances, so the edit stayed out of semantic recall until another page changed. Freshness now rests on a time only a successful build records (an index built before this release is rebuilt once), and a changed page is replaced only after it has been embedded.
+- A vector refresh or query failure is now visible: `athenaeum doctor` has a `vector_health` check, `athenaeum status` reports it ahead of later hook events, and the per-prompt hook says once per session that results are keyword matches only. Recall still never blocks a prompt.
 - `athenaeum ingest-answers` builds the entity index and the attribution
   context once per pass instead of once per field correction, and only when a
   correction's target needs them; they are rebuilt only after the same pass
