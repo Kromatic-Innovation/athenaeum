@@ -20,14 +20,20 @@ from typing import Any
 import pytest
 
 from athenaeum.access import (
+    AccessContext,
     AuditUnsealed,
     AuditUnwritable,
+    Channel,
+    IdentityProof,
+    PrincipalKind,
     Reason,
     Right,
     append_decision,
+    compile_policy,
     log_status,
     reseal_chain,
     verify_chain,
+    xqueue,
 )
 from athenaeum.access import audit as audit_mod
 from athenaeum.access import authorization as authz
@@ -242,6 +248,40 @@ def test_a_complete_object_that_is_no_row_is_not_removed(cache: Path) -> None:
     assert _file(cache).read_bytes() == before
 
 
+@pytest.mark.parametrize("joined", [False, True], ids=["own-line", "joined"])
+def test_the_pair_log_reader_passes_a_torn_line(cache: Path, joined: bool) -> None:
+    policy = compile_policy(
+        {
+            "version": 2,
+            "operator": "owner",
+            "stores": {
+                name: {"location": f"{name}-adapter", "scope": "shared"} for name in ("a", "b")
+            },
+            "roles": {"all": ["read", "write"]},
+            "grants": [{"to": "person:ada", "role": "all", "on": ["a", "b"]}],
+            "detector": {"read": True},
+        }
+    )
+    pair = xqueue.enqueue(policy, ("a", "page-1"), ("b", "page-2"), cache_dir=cache)
+    assert pair is not None
+    ada = AccessContext(
+        policy=policy,
+        principal_id="person:ada",
+        kind=PrincipalKind.PERSON,
+        known=True,
+        active=True,
+        channel=Channel.CLI,
+        proof=IdentityProof.LOCAL_ACCOUNT,
+    )
+    xqueue.read_pair_log(ada, pair, cache_dir=cache)
+    log = local.ledger("access_decision_log", cache_dir=cache, key=pair).path
+    lines = log.read_bytes().split(b"\n")
+    lines[:1] = [FRAGMENT + lines[0]] if joined else [FRAGMENT, lines[0]]  # before row 2
+    log.write_bytes(b"\n".join(lines))
+    rows = xqueue.read_pair_log(ada, pair, cache_dir=cache)
+    assert [r["seq"] for r in rows] == [1, 2, 3]
+
+
 def test_a_repair_does_not_stand_in_for_a_missing_head_record(cache: Path) -> None:
     before = _tear(cache)
     (cache / "access-decisions" / "main.head.json").unlink()
@@ -250,19 +290,28 @@ def test_a_repair_does_not_stand_in_for_a_missing_head_record(cache: Path) -> No
     assert _file(cache).read_bytes() == before
 
 
-def test_a_torn_sealed_row_is_refused_and_says_what_to_do(cache: Path) -> None:
+@pytest.mark.parametrize("rotated", [False, True], ids=["one-file", "rotated"])
+def test_a_torn_sealed_row_is_refused_and_says_what_to_do(cache: Path, rotated: bool) -> None:
+    bounds = Bounds(max_bytes=600, max_age_days=0, at_limit="archive") if rotated else None
     for _ in range(3):
-        _row(cache)
-    last = _line(cache, 2)
+        _row(cache, bounds=bounds)
+    log = Segments(cache, "main")
+    if rotated:
+        while not (log.closed() or log.manifest()["archives"]) or not log.active().size():
+            _row(cache, bounds=bounds)
+    sealed = _head_seq(cache)
+    last = _file(cache).read_bytes().splitlines()[-1]
     _file(cache).write_bytes(_file(cache).read_bytes()[: -len(last) - 1] + last[:40])
     before = _file(cache).read_bytes()
-    with pytest.raises(AuditUnwritable):
+    with pytest.raises(AuditUnwritable, match="access log reseal"):
         _row(cache)
+    assert "access log reseal" in str(verify_chain(cache_dir=cache).problem)
+    assert "access log reseal" in check_access_log(cache).detail
     done = reseal_chain(cache_dir=cache, apply=True)
     assert not done.ok and "aside by hand" in str(done.problem)
-    assert _file(cache).read_bytes() == before and _head_seq(cache) == 3
+    assert _file(cache).read_bytes() == before and _head_seq(cache) == sealed
     # what the message says to do works: the next append starts a new chain
-    for path in (_file(cache), cache / "access-decisions" / "main.head.json"):
+    for path in list(_file(cache).parent.glob("main*")):
         path.rename(path.with_name(f"old-{path.name}"))
     assert _row(cache)["seq"] == 1 and verify_chain(cache_dir=cache).ok
 
@@ -492,6 +541,8 @@ def test_callers_are_treated_as_on_any_unsealed_log(
     if multi:
         other = gate.check(RequestContext.system("serve"), "read", DEFAULT_ADAPTER_NAME)
         assert not other.allowed and other.reason == "audit-unwritable"
+        last = json.loads(_file(cache).read_bytes().splitlines()[-1])
+        assert (last["outcome"], last["reason"]) == ("denied", "audit-unwritable")
 
 
 @pytest.mark.parametrize("name", ["spend_ledger", "audit_log"])

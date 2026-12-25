@@ -70,7 +70,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from athenaeum.access.audit import append_decision
+from athenaeum.access.audit import (
+    append_decision,
+    read_rows,
+)
 from athenaeum.access.decision import NOT_PERMITTED, AccessContext, Decision, decide
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.vocab import Channel, IdentityProof, PrincipalKind, Reason, Right
@@ -419,8 +422,7 @@ def read_pair_log(
     """The pair's activity rows, for a reader of both stores. The read is itself logged."""
     _, decision = _item_for(ctx, pair, cache_dir)
     _log(pair, Right.READ, decision, ctx=ctx, reason_ref="log", cache_dir=cache_dir)
-    log = local.ledger("access_decision_log", cache_dir=cache_dir, key=pair)
-    return list(log.read(tolerant=True))
+    return read_rows(pair, cache_dir=cache_dir)
 
 
 def unanswerable_pairs(

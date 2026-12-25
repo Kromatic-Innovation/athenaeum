@@ -333,6 +333,13 @@ def _record(chain: str, cache_dir: Path | str | None) -> tuple[int, str] | None:
     return -1, ""
 
 
+#: Said by ``append``, ``verify`` and ``doctor``; ``reseal`` says what can be done.
+_SHORTER = (
+    "the log is shorter than its head record: the tail was removed (`athenaeum access "
+    "log reseal` says what can be done)"
+)
+
+
 def _tail_problem(
     actual: tuple[int, str], record: tuple[int, str] | None, pending: str | None
 ) -> str | None:
@@ -349,8 +356,16 @@ def _tail_problem(
     if actual[0] == record[0] + 1 and pending == record[1]:
         return None
     if actual[0] < record[0]:
-        return "the log is shorter than its head record: the tail was removed"
+        return _SHORTER
     return "the log's newest row does not match its head record: the tail was changed"
+
+
+def _newest_first(log: Segments) -> Iterator[tuple[bool, local.Ledger]]:
+    """``(is the active file, ledger)``, newest first. The segments are listed only
+    when a reader gets past the active file."""
+    yield True, log.active()
+    for _, ledger in reversed(log.closed()):
+        yield False, ledger
 
 
 def _tail(
@@ -360,8 +375,7 @@ def _tail(
     whether a torn line was passed to reach it."""
     log = Segments(cache_dir, chain)
     torn = False
-    older = ((False, led) for _, led in log.closed()[::-1])
-    for active, ledger in ((True, log.active()), *older):
+    for active, ledger in _newest_first(log):
         for line in ledger.iter_lines_reversed():
             if not line:
                 continue
@@ -463,6 +477,13 @@ def _row_lines(line: bytes) -> list[bytes]:
             pass
     objects, other = _split(line)
     return objects if all(map(_is_fragment, other)) else [line]
+
+
+def read_rows(chain: str, *, cache_dir: Path | str | None = None) -> list[dict[str, Any]]:
+    """Every row in *chain*'s active file, oldest first. A torn line costs no row:
+    a row joined to a fragment is read."""
+    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+    return [json.loads(row) for line in led.iter_lines_from(0) for row in _split(line)[0]]
 
 
 def _strict_row(line: bytes) -> dict[str, Any] | None:
@@ -1634,7 +1655,7 @@ def _walk_chain(
         return result(
             False,
             last + 1,
-            "the log is shorter than its head record: the tail was removed",
+            _SHORTER,
         )
     elif at_record != record[1]:
         return result(
@@ -1793,11 +1814,14 @@ def reseal_chain(
     _check_chain(chain)
     who = _key("principal", principal)
     status = log_status(chain, cache_dir=cache_dir)
-    segments = _torn_segments(chain, cache_dir)
-    if status.state == "sealed" and status.unsealed == 0 and _torn(chain, cache_dir) is None:
-        return Reseal(chain, True, torn_segments=segments)
-    repaired: dict[str, Any] = {"torn_segments": segments}
+    repaired: dict[str, Any] = {}
     try:
+        with held_lock("access_ledger_archive_lock", cache_dir=cache_dir):
+            segments = repaired["torn_segments"] = _torn_segments(chain, cache_dir)
+        if status.state == "sealed" and status.unsealed == 0:
+            with held_lock("access_decision_lock", cache_dir=cache_dir):
+                if _torn(chain, cache_dir) is None:
+                    return Reseal(chain, True, torn_segments=segments)
         with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
             if nested:
                 raise AuditUnwritable("the re-seal interrupted an append; run it again")
