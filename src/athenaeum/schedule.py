@@ -612,7 +612,7 @@ def _read_crontab_for_write(loader: LoaderFn) -> tuple[list[str], bool]:
     result = loader(["crontab", "-l"], None)
     if result.returncode == 0:
         return _split_crontab(result.stdout), False
-    if "no crontab" in result.output.lower():
+    if "no crontab for" in result.output.lower():
         return [], True
     raise CrontabReadError(
         f"`crontab -l` exited {result.returncode}: {result.output.strip()[:500]} "
@@ -917,6 +917,9 @@ def remove(
     else:
         new_text = "\n".join(filtered) + ("\n" if filtered else "")
         result = loader_fn(["crontab", "-"], new_text)
+    if result.returncode != 0:
+        # The line is still there, so keep the logs and the marker too.
+        return RemoveResult(plat, (), result.returncode, result.output, True)
     # The interval unit (athenaeum#4163) shares the marker: keep it while that
     # line remains, so removing it later can still delete the emptied crontab.
     keep_marker = any(INTERVAL_CRON_TAG in line for line in filtered)

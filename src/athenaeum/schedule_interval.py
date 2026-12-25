@@ -457,6 +457,9 @@ def remove(
                 text = "\n".join(filtered) + ("\n" if filtered else "")
                 result = loader_fn(["crontab", "-"], text)
             returncode, output = result.returncode, result.output
+            if returncode != 0:
+                # The line is still there, so keep the record, logs and marker.
+                return schedule.RemoveResult(plat, (), returncode, output, True)
         # The marker is shared with the nightly line: keep it while that remains.
         if not any(schedule.CRON_TAG in line for line in filtered):
             if marker.probe().is_file:

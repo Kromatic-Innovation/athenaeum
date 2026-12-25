@@ -1377,3 +1377,59 @@ class TestUnreadableCrontab:
         assert result.installed is None
         assert "unknown" in result.detail
         assert "missing" not in result.detail
+
+
+class TestCrontabAnswers:
+    @staticmethod
+    def _loader(result: schedule.LoaderResult, calls: list[list[str]]) -> Any:
+        def _load(argv: list[str], input_text: str | None = None) -> schedule.LoaderResult:
+            calls.append(argv)
+            return result
+
+        return _load
+
+    @pytest.mark.parametrize(
+        "result",
+        [
+            schedule.LoaderResult(127, "", "crontab: [Errno 2] No such file or directory"),
+            schedule.LoaderResult(1, "", "crontab: no crontab directory: Permission denied"),
+        ],
+        ids=["exit-127", "other-no-crontab-text"],
+    )
+    def test_is_unknown(self, home: Path, result: schedule.LoaderResult) -> None:
+        calls: list[list[str]] = []
+        loader = self._loader(result, calls)
+
+        with pytest.raises(schedule.CrontabReadError):
+            schedule.remove(home=home, loader=loader, platform_override="cron")
+
+        assert calls == [["crontab", "-l"]]
+        status = schedule.status(home=home, loader=loader, platform_override="cron")
+        assert status.scheduled is None
+
+    @pytest.mark.parametrize("interval", [False, True], ids=["nightly", "interval"])
+    def test_a_failed_write_is_not_reported_as_removed(
+        self,
+        home: Path,
+        knowledge_store: Any,
+        api_key_env: None,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        interval: bool,
+    ) -> None:
+        from athenaeum import cli, schedule_interval
+
+        loader = FakeLoader(crontab_body="")
+        install = schedule_interval.install if interval else schedule.install
+        install(knowledge_store, home=home, loader=loader, platform_override="cron")
+        loader.returncode, loader.stderr = 1, "write refused"
+        monkeypatch.setattr(schedule, "_default_loader", loader)
+        argv = ["schedule", "remove", "--home", str(home), "--backend", "cron"]
+
+        assert cli.main(argv + (["--interval"] if interval else [])) == 1
+
+        captured = capsys.readouterr()
+        assert "removed" not in captured.out
+        assert "write refused" in captured.err
+        if interval:
+            assert schedule_interval.read_record(home) is not None
