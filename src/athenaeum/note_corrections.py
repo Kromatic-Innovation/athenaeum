@@ -650,7 +650,7 @@ def append_note_corrections_ledger(
     line = json.dumps(record, sort_keys=True) + "\n"
     dir_view(store.directory("wiki", location=location)).files.append(
         NOTE_CORRECTIONS_LEDGER_FILENAME, line.encode("utf-8")
-    )
+    , whole_lines=True)
 
 
 # --- body arithmetic ---------------------------------------------------------

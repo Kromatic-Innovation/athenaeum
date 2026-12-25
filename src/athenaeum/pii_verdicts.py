@@ -353,13 +353,17 @@ def _iter_off_corpus_pii_entries(
             raw = files.read(listed.key.name)
             if raw is None:
                 continue
-            for line in raw.decode("utf-8").splitlines():
-                line = line.strip()
-                if not line:
+            for line in raw.splitlines():
+                if not line.strip():
                     continue
-                record = json.loads(line)
-                if record.get("verdict") in PII_CLASSES:
-                    out.append(VerdictEntry.from_dict(record))
+                # Line by line: a write that was cut off must not hide the
+                # verdicts recorded after it (athenaeum#4219).
+                try:
+                    record = json.loads(line.decode("utf-8"))
+                    if record.get("verdict") in PII_CLASSES:
+                        out.append(VerdictEntry.from_dict(record))
+                except (ValueError, AttributeError):
+                    continue
         except (OSError, UnicodeDecodeError, ValueError, BackendKeyError, local.LocalRefusal):
             continue
     return out

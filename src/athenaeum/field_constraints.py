@@ -461,6 +461,7 @@ def guard_entity_field_constraints(
         files.append(
             FIELD_CONSTRAINT_LEDGER_NAME,
             (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
+            whole_lines=True,
         )
     log.warning(
         "wiki write REJECTED (issue athenaeum#1416): %d declared field "

@@ -156,7 +156,8 @@ def record_decision_answered(
         target = default_events_path(store, location=location)
     try:
         storage.append_file(
-            target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
+            target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
+            whole_lines=True,
         )
     except OSError as exc:  # pragma: no cover - defensive; must never break a resolve
         if isinstance(exc, storage.AccessDenied):
@@ -389,7 +390,8 @@ def record_overflow_shapes(
     )
     try:
         storage.append_file(
-            target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
+            target, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"),
+            whole_lines=True,
         )
     except OSError as exc:  # pragma: no cover - defensive
         if isinstance(exc, storage.AccessDenied):
