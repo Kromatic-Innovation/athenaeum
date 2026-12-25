@@ -41,6 +41,7 @@ import pytest
 from athenaeum.models import EscalationItem
 from athenaeum.resolutions import ResolutionProposal, _transcript_authorizes_correct
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # Fixture builders
@@ -242,7 +243,8 @@ class TestTier4CorrectGateIntegration:
         b = _write_member(scope, "wrong.md", body="the wrong claim", session_id=None, turn=None)
         pr = tmp_path / "projects"
         _write_transcript(pr, "scope", "sess1", [_user_record("the correct claim")])
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
 
         item = _item(
             "CorrectEntity",
@@ -252,7 +254,11 @@ class TestTier4CorrectGateIntegration:
             b_ref="scope/wrong.md",
         )
         tier4_escalate(
-            [item], pending, config={"resolve": {"auto_apply": True}}, projects_root=pr
+            [item],
+            pending,
+            store=queue_store(pending),
+            config={"resolve": {"auto_apply": True}},
+            projects_root=pr
         )
 
         assert a.exists()
@@ -267,7 +273,8 @@ class TestTier4CorrectGateIntegration:
         b = _write_member(scope, "wrong.md", body="the wrong claim", session_id=None, turn=None)
         pr = tmp_path / "projects"
         pr.mkdir()  # No transcript at all.
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
 
         item = _item(
             "CorrectEntity",
@@ -277,7 +284,11 @@ class TestTier4CorrectGateIntegration:
             b_ref="scope/wrong.md",
         )
         tier4_escalate(
-            [item], pending, config={"resolve": {"auto_apply": True}}, projects_root=pr
+            [item],
+            pending,
+            store=queue_store(pending),
+            config={"resolve": {"auto_apply": True}},
+            projects_root=pr
         )
 
         # NOT enacted — both members survive, block left open for the human.
@@ -298,7 +309,8 @@ class TestTier4CorrectGateIntegration:
         b = _write_member(scope, "wrong.md", body="the wrong claim", session_id=None, turn=None)
         pr = tmp_path / "projects"
         _write_transcript(pr, "scope", "sess1", [_user_record("the correct claim")])
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
 
         item = _item(
             "CorrectEntity",
@@ -308,7 +320,11 @@ class TestTier4CorrectGateIntegration:
             b_ref="scope/wrong.md",
         )
         tier4_escalate(
-            [item], pending, config={"resolve": {"auto_apply": True}}, projects_root=pr
+            [item],
+            pending,
+            store=queue_store(pending),
+            config={"resolve": {"auto_apply": True}},
+            projects_root=pr
         )
 
         assert a.exists()
@@ -322,7 +338,8 @@ class TestTier4CorrectGateIntegration:
         scope = tmp_path / "raw" / "scope"
         a = _write_member(scope, "transient.md", body="junk", session_id=None, turn=None)
         b = _write_member(scope, "keeper.md", body="keep", session_id=None, turn=None)
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         # No projects_root/transcript at all — must not matter for forget_*.
 
         item = _item(
@@ -332,7 +349,12 @@ class TestTier4CorrectGateIntegration:
             a_ref="scope/transient.md",
             b_ref="scope/keeper.md",
         )
-        tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}})
+        tier4_escalate(
+            [item],
+            pending,
+            store=queue_store(pending),
+            config={"resolve": {"auto_apply": True}},
+        )
 
         assert not a.exists()
         assert b.exists()
@@ -345,7 +367,8 @@ class TestTier4CorrectGateIntegration:
         b = _write_member(scope, "wrong.md", body="the wrong claim", session_id=None, turn=None)
         pr = tmp_path / "projects"
         _write_transcript(pr, "scope", "sess1", [_user_record("the correct claim")])
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
 
         item = _item(
             "CorrectEntity",
@@ -356,7 +379,11 @@ class TestTier4CorrectGateIntegration:
         )
         with caplog.at_level(logging.INFO, logger="athenaeum.tiers"):
             tier4_escalate(
-                [item], pending, config={"resolve": {"auto_apply": True}}, projects_root=pr
+                [item],
+                pending,
+                store=queue_store(pending),
+                config={"resolve": {"auto_apply": True}},
+                projects_root=pr
             )
         assert any(
             "authorship gate: PERMIT correct_a" in r.message for r in caplog.records
@@ -370,7 +397,8 @@ class TestTier4CorrectGateIntegration:
         b = _write_member(scope, "wrong.md", body="the wrong claim", session_id=None, turn=None)
         pr = tmp_path / "projects"
         pr.mkdir()
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
 
         item = _item(
             "CorrectEntity",
@@ -381,7 +409,11 @@ class TestTier4CorrectGateIntegration:
         )
         with caplog.at_level(logging.INFO, logger="athenaeum.tiers"):
             tier4_escalate(
-                [item], pending, config={"resolve": {"auto_apply": True}}, projects_root=pr
+                [item],
+                pending,
+                store=queue_store(pending),
+                config={"resolve": {"auto_apply": True}},
+                projects_root=pr
             )
         assert any(
             "authorship gate: REFUSE correct_a" in r.message for r in caplog.records
@@ -449,7 +481,7 @@ class TestReresolveCorrectGateIntegration:
                     description=description,
                 )
             ],
-            pending,
+            pending, store=queue_store(pending),
         )
 
         # No transcript at all under projects_root — correct_a must refuse
@@ -458,7 +490,7 @@ class TestReresolveCorrectGateIntegration:
         pr = tmp_path / "projects"
         pr.mkdir()
         reresolve_open_questions(
-            pending, client=client, config={}, projects_root=pr
+            pending, store=queue_store(pending), client=client, config={}, projects_root=pr
         )
 
         assert a.exists()
@@ -497,7 +529,7 @@ class TestReresolveCorrectGateIntegration:
                     description=description,
                 )
             ],
-            pending,
+            pending, store=queue_store(pending),
         )
 
         # Outside the knowledge root (``tmp_path``): the transcript is read through the
@@ -507,7 +539,7 @@ class TestReresolveCorrectGateIntegration:
         _write_transcript(pr, "scope-x", "sess1", [_user_record("Tristan is German.")])
         client = _fake_client(_payload("correct_a", winner="a", confidence=0.05))
         reresolve_open_questions(
-            pending, client=client, config={}, projects_root=pr
+            pending, store=queue_store(pending), client=client, config={}, projects_root=pr
         )
 
         assert a.exists()

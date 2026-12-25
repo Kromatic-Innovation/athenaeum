@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 import yaml
 
-from athenaeum import _cmd_run, doctor
+from athenaeum import _cmd_run, cli, doctor
 from athenaeum.config import (
     StorageConfigError,
     resolve_extra_intake_roots,
@@ -857,3 +857,32 @@ def test_unscreened_intake_under_a_read_only_root_is_held_not_ingested(
     assert (linked / "secret.md").read_text() == f"- token {private}\n"  # never rewritten
     assert [x.meta.key.name for x in store.raw.list()] == ["auto-memory/proj/note.md"]
     assert store.raw.unadopted() == ["auto-memory/proj/secret.md"]
+
+
+def _run_command(monkeypatch: pytest.MonkeyPatch, knowledge_root: str) -> list[StorageFacade]:
+    """``athenaeum run`` with the compile stubbed out; returns the store(s) reindexed."""
+    reindexed: list[StorageFacade] = []
+    monkeypatch.setattr("athenaeum.librarian.run", lambda **kw: 0)
+    monkeypatch.setattr(
+        _cmd_run, "refresh_index_after_run", lambda store, *a, **kw: reindexed.append(store)
+    )
+    assert cli.main(["run", "--knowledge-root", knowledge_root]) == 0
+    return reindexed
+
+
+def test_the_first_run_reindexes_the_folders_it_has_just_recorded(
+    root: Path, linked: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (store,) = _run_command(monkeypatch, str(root))
+
+    assert store.raw.read("auto-memory/proj/note.md") == b"remembered"
+
+
+def test_run_expands_a_home_relative_knowledge_root(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    (store,) = _run_command(monkeypatch, "~/knowledge")
+
+    assert store.directory() == root

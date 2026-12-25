@@ -15,6 +15,7 @@ from athenaeum.answers import (
     parse_pending_questions,
     resolve_by_id,
 )
+from tests.store_support import queue_store
 
 
 def _store(root: Path) -> Any:
@@ -784,7 +785,8 @@ def test_tier4_render_round_trips_through_parser(tmp_path: Path) -> None:
     from athenaeum.models import EscalationItem
     from athenaeum.tiers import tier4_escalate
 
-    pending = tmp_path / "_pending_questions.md"
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(exist_ok=True)
     items = [
         EscalationItem(
             raw_ref="sessions/20240406T120000Z-aabb.md",
@@ -793,7 +795,7 @@ def test_tier4_render_round_trips_through_parser(tmp_path: Path) -> None:
             description="Prior wiki says Series A; new raw implies Series B.",
         ),
     ]
-    tier4_escalate(items, pending)
+    tier4_escalate(items, pending, store=queue_store(pending))
 
     parsed = parse_pending_questions(pending)
     assert len(parsed) == 1
@@ -826,7 +828,8 @@ def test_tier4_round_trip_hostile_inputs(
     from athenaeum.models import EscalationItem
     from athenaeum.tiers import tier4_escalate
 
-    pending = tmp_path / "_pending_questions.md"
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(exist_ok=True)
     items = [
         EscalationItem(
             raw_ref=raw_ref,
@@ -835,7 +838,7 @@ def test_tier4_round_trip_hostile_inputs(
             description="Conflict description; contract test.",
         ),
     ]
-    tier4_escalate(items, pending)
+    tier4_escalate(items, pending, store=queue_store(pending))
 
     # Raw file frontmatter sanity: header uses the escaped form for quotes
     # but the raw ref is written unmolested.

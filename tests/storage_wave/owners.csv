@@ -834,6 +834,7 @@ wb08-corrections,tests/test_store_reference_corrections.py
 wb11-fold-repair,tests/test_store_reference_fold_repair.py
 wb12-page-recompile,tests/test_store_reference_page_structure.py
 wb03-pii-attribution,tests/test_store_reference_pii.py
+wb04-pending-merges,tests/test_store_rename_commands_3919.py
 wb19-sync-federation,tests/test_store_reviews.py
 wb19-sync-federation,tests/test_store_rights.py
 wb19-sync-federation,tests/test_store_rights_run_start.py
@@ -849,6 +850,8 @@ wb22-subjects-owner,tests/test_subject_population.py
 wb07-decisions-verdicts,tests/test_supersession.py
 wb07-decisions-verdicts,tests/test_supersession_recall.py
 wb22-subjects-owner,tests/test_surface_divergence.py
+wb04-pending-merges,tests/test_surface_queue_3919.py
+wb27-cli-ledgers,tests/test_surface_repair_3919.py
 wb19-sync-federation,tests/test_sync_filing_checks.py
 wb19-sync-federation,tests/test_sync_held_decision.py
 wb19-sync-federation,tests/test_sync_integrate.py
@@ -866,6 +869,7 @@ wb07-decisions-verdicts,tests/test_thinking_seam.py
 wa2-models,tests/test_tier1_junk_match.py
 wa2-models,tests/test_tier1_mention_density.py
 wa2-models,tests/test_tier4_dedup.py
+wb07-decisions-verdicts,tests/test_tier4_store_3919.py
 legacy-removal,tests/test_tier_boundary.py
 wb27-cli-ledgers,tests/test_tier_movement_proposals.py
 wb01-tiers,tests/test_tiers.py

@@ -68,7 +68,6 @@ from athenaeum.owner_settings import owner_addresses, resolve_owner
 from athenaeum.pending_merges import (
     NAME_COLLISION_RATIONALE_PREFIX,
     _same_file,
-    _wiki_store_of,
     parse_pending_merges,
     resolve_merge,
     supersede_pending_merges,
@@ -1090,7 +1089,8 @@ def resolve_name_collisions(
             audit_counters=audit_counters,
             audit_freshness_hours=audit_freshness_hours,
             audit_now=audit_now,
-            store=_wiki_store_of(storage.Resolved(store, location)),
+            store=store,
+            location=location,
             # A proposal queued by an earlier run under the same id must not
             # keep a stale draft (athenaeum#4152).
             replace_open=True,

@@ -42,6 +42,7 @@ from athenaeum.fingerprint import (
 from athenaeum.models import EscalationItem
 from athenaeum.request_context import RequestContext
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 # CLAIM_A is the CORRECT claim throughout; CLAIM_B is the wrong one. A human
 # verdict of correct_a (side a is right) therefore means "CLAIM_A survives,
@@ -141,7 +142,7 @@ class TestAutoApplyHumanVerdict:
         )
 
         with caplog.at_level(logging.INFO, logger="athenaeum"):
-            suppressed = tier4_escalate([item], pending)
+            suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         assert not pending.exists() or "AcmeOnPageY" not in pending.read_text()
         assert suppressed == 1
@@ -184,7 +185,7 @@ class TestAutoApplyHumanVerdict:
         )
 
         with caplog.at_level(logging.INFO, logger="athenaeum"):
-            suppressed = tier4_escalate([item], pending)
+            suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         assert suppressed == 1
         assert not pending.exists() or "SwappedPair" not in pending.read_text()
@@ -222,7 +223,7 @@ class TestAutoApplyHumanVerdict:
             description=_desc(CLAIM_A, CLAIM_B, (str(member_a), str(member_b))),
             members=[str(member_a), str(member_b)],
         )
-        suppressed = tier4_escalate([item], pending)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         assert suppressed == 0
         assert pending.exists()
@@ -248,7 +249,7 @@ class TestAutoApplyHumanVerdict:
             members=[],  # missing members
         )
         with caplog.at_level(logging.INFO, logger="athenaeum"):
-            suppressed = tier4_escalate([item], pending)
+            suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         assert suppressed == 0
         assert pending.exists()
@@ -281,7 +282,7 @@ class TestAutoApplyHumanVerdict:
             description=_desc(CLAIM_B, CLAIM_A),  # swapped, but agnostic
             members=[],
         )
-        suppressed = tier4_escalate([item], pending)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         assert suppressed == 1
         assert not pending.exists() or "AgnosticPair" not in pending.read_text()
@@ -310,7 +311,7 @@ class TestAutoApplyHumanVerdict:
             description=_desc(CLAIM_A, CLAIM_B, (str(member_a), str(member_b))),
             members=[str(member_a), str(member_b)],
         )
-        suppressed = tier4_escalate([item], pending)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         assert suppressed == 0
         assert pending.exists()
@@ -344,7 +345,7 @@ class TestAutoApplyHumanVerdict:
                 description=_desc(CLAIM_A, CLAIM_B, (str(member_a), str(member_b))),
                 members=[str(member_a), str(member_b)],
             )
-            suppressed = tier4_escalate([item], pending)
+            suppressed = tier4_escalate([item], pending, store=queue_store(pending))
             block_created = pending.exists() and "GatePair" in pending.read_text()
             return suppressed, block_created
 
@@ -387,7 +388,7 @@ class TestAutoApplyHumanVerdict:
         monkeypatch.setattr(resolutions_mod, "enact_resolution", lambda *a, **k: None)
 
         with caplog.at_level(logging.INFO, logger="athenaeum"):
-            suppressed = tier4_escalate([item], pending)
+            suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         # Escalates: not suppressed, block created.
         assert suppressed == 0
@@ -414,7 +415,7 @@ class TestAutoApplyHumanVerdict:
             description=_desc(CLAIM_A, edited, (str(member_a), str(member_b))),
             members=[str(member_a), str(member_b)],
         )
-        suppressed = tier4_escalate([item], pending)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         assert suppressed == 0
         assert "MaterialChange" in pending.read_text()

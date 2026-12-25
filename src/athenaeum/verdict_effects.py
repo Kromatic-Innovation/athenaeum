@@ -410,7 +410,9 @@ def _queue(
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
     wiki_dir = store.directory("wiki", location=location)
-    tier4_escalate([item], wiki_dir / "_pending_questions.md", config=config)
+    tier4_escalate(
+        [item], wiki_dir / "_pending_questions.md", config=config, store=store
+    )
 
 
 # ---------------------------------------------------------------------------

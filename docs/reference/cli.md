@@ -2001,7 +2001,7 @@ Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --app
 | `--flag-recompile` | off (flag absent) | — | --board-retellings --apply: mark each listed page `needs_split: true` so it becomes a page-recompile candidate. Dry-run only counts. |
 | `--fold-targets` | off (flag absent) | — | Rewrite a tombstone's dangling bare-slug `folded_into` (naming no file when the canonical lives at <uid>-<slug>.md) to the resolved canonical's filename stem, when the bare slug resolves to exactly one live page. Ambiguous (0 or >1 candidates) slugs are reported, never touched. Not included in --all. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
-| `--knowledge-root` | — | — | Knowledge root for --backfill-sources / --bounce-fold (default: ~/knowledge); auto-memory is read from <root>/raw/auto-memory, and the contacts surface is resolved from it via the configured storage mapping unless --contacts-root overrides that. |
+| `--knowledge-root` | — | — | Knowledge root (default: ~/knowledge). For --backfill-sources, auto-memory is read from <root>/raw/auto-memory, and the contacts surface is resolved from it via the configured storage mapping unless --contacts-root overrides that. |
 | `--legacy-source-slugs` | off (flag absent) | — | Migrate legacy bare-slug `source:` values to typed `script:<slug>` form. |
 | `--limit` | — | — | --backfill-sources: cap memories acted on per run (bounded resumable batch). Idempotency makes the resume implicit. |
 | `--min-board-sources` | `10` | — | --board-retellings: minimum board-summary citations (default 10). |
@@ -2014,7 +2014,7 @@ Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --app
 | `--trailing-prose` | off (flag absent) | — | Move prose that sits after a page's footnote definitions up above them, in order and unchanged. Lossless and idempotent. Not included in --all. |
 | `--value-quoting` | off (flag absent) | — | Quote unquoted YAML values that break safe_load (values starting with '-' or '['). |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
-| `--wiki-root` | — | — | Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, and must be inside it (one store owns one wiki). |
+| `--wiki-root` | — | — | Wiki folder of the knowledge store: its wiki/ or a surface root (default: <knowledge-root>/wiki). Needs --knowledge-root (one store owns one wiki). |
 
 ## `athenaeum reresolve-questions`
 

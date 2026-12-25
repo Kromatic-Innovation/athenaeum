@@ -31,6 +31,7 @@ from athenaeum.pending_merges import (
 from athenaeum.provenance import read_merge_provenance
 from athenaeum.unfold import _path_for_slug, can_unfold_directly, find_fold_record
 from tests.conftest import init_git_repo
+from tests.store_support import queue_store
 
 
 def _write_wiki_page(path: Path, *, name: str, body: str = "", uid: str | None = None) -> None:
@@ -63,7 +64,7 @@ class TestFoldedIntoStampsFileIdentity:
 
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Release Checklist",
             sources=[str(src)],
             rationale="r",
@@ -98,7 +99,7 @@ class TestFoldedIntoStampsFileIdentity:
 
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Canonical",
             sources=[str(src)],
             rationale="r",
@@ -168,7 +169,7 @@ class TestLedgerStaysConsistentWithTombstoneValue:
 
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Release Checklist",
             sources=[str(src)],
             rationale="r",
@@ -210,7 +211,7 @@ class TestLedgerStaysConsistentWithTombstoneValue:
 
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Release Checklist",
             sources=[str(src)],
             rationale="r",

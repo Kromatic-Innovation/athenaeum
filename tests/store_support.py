@@ -67,6 +67,15 @@ def scratch_store(root: Path) -> Iterator[StorageFacade]:
         storage.close_facade(facade)
 
 
+def queue_store(queue: Path) -> StorageFacade:
+    """The store of the knowledge root whose ``wiki/`` holds the queue file *queue*.
+
+    What a ``write_pending_merge`` / ``revalidate_pending_merges`` caller passes as
+    ``store=`` (athenaeum#3919).
+    """
+    return storage.facade_for(location_root(Path(queue).parent))
+
+
 def location_root(directory: Path) -> Path:
     """The store root whose default location *directory* (a ``wiki/`` or ``raw/``) is.
 
