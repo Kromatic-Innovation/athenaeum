@@ -760,6 +760,12 @@ def access_log_warning() -> str:
             )
         except _HookTimeoutExceeded:
             return ""
+        if status.torn and status.state != "broken":
+            return (
+                "athenaeum: the access decision log holds a torn line: a write was cut "
+                "off. Your local work goes on; run `athenaeum access log reseal` to see "
+                "the repair."
+            )
         if status.state == "sealed":
             led = local.ledger("access_decision_log", cache_dir=cache_dir, key="main")
             # ``size`` first: a log that was never written is not created here.
