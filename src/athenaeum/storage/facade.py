@@ -1372,7 +1372,8 @@ def _own_roots(store: StorageFacade, config: dict[str, Any] | None) -> list[str]
     roots = [home / "wiki", home / "raw"] if whole else [home]
     for name, loc in store._locations.items():
         root = loc.root if loc.root is not None else loc.token
-        if name != DEFAULT_ADAPTER_NAME and root is not None:
+        # A sensitive location holds records, not pages a question acts on.
+        if name != DEFAULT_ADAPTER_NAME and root is not None and not loc.adapter.sensitive:
             roots.append(Path(root))
     if whole:
         if config is None:
@@ -1380,9 +1381,11 @@ def _own_roots(store: StorageFacade, config: dict[str, Any] | None) -> list[str]
         roots += [
             adapter.resolve_root(home)
             for name, adapter in available_adapters(config).items()
-            if name != DEFAULT_ADAPTER_NAME
+            if name != DEFAULT_ADAPTER_NAME and not adapter.sensitive
         ]
-        roots += resolve_extra_intake_roots(home, config)
+        extras = resolve_extra_intake_roots(home, config)
+        roots += extras
+        roots += _linked_memory(home, extras)
         roots += [
             Path(declared.target)
             for declared in _intake_roots.intake_roots_in_use(
@@ -1395,6 +1398,27 @@ def _own_roots(store: StorageFacade, config: dict[str, Any] | None) -> list[str]
         for root in roots
         if not (whole and os.path.realpath(root) == os.path.realpath(home))
     ]
+
+
+def _linked_memory(home: Path, intake: Sequence[Path]) -> list[Path]:
+    """The folders that links under an intake root lead to inside the projects directory.
+
+    Intake discovery follows those links whether or not they are declared, so
+    what it reads there is the store's own.
+    """
+    from athenaeum.session_recovery import default_projects_root
+
+    projects = default_projects_root()
+    found: list[Path] = []
+    for link in _intake_roots.linked_folders(home):
+        place = home / link.link
+        if any(place.is_relative_to(root) for root in intake):
+            try:
+                if _paths.is_within_path(link.target, projects):
+                    found.append(Path(link.target))
+            except (_paths.PathRefused, OSError):
+                continue
+    return found
 
 
 def question_may_act_on(

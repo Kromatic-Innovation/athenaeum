@@ -11,6 +11,7 @@ from athenaeum import decisions, storage
 from athenaeum.answers import ingest_answers
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge
 from athenaeum.storage import load_config
+from athenaeum.tiers import reresolve_open_questions
 
 
 def _root(tmp_path: Path, config: str = "") -> Path:
@@ -189,3 +190,113 @@ def test_a_listing_does_not_read_a_file_of_no_store(tmp_path: Path) -> None:
 
     assert resolver.page(str(other))["title"] != "Note"
     assert resolver.page(str(_page(root / "wiki" / "note.md")))["title"] == "Note"
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["declared", "undeclared"])
+def test_a_linked_memory_folder_is_the_stores_own(
+    declared: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    memory = tmp_path / "claude" / "projects" / "p" / "memory"
+    page = _page(memory / "note.md")
+    link = tmp_path / "knowledge" / "raw" / "auto-memory" / "linked"
+    config = (
+        "storage:\n  intake_roots:\n    - link: raw/auto-memory/linked\n"
+        f"      target: {memory}\n"
+        if declared
+        else ""
+    )
+    root = _root(tmp_path, config)
+    link.symlink_to(memory)
+
+    left = _answer(root, "linked/note.md", "deprecate: old")
+
+    assert "held" not in left
+    assert "deprecated: true" in page.read_text(encoding="utf-8")
+
+
+def test_a_link_elsewhere_in_raw_is_not_the_stores_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    other = tmp_path / "elsewhere"
+    page = _page(other / "note.md")
+    root = _root(tmp_path)
+    (root / "raw" / "auto-memory" / "linked").symlink_to(other)
+
+    left = _answer(root, "linked/note.md")
+
+    assert "is not a file of this store" in left
+    assert page.exists()
+
+
+def test_the_pass_goes_on_past_a_held_question(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    other = _page(tmp_path / "elsewhere" / "note.md")
+    own = _page(root / "raw" / "sessions" / "own.md")
+    pending = _ask(root, str(other), "deprecate: old")
+    second = _ask(root, "sessions/own.md", "deprecate: old").read_text(encoding="utf-8")
+    pending.write_text(
+        "# Pending Questions\n\n"
+        f'## [2026-01-02] Entity: "Other" (from {other})\n'
+        "- [x] Which is right?\n\n**Conflict type**: factual\n"
+        "**Description**: Two notes disagree.\n\ndeprecate: old\n\n---\n\n"
+        + second.split("# Pending Questions\n\n", 1)[1],
+        encoding="utf-8",
+    )
+    before = other.read_text(encoding="utf-8")
+
+    ingest_answers(pending, _open(root))
+
+    left = pending.read_text(encoding="utf-8")
+    assert left.count("**Write-back**: held") == 1 and str(other) in left
+    assert "Build time" not in left
+    assert "deprecated: true" in own.read_text(encoding="utf-8")
+    assert other.read_text(encoding="utf-8") == before
+    notes = [p.read_text(encoding="utf-8") for p in (root / "raw" / "answers").glob("*.md")]
+    # Each question leaves its provenance note; none copies the other file's text.
+    assert len(notes) == 2 and not any("takes ten minutes" in n for n in notes)
+
+
+def test_the_re_resolve_pass_leaves_such_a_question_open(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _root(tmp_path)
+    other = _page(tmp_path / "elsewhere" / "note.md")
+    _page(root / "raw" / "auto-memory" / "scope" / "note2.md")
+    pending = root / "wiki" / "_pending_questions.md"
+    pending.write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-02] Entity: "Build time" (from scope/note2.md)\n'
+        "- [ ] Which is right?\n\n**Conflict type**: factual\n"
+        "**Description**: Two notes disagree.\n"
+        'Passage 1: "ten minutes"\nPassage 2: "five minutes"\n'
+        f"Members involved: {other}, scope/note2.md\n",
+        encoding="utf-8",
+    )
+    before = (pending.read_text(encoding="utf-8"), other.read_text(encoding="utf-8"))
+
+    reresolve_open_questions(pending, client=None)
+    reresolve_open_questions(pending, client=object())
+
+    assert (pending.read_text(encoding="utf-8"), other.read_text(encoding="utf-8")) == before
+    assert f"{other} is not a file of this store" in caplog.text
+
+
+def test_a_notice_to_re_submit_does_not_read_a_file_of_no_store(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    own = _page(root / "wiki" / "note.md")
+    other = _page(tmp_path / "elsewhere" / "note.md")
+    pending = _ask(root, str(other), "add it to the build page")
+    pending.write_text(
+        pending.read_text(encoding="utf-8").replace(
+            "**Conflict type**: factual\n",
+            f"**Conflict type**: classification_failed\n**Compiled page**: {own}\n",
+        ),
+        encoding="utf-8",
+    )
+
+    ingest_answers(pending, _open(root))
+
+    assert "is not a file of this store" in pending.read_text(encoding="utf-8")
+    assert not (root / "raw" / "question-answers").exists()

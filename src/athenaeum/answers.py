@@ -2950,11 +2950,14 @@ def ingest_answers(
 
     # A question acts only on files of its own store: the knowledge root's, the
     # answer store's, and the one that holds the pending file.
+    def _pending_store() -> storage.Resolved:
+        return storage.resolve_store_arg(pending_path.parent, "wiki_root")
+
+    own_stores = [root_store, store]
     try:
-        wiki_res = storage.resolve_store_arg(pending_path.parent, "wiki_root")
+        own_stores.append(_pending_store().store)
     except TypeError:
-        wiki_res = None
-    own_stores = [root_store, store] + ([wiki_res.store] if wiki_res else [])
+        pass  # a folder inside a store's location: the field branch refuses it
 
     def _may_act(path: Path) -> bool:
         return any(storage.question_may_act_on(s, path, config=cfg) for s in own_stores)
@@ -3132,12 +3135,14 @@ def ingest_answers(
         foreign: str | None = None
         acts_on_files = writeback_class in ("source", "reingest")
         if acts_on_files and existing_state != "waived" and _answer_body(pq):
-            named = _resolve_source_files(_block_source_refs(pq), source_roots)
-            for path in named:
+            refs = _block_source_refs(pq)
+            if writeback_class == "reingest":
+                refs = [pq.source, *refs]  # read even when a compiled page is named
+            for path in _resolve_source_files(refs, source_roots):
                 if not _may_act(path):
                     foreign = (
                         f"{path} is not a file of this store, and a question acts "
-                        "only on files of its own store; nothing was written"
+                        "only on files of its own store; that file was not changed"
                     )
                     break
         if writeback_class == "reingest" and existing_state != "waived" and not foreign:
@@ -3172,6 +3177,12 @@ def ingest_answers(
                         wiki_dir=pending_path.parent,
                         index_of=_wiki_index,
                     )
+                for survivor in redirects.values():
+                    if not _may_act(survivor):
+                        dead_hold = (
+                            f"{survivor} is not a file of this store, and a question "
+                            "acts only on files of its own store; nothing was changed"
+                        )
                 will_hold = dead_hold is not None
         elif writeback_class == "field-correction" and existing_state != "waived":
             if in_store_wiki:
@@ -3182,7 +3193,8 @@ def ingest_answers(
                 # The pending file's folder names the wiki: the store that holds it, and
                 # the location in it. A folder no store owns has no knowledge root of its
                 # own, so the run's knowledge root is used.
-                if wiki_res is not None and wiki_res.store._detached is None:
+                wiki_res = _pending_store()
+                if wiki_res.store._detached is None:
                     field_correction_outcome = _apply_field_correction(
                         pq,
                         wiki_res.store,
@@ -3419,12 +3431,12 @@ def ingest_answers(
         elif writeback_class == "reingest":
             # Issue athenaeum#2705: applied above by `_apply_reingest_answer`
             # (never via _writeback_source -- the raw note it would annotate
-            # is consumed by design). Never "held".
+            # is consumed by design). Held only when it names another file.
             skip_writeback = True
             if existing_state == "waived":
                 if report is not None:
                     report.waived += 1
-            else:
+            elif not will_hold:
                 assert reingest_outcome is not None
                 outcome, detail = reingest_outcome
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
