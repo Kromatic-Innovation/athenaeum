@@ -106,16 +106,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         config = storage.load_config(knowledge_root, enforce_spend_ledger=False)
         store = storage.facade_for(knowledge_root, config)
     except Exception as exc:  # noqa: BLE001 -- doctor reports, whatever the reason
-        # A git-history root with no repository is the common cause; name its fix.
-        if (
-            config is not None
-            and _wants_git_history(config)
-            and not storage.has_repository(knowledge_root)
-        ):
-            options["fix"] = (
-                f"run `git init` in {knowledge_root}, or set storage.history: none "
-                "in athenaeum.yaml to keep plain files"
-            )
+        # The advice follows what failed, not only what the root looks like: a
+        # settings error keeps the settings advice.
+        if isinstance(exc, storage.HistoryError):
+            if (
+                config is not None
+                and _wants_git_history(config)
+                and not storage.has_repository(knowledge_root)
+            ):
+                options["fix"] = (
+                    f"run `git init` in {knowledge_root}, or set storage.history: none "
+                    "in athenaeum.yaml to keep plain files"
+                )
+            else:
+                options["fix"] = f"repair the git repository at {knowledge_root}"
         results = doctor._checks_without_store(str(exc), config, **options)
     else:
         results = doctor.run_checks(store, **options)

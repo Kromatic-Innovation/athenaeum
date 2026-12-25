@@ -1626,6 +1626,12 @@ def write_pending_merge(
     pre-existing canonical page, so an empty draft blanks it at approve
     time. ``create-merged`` is unaffected (nothing exists to overwrite).
     """
+    if not isinstance(store, storage.StorageFacade):
+        raise TypeError(
+            f"write_pending_merge(store=) takes a StorageFacade, not {type(store).__name__} "
+            "(athenaeum#3919)"
+        )
+    _require_queue_in_location(merges_path, store, location)
     dead = tombstoned_sources(sources)
     # athenaeum#4154: a rejection of a retired+live pair is still recorded (retirement
     # is reversible), so the block carrying it is written unless the pair is settled.
@@ -4992,19 +4998,20 @@ def _folded_into_matches(
 def _require_queue_in_location(
     merges_path: Path, store: storage.StorageFacade, location: str | None
 ) -> None:
-    """Refuse a queue that is not in *location* of *store* (athenaeum#3919)."""
-    expected = location or storage.DEFAULT_ADAPTER_NAME
+    """Refuse a queue that is not in *location* of *store* (athenaeum#3919).
+
+    Compared with the folder the store gives for that location, after symlinks, so a
+    ``wiki/`` that is a symlink still counts as the store's own.
+    """
+    name = location or storage.DEFAULT_ADAPTER_NAME
     try:
-        found = storage.location_of(store, merges_path.parent, "wiki")
-    except TypeError as exc:
+        expected = store.directory("wiki", location=location)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"the store has no wiki in location {name!r}: {exc}") from exc
+    if os.path.realpath(merges_path.parent) != os.path.realpath(expected):
         raise ValueError(
-            f"the merge queue {str(merges_path)!r} does not belong to the store it was "
-            f"given: {exc}"
-        ) from exc
-    if found != expected:
-        raise ValueError(
-            f"the merge queue {str(merges_path)!r} is in location {found!r} of the store, "
-            f"not in {expected!r}"
+            f"the merge queue {str(merges_path)!r} is not in location {name!r} of the "
+            f"store it was given, whose folder is {str(expected)!r}"
         )
 
 

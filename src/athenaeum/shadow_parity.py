@@ -1077,7 +1077,7 @@ def run_shadow_parity(
     already-acquired :class:`~athenaeum.storage.runlock.RunLock` plus a
     ``wiki_root``. This function acquires ONE lock over *workdir* before the
     per-case loop and holds it for the loop's whole duration, passing
-    ``the store over ``workdir`` into every call — mirroring
+    the store over ``workdir`` into every call — mirroring
     :func:`athenaeum.merge.merge_clusters_to_wiki`'s caller-held lock
     lifecycle. A live-corpus run never reaches this function's scratch
     *workdir*, so this measurement now also exercises (and memoizes into) a

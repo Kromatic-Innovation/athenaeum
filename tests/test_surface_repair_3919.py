@@ -1,0 +1,62 @@
+"""athenaeum#3919: ``repair --wiki-root <surface> --apply`` leaves the default wiki alone.
+
+Each mode's defects are seeded twice, in ``wiki/`` and in a declared second surface, so a
+pass that drops ``location=`` rewrites ``wiki/`` and fails here.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from athenaeum.cli import main
+from tests.test_repair import TAG_INDENT_BROKEN
+from tests.test_repair_writers_open_store import _SCENARIOS
+
+_ROOT_FLAGS = ("--wiki-root", "--knowledge-root", "--path")
+
+
+def _snapshot(folder: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(folder)): p.read_bytes()
+        for p in sorted(folder.rglob("*"))
+        # the run's own lock and ledgers are not pages
+        if p.is_file() and p.suffix == ".md"
+    }
+
+
+@pytest.mark.parametrize("mode", sorted(_SCENARIOS))
+def test_repair_on_a_surface_leaves_the_default_wiki_byte_identical(
+    mode: str, tmp_path: Path
+) -> None:
+    argv, _modules, _rc = _SCENARIOS[mode](tmp_path)
+    (wiki,) = [p for p in tmp_path.rglob("wiki") if p.is_dir() and p.parent.name != "raw"]
+    root = wiki.parent
+    # a mode that works elsewhere (bounce-fold) still has a wiki page to leave alone
+    (wiki / "sentinel.md").write_text(TAG_INDENT_BROKEN, encoding="utf-8")
+    surface = root / "shared"
+    shutil.copytree(wiki, surface)
+    config = root / "athenaeum.yaml"
+    old = config.read_text(encoding="utf-8") if config.exists() else ""
+    assert "storage:" not in old, old
+    config.write_text(
+        old + "storage:\n  adapters:\n    shared:\n      backing_store: markdown\n"
+        "      surface_root: shared\n",
+        encoding="utf-8",
+    )
+    args: list[str] = []
+    skip = False
+    for item in argv:
+        if skip or item in _ROOT_FLAGS:
+            skip = item in _ROOT_FLAGS
+            continue
+        args.append(item)
+    args += ["--knowledge-root", str(root), "--wiki-root", str(surface)]
+    before = _snapshot(wiki)
+    assert before, "nothing seeded"
+
+    assert main(args) in (0, 1, 2)
+
+    assert _snapshot(wiki) == before

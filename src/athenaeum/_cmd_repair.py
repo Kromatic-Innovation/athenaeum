@@ -450,6 +450,16 @@ def _cmd_repair_backfill_sources(args: argparse.Namespace) -> int:
     cfg = load_config(knowledge_root)
     asserter = resolve_owner_asserter(cfg)
 
+    if (
+        not args.apply
+        and projects_root is not None
+        and projects_root.is_relative_to(knowledge_root)
+    ):
+        print(
+            f"warning: --apply would refuse --projects-root {projects_root}: it is inside "
+            "the knowledge root. Move the transcripts out of it, or omit --projects-root.",
+            file=sys.stderr,
+        )
     # --apply mutates frontmatter and can race a concurrent `run`, so it takes
     # the run lock (issue athenaeum#309). A dry-run reads only — no lock.
     lock: RunLock | int | None = None

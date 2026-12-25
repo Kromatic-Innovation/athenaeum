@@ -1580,6 +1580,16 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
             exclude=ledger_exclude_paths,
             exclude_names=scan_exclude_names,
         )
+        # raw/ is scanned with the same self-exclusion (defensive: the allowlist
+        # is conventionally under wiki/, but an operator-supplied --allowlist
+        # could in principle point elsewhere) and NO adjudication -- it is a raw
+        # count, not a second gate. Read here so one handler covers both reads.
+        raw_findings = scan_corpus_pii(
+            store,
+            namespace="raw",
+            exclude=ledger_exclude_paths,
+            exclude_names=scan_exclude_names,
+        )
     except storage.AccessDenied as exc:
         print(f"error: `storage lint-pii` could not read the corpus: {exc}", file=sys.stderr)
         return 1
@@ -1626,17 +1636,6 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     if hazard_mode == MODE_PREFILTER:
         result = _drop_prefilter_cleared(result, prefilter_cleared_tokens(hazard_p_yes))
         prefilter_line = format_prefilter_summary(summarize_prefilter(hazard_p_yes))
-
-    # raw/ is scanned with the same self-exclusion (defensive: the allowlist
-    # is conventionally under wiki/, but an operator-supplied --allowlist
-    # could in principle point elsewhere) and NO adjudication — it is a raw
-    # count, not a second gate.
-    raw_findings = scan_corpus_pii(
-        store,
-        namespace="raw",
-        exclude=ledger_exclude_paths,
-        exclude_names=scan_exclude_names,
-    )
 
     for err in result.errors:
         print(f"warning: allowlist entry ignored -- {err}", file=sys.stderr)
