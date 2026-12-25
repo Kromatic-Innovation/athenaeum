@@ -617,19 +617,9 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
-    # athenaeum#3919: the pull and the index builds read the store, not the folder. An
-    # as-of rewind never opened one and still does not; a store that cannot be opened
-    # leaves the folder as it was: the pull is skipped and the last good copy indexed.
-    store: Any = None
-    if getattr(args, "as_of", None) is None:
-        try:
-            store = facade_for(knowledge_root, cfg)
-        except Exception as exc:  # noqa: BLE001 -- the pull step's own rule: never fatal
-            print(
-                f"[warn] could not open the store ({exc}); skipping the pull of "
-                "read-only surfaces and indexing the last good copy.",
-                file=sys.stderr,
-            )
+    # athenaeum#3919: the pull and the index builds read the root's store, opened from
+    # its settings (athenaeum#4109); one that cannot be opened stops the command.
+    store = facade_for(knowledge_root, cfg)
     if args.backend is not None:
         backend = args.backend
     else:
@@ -640,7 +630,8 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
 
     # Issue athenaeum#2621: pull read-only mounts before building; a failed
     # pull is reported and the last good copy is indexed.
-    if store is not None:
+    # An as-of rewind reads the past and pulls nothing.
+    if getattr(args, "as_of", None) is None:
         from athenaeum.librarian import pull_read_only_surfaces
 
         for _surface, _ok in pull_read_only_surfaces(store, cfg).items():
@@ -691,16 +682,11 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                 # be partial under a manifest that reads as reusable.
                 incremental = False
                 mode = "full"
-            # athenaeum#3919: the builds take a store and the location of its wiki. With
-            # no store open (an as-of rewind, or one that could not be opened) the
-            # wiki folder stands for one, as it did when the builds took the folder.
-            wiki_at = storage.resolve_store_arg(store or wiki_root, "wiki_root")
             if backend == "vector":
                 try:
                     count = build_vector_index(
-                        wiki_at.store,
+                        store,
                         cache_dir,
-                        location=wiki_at.location,
                         indexed_roots=indexed_roots,
                         incremental=incremental,
                         include_globs=include_globs,
@@ -738,7 +724,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     )
                     _rebuild_off_corpus_index_if_live(
                         cfg,
-                        store or storage.facade_for(knowledge_root),
+                        store,
                         cache_dir,
                         as_of,
                         incremental,
@@ -748,9 +734,8 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
 
             if backend == "fts5":
                 count = build_fts5_index(
-                    wiki_at.store,
+                    store,
                     cache_dir,
-                    location=wiki_at.location,
                     indexed_roots=indexed_roots,
                     incremental=incremental,
                     include_globs=include_globs,
@@ -760,7 +745,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     config=cfg,
                 )
                 _rebuild_off_corpus_index_if_live(
-                    cfg, store or storage.facade_for(knowledge_root), cache_dir, as_of, incremental
+                    cfg, store, cache_dir, as_of, incremental
                 )
                 print(
                     f"FTS5 index rebuilt{as_of_note} ({mode}): {count} pages "

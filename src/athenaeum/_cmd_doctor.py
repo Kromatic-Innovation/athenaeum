@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from typing import Any
 
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
@@ -81,13 +82,21 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     from athenaeum.storage import local
 
     knowledge_root = local.probe(args.path.expanduser()).resolved
-    # Read-only: a detached store over the root; nothing is opened or registered.
-    results = doctor.run_checks(
-        storage.as_store(knowledge_root),
-        cache_dir=args.cache_dir,
-        claude_config_dir=args.claude_config_dir,
-        home=args.home,
-        cli_parser=getattr(args, "full_parser", None),
-    )
+    options: dict[str, Any] = {
+        "cache_dir": args.cache_dir,
+        "claude_config_dir": args.claude_config_dir,
+        "home": args.home,
+        "cli_parser": getattr(args, "full_parser", None),
+    }
+    # athenaeum#3919: the root's store, opened from its settings (athenaeum#4109). A
+    # store that cannot be opened is itself a finding, not a traceback.
+    config = None
+    try:
+        config = storage.load_config(knowledge_root, enforce_spend_ledger=False)
+        store = storage.facade_for(knowledge_root, config)
+    except Exception as exc:  # noqa: BLE001 -- doctor reports, whatever the reason
+        results = doctor._checks_without_store(str(exc), config, **options)
+    else:
+        results = doctor.run_checks(store, **options)
     print(doctor.format_report(results))
     return doctor.exit_code(results)

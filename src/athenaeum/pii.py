@@ -178,7 +178,7 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 
 from athenaeum import storage
 from athenaeum.clock import now_iso
@@ -1610,6 +1610,7 @@ def scan_excluded_by_name(
     exclude_names: Collection[str],
     *,
     location: str | None = None,
+    namespace: Literal["wiki", "raw"] = "wiki",
 ) -> list[Path]:
     """Return files under *root* skipped from the PII scan by filename exclusion.
 
@@ -1619,7 +1620,7 @@ def scan_excluded_by_name(
     why rather than the exclusion happening invisibly. Missing root or an
     empty *exclude_names* yields ``[]``.
     """
-    wiki_path = store.directory("wiki", location=location)
+    wiki_path = store.directory(namespace, location=location)
     if not _is_directory(wiki_path) or not exclude_names:
         return []
     return sorted(
@@ -1633,6 +1634,7 @@ def iter_corpus_files(
     store: storage.StorageFacade,
     *,
     location: str | None = None,
+    namespace: Literal["wiki", "raw"] = "wiki",
     exclude: Iterable[Path] = (),
     exclude_names: Collection[str] = (),
 ) -> list[Path]:
@@ -1661,7 +1663,7 @@ def iter_corpus_files(
     excluded — completeness over everything not named here is still the whole
     point of athenaeum#495.
     """
-    wiki_path = store.directory("wiki", location=location)
+    wiki_path = store.directory(namespace, location=location)
     if not _is_directory(wiki_path):
         return []
     skip = set()
@@ -1689,6 +1691,7 @@ def scan_corpus_pii(
     store: storage.StorageFacade,
     *,
     location: str | None = None,
+    namespace: Literal["wiki", "raw"] = "wiki",
     exclude: Iterable[Path] = (),
     exclude_names: Collection[str] = (),
 ) -> list[CorpusPiiFinding]:
@@ -1707,7 +1710,11 @@ def scan_corpus_pii(
     """
     findings: list[CorpusPiiFinding] = []
     for path in iter_corpus_files(
-        store, location=location, exclude=exclude, exclude_names=exclude_names
+        store,
+        location=location,
+        namespace=namespace,
+        exclude=exclude,
+        exclude_names=exclude_names,
     ):
         try:
             text = _read_file_text(path)
