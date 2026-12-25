@@ -162,7 +162,7 @@ from athenaeum.config import (
     resolve_reasoning_tier_auditing_enabled,
     resolve_reasoning_tier_t2_auto_apply_enabled,
 )
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import is_tombstone, parse_frontmatter
 from athenaeum.pending_merges import PendingMerge
 from athenaeum.pii import is_pii_flagged
 from athenaeum.prompt_safety import data_only_clause, fence_untrusted
@@ -328,6 +328,8 @@ class BoundedSourceView:
     title: str
     frontmatter: dict[str, Any]
     body_excerpt: str
+    #: False when the source could not be read, so ``frontmatter`` says nothing.
+    readable: bool = True
 
 
 def _first_n_words(text: str, n: int) -> str:
@@ -353,7 +355,7 @@ def build_bounded_source_view(path: str) -> BoundedSourceView:
         text = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, UnicodeDecodeError, _local_storage.LocalRefusal, storage.BackendKeyError):
         return BoundedSourceView(
-            path=path, title=p.stem, frontmatter={}, body_excerpt=""
+            path=path, title=p.stem, frontmatter={}, body_excerpt="", readable=False
         )
     meta, body = parse_frontmatter(text)
     if not isinstance(meta, dict):
@@ -659,37 +661,43 @@ T1_TIER_NAME = "T1"
 
 T1_SYSTEM_PROMPT = """You are a cheap, fast pre-screener for a memory-merge proposal queue.
 
+A merge folds several pages about the SAME entity or topic into one page.
+Proposals exist so that duplicate pages get merged.
+
+"reject" means "do NOT merge these sources; keep them as they are". "pass_up"
+means "do not drop this proposal; let the next tier or a human decide".
+
+Sources that describe the same entity, or are duplicates or near-copies of
+each other, are exactly what a merge is for: never reject them for that,
+pass_up.
+
 You will be shown a SHORT, BOUNDED summary of each candidate source (its
-title, its frontmatter metadata, and the first ~100 words of its body only
-— never the full text). Your job is to reject proposals that are obviously
-wrong BEFORE they reach a human reviewer, or pass them up the chain when you
-cannot confidently reject them.
+title, its frontmatter metadata, and the first ~100 words of its body only,
+never the full text). You do NOT have the authority to approve a merge. You
+may only "reject" or "pass_up", each with a short, specific reason.
 
-You do NOT have the authority to approve a merge. You may only:
-- "reject" the proposal, with a short, specific reason, OR
-- "pass_up" the proposal (let the next tier or a human decide).
+Reject only when you are confident that:
+- the sources describe DIFFERENT entities/topics, or
+- a source's frontmatter already marks it folded or retired (status: folded,
+  status: retired, or a folded_into field), so it has already been dealt with.
 
-Reject when you are confident the sources:
-- describe DIFFERENT entities/topics (not the same thing being merged), or
-- carry incompatible `memory_class` values (cross-memory_class pairing), or
-- one of the sources duplicates an already-registered live/authoritative
-  source (a duplicate detector may flag this for you directly).
+If you are not confident of one of those, pass_up. Never invent an "approve":
+that option does not exist for you.
 
-If you are not confident it is safe to reject, pass_up. Never invent an
-"approve" — that option does not exist for you.
+Always set "same_entity": true if the sources describe the same entity or
+topic (including duplicates of each other), false if they do not. A "reject"
+with "same_entity": true is valid only for a folded or retired source.
 
-When you reject, also set "reason_code" to whichever ONE of these best
-matches the reason you just gave:
+When you reject, also set "reason_code" to whichever ONE of these matches the
+reason you gave:
 - "different_entities": the sources describe different, unrelated
-  entities/topics — the specific case the first reject bullet above names.
-- "other": any other basis for rejecting (for example: the sources look
-  like duplicates/the same entity as each other rather than two distinct
-  entities, an incompatible memory_class, or a live-source duplicate) —
-  pick this whenever "different_entities" would mischaracterize your own
-  stated reason. When pass_up, omit "reason_code" (or set it to null).
+  entities/topics.
+- "other": a source is already folded or retired.
+When pass_up, omit "reason_code" (or set it to null).
 
 Respond with ONLY a JSON object of the shape:
-{"verdict": "reject" | "pass_up", "reason": "<one sentence>",
+{"same_entity": true | false, "verdict": "reject" | "pass_up",
+ "reason": "<one sentence>",
  "reason_code": "different_entities" | "other" | null}"""
 
 
@@ -741,8 +749,14 @@ def build_t1_request_params(
 
 class T1VerdictResponse(BaseModel):
     """M17 response model (athenaeum#570 convention, athenaeum#609 retrofit) for the T1
-    JSON contract — ``{"verdict": "reject" | "pass_up", "reason": "...",
-    "reason_code": "different_entities" | "other" | null}``.
+    JSON contract — ``{"same_entity": true | false, "verdict": "reject" |
+    "pass_up", "reason": "...", "reason_code": "different_entities" | "other" |
+    null}``.
+
+    ``same_entity`` (athenaeum#4156) is required on a reject and optional on a
+    pass_up. It gives :func:`run_t1_tier` a structured answer to check the
+    verdict against: a reject of one entity's pages is only meaningful when a
+    source is already a tombstone.
 
     ``verdict`` is a two-member ``Literal`` — the SAME two-member vocabulary
     as :data:`ReasoningTierVerdict` — so "approve" (or any other string) is
@@ -772,9 +786,8 @@ class T1VerdictResponse(BaseModel):
     in :func:`run_t1_tier` that short-circuit before any model call, so the
     model never needs to name them; ``"other"`` is the bin-less catch-all
     (:data:`REJECT_REASON_OTHER`) for every model-judged reject that isn't
-    genuinely about two different entities, including the
-    duplicate-of-each-other case the live data shows the model actually
-    using "different_entities" prose for today.
+    genuinely about two different entities (an already folded or retired
+    source).
 
     A payload failing this (missing reason_code on reject, a
     reason_code present on pass_up, or an out-of-vocabulary value) is
@@ -792,6 +805,7 @@ class T1VerdictResponse(BaseModel):
     verdict: Literal["reject", "pass_up"]
     reason: str
     reason_code: Literal["different_entities", "other"] | None = None
+    same_entity: bool | None = None
 
     @field_validator("reason")
     @classmethod
@@ -807,11 +821,15 @@ class T1VerdictResponse(BaseModel):
             )
         if self.verdict == "pass_up" and self.reason_code is not None:
             raise ValueError("reason_code must be absent/null when verdict is 'pass_up'")
+        if self.verdict == "reject" and self.same_entity is None:
+            raise ValueError("same_entity is required when verdict is 'reject'")
         return self
 
 
-def _parse_t1_response(text: str) -> tuple[ReasoningTierVerdict, str, str | None]:
-    """Parse the T1 model's JSON response into (verdict, reason, reason_code).
+def _parse_t1_response(
+    text: str,
+) -> tuple[ReasoningTierVerdict, str, str | None, bool | None]:
+    """Parse the T1 model's JSON into (verdict, reason, reason_code, same_entity).
 
     Defensive parsing (mirrors :func:`athenaeum.tiers.parse_tier2_entities`):
     malformed/missing JSON, a payload that fails :class:`T1VerdictResponse`
@@ -836,7 +854,12 @@ def _parse_t1_response(text: str) -> tuple[ReasoningTierVerdict, str, str | None
         end = text.rindex("}") + 1
         payload = json.loads(text[start:end])
     except (ValueError, json.JSONDecodeError):
-        return "pass_up", f"T1 response unparseable, passing up: {text[:200]!r}", None
+        return (
+            "pass_up",
+            f"T1 response unparseable, passing up: {text[:200]!r}",
+            None,
+            None,
+        )
     try:
         validated = T1VerdictResponse.model_validate(payload)
     except ValidationError as exc:
@@ -852,8 +875,14 @@ def _parse_t1_response(text: str) -> tuple[ReasoningTierVerdict, str, str | None
             f"T1 response failed schema validation, passing up: {exc.error_count()} "
             f"error(s): {'; '.join(_fmt_pydantic_error(e) for e in exc.errors())}",
             None,
+            None,
         )
-    return validated.verdict, validated.reason, validated.reason_code
+    return (
+        validated.verdict,
+        validated.reason,
+        validated.reason_code,
+        validated.same_entity,
+    )
 
 
 def _duplicate_check_reason(
@@ -909,6 +938,7 @@ def run_t1_tier(
     authority_manifest: AuthorityManifest | None = None,
     config: dict[str, Any] | None = None,
     usage: Any | None = None,
+    views: Sequence[BoundedSourceView] | None = None,
 ) -> ReasoningTierDecision:
     """Run the T1 (cheap, reject-and-route) tier over one proposal.
 
@@ -936,9 +966,16 @@ def run_t1_tier(
 
     The model's payload is built EXCLUSIVELY from
     :func:`bounded_views_for` — titles + frontmatter + first ~100 words per
-    source. Full source bodies are never read into the prompt.
+    source. Full source bodies are never read into the prompt. A caller that
+    needs to record exactly what was screened passes *views* in.
+
+    A model reject that says ``same_entity: false`` stands, whatever its
+    ``reason_code``: the caller treats a pass-up as leave to merge. One that
+    says ``same_entity: true`` is inconsistent unless a source is already a
+    tombstone, and becomes a ``pass_up`` (athenaeum#4156).
     """
-    views = bounded_views_for(proposal)
+    if views is None:
+        views = bounded_views_for(proposal)
 
     cross_class_reason = _cross_memory_class_reason(views)
     if cross_class_reason is not None:
@@ -1004,7 +1041,19 @@ def run_t1_tier(
     # regardless of what `reason` said; live data showed 1893/1893
     # reason_code-bearing T1 rows carrying that one value, 1609 of them
     # with free text calling the pages a "duplicate"/"same entity".
-    verdict, reason, reason_code = _parse_t1_response(response_text(response))
+    verdict, reason, reason_code, same_entity = _parse_t1_response(
+        response_text(response)
+    )
+    if (
+        verdict == "reject"
+        and same_entity
+        and not any(is_tombstone(view.frontmatter) for view in views)
+    ):
+        verdict, reason_code = "pass_up", None
+        reason = (
+            "T1 response inconsistent (reject with same_entity: true and no "
+            f"folded or retired source), passing up: {reason}"
+        )
     return ReasoningTierDecision(
         tier=T1_TIER_NAME,
         verdict=verdict,
