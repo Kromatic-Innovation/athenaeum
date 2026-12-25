@@ -21,7 +21,7 @@ from typing import Any
 
 import pytest
 
-from athenaeum import claude_code_adapter, doctor, hook_status, search
+from athenaeum import claude_code_adapter, cli, doctor, hook_status, search
 from athenaeum import claude_code_lifecycle as lc
 from athenaeum.status import status
 from athenaeum.storage import facade_for
@@ -60,6 +60,16 @@ def _break_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
         raise ConnectionError("model download refused")
 
     monkeypatch.setattr(OfflineONNXMiniLMStub, "__call__", refuse)
+
+
+def _forget_this_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each real hook run is a new process."""
+    monkeypatch.setattr(hook_status, "_failed_this_process", set(), raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _new_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    _forget_this_process(monkeypatch)
 
 
 @pytest.fixture
@@ -124,6 +134,73 @@ def test_freshness_follows_the_successful_build_record(root: Path, cache: Path) 
     # Touching the index files says nothing about whether a build succeeded.
     (cache / "vector-manifest.json").unlink()
     assert search.vector_refresh_needed(cache, newest_source_mtime=0)
+
+
+def test_rebuild_worker_clears_a_failure_left_by_a_reverted_edit(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a revert the index matches the pages, so a clean ``session-end``
+    reindexes nothing; the worker must still settle the failed refresh."""
+
+    def in_process(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if "session-end" in argv:  # ran cleanly, found nothing to reindex
+            return subprocess.CompletedProcess(argv, 0, '{"reindexed": false}', "")
+        start = argv.index("reindex")
+        return subprocess.CompletedProcess(argv, cli.main(argv[start:]), "", "")
+
+    (root / "athenaeum.yaml").write_text("search_backend: vector\n", encoding="utf-8")
+    _build(root, cache)
+    _page(root, "sabbatical-policy", "Sabbatical leave is six weeks.")
+    with monkeypatch.context() as broken:
+        _break_embedder(broken)
+        with pytest.raises(ConnectionError):
+            _build(root, cache)
+    _page(root, "sabbatical-policy", "Sabbatical leave is four weeks.")
+    worker = lc.Rebuild(
+        force=False,
+        session="",
+        references_session="",
+        store=facade_for(root),
+        cache_dir=cache,
+        runner=in_process,
+    )
+    monkeypatch.setattr(worker, "backend", lambda: "vector")
+
+    assert hook_status.unresolved_vector_failures(cache)
+
+    assert worker.execute() == 0
+
+    assert hook_status.unresolved_vector_failures(cache) == []
+
+
+def test_an_earlier_query_failure_is_not_announced_on_a_healthy_turn(
+    root: Path,
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for name in ("ANTHROPIC_API_KEY", "GROK_HOOK_EVENT", "CURSOR_VERSION"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KNOWLEDGE_ROOT", str(root))
+    monkeypatch.setenv("SEARCH_BACKEND", "vector")
+    search.build_fts5_index(facade_for(root), cache)
+    _build(root, cache)
+    # Another process (an MCP recall, an earlier prompt) recorded this.
+    hook_status.record_degradation(cache, "vector-index", "vector_query_failed", "OSError")
+    _forget_this_process(monkeypatch)
+
+    turn = _hook_turn(monkeypatch, capsys, "a-later-session")
+
+    assert "sabbatical-policy" in turn
+    assert "Semantic recall failed" not in turn
+    assert doctor.check_vector_health(cache).status == "warn"
+
+
+def test_a_repeating_failure_writes_one_row(cache: Path) -> None:
+    for _ in range(3):
+        hook_status.record_degradation(cache, "vector-index", "vector_query_failed", "OSError")
+
+    assert len((cache / "hook_degradation.jsonl").read_text().splitlines()) == 1
 
 
 def test_rebuild_worker_retries_an_unresolved_vector_failure(

@@ -1017,6 +1017,15 @@ class Rebuild:
             raise RebuildAborted(f"reindex fallback failed (rc={rc})")
         return True
 
+    def retry_vector_refresh(self) -> bool:
+        """Reindex to settle a failed refresh ``session-end`` saw no reason to
+        redo (an edit since reverted leaves nothing to reindex)."""
+        rc, out = self.run(["reindex", *self.common()], self.timeout)
+        self.raw_log(out)
+        if rc != 0:
+            raise RebuildAborted(f"vector refresh retry failed (rc={rc})")
+        return True
+
     def fts5_secondary(self, did_reindex: bool) -> None:
         """Refresh the FTS5 index the vector backend's hybrid recall also reads.
 
@@ -1073,6 +1082,8 @@ class Rebuild:
             )
             started = time.monotonic()
             did_reindex = self.ingest()
+            if backend == "vector" and not did_reindex and _refresh_failed(self.cache_dir):
+                did_reindex = self.retry_vector_refresh()
             if backend == "vector":
                 self.fts5_secondary(did_reindex)
             self.raw_log(f"[{_utc()}] rebuild: done duration={int(time.monotonic() - started)}s")

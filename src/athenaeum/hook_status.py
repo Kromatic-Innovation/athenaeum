@@ -95,6 +95,10 @@ QUERY_FAILURE_WINDOW = timedelta(hours=24)
 #: much "never block a turn/session" as an ``OSError``.
 _NEVER_FAIL = (OSError, local.LocalRefusal)
 
+#: Vector events this process has hit and not yet announced. A hook run is one
+#: process per prompt, so this is "what failed on this turn".
+_failed_this_process: set[str] = set()
+
 _DEGRADATION_FILENAME = "hook_degradation.jsonl"
 _NOTICE_SHOWN_DIRNAME = "hook_notice_shown"
 
@@ -172,12 +176,26 @@ def record_degradation(
         "event": event,
         "detail": detail,
     }
+    if event in VECTOR_EVENTS:
+        _failed_this_process.add(event)
+        if _already_on_record(cache_dir, event, detail):
+            return
     try:
         local.ledger("hook_degradation", cache_dir=cache_dir).append_line(
             json.dumps(record) + "\n"
         )
     except _NEVER_FAIL:
         pass
+
+
+def _already_on_record(cache_dir: Path, event: str, detail: str) -> bool:
+    """Whether this same vector failure was written recently and still stands, so
+    a broken install does not add a row on every prompt."""
+    now = datetime.now(timezone.utc)
+    return any(
+        row["event"] == event and row.get("detail") == detail and not _is_stale(row, now)
+        for row in unresolved_vector_failures(cache_dir)
+    )
 
 
 def read_latest_degradation(cache_dir: Path) -> dict[str, object] | None:
@@ -306,17 +324,22 @@ def maybe_session_notice(cache_dir: Path, session_id: str) -> str | None:
     notices = []
     if others and not _is_stale(others[-1], datetime.now(timezone.utc)):
         notices.append(_claim(cache_dir, _sanitize_session_id(session_id), others[-1]))
-    notices.append(maybe_vector_notice(cache_dir, session_id))
+    marker = f"{_sanitize_session_id(session_id)}--vector_refresh_failed"
+    for row in unresolved_vector_failures(cache_dir):
+        if row["event"] == "vector_refresh_failed":
+            notices.append(_claim(cache_dir, marker, row))
     return "\n".join(n for n in notices if n) or None
 
 
-def maybe_vector_notice(cache_dir: Path, session_id: str) -> str | None:
-    """The notices for unresolved vector failures, each at most once per session."""
-    notices = [
-        _claim(cache_dir, f"{_sanitize_session_id(session_id)}--{row['event']}", row)
-        for row in unresolved_vector_failures(cache_dir)
-    ]
-    return "\n".join(n for n in notices if n) or None
+def maybe_query_failure_notice(cache_dir: Path, session_id: str) -> str | None:
+    """The notice for a vector query that failed in THIS process, at most once per
+    session. An earlier process's failure is not this turn's: ``doctor`` and
+    ``status`` report it, with its time."""
+    if "vector_query_failed" not in _failed_this_process:
+        return None
+    _failed_this_process.discard("vector_query_failed")
+    marker = f"{_sanitize_session_id(session_id)}--vector_query_failed"
+    return _claim(cache_dir, marker, {"event": "vector_query_failed"})
 
 
 def _claim(cache_dir: Path, marker: str, row: dict[str, object]) -> str | None:
