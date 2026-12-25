@@ -15,7 +15,6 @@ import pytest
 
 from athenaeum import comparator_answers, storage
 from athenaeum.answers import (
-    PendingQuestion,
     answer_predates_reopening,
     parse_pending_questions,
     resolve_by_id,
