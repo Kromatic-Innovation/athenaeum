@@ -22,10 +22,12 @@ One check, in order
    is the whole answer, so every right is kept unchanged.
 5. The decision is logged (:func:`athenaeum.access.log_decision`) before the
    answer is returned, so before any backend is touched. Under an ``access:``
-   block a row that cannot be written denies (``audit-unwritable``). A
-   single-user install keeps today's answer when its log is unwritable, and a
-   warning names the failure: no right it holds today depends on the log. The
-   warning is written once per process, and the count once at exit.
+   block a row that cannot be written denies (``audit-unwritable``), except for
+   the install's owner working through a local channel (the command line, a
+   hook, the librarian, a local stdio server): that caller keeps the answer,
+   as a single-user install does, and a warning names the failure. The warning
+   is written once per process, and the count once at exit. A caller over HTTP
+   and anyone who is not the owner are always refused when the row is lost.
 
 An agent is a ``(person, host)`` pair (``docs/design/access.md``): it is known
 and active exactly when its person resolves. A client the principal registry
@@ -112,6 +114,11 @@ def _report_unlogged() -> None:
 
 
 atexit.register(_report_unlogged)
+
+#: Registries a server read while it started, by principals file path
+#: (:meth:`AccessAuthorizer.preload_principals`).
+_PRELOADED: dict[str, PrincipalRegistry | None] = {}
+_PRELOADED_LOCK = threading.Lock()
 
 #: ``(caller, location) -> bool``: the per-caller vault read predicate, as storage takes it.
 VaultReadCheck = Callable[[RequestContext, str], bool]
@@ -287,13 +294,40 @@ class AccessAuthorizer:
 
             # The authorizer is built while its store is opened, so it holds the
             # knowledge-root folder, not a store (athenaeum#3919).
-            try:
-                self._principals = load_principals(
-                    resolve_principals_path(self._root.expanduser(), self._config)
-                )
-            except (PrincipalsError, OSError):
-                self._principals = None
+            path = resolve_principals_path(self._root.expanduser(), self._config)
+            with _PRELOADED_LOCK:
+                preloaded = str(path) in _PRELOADED
+                if preloaded:
+                    self._principals = _PRELOADED[str(path)]
+            if not preloaded:
+                try:
+                    self._principals = load_principals(path)
+                except (PrincipalsError, OSError):
+                    self._principals = None
         return self._principals
+
+    def preload_principals(self) -> None:
+        """Read the principals registry now, for every authorizer of this root in the process.
+
+        The registry is the engine's own file, read to find out who is calling.
+        Read lazily it is read as the caller being resolved, and that read is
+        refused for every caller ``anyone`` does not already let read the store:
+        nobody a ``person:`` or ``service:`` grant names would ever resolve. A
+        server calls this once while it starts, running as the operator, so a
+        request never has to read the file. Nothing in it is returned to a
+        caller. A registry that cannot be read resolves nobody (fail closed).
+        """
+        from athenaeum.access.principals import load_principals
+        from athenaeum.config import resolve_principals_path
+
+        path = resolve_principals_path(self._root.expanduser(), self._config)
+        try:
+            registry: PrincipalRegistry | None = load_principals(path)
+        except (PrincipalsError, OSError):
+            registry = None
+        with _PRELOADED_LOCK:
+            _PRELOADED[str(path)] = registry
+        self._principals, self._principals_loaded = registry, True
 
     def _operator_id(self) -> str:
         policy = self.policy
@@ -312,7 +346,7 @@ class AccessAuthorizer:
             found = registry._resolve_at(tuple(key))
         except (TypeError, ValueError):
             return None, None
-        return (found.id, found.kind) if found is not None else (None, None)
+        return (found.grant_id, found.kind) if found is not None else (None, None)
 
     def _registered_host(self, caller: RequestContext) -> tuple[str | None, str | None]:
         """``(host id, client type)`` of the policy's registered host this client matches.
@@ -413,7 +447,20 @@ class AccessAuthorizer:
 
     # -- the check -----------------------------------------------------------
 
-    def check(self, caller: RequestContext, op: str, location: str) -> Decision:
+    def check_intake(self, caller: RequestContext, location: str) -> Decision:
+        """Whether *caller* may create a new raw-intake item on *location*.
+
+        ``write`` is the right to write raw intake (``docs/design/access.md``,
+        section 3), so a caller who holds it may. ``compile`` has always let a
+        caller put anything on the location, new intake included, and still does.
+        The storage facade asks this instead of :meth:`check` for a ``put`` that
+        must create its raw item; every other write is a ``put`` as before.
+        """
+        return self.check(caller, "put", location, _intake=True)
+
+    def check(
+        self, caller: RequestContext, op: str, location: str, *, _intake: bool = False
+    ) -> Decision:
         right = OP_RIGHTS.get(op)
         if right is None:
             return Decision.deny(f"unknown operation {op!r}")
@@ -435,6 +482,11 @@ class AccessAuthorizer:
         else:
             ctx, held = self._with_break_glass(resolved.ctx, right)
             verdict = decide(ctx, right, resource)
+            if _intake and not verdict.allowed:
+                # Not held through ``compile``: new raw intake needs only ``write``.
+                as_write = decide(ctx, Right.WRITE, resource)
+                if as_write.allowed:
+                    right, verdict = Right.WRITE, as_write
             reason, grant = verdict.reason, verdict.grant
             decision = Decision.allow() if verdict.allowed else Decision.deny(verdict.message)
             advisories = verdict.advisories
@@ -631,9 +683,8 @@ class AccessAuthorizer:
             found = registry.get(bare) if sep and prefix == "person" and bare else None
         if found is None or found.kind != PrincipalKind.PERSON.value:
             return None
-        # A grant and the policy's ``operator`` name a person ``person:<id>``; the
-        # registry file lists the bare id. A service is never a recorded person.
-        return found.id if ":" in found.id else f"person:{found.id}"
+        # A service is never a recorded person.
+        return found.grant_id
 
     def _act_verdict(
         self,
@@ -703,8 +754,12 @@ class AccessAuthorizer:
                 reason_ref,
             )
         except AuditUnwritable as exc:
-            if self.single_user:
-                # Today's answer stands: a single-user install keeps every right.
+            if self.single_user or _local_owner(resolved):
+                # Today's answer stands: a single-user install keeps every right,
+                # and under a policy so does its owner working on this machine. A
+                # policy written to let someone else in must not make the log a
+                # condition of the owner's own local work. The lost row is warned
+                # about once and counted. Everyone else is refused below.
                 _warn_unlogged(self._cache_dir, exc)
                 return decision
             return Decision.deny(Reason.AUDIT_UNWRITABLE.value)
@@ -781,6 +836,23 @@ class AccessAuthorizer:
             channel=channel,
             cache_dir=self._cache_dir,
         )
+
+
+def _local_owner(resolved: _Resolved | None) -> bool:
+    """Whether *resolved* is the install's owner working on the machine that holds the store.
+
+    The operator at the command line or a hook, the store's librarian, and an
+    agent a local stdio server runs for the owner. Never a caller over HTTP,
+    whoever it resolves to, and never anyone who is not the owner.
+    """
+    if resolved is None:
+        return False
+    ctx = resolved.ctx
+    if ctx.channel not in LOCAL_CHANNELS or not (ctx.known and ctx.active):
+        return False
+    if ctx.kind is PrincipalKind.AGENT:
+        return ctx.person_is_owner and ctx.person_known and ctx.person_active
+    return ctx.is_owner
 
 
 def _base_reason(text: str | None) -> Reason:

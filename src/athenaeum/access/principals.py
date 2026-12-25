@@ -279,6 +279,17 @@ class Principal:
     owner: str | None = None
     asserter_type: str | None = None
 
+    @property
+    def grant_id(self) -> str:
+        """The id a grant and the policy's ``operator`` name this principal by.
+
+        The registry file lists a bare id (``ada``); the policy grammar names the
+        same principal ``person:ada`` or ``service:ada``. An id that already
+        carries a prefix is kept as it is. A caller is resolved to this spelling,
+        and the migration writes it, so the two cannot differ.
+        """
+        return self.id if ":" in self.id else f"{self.kind}:{self.id}"
+
 
 @dataclass(frozen=True)
 class PrincipalRegistry:

@@ -362,6 +362,8 @@ def _reset_unlogged_access_decisions() -> Iterator[None]:
     def reset() -> None:
         module = sys.modules.get("athenaeum.access.authorization")
         getattr(module, "_UNLOGGED", {}).clear()
+        # A registry a server preloaded belongs to that server's test.
+        getattr(module, "_PRELOADED", {}).clear()
 
     reset()
     yield

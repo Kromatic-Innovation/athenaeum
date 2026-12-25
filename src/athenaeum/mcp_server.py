@@ -873,6 +873,29 @@ def _required_store(store: object, function: str) -> storage.StorageFacade:
     )
 
 
+def read_refused_message(reason: str, *, local: bool) -> str:
+    """What a caller refused the read of a whole store is told, instead of "no results".
+
+    A caller on this machine (the command line, a local stdio server) is told
+    the reason and what to do about it. A remote caller is told only
+    ``not-permitted``: the same answer an unknown store gets, so the reply
+    cannot be used to find out what exists.
+    """
+    if not local:
+        return "athenaeum: not-permitted"
+    if reason == "audit-unwritable":
+        hint = (
+            "the access decision log cannot be written, and this read needs its "
+            "row. Run `athenaeum access log verify`"
+        )
+    else:
+        hint = (
+            "the access: block of athenaeum.yaml does not let this caller read the "
+            "store. Check its grants"
+        )
+    return f"athenaeum: the read was refused ({reason}): {hint}."
+
+
 def recall_search(
     store: storage.StorageFacade,
     query: str,
@@ -4167,9 +4190,32 @@ def create_server(
     # A ``types.md`` or corpus edit still takes effect on the NEXT server start
     # (unchanged from athenaeum#964; nothing here precludes wiring
     # `notifications/tools/list_changed` later for a live refresh).
-    _declared_class_names = sorted(
-        declared_entity_classes(_wiki_store_arg, location=_wiki_location)
-    )
+    #
+    # This read happens while the server is being built, before any request
+    # exists: it is the operator's own process reading its own schema, so it runs
+    # as the command-line caller (the operator), like every other command. Under
+    # an ``access:`` policy the ambient ``serve`` caller is anonymous and holds
+    # only what ``anyone`` is granted, so without this a policy that grants
+    # ``anyone`` nothing stopped the server from starting at all. The block
+    # ends here: a request never inherits it, each tool call runs as its own
+    # caller (``_ActingAsRequestPrincipal`` below).
+    from athenaeum.request_context import acting_as as _acting_as_operator
+
+    with _acting_as_operator(_access.context.cli()):
+        try:
+            _declared_class_names = sorted(
+                declared_entity_classes(_wiki_store_arg, location=_wiki_location)
+            )
+        except storage.AccessDenied:
+            # Even the operator is refused the store (no read grant, or a broken
+            # policy). The server still starts, with no classes to describe, and
+            # each call says why it is refused.
+            _declared_class_names = []
+        # The principals registry too: it is read here once, by the operator, so
+        # that resolving a request's caller never reads it as that caller.
+        _access.authorizer(
+            _store_config, _knowledge_root, cache_dir=cache_dir
+        ).preload_principals()
     _entity_classes_str = (
         ", ".join(_declared_class_names) if _declared_class_names else "(none yet)"
     )
@@ -4783,6 +4829,15 @@ def create_server(
         type: str | None = None,
     ) -> str:
         include_sensitive_value = bool(include_sensitive)
+        # A caller refused the whole store is told so. Without this the search
+        # below finds nothing it may read and answers "no pages matched", which
+        # reads as an empty store. Filtering of single pages inside a search the
+        # caller is allowed stays silent.
+        refused = _wiki_store_arg.read_refusal(_wiki_location)
+        if refused is not None:
+            from fastmcp.exceptions import ToolError
+
+            raise ToolError(read_refused_message(refused, local=not _over_http()))
         # Issue athenaeum#2313 (athenaeum#2321 review finding 1): re-resolve
         # `recall.extra_intake_roots` FRESH from *config* on every call,
         # the same way `_refresh_extra_root_index` already does for
