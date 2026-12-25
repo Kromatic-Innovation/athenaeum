@@ -194,7 +194,10 @@ def default_schema_amendment_text(page_type: str, field_group: str) -> str:
         f"Add a dedicated entity type for the {field_group!r} field group on "
         f"{page_type!r} pages (for example, a `deal` entity type that a "
         f"`{page_type}` page relates to), so each distinct record gets its "
-        f"own page instead of competing for one page's fields."
+        f"own page instead of competing for one page's fields. First check "
+        f"whether it is a different record at all: the identity differs or is "
+        f"formatted differently (case, spacing inside the text, a number "
+        f"against a string, a quoted date)."
     )
 
 

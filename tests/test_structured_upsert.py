@@ -20,6 +20,7 @@ import pytest
 from athenaeum.config import resolve_page_type_field_groups, resolve_structured_upsert
 from athenaeum.librarian import process_one, tier0_structured_upsert
 from athenaeum.models import RawFile, parse_frontmatter
+from athenaeum.structured_upsert import _detect_field_group_misfits
 from tests.store_support import scratch_store, wiki_index
 
 if TYPE_CHECKING:
@@ -1879,3 +1880,117 @@ def test_a_group_without_identity_keeps_the_old_rule_and_is_named_once(
     assert len(named) == 1
     assert "librarian.field_groups.person.record" in named[0]
     assert "identity: [<field>]" in named[0]
+
+
+# --- Identity mistakes and spellings (athenaeum#4049) ---------------------------
+
+
+@pytest.fixture
+def warnings_again(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture):
+    import athenaeum.page_settings
+
+    monkeypatch.setattr(athenaeum.page_settings, "_FIELD_GROUP_WARNED", set())
+    caplog.set_level(logging.WARNING)
+    return caplog
+
+
+def _identities(group: object) -> dict:
+    from athenaeum.page_settings import _field_group_identities
+
+    return _field_group_identities({"librarian": {"field_groups": {"person": {"deal": group}}}})
+
+
+@pytest.mark.parametrize("identity", [["crm_deal_name", 7], ["crm_deal_name", True], [""], [], 7])
+def test_an_unusable_identity_entry_makes_the_identity_unusable(
+    warnings_again, identity: object
+) -> None:
+    assert _identities({"fields": _DEAL, "identity": identity}) == {"person": {"deal": ()}}
+    assert "must be a field name or a list of them" in warnings_again.text
+
+
+def test_a_bare_string_identity_is_one_field(warnings_again) -> None:
+    found = _identities({"fields": _DEAL, "identity": " crm_deal_name "})
+    assert found == {"person": {"deal": ("crm_deal_name",)}}
+    assert warnings_again.text == ""
+
+
+@pytest.mark.parametrize("group", [{"feilds": _DEAL}, {"identity": ["crm_deal_name"]}, []])
+def test_a_group_with_no_fields_says_it_is_not_protected(warnings_again, group: object) -> None:
+    assert _identities(group) == {}
+    assert "NOT protected" in warnings_again.text
+
+
+@pytest.mark.parametrize("second", [None, {"deal": _BY_NAME}])
+def test_two_spellings_of_a_page_type_are_read_as_one_entry(second: object) -> None:
+    from athenaeum.page_settings import _field_group_identities
+
+    groups = {"person": {"deal": _BY_NAME_AND_AMOUNT}, " person ": second}
+    config = {"librarian": {"field_groups": groups}}
+    wanted = ("crm_deal_name",) if second else ("crm_deal_name", "crm_deal_amount")
+    assert _field_group_identities(config) == {"person": {"deal": wanted}}
+
+
+def _judged(identity: list[str], held: dict, raw: dict) -> list[str]:
+    spec = resolve_structured_upsert(FIELD_GROUP_CONFIG)["person"]
+    found = _detect_field_group_misfits(
+        {"deal": tuple(_DEAL)}, spec, "person", held, raw, {"deal": tuple(identity)}
+    )
+    return sorted({m.field for m in found})
+
+
+@pytest.mark.parametrize(
+    ("held", "given", "same"),
+    [
+        ("Acme", " Acme ", True),
+        ("Caf\u00e9", "Cafe\u0301", True),
+        ("Acme", "acme", False),
+        ("Acme Two", "Acme  Two", False),
+        ("7", 7, False),
+        ("  ", "  ", False),
+    ],
+)
+def test_what_counts_as_the_same_identity(held: object, given: object, same: bool) -> None:
+    page = {"crm_deal_name": held, "crm_deal_stage": "Open"}
+    raw = {"crm_deal_name": given, "crm_deal_stage": "Won"}
+    assert ("crm_deal_stage" not in _judged(["crm_deal_name"], page, raw)) is same
+
+
+def test_an_identity_missing_from_both_sides_confirms_nothing() -> None:
+    held = {"crm_deal_stage": "Open"}
+    assert _judged(["crm_deal_name"], held, {"crm_deal_stage": "Won"}) == ["crm_deal_stage"]
+
+
+@pytest.mark.parametrize("side", ["page", "raw"])
+def test_an_identity_field_outside_the_group_confirms_nothing(side: str) -> None:
+    page = {"crm_deal_stage": "Open"}
+    raw = {"crm_deal_stage": "Won"}
+    (page if side == "page" else raw)["employer"] = "Acme"
+    assert _judged(["employer"], page, raw) == ["crm_deal_stage"]
+
+
+def test_an_identity_kept_from_the_page_is_named(
+    tmp_path: Path, wiki: Path, content_reader, warnings_again
+) -> None:
+    group = {"fields": _DEAL, "identity": ["crm_deal_name"]}
+    config = {
+        "librarian": {
+            "structured_upsert": {
+                "person": {
+                    "sections": [],
+                    "set_keys": ["crm_deal_amount", "crm_deal_stage"],
+                    "keep_keys": ["crm_deal_name"],
+                }
+            },
+            "field_groups": {"person": {"deal": group}},
+        }
+    }
+    (wiki / f"{PERSON_UID}.md").write_text(PERSON_PAGE, encoding="utf-8")
+    raw = _raw(tmp_path, _second_deal_raw(), content_reader=content_reader)
+    tier0_structured_upsert(
+        raw,
+        wiki_index(wiki, reader=content_reader),
+        _store_of(wiki),
+        PERSON_TYPES,
+        config=config,
+    )
+    assert "listed under keep_keys" in warnings_again.text

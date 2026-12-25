@@ -67,6 +67,7 @@ from athenaeum.models import (
 from athenaeum.owner_settings import owner_addresses, resolve_owner
 from athenaeum.pending_merges import (
     NAME_COLLISION_RATIONALE_PREFIX,
+    _same_file,
     _wiki_store_of,
     parse_pending_merges,
     resolve_merge,
@@ -677,7 +678,7 @@ def _fold_target_matches_canonical(
     wiki_dir = store.directory("wiki", location=location)
     try:
         target_path = wiki_dir / f"{slugify(canonical.path.stem)}.md"
-        return local.probe(target_path).resolved == local.probe(canonical.path).resolved
+        return _same_file(target_path, canonical.path)
     except (OSError, TypeError):
         return False
 

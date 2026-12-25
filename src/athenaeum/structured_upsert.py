@@ -63,6 +63,7 @@ Contract:
 from __future__ import annotations
 
 import logging
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -77,7 +78,7 @@ from athenaeum.config import (
 )
 from athenaeum.intake import INTAKE_FORMAT_KEY
 from athenaeum.models import StructuredUpsertSpec, parse_frontmatter, render_frontmatter
-from athenaeum.page_settings import _field_group_identities
+from athenaeum.page_settings import _field_group_identities, _warn_field_group
 from athenaeum.page_text import Section as _Section
 from athenaeum.page_text import as_list as _as_list
 from athenaeum.page_text import ends_in_open_fence as _ends_in_open_fence
@@ -379,20 +380,25 @@ def _detect_field_group_misfits(
             )
 
     empty: tuple[object, ...] = (None, "", [], {})
+
+    def identity_value(value: object) -> object:
+        # The one normalisation: surrounding space, and one Unicode form.
+        return unicodedata.normalize("NFC", value.strip()) if isinstance(value, str) else value
+
     merged = _merge_frontmatter(spec, existing, raw)
     for group_name, identity in identities.items():
         fields = type_groups.get(group_name, ())
         if all(existing.get(key) in empty for key in fields):
             continue
+        held = {key: identity_value(existing.get(key)) for key in identity}
+        given = {key: identity_value(raw.get(key)) for key in identity}
         conflicting = [
             key
             for key in identity
-            if existing.get(key) not in empty
-            and raw.get(key) not in empty
-            and existing[key] != raw[key]
+            if held[key] not in empty and given[key] not in empty and held[key] != given[key]
         ]
         confirmed = bool(identity) and all(
-            key in fields and existing.get(key) not in empty and raw.get(key) == existing[key]
+            key in fields and held[key] not in empty and given[key] == held[key]
             for key in identity
         )
         if confirmed:
@@ -558,6 +564,14 @@ def tier0_structured_upsert(
     # deployment and every page type that declares no groups.
     type_groups = resolve_page_type_field_groups(config).get(etype, {})
     identities = _field_group_identities(config).get(etype, {})
+    for group_name, identity in identities.items():
+        if kept := [key for key in identity if key in spec.keep_keys]:
+            _warn_field_group(
+                etype,
+                group_name,
+                f"identity field(s) {kept} are listed under keep_keys, so a raw's "
+                "value never reaches the page and the group stops taking updates",
+            )
     misfits = _detect_field_group_misfits(
         type_groups, spec, etype, existing_meta, meta, identities
     )
@@ -566,8 +580,9 @@ def tier0_structured_upsert(
             REASON_FIELD_GROUP_MISFIT,
             "declared field group(s) "
             f"{sorted({m.field_group for m in misfits})} already hold a "
-            "record this raw is not confirmed to belong to -- its values are "
-            "not written onto it",
+            "record this raw is not confirmed to belong to: the identity "
+            "differs or is formatted differently, or is missing -- its values "
+            "are not written onto it",
             misfits=tuple(misfits),
         )
 

@@ -462,8 +462,14 @@ def policy_vocabulary(
 
     schema_dir = store.directory("wiki", location=location) / "_schema"
     reader = store.content_reader()
-    valid_types = set(load_schema_list(reader, schema_dir, "types.md") or KNOWN_TYPES)
-    valid_tags = set(load_schema_list(reader, schema_dir, "tags.md") or _FALLBACK_TAGS)
+    try:
+        valid_types = set(load_schema_list(reader, schema_dir, "types.md") or KNOWN_TYPES)
+        valid_tags = set(load_schema_list(reader, schema_dir, "tags.md") or _FALLBACK_TAGS)
+    except UnicodeDecodeError as exc:
+        raise RelevancePolicyError(
+            f"cannot validate {POLICY_FILENAME}: _schema/types.md or _schema/tags.md "
+            "is not UTF-8 text; save it as UTF-8"
+        ) from exc
     return valid_types, valid_tags
 
 
@@ -491,13 +497,7 @@ def load_relevance_policy(
             f"invalid {POLICY_FILENAME}: not UTF-8 text (byte offset {exc.start}); "
             "save the file as UTF-8"
         ) from exc
-    try:
-        valid_types, valid_tags = policy_vocabulary(store, location=location)
-    except UnicodeDecodeError as exc:
-        raise RelevancePolicyError(
-            f"cannot validate {POLICY_FILENAME}: _schema/types.md or _schema/tags.md "
-            "is not UTF-8 text; save it as UTF-8"
-        ) from exc
+    valid_types, valid_tags = policy_vocabulary(store, location=location)
     return parse_relevance_policy(text, valid_types, valid_tags, valid_stores)
 
 

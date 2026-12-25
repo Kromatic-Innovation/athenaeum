@@ -734,7 +734,22 @@ def resolve_page_type_field_groups(
     half-applied. Missing or malformed config returns an empty mapping, so
     every existing deployment is unaffected.
     """
-    out: dict[str, dict[str, tuple[str, ...]]] = {}
+    return {
+        page_type: {group: fields for group, (fields, _entry) in groups.items()}
+        for page_type, groups in _field_group_entries(config).items()
+    }
+
+
+def _field_group_entries(
+    config: dict[str, Any] | None,
+) -> dict[str, dict[str, tuple[tuple[str, ...], object]]]:
+    """``{page_type: {group: (field names, the group's config entry)}}``.
+
+    The one reading of ``librarian.field_groups``, so a group's fields and its
+    ``identity`` always come from the same entry, also when two spellings of a
+    page type or group are declared (the last one with a usable group wins).
+    """
+    out: dict[str, dict[str, tuple[tuple[str, ...], object]]] = {}
     if not isinstance(config, dict):
         return out
     lib = config.get("librarian")
@@ -751,10 +766,9 @@ def resolve_page_type_field_groups(
                 page_type,
             )
             continue
-        type_groups: dict[str, tuple[str, ...]] = {}
-        for group_name, fields in groups.items():
-            if isinstance(fields, dict):
-                fields = fields.get("fields")
+        type_groups: dict[str, tuple[tuple[str, ...], object]] = {}
+        for group_name, entry in groups.items():
+            fields = entry.get("fields") if isinstance(entry, dict) else entry
             if not isinstance(group_name, str) or not group_name.strip():
                 logger.warning(
                     "librarian.field_groups.%s: ignoring group with a "
@@ -767,12 +781,13 @@ def resolve_page_type_field_groups(
             if not field_tuple:
                 logger.warning(
                     "librarian.field_groups.%s.%s: ignoring group with no "
-                    "non-empty field names",
+                    "non-empty field names under `fields` (or as a plain list), "
+                    "so this group is NOT protected",
                     page_type.strip(),
                     group_name.strip(),
                 )
                 continue
-            type_groups[group_name.strip()] = field_tuple
+            type_groups[group_name.strip()] = (field_tuple, entry)
         if type_groups:
             out[page_type.strip()] = type_groups
     return out
@@ -796,19 +811,13 @@ def _field_group_identities(
     """Per page type and group, the declared ``identity`` fields (athenaeum#4049).
 
     A group with no ``identity`` key is left out (and warned about). A declared
-    ``identity`` that lists no usable name is kept as ``()``, which no raw can
-    confirm: a mistake in it never falls back to the rule that overwrites.
+    ``identity`` with any entry that is not a field name, or with none, is kept
+    as ``()``, which no raw can confirm: a mistake in it never falls back to the
+    rule that overwrites, nor to the rest of the list.
     """
-    declared = resolve_page_type_field_groups(config)
-    if not declared:
-        return {}
     out: dict[str, dict[str, tuple[str, ...]]] = {}
-    for raw_type, groups in config["librarian"]["field_groups"].items():  # type: ignore[index]
-        page_type = raw_type.strip() if isinstance(raw_type, str) else ""
-        for raw_group, entry in groups.items() if page_type in declared else ():
-            group = raw_group.strip() if isinstance(raw_group, str) else ""
-            if group not in declared[page_type]:
-                continue
+    for page_type, groups in _field_group_entries(config).items():
+        for group, (fields, entry) in groups.items():
             if not isinstance(entry, dict) or "identity" not in entry:
                 _warn_field_group(
                     page_type,
@@ -819,14 +828,21 @@ def _field_group_identities(
                 )
                 continue
             value = entry["identity"]
-            names = _structured_upsert_str_list([value] if isinstance(value, str) else value)
-            outside = [name for name in names if name not in declared[page_type][group]]
+            listed = [value] if isinstance(value, str) else value
+            names: tuple[str, ...] = ()
+            if (
+                isinstance(listed, list)
+                and listed
+                and all(isinstance(name, str) and name.strip() for name in listed)
+            ):
+                names = tuple(name.strip() for name in listed)
+            outside = [name for name in names if name not in fields]
             if not names:
                 _warn_field_group(
                     page_type,
                     group,
-                    "`identity` lists no field name, so no raw can update a "
-                    "record already held here",
+                    "`identity` must be a field name or a list of them, so no raw "
+                    "can update a record already held here",
                 )
             elif outside:
                 _warn_field_group(

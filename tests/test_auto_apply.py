@@ -25,10 +25,12 @@ Six scenarios, one class each, matching the issue's own enumeration:
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+import athenaeum.auto_apply
 from athenaeum import storage
 from athenaeum.auto_apply import AUTO_FOLD_EXECUTED_ACTION, enact_verdict_effect
 from athenaeum.comparator import (
@@ -41,7 +43,7 @@ from athenaeum.comparator import (
     page_from_path,
 )
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
-from athenaeum.pending_merges import parse_pending_merges
+from athenaeum.name_collisions import _fold_target_matches_canonical
 from athenaeum.provenance import read_merge_provenance
 from athenaeum.request_context import RequestContext
 from athenaeum.storage.runlock import RunLock
@@ -206,7 +208,7 @@ class TestNonSlugCanonicalIsNotFolded:
     """athenaeum#4047: approving a fold whose target name is not the canonical
     page's own file creates a third page."""
 
-    def test_no_page_is_created_and_the_proposal_stays_open(self, tmp_path: Path) -> None:
+    def test_no_page_is_created_and_the_pair_is_queued(self, tmp_path: Path) -> None:
         wiki = tmp_path / "wiki"
         wiki.mkdir()
         a_path, b_path = wiki / "Acme Page.md", wiki / "Beta Page.md"
@@ -228,15 +230,16 @@ class TestNonSlugCanonicalIsNotFolded:
             config=_AUTO_APPLY_CONFIG,
         )
 
-        assert effect.action == "noop"
+        assert effect.action == "fold-proposal"
         assert effect.details["auto_apply_authorized"] is True
         assert effect.details["auto_apply_blocked_reason"] == "fold_target_mismatch"
         assert sorted(p.name for p in wiki.glob("*.md") if not p.name.startswith("_")) == [
             "Acme Page.md",
             "Beta Page.md",
         ]
-        pending = parse_pending_merges(wiki / "_pending_merges.md")
-        assert [pm.resolved for pm in pending] == [False]
+        assert not (wiki / "_pending_merges.md").exists()
+        assert (wiki / "_pending_questions.md").exists()
+        assert len(effect.artifacts) >= 1
 
 
 class TestGateOnStaleVerdictNoFoldExecuted:
@@ -512,3 +515,126 @@ class TestEarlierRulingQuestionItem:
         sentence = "Earlier ruling on this pair (abc123): rejected; cooldown lapsed."
         text = self._questions(tmp_path, earlier_ruling=sentence)
         assert sentence in text
+
+
+def _fold(tmp_path: Path, wiki: Path, a_path: Path, b_path: Path, **kw: Any) -> Any:
+    store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+    _OPEN_STORES.append(store)
+    page_a, page_b = page_from_path(a_path), page_from_path(b_path)
+    _append_entry(store, wiki, page_a.id, page_b.id)
+    return enact_verdict_effect(
+        page_a,
+        page_b,
+        CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={}),
+        store=store,
+        path_a=a_path,
+        path_b=b_path,
+        config=_AUTO_APPLY_CONFIG,
+        **kw,
+    )
+
+
+def test_a_target_name_owned_by_an_unrelated_page_is_not_folded_into(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    a_path, b_path = wiki / "Acme Page.md", wiki / "Beta Page.md"
+    other = wiki / "acme-page.md"
+    _write_page(a_path, name="Alpha", body="Shared content about X.\n")
+    _write_page(b_path, name="Beta", body="Shared content about X.\n")
+    _write_page(other, name="Unrelated", body="Something else.\n")
+    init_git_repo(wiki)
+    before = other.read_bytes()
+
+    effect = _fold(tmp_path, wiki, a_path, b_path)
+
+    assert effect.details["auto_apply_blocked_reason"] == "fold_target_mismatch"
+    assert other.read_bytes() == before
+    assert not is_tombstone(parse_frontmatter(b_path.read_text(encoding="utf-8"))[0])
+
+
+def test_capitalised_file_names_still_fold_on_a_case_insensitive_disk(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    a_path, b_path = wiki / "Acme.md", wiki / "Beta.md"
+    _write_page(a_path, name="Acme", body="Shared content about X.\n")
+    _write_page(b_path, name="Beta", body="Shared content about X.\n")
+    if not (wiki / "acme.md").exists():
+        pytest.skip("this disk tells Acme.md and acme.md apart")
+    init_git_repo(wiki)
+
+    effect = _fold(tmp_path, wiki, a_path, b_path)
+
+    assert effect.action == AUTO_FOLD_EXECUTED_ACTION
+    kept = effect.details["canonical_id"]
+    metas = {
+        p.name: parse_frontmatter(p.read_text(encoding="utf-8"))[0] for p in (a_path, b_path)
+    }
+    dead = [name for name, meta in metas.items() if is_tombstone(meta)]
+    assert len(dead) == 1 and dead[0][:-3].lower() != str(kept).lower()
+    assert sorted(p.name for p in wiki.glob("*.md") if not p.name.startswith("_")) == [
+        "Acme.md",
+        "Beta.md",
+    ]
+
+
+def test_the_fold_checks_compare_files_not_path_strings(tmp_path: Path) -> None:
+    """A second name for one file is that file, whatever the two strings say."""
+    real = tmp_path / "acme.md"
+    real.write_text("x")
+    other = tmp_path / "Acme Page.md"
+    other.hardlink_to(real)
+    store = SimpleNamespace(directory=lambda _kind, location=None: tmp_path)
+    page = SimpleNamespace(path=other)
+    assert real != other
+    assert _fold_target_matches_canonical(store, SimpleNamespace(path=real)) is True
+    other.unlink()
+    other.write_text("x")
+    assert page.path.exists()
+    assert _fold_target_matches_canonical(store, SimpleNamespace(path=other)) is False
+
+
+@pytest.mark.parametrize(("location", "expected"), [("other", True), (None, False)])
+def test_the_name_collision_fold_check_reads_the_wiki_it_is_given(
+    tmp_path: Path, location: str | None, expected: bool
+) -> None:
+    for name in ("default", "other"):
+        (tmp_path / name).mkdir()
+    page = tmp_path / "other" / "acme.md"
+    page.write_text("x")
+    store = SimpleNamespace(
+        directory=lambda _kind, location=None: tmp_path / (location or "default")
+    )
+    found = _fold_target_matches_canonical(store, SimpleNamespace(path=page), location=location)
+    assert found is expected
+
+
+def test_the_fold_check_looks_in_the_wiki_being_folded(
+    tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    surface = tmp_path / "excluded"
+    surface.mkdir(exist_ok=True)
+    a_path, b_path = surface / "alpha.md", surface / "beta.md"
+    _write_page(a_path, name="Alpha", body="Shared content about X.\n")
+    _write_page(b_path, name="Beta", body="Shared content about X.\n")
+    monkeypatch.setattr(
+        athenaeum.auto_apply,
+        "_duplicate_auto_apply_authorization",
+        lambda **_kw: (True, "authorized"),
+    )
+    monkeypatch.setattr(
+        athenaeum.auto_apply,
+        "resolve_merge",
+        lambda *_a, **_kw: {"ok": False, "error_code": "reached-the-fold"},
+    )
+
+    effect = enact_verdict_effect(
+        page_from_path(a_path),
+        page_from_path(b_path),
+        CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={}),
+        store=store,
+        path_a=a_path,
+        path_b=b_path,
+        location="excluded",
+    )
+
+    assert effect.details["auto_apply_blocked_reason"] == "reached-the-fold"

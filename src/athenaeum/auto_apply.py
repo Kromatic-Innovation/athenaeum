@@ -115,13 +115,13 @@ from athenaeum.comparator import VERDICT_DUPLICATE, ComparatorPage, CompareOutco
 from athenaeum.models import is_tombstone
 from athenaeum.pending_merges import (
     _MISSING,
+    _same_file,
     parse_pending_merges,
     resolve_merge,
     resolve_target_page,
     write_pending_merge,
 )
 from athenaeum.prior_rulings import rejection_still_binds
-from athenaeum.storage import local
 from athenaeum.verdict_effects import (
     EffectResult,
     _canonical_side,
@@ -267,7 +267,8 @@ def enact_verdict_effect(
         effort_budget_breach=effort_budget_breach,
     )
 
-    if not authorized or path_a is None or path_b is None:
+    def _not_applied(blocked_reason: str | None) -> EffectResult:
+        """The unattended fold does not run: record and queue the pair as usual."""
         effect = apply_verdict_effect(
             page_a,
             page_b,
@@ -282,15 +283,18 @@ def enact_verdict_effect(
             effort_budget_breach=effort_budget_breach,
             earlier_ruling=earlier_ruling,
         )
-        if authorized:
-            # Authorized, but this caller cannot name a real on-disk path
-            # for one or both sides — there is no file to read a verbatim
-            # body from or tombstone. Named loudly rather than silently
-            # indistinguishable from "not authorized".
-            details = dict(effect.details)
-            details["auto_apply_blocked_reason"] = "no_on_disk_path_known"
-            effect = dataclasses.replace(effect, details=details)
-        return effect
+        if blocked_reason is None:
+            return effect
+        details = dict(effect.details)
+        details["auto_apply_blocked_reason"] = blocked_reason
+        return dataclasses.replace(effect, details=details)
+
+    if not authorized or path_a is None or path_b is None:
+        # Authorized, but this caller cannot name a real on-disk path for one
+        # or both sides: there is no file to read a verbatim body from or to
+        # tombstone. Named loudly rather than indistinguishable from "not
+        # authorized".
+        return _not_applied("no_on_disk_path_known" if authorized else None)
 
     path_a, path_b = Path(path_a), Path(path_b)
     side, rule, _rows = _canonical_side(page_a, page_b, outcome)
@@ -308,6 +312,15 @@ def enact_verdict_effect(
     if is_tombstone(canonical_page.meta) or is_tombstone(other_page.meta):
         details["auto_apply_blocked_reason"] = "source_already_tombstoned"
         return EffectResult(verdict=VERDICT_DUPLICATE, action="noop", details=details)
+
+    # Approval folds into the page that owns the target name. When that is not
+    # the canonical page itself (a filename that is not a valid slug), it would
+    # create a third page, so the pair is queued for a person instead
+    # (athenaeum#4047). Decided before anything is proposed: a proposal left
+    # behind without fold evidence is compared again, at a cost, on every run.
+    target = resolve_target_page(canonical_path.stem, store, location=location)
+    if target is None or not _same_file(target, canonical_path):
+        return _not_applied("fold_target_mismatch")
 
     merges_path = wiki_path / "_pending_merges.md"
     sources = [str(path_a), str(path_b)]
@@ -339,22 +352,6 @@ def enact_verdict_effect(
             verdict=VERDICT_DUPLICATE,
             action="noop",
             artifacts=[str(merges_path)],
-            details=details,
-        )
-
-    # Approval folds into the page that owns the target name. When that is not
-    # the canonical page itself (a filename that is not a valid slug), it
-    # would create a third page, so the proposal stays queued (athenaeum#4047).
-    target = resolve_target_page(target_name, store, location=location)
-    if target is None or (
-        local.probe(target).resolved != local.probe(canonical_path).resolved
-    ):
-        details["auto_apply_blocked_reason"] = "fold_target_mismatch"
-        return EffectResult(
-            verdict=VERDICT_DUPLICATE,
-            action="noop",
-            artifacts=[str(merges_path)],
-            queued=[pair_key],
             details=details,
         )
 

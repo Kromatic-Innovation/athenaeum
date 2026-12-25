@@ -993,6 +993,18 @@ librarian:
 
 (The `job` fields must be listed under `librarian.structured_upsert.person.set_keys` too.)
 
+**What counts as the same identity.** The two values must be equal. Before comparing,
+surrounding space is trimmed and text is put in one Unicode form (NFC), and nothing else:
+`Acme` and `acme`, `Acme Two` and `Acme  Two` (two spaces inside), the number `7` and the
+string `"7"`, and a date written `2026-01-05` and `"2026-01-05"` (quoted, so text) are all
+different. A refusal therefore says the identity differs or is formatted differently; check
+the spelling before reading it as a second record.
+
+Every entry of `identity` must be a field name; one that is not makes the whole identity
+unusable, so nothing on a held record is overwritten. A field listed under `keep_keys`
+never takes the raw's value, so it cannot serve as identity. A group whose mapping has no
+usable `fields` is not protected at all. Each of these is named in a warning.
+
 **Misfit detection** lives in `athenaeum.structured_upsert._detect_field_group_misfits`,
 called from `tier0_structured_upsert` before any merge is computed. For a group with
 `identity`:
