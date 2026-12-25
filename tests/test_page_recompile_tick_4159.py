@@ -187,6 +187,22 @@ def test_a_pass_that_spent_before_stopping_still_counts(
     assert [e["reason"] for e in entries[1:]] == ["skipped-interval"] * 2
 
 
+def test_the_pass_survives_the_run_summary_ledger(tmp_path: Path) -> None:
+    """The fields the phase records are read back by the gate, through the file."""
+    from athenaeum.run_summary_log import (
+        SCAN_SPENT_FIELD,
+        SCAN_STORE_FIELD,
+        last_phase_pass,
+        read_run_summary_history,
+        write_run_summary_record,
+    )
+
+    fields = {"reason": "ok", SCAN_SPENT_FIELD: 1, SCAN_STORE_FIELD: "abc"}
+    write_run_summary_record([("page-recompile", 1.0, fields)], cache_dir=tmp_path)
+    history = read_run_summary_history(cache_dir=tmp_path)
+    assert last_phase_pass(history, "page-recompile", store="abc") is not None
+
+
 def test_the_nightly_run_is_never_skipped(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

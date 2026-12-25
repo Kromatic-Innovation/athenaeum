@@ -11,13 +11,19 @@ from __future__ import annotations
 import hashlib
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
+import yaml
 
 import athenaeum.librarian as librarian
 from athenaeum.cli import main
 from athenaeum.librarian import ingest
+from tests.test_ingest_reindex import _seed_knowledge_root
+from tests.test_raise_acceptance import _git_identity  # noqa: F401 - autouse fixture
+from tests.test_store_intake_dispatch import Kb
 
 _AUTO = "raw/auto-memory/scope/feedback_x.md"
 
@@ -279,6 +285,54 @@ def test_a_waiting_jsonl_record_is_counted(
     assert result.new_or_changed == 1 and not result.noop
     assert result.waiting == {"entity": 1}
     assert len(calls) == 2
+
+
+def test_the_real_phases_report_what_they_handled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real ``run``, so the keys the phases export are checked against the
+    stamp's own paths. The model client is a mock."""
+    root = _seed_knowledge_root(tmp_path)
+    kb = Kb(tmp_path / "env")
+    (root / "athenaeum.yaml").write_text(yaml.safe_dump(kb.config), encoding="utf-8")
+    client = MagicMock()
+    answer = client.messages.create.return_value
+    answer.content = [SimpleNamespace(type="text", text="{}")]
+    answer.usage = SimpleNamespace(
+        input_tokens=1,
+        output_tokens=1,
+        cache_creation_input_tokens=0,
+        cache_read_input_tokens=0,
+    )
+    answer.stop_reason = "end_turn"
+    monkeypatch.setattr("anthropic.Anthropic", lambda **_k: client)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-key-not-real")
+    claimed = _put(
+        root,
+        _AUTO,
+        "---\nname: a rule\ntype: feedback\noriginSessionId: s1\n---\nDo it.\n",
+    )
+    _put(root, "raw/auto-memory/scope/untyped.md")
+    deferred = _put(root, "raw/_stores/st_b6t3kd5wq2mx/inbox.md", "not a message\n")
+    _put(root, "raw/loose.md")
+    # A scope directory that is a symlink out of the knowledge root, which is
+    # the ordinary layout for native memory.
+    outside = tmp_path / "projects" / "linked"
+    _put(outside, "feedback_y.md", "---\nname: y\ntype: feedback\n---\nBe brief.\n")
+    (root / "raw" / "auto-memory" / "linked").symlink_to(outside)
+
+    # Retire off, so the compiled note stays on disk as most of them do.
+    first = _ingest(root, tmp_path, retire=False)
+
+    assert first.exit_code == 0
+    assert claimed.is_file() and deferred.is_file()
+    assert first.set_aside == {"no-source-directory": 1, "not-auto-memory": 1}
+    assert first.waiting == {"store-intake": 1}  # no mount: deferred, not handled
+    second = _ingest(root, tmp_path, retire=False)
+    assert second.new_or_changed == 1 and second.waiting == {"store-intake": 1}
+
+    deferred.unlink()
+    assert _ingest(root, tmp_path, retire=False).noop
 
 
 def _hold(root: Path, ref: str, *, stuck: bool) -> None:
