@@ -129,7 +129,11 @@ def test_consecutive_in_flight_runs_exit_75_and_say_how_long(
     for run_number in (1, 2, 3):
         caplog.clear()
         with caplog.at_level(logging.INFO):
-            assert _run(root) == librarian.EXIT_GRACEFUL_PARTIAL
+            # athenaeum#4192: the third run is backing off, so it made no
+            # poll that could fail.
+            assert _run(root) == (
+                librarian.EXIT_GRACEFUL_PARTIAL if run_number < 3 else 0
+            )
         (handle,) = batch_state.load(_cache()).values()
         line = _summary(caplog)
         assert "reason=batch-in-flight" in line and "in_flight=5" in line

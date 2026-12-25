@@ -806,7 +806,6 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         DEFAULT_KNOWLEDGE_ROOT,
         EXIT_GRACEFUL_PARTIAL,
         RawTargetError,
-        has_takeable_raw,
         ingest,
         librarian_run_type,
     )
@@ -1002,13 +1001,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     try:
         if tick_key is not None:
             os.environ["ANTHROPIC_API_KEY"] = tick_key
-        # athenaeum#4192: a tick fired only to poll a batch compiles nothing
-        # else, unless a file is waiting that it could take.
-        poll_only = trigger_reason == "batch-poll" and not has_takeable_raw(
-            facade_for(knowledge_root, cfg), cfg
-        )
         result = ingest(
-            poll_only=poll_only,
             poll_due=trigger_reason == "batch-poll",
             raw_store=raw_root,
             wiki_store=wiki_root,

@@ -1404,14 +1404,6 @@ def check_contact_attribution(
 # ---------------------------------------------------------------------------
 
 
-def _index_over(
-    index: "pii.ExcludedRecordIndex", place: "storage.Destination | Path"
-) -> "pii.ExcludedRecordIndex | None":
-    """*index* when it covers *place*, else ``None``."""
-    root = place.root if isinstance(place, storage.Destination) else Path(place)
-    return index if index.contacts_root.resolve() == root.resolve() else None
-
-
 def scrub_compiled_contact_tokens(
     body: str,
     *,
@@ -1540,7 +1532,12 @@ def scrub_compiled_contact_tokens(
                 observed_at=now_iso(),
                 # athenaeum#4191: a later lookup in this run must see it. The
                 # index covers one surface; another place is scanned instead.
-                index=_index_over(context.excluded_index, context.contacts_place),
+                index=(
+                    context.excluded_index
+                    if context.excluded_index.contacts_root
+                    == getattr(context.contacts_place, "root", context.contacts_place)
+                    else None
+                ),
             )
         else:
             # Not fully enforced: unconditional shadow=True, byte-identical

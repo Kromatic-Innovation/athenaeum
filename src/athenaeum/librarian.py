@@ -17172,20 +17172,6 @@ def _split_raws_by_takeable(
         return {_resolved(r.path) for r in raws}, set()
 
 
-def has_takeable_raw(
-    store: _storage.StorageFacade, config: dict[str, object]
-) -> bool:
-    """Whether a tick could claim some raw file in *store* now (athenaeum#4192)."""
-    root = store.directory()
-    takeable, _held = _split_raws_by_takeable(
-        _storage.Resolved(store, _storage.DEFAULT_ADAPTER_NAME),
-        _storage.Resolved(store, None),
-        config=config,
-        reader=content_reader_for(root, config),
-    )
-    return bool(takeable)
-
-
 def _merge_set_aside(
     reported: dict[str, str],
     set_aside: dict[str, str],
@@ -17210,7 +17196,6 @@ def ingest(
     config: dict[str, object] | None = None,
     dry_run: bool = False,
     raw_targets: Sequence[str] | None = None,
-    poll_only: bool = False,
     poll_due: bool = False,
     **run_kwargs: Any,
 ) -> IngestResult:
@@ -17239,9 +17224,8 @@ def ingest(
     On a nonzero compile the stamp manifest is left UNTOUCHED so the next run
     retries; a ``dry_run`` never stamps.
 
-    ``poll_only`` (athenaeum#4192) is passed to :func:`run`: collect the
-    pending batches, claim nothing. ``poll_due`` turns a run that would have
-    no-opped into one.
+    ``poll_due`` (athenaeum#4192) says a batch is due for a poll: with no file
+    this run could take, :func:`run` only collects the pending batches.
 
     Issue athenaeum#895: the stamp advances PER FILE. A clean run records a content
     hash for exactly the raw files it drained from the intake queue (compiled or
@@ -17400,8 +17384,15 @@ def ingest(
     # files as "seen" (they were never compiled). The stamp only grows when a
     # real compile runs and actually processes every pending file.
     nothing_new = incremental and stored is not None and new_or_changed == 0
-    if nothing_new and poll_due:
-        poll_only = True  # a batch is due: collect it all the same
+    poll_only = poll_due and (
+        nothing_new
+        or not _split_raws_by_takeable(
+            raw_at,
+            wiki_at,
+            config=config,
+            reader=content_reader_for(knowledge_root, config),
+        )[0]
+    )
     if nothing_new and not poll_only:
         if set_aside != reported or excluded != reported_excluded:
             _write_ingest_manifest(
