@@ -66,8 +66,7 @@ def _root_arg(parser: argparse.ArgumentParser) -> None:
         "--path",
         type=Path,
         default=DEFAULT_KNOWLEDGE_ROOT,
-        help="Knowledge root whose access_ledgers settings give the bounds "
-        "(default: ~/knowledge).",
+        help="Knowledge root whose access_ledgers settings give the bounds (default: ~/knowledge).",
     )
 
 
@@ -141,6 +140,7 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
     ``--archived`` the archived segments are checked as well.
     """
     from athenaeum.access import UNSEALED_CAUTION, verify_chain
+    from athenaeum.access.audit import TORN
 
     try:
         result = verify_chain(args.chain, cache_dir=args.cache_dir, expect_head=args.expect_head)
@@ -172,6 +172,16 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
                 f"chain {result.chain}: {result.archived} archived segment(s) present; "
                 "their rows are not checked here, run --archived"
             )
+    for name in result.torn_segments:
+        print(
+            f"chain {result.chain}: note: closed segment {name} holds a torn line; its rows chain"
+        )
+    if result.torn:
+        print(
+            f"chain {result.chain}: UNSEALED: {TORN}. Sealed through seq "
+            f"{result.sealed}; {result.unsealed} unsealed row(s) after it"
+        )
+        return EXIT_UNSEALED
     if result.unsealed >= 2:
         print(
             f"chain {result.chain}: UNSEALED: sealed through seq {result.sealed}; "
@@ -181,8 +191,7 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
         )
         return EXIT_UNSEALED
     note = (
-        f"; 1 row is not sealed yet (sealed through seq {result.sealed}), "
-        "the next append seals it"
+        f"; 1 row is not sealed yet (sealed through seq {result.sealed}), the next append seals it"
         if result.unsealed
         else ""
     )
@@ -216,7 +225,28 @@ def cmd_access_log_reseal(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    for name in result.torn_segments:
+        print(
+            f"chain {result.chain}: note: closed segment {name} holds a torn line; its "
+            "rows chain, and it is left as it is"
+        )
+    for name in result.broken_segments:
+        print(
+            f"chain {result.chain}: closed segment {name} is BROKEN: it holds a torn "
+            "line, and `verify` names the row; a re-seal does not change it"
+        )
+    if result.torn:
+        verb = "removed" if result.applied else "would remove"
+        kept = f"; kept in {result.saved_to}" if result.saved_to else ""
+        print(
+            f"chain {result.chain}: torn line: {verb} {result.torn_bytes} byte(s) "
+            f"that are no complete row{kept}"
+        )
+        if not result.applied:
+            print("Re-run with --apply to repair it.")
     if not result.rows:
+        if result.torn or result.applied:
+            return 0
         print(f"chain {result.chain}: sealed, nothing to re-seal")
         return 0
     found = f"{result.rows} unsealed row(s), seq {result.first_seq}-{result.last_seq}"
@@ -256,7 +286,7 @@ def cmd_access_log_export_head(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    if result.unsealed >= 2:
+    if result.unsealed >= 2 or result.torn:
         print(result.sealed_head)
         print(
             f"chain {result.chain}: that is the head sealed through seq {result.sealed}; "
@@ -627,13 +657,15 @@ def add_access_subparser(subparsers: argparse._SubParsersAction) -> None:
     archive.set_defaults(func=cmd_access_log_archive)
     reseal = actions.add_parser(
         "reseal",
-        help="Seal rows recorded after the head record; dry run unless --apply.",
+        help="Seal unsealed rows and remove a torn line; dry run unless --apply.",
         description=(
             "Checks that every row after the head record chains from it, then moves the "
             "head record forward and appends a row recording how many rows were accepted "
             "and their seq range. Refuses, changing nothing, if a row does not chain. "
             "Rows cut off the end of the unsealed rows before a re-seal cannot be "
-            "detected. Writers wait while it runs."
+            "detected. Writers wait while it runs. A line torn by a cut-off write is "
+            "taken out first: the bytes that are no complete row are kept in a file "
+            "beside the log and dropped from it, and the repair is recorded as a row."
         ),
     )
     _chain_args(reseal)

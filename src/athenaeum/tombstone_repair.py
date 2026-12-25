@@ -110,6 +110,7 @@ def repair_tombstone_status(
     *,
     apply: bool = False,
     stacked: bool = False,
+    location: str | None = None,
 ) -> TombstoneRepairReport:
     """Restore ``status: folded`` on every page with ``folded_into:`` but another status.
 
@@ -117,7 +118,7 @@ def repair_tombstone_status(
     the page's own block where nothing would be lost (athenaeum#4151, athenaeum#4198).
     """
     report = TombstoneRepairReport()
-    wiki_path = store.directory("wiki")
+    wiki_path = store.directory("wiki", location=location)
     view = dir_view(wiki_path)
     if not view.present():
         return report
@@ -337,10 +338,11 @@ def repair_tombstone_pairs(
     store: StorageFacade,
     *,
     apply: bool = False,
+    location: str | None = None,
 ) -> TombstoneRepairReport:
     """Drop the unprefixed duplicate of each both-tombstone same-uid pair (see module doc)."""
     report = TombstoneRepairReport()
-    wiki_path = store.directory("wiki")
+    wiki_path = store.directory("wiki", location=location)
     view = dir_view(wiki_path)
     if not view.present():
         return report
@@ -388,12 +390,12 @@ def repair_tombstone_pairs(
             report.removed.append((dup, kept))
             _plan_repoints(view, dup, kept, report)
             continue
-        _apply_removal(view, store, dup, kept, report)
+        _apply_removal(view, store, dup, kept, report, location=location)
     renames = {Path(d).stem: Path(k).stem for d, k in report.removed}
     if renames and apply:
         try:
             report.ledger_records_updated = _rewrite_ledger_canonical_slugs(
-                store, renames, apply=True
+                store, renames, apply=True, location=location
             )
         except _REFUSALS:
             raise
@@ -433,9 +435,11 @@ def _apply_removal(
     dup: str,
     kept: str,
     report: TombstoneRepairReport,
+    *,
+    location: str | None = None,
 ) -> None:
     """Repoint every ``folded_into`` naming *dup*'s stem, then delete *dup*."""
-    wiki_path = store.directory("wiki")
+    wiki_path = store.directory("wiki", location=location)
     old, new = Path(dup).stem, Path(kept).stem
     require_writable_paths(
         [wiki_path / dup, wiki_path / kept], wiki_path.parent, op="tombstone repair"

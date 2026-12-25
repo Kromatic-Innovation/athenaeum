@@ -727,7 +727,8 @@ make the log **unsealed** (athenaeum#4160):
 A row after the head record that does not chain from its predecessor, a line that
 is not a row, a log that ends before its head record, a changed row at the head
 record, and a missing head record on a non-empty log are all **broken**: appends
-are refused, and there is no command that repairs it. A first-ever append that
+are refused, and there is no command that repairs it (a torn final line, below, is
+the exception). A first-ever append that
 crashes before any head record exists is in that last case.
 
 ### Re-sealing
@@ -748,6 +749,50 @@ writer's lock, so appends wait while it runs. It checks the rows after the head
 record; `verify` walks the whole chain.
 
 There is no automatic re-seal: moving the head record is an explicit act.
+
+### A torn line
+
+A write cut off part way leaves a line that is not a row. Recording goes on: the
+next row starts on a new line. The head record is not moved past the fragment, so
+every row after it is unsealed and is treated exactly as after an unsealed gap,
+with the same one warning. The head record notes the torn line, `verify` exits 3
+and names it, and `athenaeum doctor` warns. Nothing is rotated or archived until
+the repair.
+
+`athenaeum access log reseal` lists the rows it would accept and the bytes it
+would remove. `--apply` copies those bytes to
+`access-decisions/<chain>.<hash>.removed`, replaces the log with its complete
+rows, appends a row recording that (`resource: access-log:repair`, the byte count
+in `reason_ref`, the hash of the removed bytes in `store_id`), and then re-seals,
+which appends its own row. This also covers a line an older release wrote by
+joining the next row to the fragment. A complete row that only lacks its newline
+is a row.
+
+A complete row is never removed. Every row kept from the file must chain from the
+one before it, the first from the newest closed segment or the start of the log,
+or the repair refuses and changes nothing. It also refuses when the torn line was a row the head record had already
+sealed: the log is then shorter than its head record, and appends are refused as
+they are for any removed tail. No command continues such a chain. To start a new
+one, move the chain's files (`access-decisions/<chain>.jsonl` and
+`.head.json`, and any manifest, segments and archives) aside by hand and keep
+them.
+
+A torn line is what a cut-off write can leave: the start of a row, or NUL bytes.
+Any other line that is not a row stops appends, and `verify` names it; `reseal`
+does not remove it. If the head record cannot be written while the log is torn,
+the row is still written, unsealed.
+
+A torn line among rows the head record has sealed, which an older release could
+leave by writing after it, is broken: `verify` and `export-head` exit 1 and
+`athenaeum doctor` fails until `reseal --apply` removes it. A file holding one is
+not rotated. A closed segment is never changed. A torn line that is its last line
+is noted by `verify` and `reseal`, and the rows chain; anywhere else in the
+segment it is broken and stays so.
+
+The file of removed bytes is a copy for the operator. Nothing reads it, and a
+change to it or its removal is not detected; the repair row holds its hash. The
+other append-only files in the cache directory also start a new line after a
+fragment; files written inside a knowledge store do not.
 
 ### What an unsealed stretch does to tamper evidence
 

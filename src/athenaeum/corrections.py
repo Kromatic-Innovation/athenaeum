@@ -102,7 +102,9 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from datetime import date, datetime, timezone
@@ -868,23 +870,70 @@ def _pointer_pages(pointer: str, *, index: EntityIndex, origin: Path) -> list[Pa
     slug = slugify(pointer)
     if not slug:
         return []
+    maps = _pointer_maps(index)
+    claimants = [path for path in maps.by_file.get(slug, ()) if path != origin]
+    if len(claimants) == 1 and claimants[0] in maps.own_filename:
+        return claimants
+    named = {path for path in maps.named.get(slug, ()) if path != origin}
+    return sorted(named.union(claimants))
+
+
+@dataclass
+class _PointerMaps:
+    """What :func:`_pointer_pages` looks a slug up in: one listing of the wiki."""
+
+    by_file: dict[str, list[Path]]
+    #: Indexed pages under ``<uid>-<slug>`` or whose name has that slug.
+    named: dict[str, set[Path]]
+    #: Indexed pages under their own ``<uid>-`` filename.
+    own_filename: set[Path]
+
+
+#: ``index id -> (index, maps)``, held by a pass (athenaeum#4164).
+PointerMemo = dict[int, "tuple[EntityIndex, _PointerMaps]"]
+
+_POINTER_MEMO: ContextVar[PointerMemo | None] = ContextVar(
+    "athenaeum_correction_pointer_maps", default=None
+)
+
+
+@contextmanager
+def sharing_pointer_maps(memo: PointerMemo) -> Iterator[None]:
+    """Let the pointer lookups inside the block share one wiki listing per index.
+
+    The caller clears *memo* when it drops the index, which it does after any
+    write that could change what a pointer names.
+    """
+    token = _POINTER_MEMO.set(memo)
+    try:
+        yield
+    finally:
+        _POINTER_MEMO.reset(token)
+
+
+def _pointer_maps(index: EntityIndex) -> _PointerMaps:
+    memo = _POINTER_MEMO.get()
+    if memo is not None:
+        held = memo.get(id(index))
+        if held is not None and held[0] is index:
+            return held[1]
     indexed = {path: (uid, name) for uid, name, path in index.uid_pages()}
     wiki = index.wiki_directory()
     # Files with no uid are not indexed, but they claim an id too.
     paths = set(indexed)
     paths.update(wiki / m.key.name for m in storage.dir_view(wiki).pages.list(hidden=True))
-    paths.discard(origin)
-    claimants = [path for path in paths if slugify(path.stem) == slug]
-    if len(claimants) == 1:
-        only = claimants[0]
-        if only in indexed and only.stem.startswith(f"{indexed[only][0]}-"):
-            return claimants
-    named = {
-        path
-        for path, (uid, name) in indexed.items()
-        if path != origin and (path.stem == f"{uid}-{slug}" or slugify(name) == slug)
-    }
-    return sorted(named.union(claimants))
+    by_file: dict[str, list[Path]] = {}
+    for path in paths:
+        by_file.setdefault(slugify(path.stem), []).append(path)
+    maps = _PointerMaps(by_file=by_file, named={}, own_filename=set())
+    for path, (uid, name) in indexed.items():
+        maps.named.setdefault(slugify(name), set()).add(path)
+        if path.stem.startswith(f"{uid}-"):
+            maps.own_filename.add(path)
+            maps.named.setdefault(path.stem[len(uid) + 1 :], set()).add(path)
+    if memo is not None:
+        memo[id(index)] = (index, maps)
+    return maps
 
 
 def _follow_dead_page(
@@ -943,6 +992,24 @@ def _follow_dead_page(
     return _LivePage(
         path=end, followed=f"{head}; followed to surviving page {end.name}", named=start
     )
+
+
+def live_page(path: Path, *, index: EntityIndex) -> tuple[Path | None, str | None]:
+    """Where a write addressed to the page at *path* belongs.
+
+    ``(path, None)`` for a live page. For a dead one, the surviving page a fold
+    leads to, or ``(None, why)`` when nothing may be written: the same rule a
+    field correction follows (athenaeum#4196).
+    """
+    landed = _follow_dead_page(path, index=index, dry_run_pages=None)
+    return landed.path, landed.reason
+
+
+def dead_page_state(path: Path) -> str | None:
+    """``folded``, ``superseded`` or ``retired``; ``None`` for a live page."""
+    meta = _page_meta(path, None)
+    dead = None if meta is None else _dead_meta(meta)
+    return None if dead is None else dead[0]
 
 
 def _resolve_live_page(

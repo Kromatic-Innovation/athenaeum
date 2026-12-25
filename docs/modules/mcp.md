@@ -26,7 +26,7 @@ athenaeum test-mcp          # smoke-test the round-trip without a live session
 | `read_entity` | READ | One-call entity read by uid, for any entity class. One of the two sanctioned paths to a page's excluded fields. |
 | `list_pending_questions` | READ | Unanswered contradiction-detector questions. |
 | `list_pending_merges` | READ | Unresolved resolver-proposed page merges. |
-| `list_pending_decisions` | READ | Unified queue — questions and merge proposals in one call, oldest first. |
+| `list_pending_decisions` | READ | Unified queue — questions and merge proposals in one call, oldest first; answers that could not be applied last, counted apart. |
 | `queue_digest` | READ | Poll surface for the decision queue — counts, per-type daily caps, the few decisions worth answering now and a one-line headline. No model call. |
 | `list_axiom_audit` | READ | Per-slug history of axiom promotions and demotions, so axiom status is auditable without a write tool. |
 | `scan_retraction_cascade` | WRITE | Flags completed merges that relied on a since-retracted source by appending a review item to the decision queue. Never auto-unmerges. |
