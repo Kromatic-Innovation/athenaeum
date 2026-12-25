@@ -1600,3 +1600,18 @@ def test_the_registry_from_the_index_scan_is_the_one_read_from_disk(tmp_path: Pa
     assert dict(shared.items()) == dict(read.items())
     assert len(shared) == len(read) == 2
     assert dict(PersonRegistry(tmp_path / "elsewhere", records=seen).items()) == {}
+
+
+def test_finalize_names_each_of_its_steps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root, _slow, _raws = _cold_tick_setup(tmp_path, monkeypatch, clock, pages=2, files=0)
+    caplog.set_level(logging.INFO, logger="athenaeum")
+
+    _compile(root)
+
+    for name in ("push", "page-size-scan", "merge-revalidation", "backlog-advisory"):
+        assert f"step finalize/{name} done: wall=" in caplog.text

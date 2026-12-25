@@ -3434,7 +3434,9 @@ def _apply_tier3_results(
     # Purely deterministic and offline -- no LLM call, no network, no metered
     # spend (athenaeum#1576 AC6). Existing ``related:`` rows (the oversize-split
     # ``split-from``/``split-into`` pairs) are preserved, never replaced.
+    step = phase_clock()
     stamp_related_edges(new_entities, relatedness_run_index(_wres.store, location=_wres.location))
+    _log_slow_step("entity/related-page-index", step)
 
     # Resolve each entity's target surface up front (athenaeum#2618): a class
     # mapped to a non-indexed surface raises BEFORE any create is written.
@@ -4592,12 +4594,14 @@ def process_one(
     # reaches the prose-compile scrub at all, since tier3_derive_actions
     # (and tier3_create/tier3_merge below it) only scrub when given a real
     # context.
+    step = phase_clock()
     attribution_context = pii_attribution.build_attribution_context(
         knowledge_store,
         config,
         excluded_index=excluded_index,
         entity_index=index,
     )
+    _log_slow_step("entity/attribution-context", step)
     try:
         new_entities, pending_updates, updated_uids, escalations = tier3_derive_actions(
             raw,
@@ -15231,6 +15235,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # A targeted run runs no wiki scan, so a failed note is retried here.
     _save_uncompared(ctx)
     assert ctx.push_after_run is not None
+    step = phase_clock()
     # Issue athenaeum#461: run-level spend summary + athenaeum#378 ledger write, moved here from
     # the (now-earlier) entity phase so ``usage`` reflects BOTH phases — the
     # entity tiers AND the auto-memory C2-C4 detector/resolver spend that
@@ -15286,6 +15291,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # which never checked ``dry_run`` either.
     ctx.librarian_refusal = _librarian_run_refusal_tripped(ctx)
 
+    step = _log_step_done("finalize/spend-ledger", step)
     if not ctx.dry_run:
         # Issue athenaeum#568 (H1): do NOT discard record_spend's return. When this run
         # actually spent budget and the ledger is enabled, a False return means
@@ -15383,6 +15389,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                     _zy_alert_threshold,
                 )
 
+    step = _log_step_done("finalize/run-records", step)
     # athenaeum#4154: after this run's folds, retire the coordinate items and
     # comparator questions that now name a tombstone (the page state alone
     # settles each one). Before the notifier and the push, which both see it.
@@ -15429,6 +15436,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     except Exception as exc:  # noqa: BLE001 — a sweep must never break a run
         log.warning("tombstoned queue-item sweep failed (non-fatal): %s", exc)
 
+    step = _log_step_done("finalize/tombstone-sweep", step)
     # Issue athenaeum#2533: optional decision-queue push (per-user command
     # notifier; off unless the user's notify config opts in). After every
     # phase that can change the queue; never raises, skipped on dry-run.
@@ -15442,6 +15450,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         else:
             maybe_notify(_notify_res.store, ctx.config, location=_notify_res.location)
 
+    step = _log_step_done("finalize/decision-notify", step)
     # Everything a run writes is committed by that run. The wiki scans and the
     # phases after them run after the entity phase's own commit, so their queue
     # and ledger writes are committed here, before the push, whether or not
@@ -15451,10 +15460,12 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             "librarian: queue and ledger writes from the phases after the compile"
         )
 
+    step = _log_step_done("finalize/snapshot", step)
     # Issue athenaeum#2040: witness anchoring + off-machine mirror, BEFORE the
     # push so this run's own records are what gets pushed.
     _maybe_run_nightly_anchor(ctx)
 
+    step = _log_step_done("finalize/witness-anchor", step)
     _maybe_push_after_run(
         _knowledge_store(ctx),
         config=ctx.config,
@@ -15464,6 +15475,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         surface_sync=ctx.surface_sync,
     )
 
+    step = _log_step_done("finalize/push", step)
     # Issue athenaeum#2160: the witness-attestation readout. AFTER the
     # anchoring pass whose coverage it reports, so its numbers describe the
     # state this run leaves behind -- and after the push rather than between
@@ -15475,6 +15487,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # ledger or the receipt ledger it reads.
     _maybe_run_nightly_witness_readout(ctx)
 
+    step = _log_step_done("finalize/witness-readout", step)
     # Issue athenaeum#310: warn-only page-size guardrail. Log a WARNING for each wiki
     # entity page over the flag threshold so a nightly run surfaces pages that
     # want splitting into linked sub-entities. Never fatal, never mutating —
@@ -15536,6 +15549,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     except Exception as exc:  # noqa: BLE001 — guardrail must never break a run
         log.warning("page-size guardrail check failed (non-fatal): %s", exc)
 
+    step = _log_step_done("finalize/page-size-scan", step)
     # Issue athenaeum#481: pending-merge revalidation advisor. athenaeum#480 stopped NEW
     # degenerate over-cluster proposals from being written; this surfaces
     # entries queued BEFORE the athenaeum#400/#421 gate tightened that the pipeline
@@ -15564,6 +15578,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
                 "pending-merge revalidation advisor failed (non-fatal): %s", exc
             )
 
+    step = _log_step_done("finalize/merge-revalidation", step)
     # Issue athenaeum#712: verdict-ledger night bookkeeping. OFF by default
     # (librarian.verdict_ledger_enabled) — with the flag off, or with no
     # caller-held lock (e.g. --dry-run), this block does not run at all and
@@ -15595,6 +15610,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         except Exception as exc:  # noqa: BLE001 — advisor must never break a run
             log.warning("verdict-ledger finalize advisor failed (non-fatal): %s", exc)
 
+    step = _log_step_done("finalize/verdict-ledger", step)
     # Issue athenaeum#464: normal finalize path — every return below this point
     # (the entity-loop deadline_tripped EXIT_GRACEFUL_PARTIAL/75, the
     # failed-files 1, the strict-budget 1, and the clean 0) shares this one
@@ -15606,8 +15622,10 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # athenaeum#4171: last before the summary (which reports it), so a signal
     # during a long archive costs neither the spend record nor the push.
     _run_access_archive(ctx)
+    step = _log_step_done("finalize/access-archive", step)
     ctx.emit_run_summary()
 
+    step = _log_step_done("finalize/summary", step)
     # Issue athenaeum#470: backlog-drain ETA advisor. At the end of any real run that
     # leaves raw intake undrained, project time-to-drain from OBSERVED
     # throughput (the athenaeum#378 ledger — including THIS run's record just written
@@ -15643,6 +15661,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         except Exception as exc:  # noqa: BLE001 — advisor must never break a run
             log.debug("backlog-drain advisor skipped (%s): %s", type(exc).__name__, exc)
 
+    step = _log_step_done("finalize/backlog-advisory", step)
     # Issue athenaeum#396: the entity loop hit the wall-clock deadline and deferred the
     # remaining intake. The partial progress is committed (terminal commit
     # above) and the deferred files are picked up by the next run — exit
@@ -15781,6 +15800,23 @@ def log_phase_done(name: str, start: tuple[float, float]) -> tuple[float, float]
     cpu = time.process_time() - start[1]
     log.info("phase %s done: wall=%.1fs cpu=%.1fs", name, wall, cpu)
     return wall, cpu
+
+
+def _log_step_done(name: str, start: tuple[float, float]) -> tuple[float, float]:
+    """Log how long one step took and return the mark the next one starts at."""
+    log.info(
+        "step %s done: wall=%.1fs cpu=%.1fs",
+        name,
+        time.monotonic() - start[0],
+        time.process_time() - start[1],
+    )
+    return phase_clock()
+
+
+def _log_slow_step(name: str, start: tuple[float, float]) -> None:
+    """Name a per-file step only when it took long, as the first one does."""
+    if time.monotonic() - start[0] >= 1.0:
+        _log_step_done(name, start)
 
 
 def _install_interrupt_guard(ctx: RunContext) -> None:
