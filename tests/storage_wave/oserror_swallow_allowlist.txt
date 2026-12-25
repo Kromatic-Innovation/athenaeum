@@ -28,7 +28,6 @@ pii_attribution::_same_file._norm:1
 pii_hazard_classifier::compute_weights_id:1
 push_metrics::ToolUseSessionResolver._candidates:1
 push_metrics::ToolUseSessionResolver._scan_one:1
-registry::lookup_body_email:1
 relevance_policy::filter_relevance_never:1
 relevance_policy_edit::_read_jsonl:1
 resolutions::_build_sibling_index:1

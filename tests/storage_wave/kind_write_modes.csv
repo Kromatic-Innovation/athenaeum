@@ -28,6 +28,7 @@ auto_memory_manifest,umask,baseline
 batch_reconcile,umask,baseline
 batch_reservations,umask,baseline
 body_email_index,private,baseline
+body_email_index_unkeyed,private,registry.lookup_body_email presence check; the pre-athenaeum#4046 file (no longer written)
 claude_projects,umask,baseline
 claude_settings,umask,baseline
 config,umask,baseline

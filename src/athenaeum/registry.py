@@ -33,11 +33,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+from pathlib import Path
 from typing import Any, Iterable
 
 from athenaeum import storage
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import BackendKeyError, dir_view, local
+from athenaeum.request_context import current_caller
+from athenaeum.storage import AccessDenied, BackendKeyError, dir_view, local
+
+log = logging.getLogger(__name__)
 
 #: List-valued source-handle keys — each holds zero or more string handles.
 LIST_HANDLE_KEYS: tuple[str, ...] = (
@@ -346,6 +351,38 @@ def build_body_email_index(store: storage.StorageFacade) -> dict[str, Any]:
     }
 
 
+def body_email_index_state(wiki: Path) -> local.State:
+    """The body-address index file of the knowledge root whose wiki is *wiki* (athenaeum#4046)."""
+    resolved = local.probe(wiki).resolved
+    key = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:16]
+    return local.state("body_email_index", key=key)
+
+
+def _load_body_email_addresses(store: storage.StorageFacade, wiki: Path) -> object:
+    """The ``addresses`` map for this root, or ``None`` when no index was ever built.
+
+    A machine that upgraded has only the unkeyed file, which may hold another root's
+    pages, so it is never read: the index is built from this store instead.
+    """
+    state = body_email_index_state(wiki)
+    stored = state.get()
+    if stored is not None:
+        raw = stored.value
+        return raw.get("addresses") if isinstance(raw, dict) else None
+    if not local.probe(local.state("body_email_index_unkeyed").path).is_file:
+        return None
+    built = build_body_email_index(store)
+    # Saved only when the whole wiki was listed: by the owner's own command line or
+    # hook. A narrower caller's view would be kept as the index for everyone.
+    caller = current_caller()
+    if caller is not None and caller.system_name in ("cli", "hook"):
+        try:
+            state.put(built, expect=local.ANY)
+        except (OSError, local.LocalRefusal):
+            log.warning("body-address index could not be saved; rebuilt for this call only")
+    return built["addresses"]
+
+
 def lookup_body_email(
     store: storage.StorageFacade,
     address: str,
@@ -357,9 +394,9 @@ def lookup_body_email(
     O(1) after one JSON load of the sidecar. Each hit is re-verified against
     its page (one file read per candidate, never a corpus scan), so a page
     edited since the build cannot resolve on an address it no longer carries.
-    The sidecar is the private ``body_email_index`` cache kind. Missing/unreadable/malformed
-    sidecar (a machine that never ran ``athenaeum registry``) returns ``[]``: the caller
-    reports plain ``no-match``.
+    The sidecar is the private ``body_email_index`` cache kind, one file per knowledge
+    root. Missing/unreadable/malformed sidecar (a machine that never ran ``athenaeum
+    registry``) returns ``[]``: the caller reports plain ``no-match``.
 
     *sidecar_cache* (issue athenaeum#3786): a dict the caller keeps for one
     read-only window, so many lookups load the sidecar once. The first call
@@ -371,13 +408,13 @@ def lookup_body_email(
         addresses = sidecar_cache["addresses"]
     else:
         try:
-            stored = local.state("body_email_index").get()
+            addresses = _load_body_email_addresses(store, wiki_path)
+        except (AccessDenied, local.LocalRefusal, BackendKeyError):
+            raise
         except (OSError, ValueError):
             if sidecar_cache is not None:
                 sidecar_cache["addresses"] = None
             return []
-        raw = stored.value if stored is not None else None
-        addresses = raw.get("addresses") if isinstance(raw, dict) else None
         if sidecar_cache is not None:
             sidecar_cache["addresses"] = addresses
     entries = addresses.get(body_email_key(address)) if isinstance(addresses, dict) else None

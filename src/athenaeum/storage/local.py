@@ -731,8 +731,17 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
 )
 # The body-address index (athenaeum#3477): a hash of every address in a wiki page
 # body, recomputed by ``athenaeum registry`` on each machine, so a private cache file.
+# athenaeum#4046: one file per knowledge root; ``{key}`` is a hash of the root's wiki path.
 register_kind(
-    "body_email_index", private=True, relpath="registry-body-emails.json", apis=("state",)
+    "body_email_index", private=True, relpath="registry-body-emails-{key}.json", apis=("state",)
+)
+# The one file every root shared before. Only its presence is read: an older version may
+# still use it, so nothing here writes or deletes it.
+register_kind(
+    "body_email_index_unkeyed",
+    private=True,
+    relpath="registry-body-emails.json",
+    apis=("state",),
 )
 # Private: its writer (``atomic_write_text``) created the file ``0600`` (athenaeum#3253).
 register_kind(

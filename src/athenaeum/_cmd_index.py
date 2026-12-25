@@ -510,6 +510,7 @@ def cmd_registry(args: argparse.Namespace) -> int:
     """
     from athenaeum.registry import (
         BODY_EMAIL_INDEX_NAME,
+        body_email_index_state,
         build_body_email_index,
         build_registry,
         render_registry,
@@ -558,7 +559,8 @@ def cmd_registry(args: argparse.Namespace) -> int:
                 f"Removed {stale_dir / BODY_EMAIL_INDEX_NAME}: "
                 "the body-address index now lives in the cache"
             )
-    local.state("body_email_index").put(build_body_email_index(store), expect=local.ANY)
+    sidecar = body_email_index_state(knowledge_root / "wiki")
+    sidecar.put(build_body_email_index(store), expect=local.ANY)
     print(
         f"Wrote {registry['entity_count']} entit"
         f"{'y' if registry['entity_count'] == 1 else 'ies'} with source handles "
