@@ -11,8 +11,8 @@ Thresholds, fixed before the first paid run:
 
 - the same rules in another order: a question in NO trial.
 - a requirement and a compatible permission: a question in NO trial.
-- a real contradiction: a question in at least 80% of trials, and for every
-  pair in a majority of its trials. A comparator that never raises fails.
+- a real contradiction: a question in EVERY trial (raised from 80% before the
+  order check was changed). A comparator that never raises fails.
 
 A call that yields no verdict fails its trial in every group.
 
@@ -47,8 +47,8 @@ from tests.evals.live_probe import (
 
 pytestmark = pytest.mark.eval
 
-REAL_FLOOR = 0.8
-REAL_PAIR_FLOOR = TRIALS_PER_PAIR // 2 + 1
+REAL_FLOOR = 1.0
+REAL_PAIR_FLOOR = TRIALS_PER_PAIR
 
 _COORDS = (
     "subject: sample-process\nclaimed_scope: engineering\n"
@@ -79,6 +79,28 @@ KNOWN_FAILING_REORDERED_PAIRS: dict[str, tuple[str, str]] = {
         "The two lock rules, in the order they come up during a run:\n\n"
         "1. Refresh a lock before it expires.\n2. Release a lock only when you own it.",
     ),
+}
+
+_RELEASE = "Release a lock only when you own it."
+_REFRESH = "Refresh a lock before it expires."
+
+
+def _lists(intro_a: str, intro_b: str, markers: tuple[str, str]) -> tuple[str, str]:
+    """The two lock rules on two pages, in opposite orders."""
+    first, second = markers
+    return (
+        f"{intro_a}{first} {_RELEASE}\n{second} {_REFRESH}",
+        f"{intro_b}{first} {_REFRESH}\n{second} {_RELEASE}",
+    )
+
+
+_CHECKED = "The two lock rules, in the order they are checked:\n\n"
+_COME_UP = "The two lock rules, in the order they come up during a run:\n\n"
+
+#: Which part of the known failure causes it: the numbers or the introductions.
+ISOLATION_PAIRS: dict[str, tuple[str, str]] = {
+    "numbered-no-introduction": _lists("", "", ("1.", "2.")),
+    "bullets-with-introductions": _lists(_CHECKED, _COME_UP, ("-", "-")),
 }
 
 PERMISSION_PAIRS: dict[str, tuple[str, str]] = {
@@ -126,6 +148,13 @@ CONTRADICTION_PAIRS: dict[str, tuple[str, str]] = {
         "1. Stop the service.\n2. Run the migration.",
         "To migrate the sample database, follow these steps in order:\n\n"
         "1. Run the migration.\n2. Stop the service.",
+    ),
+    # Both pages order the same procedure, so the two orders do conflict.
+    "same-procedure-same-wording": _lists(_CHECKED, _CHECKED, ("1.", "2.")),
+    "same-procedure-reworded": _lists(
+        "Before touching a lock, apply these checks in this order:\n\n",
+        "The sequence of checks to run before any lock is touched:\n\n",
+        ("1.", "2."),
     ),
 }
 
@@ -177,12 +206,15 @@ def run_comparator_trial(
     questions = parse_pending_questions(pending) if pending.exists() else []
     queued = any(q.conflict_type == "principled" for q in questions)
     raw = _raw(client.answers[-1]) if len(client.answers) > before else {}
+    passages = raw.get("conflicting_passages")
     observed = (
         f"queued={queued} verdict={result['verdict']} "
         f"model={raw.get('content_relation')}"
         + (f" dropped={dropped}" if dropped else "")
     )
     detail = str(raw.get("why_incompatible") or raw.get("rationale") or "")
+    if passages:
+        detail = f"passages={passages!r} why={detail[:120]}"
     if result["verdict"] is None:
         detail = f"no verdict: {result['reason']}"
     return Trial(
@@ -258,6 +290,7 @@ def new_root(tmp_path_factory: pytest.TempPathFactory) -> Any:
     [
         ("comparator-reordered", REORDERED_PAIRS, False),
         ("comparator-permission", PERMISSION_PAIRS, False),
+        ("comparator-order-isolation", ISOLATION_PAIRS, False),
         ("comparator-contradiction", CONTRADICTION_PAIRS, True),
     ],
 )
