@@ -173,6 +173,7 @@ wb19-sync-federation,tests/test_access_policy.py
 wb19-sync-federation,tests/test_access_principals.py
 wb19-sync-federation,tests/test_access_providers.py
 wb19-sync-federation,tests/test_access_routing.py
+wb19-sync-federation,tests/test_access_serve_policy.py
 wb19-sync-federation,tests/test_access_source.py
 wb19-sync-federation,tests/test_access_startup.py
 wb19-sync-federation,tests/test_access_tool_exposure.py
@@ -371,6 +372,7 @@ wx-shared,tests/test_docs_design_status.py
 wx-shared,tests/test_docs_structure.py
 wb26-ops-health,tests/test_doctor.py
 wb26-ops-health,tests/test_doctor_feature_packages.py
+wb26-ops-health,tests/test_doctor_service_unit_flags.py
 wb24-metrics,tests/test_drain.py
 wx-shared,tests/test_drift_guard_paths.py
 wb15-raw-recovery,tests/test_drops.py

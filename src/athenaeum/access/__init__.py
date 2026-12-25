@@ -110,7 +110,13 @@ if TYPE_CHECKING:
         verify_chain,
     )
     from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
-    from athenaeum.access.decision import AccessContext, Decision, allowed_providers, decide
+    from athenaeum.access.decision import (
+        AccessContext,
+        Decision,
+        allowed_providers,
+        decide,
+        names_operator,
+    )
     from athenaeum.access.deployment import (
         CONTACT_NOTICE,
         ContactDetails,
@@ -211,6 +217,7 @@ __all__ = [
     "WriterRegistryError",
     "can",
     "listing_rights",
+    "names_operator",
     "obtainable_rights",
     "required_tool_right",
     "rights_held",
@@ -289,7 +296,9 @@ _VOCAB_NAMES = frozenset(
     {"AsserterKind", "Authorship", "Channel", "IdentityProof", "PrincipalKind", "Reason", "Right"}
 )
 _AUTHORIZER_NAMES = frozenset({"AccessAuthorizer", "authorizer", "authorizing"})
-_DECIDE_NAMES = frozenset({"AccessContext", "Decision", "allowed_providers", "decide"})
+_DECIDE_NAMES = frozenset(
+    {"AccessContext", "Decision", "allowed_providers", "decide", "names_operator"}
+)
 _EFFECTIVE_NAMES = frozenset({"effective_source", "effective_source_token"})
 _EXPOSURE_NAMES = frozenset(
     {"listing_rights", "obtainable_rights", "required_tool_right", "rights_held", "tool_listed"}

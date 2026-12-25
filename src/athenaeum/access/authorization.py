@@ -27,6 +27,12 @@ One check, in order
    warning names the failure: no right it holds today depends on the log. The
    warning is written once per process, and the count once at exit.
 
+The owner's local work does not depend on the log. Under an ``access:`` block
+the install's owner working through a local channel (the command line, a hook,
+the librarian, a local stdio server) keeps the answer when the row cannot be
+written, exactly as a single-user install does, with the same warning and
+count. A caller over HTTP, and anyone who is not the owner, is refused.
+
 An agent is a ``(person, host)`` pair (``docs/design/access.md``): it is known
 and active exactly when its person resolves. A client the principal registry
 does not list is still its person's agent and never holds more than that
@@ -54,6 +60,7 @@ import hashlib
 import logging
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -74,6 +81,7 @@ from athenaeum.storage import (
     DefaultAuthorizer,
     StorageAdapter,
     available_adapters,
+    local,
     using_authorizer,
     using_stamper,
 )
@@ -112,6 +120,38 @@ def _report_unlogged() -> None:
 
 
 atexit.register(_report_unlogged)
+
+#: How long a registry a server read at start-up is trusted before the file is
+#: looked at again, in seconds. An identity removed from the file, or revoked in
+#: it, stops resolving within this time, without a restart.
+REGISTRY_RECHECK_SECONDS = 5.0
+
+
+@dataclass
+class _Preloaded:
+    """A registry a server read while it started, and how to read it again."""
+
+    registry: PrincipalRegistry | None
+    #: ``(mtime_ns, size, inode)`` of the file when it was read; ``None`` when absent.
+    stamp: tuple[int | None, int | None, int | None] | None
+    checked: float
+    #: Runs a function as the operator; given by the entry point that preloaded.
+    as_operator: Callable[[Callable[[], None]], None] | None
+
+
+#: Registries a server read while it started, by principals file path
+#: (:meth:`AccessAuthorizer.preload_principals`).
+_PRELOADED: dict[str, _Preloaded] = {}
+_PRELOADED_LOCK = threading.Lock()
+
+
+def _file_stamp(path: Path) -> tuple[int | None, int | None, int | None] | None:
+    """What identifies the file's current content without reading it; ``None`` when absent."""
+    try:
+        found = local.probe(path)
+    except (OSError, local.LocalRefusal):
+        return None
+    return (found.mtime_ns, found.size, found.ino) if found.exists else None
 
 #: ``(caller, location) -> bool``: the per-caller vault read predicate, as storage takes it.
 VaultReadCheck = Callable[[RequestContext, str], bool]
@@ -270,7 +310,8 @@ class AccessAuthorizer:
                 policy = exc
         self.policy: Policy | PolicyError = policy
         self._principals = principals
-        self._principals_loaded = principals is not None
+        self._principals_given = principals is not None
+        self._principals_loaded = False
 
     # -- the caller ----------------------------------------------------------
 
@@ -279,27 +320,125 @@ class AccessAuthorizer:
         """True when there is no ``access:`` block: today's checks are the whole answer."""
         return isinstance(self.policy, Policy) and self.policy.is_single_owner
 
+    def _principals_path(self) -> Path:
+        from athenaeum.config import resolve_principals_path
+
+        # The authorizer is built while its store is opened, so it holds the
+        # knowledge-root folder, not a store (athenaeum#3919).
+        return resolve_principals_path(self._root.expanduser(), self._config)
+
     def _registry(self) -> PrincipalRegistry | None:
+        if self._principals_given:
+            return self._principals
+        path = self._principals_path()
+        with _PRELOADED_LOCK:
+            shared = _PRELOADED.get(str(path))
+        if shared is not None:
+            return self._current(path, shared)
         if not self._principals_loaded:
             self._principals_loaded = True
             from athenaeum.access.principals import load_principals
-            from athenaeum.config import resolve_principals_path
 
-            # The authorizer is built while its store is opened, so it holds the
-            # knowledge-root folder, not a store (athenaeum#3919).
             try:
-                self._principals = load_principals(
-                    resolve_principals_path(self._root.expanduser(), self._config)
-                )
+                self._principals = load_principals(path)
             except (PrincipalsError, OSError):
                 self._principals = None
         return self._principals
+
+    def _current(self, path: Path, shared: _Preloaded) -> PrincipalRegistry | None:
+        """The preloaded registry, read again when its file has changed.
+
+        The file is looked at (never read) at most once every
+        :data:`REGISTRY_RECHECK_SECONDS`. When it changed it is read again as
+        the operator. A file that is gone, or no longer valid, resolves nobody
+        from then on, and a warning says so.
+        """
+        now = time.monotonic()
+        with _PRELOADED_LOCK:
+            due = now - shared.checked >= REGISTRY_RECHECK_SECONDS
+            if due:
+                shared.checked = now
+        if due and _file_stamp(path) != shared.stamp:
+            if shared.as_operator is None:
+                self._reload(path, shared.as_operator)
+            else:
+                shared.as_operator(lambda: self._reload(path, shared.as_operator))
+            with _PRELOADED_LOCK:
+                shared = _PRELOADED.get(str(path), shared)
+        return shared.registry
+
+    def _reload(
+        self, path: Path, as_operator: Callable[[Callable[[], None]], None] | None
+    ) -> None:
+        from athenaeum.access.principals import load_principals
+
+        stamp = _file_stamp(path)
+        registry: PrincipalRegistry | None
+        problem: str | None = None
+        try:
+            registry = load_principals(path) if stamp is not None else None
+            if stamp is None:
+                problem = "the file is gone"
+        except Exception as exc:  # noqa: BLE001 - whatever stops the read, nobody resolves
+            # Not only a parse or OS error: a file replaced by a link out of the
+            # knowledge root is refused by the store with its own error. Any
+            # failure must end the old registry, never leave it resolving.
+            registry, problem = None, f"{type(exc).__name__}: {exc}"
+        with _PRELOADED_LOCK:
+            previous = _PRELOADED.get(str(path))
+            _PRELOADED[str(path)] = _Preloaded(registry, stamp, time.monotonic(), as_operator)
+        if problem is not None and previous is not None and previous.registry is not None:
+            _LOGGER.warning(
+                "the principals registry %s can no longer be read (%s): no caller "
+                "resolves to a person or service until it is fixed",
+                path,
+                problem,
+            )
+
+    def preload_principals(
+        self, as_operator: Callable[[Callable[[], None]], None] | None = None
+    ) -> None:
+        """Read the principals registry now, for every authorizer of this root in the process.
+
+        The registry is the engine's own file, read to find out who is calling.
+        Read lazily it is read as the caller being resolved, and that read is
+        refused for every caller ``anyone`` does not already let read the store:
+        nobody a ``person:`` or ``service:`` grant names would ever resolve. A
+        server calls this once while it starts, running as the operator, so a
+        request never has to read the file. The identities in it are never
+        returned to a caller. A registry that cannot be read resolves nobody
+        (fail closed).
+
+        The file is looked at again every :data:`REGISTRY_RECHECK_SECONDS` and
+        read again when it changed, so removing or revoking an identity takes
+        effect within that time. *as_operator* runs that later read as the
+        operator: the entry point passes it, because only an entry point may
+        start work as a system caller. Without it the later read runs as
+        whoever is calling then, and a caller who may not read the store makes
+        the registry resolve nobody.
+        """
+        self._reload(self._principals_path(), as_operator)
 
     def _operator_id(self) -> str:
         policy = self.policy
         if isinstance(policy, Policy) and policy.operator:
             return policy.operator
         return OWNER_ID
+
+    def _is_operator(self, principal_id: str | None) -> bool:
+        """Whether a caller resolved to *principal_id* is the policy's ``operator``.
+
+        ``operator: me`` and ``operator: person:me`` name the same registry
+        principal (:func:`athenaeum.access.decision.names_operator`). With no
+        ``operator:`` in the policy nobody the registry lists is the owner: the
+        owner is then the local account only, whatever a registry id spells.
+        """
+        from athenaeum.access.decision import names_operator
+
+        policy = self.policy
+        if not isinstance(policy, Policy) or not policy.operator:
+            return False
+        return names_operator(principal_id, policy.operator)
 
     def _lookup(self, key: tuple[str, ...] | None) -> tuple[str | None, str | None]:
         """``(principal id, kind)`` *key* resolves to in the registry, or ``(None, None)``."""
@@ -312,7 +451,7 @@ class AccessAuthorizer:
             found = registry._resolve_at(tuple(key))
         except (TypeError, ValueError):
             return None, None
-        return (found.id, found.kind) if found is not None else (None, None)
+        return (found.grant_id, found.kind) if found is not None else (None, None)
 
     def _registered_host(self, caller: RequestContext) -> tuple[str | None, str | None]:
         """``(host id, client type)`` of the policy's registered host this client matches.
@@ -378,7 +517,7 @@ class AccessAuthorizer:
                 person_owner = True
             else:
                 person_id, _ = self._lookup(person_key)
-                person_owner = person_id is not None and person_id == self._operator_id()
+                person_owner = self._is_operator(person_id)
             own_id, _ = self._lookup(caller.identity_key)
             agent_id = own_id or "agent:" + "/".join(caller.identity_key or ("unknown",))
             # Known exactly when its person is: an unlisted client is that
@@ -406,14 +545,27 @@ class AccessAuthorizer:
             kind=resolved_kind,
             known=True,
             active=True,
-            is_owner=principal_id == self._operator_id(),
+            is_owner=self._is_operator(principal_id),
             **common,
         )
         return _Resolved(ctx, resolved_kind, principal_id)
 
     # -- the check -----------------------------------------------------------
 
-    def check(self, caller: RequestContext, op: str, location: str) -> Decision:
+    def check_intake(self, caller: RequestContext, location: str) -> Decision:
+        """Whether *caller* may create a new raw-intake item on *location*.
+
+        ``write`` is the right to write raw intake (``docs/design/access.md``,
+        section 3), so a caller who holds it may. ``compile`` has always let a
+        caller put anything on the location, new intake included, and still does.
+        The storage facade asks this instead of :meth:`check` for a ``put`` that
+        must create its raw item; every other write is a ``put`` as before.
+        """
+        return self.check(caller, "put", location, _intake=True)
+
+    def check(
+        self, caller: RequestContext, op: str, location: str, *, _intake: bool = False
+    ) -> Decision:
         right = OP_RIGHTS.get(op)
         if right is None:
             return Decision.deny(f"unknown operation {op!r}")
@@ -435,6 +587,11 @@ class AccessAuthorizer:
         else:
             ctx, held = self._with_break_glass(resolved.ctx, right)
             verdict = decide(ctx, right, resource)
+            if _intake and not verdict.allowed:
+                # Not held through ``compile``: new raw intake needs only ``write``.
+                as_write = decide(ctx, Right.WRITE, resource)
+                if as_write.allowed:
+                    right, verdict = Right.WRITE, as_write
             reason, grant = verdict.reason, verdict.grant
             decision = Decision.allow() if verdict.allowed else Decision.deny(verdict.message)
             advisories = verdict.advisories
@@ -631,9 +788,8 @@ class AccessAuthorizer:
             found = registry.get(bare) if sep and prefix == "person" and bare else None
         if found is None or found.kind != PrincipalKind.PERSON.value:
             return None
-        # A grant and the policy's ``operator`` name a person ``person:<id>``; the
-        # registry file lists the bare id. A service is never a recorded person.
-        return found.id if ":" in found.id else f"person:{found.id}"
+        # A service is never a recorded person.
+        return found.grant_id
 
     def _act_verdict(
         self,
@@ -703,8 +859,12 @@ class AccessAuthorizer:
                 reason_ref,
             )
         except AuditUnwritable as exc:
-            if self.single_user:
-                # Today's answer stands: a single-user install keeps every right.
+            if self.single_user or _local_owner(resolved):
+                # Today's answer stands: a single-user install keeps every right,
+                # and under a policy so does its owner working on this machine. A
+                # policy written to let someone else in must not make the log a
+                # condition of the owner's own local work. The lost row is warned
+                # about once and counted. Everyone else is refused below.
                 _warn_unlogged(self._cache_dir, exc)
                 return decision
             return Decision.deny(Reason.AUDIT_UNWRITABLE.value)
@@ -781,6 +941,23 @@ class AccessAuthorizer:
             channel=channel,
             cache_dir=self._cache_dir,
         )
+
+
+def _local_owner(resolved: _Resolved | None) -> bool:
+    """Whether *resolved* is the install's owner working on the machine that holds the store.
+
+    The operator at the command line or a hook, the store's librarian, and an
+    agent a local stdio server runs for the owner. Never a caller over HTTP,
+    whoever it resolves to, and never anyone who is not the owner.
+    """
+    if resolved is None:
+        return False
+    ctx = resolved.ctx
+    if ctx.channel not in LOCAL_CHANNELS or not (ctx.known and ctx.active):
+        return False
+    if ctx.kind is PrincipalKind.AGENT:
+        return ctx.person_is_owner and ctx.person_known and ctx.person_active
+    return ctx.is_owner
 
 
 def _base_reason(text: str | None) -> Reason:
