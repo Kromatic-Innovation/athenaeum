@@ -457,6 +457,9 @@ def remove(
                 text = "\n".join(filtered) + ("\n" if filtered else "")
                 result = loader_fn(["crontab", "-"], text)
             returncode, output = result.returncode, result.output
+            if returncode != 0:
+                # The line is still there, so keep the record, logs and marker.
+                return schedule.RemoveResult(plat, (), returncode, output, True)
         # The marker is shared with the nightly line: keep it while that remains.
         if not any(schedule.CRON_TAG in line for line in filtered):
             if marker.probe().is_file:
@@ -497,7 +500,8 @@ def remove(
 
 @dataclass(frozen=True)
 class IntervalStatus:
-    installed: bool
+    #: ``None`` when it cannot be told (an unreadable crontab, athenaeum#4200).
+    installed: bool | None
     loaded: bool
     detail: str
 
@@ -516,7 +520,11 @@ def status(
         return IntervalStatus(False, False, "not installed")
     label = f"{record.platform} unit {record.name!r}"
     if record.platform == "cron":
-        present = any(CRON_TAG in line for line in schedule._crontab_lines(loader_fn))
+        try:
+            lines, _ = schedule._read_crontab_for_write(loader_fn)
+        except schedule.CrontabReadError as exc:
+            return IntervalStatus(None, False, f"{label} is in an unknown state: {exc}")
+        present = any(CRON_TAG in line for line in lines)
         loaded = present
     else:
         present = all(unit.probe().is_file for _, unit in _unit_files(record, resolved_home))

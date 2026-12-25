@@ -1289,3 +1289,147 @@ class TestCacheDirCarriedIntoUnit:
             platform_override=backend,  # type: ignore[arg-type]
         )
         assert "ATHENAEUM_CACHE_DIR" not in self._unit_text(backend, home, loader)
+
+
+# athenaeum#4200: an unreadable crontab is an unknown state, not an absent schedule.
+
+
+def _unreadable_crontab(calls: list[list[str]]) -> Any:
+    def _load(argv: list[str], input_text: str | None = None) -> schedule.LoaderResult:
+        calls.append(argv)
+        return schedule.LoaderResult(1, "", "crontab: tabs/me: Permission denied\n")
+
+    return _load
+
+
+class TestUnreadableCrontab:
+    @staticmethod
+    def _remove_cli(home: Path, *extra: str) -> int:
+        from athenaeum import cli
+
+        return cli.main(
+            ["schedule", "remove", "--home", str(home), "--backend", "cron", *extra]
+        )
+
+    def test_remove_exits_nonzero_and_writes_nothing(
+        self,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        calls: list[list[str]] = []
+        monkeypatch.setattr(schedule, "_default_loader", _unreadable_crontab(calls))
+
+        assert self._remove_cli(home) == 1
+
+        captured = capsys.readouterr()
+        assert "Permission denied" in captured.err
+        assert "was installed" not in captured.out
+        assert calls == [["crontab", "-l"]]
+
+    def test_remove_with_no_crontab_still_exits_zero(
+        self,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.setattr(schedule, "_default_loader", FakeLoader(crontab_body=None))
+
+        assert self._remove_cli(home) == 0
+        assert "no cron schedule was installed" in capsys.readouterr().out
+
+    def test_status_is_unknown(self, home: Path) -> None:
+        result = schedule.status(
+            home=home, loader=_unreadable_crontab([]), platform_override="cron"
+        )
+
+        assert result.scheduled is None
+        assert "unknown" in result.detail
+        assert "Permission denied" in result.detail
+
+    def test_doctor_says_unknown(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from athenaeum import doctor
+
+        monkeypatch.setattr(schedule, "_default_loader", _unreadable_crontab([]))
+
+        result = doctor.check_schedule_state(home=home, platform_override="cron")
+
+        assert result.status == "warn"
+        assert "unknown" in result.detail
+        assert "not scheduled" not in result.detail
+
+    def test_interval_status_is_unknown(
+        self, home: Path, knowledge_store: Any, api_key_env: None
+    ) -> None:
+        from athenaeum import schedule_interval
+
+        schedule_interval.install(
+            knowledge_store,
+            home=home,
+            loader=FakeLoader(crontab_body=""),
+            platform_override="cron",
+        )
+
+        result = schedule_interval.status(home=home, loader=_unreadable_crontab([]))
+
+        assert result.installed is None
+        assert "unknown" in result.detail
+        assert "missing" not in result.detail
+
+
+class TestCrontabAnswers:
+    @staticmethod
+    def _loader(result: schedule.LoaderResult, calls: list[list[str]]) -> Any:
+        def _load(argv: list[str], input_text: str | None = None) -> schedule.LoaderResult:
+            calls.append(argv)
+            return result
+
+        return _load
+
+    @pytest.mark.parametrize(
+        "result",
+        [
+            schedule.LoaderResult(127, "", "crontab: [Errno 2] No such file or directory"),
+            schedule.LoaderResult(1, "", "crontab: no crontab directory: Permission denied"),
+        ],
+        ids=["exit-127", "other-no-crontab-text"],
+    )
+    def test_is_unknown(self, home: Path, result: schedule.LoaderResult) -> None:
+        calls: list[list[str]] = []
+        loader = self._loader(result, calls)
+
+        with pytest.raises(schedule.CrontabReadError):
+            schedule.remove(home=home, loader=loader, platform_override="cron")
+
+        assert calls == [["crontab", "-l"]]
+        status = schedule.status(home=home, loader=loader, platform_override="cron")
+        assert status.scheduled is None
+
+    @pytest.mark.parametrize("interval", [False, True], ids=["nightly", "interval"])
+    def test_a_failed_write_is_not_reported_as_removed(
+        self,
+        home: Path,
+        knowledge_store: Any,
+        api_key_env: None,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        interval: bool,
+    ) -> None:
+        from athenaeum import cli, schedule_interval
+
+        loader = FakeLoader(crontab_body="")
+        install = schedule_interval.install if interval else schedule.install
+        install(knowledge_store, home=home, loader=loader, platform_override="cron")
+        loader.returncode, loader.stderr = 1, "write refused"
+        monkeypatch.setattr(schedule, "_default_loader", loader)
+        argv = ["schedule", "remove", "--home", str(home), "--backend", "cron"]
+
+        assert cli.main(argv + (["--interval"] if interval else [])) == 1
+
+        captured = capsys.readouterr()
+        assert "removed" not in captured.out
+        assert "write refused" in captured.err
+        if interval:
+            assert schedule_interval.read_record(home) is not None
