@@ -724,8 +724,7 @@ make the log **unsealed** (athenaeum#4160):
 - `athenaeum doctor` warns, and the librarian's run summary carries an
   `access-log` entry.
 
-A row after the head record that does not chain from its predecessor, a line that
-is not a row, a log that ends before its head record, a changed row at the head
+A row after the head record that does not chain from its predecessor, a log that ends before its head record, a changed row at the head
 record, and a missing head record on a non-empty log are all **broken**: appends
 are refused, and there is no command that repairs it (a torn final line, below, is
 the exception). The run summary's `access-log` entry says `state=unwritable` when
@@ -780,8 +779,9 @@ one, move the chain's files (`access-decisions/<chain>.jsonl` and
 them.
 
 A torn line is what a cut-off write can leave: the start of a row, or NUL bytes.
-Any other line that is not a row stops appends, and `verify` names it; `reseal`
-does not remove it. If the head record cannot be written while the log is torn,
+Any other line that is not a row (a stray space or line ending, or anything else)
+stops no append either: the rows after it stay unsealed, `verify` exits 1 and
+names it, and `reseal --apply` removes it the same way, keeping its bytes. If the head record cannot be written while the log is torn,
 the row is still written, unsealed.
 
 A torn line among rows the head record has sealed, which an older release could

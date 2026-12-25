@@ -1095,3 +1095,20 @@ def test_a_stray_line_in_a_closed_segment_is_not_read_as_one_in_the_active_file(
     assert not status.torn and not status.refuses
     result = verify_chain(cache_dir=cache)
     assert not result.ok and not result.torn
+
+
+def test_the_status_scans_the_active_file_outside_the_append_lock(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _older_writer(cache)
+    real = audit_mod._damage_among
+    held: list[bool] = []
+
+    def watched(*args: Any) -> int | None:
+        held.append(audit_mod.holds_lock("access_decision_lock", cache_dir=cache))
+        return real(*args)
+
+    monkeypatch.setattr(audit_mod, "_damage_among", watched)
+    assert log_status(cache_dir=cache).state == "broken"
+    assert not verify_chain(cache_dir=cache).ok
+    assert held == [False, False]

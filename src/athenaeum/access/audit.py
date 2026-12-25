@@ -430,8 +430,13 @@ def _active_damage(chain: str, cache_dir: Path | str | None, sealed: int) -> int
     sealed through *sealed*, else ``None``. Stops at the first later row."""
     led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
     seq = _active_anchor(Segments(cache_dir, chain))[0]
+    return _damage_among(led.iter_lines_from(0), seq, sealed)
+
+
+def _damage_among(lines: Iterable[bytes], seq: int, sealed: int) -> int | None:
+    """:func:`_active_damage` over *lines*, whose first row follows *seq*."""
     cut = False
-    for line in led.iter_lines_from(0):
+    for line in lines:
         objects, other = _split(line)
         cut = cut or bool(other)
         for row in filter(None, map(_strict_row, objects)):
@@ -466,14 +471,26 @@ def _closed_damage(chain: str, cache_dir: Path | str | None) -> tuple[int, str] 
 
 def _sealed_active_damage(
     chain: str, cache_dir: Path | str | None, record: tuple[int, str] | None
-) -> tuple[int, str] | None:
-    """``(seq, why)`` for a torn line among the sealed rows of the active file.
-    Call under the append lock."""
-    if record is not None and (seq := _active_damage(chain, cache_dir, record[0])) is not None:
+) -> Callable[[], tuple[int, str] | None]:
+    """A check for a torn line among the sealed rows of the active file, answering
+    ``(seq, why)`` or ``None``.
+
+    Call under the append lock and run the check outside it: the file is snapshotted
+    here and read there, so appends do not wait while a large file is scanned.
+    """
+    if record is None:
+        return lambda: None
+    lines = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain).snapshot_lines()
+    start = _active_anchor(Segments(cache_dir, chain))[0]
+
+    def check() -> tuple[int, str] | None:
+        if (seq := _damage_among(lines, start, record[0])) is None:
+            return None
         return seq, (
             "a torn line sits among sealed rows; `athenaeum access log reseal` shows the repair"
         )
-    return None
+
+    return check
 
 
 #: ``(seq, hash, byte offset)`` of the newest row an unsealed append checked.
@@ -1719,7 +1736,8 @@ def verify_chain(
                 record = _record(chain, cache_dir)
                 sealed_start = _head_start(chain, cache_dir)
                 torn = _head_torn(chain, cache_dir) or _torn(chain, cache_dir) is not None
-                damage = closed_damage or _sealed_active_damage(chain, cache_dir, record)
+                active_damage = _sealed_active_damage(chain, cache_dir, record)
+            damage = closed_damage or active_damage()
             segments = _torn_segments(chain, cache_dir)[0]
             found: list[str] = []
             result = _walk_chain(chain, lines, record, start, expect_head, found, torn)
@@ -1889,10 +1907,11 @@ def log_status(
         closed_damage = _closed_damage(chain, cache_dir)
         with held_lock("access_decision_lock", cache_dir=cache_dir):
             tail, record, problem, torn = _check_tail(chain, cache_dir, use_cursor=use_cursor)
-            damage = closed_damage or _sealed_active_damage(chain, cache_dir, record)
-            refuses = problem is not None
-            if problem is None and damage:
-                problem = damage[1]
+            active_damage = _sealed_active_damage(chain, cache_dir, record)
+        damage = closed_damage or active_damage()
+        refuses = problem is not None
+        if problem is None and damage:
+            problem = damage[1]
     except Exception as exc:  # noqa: BLE001 - a status reports, it never crashes
         why = f"it cannot be read: {type(exc).__name__}"
         return LogStatus("broken", problem=why, refuses=True)
