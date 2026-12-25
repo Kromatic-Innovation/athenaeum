@@ -287,3 +287,34 @@ def test_a_waiting_jsonl_file_keeps_the_triggers_overdue(
     )
 
     assert result.takeable >= 1
+
+
+def test_a_poll_only_tick_that_collects_work_does_not_stamp(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    root, client, real_retrieve, _calls = _stuck_batch(tmp_path, monkeypatch)
+    monkeypatch.setenv("ATHENAEUM_BATCH_MODE", "1")
+    for _ in range(3):  # until a tick stamps
+        _tick(root, capsys)
+    stamp = root.parent / "tick-cache" / _STAMP
+    stamped = stamp.read_text(encoding="utf-8")
+    submitted = len(client.batches.submitted)
+    waiting = len(_raws(root))
+
+    monkeypatch.setattr(client.batches, "retrieve", real_retrieve)
+    _expire_backoff()
+    runs = _count_compiles(monkeypatch)
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        assert _tick(root, capsys)[1]["trigger"] == "batch-poll"
+
+    assert runs == [True]
+    # It did real work: the results were collected and carried forward.
+    assert len(_raws(root)) < waiting or len(client.batches.submitted) > submitted
+    summary = _summary(caplog)
+    for phase in ("wiki-dedup", "auto-memory", "signal-mining", "page-recompile"):
+        assert f"{phase} " not in summary, summary
+    assert stamp.read_text(encoding="utf-8") == stamped
