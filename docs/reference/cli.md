@@ -1590,6 +1590,7 @@ Read-only assertion: PASS if any of the most recent --window rows is sidecar-tag
 | `--cache-dir` | — | — | Cache directory holding the push-metrics ledgers (default: ATHENAEUM_CACHE_DIR env or ~/.cache/athenaeum) |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--running-version` | — | — | Version of the long-lived server being checked, compared with the installed one. Default: the version of this command itself. |
 | `--window` | — | — | Row-count window to check (default: athenaeum.push_metrics.LIVENESS_WINDOW). |
 
 ## `athenaeum push-metrics pull-diagnosis`

@@ -170,6 +170,7 @@ def cmd_push_metrics(args: argparse.Namespace) -> int:
         result = push_metrics.check_sidecar_liveness(
             cache_dir=args.cache_dir,
             window=window,
+            running_version=args.running_version,
         )
         if args.json:
             sys.stdout.write(json.dumps(result.to_dict()) + "\n")
@@ -798,6 +799,12 @@ def add_push_metrics_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Row-count window to check (default: "
         "athenaeum.push_metrics.LIVENESS_WINDOW).",
+    )
+    liveness_p.add_argument(
+        "--running-version",
+        default=None,
+        help="Version of the long-lived server being checked, compared with the "
+        "installed one. Default: the version of this command itself.",
     )
     record_p = p_sub.add_parser(
         "record",

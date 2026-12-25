@@ -231,6 +231,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - `athenaeum audit` uses a model set only in `config.env` (athenaeum#4046). It picked the model before it loaded that file, so `ATHENAEUM_CLASSIFY_MODEL` there was ignored. `--model` still wins.
 - `athenaeum entity --path X rename` now renames in X (athenaeum#4046). The `rename` command's own `--path` default replaced the one given before it, so the default knowledge root was changed instead.
+- The viewer now reports itself as stale when it was started on an older version than the one installed (athenaeum#4046). The check compared the version of a freshly started helper process, which is always the installed one; `push-metrics liveness` takes a new `--running-version` for this.
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date
   no longer stops a verdict being recorded with `TypeError`. This stopped wiki
   dedupe, `recompare --apply` and applying a coordinate answer.
