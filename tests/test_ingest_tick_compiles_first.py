@@ -277,7 +277,11 @@ def test_signal_mining_stops_at_the_run_deadline_and_logs_each_minute(
     ]
     assert len(ticks) >= 300 // 60, "one progress line a minute while it works"
     # A partial count is not evidence: nothing is drafted from it.
-    assert harness.last_phases()["signal-mining"] == {"secs": 300.0, "reason": "deadline"}
+    assert harness.last_phases()["signal-mining"] == {
+        "secs": 300.0,
+        "reason": "deadline",
+        "entries_done": 10,
+    }
 
 
 def test_no_phase_starts_after_a_late_phase_passes_the_deadline(harness: _Harness) -> None:
@@ -410,12 +414,14 @@ def test_triggered_tick_runs_a_scan_again_once_its_interval_has_passed(
     assert harness.run(max_runtime=1000) == 0
     harness.events.clear()
 
-    # The first tick compiled three files, so the store changed; a day later
-    # the scans are due again.
+    # A day later a new file is compiled, so the wiki the scans read has changed.
+    (harness.root / "raw" / "sessions" / "20240501T120000Z-aabbcc99.md").write_text(
+        "Met with Alice Zhang again.\n", encoding="utf-8"
+    )
     later = datetime.now(timezone.utc) + timedelta(hours=25)
     assert harness.run(max_runtime=1000, now=later) == 0
 
-    assert harness.events == list(SCANS)
+    assert harness.events == ["entity", *SCANS]
 
 
 def test_triggered_tick_with_the_interval_off_runs_every_scan_on_a_changed_store(

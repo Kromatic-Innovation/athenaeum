@@ -158,6 +158,7 @@ __all__ = [
     "package_mtime",
     "physical_normalize",
     "probe",
+    "tree_stamp",
     "read_config",
     "read_store_declaration",
     "register_kind",
@@ -728,6 +729,8 @@ _STATE_KINDS: tuple[tuple[str, str], ...] = (
     # Standing vector failures (athenaeum#2204 hook status): event, class, time.
     ("vector_failures", "vector-failures.json"),
     ("spend_limit_notice", "spend-limit-notice.json"),
+    # An unfinished signal-mining pass, so the next run resumes it.
+    ("signal_mining_progress", "signal-mining-progress.json"),
     ("store_access_evidence", "store_access_evidence.json"),
     # Per-note content-class answers for auto-memory intake (athenaeum#3560).
     ("relevance_class_cache", "relevance_class_cache.json"),
@@ -3164,6 +3167,41 @@ class PathProbe:
     def mtime(self) -> float | None:
         """The modified time in seconds, or ``None`` when the path does not exist."""
         return None if self.mtime_ns is None else self.mtime_ns / 1e9
+
+
+def tree_stamp(path: Path | str) -> str:
+    """A digest of every regular file under *path*: its relative name, size and mtime.
+
+    One directory walk and one stat per file, nothing read. Changes when a file
+    is written, added or removed anywhere below *path*, committed or not. The
+    empty string when *path* is not a directory. ``.git`` is not entered.
+    """
+    root = str(path)
+    if not os.path.isdir(root):
+        return ""
+    digest = hashlib.sha256()
+    stack = [root]
+    rows: list[str] = []
+    while stack:
+        here = stack.pop()
+        try:
+            with os.scandir(here) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            if entry.name != ".git":
+                                stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=True):
+                            st = entry.stat()
+                            rows.append(f"{entry.path[len(root):]}:{st.st_size}:{st.st_mtime_ns}")
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    for row in sorted(rows):
+        digest.update(row.encode("utf-8", "surrogateescape"))
+        digest.update(b"\n")
+    return digest.hexdigest()[:16]
 
 
 def probe(path: Path | str, *, listable: bool = False) -> PathProbe:
