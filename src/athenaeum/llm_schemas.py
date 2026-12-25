@@ -108,7 +108,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, RootModel, ValidationError
+from pydantic import BaseModel, ConfigDict, RootModel, ValidationError, model_validator
+from pydantic_core import PydanticCustomError
 
 log = logging.getLogger(__name__)
 
@@ -433,6 +434,11 @@ class Tier2Entity(BaseModel):
     ``entity_type`` / ``access`` / ``tags`` / ``observations`` when absent, so
     only ``name`` is required here.
 
+    The person-hint prompts ask for a second shape in the same array, about an
+    entity that already exists: ``candidate_uid`` and ``observations``, with no
+    ``name``. The site takes that branch whenever ``candidate_uid`` is not null,
+    so ``name`` is required only when it is absent.
+
     ``extra="forbid"`` (M17 phase 2a, athenaeum#1035) — a deliberate exception to
     this module's phase-1 module-wide default (see :data:`STRICT_CONTRACTS` for
     the measured window and full reasoning). Measured 0% mismatch of any class
@@ -443,7 +449,8 @@ class Tier2Entity(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str
+    name: Optional[str] = None
+    candidate_uid: Optional[str | int] = None
     entity_type: Optional[str] = None
     access: Optional[str] = None
     tags: Optional[list[Any]] = None
@@ -454,6 +461,13 @@ class Tier2Entity(BaseModel):
     #: put the same pair on other response shapes.
     category: Optional[str] = None
     confidence: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _name_or_candidate_uid(self) -> Tier2Entity:
+        if self.name is None and self.candidate_uid is None:
+            # the built-in "missing" type, so the mismatch keeps its class
+            raise PydanticCustomError("missing", "name: Field required")
+        return self
 
 
 class Tier2ClassifyResponse(RootModel[list[Tier2Entity]]):
