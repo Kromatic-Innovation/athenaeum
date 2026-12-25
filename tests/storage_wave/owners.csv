@@ -16,6 +16,8 @@ wa2-models,tests/evals/test_classify_eval_stub.py
 wx-shared,tests/evals/test_cli_mode_fidelity_1819.py
 wb25-ops-host,tests/evals/test_cli_tool_passthrough_driver.py
 wb25-ops-host,tests/evals/test_cli_tool_passthrough_rollout.py
+wb10-merge-dedupe,tests/evals/test_comparator_conflict_eval.py
+wb10-merge-dedupe,tests/evals/test_comparator_conflict_eval_stub.py
 legacy-removal,tests/evals/test_containment_ci_wiring.py
 wb01-tiers,tests/evals/test_containment_cli.py
 wx-shared,tests/evals/test_containment_grid.py
@@ -73,6 +75,8 @@ wx-shared,tests/evals/test_rollout_payload.py
 wx-shared,tests/evals/test_rollout_pull_spike.py
 wb25-ops-host,tests/evals/test_rollout_push_breadcrumb_spike.py
 wb24-metrics,tests/evals/test_shadow_parity_recast.py
+wb27-cli-ledgers,tests/evals/test_t1_merge_screen_eval.py
+wx-shared,tests/evals/test_t1_merge_screen_eval_stub.py
 wx-shared,tests/evals/test_trust_override_eval.py
 wb18-relevance-rules,tests/evals/test_type_guidance_eval_stub.py
 wa2-models,tests/evals/test_underdetermined_eval.py
@@ -156,7 +160,7 @@ wb05-mcp-memory,tests/test_3878_routing_import_guard.py
 wa2-models,tests/test_4159_run_cost.py
 wb23-spend-batch,tests/test_4188_batch_money_gaps.py
 wb23-spend-batch,tests/test_4188_batch_orphan_spend.py
-wa2-models,tests/test_4190_name_embedding_cache.py
+wl1-wl3-librarian,tests/test_4190_name_embedding_cache.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
