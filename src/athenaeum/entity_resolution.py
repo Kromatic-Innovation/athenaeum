@@ -126,6 +126,8 @@ def normalize_name(name: str) -> str:
 
 
 def _cosine(a: Sequence[float], b: Sequence[float]) -> float:
+    if len(a) != len(b):
+        raise ValueError(f"vectors of different lengths: {len(a)} and {len(b)}")
     dot = sum(x * y for x, y in zip(a, b))
     norm_a = math.sqrt(sum(x * x for x in a))
     norm_b = math.sqrt(sum(y * y for y in b))
@@ -214,6 +216,13 @@ def resolve_same_subject(
     cand_vec, *page_vecs = vectors
     threshold = resolve_name_similarity_threshold(config)
     page_vecs = page_vecs[: len(existing_pages)]
+    if any(len(vec) != len(cand_vec) for vec in page_vecs):
+        log.warning(
+            "entity-resolution-similarity degraded=vector-length-mismatch "
+            "candidate=%r — falling back to no_match (athenaeum#4190)",
+            cand.name,
+        )
+        return NoMatch()
     scored = [
         (existing_pages[i], score)
         for i in _near_threshold(cand_vec, page_vecs, threshold)

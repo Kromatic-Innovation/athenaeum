@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from collections import Counter
 from functools import partial
 from pathlib import Path
@@ -24,7 +25,9 @@ from athenaeum import search, storage
 from athenaeum.entity_resolution import (
     Ambiguous,
     Match,
+    NoMatch,
     SubjectPage,
+    _cosine,
     _near_threshold,
     resolve_same_subject,
 )
@@ -76,12 +79,17 @@ def _stored(
     )
 
 
-def _rows(cache_dir: Path) -> int:
+def _query(cache_dir: Path, sql: str) -> list[Any]:
     conn = sqlite3.connect(cache_dir / "name-embeddings.sqlite")
     try:
-        return conn.execute("SELECT COUNT(*) FROM name_vec").fetchone()[0]
+        with conn:
+            return conn.execute(sql).fetchall()
     finally:
         conn.close()
+
+
+def _rows(cache_dir: Path) -> int:
+    return _query(cache_dir, "SELECT COUNT(*) FROM name_vec")[0][0]
 
 
 def _write_page(wiki: Path, uid: str, name: str) -> None:
@@ -260,6 +268,112 @@ class TestStored:
         assert not again.seen
 
 
+class TestIdentity:
+    def test_names_the_model_its_length_and_the_chromadb_version(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("importlib.metadata.version", lambda _name: "9.9")
+        monkeypatch.setattr(search, "_EF", Embedder())
+        monkeypatch.setattr(search, "_EF_LOADED", True)
+        _stored(tmp_path, embedder_id=None).embedder(search.embed_texts)(["a"])
+        assert _query(tmp_path, "SELECT DISTINCT embedder FROM name_vec") == [
+            ("chromadb-default:9.9:all-MiniLM-L6-v2:384",)
+        ]
+
+    def test_rows_of_another_length_are_embedded_again(self, tmp_path: Path) -> None:
+        _stored(tmp_path).embedder(Embedder())(["a", "b"])
+
+        def shorter(texts: list[str]) -> list[list[float]]:
+            return [_vector(t)[:8] for t in texts]
+
+        got = _stored(tmp_path).embedder(shorter)(["new", "a", "b"])
+        assert _lists(got) == shorter(["new", "a", "b"])
+        assert _query(tmp_path, "SELECT DISTINCT dim FROM name_vec") == [(8,)]
+
+    def test_the_cosine_refuses_vectors_of_different_lengths(self) -> None:
+        with pytest.raises(ValueError, match="different lengths"):
+            _cosine([1.0, 0.0], [1.0])
+
+    def test_a_ragged_embedder_is_no_match(self) -> None:
+        pages = [SubjectPage(name="Alpha", uid="a")]
+        result = resolve_same_subject("Delta", pages, embedder=lambda _texts: [[1.0, 0.0], [1.0]])
+        assert result == NoMatch()
+
+
+class TestFailures:
+    @pytest.mark.parametrize(
+        "error", [PermissionError("read only"), local.LocalRefusal("in a store")]
+    )
+    def test_an_error_that_is_not_sqlites_does_not_fail_the_check(self, error: Exception) -> None:
+        def refuse() -> Any:
+            raise error
+
+        cache = NameVectorCache(connect=refuse, embedder_id="stub-1")
+        assert _lists(cache.embedder(Embedder())(["a"])) == [_vector("a")]
+
+    def test_a_file_that_stays_damaged_does_not_fail_the_check(self, tmp_path: Path) -> None:
+        path = tmp_path / "name-embeddings.sqlite"
+        path.write_bytes(b"not a database" * 100)
+        cache = NameVectorCache(
+            connect=partial(local.sqlite, KIND, cache_dir=tmp_path),
+            set_aside=lambda: None,
+            embedder_id="stub-1",
+        )
+        assert _lists(cache.embedder(Embedder())(["a"])) == [_vector("a")]
+
+    def test_a_table_of_another_shape_is_set_aside(self, tmp_path: Path) -> None:
+        _query(tmp_path, "CREATE TABLE name_vec (key TEXT PRIMARY KEY, vec BLOB)")
+        _stored(tmp_path).embedder(Embedder())(["a"])
+        assert _rows(tmp_path) == 1
+        assert (tmp_path / "name-embeddings.sqlite.corrupt").exists()
+
+    def test_a_short_answer_is_refused(self) -> None:
+        cache = NameVectorCache()
+        assert cache.embedder(lambda _texts: [[1.0]])(["a", "b"]) is None
+
+    def test_an_interrupted_fill_keeps_its_committed_batches(self, tmp_path: Path) -> None:
+        texts = [f"name {i}" for i in range(1200)]
+        calls: list[int] = []
+
+        def stops(batch: list[str]) -> list[list[float]]:
+            calls.append(len(batch))
+            if len(calls) == 3:
+                raise KeyboardInterrupt
+            return [_vector(t) for t in batch]
+
+        with pytest.raises(KeyboardInterrupt):
+            _stored(tmp_path).embedder(stops)(texts)
+        assert calls == [512, 512, 176]
+        assert _rows(tmp_path) == 1024
+
+
+class TestEviction:
+    def _aged(self, cache_dir: Path, ages: dict[str, int]) -> None:
+        """Store each name as last used *ages* seconds ago."""
+        for name, age in ages.items():
+            _stored(cache_dir).embedder(Embedder())([name])
+            _query(
+                cache_dir,
+                f"UPDATE name_vec SET used = {int(time.time()) - age} "
+                f"WHERE rowid = (SELECT MAX(rowid) FROM name_vec)",
+            )
+
+    def _kept(self, cache_dir: Path, names: list[str]) -> list[str]:
+        missing = Embedder()
+        _stored(cache_dir).embedder(missing)(names)
+        return [n for n in names if n not in missing.seen]
+
+    def test_rows_of_the_last_two_days_stay(self, tmp_path: Path) -> None:
+        self._aged(tmp_path, {"last night": 30 * 3600, "last week": 7 * 86400})
+        _stored(tmp_path, max_entries=1).embedder(Embedder())(["new"])
+        assert self._kept(tmp_path, ["last night", "last week"]) == ["last night"]
+
+    def test_the_oldest_row_goes_first(self, tmp_path: Path) -> None:
+        self._aged(tmp_path, {"newer": 5 * 86400, "oldest": 9 * 86400})
+        _stored(tmp_path, max_entries=2).embedder(Embedder())(["new"])
+        assert self._kept(tmp_path, ["newer", "oldest"]) == ["newer"]
+
+
 class TestVectorisedComparison:
     """numpy only narrows what Python scores; the results are Python's own."""
 
@@ -356,15 +470,19 @@ class TestSameResults:
 
 
 def test_a_compile_run_keeps_name_vectors_for_the_next_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The run stores the default embedder's vectors in the cache dir."""
+    """The run stores the default embedder's vectors in the cache dir it was given,
+    replaces a damaged file there, and waits once for a file another process holds."""
     stub = Embedder()
     monkeypatch.setattr(search, "_EF", stub)
     monkeypatch.setattr(search, "_EF_LOADED", True)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
-    cache_dir = tmp_path / "cache"
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
+    cache_dir = tmp_path / "run-cache"
+    cache_dir.mkdir()
+    (cache_dir / "name-embeddings.sqlite").write_bytes(b"not a database" * 100)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "env-cache"))
+    caches: list[NameVectorCache] = []
 
     root = tmp_path / "knowledge"
     _write_page(root / "wiki", "uid00000", "Alpha Person")
@@ -382,6 +500,7 @@ def test_a_compile_run_keeps_name_vectors_for_the_next_run(
 
     def fake_process_one(raw, index, *args: Any, **kwargs: Any) -> Any:
         _check(index, "Delta Person", _client())
+        caches.append(index.name_vectors)
         return SimpleNamespace(created=[], updated=[], escalated=[], skipped=[raw.ref])
 
     monkeypatch.setattr("athenaeum.librarian.process_one", fake_process_one)
@@ -390,10 +509,31 @@ def test_a_compile_run_keeps_name_vectors_for_the_next_run(
         (sessions / f"2024041{n}T120000Z-aabbccd{n}.md").write_text("A note.\n")
         kstore = storage.open_facade(storage.load_config(root), root)
         with storage.acting_as(RequestContext.system("cli")):
-            assert run(raw_store=kstore, wiki_store=kstore, store=kstore) == 0
+            assert run(raw_store=kstore, wiki_store=kstore, store=kstore, cache_dir=cache_dir) == 0
 
     compile_once(0)
     assert stub.seen["alpha person"] == 1
     compile_once(1)
     assert stub.seen["alpha person"] == 1
-    assert (cache_dir / "name-embeddings.sqlite").exists()
+    assert _rows(cache_dir) == 2
+    assert (cache_dir / "name-embeddings.sqlite.corrupt").exists()
+
+    # The run's own wiring, with its own busy timeout, against a held file.
+    # Stated, rather than resting on sqlite3's default of the same length.
+    assert caches[-1]._connect.keywords["busy_timeout_ms"] == 5_000  # type: ignore[union-attr]
+    holder = sqlite3.connect(cache_dir / "name-embeddings.sqlite")
+    holder.execute("BEGIN EXCLUSIVE")
+    caplog.clear()
+    try:
+        cached = caches[-1].embedder(search.embed_texts)
+        started = time.monotonic()
+        assert cached(["held one"]) is not None
+        first = time.monotonic() - started
+        for name in ("held two", "held three"):
+            assert cached([name]) is not None
+        rest = time.monotonic() - started - first
+    finally:
+        holder.close()
+    assert 4 < first < 9
+    assert rest < 1
+    assert caplog.text.count("name embedding cache unavailable") == 1

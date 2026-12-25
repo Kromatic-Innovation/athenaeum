@@ -37,10 +37,16 @@ KIND = "name_embeddings"
 _SCHEMA = "v1"
 
 #: Rows kept before the least recently used ones are dropped. A row used within
-#: :data:`_KEEP_SECONDS` of the run is never dropped, so a store with more names
-#: than this still keeps the ones its runs are using.
+#: :data:`_KEEP_SECONDS` before the run is never dropped, so a store with more names
+#: than this still keeps the ones its runs are using. Two days, so that a nightly
+#: run starting late still finds last night's rows.
 DEFAULT_MAX_ENTRIES = 100_000
-_KEEP_SECONDS = 86_400
+_KEEP_SECONDS = 2 * 86_400
+
+#: Vector length of the default model, part of its stored identity.
+_DEFAULT_DIM = 384
+
+_COLUMNS = ("key", "embedder", "used", "dim", "vec")
 
 #: Texts embedded between two commits, so a run stopped part way keeps what it did.
 _BATCH = 512
@@ -97,7 +103,7 @@ class NameVectorCache:
         self._max_entries = max_entries
         self._memory: dict[Any, dict[str, array[float]]] = {}
         self._started = int(time.time())
-        self._warned = False
+        self._off = False
         self._purged: set[str] = set()
 
     def embedder(self, embed: EmbedFn) -> EmbedFn:
@@ -110,24 +116,44 @@ class NameVectorCache:
 
         def cached(texts: list[str]) -> "list[array[float]] | None":
             known = self._memory.setdefault(embed, {})
-            wanted = [t for t in dict.fromkeys(texts) if t not in known]
-            if wanted:
-                ident = self._identity(embed)
-                if ident is not None:
-                    known.update(self._load(ident, wanted))
-                    wanted = [t for t in wanted if t not in known]
-                for start in range(0, len(wanted), _BATCH):
-                    batch = wanted[start : start + _BATCH]
-                    vectors = embed(batch)
-                    if vectors is None or len(vectors) != len(batch):
-                        return None
-                    fresh = {t: _pack(v) for t, v in zip(batch, vectors)}
-                    known.update(fresh)
-                    if ident is not None:
-                        self._save(ident, fresh)
+            if not self._fill(embed, known, texts, read_stored=True):
+                return None
+            if len({len(known[t]) for t in texts}) > 1:
+                # Another model filed rows under this identity: a vector of a
+                # different length from the rest is no vector of this embedder.
+                known.clear()
+                if not self._fill(embed, known, texts, read_stored=False):
+                    return None
             return [known[t] for t in texts]
 
         return cached
+
+    def _fill(
+        self,
+        embed: EmbedFn,
+        known: "dict[str, array[float]]",
+        texts: list[str],
+        *,
+        read_stored: bool,
+    ) -> bool:
+        """Put a vector for each of *texts* in *known*; ``False`` if *embed* cannot."""
+        wanted = [t for t in dict.fromkeys(texts) if t not in known]
+        if not wanted:
+            return True
+        ident = self._identity(embed)
+        if ident is not None and read_stored:
+            known.update(self._load(ident, wanted))
+            wanted = [t for t in wanted if t not in known]
+        for start in range(0, len(wanted), _BATCH):
+            batch = wanted[start : start + _BATCH]
+            vectors = embed(batch)
+            if vectors is None or len(vectors) != len(batch):
+                return False
+            fresh = {t: _pack(v) for t, v in zip(batch, vectors)}
+            known.update(fresh)
+            if ident is not None:
+                self._save(ident, fresh)
+        return True
 
     def _identity(self, embed: EmbedFn) -> str | None:
         """The name stored vectors are filed under; ``None``: do not store."""
@@ -135,11 +161,20 @@ class NameVectorCache:
             return None
         if self._embedder_id is not None:
             return self._embedder_id
-        return search.default_embedder_id() if embed is search.embed_texts else None
+        if embed is not search.embed_texts:
+            return None
+        model = search.DEFAULT_EMBEDDING_MODEL
+        return f"{search.default_embedder_id()}:{model}:{_DEFAULT_DIM}"
 
     def _with_db(self, work: Callable[[sqlite3.Connection], None]) -> None:
-        """Run *work* in one transaction; a damaged file is replaced and retried once."""
+        """Run *work* in one transaction; a damaged file is replaced and retried once.
+
+        After any other failure the stored layer is left alone for the rest of the
+        run: a file another process holds costs one busy timeout, not one per name.
+        """
         assert self._connect is not None
+        if self._off:
+            return
         for attempt in (1, 2):
             try:
                 with closing(self._connect()) as conn, conn:
@@ -148,6 +183,9 @@ class NameVectorCache:
                         "embedder TEXT NOT NULL, used INTEGER NOT NULL, "
                         "dim INTEGER NOT NULL, vec BLOB NOT NULL)"
                     )
+                    columns = conn.execute("PRAGMA table_info(name_vec)").fetchall()
+                    if tuple(c[1] for c in columns) != _COLUMNS:
+                        raise sqlite3.DatabaseError("name_vec has other columns")
                     work(conn)
                 return
             except Exception as exc:  # noqa: BLE001 - a cache never fails a check
@@ -160,9 +198,11 @@ class NameVectorCache:
                         continue
                     except OSError:
                         pass
-                if not self._warned:
-                    self._warned = True
-                    log.warning("name embedding cache unavailable (%s)", exc)
+                self._off = True
+                log.warning(
+                    "name embedding cache unavailable (%s); not using it for the rest of this run",
+                    exc,
+                )
                 return
 
     def _load(self, ident: str, texts: list[str]) -> "dict[str, array[float]]":
