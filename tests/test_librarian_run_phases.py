@@ -2249,3 +2249,19 @@ def test_a_wiki_dedup_pass_with_waiting_pairs_records_no_fingerprint(
     fields = ctx.run_profile[0][2]
     assert fields.get("pairs_waiting", 0) == waiting
     assert (SCAN_INPUTS_FIELD in fields) is (waiting == 0)
+
+
+def test_the_wiki_dedup_pass_is_told_the_provider_its_client_talks_to(tmp_path: Path) -> None:
+    """athenaeum#4228: the provider picks the unit of the spend ceiling."""
+    wiki_root = tmp_path / "wiki"
+    wiki_root.mkdir()
+    ctx = _make_ctx(tmp_path, wiki_root=wiki_root)
+
+    with (
+        patch("athenaeum.librarian.resolve_provider", return_value="claude-cli"),
+        patch("athenaeum.librarian.build_llm_client"),
+        patch("athenaeum.wiki_dedupe.propose_wiki_page_merges", return_value=[]) as pass_,
+    ):
+        _run_wiki_dedup_phase(ctx)
+
+    assert pass_.call_args.kwargs["provider"] == "claude-cli"

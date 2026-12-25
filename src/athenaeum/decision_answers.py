@@ -3680,24 +3680,18 @@ def _apply_coordinate_answer(
             # unconditionally, and never for any other dimension kind
             # (every other comparator ignores the flag by construction).
             subject_ratified="subject" in dims_for_pair,
-            may_reopen_changed=False,
-            may_retry_unshown=False,
             location=location,
         )
         if result.get("ok") and not result.get("skipped"):
             recompared.append(f"{pair_key}: {result.get('verdict')}")
-        elif result.get("skipped") == "waiting":
-            recompared.append(
-                f"{pair_key}: {result.get('verdict')} (awaiting the next wiki "
-                "comparison pass)"
-            )
         elif result.get("skipped") == "fresh":
             recompared.append(f"{pair_key}: fresh (unexpected — not re-compared)")
         else:
             recompared.append(
                 f"{pair_key}: not yet decided "
                 f"({result.get('reason') or 'Gate 2 unavailable at tier 0'}); "
-                "coordinate written, awaiting the next LLM-backed comparator pass"
+                "coordinate written; an LLM-backed comparator pass that reaches the "
+                "pair decides it"
             )
 
     answer_summary = "; ".join(recompared)

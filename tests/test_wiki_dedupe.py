@@ -2033,9 +2033,10 @@ def test_new_pairs_are_compared_before_changed_ones(
         root,
         client=_billed_client(_COMPATIBLE, input_tokens=1),
         usage=TokenUsage(),
-        max_api_calls=4,
+        max_api_calls=8,
     )
 
+    # A quarter of the calls goes to changed pairs first; the rest to new ones.
     store = _store(root)
     for other in ("a", "b", "c", "d"):
         assert lookup_pair(store, f"page-{other}+page-e") is not None
@@ -2170,3 +2171,320 @@ def test_an_order_checks_spend_stops_the_pair_loop(tmp_path: Path) -> None:
     assert client.messages.create.call_count == 2
     assert stop["reason"] == "spend-ceiling"
     assert stop["pairs_examined"] == 1
+
+
+def _rows(root: Path) -> dict[str, Any]:
+    """The live verdict of every pair."""
+    from athenaeum.verdicts import iter_live_entries
+
+    return {entry.pair: entry for _, entry in iter_live_entries(_store(root))}
+
+
+def _date_rows(root: Path, dates: dict[str, str]) -> None:
+    """Give the named pairs' ledger rows the dates in *dates*, the rest a later one."""
+    for month in (root / "wiki" / "_verdicts").glob("*.jsonl"):
+        rows = [json.loads(line) for line in month.read_text("utf-8").splitlines()]
+        for row in rows:
+            row["at"] = dates.get(row["pair"], "2030-01-01")
+        month.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def _paid(root: Path, pair: str) -> bool:
+    """True once *pair* was compared on the rewritten bodies."""
+    from athenaeum.comparator import page_from_path
+    from athenaeum.content_hashing import content_hash
+
+    body = content_hash(page_from_path(root / "wiki" / "page-a.md").body)
+    return body in _rows(root)[pair].basis.content_hashes
+
+
+def test_the_oldest_verdict_is_compared_again_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 1)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    # Neither the first nor the last pair by name is the oldest.
+    _date_rows(root, {"page-b+page-c": "2020-01-01", "page-a+page-d": "2021-01-01"})
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+
+    _run_pass(root, client=client)
+    assert [pair for pair in _rows(root) if _paid(root, pair)] == ["page-b+page-c"]
+    _run_pass(root, client=client)
+    assert {p for p in _rows(root) if _paid(root, p)} == {"page-b+page-c", "page-a+page-d"}
+
+
+def test_an_older_row_with_a_later_updated_date_goes_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 1)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    _date_rows(root, {"page-a+page-b": "2020-01-01"})
+    page = root / "wiki" / "page-d.md"
+    page.write_text(
+        page.read_text("utf-8").replace("---\n", "---\nupdated: '2030-06-01'\n", 1),
+        encoding="utf-8",
+    )
+
+    _run_pass(root, client=_billed_client(_COMPATIBLE, input_tokens=1))
+
+    assert [p for p in _rows(root) if _paid(root, p)] == ["page-a+page-d"]
+
+
+def test_changed_pairs_get_a_share_when_new_pairs_take_the_whole_budget(
+    tmp_path: Path,
+) -> None:
+    from athenaeum.models import TokenUsage
+
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    for name in ("page-e", "page-f", "page-g", "page-h"):
+        _write_page(root / "wiki", f"{name}.md", body=_BODY_B)
+
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    _run_pass(root, client=client, usage=TokenUsage(), max_api_calls=8)
+
+    # 22 new pairs and 6 changed ones, 8 calls.
+    assert client.messages.create.call_count == 8
+    assert sum(_paid(root, p) for p in _rows(root) if p[-1] in "bcd") == 2
+
+
+def test_changed_pairs_get_a_share_of_the_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time as real_time
+    from types import SimpleNamespace
+
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    for name in ("page-e", "page-f", "page-g", "page-h"):
+        _write_page(root / "wiki", f"{name}.md", body=_BODY_B)
+    clock = [0.0]
+    monkeypatch.setattr(
+        "athenaeum.wiki_dedupe.time",
+        SimpleNamespace(monotonic=lambda: clock[0], time=real_time.time),
+    )
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    answer = client.messages.create.return_value
+
+    def _slow(**kwargs: Any) -> Any:
+        clock[0] += 10.0
+        return answer
+
+    client.messages.create.side_effect = _slow
+
+    _run_pass(root, client=client, deadline=80.0)
+
+    # A quarter of 80 seconds: two calls, before 6 of the 8 go to new pairs.
+    assert client.messages.create.call_count == 8
+    assert sum(_paid(root, p) for p in _rows(root) if p[-1] in "bcd") == 2
+
+
+def _failing_first(root: Path, failures: int) -> MagicMock:
+    """A backend whose first *failures* answers hold no verdict."""
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    good = client.messages.create.return_value
+    bad = MagicMock(content=[MagicMock(text="no json here")], usage=good.usage)
+    calls: list[int] = []
+
+    def _create(**kwargs: Any) -> Any:
+        calls.append(1)
+        return bad if len(calls) <= failures else good
+
+    client.messages.create.side_effect = _create
+    return client
+
+
+def test_pairs_that_keep_failing_go_behind_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 2)
+    monkeypatch.setattr("athenaeum.wiki_dedupe.FAILED_PAIRS_PER_PASS", 1)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    failing = _failing_first(root, failures=1000)
+
+    stop: dict[str, Any] = {}
+    _run_pass(root, client=failing, out_stop=stop)
+    # Both failures still wait.
+    assert stop["pairs_waiting"] == 6
+    assert failing.messages.create.call_count == 2
+    _run_pass(root, client=failing)
+    # Two not yet tried, and one of those that failed.
+    assert failing.messages.create.call_count == 5
+
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    _run_pass(root, client=client)
+
+    untried = [p for p in _rows(root) if _paid(root, p)]
+    assert len(untried) == 3  # the last two never failed, then one that did
+    assert client.messages.create.call_count == 3
+
+
+def test_a_failure_on_earlier_bodies_does_not_hold_a_pair_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.FAILED_PAIRS_PER_PASS", 0)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    _run_pass(root, client=_failing_first(root, failures=1000))
+    for name in ("page-a", "page-b", "page-c", "page-d"):
+        _write_page(root / "wiki", f"{name}.md", body=_BODY_A + " Again.")
+
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    _run_pass(root, client=client)
+
+    assert client.messages.create.call_count == 6
+
+
+def test_the_ledger_is_read_once_a_pass_and_sees_another_appender(
+    tmp_path: Path,
+) -> None:
+    from athenaeum.verdicts import LedgerIndex, lookup_pair
+
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    index = LedgerIndex(_store(root))
+    assert index.lookup("page-a+page-b") == lookup_pair(_store(root), "page-a+page-b")
+    (month,) = (root / "wiki" / "_verdicts").glob("*.jsonl")
+    row = json.loads(month.read_text("utf-8").splitlines()[0])
+
+    with month.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row | {"verdict": "duplicate"}) + "\n")
+        handle.write(json.dumps(row | {"pair": "page-x+page-y"})[:20])  # torn
+    assert index.lookup(row["pair"]).verdict == "duplicate"
+    assert index.lookup("page-x+page-y") is None
+
+    month.write_text(json.dumps(row | {"verdict": "contradiction"}) + "\n", "utf-8")
+    assert index.lookup(row["pair"]).verdict == "contradiction"
+    assert index.lookup("page-c+page-d") is None
+
+
+def test_a_pass_does_not_read_the_ledger_for_every_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+
+    def _whole_ledger(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the pair loop parsed the whole ledger")
+
+    monkeypatch.setattr("athenaeum.comparator.lookup_pair", _whole_ledger)
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    _run_pass(root, client=client)
+
+    assert client.messages.create.call_count == 6
+
+
+def test_reopened_pairs_are_not_counted_as_examined_twice(tmp_path: Path) -> None:
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    stop: dict[str, Any] = {}
+
+    results = _run_pass(
+        root, client=_billed_client(_COMPATIBLE, input_tokens=1), out_stop=stop
+    )
+
+    assert stop["pairs_examined"] == 6
+    assert stop["pairs_remaining"] == 0
+    assert "pairs_waiting" not in stop
+    assert len(results) == 6
+
+
+def test_a_pair_gate_1_now_settles_takes_no_place_in_the_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 0)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    page = root / "wiki" / "page-a.md"
+    page.write_text(
+        page.read_text("utf-8").replace(
+            "---\n", "---\nrefines:\n- page-b\n- page-c\n- page-d\n", 1
+        ),
+        encoding="utf-8",
+    )
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    stop: dict[str, Any] = {}
+
+    _run_pass(root, client=client, out_stop=stop)
+
+    assert client.messages.create.call_count == 0
+    assert stop["pairs_waiting"] == 3
+    rows = _rows(root)
+    for other in ("b", "c", "d"):
+        assert rows[f"page-a+page-{other}"].basis.comparator_version.startswith("v1.gate1")
+
+
+def test_the_spend_ceiling_reads_the_unit_of_the_provider_given(
+    tmp_path: Path,
+) -> None:
+    from athenaeum.models import TokenUsage
+
+    root = _four_identical_pages(tmp_path)
+    client = _billed_client(_COMPATIBLE)
+    stop: dict[str, Any] = {}
+    config = {
+        "librarian": {"wiki_dedupe_min_body_chars": 0},
+        "spend": {"max_tokens_per_run": 10},
+    }
+
+    _run_pass(
+        root,
+        config=config,
+        client=client,
+        usage=TokenUsage(),
+        out_stop=stop,
+        provider="claude-cli",
+    )
+
+    assert stop["reason"] == "spend-ceiling"
+    assert client.messages.create.call_count == 1
+
+
+def test_second_tries_that_keep_failing_leave_room_for_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.RETRY_UNSHOWN_PAIRS_PER_PASS", 2)
+    monkeypatch.setattr("athenaeum.wiki_dedupe.FAILED_PAIRS_PER_PASS", 1)
+    root = _four_coordinated_pages(tmp_path)
+    misquoted = json.dumps(
+        {
+            "content_relation": "conflicting",
+            "claim_a": "claim of A",
+            "claim_b": "claim of B",
+            "why_incompatible": "one denies the other",
+            "conflicting_passages": ["not on a page", "not on a page either"],
+        }
+    )
+    _run_pass(root, client=_billed_client(misquoted, input_tokens=1))
+    stop: dict[str, Any] = {}
+    _run_pass(root, client=_failing_first(root, failures=1000), out_stop=stop)
+    assert stop["pairs_waiting"] == 6
+
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    _run_pass(root, client=client, out_stop=stop)
+
+    # Two never tried, then one of the two that failed.
+    assert client.messages.create.call_count == 3
+    assert stop["pairs_waiting"] == 3
+
+
+def test_second_tries_are_taken_before_changed_pairs(tmp_path: Path) -> None:
+    """The one call there is goes to the second try."""
+    from athenaeum.models import TokenUsage
+    from athenaeum.verdicts import iter_live_entries
+
+    root = _four_coordinated_pages(tmp_path)
+    _run_pass(root, client=_billed_client(_COMPATIBLE, input_tokens=1))
+    month = next((root / "wiki" / "_verdicts").glob("*.jsonl"))
+    rows = [json.loads(line) for line in month.read_text("utf-8").splitlines()]
+    for row in rows:
+        if row["pair"] == "page-c+page-d":
+            row |= {"verdict": "contradiction", "stale": True, "stale_reason": "conflict-misquoted"}
+        else:
+            row["basis"]["content_hashes"] = ["earlier-a", "earlier-b"]
+    month.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    _run_pass(
+        root,
+        client=_billed_client(_COMPATIBLE, input_tokens=1),
+        usage=TokenUsage(),
+        max_api_calls=1,
+    )
+
+    entries = [e for _, e in iter_live_entries(_store(root))]
+    retried = [e for e in entries if e.pair == "page-c+page-d" and not e.stale]
+    print([(e.pair, e.verdict, e.stale, e.stale_reason, e.basis.content_hashes[0][:7]) for e in entries])
+    assert retried

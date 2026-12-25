@@ -205,6 +205,8 @@ from athenaeum.storage import RunLock, read_file
 from athenaeum.verdicts import (
     VERDICT_VALUES,
     Basis,
+    LedgerIndex,
+    append_failed_attempt,
     append_verdict,
     build_verdict_entry,
     lookup_pair,
@@ -1565,10 +1567,46 @@ def _page_hashes_match(entry: Any, page_a: ComparatorPage, page_b: ComparatorPag
     athenaeum#4226 stores a hash of each whole file and matches that way.
     """
     stored = sorted(entry.basis.content_hashes, key=str)
+    if stored == sorted((content_hash(page_a.body), content_hash(page_b.body))):
+        return True
     return any(
-        stored == sorted((content_hash(one), content_hash(two)))
-        for one, two in ((page_a.body, page_b.body), (page_a.text, page_b.text))
+        stored == sorted((one, two))
+        for one in _earlier_text_hashes(page_a.text)
+        for two in _earlier_text_hashes(page_b.text)
     )
+
+
+#: Frontmatter that is added to a page after it was compared, one line a value.
+_ADDED_LATER_KEYS = (
+    "status",
+    "contradictions_detected",
+    "refines",
+    "merge_rejected_with",
+    "memory_class",
+    "last_audited",
+)
+
+
+def _earlier_text_hashes(text: str) -> set[str]:
+    """Hashes of *text* and of *text* before any later-added key was written.
+
+    A match proves the body is the one a full-text row was decided on.
+    """
+    head, fence, body = text.partition("\n---\n")
+    if not fence or not head.startswith("---\n"):
+        return {content_hash(text)}
+    blocks: list[tuple[str, list[str]]] = []
+    for line in head.split("\n")[1:]:
+        if blocks and line.startswith((" ", "\t", "-")):
+            blocks[-1][1].append(line)
+        else:
+            blocks.append((line.partition(":")[0], [line]))
+    present = {key for key, _ in blocks if key in _ADDED_LATER_KEYS}
+    out = {content_hash(text)}
+    for dropped in [{key} for key in present] + [present]:
+        kept = [line for key, lines in blocks if key not in dropped for line in lines]
+        out.add(content_hash("\n".join(["---", *kept]) + fence + body))
+    return out
 
 
 def _distinct_needs_reopening(
@@ -1617,6 +1655,65 @@ def _last_try_was(entry: Any, reason: str, page_a: ComparatorPage, page_b: Compa
         and entry.stale_reason == reason
         and _page_hashes_match(entry, page_a, page_b)
     )
+
+
+def _gate1_settles(
+    registry: DimensionRegistry,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    subject_ratified: bool,
+) -> bool:
+    """True when :func:`compare_pages` would decide the pair with no model call."""
+    rels = gate1_separator_relations(
+        registry, page_a.meta, page_b.meta, subject_ratified=subject_ratified
+    )
+    return Relation.DISJOINT in rels.values() or bool(
+        declared_relationship(
+            _declared_relationship_facts(page_a), _declared_relationship_facts(page_b)
+        )
+    )
+
+
+def pending_comparison(
+    previous: Any,
+    page_a: ComparatorPage,
+    page_b: ComparatorPage,
+    *,
+    registry: DimensionRegistry = DEFAULT_REGISTRY,
+    subject_ratified: bool = False,
+) -> str:
+    """Why a decided pair is owed a model call, or ``""`` when it is not.
+
+    ``"changed"``: a ``distinct`` verdict whose pages have since changed.
+    ``"retry"``: the second try of a conflict the first one did not show.
+    """
+    if previous is None or is_pii_flagged(page_a.meta) or is_pii_flagged(page_b.meta):
+        return ""
+    if not previous.stale:
+        if _is_legacy_prose_scope_verdict(previous):
+            return ""
+        need = _distinct_needs_reopening(previous, page_a, page_b, registry, subject_ratified)
+        return "changed" if need == "paid" else ""
+    if _last_try_was(previous, _CLAIMS_NOT_STATED, page_a, page_b) or not any(
+        _last_try_was(previous, reason, page_a, page_b)
+        for reason in (_MISQUOTED, CONFLICT_UNSUBSTANTIATED)
+    ):
+        return ""
+    return "" if _gate1_settles(registry, page_a, page_b, subject_ratified) else "retry"
+
+
+def backlog_rank(previous: Any, page_a: ComparatorPage, page_b: ComparatorPage) -> int:
+    """``0`` when a body is known or dated to have changed, ``1`` otherwise.
+
+    A row holding one side's body hash was written from bodies, so the other
+    side's body moved. A full-text row cannot say, so a page's ``updated`` date
+    after the verdict stands in for it.
+    """
+    stored = set(previous.basis.content_hashes)
+    if stored & {content_hash(page_a.body), content_hash(page_b.body)}:
+        return 0
+    updated = max(str(page.meta.get("updated") or "")[:10] for page in (page_a, page_b))
+    return 0 if updated > str(previous.at) else 1
 
 
 def ledger_outcome(
@@ -1702,6 +1799,7 @@ def record_comparison(
     reopen_declared_rejection: bool = False,
     may_reopen_changed: bool = True,
     may_retry_unshown: bool = True,
+    index: LedgerIndex | None = None,
     location: str | None = None,
 ) -> dict[str, Any]:
     """Compare *page_a*/*page_b*, memoized via the ledger, and append the
@@ -1758,7 +1856,11 @@ def record_comparison(
     therefore without a second, redundant Gate 2 call).
     """
     pair_key = make_pair_key(page_a.id, page_b.id)
-    previous = lookup_pair(store, pair_key, location=location)
+    previous = (
+        index.lookup(pair_key)
+        if index is not None
+        else lookup_pair(store, pair_key, location=location)
+    )
     reopened: str | None = None
     if previous is not None and not previous.stale:
         # Issue athenaeum#2080: a legacy scope-separated ``distinct`` is not a
@@ -1816,7 +1918,12 @@ def record_comparison(
             "outcome": None,
         }
 
-    if _last_try_was(previous, _CLAIMS_NOT_STATED, page_a, page_b):
+    # A pair Gate 1 or a declaration now settles costs no call, so neither
+    # return below may hold it back.
+    free = bool(previous is not None and previous.stale) and _gate1_settles(
+        registry, page_a, page_b, subject_ratified
+    )
+    if not free and _last_try_was(previous, _CLAIMS_NOT_STATED, page_a, page_b):
         # Asked twice about these pages already: not again until one changes.
         return {
             "ok": False,
@@ -1835,7 +1942,13 @@ def record_comparison(
         ),
         None,
     )
-    if first_try and previous is not None and previous.stale and not may_retry_unshown:
+    if (
+        first_try
+        and not free
+        and previous is not None
+        and previous.stale
+        and not may_retry_unshown
+    ):
         return {
             "ok": True,
             "pair": pair_key,
@@ -1857,6 +1970,14 @@ def record_comparison(
         subject_ratified=subject_ratified,
     )
     if outcome.verdict is None:
+        if previous is not None and client is not None:
+            append_failed_attempt(
+                store,
+                pair_key,
+                [content_hash(page_a.body), content_hash(page_b.body)],
+                lock=lock,
+                location=location,
+            )
         return {
             "ok": False,
             "pair": pair_key,
@@ -1915,6 +2036,7 @@ __all__ = [
     "CompareOutcome",
     "ContentRelation",
     "ContentRelationResult",
+    "backlog_rank",
     "begin_content_relation_unavailable_tracking",
     "compare_pages",
     "content_relation",
@@ -1923,5 +2045,6 @@ __all__ = [
     "ledger_outcome",
     "page_from_path",
     "page_from_text",
+    "pending_comparison",
     "record_comparison",
 ]

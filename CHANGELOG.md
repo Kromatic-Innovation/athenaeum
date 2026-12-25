@@ -249,11 +249,19 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   `librarian-run-degraded reason=spend-ceiling phase=wiki-dedup`, and leaves the
   remaining pairs for a later run.
 - An engine-made `distinct` verdict is compared again once a page body changes
-  (athenaeum#4226). The wiki dedup pass takes these up after its other pairs, at
-  most 50 to a pass, and second tries of conflicts the model did not show at most
-  10 to a pass. The run summary counts the rest as `pairs_waiting`, and pairs set
-  aside for want of stated claims as `pairs_set_aside`. A row written by an
-  earlier version whose pages have since had any edit is compared once more.
+  (athenaeum#4226). The wiki dedup pass takes at most 50 such pairs, and 10
+  second tries of conflicts the model did not show, when it reaches them: a
+  quarter of each, and of the pass's call and time limits, goes to them before
+  other pairs, the rest after. Pairs whose bodies are known or dated to have
+  changed go first. A comparison that gives no verdict is recorded in
+  `_verdicts/_failed_attempts.log`, and such pairs go behind the rest, at most 5
+  to a pass. The run summary reports the backlog as `pairs_waiting` and pairs
+  set aside for want of stated claims as `pairs_set_aside`. A row written by an
+  earlier version cannot always show that a body is unchanged, so on an existing
+  ledger the backlog can be large: at 50 a pass, 5,000 waiting pairs take 100
+  passes.
+- The wiki dedup pass and `recompare --apply` read the verdict ledger once and
+  then only what was added to it, not once for every pair.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date

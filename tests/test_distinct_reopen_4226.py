@@ -21,6 +21,7 @@ from athenaeum.verdicts import (
     Basis,
     build_verdict_entry,
     lookup_pair,
+    read_failed_attempts,
     select_stale_for_changed_page,
 )
 from tests.conflict_fakes import conflict_client
@@ -41,7 +42,8 @@ _UNSTATED = _CONFLICTING | {
 }
 
 
-def _page(name: str, body: str, extra: str = "", coords: str = _COORDS) -> ComparatorPage:
+def _page(name: str, body: str, extra: str = "", coords: str | None = None) -> ComparatorPage:
+    coords = _COORDS if coords is None else coords
     return page_from_text(name, f"---\nname: {name}\ntype: concept\n{coords}{extra}---\n\n{body}\n")
 
 
@@ -269,3 +271,108 @@ def test_a_second_try_that_may_not_run_waits_without_a_call(tmp_path: Path) -> N
     assert waiting["skipped"] == "waiting"
     assert waiting["waiting_for"] == "retry"
     assert client.messages.create.call_count == 1
+
+
+def _set_aside(root: Path, a: ComparatorPage, b: ComparatorPage) -> None:
+    """Leave the pair as one neither try stated claims for."""
+    client = _answers(_UNSTATED, _UNSTATED)
+    _record(root, a, b, client)
+    _record(root, a, b, client)
+
+
+def _awaiting_a_second_try(root: Path, a: ComparatorPage, b: ComparatorPage) -> None:
+    _record(root, a, b, _answers(_MISQUOTED_ANSWER))
+
+
+_EARLIER = (
+    "subject: backups\nclaimed_scope: engineering\n"
+    "valid_from: '2020-01-01'\nvalid_until: '2021-01-01'\n"
+)
+
+
+@pytest.mark.parametrize("state", [_set_aside, _awaiting_a_second_try])
+@pytest.mark.parametrize(
+    "change, ratified",
+    [
+        ({"coords": _EARLIER}, False),
+        ({"extra": _REFINES}, False),
+        ({"coords": _OTHER_SUBJECT}, True),
+    ],
+    ids=["disjoint-dates", "refines", "answered-coordinate"],
+)
+def test_a_pair_gate_1_can_now_settle_is_not_held_back(
+    tmp_path: Path, state: Any, change: dict, ratified: bool
+) -> None:
+    b = _page("page-b", _B)
+    state(tmp_path, _page("page-a", _A), b)
+    # The change is to the frontmatter only, so the bodies are those tried.
+    a = _page("page-a", _A, **change)
+
+    client = _client(_CONFLICTING)
+    again = _record(
+        tmp_path,
+        a,
+        b,
+        client,
+        may_retry_unshown=False,
+        may_reopen_changed=False,
+        subject_ratified=ratified,
+    )
+
+    assert again["skipped"] is None
+    assert again["verdict"] == "distinct"
+    assert client.messages.create.call_count == 0
+    assert _entry(tmp_path).stale is False
+
+
+@pytest.mark.parametrize("may_retry", [True, False])
+def test_a_failed_comparison_of_a_decided_pair_is_recorded(
+    tmp_path: Path, may_retry: bool
+) -> None:
+    a = _page("page-a", _A)
+    _record(tmp_path, a, _page("page-b", _B), _client(_COMPATIBLE))
+    client = _client(_CONFLICTING)
+    client.messages.create.side_effect = None
+    client.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(text="no verdict")]
+    )
+    b = _page("page-b", _B_REWRITTEN)
+
+    failed = _record(tmp_path, a, b, client)
+
+    assert failed["ok"] is False
+    ((pair, (_, hashes)),) = read_failed_attempts(facade_for(tmp_path)).items()
+    assert pair == "page-a+page-b"
+    assert hashes == sorted((content_hash(a.body), content_hash(b.body)))
+    # The verdict itself is untouched.
+    assert _entry(tmp_path).verdict == "distinct"
+    assert _entry(tmp_path).stale is False
+
+
+def test_no_failure_is_recorded_without_a_backend(tmp_path: Path) -> None:
+    a = _page("page-a", _A)
+    _record(tmp_path, a, _page("page-b", _B), _client(_COMPATIBLE))
+
+    _record(tmp_path, a, _page("page-b", _B_REWRITTEN), None)
+
+    assert read_failed_attempts(facade_for(tmp_path)) == {}
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "status: contested\ncontradictions_detected: true\n",
+        "merge_rejected_with:\n  - elsewhere\n",
+        "memory_class: fact\n",
+    ],
+)
+def test_an_older_row_stays_fresh_when_only_added_keys_differ(
+    tmp_path: Path, extra: str
+) -> None:
+    a, b = _page("page-a", _A), _page("page-b", _B)
+    _record(tmp_path, a, b, _client(_COMPATIBLE))
+    _store_full_text_hashes(tmp_path, a, b)
+
+    client = _client(_CONFLICTING)
+    assert _record(tmp_path, a, _page("page-b", _B, extra), client)["skipped"] == "fresh"
+    assert client.messages.create.call_count == 0
