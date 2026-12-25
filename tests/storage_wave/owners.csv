@@ -454,6 +454,7 @@ wb16-search-index,tests/test_index_rebuild_marker.py
 wb16-search-index,tests/test_index_separable_by_surface.py
 wb16-search-index,tests/test_indexed_surfaces.py
 wb14-intake,tests/test_inferred_provenance_stamping.py
+wb03-pii-attribution,tests/test_ingest_answers_pass_4184.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
 wa1-config,tests/test_init.py
 wa1-config,tests/test_init_destination_and_hooks_notice.py
