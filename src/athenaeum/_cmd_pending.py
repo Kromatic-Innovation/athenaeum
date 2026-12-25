@@ -440,7 +440,8 @@ def _resolve_fold_question(
                 display_name=display_name,
                 sources=sources,
                 rationale=(
-                    f'Fold question {pq.id} (athenaeum#2518): operator answered '
+                    f'Fold question {pq.id} (athenaeum#2518): '
+                    f'{"agent:" + pq.answered_by_agent if pq.answered_by_agent else "operator"} answered '
                     f'"{answer_token}" via ingest-answers.'
                 ),
                 # The canonical page's current text, verbatim — a fold's value
@@ -462,7 +463,10 @@ def _resolve_fold_question(
             merges_path,
             merge_id,
             decision,
-            note=f"{decision} via fold question {pq.id} (athenaeum#2518)",
+            note=(
+                f"{decision} via fold question {pq.id} (athenaeum#2518)"
+                + (f", by agent:{pq.answered_by_agent}" if pq.answered_by_agent else "")
+            ),
             store=res.store,
             location=res.location,
             # Issue athenaeum#2546 review finding: consistent with every

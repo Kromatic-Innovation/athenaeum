@@ -507,6 +507,21 @@ class DecisionAnswer:
         return self.channel.get("host", "")
 
 
+def _agent_of(answer: DecisionAnswer) -> str:
+    """The id of the agent that answered, or ``""`` (athenaeum#4194)."""
+    if answer.answerer_kind != ANSWERER_AGENT:
+        return ""
+    return answer.answerer.get("id", "")
+
+
+def _batch_decided_by(answer: DecisionAnswer) -> str:
+    """``decided_by`` for a coordinate answer's verdict (athenaeum#4194)."""
+    from athenaeum.comparator import DECIDED_BY
+
+    agent = _agent_of(answer)
+    return f"agent:{agent}" if agent else DECIDED_BY
+
+
 def _decided_by(answer: DecisionAnswer, fallback: str) -> str:
     """The ``decided_by`` stamp for an applied answer.
 
@@ -1560,7 +1575,9 @@ def _apply_question_answer(
     if matched_pq is not None and matched_pq.conflict_type == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
         return _apply_short_name_escalated_answer(pending_path, matched_pq, answer, store=store)
 
-    result = resolve_by_id(pending_path, answer.decision_id, answer.verdict)
+    result = resolve_by_id(
+        pending_path, answer.decision_id, answer.verdict, agent=_agent_of(answer)
+    )
     if result["ok"]:
         return DecisionAnswerOutcome(
             path=answer.path,
@@ -1664,7 +1681,9 @@ def _apply_short_name_escalated_answer(
         dismissal = "dismissed (out of scope); no page attached"
         if answer.note.strip():
             dismissal += f": {answer.note.strip()}"
-        result = resolve_by_id(pending_path, answer.decision_id, dismissal)
+        result = resolve_by_id(
+            pending_path, answer.decision_id, dismissal, agent=_agent_of(answer)
+        )
         return DecisionAnswerOutcome(
             path=answer.path,
             decision_id=answer.decision_id,
@@ -1722,7 +1741,7 @@ def _apply_short_name_escalated_answer(
     note = f"attached to page uid={target_uid}"
     if new_name:
         note += f"; page renamed to {new_name!r}"
-    result = resolve_by_id(pending_path, answer.decision_id, note)
+    result = resolve_by_id(pending_path, answer.decision_id, note, agent=_agent_of(answer))
     if result["ok"]:
         return DecisionAnswerOutcome(
             path=answer.path,
@@ -3461,7 +3480,9 @@ def _apply_coordinate_answer(
         dismissal = "dismissed (out of scope); no coordinate written"
         if answer.note.strip():
             dismissal += f": {answer.note.strip()}"
-        dismissed = resolve_by_id(pending_path, answer.decision_id, dismissal)
+        dismissed = resolve_by_id(
+            pending_path, answer.decision_id, dismissal, agent=_agent_of(answer)
+        )
         if not dismissed.get("ok"):
             return _refuse(
                 dismissed.get("error_code") or "resolve_failed",
@@ -3622,7 +3643,12 @@ def _apply_coordinate_answer(
                 ),
                 registry=registry,
                 lock=lock,
-                authority_basis=f"human-batch:{answer.decision_id}",
+                authority_basis=(
+                    f"agent-batch:{answer.decision_id}"
+                    if _agent_of(answer)
+                    else f"human-batch:{answer.decision_id}"
+                ),
+                decided_by=_batch_decided_by(answer),
                 coord_origins={
                     dim_name: answer.decision_id
                     for dim_name in dims_for_pair
@@ -3666,7 +3692,12 @@ def _apply_coordinate_answer(
             client=None,
             config=config,
             lock=lock,
-            authority_basis=f"human-batch:{answer.decision_id}",
+            authority_basis=(
+                    f"agent-batch:{answer.decision_id}"
+                    if _agent_of(answer)
+                    else f"human-batch:{answer.decision_id}"
+                ),
+                decided_by=_batch_decided_by(answer),
             coord_origins=pair_coord_origins,
             # Issue athenaeum#1993: Gate 1's ``subject`` (IDENTITY-kind)
             # comparator refuses to separate on anything but ratified

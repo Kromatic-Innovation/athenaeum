@@ -21,7 +21,7 @@ Two pieces:
 - The JSONL cache helpers (:func:`record_resolution`,
   :func:`load_resolved_records`) over ``raw/_resolved_contradictions.jsonl``.
   One JSON object per line, appended on every resolution (human OR auto).
-  The ``resolved_by`` field ("human" | "auto") is load-bearing for sibling
+  The ``resolved_by`` field ("human" | "agent" | "auto") is load-bearing for sibling
   athenaeum#199 (only human verdicts auto-apply there) — record it accurately.
 
 The module deliberately has NO heavy imports so both the escalation path
@@ -150,7 +150,8 @@ def record_resolution(
 
     Best-effort: a write failure is logged and swallowed — recording the
     fingerprint must never block the human-answer or auto-apply path. The
-    ``resolved_by`` value MUST be ``"human"`` or ``"auto"``
+    ``resolved_by`` value MUST be ``"human"``, ``"agent"`` (athenaeum#4194; read
+    as not human) or ``"auto"``
     (load-bearing for sibling athenaeum#199). A record an older release wrote as
     ``"human-unverified"`` is read as it always was: not ``"human"``, so not
     auto-applied.

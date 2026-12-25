@@ -292,6 +292,8 @@ def render_conflicting_claims_field(text: str) -> str:
 # :func:`_rewrite_block_as_answered` on every answered block (question AND
 # confirmation), not just confirmation blocks, unlike ``**Raised at**:``.
 _ANSWERED_AT_PREFIX = "**Answered at**:"
+_ANSWERED_BY_PREFIX = "**Answered by**:"
+_PAGES_AS_ASKED_PREFIX = "**Pages as asked**:"
 
 # Issue athenaeum#1290: a "confirmation" decision — an agent narrowed scope
 # mid-build and needs a durable, non-blocking place to flag "implemented X
@@ -370,6 +372,12 @@ class PendingQuestion:
     # moment the checkbox is flipped. "" means unanswered, or an answered
     # block that predates this field.
     answered_at: str = ""
+    # Issue athenaeum#4194: the id of the AGENT that answered, off the
+    # ``**Answered by**: agent:<id>`` line; "" for any other answer.
+    answered_by_agent: str = ""
+    # Issue athenaeum#4194: ``<page id>=<hash>`` of both pages of a comparator
+    # direction question as asked; "" on a block that predates it.
+    pages_as_asked: str = ""
     # Issue athenaeum#1290: ``"question"`` (the default, including every
     # pre-athenaeum#1290 block, which lacks a ``**Decision kind**:`` line) or
     # ``"confirmation"`` for an agent-raised "implemented X without Y,
@@ -737,6 +745,8 @@ def _parse_block(
     fingerprint = ""
     raised_by = ""
     answered_at = ""
+    answered_by_agent = ""
+    pages_as_asked = ""
     # Issue athenaeum#1290: confirmation-only metadata, keyed by
     # PendingQuestion attribute name — see `_CONFIRMATION_FIELD_PREFIXES`.
     # Absent (empty dict) on every ordinary question block.
@@ -839,6 +849,18 @@ def _parse_block(
             # read (see `_make_id`'s stability contract).
             in_description = False
             id_salt = stripped.removeprefix(_ID_SALT_PREFIX).strip()
+            continue
+        if stripped.startswith(_ANSWERED_BY_PREFIX):
+            # athenaeum#4194: metadata; only an agent is ever named, and the
+            # last such line wins (the engine writes its own after the answer).
+            in_description = False
+            who = stripped.removeprefix(_ANSWERED_BY_PREFIX).strip()
+            if who.startswith("agent:"):
+                answered_by_agent = who.removeprefix("agent:")
+            continue
+        if stripped.startswith(_PAGES_AS_ASKED_PREFIX):
+            in_description = False
+            pages_as_asked = stripped.removeprefix(_PAGES_AS_ASKED_PREFIX).strip()
             continue
         if stripped.startswith("**Conflict type**:"):
             in_description = False
@@ -949,6 +971,8 @@ def _parse_block(
         also_affects=also_affects,
         raised_by=raised_by,
         answered_at=answered_at,
+        answered_by_agent=answered_by_agent,
+        pages_as_asked=pages_as_asked,
         decision_kind=confirmation_fields.get("decision_kind", "question"),
         raiser=confirmation_fields.get("raiser", ""),
         repo=confirmation_fields.get("repo", ""),
@@ -1033,7 +1057,8 @@ def _render_answer_raw_file(
         f"entity: {pq.entity}\n"
         f"resolved_at: {resolved_at}\n"
         f"question: {pq.question}\n"
-        "---\n\n"
+        + (f"answered_by: agent:{pq.answered_by_agent}\n" if pq.answered_by_agent else "")
+        + "---\n\n"
         f"{body}\n"
     )
 
@@ -1663,7 +1688,11 @@ def _writeback_source(
             proposal = ResolutionProposal(
                 recommended_winner="neither",
                 action=verdict,  # type: ignore[arg-type]
-                rationale="human-ratified via pending-question answer",
+                rationale=(
+                    f"answered by agent:{pq.answered_by_agent} via pending question"
+                    if pq.answered_by_agent
+                    else "human-ratified via pending-question answer"
+                ),
                 confidence=1.0,
             )
             result = enact_resolution(proposal, member_paths)
@@ -2191,6 +2220,11 @@ def _apply_one_field_correction(
     # operator IS the highest-precedence source, so there is nothing left
     # to arbitrate.
     ratified_source = f"user:pending-question:{pq.id}"
+    if pq.answered_by_agent:
+        # athenaeum#4194: ratified the same way, attributed to the agent.
+        ratified_source = (
+            f"agent-observed:pending-question:{pq.id}:agent:{pq.answered_by_agent}"
+        )
     raw_record = {
         "record": "correction",
         "target": parsed.target,
@@ -3103,7 +3137,8 @@ def ingest_answers(
                 root_store,
                 fingerprint=pq.fingerprint,
                 verdict=verdict or "human-answered",
-                resolved_by="human",
+                # athenaeum#4194: an agent's answer is never a human verdict.
+                resolved_by="agent" if pq.answered_by_agent else "human",
                 source_verdict_id=pq.id,
                 resolved_at=iso_ts,
                 side_a_norm=side_a_norm,
@@ -3643,9 +3678,17 @@ def raise_pending_question(
 
 
 def resolve_by_id(
-    pending_path: Path, question_id: str, answer: str, *, answered_at: str | None = None
+    pending_path: Path,
+    question_id: str,
+    answer: str,
+    *,
+    answered_at: str | None = None,
+    agent: str = "",
 ) -> dict:
     """Locate a block by id, flip ``[ ]`` -> ``[x]``, append the answer body.
+
+    *agent* is the id of the agent answering, when one is (athenaeum#4194);
+    the block then records it.
 
     Does NOT archive — archival happens on the next ``ingest_answers`` run
     so the write path stays small.
@@ -3709,7 +3752,9 @@ def resolve_by_id(
                     "resolved_block": None,
                 }
 
-            updated = _rewrite_block_as_answered(pq.raw_block, answer, answered_at=answered_at)
+            updated = _rewrite_block_as_answered(
+                pq.raw_block, answer, answered_at=answered_at, agent=agent
+            )
             new_block_text = updated
             rewritten_blocks.append(updated)
 
@@ -3739,7 +3784,7 @@ def resolve_by_id(
 
 
 def _rewrite_block_as_answered(
-    block_text: str, answer: str, *, answered_at: str | None = None
+    block_text: str, answer: str, *, answered_at: str | None = None, agent: str = ""
 ) -> str:
     """Flip the checkbox on ``block_text`` and insert ``answer`` beneath it.
 
@@ -3764,6 +3809,9 @@ def _rewrite_block_as_answered(
                 new_lines.append(answer_line)
             new_lines.append("")
             new_lines.append(f"{_ANSWERED_AT_PREFIX} {stamp}")
+            if agent:
+                # One line, whatever the id holds.
+                new_lines.append(f"{_ANSWERED_BY_PREFIX} agent:{' '.join(agent.split())}")
             answer_inserted = True
             continue
         new_lines.append(line)

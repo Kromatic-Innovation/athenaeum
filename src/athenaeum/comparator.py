@@ -295,6 +295,10 @@ DECIDED_BY = "comparator"
 #: every ``v1.gate*`` branch, so a comparator change never re-opens a human ruling;
 #: a change to either page does (:func:`_is_outdated_human_ruling`).
 HUMAN_RULING_VERSION = "human"
+#: The same for a verdict an agent ruled (athenaeum#4194): it lapses like a
+#: human ruling, and is never recorded as one.
+AGENT_RULING_VERSION = "agent"
+_RULING_VERSIONS = (HUMAN_RULING_VERSION, AGENT_RULING_VERSION)
 
 
 # ---------------------------------------------------------------------------
@@ -1248,7 +1252,8 @@ _ENGINE_EDITED_KEYS = frozenset(
 )
 
 
-def _ruling_hash(page: ComparatorPage) -> str:
+def ruling_hash(page: ComparatorPage) -> str:
+    """Hash of *page* as a ruling judges it: without the keys the engine edits."""
     meta, body = parse_frontmatter(page.text)
     kept = {k: v for k, v in (meta or {}).items() if k not in _ENGINE_EDITED_KEYS}
     return content_hash(render_frontmatter(kept) + body)
@@ -1258,9 +1263,9 @@ def _is_outdated_human_ruling(entry: Any, page_a: ComparatorPage, page_b: Compar
     """True for an operator's ruling on a pair one of whose pages has since changed."""
     return bool(
         entry is not None
-        and entry.basis.comparator_version == HUMAN_RULING_VERSION
+        and entry.basis.comparator_version in _RULING_VERSIONS
         and sorted(entry.basis.content_hashes, key=str)
-        != sorted((_ruling_hash(page_a), _ruling_hash(page_b)), key=str)
+        != sorted((ruling_hash(page_a), ruling_hash(page_b)), key=str)
     )
 
 
@@ -1288,9 +1293,9 @@ def ledger_outcome(
     entry for a pair wins (:func:`athenaeum.verdicts.lookup_pair`).
     """
     assert outcome.verdict is not None
-    ruled = outcome.comparator_version == HUMAN_RULING_VERSION
+    ruled = outcome.comparator_version in _RULING_VERSIONS
     hashes: list[str | None] = [
-        _ruling_hash(page) if ruled else content_hash(page.text) for page in (page_a, page_b)
+        ruling_hash(page) if ruled else content_hash(page.text) for page in (page_a, page_b)
     ]
     basis = Basis(
         content_hashes=hashes,
@@ -1331,6 +1336,7 @@ def record_comparison(
     tree_epoch: int | None = None,
     coord_origins: dict[str, str] | None = None,
     reopen_declared_rejection: bool = False,
+    decided_by: str = DECIDED_BY,
     location: str | None = None,
 ) -> dict[str, Any]:
     """Compare *page_a*/*page_b*, memoized via the ledger, and append the
@@ -1454,6 +1460,7 @@ def record_comparison(
         registry_epoch=registry_epoch,
         tree_epoch=tree_epoch,
         coord_origins=coord_origins,
+        decided_by=decided_by,
         location=location,
     )
     return {

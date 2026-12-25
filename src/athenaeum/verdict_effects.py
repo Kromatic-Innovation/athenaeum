@@ -163,6 +163,7 @@ from athenaeum.comparator import (
     VERDICT_UNDERDETERMINED,
     ComparatorPage,
     CompareOutcome,
+    ruling_hash,
 )
 from athenaeum.config import (
     resolve_auto_supersession_enabled,
@@ -375,6 +376,7 @@ def _queue(
     description: str,
     decision_kind: str = "question",
     location: str | None = None,
+    pages: tuple[ComparatorPage, ComparatorPage] | None = None,
 ) -> None:
     """Append one framed item to ``<wiki_root>/_pending_questions.md``.
 
@@ -397,6 +399,8 @@ def _queue(
         conflict_type=conflict_type,
         description=description,
         decision_kind=decision_kind,
+        # athenaeum#4194: an answer that writes to a page is bound to these.
+        pages_as_asked=" ".join(f"{p.id}={ruling_hash(p)}" for p in pages or ()),
     )
     # athenaeum#4158: none of these refs names a file, so an answer is only applied
     # when an applier knows the shape. Refuse any other here, not after the
@@ -805,6 +809,7 @@ def _apply_specialization(
             entity_name=f'"{title_a}" / "{title_b}"',
             conflict_type=outcome.conflict_type or "ambiguous",
             raw_ref=f"comparator:{pair_key}",
+            pages=(page_a, page_b),
             description=(
                 "Which side is the more specific claim? The comparator found "
                 f"strict containment on {outcome.separator} but could not "
@@ -834,6 +839,7 @@ def _apply_specialization(
             entity_name=f'"{title_a}" / "{title_b}"',
             conflict_type=outcome.conflict_type or "ambiguous",
             raw_ref=f"comparator:{pair_key}",
+            pages=(page_a, page_b),
             description=(
                 f"Side {outcome.specific_side} is the more specific claim "
                 f"(general: {general_id}) but its file path was not "

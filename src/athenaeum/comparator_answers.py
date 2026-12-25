@@ -21,13 +21,14 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, _answer_body, parse_pending_questions
 from athenaeum.comparator import (
+    AGENT_RULING_VERSION,
     COEXIST_SEPARATOR,
     HUMAN_RULING_VERSION,
     VERDICT_CONTRADICTION,
@@ -38,6 +39,7 @@ from athenaeum.comparator import (
     ledger_outcome,
     page_from_path,
     passages_located,
+    ruling_hash,
 )
 from athenaeum.models import is_retired, is_tombstone
 from athenaeum.pii import is_pii_flagged
@@ -76,6 +78,8 @@ _DIRECTION_RE = re.compile(
     r"| refines (?:side )?([ab]))?[.!]?$"
 )
 _CONFIRM_RE = re.compile(r"^(?:ratify|approve|yes|done|added)[.!]?$")
+# The tag triage appended to a free-text verdict (athenaeum#1995).
+_AGENT_TAG_RE = re.compile(r"\s*\(decided_by: agent:(?P<agent>[^)\n]+)\)\s*$")
 _ONE_LINE_REASON = "answer on one line only; a second line may qualify or withdraw the first"
 
 
@@ -123,7 +127,35 @@ def _passages(description: str) -> list[str]:
     return items
 
 
-def _guard(description: str, sides: list[_Side]) -> str:
+def _is_direction_write(description: str) -> bool:
+    """Whether *description* asks a question whose answer writes ``refines:``."""
+    return (
+        "Which side is the more specific claim?" in description
+        or _NAMED_SPECIFIC_RE.search(description) is not None
+    )
+
+
+def _state_guard(pq: PendingQuestion, sides: list[_Side]) -> str:
+    """Why a direction answer no longer holds for these pages, or ``""``."""
+    if not _is_direction_write(pq.description):
+        return ""
+    live = [side for side in sides if side.page is not None]
+    now = {side.page_id: ruling_hash(side.page) for side in live if side.page is not None}
+    asked = dict(part.partition("=")[::2] for part in pq.pages_as_asked.split())
+    if not asked:
+        line = " ".join(f"{page_id}={value}" for page_id, value in sorted(now.items()))
+        return (
+            "raised before the pages' state was recorded, so a change since then "
+            "cannot be ruled out; if both pages still read as you judged them, add "
+            f"the line `**Pages as asked**: {line}` above this question's "
+            '"**Conflict type**" line'
+        )
+    if any(asked.get(page_id) != value for page_id, value in now.items()):
+        return "page changed since the question was raised"
+    return ""
+
+
+def _guard(pq: PendingQuestion, sides: list[_Side]) -> str:
     """Why a ruling must not touch these two live pages, or ``""``."""
     pages = [side.page for side in sides]
     assert pages[0] is not None and pages[1] is not None
@@ -132,10 +164,10 @@ def _guard(description: str, sides: list[_Side]) -> str:
     if any(is_pii_flagged(page.meta) for page in pages if page is not None):
         return "erasure-class (pii-flagged) page: nothing is written to the in-git ledgers"
     # The answer was given about the passages shown, so both must still be there.
-    passages = _passages(description)
+    passages = _passages(pq.description)
     if passages and not passages_located(passages, pages[0].body, pages[1].body):
         return "page changed since the question was raised"
-    return ""
+    return _state_guard(pq, sides)
 
 
 def _clear_contested(pq: PendingQuestion, sides: list[_Side], pending_path: Path) -> None:
@@ -177,15 +209,16 @@ def _record(
 ) -> None:
     """Ledger the ruling against the pages as they read AFTER the edits."""
     pages = [page_from_path(s.path) for s in sides if s.path is not None]
-    outcome.comparator_version = HUMAN_RULING_VERSION
+    agent = pq.answered_by_agent
+    outcome.comparator_version = AGENT_RULING_VERSION if agent else HUMAN_RULING_VERSION
     ledger_outcome(
         store,
         pages[0],
         pages[1],
         outcome,
         lock=lock,
-        authority_basis=f"human:{pq.id}",
-        decided_by=f"human:{pq.id}",
+        authority_basis=f"agent-answer:{pq.id}" if agent else f"human:{pq.id}",
+        decided_by=f"agent:{agent}" if agent else f"human:{pq.id}",
         location=location,
     )
 
@@ -227,6 +260,9 @@ def _apply(
     sides = _find_sides(pending_path, ids)
     missing = [s.page_id for s in sides if s.path is None]
     body = _answer_body(pq)
+    if tag := _AGENT_TAG_RE.search(body):
+        body = body[: tag.start()]
+        pq = replace(pq, answered_by_agent=pq.answered_by_agent or tag.group("agent").strip())
     answer = _first_line(body)
     # A second line may take the first one back, so it blocks any write.
     one_line = len([line for line in body.splitlines() if line.strip()]) == 1
@@ -247,7 +283,7 @@ def _apply(
             return "applied", f"no conflict; {', '.join(missing)} is gone, so nothing to record"
         if not one_line:
             return "held", _ONE_LINE_REASON
-        if reason := _guard(pq.description, sides):
+        if reason := _guard(pq, sides):
             return "held", reason
         _clear_contested(pq, sides, pending_path)
         _record(
@@ -285,7 +321,7 @@ def _apply(
         return "held", _ONE_LINE_REASON
     if missing:
         return "held", f"page {', '.join(missing)} no longer exists"
-    if reason := _guard(pq.description, sides):
+    if reason := _guard(pq, sides):
         return "held", reason
 
     if specific is not None:
@@ -315,7 +351,11 @@ def _apply(
         located_passages=passages,
         conditions={},
         blocked_by=[],
-        reason=f"operator answer to question {pq.id}",
+        reason=(
+            f"agent:{pq.answered_by_agent} answer to question {pq.id}"
+            if pq.answered_by_agent
+            else f"operator answer to question {pq.id}"
+        ),
     )
     page_a, page_b = sides[0].page, sides[1].page
     assert page_a is not None and page_b is not None

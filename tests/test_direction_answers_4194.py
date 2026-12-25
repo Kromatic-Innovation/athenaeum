@@ -1,0 +1,293 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Direction answers are bound to the pages asked about, and an agent's answer
+is recorded as the agent's (athenaeum#4194)."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from athenaeum import storage
+from athenaeum.answers import parse_pending_questions
+from athenaeum.comparator import CompareOutcome
+from athenaeum.decision_answers import apply_decision_answers, write_decision_answer
+from athenaeum.storage import RunLock
+from athenaeum.triage import _verdict_text_for_submission
+from athenaeum.verdict_effects import queue_coordinate_batch
+from tests.test_comparator_question_answers import (
+    _answer,
+    _archive,
+    _direction,
+    _ingest,
+    _meta,
+    _pending,
+    _principled,
+    _recompare,
+    _verdict,
+    kb,  # noqa: F401 - fixture
+)
+
+
+def _append(path: Path, text: str) -> None:
+    path.write_text(path.read_text(encoding="utf-8") + f"\n{text}\n", encoding="utf-8")
+
+
+def _held(kb: Path) -> str:
+    [pq] = parse_pending_questions(_pending(kb))
+    [line] = [ln for ln in pq.raw_block.splitlines() if ln.startswith("**Write-back**: held")]
+    return line
+
+
+@pytest.mark.parametrize("side", [0, 1])
+@pytest.mark.parametrize("answer", ["A", "B", "no conflict"])
+def test_an_edit_to_either_page_holds_a_direction_answer(
+    kb: Path, capsys: pytest.CaptureFixture[str], side: int, answer: str
+) -> None:
+    pages = _direction(kb)
+    _append(pages[side], "A new line, added after the question was raised.")
+    before = [p.read_bytes() for p in pages]
+    _answer(kb, answer)
+
+    _ingest(kb, capsys)
+
+    assert [p.read_bytes() for p in pages] == before
+    assert "page changed since the question was raised" in _held(kb)
+    assert _verdict(kb) is None
+
+
+def test_a_direction_answer_about_unchanged_pages_is_applied(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = _direction(kb)
+    _answer(kb, "A")
+
+    _ingest(kb, capsys)
+
+    assert _meta(a)["refines"] == ["alpha-page"]
+    assert parse_pending_questions(_pending(kb)) == []
+
+
+def test_the_engines_own_edits_do_not_hold_a_direction_answer(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = _direction(kb)
+    text = a.read_text(encoding="utf-8")
+    a.write_text(
+        text.replace("---\n", "---\ncontradictions_detected: true\n", 1), encoding="utf-8"
+    )
+    _answer(kb, "A")
+
+    _ingest(kb, capsys)
+
+    assert _meta(a)["refines"] == ["alpha-page"]
+
+
+def test_a_confirm_question_without_a_path_is_bound_too(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum.comparator import page_from_path
+    from athenaeum.verdict_effects import apply_verdict_effect
+    from tests.test_comparator_question_answers import _pair
+
+    a, b = _pair(kb)
+    apply_verdict_effect(
+        page_from_path(a),
+        page_from_path(b),
+        CompareOutcome(verdict="specialization", specific_side="a", separator=["scope"]),
+        store=storage.facade_for(kb),
+    )
+    _append(b, "Changed.")
+    _answer(kb, "yes")
+
+    _ingest(kb, capsys)
+
+    assert "refines" not in _meta(a)
+    assert "page changed since the question was raised" in _held(kb)
+
+
+def test_a_question_with_no_recorded_page_state_is_held_until_it_is_added(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = _direction(kb)
+    pending = _pending(kb)
+    text = pending.read_text(encoding="utf-8")
+    stripped = re.sub(r"^\*\*Pages as asked\*\*:.*\n", "", text, flags=re.MULTILINE)
+    assert stripped != text
+    pending.write_text(stripped, encoding="utf-8")
+    _answer(kb, "A")
+
+    _ingest(kb, capsys)
+
+    assert "refines" not in _meta(a)
+    line = _held(kb)
+    assert "raised before the pages' state was recorded" in line
+    # The documented way forward: add the line the hold reason quotes.
+    quoted = re.search(r"`(\*\*Pages as asked\*\*: [^`]+)`", line)
+    assert quoted is not None
+    held = pending.read_text(encoding="utf-8")
+    pending.write_text(
+        held.replace("**Conflict type**:", f"{quoted.group(1)}\n**Conflict type**:", 1),
+        encoding="utf-8",
+    )
+
+    _ingest(kb, capsys)
+
+    assert _meta(a)["refines"] == ["alpha-page"]
+
+
+def _submit(kb: Path, decision_id: str, decision_type: str, verdict: str, kind: str) -> None:
+    store = storage.facade_for(kb)
+    write_decision_answer(
+        store,
+        decision_id=decision_id,
+        decision_type=decision_type,
+        verdict=verdict,
+        answerer={"id": "triage-bot" if kind == "agent" else "sam", "kind": kind},
+    )
+    with RunLock(kb) as lock:
+        report = apply_decision_answers(store, lock=lock)
+    assert report.applied == 1, [o.message for o in report.outcomes]
+
+
+@pytest.mark.parametrize("kind", ["agent", "human"])
+@pytest.mark.parametrize(
+    ("raise_question", "answer"),
+    [(_direction, "A"), (_principled, "A supersedes B"), (_principled, "no conflict")],
+)
+def test_the_verdict_ledger_names_who_answered(
+    kb: Path, capsys: pytest.CaptureFixture[str], kind: str, raise_question, answer: str
+) -> None:
+    raise_question(kb)
+    [pq] = parse_pending_questions(_pending(kb))
+    _submit(kb, pq.id, "question", answer, kind)
+
+    _ingest(kb, capsys)
+
+    entry = _verdict(kb)
+    if kind == "agent":
+        assert entry.decided_by == "agent:triage-bot"
+        assert entry.basis.authority_basis == f"agent-answer:{pq.id}"
+        assert entry.basis.comparator_version == "agent"
+        assert "**Answered by**: agent:triage-bot" in _archive(kb)
+    else:
+        assert entry.decided_by == f"human:{pq.id}"
+        assert entry.basis.authority_basis == f"human:{pq.id}"
+        assert entry.basis.comparator_version == "human"
+        assert "**Answered by**" not in _archive(kb)
+
+
+def test_an_agent_ruling_lapses_when_a_page_changes_and_holds_while_unchanged(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    a, b = _principled(kb)
+    [pq] = parse_pending_questions(_pending(kb))
+    _submit(kb, pq.id, "question", "no conflict", "agent")
+    _ingest(kb, capsys)
+
+    assert _recompare(kb, a, b)["skipped"] == "fresh"
+    _append(a, "Changed.")
+    assert _recompare(kb, a, b)["skipped"] != "fresh"
+
+
+@pytest.mark.parametrize("kind", ["agent", "human"])
+def test_the_resolution_cache_names_who_answered(
+    kb: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    pending = _pending(kb)
+    pending.write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-02] Entity: "Thing" (from notes/a.md)\n'
+        "- [ ] Which is right?\n\n"
+        "**Conflict type**: principled\n"
+        "**Description**: two claims\n"
+        "Passage 1: one\n"
+        "Passage 2: two\n"
+        "**Fingerprint**: abc123\n",
+        encoding="utf-8",
+    )
+    source = kb / "raw" / "notes" / "a.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("---\nname: a\n---\n\none\n", encoding="utf-8")
+    [pq] = parse_pending_questions(pending)
+    _submit(kb, pq.id, "question", "retain_both_with_context: both", kind)
+
+    _ingest(kb, capsys)
+
+    rows = (kb / "raw" / "_resolved_contradictions.jsonl").read_text(encoding="utf-8")
+    assert json.loads(rows.splitlines()[-1])["resolved_by"] == kind
+    notes = [p.read_text(encoding="utf-8") for p in (kb / "raw" / "answers").glob("*.md")]
+    assert any("answered_by: agent:triage-bot" in n for n in notes) is (kind == "agent")
+
+
+@pytest.mark.parametrize("kind", ["agent", "human"])
+def test_a_coordinate_answer_names_who_answered(
+    kb: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    for name, body in (("one-page", "Alpha."), ("two-page", "Beta.")):
+        (kb / "wiki" / f"{name}.md").write_text(
+            f"---\nname: {name}\n---\n\n{body}\n", encoding="utf-8"
+        )
+    queue_coordinate_batch(
+        [
+            {
+                "pair_key": "one-page+two-page",
+                "conflict_type": "ambiguous",
+                "request": {
+                    "question": "Do these differ by subject?",
+                    "dimensions": ["subject"],
+                    "sides": {
+                        "a": {"id": "one-page", "title": "one"},
+                        "b": {"id": "two-page", "title": "two"},
+                    },
+                },
+            }
+        ],
+        store=storage.facade_for(kb),
+        config={},
+    )
+    [pq] = parse_pending_questions(_pending(kb))
+    dimensions = {"subject": {"one-page": "project-x", "two-page": "project-y"}}
+    verdict = json.dumps({"answers": [{"pair": "one-page+two-page", "dimensions": dimensions}]})
+    _submit(kb, pq.id, "coordinate", verdict, kind)
+
+    from athenaeum.verdicts import lookup_pair, make_pair_key
+
+    entry = lookup_pair(storage.facade_for(kb), make_pair_key("one-page", "two-page"))
+    assert entry is not None
+    if kind == "agent":
+        assert entry.decided_by == "agent:triage-bot"
+        assert entry.basis.authority_basis == f"agent-batch:{pq.id}"
+    else:
+        assert not entry.decided_by.startswith("agent:")
+        assert entry.basis.authority_basis == f"human-batch:{pq.id}"
+
+
+def test_triage_submits_a_comparator_answer_verbatim() -> None:
+    from athenaeum.triage import TriageResolution
+
+    item = {"type": "question", "payload": {"source": "comparator:a+b"}}
+    resolution = TriageResolution(verdict="A", ref="x")
+    assert _verdict_text_for_submission(item, resolution, "agent:x") == "A"
+
+
+@pytest.mark.parametrize("kind", ["agent", "human"])
+def test_a_ratified_correction_is_attributed_to_who_ratified_it(
+    tmp_path: Path, kind: str
+) -> None:
+    from tests.test_ingest_answers_pass_4184 import _block, _pending, _run, _seed
+
+    root = tmp_path / "knowledge"
+    wiki = _seed(root, pages=2)
+    block = _block(1, {"uid": "p1"})
+    if kind == "agent":
+        block = block.replace("\nratify\n", "\nratify\n**Answered by**: agent:triage-bot\n")
+    _pending(wiki, [block])
+
+    assert _run(root).corrections_applied == 1
+
+    page = (wiki / "p1-person-1.md").read_text(encoding="utf-8")
+    assert ("agent-observed:pending-question:" in page) is (kind == "agent")
+    assert ("user:pending-question:" in page) is (kind == "human")
