@@ -8,6 +8,7 @@ around the recovery sweep.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import signal
@@ -95,6 +96,15 @@ def _refuse_poll(batch_id: str) -> Any:
     raise RuntimeError("poll refused")
 
 
+def _expire_backoff() -> None:
+    """Make every handle's next attempt due (athenaeum#4189 backs failures off)."""
+    path = batch_state.store_path(_cache())
+    document = json.loads(path.read_text(encoding="utf-8"))
+    for handle in document["handles"].values():
+        handle.pop("next_attempt_at", None)
+    path.write_text(json.dumps(document), encoding="utf-8")
+
+
 def _summary(caplog: pytest.LogCaptureFixture) -> str:
     return [
         r.getMessage()
@@ -126,6 +136,7 @@ def test_consecutive_in_flight_runs_exit_75_and_say_how_long(
         assert f"in_flight_batches={handle.batch_id}:{run_number}@{handle.submitted_at}" in line
 
     monkeypatch.setattr(client.batches, "retrieve", real_retrieve)
+    _expire_backoff()
     assert _run(root) == 0  # counter-example: everything is done
     assert _raws(root) == []
 

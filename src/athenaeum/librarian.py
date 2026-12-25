@@ -153,6 +153,7 @@ from athenaeum.config import (
     resolve_audit_on_touch_freshness_hours,
     resolve_authority_manifest_path,
     resolve_auto_apply_proposals_enabled,
+    resolve_batch_failure_report_after,
     resolve_batch_mode,
     resolve_corrections_max_escalations_per_run,
     resolve_corrections_runtime_share,
@@ -11617,16 +11618,69 @@ def _reconcile_batch_spend(ctx: "RunContext") -> None:
         log.exception("could not reconcile the batch spend records")
 
 
-def _in_flight_handles(ctx: "RunContext") -> dict[str, str]:
-    """The run-summary field for batches this run leaves in flight."""
-    if not ctx.in_flight_refs:
-        return {}
+def _in_flight_handles(ctx: "RunContext") -> dict[str, object]:
+    """The run-summary fields for batches this run could not finish."""
+    fields: dict[str, object] = {}
+    # athenaeum#4188: files of a batch whose handle could not be restored.
+    if ctx.orphaned_refs:
+        fields["orphan_held"] = len(ctx.orphaned_refs)
+    handles = batch_state.load(batch_state.resolve_cache_dir()).values()
     held = ",".join(
         f"{h.batch_id}:{h.runs_in_flight}@{h.submitted_at}"
-        for h in batch_state.load(batch_state.resolve_cache_dir()).values()
+        for h in handles
         if h.runs_in_flight
     )
-    return {"in_flight_batches": held} if held else {}
+    if held and ctx.in_flight_refs:
+        fields["in_flight_batches"] = held
+    # athenaeum#4189: ``id:attempts:reason`` for each batch that keeps failing.
+    after = resolve_batch_failure_report_after(ctx.config)
+    failing = ",".join(
+        f"{h.batch_id}:{h.failed_attempts}:{h.last_failure}"
+        for h in handles
+        if h.failed_attempts >= after
+    )
+    if failing:
+        fields["failing_batches"] = failing
+    return fields
+
+
+def _raise_failing_batches(ctx: "RunContext") -> None:
+    """File one decision for each batch that keeps failing (athenaeum#4189).
+
+    The handle is kept: retiring it would resubmit, and pay again for, a batch
+    that may still be running.
+    """
+    from athenaeum.answers import raise_pending_question
+
+    cache_dir = batch_state.resolve_cache_dir()
+    after = resolve_batch_failure_report_after(ctx.config)
+    for handle in batch_state.load(cache_dir).values():
+        if handle.failed_attempts < after:
+            continue
+        log.warning(
+            "pending batch %s has failed %d time(s), last: %s",
+            handle.batch_id,
+            handle.failed_attempts,
+            handle.last_failure,
+        )
+        if handle.decision_raised:
+            continue
+        try:
+            raised = raise_pending_question(
+                ctx.wiki_root / "_pending_questions.md",
+                f"Pending batch {handle.batch_id} keeps failing. Should it be given up?",
+                f"{handle.failed_attempts} attempts to collect it have failed, the "
+                f"last with {handle.last_failure}. It was submitted "
+                f"{handle.submitted_at} and holds {len(handle.refs)} request(s); "
+                "their files are not compiled while it is kept. It is retried with "
+                "backoff and retired when the retention window ends.",
+                entity=f"batch {handle.batch_id}",
+                source="librarian",
+            )
+            if raised["ok"]:
+                batch_state.mark_decision_raised(cache_dir, handle.batch_id)
+        except Exception:  # reporting must never stop a run
+            log.exception("could not raise the failing batch %s", handle.batch_id)
 
 
 def _stopped_on_a_failed_poll(ctx: "RunContext") -> bool:
@@ -11720,6 +11774,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             on_file_done=ctx.batch_file_counter(),
         )
 
+    _raise_failing_batches(ctx)
     ctx.total_created = _base[0] + outcome.created
     ctx.total_updated = _base[1] + outcome.updated
     ctx.total_escalated = _base[2] + outcome.escalated

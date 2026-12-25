@@ -742,6 +742,38 @@ def resolve_batch_lease_seconds(config: dict[str, Any] | None) -> float | None:
     return default
 
 
+#: Failed attempts on one pending batch before it is raised (athenaeum#4189).
+DEFAULT_BATCH_FAILURE_REPORT_AFTER = 5
+
+
+def resolve_batch_failure_report_after(config: dict[str, Any] | None) -> int:
+    """Failed attempts on one batch before the run reports it (athenaeum#4189).
+
+    At that count the run summary names the batch and a decision is filed in
+    ``_pending_questions.md``::
+
+        librarian:
+          batch_failure_report_after: 5
+
+    Precedence: ``ATHENAEUM_BATCH_FAILURE_REPORT_AFTER`` env, then
+    ``librarian.batch_failure_report_after`` yaml, then
+    :data:`DEFAULT_BATCH_FAILURE_REPORT_AFTER` (5). ``bool``, non-numeric and
+    ``<= 0`` values fall through to the default.
+    """
+    value = _env_number("ATHENAEUM_BATCH_FAILURE_REPORT_AFTER", int)
+    if value is None and isinstance(config, dict):
+        cfg = config.get("librarian")
+        raw = cfg.get("batch_failure_report_after") if isinstance(cfg, dict) else None
+        if not isinstance(raw, bool):
+            try:
+                value = int(raw) if raw is not None else None
+            except (TypeError, ValueError):
+                value = None
+    if value is None or value <= 0:
+        return DEFAULT_BATCH_FAILURE_REPORT_AFTER
+    return value
+
+
 #: Run-level API call cap (``librarian.max_api_calls``).
 DEFAULT_LIBRARIAN_MAX_API_CALLS = 800
 #: Per-run intake batch size (``librarian.max_files``).

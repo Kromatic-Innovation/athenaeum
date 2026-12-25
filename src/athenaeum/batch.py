@@ -328,9 +328,13 @@ class BatchExecutionError(Exception):
     collect instead of being retried.
     """
 
-    def __init__(self, message: str, *, batch_id: str = "") -> None:
+    def __init__(
+        self, message: str, *, batch_id: str = "", still_running: bool = False
+    ) -> None:
         super().__init__(message)
         self.batch_id = batch_id
+        #: athenaeum#4189: the poll answered; the batch just had not ended.
+        self.still_running = still_running
 
 
 @dataclass
@@ -960,6 +964,7 @@ def execute_batch(
                 f"batch {batch.id} did not end within {timeout:.0f}s "
                 f"({description})",
                 batch_id=batch.id,
+                still_running=True,
             )
         sleep(poll_interval)
         waited += poll_interval
@@ -2092,6 +2097,7 @@ def process_batch_run(
                     effective_cache_dir,
                     exc.batch_id,
                     poll_failed=True,
+                    failure="" if exc.still_running else _failure_text("poll-error", exc),
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
@@ -2716,6 +2722,7 @@ def process_batch_run(
                     effective_cache_dir,
                     exc.batch_id,
                     poll_failed=True,
+                    failure="" if exc.still_running else _failure_text("poll-error", exc),
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
@@ -3736,6 +3743,12 @@ def _retire_uncollected(
     out._count(reason)
 
 
+def _failure_text(reason: str, exc: BaseException) -> str:
+    """A one-token failure reason for the handle and the run summary."""
+    cause = exc.__cause__ or exc
+    return f"{reason}({type(cause).__name__})"
+
+
 def _keep_handle(
     cache_dir: Path,
     handle: batch_state.PendingBatch,
@@ -3744,6 +3757,8 @@ def _keep_handle(
     config: dict[str, object] | None,
     out: "BatchCollectResult",
     extend: bool,
+    error: BaseException | None = None,
+    now: "datetime | None" = None,
 ) -> None:
     """Keep a handle (and, when *extend*, push its lease out) — AC1.
 
@@ -3752,11 +3767,15 @@ def _keep_handle(
     work that is still in flight and already paid for.
     """
     if extend:
+        # "in-flight" is the one reason where the poll answered; "deadline",
+        # "held-by-orphan" and "backoff" did not poll (athenaeum#4189).
         batch_state.mark_in_flight(
             cache_dir,
             handle.batch_id,
-            poll_failed=reason in ("retrieve-error", "results-unreadable"),
+            poll_failed=True if error else (False if reason == "in-flight" else None),
+            failure=_failure_text(reason, error) if error else "",
             config=cast("dict[str, Any] | None", config),
+            now=now,
         )
     out.kept_handles.append(handle.batch_id)
     out.in_flight_refs.extend(sorted({r.ref for r in handle.refs.values()}))
@@ -3901,6 +3920,20 @@ def collect_pending_batches(
             )
             continue
 
+        # athenaeum#4189: a handle that failed waits before it is asked again.
+        # The lease is still extended, so its files are not resubmitted.
+        if handle.backing_off(now):
+            _keep_handle(
+                effective_cache_dir,
+                handle,
+                reason="backoff",
+                config=config,
+                out=out,
+                extend=True,
+                now=now,
+            )
+            continue
+
         try:
             batch = with_retry(
                 lambda: batch_api.messages.batches.retrieve(batch_id),
@@ -3935,6 +3968,8 @@ def collect_pending_batches(
                     config=config,
                     out=out,
                     extend=True,
+                    error=exc,
+                    now=now,
                 )
             continue
 
@@ -4031,6 +4066,8 @@ def collect_pending_batches(
                 config=config,
                 out=out,
                 extend=True,
+                error=exc,
+                now=now,
             )
             continue
 
