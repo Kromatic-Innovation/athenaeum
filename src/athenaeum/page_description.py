@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from athenaeum.ledger_records import count_by_reason
-from athenaeum.models import parse_frontmatter
+from athenaeum.models import _FM_RE, parse_frontmatter
 from athenaeum.storage import BackendKeyError, dir_view, local
 
 if TYPE_CHECKING:
@@ -74,11 +74,6 @@ _BODY_EXCERPT_CHARS = 1200
 
 _DESCRIBE_MAX_TOKENS = 4096
 
-#: Same shape as ``models._FM_RE``, re-declared for the same reason
-#: :mod:`athenaeum.memory_class_backfill` re-declares it: this module needs
-#: the match SPANS to insert one line inside the block without re-rendering
-#: it, and must tell "no delimiter" apart from "delimiter, unparseable YAML".
-_FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
 
 #: The leading line the Tier-3 create prompt asks for. Tolerates markdown
 #: bold around the label and either case, since writers vary.
@@ -336,7 +331,7 @@ def _triage_page(
     the final word for this page; ``None`` means "candidate" and the caller
     decides the value.
     """
-    match = _FRONTMATTER_RE.match(text)
+    match = _FM_RE.match(text)
     if match is None:
         return PageOutcome(path, None, "no-frontmatter"), None, ""
 
@@ -570,7 +565,7 @@ def insert_description(text: str, description: str) -> str | None:
     contains no double quote, backslash, or newline, so no emitter is needed
     and the index's line scanner reads it back verbatim.
     """
-    match = _FRONTMATTER_RE.match(text)
+    match = _FM_RE.match(text)
     if match is None:
         return None
     value = normalize_description(description)

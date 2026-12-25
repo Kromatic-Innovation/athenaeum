@@ -79,6 +79,7 @@ from athenaeum.frontmatter_edit import (
     witnessed_source_fields,
 )
 from athenaeum.models import (
+    _FM_RE,
     AI_ATTRIBUTED_SOURCE_TYPES,
     AutoMemoryFile,
     ContentReader,
@@ -119,15 +120,6 @@ from athenaeum.store_ids import is_store_id
 
 log = logging.getLogger(__name__)
 
-#: Matches a leading YAML frontmatter block, capturing its interior (group 1)
-#: so a caller can insert a line at its END without re-rendering the whole
-#: block. Re-declared rather than imported from
-#: :mod:`athenaeum.memory_class_backfill` (same shape as that module's own
-#: ``_FRONTMATTER_RE`` and as ``models._FM_RE``) because this module's layering
-#: rule (above) forbids importing a sibling L2 module that is not on the
-#: allow-list, and the pattern itself is a one-line stdlib regex, not shared
-#: state.
-_ORIGIN_SESSION_FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
 #: Matches an existing (but falsy -- null or empty-string) ``originSessionId``
 #: key line within the frontmatter block, so a backfill can REPLACE it rather
 #: than append a second key (athenaeum#2044 review finding): the
@@ -228,7 +220,7 @@ def _declared_prose_format(path: Path) -> tuple[bool, object]:
         if not data.lstrip().startswith(b"---"):
             return False, None
         text = data.decode("utf-8", errors="replace")
-        closed = _ORIGIN_SESSION_FRONTMATTER_RE.match(text) is not None
+        closed = _FM_RE.match(text) is not None
         if closed or limit is None or len(data) < limit:
             if not closed or INTAKE_FORMAT_KEY.encode() not in data:
                 return False, None
@@ -380,7 +372,7 @@ def persist_recovered_origin_session_id(
         existing = meta.get("originSessionId")
         if existing is not None and str(existing).strip():
             return None
-        match = _ORIGIN_SESSION_FRONTMATTER_RE.match(text)
+        match = _FM_RE.match(text)
         if match is None:
             return None
         newline = "\r\n" if "\r\n" in text[: match.end()] else "\n"
@@ -495,7 +487,7 @@ def persist_witnessed_source(
         return False
 
     def plan(text: str) -> str | None:
-        match = _ORIGIN_SESSION_FRONTMATTER_RE.match(text)
+        match = _FM_RE.match(text)
         if match is None:
             return None
         meta, _body = parse_frontmatter(text)
