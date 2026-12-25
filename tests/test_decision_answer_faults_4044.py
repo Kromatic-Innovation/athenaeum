@@ -186,6 +186,116 @@ def test_an_unreadable_page_that_could_be_a_namesake_holds_the_answer(
     assert f"{stem}.md" in _pending(kb).read_text(encoding="utf-8")
 
 
+DAMAGED = {
+    "quoted comma": b'---\nname: "Acme, Inc"\n---\n\xff\n',
+    "plain comma": b"---\nname: Acme, Inc\nt: [\n---\n",
+    "folded name": b"---\nname: >-\n  Acme, Inc\n---\n\xff\n",
+    "quoted alias list": b'---\nname: B\naliases: [Foo, "Acme, Inc"]\n---\n\xff\n',
+    "utf-16": "---\nname: Acme, Inc\n---\n".encode("utf-16"),
+    "no name to read": b"---\nt: [\n---\n",
+    "no permission": None,
+}
+
+
+def _asked_about_a_renamed_link(kb: Path, link: str = "acme-inc") -> Path:
+    wiki = kb / "wiki"
+    _page(wiki, "alpha", "Acme, Inc", "The Texas one.")
+    general = _page(wiki, "c1", "c1", "Works at [[alpha]].")
+    specific = _page(wiki, "d1", "d1", "D.")
+    _raise(kb, general, specific, CompareOutcome(verdict="specialization", separator=["scope"]))
+    general.write_text(
+        general.read_text(encoding="utf-8").replace("[[alpha]]", f"[[{link}]]"), encoding="utf-8"
+    )
+    _file_answer(kb, _only(kb).id, "A")
+    return general
+
+
+@pytest.mark.parametrize("damage", DAMAGED)
+def test_a_damaged_page_that_may_share_the_name_holds_the_answer(
+    kb: Path, capsys: pytest.CaptureFixture[str], damage: str
+) -> None:
+    general = _asked_about_a_renamed_link(kb)
+    other = kb / "wiki" / "other.md"
+    other.write_bytes(DAMAGED[damage] or b"---\nname: Zed\n---\n")
+    if DAMAGED[damage] is None:
+        other.chmod(0)
+    before = general.read_bytes()
+
+    try:
+        _ingest(kb, capsys)
+    finally:
+        other.chmod(0o644)
+
+    assert general.read_bytes() == before
+    assert "other.md" in _pending(kb).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("stem", "name", "held"),
+    [("other", "Zed", False), ("a1b2c3d4-acme-inc", "Zed", True)],
+)
+def test_a_damaged_page_with_another_name_holds_only_by_its_file_name(
+    kb: Path, capsys: pytest.CaptureFixture[str], stem: str, name: str, held: bool
+) -> None:
+    general = _asked_about_a_renamed_link(kb)
+    (kb / "wiki" / f"{stem}.md").write_bytes(f"---\nname: {name}\n---\n".encode() + b"\xff\n")
+
+    _ingest(kb, capsys)
+
+    assert ("refines" in _meta(general)) is not held
+
+
+def test_a_damaged_notify_entry_does_not_stop_the_notifications(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum import decision_notify
+
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    (tmp_path / "knowledge" / "wiki").mkdir(parents=True)
+    store = storage.facade_for(tmp_path / "knowledge")
+    monkeypatch.setattr(
+        decision_notify,
+        "queue_digest",
+        lambda *a, **k: {"digest_id": "d", "actionable_now": [{"id": "1"}]},
+    )
+    settings = decision_notify.NotifySettings(
+        attention="push", commands=[["true"]], min_interval_minutes=0
+    )
+    key = str(store.directory("wiki"))
+    from athenaeum.verdicts import content_hash
+
+    decision_notify._save_state(key, {"commands": {content_hash(json.dumps(["true"])): None}})
+
+    assert decision_notify.maybe_notify(store, settings=settings).status == "sent"
+
+
+@pytest.mark.parametrize("kind", ["unknown", "human"])
+def test_a_ratification_by_an_unknown_answerer_is_kept_and_noted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    from athenaeum.decision_answers import write_decision_answer
+
+    root = tmp_path / "knowledge"
+    wiki = _seed(root, pages=2)
+    path = _queue(wiki, [_block(1, {"uid": "p1"}, answer="").replace("- [x]", "- [ ]")])
+    (root / "athenaeum.yaml").write_text(json.dumps(CONFIG), encoding="utf-8")
+    [question] = parse_pending_questions(path)
+    write_decision_answer(
+        storage.facade_for(root),
+        decision_id=question.id,
+        decision_type="question",
+        verdict="ratify",
+        answerer={"id": "zz", "kind": kind},
+    )
+
+    cli_main(["ingest-answers", "--path", str(root)])
+
+    out = capsys.readouterr().out
+    page = (wiki / "p1-person-1.md").read_text(encoding="utf-8")
+    assert f"user:pending-question:{question.id}" in page
+    assert ("answerer of unknown kind" in out) is (kind == "unknown")
+
+
 def test_an_applied_field_correction_drops_the_link_owner_table(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

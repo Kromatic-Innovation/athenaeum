@@ -42,6 +42,7 @@ from athenaeum.resolutions import (
     resolve_max_per_run,
 )
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -781,7 +782,8 @@ class TestEnvVarHonored:
 class TestPendingQuestionsBackwardCompat:
     def test_parses_entry_without_proposal_block(self, tmp_path: Path) -> None:
         """Pre-athenaeum#126 escalation entries (no proposal block) still parse."""
-        path = tmp_path / "_pending_questions.md"
+        path = tmp_path / "wiki" / "_pending_questions.md"
+        path.parent.mkdir(exist_ok=True)
         items = [
             EscalationItem(
                 raw_ref="wiki/auto-x.md",
@@ -790,7 +792,7 @@ class TestPendingQuestionsBackwardCompat:
                 description="Plain description with no proposal.",
             )
         ]
-        tier4_escalate(items, path)
+        tier4_escalate(items, path, store=queue_store(path))
         parsed = parse_pending_questions(path)
         assert len(parsed) == 1
         assert parsed[0].entity == "Acme Corp"
@@ -817,8 +819,9 @@ class TestPendingQuestionsBackwardCompat:
                 description=full_description,
             )
         ]
-        path = tmp_path / "_pending_questions.md"
-        tier4_escalate(items, path)
+        path = tmp_path / "wiki" / "_pending_questions.md"
+        path.parent.mkdir(exist_ok=True)
+        tier4_escalate(items, path, store=queue_store(path))
         parsed = parse_pending_questions(path)
         assert len(parsed) == 1
         # The header + checkbox + Conflict type + Description must still

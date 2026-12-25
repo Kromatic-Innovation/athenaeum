@@ -960,6 +960,8 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         f"{report.unrecoverable} unrecoverable."
     )
     print(summary)
+    for note in report.notes:
+        print(f"Note: {note}")
     # athenaeum#4242: answers closed unapplied are named, never silent.
     if report.closed:
         print(
@@ -1112,6 +1114,7 @@ def cmd_reresolve_questions(args: argparse.Namespace) -> int:
     try:
         count = reresolve_open_questions(
             pending_path,
+            store=store,
             client=anthropic_client,
             config=cfg,
             decision_backend=decision_backend,

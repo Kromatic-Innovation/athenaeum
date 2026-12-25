@@ -2569,9 +2569,6 @@ def _apply_one_field_correction(
         ratified_source = (
             f"agent-observed:pending-question:{pq.id}:agent:{pq.answered_by_agent}"
         )
-    elif pq.answerer_unknown:
-        # athenaeum#4044: not known to be a person's, so not sourced as one.
-        ratified_source = f"agent-observed:pending-question:{pq.id}:unknown"
     raw_record = {
         "record": "correction",
         "target": parsed.target,
@@ -2740,6 +2737,8 @@ class IngestAnswersReport:
     #: One "<id> (<pages>): <effect>" per comparator ruling applied.
     rulings_applied: list[str] = field(default_factory=list)
     could_not_apply: list[str] = field(default_factory=list)
+    #: athenaeum#4044: one line per answer applied that a person should check.
+    notes: list[str] = field(default_factory=list)
     erasure_refused: int = 0
     #: athenaeum#4242: one "<id> (<entity>): <why>" per answer closed unapplied.
     closed: list[str] = field(default_factory=list)
@@ -3088,10 +3087,6 @@ def ingest_answers(
     # auto-memory root and any configured extra intake roots so those refs
     # resolve to the real source files instead of nothing.
     source_roots = [raw_root, raw_root / "auto-memory", pending_path.parent]
-    # The knowledge root above (the raw folder's parent) as a store, resolved as the path
-    # form did: a store over a bare raw folder would name the folder itself, so the
-    # access gate would read another config (athenaeum#3919).
-    root_store = storage.as_store(knowledge_root)
     cfg: dict | None = config
     if cfg is None:
         # athenaeum#3295: the approve gate below reads the config, so a config that
@@ -3099,7 +3094,7 @@ def ingest_answers(
         from athenaeum import access as _access
 
         try:
-            cfg = _access.acts.load_gate_config(root_store)
+            cfg = _access.acts.load_gate_config(store)
         except Exception as exc:  # noqa: BLE001 -- fail closed: apply nothing
             log.warning(
                 "ingest_answers: config under %s could not be loaded (%s: %s); "
@@ -3123,7 +3118,7 @@ def ingest_answers(
     from athenaeum import access as _access
 
     if not _access.acts.edit_permitted(
-        "ingest-answers", edit, config=cfg, store=root_store
+        "ingest-answers", edit, config=cfg, store=store
     ):
         log.warning(
             "ingest_answers: the recorded actor of the edits to %s may not approve; "
@@ -3348,21 +3343,16 @@ def ingest_answers(
                     pq, store, config=config, shared=shared
                 )
             else:
-                # The pending file's folder names the wiki: the store that holds it, and
-                # the location in it. A folder no store owns has no knowledge root of its
-                # own, so the run's knowledge root is used.
-                wiki_res = storage.resolve_store_arg(pending_path.parent, "wiki_root")
-                if wiki_res.store._detached is None:
-                    field_correction_outcome = _apply_field_correction(
-                        pq,
-                        wiki_res.store,
-                        location=wiki_res.location,
-                        config=config,
-                        shared=shared,
-                    )
+                # The pending file's folder names the wiki location of this store. A
+                # folder that is none of its wikis is refused: the block stays pending
+                # rather than correcting a page of another wiki (athenaeum#3919).
+                try:
+                    found = storage.location_of(store, pending_path.parent, "wiki")
+                except TypeError as exc:
+                    field_correction_outcome = ("held", str(exc))
                 else:
                     field_correction_outcome = _apply_field_correction(
-                        pq, root_store, config=config, shared=shared
+                        pq, store, location=found, config=config, shared=shared
                     )
             if field_correction_outcome[0] == "held":
                 will_hold = True
@@ -3548,6 +3538,11 @@ def ingest_answers(
             elif not will_hold:
                 assert field_correction_outcome is not None
                 outcome, detail = field_correction_outcome
+                if outcome == "applied" and pq.answerer_unknown and report is not None:
+                    report.notes.append(
+                        f"{pq.id}: ratified by an answerer of unknown kind and kept as a "
+                        "person's ratification; give --answerer-kind to record who answered"
+                    )
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
                 if outcome == "closed":
                     closed_reason = detail
@@ -3773,7 +3768,7 @@ def ingest_answers(
                 else None
             )
             record_resolution(
-                root_store,
+                store,
                 fingerprint=pq.fingerprint,
                 verdict=verdict or "human-answered",
                 # athenaeum#4194: an agent's answer is never a human verdict.

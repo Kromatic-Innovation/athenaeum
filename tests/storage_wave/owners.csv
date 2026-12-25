@@ -349,7 +349,7 @@ wb23-spend-batch,tests/test_create_name_variant_gate_1657.py
 wb09-retire-erasure,tests/test_decay_bucket.py
 wb09-retire-erasure,tests/test_decay_bucket_classify.py
 wb09-retire-erasure,tests/test_decay_sweep.py
-wb06-answers,tests/test_decision_answer_faults_4044.py
+wb07-decisions-verdicts,tests/test_decision_answer_faults_4044.py
 wb07-decisions-verdicts,tests/test_decision_answer_record_2530.py
 wb06-answers,tests/test_decision_answer_supersession_2514.py
 wb06-answers,tests/test_decision_answers.py
@@ -883,6 +883,7 @@ wb07-decisions-verdicts,tests/test_thinking_seam.py
 wa2-models,tests/test_tier1_junk_match.py
 wa2-models,tests/test_tier1_mention_density.py
 wa2-models,tests/test_tier4_dedup.py
+wb07-decisions-verdicts,tests/test_tier4_store_3919.py
 legacy-removal,tests/test_tier_boundary.py
 wb27-cli-ledgers,tests/test_tier_movement_proposals.py
 wb01-tiers,tests/test_tiers.py

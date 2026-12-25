@@ -27,6 +27,8 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
+import yaml
+
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, _answer_body, parse_pending_questions
 from athenaeum.comparator import (
@@ -197,6 +199,8 @@ def _folded_to(old: str, new: str, pending_path: Path, pages: _PageNames | None)
 
 # A page that cannot be read, listed as a possible owner under this mark.
 _UNREADABLE = "?"
+# Where a page whose name cannot be read is listed: no slug is empty.
+_ANY_NAME = ""
 _UID_PREFIX_RE = re.compile(r"^[0-9a-f]{6,}-")
 
 
@@ -204,19 +208,38 @@ class _UnreadableNamesake(Exception):
     """A page that cannot be read may answer to the same name."""
 
 
-def _recorded_names(raw: str) -> list[str]:
-    """``name:`` and ``aliases:`` read line by line, for a page that will not parse."""
+def _recorded_names(raw: bytes) -> list[str] | None:
+    """The ``name:`` and ``aliases:`` of a page that will not parse as a whole.
+
+    Each field is parsed on its own, so a quoted or folded value is read as
+    written. ``None`` when the name cannot be read: it could be any name.
+    """
+    if b"\x00" in raw:  # not a text this reads (UTF-16)
+        return None
+    lines = raw.decode("utf-8-sig", errors="replace").splitlines()
+    if lines and lines[0].strip() == "---":
+        ends = [i for i, line in enumerate(lines[1:], 1) if line.strip() == "---"]
+        lines = lines[1 : ends[0]] if ends else lines[1:]
     names: list[str] = []
-    in_aliases = False
-    for line in raw.splitlines():
-        key, sep, value = line.partition(":")
-        if in_aliases and line.lstrip().startswith("- "):
-            names.append(line.lstrip()[2:])
+    named = False
+    for start, line in enumerate(lines):
+        key = line.partition(":")[0]
+        if key not in ("name", "aliases"):
             continue
-        in_aliases = bool(sep) and key == "aliases"
-        if sep and key in ("name", "aliases"):
-            names += value.strip().strip("[]").split(",")
-    return [n.strip().strip("\"'") for n in names if n.strip()]
+        end = start + 1
+        while end < len(lines) and lines[end][:1] in (" ", "\t", "-"):
+            end += 1
+        fragment = "\n".join(lines[start:end])
+        try:
+            value = yaml.safe_load(fragment)[key]
+        except (yaml.YAMLError, TypeError, KeyError):
+            return None
+        values = value if isinstance(value, list) else [value]
+        if "\ufffd" in fragment or not all(isinstance(v, str | int) for v in values):
+            return None
+        names += [str(v) for v in values]
+        named = named or key == "name"
+    return names if named else None
 
 
 def _link_owners(pending_path: Path) -> dict[str, set[str]]:
@@ -241,18 +264,22 @@ def _link_owners(pending_path: Path) -> dict[str, set[str]]:
             page, unreadable = None, True
         if unreadable:
             try:
-                raw = view.pages.read(name) or b""
+                raw = view.pages.read(name)
             except OSError:
-                raw = b""
+                raw = None
+            recorded = None if raw is None else _recorded_names(raw)
             names += [_UID_PREFIX_RE.sub("", page_id)]
-            names += _recorded_names(raw.decode("utf-8", errors="replace"))
+            names += recorded or []
             page_id = _UNREADABLE + name
+            if recorded is None:
+                owners.setdefault(_ANY_NAME, set()).add(page_id)
         elif page is not None:
             if is_retired(page.meta) or tombstone_target(page.meta):
                 continue
             names += [str(page.meta.get("name") or ""), *aliases_of(page.meta)]
         for text in names:
-            owners.setdefault(slugify(text), set()).add(page_id)
+            if slug := slugify(text):
+                owners.setdefault(slug, set()).add(page_id)
     return owners
 
 
@@ -269,7 +296,7 @@ def _owned_elsewhere(
         return _link_owners(pending_path)
 
     owners = pages.link_owners(build) if pages is not None else build()
-    found = owners.get(slug, set()) - {page_id}
+    found = (owners.get(slug, set()) | owners.get(_ANY_NAME, set())) - {page_id}
     if any(not owner.startswith(_UNREADABLE) for owner in found):
         return True
     if found:

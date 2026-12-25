@@ -363,6 +363,8 @@ def maybe_notify(
         for argv in cfg.commands:
             key = content_hash(json.dumps(argv))
             last = kept.get(key, {}) if isinstance(kept, dict) else legacy
+            if not isinstance(last, dict):
+                last = {}  # hand-damaged state: send again rather than never
             sent_to[key] = dict(last)
             changed = digest["digest_id"] != last.get("digest_id") and bool(
                 digest.get("actionable_now")

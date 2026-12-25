@@ -787,11 +787,15 @@ def cmd_decisions(args: argparse.Namespace) -> int:
     if sub == "next":
         if not decisions:
             if args.json:
-                sys.stdout.write("null\n")
+                # athenaeum#4044: nothing to answer is not the same as nothing held.
+                empty = {"id": None, "type": None, "held": held} if held else None
+                sys.stdout.write(json.dumps(empty) + "\n")
             elif held:
                 print(held_notice(held))
             return 0
         decision = decisions[0]
+        if held and args.json:
+            decision = {**decision, "held": held}
         if args.json:
             sys.stdout.write(json.dumps(decision) + "\n")
         else:

@@ -111,6 +111,7 @@ from athenaeum.calibration import (
     attribution_threshold_action_id,
     auto_apply_threshold_ledger_override_for,
     read_calibration_ledger,
+    record_audit_recommendation,
     record_audit_review,
     sample_tier_decision,
 )
@@ -146,6 +147,7 @@ from athenaeum.storage import (
     read_file,
     route_for,
 )
+from athenaeum.vault_declaration import require_declared_vault_data
 
 if TYPE_CHECKING:
     from anthropic.types import MessageParam, ThinkingConfigParam
@@ -4309,8 +4311,13 @@ def review_sampled_audit(
     review is recorded either way. Raises :class:`ValueError` as
     :func:`athenaeum.calibration.record_audit_review` does.
 
-    *reviewed_by* is set when the answerer is not a person: the review is
-    recorded under that name and no contact value is moved.
+    *reviewed_by* is set when the answerer is not a person. Its overturn is
+    recorded as a recommendation under that name: no contact value moves and the
+    item stays open for a person.
+
+    A person's overturn raises
+    :class:`~athenaeum.storage.UndeclaredVaultDataError`, before anything is
+    written, where ``attribution place`` would refuse to file.
     """
     audit = next(
         (
@@ -4328,7 +4335,6 @@ def review_sampled_audit(
             audit_id=audit_id,
             human_verdict=human_verdict,
             note=note,
-            reviewed_by=reviewed_by,
         )
 
     if (
@@ -4342,9 +4348,26 @@ def review_sampled_audit(
         "--as own|other:<uid>|alias:<relation>|merge:<uid>`."
     )
     if reviewed_by:
-        return _record(), (
-            f"the value was not moved: {reviewed_by} is not a person. A person can "
-            f"move it. {recovery}"
+        suggested = record_audit_recommendation(
+            store,
+            location=location,
+            audit_id=audit_id,
+            verdict=human_verdict,
+            recommended_by=reviewed_by,
+            note=note,
+        )
+        return suggested, (
+            f"recorded as a recommendation: {reviewed_by} is not a person, so the value "
+            f"was not moved and the item stays open for a person. {recovery}"
+        )
+    require_declared_vault_data(config, store)
+    # A value already filed stays where it is when the answer files it nowhere else.
+    stays = ""
+    if audit.get("applied"):
+        stays = (
+            f" The address is still on the record it was filed on. `athenaeum "
+            f"attribution show {audit.get('proposal_id')}` prints it; no command "
+            "removes a filed address, so edit that record."
         )
     try:
         context = replace(build_attribution_context(store, config), location=location)
@@ -4372,8 +4395,10 @@ def review_sampled_audit(
         or (placement.outcome == pii.PLACEMENT_LOGGED and human_verdict != "non-personal")
     ):
         return outcome.review, (
-            f"the value was not re-filed ({placement.detail}). {recovery}"
+            f"the value was not re-filed ({placement.detail}). {recovery}{stays}"
         )
+    if human_verdict in (JUDGEMENT_OTHER_UNKNOWN, JUDGEMENT_NON_PERSONAL) and stays:
+        return outcome.review, f"nothing was filed for {human_verdict!r}.{stays}"
     return outcome.review, ""
 
 
