@@ -86,9 +86,11 @@ from athenaeum._retry import TransientAPIError, with_retry
 from athenaeum.authority import AuthorityManifest
 from athenaeum.compile_routing import (
     classify_route,
+    correspondent_from_raw,
     resolved_correspondent_uid,
 )
 from athenaeum.config import resolve_drop_log, resolve_page_size_threshold_chars
+from athenaeum.identity_resolution import carries_email_shape, prepare_excluded_index
 from athenaeum.intake import tier0_passthrough
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
 from athenaeum.logconf import run_id_var
@@ -183,6 +185,7 @@ if TYPE_CHECKING:
     from anthropic.types.messages.batch_create_params import Request
 
     from athenaeum.person_registry import PersonRegistry
+    from athenaeum.pii import ExcludedRecordIndex
 
 log = logging.getLogger(__name__)
 
@@ -1580,6 +1583,26 @@ def _mark_collected_handle(
     return batch_id if held else ""
 
 
+@dataclass
+class ExcludedIndexCache:
+    """The excluded-record index one run's address lookups share (athenaeum#4191).
+
+    Built on first need. The index itself scans the surface only on its first
+    lookup, and a writer handed it registers what it writes.
+    """
+
+    index: "ExcludedRecordIndex | None" = None
+
+    def get(
+        self, store: storage.StorageFacade, config: dict[str, object] | None
+    ) -> "ExcludedRecordIndex":
+        if self.index is None:
+            self.index = prepare_excluded_index(
+                store, config=cast("dict[str, Any] | None", config), cache_dir=None
+            )
+        return self.index
+
+
 def process_batch_run(
     raw_files: list[RawFile],
     index: EntityIndex,
@@ -1607,6 +1630,7 @@ def process_batch_run(
     person_registry: "PersonRegistry | None" = None,
     location: str | None = None,
     knowledge_store: storage.StorageFacade | None = None,
+    excluded_indexes: ExcludedIndexCache | None = None,
 ) -> BatchRunResult:
     """Process the intake window through the Batch API phases (issue athenaeum#236).
 
@@ -1721,6 +1745,8 @@ def process_batch_run(
     # athenaeum#3919: the store over the wiki's parent, which the knowledge-root reads below
     # go through: the run's store when the wiki is the default one of a store rooted there,
     # else *knowledge_store*, the store the caller holds over that folder.
+    # athenaeum#4191: shared with the caller's other batches when it passes one.
+    excluded_indexes = excluded_indexes or ExcludedIndexCache()
     root_store: storage.StorageFacade | None = None
     if (
         wiki_res.location in (None, storage.DEFAULT_ADAPTER_NAME)
@@ -2260,11 +2286,9 @@ def process_batch_run(
                 st.raw.ref,
             )
         # Issue athenaeum#1126: batch-transport parity with process_one — never
-        # mint a NEW entity named after a bare email address. No shared
-        # ExcludedRecordIndex is in scope on this transport (correctness
-        # first: excluded_index=None lets resolve_handle_query build its own
-        # per address, at the cost of the O(corpus) scan being repaid per
-        # address rather than shared across the run). entity_index=index
+        # mint a NEW entity named after a bare email address. One
+        # ExcludedRecordIndex per run is shared by every address lookup, built
+        # only when a name carries an address (athenaeum#4191). entity_index=index
         # (athenaeum#2180) IS shared across this transport's whole run,
         # mirroring the sync transport and this module's own existing
         # entity_index=index threading (e.g. pii_attribution.
@@ -2287,7 +2311,9 @@ def process_batch_run(
             store=address_store,
             location=address_location,
             config=config,
-            excluded_index=None,
+            excluded_index=excluded_indexes.get(address_store, config)
+            if any(carries_email_shape(c.name) for c in classified)
+            else None,
             entity_index=index,
         )
         classified = address_outcome.kept
@@ -3141,9 +3167,7 @@ def process_batch_run(
             # transport's standing contract with the synchronous one — see
             # the `stamp_related_edges` comment below — is that a
             # write-boundary behaviour belongs on both or on neither.
-            # `excluded_index=None` here, as everywhere else in this module:
-            # the resolution falls back to an unindexed surface scan, which
-            # is correct, just unamortized.
+            # The lookup shares the run's excluded-record index (athenaeum#4191).
             _release(st.raw.ref)
             _route = classify_route(
                 correspondent_uid=resolved_correspondent_uid(
@@ -3152,7 +3176,12 @@ def process_batch_run(
                     store=wiki_res.store,
                     location=wiki_res.location,
                     config=resolved_config,
-                    excluded_index=None,
+                    excluded_index=excluded_indexes.get(
+                        parent_store if root_store is None else wiki_res.store,
+                        resolved_config,
+                    )
+                    if correspondent_from_raw(st.raw).address
+                    else None,
                 ),
                 pending_updates=pending_updates,
                 updated_uids=updated_uids,
@@ -3805,6 +3834,7 @@ def collect_pending_batches(
     person_registry: "PersonRegistry | None" = None,
     location: str | None = None,
     knowledge_store: storage.StorageFacade | None = None,
+    excluded_indexes: ExcludedIndexCache | None = None,
 ) -> BatchCollectResult:
     """Collect every outstanding athenaeum#1143 handle, oldest first.
 
@@ -3859,6 +3889,8 @@ def collect_pending_batches(
         store=store, config=config, cache_dir=effective_cache_dir, run_type=usage.run_type
     )
     out = BatchCollectResult()
+    # One excluded-record index for every handle applied here (athenaeum#4191).
+    excluded_indexes = excluded_indexes or ExcludedIndexCache()
     relevance_policy: RelevancePolicy | None = None  # athenaeum#2644, loaded lazily
     handles = batch_state.load(effective_cache_dir)
     if not handles:
@@ -4128,6 +4160,7 @@ def collect_pending_batches(
             # against the same person-hint candidates the submit run offered.
             person_registry=person_registry,
             relevance_policy=relevance_policy,
+            excluded_indexes=excluded_indexes,
         )
 
         out.created += applied.created

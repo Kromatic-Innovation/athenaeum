@@ -7132,6 +7132,8 @@ class RunContext:
     # in-process callers) behaves exactly as it did before per-knob selection.
     batch_classify: bool = True
     batch_write: bool = True
+    #: athenaeum#4191: the excluded-record index the batch collect and submit share.
+    batch_excluded_indexes: Any = None
     # Issue athenaeum#1146 AC7: every pending-batch reconciliation outcome this run
     # reached, counted by reason (``BatchCollectResult.reconciliation``). None
     # of them is silent: the map is rendered in the run summary and exported
@@ -11618,6 +11620,15 @@ def _reconcile_batch_spend(ctx: "RunContext") -> None:
         log.exception("could not reconcile the batch spend records")
 
 
+def _batch_excluded_indexes(ctx: "RunContext") -> Any:
+    """The run's one ``athenaeum.batch.ExcludedIndexCache`` (athenaeum#4191)."""
+    if ctx.batch_excluded_indexes is None:
+        from athenaeum.batch import ExcludedIndexCache
+
+        ctx.batch_excluded_indexes = ExcludedIndexCache()
+    return ctx.batch_excluded_indexes
+
+
 def _in_flight_handles(ctx: "RunContext") -> dict[str, object]:
     """The run-summary fields for batches this run could not finish."""
     fields: dict[str, object] = {}
@@ -11771,6 +11782,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             cache_dir=cache_dir,
             location=_collect_wiki.location,
             knowledge_store=_collect_knowledge,
+            excluded_indexes=_batch_excluded_indexes(ctx),
             on_file_done=ctx.batch_file_counter(),
         )
 
@@ -12231,6 +12243,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             relevance_policy=relevance_policy,
                             location=_batch_wiki.location,
                             knowledge_store=_batch_knowledge,
+                            excluded_indexes=_batch_excluded_indexes(ctx),
                             on_file_done=ctx.batch_file_counter(),
                         )
                     # athenaeum#4159: added to what the collect phase applied.
