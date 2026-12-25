@@ -335,6 +335,31 @@ def test_a_link_renamed_by_a_fold_in_the_same_pass_does_not_hold_the_answer(
     assert parse_pending_questions(_pending(kb)) == []
 
 
+def test_a_fold_that_renames_a_file_name_link_does_not_hold_the_answer(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The file is ``k2-new-thing``; the rewritten link is the other page's name."""
+    x = _write(kb, "k1-old-thing", "Text.")
+    y = _write(kb, "k2-new-thing", "Text.")
+    _edit(x, "name: k1-old-thing", "uid: k1\nname: Old Thing")
+    _edit(y, "name: k2-new-thing", "uid: k2\nname: New Thing")
+    c = _write(kb, "ccc", "See [[k2-new-thing]].")
+    d = _write(kb, "ddd", "D.")
+    _git(kb)
+    _raise(kb, x, y, CompareOutcome(verdict="duplicate"))
+    _raise(kb, c, d, CompareOutcome(verdict="specialization", separator=["scope"]))
+    for q in parse_pending_questions(_pending(kb)):
+        answer = "approve" if "k1-old" in q.source else "A"
+        assert resolve_by_id(_pending(kb), q.id, answer)["ok"]
+
+    _ingest(kb, capsys)
+
+    assert "status: folded" in y.read_text(encoding="utf-8")
+    assert "[[old-thing]]" in c.read_text(encoding="utf-8")  # renamed by the fold
+    assert _meta(c)["refines"] == ["ddd"]
+    assert parse_pending_questions(_pending(kb)) == []
+
+
 # --- "unchanged" needs a record from when it was asked ------------------------
 
 

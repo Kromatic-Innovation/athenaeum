@@ -169,7 +169,11 @@ def _folded_to(old: str, new: str, pending_path: Path, pages: _PageNames | None)
     seen = {old}
     while old != new:
         page = _find_folded(pending_path, old, pages)
-        old = slugify(tombstone_target(page.meta) or "") if page else ""
+        target = tombstone_target(page.meta) if page else None
+        if page and not target:
+            # A fold rewrites links to the canonical page's name, not its file name.
+            return slugify(str(page.meta.get("name") or "")) == new
+        old = slugify(target or "")
         if not old or old in seen:
             return False
         seen.add(old)
