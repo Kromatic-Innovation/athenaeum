@@ -46,19 +46,22 @@ Layering: tier 0 foundation. Standard library only.
 from __future__ import annotations
 
 import errno
+import fcntl
 import os
 import stat as stat_mod
 import sys
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import PurePath
 
 __all__ = [
     "PathRefused",
     "SymlinkRefused",
     "DirectoryReplaced",
+    "append_turn",
     "chase_leaf",
     "follow_leaf",
     "identity",
@@ -1136,3 +1139,33 @@ def physical_normalize(path: str | os.PathLike[str]) -> str:
             f"{os.fspath(path)!r}: '..' follows a symlink; the textual and real parents differ"
         )
     return collapsed
+
+
+@contextmanager
+def append_turn(fd: int, wait_seconds: float) -> Iterator[None]:
+    """This writer's turn on the file behind *fd*, across threads and processes.
+
+    A last line without its newline is a cut-off write only while no one else is
+    writing: read during another append, it gets a stray blank line. So the check
+    and the write are done inside one turn. The wait is bounded, so a hook never
+    hangs on a stopped writer, and on timeout (or where ``flock`` is not
+    supported) the append goes ahead unlocked: a blank line is skipped by every
+    reader, a dropped record is lost.
+    """
+    deadline = time.monotonic() + wait_seconds
+    held = False
+    while not held:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            held = True
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.002)
+        except OSError:
+            break
+    try:
+        yield
+    finally:
+        if held:  # explicit: a forked child may share the descriptor
+            fcntl.flock(fd, fcntl.LOCK_UN)
