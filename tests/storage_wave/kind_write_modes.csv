@@ -71,6 +71,7 @@ schedule_systemd_stamp,umask,baseline
 schedule_systemd_timer,umask,baseline
 spend_ledger,umask,baseline
 spend_limit_notice,umask,baseline
+spend_ledger_lock,umask,born in athenaeum.spend (athenaeum#4188: no pre-storage writer)
 stopwords_cache,umask,baseline
 storage_moves,private,baseline
 store_access_evidence,umask,baseline
