@@ -54,7 +54,7 @@ from athenaeum.request_context import (
 from athenaeum.storage import backend as _backend
 from athenaeum.storage import intake_roots as _intake_roots
 from athenaeum.storage import lease as _lease
-from athenaeum.storage import local
+from athenaeum.storage import ledger_bounds, local
 from athenaeum.storage import paths as _paths
 from athenaeum.storage import screen as _screen
 from athenaeum.storage import txn as _txn
@@ -1232,11 +1232,12 @@ def _revive(description: _Description) -> StorageFacade:
 def _audit_ledgers() -> list[Path]:
     """The access-audit ledger of every live facade that has a cache directory of its own."""
     relpath = local.kind("access_audit").relpath
-    found = {
-        local.cache_root(facade._cache_dir) / relpath
-        for facade in list(_OPEN_FACADES)
-        if facade._cache_dir is not None
+    caches = {
+        facade._cache_dir for facade in list(_OPEN_FACADES) if facade._cache_dir is not None
     }
+    found = {local.cache_root(cache) / relpath for cache in caches}
+    for cache in caches:
+        found.update(ledger_bounds.Segments(cache).paths())
     return sorted(found)
 
 
@@ -1992,14 +1993,46 @@ class StorageFacade:
 
     def _audit(self, caller: RequestContext, op: str, location: str, decision: Decision) -> None:
         # Called through the module so a test can make it fail; never a key or value.
-        local.ledger("access_audit", cache_dir=self._cache_dir).append(
-            {
-                "at": datetime.now(timezone.utc).isoformat(),
-                "principal": caller.label(),
-                "op": op,
-                "location": location,
-                "outcome": "granted" if decision.allowed else "denied",
-            }
+        bounds, counts = self._ledger_settings()
+        row: dict[str, Any] = {
+            "principal": caller.label(),
+            "op": op,
+            "location": location,
+            "outcome": "granted" if decision.allowed else "denied",
+        }
+        if counts and decision.allowed and ledger_bounds.is_own_read(caller, op):
+            log = ledger_bounds.Segments(self._cache_dir)
+            ledger_id, cache_root = log.id, log.id[1]
+            if ledger_bounds.countable(ledger_id, lambda: log.active().ensure_writable()):
+
+                def write(count: int, since: str) -> None:
+                    ledger_bounds.append_audit(
+                        {
+                            "at": datetime.now(timezone.utc).isoformat(),
+                            **row,
+                            "count": count,
+                            "since": since,
+                        },
+                        cache_dir=cache_root,
+                        bounds=bounds,
+                        archive=False,
+                    )
+
+                ledger_bounds.count((ledger_id, row["principal"], op, location), write)
+                return
+        ledger_bounds.append_audit(
+            {"at": datetime.now(timezone.utc).isoformat(), **row},
+            cache_dir=self._cache_dir,
+            bounds=bounds,
+        )
+
+    def _ledger_settings(self) -> tuple[ledger_bounds.Bounds, bool]:
+        """The access ledgers' bounds, and whether the engine's own reads are counted."""
+        from athenaeum.config import resolve_access_own_reads
+
+        return (
+            ledger_bounds.Bounds.from_config(self._config),
+            resolve_access_own_reads(self._config) == "counts",
         )
 
     def _gate(

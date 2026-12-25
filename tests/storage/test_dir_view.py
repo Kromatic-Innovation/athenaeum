@@ -388,7 +388,9 @@ def test_home_filesystem_root_and_cache_root_are_refused(tmp_path: Path, monkeyp
 
 def test_bound_view_asks_the_owning_authorizer_and_audits(tmp_path: Path) -> None:
     authorizer = RecordingAuthorizer(deny={("put", DEFAULT), ("delete", DEFAULT)})
-    store = facade(tmp_path, SENSITIVE_FILES, authorizer=authorizer)
+    # athenaeum#4171: this asserts a row per read, so ask for rows, not per-run counts.
+    config = {**SENSITIVE_FILES, "access_ledgers": {"own_reads": "rows"}}
+    store = facade(tmp_path, config, authorizer=authorizer)
     root = tmp_path / "knowledge"
     (root / "wiki").mkdir(exist_ok=True)
     (root / "wiki" / "a.md").write_bytes(b"a")

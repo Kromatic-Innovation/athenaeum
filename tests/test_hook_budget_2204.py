@@ -395,7 +395,7 @@ class TestHookStatus:
         monkeypatch.setattr(local.Area, "put", refuse)
         assert hook_status.maybe_session_notice(tmp_path, "session-a") is not None
 
-        monkeypatch.setattr(local.Ledger, "read", refuse)
+        monkeypatch.setattr(local.Ledger, "iter_reversed", refuse)
         assert hook_status.read_latest_degradation(tmp_path) is None
         assert hook_status.maybe_session_notice(tmp_path, "session-a") is None
 

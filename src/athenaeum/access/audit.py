@@ -49,13 +49,29 @@ timeout or non-blocking mode); the kernel drops it if the holder dies.
 
 **Head record.** Under the same lock as each append, a sidecar (storage kind
 ``access_decision_head``, one per chain) records the ``seq`` and hash of the newest
-row. :func:`append_decision` compares the file's actual tail with it first and
-refuses on a mismatch, so a tampered tail is never re-hashed into a valid chain;
-:func:`verify_chain` makes the same comparison, so an edited last row or a
-truncated tail is detected. One row ahead of the record (a crash between the line
-and the record) is accepted and healed by the next append. The record lives beside
-the log, so an attacker who can rewrite both is only caught by an external anchor
+*sealed* row. :func:`append_decision` compares the file's tail with it first and
+refuses when the log is shorter than the record or a row after the record does not
+chain from its predecessor, so a tampered tail is never re-hashed into a valid
+chain; :func:`verify_chain` makes the same comparison. The record lives beside the
+log, so an attacker who can rewrite both is only caught by an external anchor
 (:func:`export_head`, ``verify --expect-head``).
+
+**Segments** (athenaeum#4171). A chain is its active file, at
+``access-decisions/<chain>.jsonl``, plus closed segments listed in a manifest
+(:mod:`athenaeum.storage.ledger_bounds`). An append given ``bounds`` closes the
+active file once it is full or old, only while the chain is sealed, so an unsealed
+stretch always sits in the active file. A segment past a bound is archived
+(compressed) or dropped, and a row in the chain records the seq and hash it ended
+at: :func:`verify_chain` accepts a chain that begins after seq 1 only with that row
+and only up to the ``start`` the head record holds.
+
+**Unsealed rows** (athenaeum#4160). One row past the record (a crash between the line
+and the record) is healed by the next append. Two or more, all chaining from the
+record's hash, make the log *unsealed*: it keeps accepting rows, each chained to the
+one before, the record stays where it is, and :func:`append_decision` raises
+:class:`AuditUnsealed` after the row is on disk, so a caller that denies on
+:class:`AuditUnwritable` still denies. :func:`reseal_chain` (``athenaeum access log
+reseal``) is the one way to advance the record again, and writes a row saying so.
 
 Layering: tier 3 access. Imports :mod:`athenaeum.storage.local` and the tier-0
 vocabularies.
@@ -65,34 +81,63 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
-from collections.abc import Mapping
-from dataclasses import dataclass
+import threading
+import time
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from athenaeum.access.vocab import Authorship, Channel, PrincipalKind, Reason, Right
 from athenaeum.clock import now_iso
-from athenaeum.storage import local
+from athenaeum.storage import (
+    INLINE_ARCHIVE_BYTES,
+    Bounds,
+    Segments,
+    archive_due_audit,
+    defer_archive,
+    flush_counts,
+    held_lock,
+    holding_ledger_lock,
+    holds_lock,
+    local,
+    rotate_audit_if_due,
+    time_bounded,
+)
 
 __all__ = [
     "AuditRefused",
+    "AuditUnsealed",
     "AuditUnwritable",
     "ChainBroken",
     "ChainVerification",
     "DEFAULT_CHAIN",
     "FIELDS",
     "GENESIS",
+    "LogStatus",
     "MAX_IDENTIFIER",
     "MAX_KEY_PART",
     "MAX_KEY_PARTS",
     "OUTCOMES",
+    "Reseal",
+    "UNSEALED_CAUTION",
     "append_decision",
+    "archive_due",
+    "archive_status",
+    "run_archive",
     "export_head",
     "log_decision",
+    "log_status",
+    "reseal_chain",
+    "run_log_report",
     "should_log",
+    "verify_archives",
     "verify_chain",
 ]
+
+_LOGGER = logging.getLogger(__name__)
 
 #: The chain used when none is named.
 DEFAULT_CHAIN = "main"
@@ -147,6 +192,18 @@ class AuditUnwritable(RuntimeError):
     """
 
     reason = Reason.AUDIT_UNWRITABLE
+
+
+class AuditUnsealed(AuditUnwritable):
+    """The row is on disk but the head record does not cover it.
+
+    :attr:`row` is what was written. The message holds no seq or count, so a
+    caller can warn once per distinct message.
+    """
+
+    def __init__(self, message: str, row: dict[str, Any]) -> None:
+        super().__init__(message)
+        self.row = row
 
 
 class AuditRefused(AuditUnwritable, ValueError):
@@ -298,13 +355,262 @@ def _tail_problem(
 
 def _tail(chain: str, cache_dir: Path | str | None) -> tuple[tuple[int, str], str | None]:
     """The newest row's ``(seq, hash)`` and its ``prev`` (``None`` when empty)."""
-    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
-    for row in led.iter_reversed():
+    log = Segments(cache_dir, chain)
+    for row in log.iter_reversed():
         seq = row.get("seq")
         if isinstance(seq, int):
             prev = row.get("prev")
             return (seq, _hash(row)), prev if isinstance(prev, str) else None
-    return (0, GENESIS), None
+    seq, digest = log.manifest()["start"]
+    return (seq, digest), None
+
+
+#: ``(seq, hash, byte offset)`` of the newest row an unsealed append checked.
+_Cursor = tuple[int, str, int]
+#: Per process: ``(cache dir, chain) -> (head record, cursor)``. The fallback when the
+#: ``access_decision_cursor`` sidecar cannot be written. Touched under the append lock.
+_CURSORS: dict[tuple[str, str], tuple[tuple[int, str], _Cursor]] = {}
+#: ``(cache dir, chain) -> (head record, tail, file size)`` of a stretch that did not
+#: chain, so each later refusal of the same file end does not walk it again
+#: (athenaeum#4159). The cursor sidecar keeps the same thing for the next process.
+_UNCHAINED: dict[tuple[str, str], tuple[tuple[int, str], tuple[int, str], int]] = {}
+#: Rows written unsealed, and decisions no row could be written for, in this process.
+_TALLY = {"unsealed": 0, "unlogged": 0}
+_REPORTED = dict(_TALLY)
+_TALLY_LOCK = threading.RLock()
+
+_BEHIND = (
+    "the access decision log is unsealed: its head record is behind the newest row"
+)
+_NO_CHAIN = "a row after the head record does not chain from its predecessor"
+_RESEAL_RESOURCE = "access-log:reseal"
+#: Said wherever an operator is told about unsealed rows (athenaeum#4160).
+UNSEALED_CAUTION = (
+    "Unsealed rows are not tamper-evident: anyone who can write the file could have "
+    "written them, so look at them before sealing."
+)
+
+
+def _count(key: str, n: int = 1) -> None:
+    with _TALLY_LOCK:
+        _TALLY[key] += n
+
+
+def _strict_row(line: bytes) -> dict[str, Any] | None:
+    """*line* as a decision row in canonical form, or ``None`` for anything else."""
+    text = line.decode("utf-8", errors="replace")
+    try:
+        row = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(row, dict) or set(row) != set(FIELDS) or text != _canonical(row):
+        return None
+    return row if isinstance(row["seq"], int) else None
+
+
+def _walk_back(
+    led: Segments, anchor: tuple[int, str], seen: dict[str, Any] | None = None
+) -> tuple[int, str] | None:
+    """The tail ``(seq, hash)`` when every row after *anchor* chains from it, else ``None``.
+
+    Reads from the end of the file and stops at the anchor's row, which must still
+    hash to the anchor's hash. Cost is the rows after the anchor, in constant memory.
+    *seen*, when given, collects the ``first`` and ``last`` rows after the anchor and
+    the ``marker`` seq of the newest unfinished re-seal among them.
+    """
+    tail: tuple[int, str] | None = None
+    later: tuple[int, object] | None = None  # (seq, prev) of the row just read
+    for line in led.iter_lines_reversed():
+        if not line:
+            continue
+        row = _strict_row(line)
+        if row is None:
+            return None
+        here = row["seq"], _hash(row)
+        if later is not None and here != (later[0] - 1, later[1]):
+            return None
+        tail = tail or here
+        if row["seq"] <= anchor[0]:
+            return tail if here == anchor else None
+        if seen is not None:
+            seen.setdefault("last", row)
+            seen["first"] = row
+            if row["resource"] == _RESEAL_RESOURCE and row["outcome"] is None:
+                seen.setdefault("marker", row["seq"])
+        later = row["seq"], row["prev"]
+    return tail if anchor == (0, GENESIS) and later == (1, GENESIS) else None
+
+
+def _walk_forward(led: local.Ledger, cursor: _Cursor) -> tuple[int, str] | None:
+    """The tail when the cursor's row is still at its offset and every later row chains.
+
+    ``None`` discards the cursor. Cost is the rows from the cursor on.
+    """
+    seq, digest, offset = cursor
+    last: tuple[int, str] | None = None
+    try:
+        for line in led.iter_lines_from(offset):
+            if not line:
+                continue
+            row = _strict_row(line)
+            if row is None:
+                return None
+            here = row["seq"], _hash(row)
+            if last is None:
+                if here != (seq, digest):
+                    return None
+            elif (row["seq"], row["prev"]) != (last[0] + 1, last[1]):
+                return None
+            last = here
+    except (OSError, OverflowError, ValueError):
+        return None
+    return last
+
+
+def _saved_cursor(
+    chain: str, cache_dir: Path | str | None, record: tuple[int, str]
+) -> _Cursor | None:
+    """The sidecar's cursor when it was taken against *record*; a bad one is ``None``."""
+    try:
+        stored = local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).get()
+    except (OSError, ValueError):
+        return None
+    value = stored.value if stored is not None else None
+    if not isinstance(value, dict) or (value.get("record_seq"), value.get("record_hash")) != record:
+        return None
+    seq, digest, offset = value.get("seq"), value.get("hash"), value.get("offset")
+    if not (isinstance(seq, int) and isinstance(digest, str) and isinstance(offset, int)):
+        return None
+    return (seq, digest, offset) if seq > record[0] and offset >= 0 else None
+
+
+def _put_sidecar(chain: str, cache_dir: Path | str | None, value: dict[str, Any]) -> None:
+    """Write the cursor sidecar. A failure only costs a later walk."""
+    try:
+        local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).put(
+            value, expect=local.ANY
+        )
+    except Exception:  # noqa: BLE001 - the log itself is unaffected; the sidecar is a hint
+        pass
+
+
+def _save_cursor(
+    chain: str, cache_dir: Path | str | None, record: tuple[int, str], cursor: _Cursor
+) -> None:
+    """Keep *cursor* for this process and the next."""
+    _CURSORS[str(cache_dir), chain] = record, cursor
+    seq, digest, offset = cursor
+    value = {
+        "record_seq": record[0],
+        "record_hash": record[1],
+        "seq": seq,
+        "hash": digest,
+        "offset": offset,
+    }
+    _put_sidecar(chain, cache_dir, value)
+
+
+def _broken_value(record: tuple[int, str], last: str, size: int) -> dict[str, Any]:
+    """The sidecar's note that the stretch after *record*, ending so, does not chain."""
+    return {
+        "record_seq": record[0],
+        "record_hash": record[1],
+        "broken": True,
+        "size": size,
+        "last": last,
+    }
+
+
+def _saved_broken(
+    chain: str, cache_dir: Path | str | None, record: tuple[int, str], last: str, size: int
+) -> bool:
+    """Whether an earlier refusal was saved for this head record and this file end."""
+    try:
+        stored = local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).get()
+    except (OSError, ValueError):
+        return False
+    return stored is not None and stored.value == _broken_value(record, last, size)
+
+
+def _check_tail(
+    chain: str, cache_dir: Path | str | None, *, use_cursor: bool = True
+) -> tuple[tuple[int, str], tuple[int, str] | None, str | None]:
+    """``(tail, head record, problem)`` for *chain*. Call under the append lock.
+
+    A tail at most one row past the record is judged by :func:`_tail_problem`. A
+    longer stretch is checked from the saved cursor when that still matches the file,
+    else walked back to the record. Rows before a cursor are not read again here, and
+    a refusal saved for the same head record and file end is repeated without a walk.
+    :func:`verify_chain`, :func:`reseal_chain` and *use_cursor* false ignore both.
+    Writes nothing.
+    """
+    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+    actual, pending = _tail(chain, cache_dir)
+    record = _record(chain, cache_dir)
+    if record is None or record[0] < 0 or actual[0] < record[0] + 2:
+        return actual, record, _tail_problem(actual, record, pending)
+    key = str(cache_dir), chain
+    end = record, actual, led.size()
+    if use_cursor and (
+        _UNCHAINED.get(key) == end
+        or _saved_broken(chain, cache_dir, record, actual[1], end[2])
+    ):
+        return actual, record, _NO_CHAIN
+    tail = None
+    kept = _CURSORS.get(key)
+    found = [_saved_cursor(chain, cache_dir, record)]
+    if kept is not None and kept[0] == record:
+        found.append(kept[1])
+    # newest first: a sidecar that stopped being written is behind this process's copy
+    for cursor in sorted(filter(None, found), reverse=True) if use_cursor else ():
+        if tail is None and cursor[0] <= actual[0]:
+            tail = _walk_forward(led, cursor)
+    tail = tail or _walk_back(Segments(cache_dir, chain), record)
+    if tail is None:
+        _CURSORS.pop(key, None)
+        _UNCHAINED[key] = end
+        return actual, record, _NO_CHAIN
+    return tail, record, None
+
+
+def _unsealed_rows(tail: tuple[int, str], record: tuple[int, str] | None) -> int:
+    return 0 if record is None else tail[0] - record[0]
+
+
+def _head_start(chain: str, cache_dir: Path | str | None) -> tuple[int, str]:
+    """The newest anchor the head record says rows were removed through."""
+    try:
+        stored = local.state("access_decision_head", cache_dir=cache_dir, key=chain).get()
+    except ValueError:  # a corrupt record is reported by :func:`_record`
+        return 0, GENESIS
+    value = stored.value if stored is not None else None
+    start = value.get("start") if isinstance(value, dict) else None
+    if (
+        isinstance(start, list)
+        and len(start) == 2
+        and isinstance(start[0], int)
+        and isinstance(start[1], str)
+    ):
+        return start[0], start[1]
+    return 0, GENESIS
+
+
+def _save_head(
+    chain: str,
+    cache_dir: Path | str | None,
+    row: Mapping[str, Any],
+    *,
+    start: tuple[int, str] | None = None,
+) -> None:
+    """Seal *row*. The head record's ``start`` is carried forward; only
+    :func:`archive_due` gives a new one (athenaeum#4171)."""
+    start = start or _head_start(chain, cache_dir)
+    value: dict[str, Any] = {"seq": row["seq"], "hash": _hash(row)}
+    if start[0]:
+        value["start"] = list(start)
+    local.state("access_decision_head", cache_dir=cache_dir, key=chain).put(
+        value, expect=local.ANY
+    )
 
 
 def append_decision(
@@ -327,19 +633,30 @@ def append_decision(
     reason_ref: str | None = None,
     chain: str = DEFAULT_CHAIN,
     cache_dir: Path | str | None = None,
+    stands_unsealed: bool = False,
+    bounds: Bounds | None = None,
+    archive: bool = True,
 ) -> dict[str, Any]:
     """Append one decision row to *chain* and return it. Always writes.
+
+    With *bounds* the chain is also rotated and archived (athenaeum#4171); neither
+    can fail the append or change the row. With *archive* false (a summary row)
+    nothing is compressed here; the interval timer is asked to do it.
 
     Raises :class:`AuditRefused` (an :class:`AuditUnwritable` and a
     :class:`ValueError`) for a field that is not a vocabulary member or an
     identifier, and :class:`AuditUnwritable` when the row cannot be made durable or
-    the file's tail disagrees with the saved head. A refused field or a tail
-    mismatch writes nothing. One failure does leave a row behind: when the head
-    record cannot be saved after the row was appended, :class:`AuditUnwritable` is
-    raised but the row is already on disk (the next append heals the record). That
-    row may record ``outcome="granted"`` for a request the caller then denies, so a
-    reader must treat a row as "a decision was attempted", never as proof that data
-    was returned.
+    the file's tail cannot be trusted. Neither writes anything.
+
+    :class:`AuditUnsealed` is raised **after** the row is on disk: the log is
+    unsealed (athenaeum#4160), or the head record could not be saved. A caller that
+    denies on :class:`AuditUnwritable` denies, so while the log is unsealed a
+    ``granted`` row is written as ``denied`` / ``audit-unwritable``. Pass
+    *stands_unsealed* when the caller keeps its answer regardless (a single-user
+    install), and the row is written as given. A row whose head record could not be
+    saved may record ``outcome="granted"`` for a request the caller then denies, so
+    a reader must treat a row as "a decision was attempted", never as proof that
+    data was returned.
     """
     _check_chain(chain)
     if not isinstance(outcome, str) or outcome not in OUTCOMES:
@@ -369,25 +686,525 @@ def append_decision(
         "channel": _member("channel", Channel, channel, required=False),
         "reason_ref": _identifier("reason_ref", reason_ref),
     }
+    rotated = False
     try:
-        with local.lock("access_decision_lock", cache_dir=cache_dir):
-            (seq, prev), pending = _tail(chain, cache_dir)
-            problem = _tail_problem((seq, prev), _record(chain, cache_dir), pending)
+        with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
+            # A signal handler that interrupted an append must not write between
+            # that append's check and its row: the chain would fork.
+            if nested:
+                raise AuditUnwritable(
+                    "the access decision log is unwritable: an append was interrupted"
+                )
+            (seq, prev), record, problem = _check_tail(chain, cache_dir)
             if problem is not None:
+                if problem == _NO_CHAIN and record is not None:
+                    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+                    size = led.size()
+                    if not _saved_broken(chain, cache_dir, record, prev, size):
+                        _put_sidecar(chain, cache_dir, _broken_value(record, prev, size))
                 raise AuditUnwritable(f"the access decision log is unwritable: {problem}")
+            unsealed = _unsealed_rows((seq, prev), record) >= 2
+            # athenaeum#4171: a full or old file is closed only while sealed, and
+            # before the new row, so a segment's age is its last row's.
+            if bounds is not None and record == (seq, prev):
+                rotated = _rotate_if_due(chain, cache_dir, bounds, record)
+            if unsealed and not stands_unsealed and outcome == "granted":
+                body.update(outcome="denied", reason=Reason.AUDIT_UNWRITABLE.value, grant=None)
             row = {"seq": seq + 1, "prev": prev, **body}
             line = _canonical(row) + "\n"
-            local.ledger("access_decision_log", cache_dir=cache_dir, key=chain).append_line(line)
-            local.state("access_decision_head", cache_dir=cache_dir, key=chain).put(
-                {"seq": row["seq"], "hash": _hash(row)}, expect=local.ANY
-            )
+            led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+            offset = led.size()
+            led.append_line(line)
+            if unsealed:
+                assert record is not None
+                _save_cursor(chain, cache_dir, record, (row["seq"], _hash(row), offset))
+                raise AuditUnsealed(_BEHIND, row)
+            try:
+                _save_head(chain, cache_dir, row)
+            except Exception as exc:
+                raise AuditUnsealed(
+                    "the access decision log head record could not be saved "
+                    f"({type(exc).__name__}); the row was written",
+                    row,
+                ) from exc
+    except AuditUnsealed:
+        _count("unsealed")
+        raise
     except AuditUnwritable:
+        _count("unlogged")
         raise
     except Exception as exc:  # any failure to make the row durable denies the request
+        _count("unlogged")
         raise AuditUnwritable(
             f"the access decision log is unwritable: {type(exc).__name__}"
         ) from exc
+    if bounds is not None and archive:
+        _archive_after_append(chain, cache_dir, bounds, rotated)
+    elif bounds is not None and not time_bounded():
+        defer_archive(
+            Segments(cache_dir, chain).id,
+            lambda: archive_due(
+                chain, cache_dir=cache_dir, bounds=bounds, max_source_bytes=INLINE_ARCHIVE_BYTES
+            ),
+        )
     return row
+
+
+# -- bounds (athenaeum#4171) -------------------------------------------------
+
+_ARCHIVE_RESOURCE = "access-log:archive"
+_NOT_SEALED = "the log is not sealed"
+
+
+def _witness(seq: int, digest: str) -> str:
+    """What the row recording a removed segment says about where it ended."""
+    return f"through:{seq}/hash:{digest}"
+
+
+def _list_digest(archives: object) -> str:
+    """The digest of a manifest's archive list: names, ends, modes and file hashes."""
+    text = json.dumps(archives, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return "archives:sha256:" + hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def _witnessed(row: Mapping[str, Any], start: tuple[int, str]) -> str | None:
+    """The archive-list digest *row* records, when it is the row for *start*."""
+    resource = row.get("resource")
+    if (
+        isinstance(resource, str)
+        and resource.startswith(_ARCHIVE_RESOURCE + "/")
+        and row.get("outcome") is None
+        and row.get("reason_ref") == _witness(*start)
+    ):
+        return str(row.get("store_id"))
+    return None
+
+
+def _start_problem(
+    manifest: Mapping[str, Any], sealed_start: tuple[int, str], recorded: str | None
+) -> str | None:
+    """Why the manifest's account of what was removed cannot be believed, or ``None``.
+
+    *recorded* is what the newest retained row for the manifest's start says. The
+    manifest is not covered by the chain, so the row and the head record must
+    both back it. A manifest behind the head record is an archive cut short.
+    """
+    seq, digest = manifest["start"]
+    if seq and recorded is None:
+        return f"the log begins at seq {seq + 1} and no row records removing what came before"
+    if seq > sealed_start[0] or (seq and seq == sealed_start[0] and digest != sealed_start[1]):
+        return (
+            "the retained chain starts past what the head record says was removed: "
+            "rows were removed without being archived"
+        )
+    if recorded != _list_digest(manifest["archives"]) if seq else manifest["archives"]:
+        return "the archive list is not the one the chain recorded"
+    return None
+
+
+def _rotate_if_due(
+    chain: str,
+    cache_dir: Path | str | None,
+    bounds: Bounds,
+    tail: tuple[int, str],
+) -> bool:
+    """Close the active file when it is due. Call under the lock, with *tail* sealed."""
+    try:
+        log = Segments(cache_dir, chain)
+        if not log.due_rotation(bounds, "ts"):
+            return False
+        first = _strict_row(next(iter(log.active().iter_lines_from(0)), b""))
+        newest = next(log.active().iter_reversed(), None)
+        if first is None or newest is None:
+            return False
+        log.rotate(
+            {
+                "name": log.name(first["seq"]),
+                "first_seq": first["seq"],
+                "start_hash": first["prev"],
+                "last_seq": tail[0],
+                "last_hash": tail[1],
+                "newest": newest["ts"],
+            }
+        )
+        _CURSORS.pop((str(cache_dir), chain), None)
+        _UNCHAINED.pop((str(cache_dir), chain), None)
+        local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).delete()
+    except Exception as exc:  # noqa: BLE001 - the row is sealed; rotation waits
+        _LOGGER.warning("access decision log not rotated: %s", type(exc).__name__)
+        return False
+    return True
+
+
+def _maintenance_row(tail: tuple[int, str], **fields: Any) -> dict[str, Any]:
+    """A row recording maintenance, not a decision: the decision fields are null."""
+    row: dict[str, Any] = dict.fromkeys(FIELDS)
+    row.update(seq=tail[0] + 1, prev=tail[1], ts=now_iso(), channel=Channel.CLI.value)
+    row.update(fields)
+    return row
+
+
+def archive_due(
+    chain: str = DEFAULT_CHAIN,
+    *,
+    cache_dir: Path | str | None = None,
+    bounds: Bounds,
+    max_source_bytes: int | None = None,
+    progress: Callable[[str], None] | None = None,
+) -> None:
+    """Archive (or drop) every segment of *chain* that a bound has reached.
+
+    With *max_source_bytes*, a segment that would take the call past it is left
+    for a caller that has the time: the librarian run or ``access log archive``.
+
+    Compression runs outside the append lock. For each segment a row recording where
+    it ended is appended and sealed first, and the file is removed only after that.
+    An unsealed or broken chain is left as it is.
+    """
+    _check_chain(chain)
+    log = Segments(cache_dir, chain)
+    lock = local.try_lock("access_ledger_archive_lock", cache_dir=cache_dir)
+    with holding_ledger_lock(), lock as mine:
+        left = max_source_bytes
+        while mine and (entry := log.due_archive(bounds)) is not None:
+            size = log.segment(entry["name"]).size()
+            if left is not None:
+                if size > left:
+                    return
+                left -= size
+            if progress is not None:
+                progress(f"decision log {chain}: {bounds.at_limit} {entry['name']}, {size} bytes")
+            made = _prepare_retire(chain, cache_dir, log, entry, bounds)
+            if made is None:
+                return
+            with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
+                if nested:
+                    return
+                tail, record, problem = _check_tail(chain, cache_dir)
+                if problem is not None or tail != record:
+                    return
+                manifest = log.manifest()
+                after = [e for e in manifest["archives"] if e["name"] != entry["name"]]
+                after.append({**made, "mode": bounds.at_limit})
+                row = _maintenance_row(
+                    tail,
+                    resource=f"{_ARCHIVE_RESOURCE}/{bounds.at_limit}/{entry['name']}/"
+                    f"{made.get('sha256', '-')}",
+                    reason_ref=_witness(entry["last_seq"], entry["last_hash"]),
+                    store_id=_list_digest(after),
+                )
+                log.active().append_line(_canonical(row) + "\n")
+                removed = entry["last_seq"], entry["last_hash"]
+                _save_head(chain, cache_dir, row, start=removed)
+                log.retire(made, bounds.at_limit)
+
+
+def _segment_rows(
+    lines: Iterable[bytes], seq: int, digest: str, entry: Mapping[str, Any]
+) -> tuple[int, int | None]:
+    """Walk a closed segment from the anchor before it: ``(rows, bad seq)``.
+
+    ``bad seq`` is ``None`` when every row chains and the last is the one *entry*
+    recorded.
+    """
+    rows = 0
+    for line in lines:
+        row = _strict_row(line)
+        if row is None or (row["seq"], row["prev"]) != (seq + 1, digest):
+            return rows, seq + 1
+        seq, digest = row["seq"], _hash(row)
+        rows += 1
+    ended = (seq, digest) == (entry["last_seq"], entry["last_hash"])
+    return rows, None if ended else seq + 1
+
+
+def _may_advance(
+    chain: str, cache_dir: Path | str | None, log: Segments, entry: dict[str, Any] | None
+) -> str | None:
+    """Why *entry* must not be removed, or ``None``.
+
+    The state must already pass :func:`verify_chain`'s rules for the start of the
+    chain, *entry* must be the first listed segment and follow that start, and the
+    head record must be at that start (or at *entry*'s end, an archive cut short).
+    Otherwise archiving would write a fresh record over a removal and hide it.
+    With *entry* ``None`` only the rules that do not depend on one are applied.
+    """
+    with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
+        if nested:
+            return "an append was interrupted"
+        tail, record, broken = _check_tail(chain, cache_dir)
+        if broken is not None or tail != record:
+            return _NOT_SEALED
+        manifest = log.manifest()
+        sealed_start = _head_start(chain, cache_dir)
+        start = manifest["start"][0], manifest["start"][1]
+        recorded = None
+        if start[0]:
+            needle = _witness(*start).encode("ascii")
+            for line in log.iter_lines_reversed():
+                if needle in line and (row := _strict_row(line)) is not None:
+                    recorded = _witnessed(row, start)
+                    if recorded is not None:
+                        break
+    problem = _start_problem(manifest, sealed_start, recorded)
+    if problem is not None:
+        return problem
+    first = entry or next(iter(manifest["segments"]), None)
+    end = (first["last_seq"], first["last_hash"]) if first else None
+    if sealed_start not in (start if start[0] else (0, GENESIS), end):
+        return "the head record and the manifest disagree about what was removed"
+    if entry is None:
+        return None
+    follows = (entry["first_seq"], entry["start_hash"]) == (start[0] + 1, start[1])
+    if manifest["segments"][0] != entry or not follows:
+        return "a segment before the oldest one left is missing"
+    return None
+
+
+def _prepare_retire(
+    chain: str,
+    cache_dir: Path | str | None,
+    log: Segments,
+    entry: dict[str, Any],
+    bounds: Bounds,
+) -> dict[str, Any] | None:
+    """*entry* as it will be recorded, or ``None`` when removing it would hide something.
+
+    It must pass :func:`_may_advance` and walk to the hash recorded when it was
+    closed. In archive mode the compressed copy is made here, is what gets walked,
+    and its hash is recorded. Nothing is removed here.
+    """
+    why = _may_advance(chain, cache_dir, log, entry)
+    made = dict(entry)
+    if why is None:
+        seq, digest = entry["first_seq"] - 1, entry["start_hash"]
+        if bounds.at_limit == "drop":
+            lines = log.segment(entry["name"]).iter_lines_from(0)
+        else:
+            log.compress(entry)
+            made["sha256"] = log.archive(entry["name"]).digest()
+            lines = log.archive(entry["name"]).iter_gzip_lines()
+        _, bad = _segment_rows(lines, seq, digest, entry)
+        if bad is None:
+            return made
+        why = f"it breaks at seq {bad}"
+        if bounds.at_limit != "drop":
+            log.archive(entry["name"]).remove()
+    _LOGGER.warning(
+        "access decision log not archived: %s; run `athenaeum access log verify`", why
+    )
+    return None
+
+
+# -- archive maintenance (athenaeum#4171) ------------------------------------
+
+#: A deliberately slow rate for planning whether an archive fits in the time left.
+ARCHIVE_SECONDS_PER_GIB = 120.0
+
+#: Named wherever an operator is told archiving is waiting on them.
+ARCHIVE_COMMAND = "athenaeum access log archive --apply"
+
+
+@dataclass(frozen=True)
+class ArchiveStatus:
+    """One ledger's waiting archive work.
+
+    ``bytes`` is what a bound says should leave now. ``large`` means an ordinary
+    append will not do it. ``refused`` says why archiving will not happen at all.
+    """
+
+    ledger: str
+    bytes: int = 0
+    large: bool = False
+    refused: str | None = None
+    applied: bool = False
+    deferred: str | None = None
+
+    def describe(self) -> str:
+        """One line an operator can act on; ``""`` when there is nothing to say."""
+        if self.refused:
+            hint = (
+                "; run `athenaeum access log reseal --apply`"
+                if self.refused == _NOT_SEALED
+                else "; run `athenaeum access log verify`"
+            )
+            return f"{self.ledger}: archiving is REFUSED: {self.refused}{hint}"
+        if self.deferred:
+            return (
+                f"{self.ledger}: archiving of {self.bytes} bytes is due and deferred: "
+                f"{self.deferred}; run `{ARCHIVE_COMMAND}`"
+            )
+        if self.applied:
+            return f"{self.ledger}: archived {self.bytes} bytes"
+        if not self.bytes:
+            return ""
+        how = "too large for an ordinary append" if self.large else "due"
+        return f"{self.ledger}: {self.bytes} bytes to archive ({how}); run `{ARCHIVE_COMMAND}`"
+
+
+def archive_status(
+    chain: str = DEFAULT_CHAIN,
+    *,
+    cache_dir: Path | str | None = None,
+    bounds: Bounds,
+) -> list[ArchiveStatus]:
+    """The :class:`ArchiveStatus` of the decision chain and of the audit ledger.
+
+    Changes nothing and compresses nothing.
+    """
+    _check_chain(chain)
+    found = []
+    for label, which in ((f"decision log {chain}", chain), ("access audit ledger", None)):
+        try:
+            log = Segments(cache_dir, which)
+            due = log.due(bounds)
+            size = sum(n for _, n in due)
+            refused = None
+            if which is not None and log.manifest()["segments"] + log.manifest()["archives"]:
+                refused = _may_advance(which, cache_dir, log, None)
+            elif which is not None and due:
+                refused = _may_advance(which, cache_dir, log, None)
+            if refused == _NOT_SEALED and not due:
+                refused = None
+            found.append(
+                ArchiveStatus(label, size, any(n > INLINE_ARCHIVE_BYTES for _, n in due), refused)
+            )
+        except Exception as exc:  # noqa: BLE001 - a status reports, it never crashes
+            found.append(ArchiveStatus(label, refused=f"it cannot be read: {type(exc).__name__}"))
+    return found
+
+
+def run_archive(
+    chain: str = DEFAULT_CHAIN,
+    *,
+    cache_dir: Path | str | None = None,
+    bounds: Bounds,
+    seconds_left: Callable[[], float | None] = lambda: None,
+    progress: Callable[[str], None] | None = None,
+) -> list[ArchiveStatus]:
+    """Do every due rotation and archive of both ledgers now, however large.
+
+    *seconds_left* says how long the caller has (``None``: no limit). A ledger
+    whose estimated time is longer is deferred, not started. A refused ledger is
+    left exactly as it is.
+    """
+    done = []
+    for status, which in zip(
+        archive_status(chain, cache_dir=cache_dir, bounds=bounds), (chain, None), strict=True
+    ):
+        if status.refused or not status.bytes:
+            done.append(status)
+            continue
+        left = seconds_left()
+        needed = 10 + status.bytes / 2**30 * ARCHIVE_SECONDS_PER_GIB
+        if left is not None and needed > left:
+            why = f"about {needed:.0f}s needed and {max(left, 0):.0f}s left"
+            done.append(replace(status, deferred=why))
+            continue
+        try:
+            if which is None:
+                rotate_audit_if_due(cache_dir=cache_dir, bounds=bounds)
+                archive_due_audit(cache_dir=cache_dir, bounds=bounds, progress=progress)
+            else:
+                _rotate_now(which, cache_dir, bounds)
+                archive_due(which, cache_dir=cache_dir, bounds=bounds, progress=progress)
+            remaining = sum(n for _, n in Segments(cache_dir, which).due(bounds))
+        except Exception as exc:  # noqa: BLE001 - one ledger's failure is reported
+            done.append(replace(status, refused=f"it failed: {type(exc).__name__}: {exc}"))
+            continue
+        if remaining:
+            why = "it did not finish (another process may be archiving)"
+            done.append(replace(status, bytes=remaining, deferred=why))
+        else:
+            done.append(replace(status, applied=True))
+    return done
+
+
+def _rotate_now(chain: str, cache_dir: Path | str | None, bounds: Bounds) -> None:
+    """Close the active file of *chain* when it is due, without a decision to append."""
+    with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
+        if nested:
+            return
+        tail, record, problem = _check_tail(chain, cache_dir)
+        if problem is None and record == tail:
+            _rotate_if_due(chain, cache_dir, bounds, tail)
+
+
+def _archive_after_append(
+    chain: str, cache_dir: Path | str | None, bounds: Bounds, rotated: bool
+) -> None:
+    try:
+        if time_bounded():
+            return
+        log = Segments(cache_dir, chain)
+        if log.check_due(rotated=rotated, clock=time.monotonic()):
+            archive_due(
+                chain, cache_dir=cache_dir, bounds=bounds, max_source_bytes=INLINE_ARCHIVE_BYTES
+            )
+    except Exception as exc:  # noqa: BLE001 - the decision stands whatever this does
+        _LOGGER.warning("access decision log not archived: %s", type(exc).__name__)
+
+
+@dataclass(frozen=True)
+class ArchiveVerification:
+    """The result of :func:`verify_archives`: how many archived segments and rows
+    hold, or the first ``problem``."""
+
+    chain: str
+    ok: bool
+    segments: int = 0
+    rows: int = 0
+    dropped: int = 0
+    problem: str | None = None
+
+
+def verify_archives(
+    chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = None
+) -> ArchiveVerification:
+    """Check every archived segment of *chain* against what was recorded for it.
+
+    Each must walk from the anchor before it to the seq and hash saved when it was
+    archived, each must follow the one before (from genesis), and the last must end
+    where the live chain begins. A dropped segment has no file; its anchors are
+    still checked. The live chain is :func:`verify_chain`'s.
+    """
+    _check_chain(chain)
+    log = Segments(cache_dir, chain)
+    segments = rows = dropped = 0
+
+    def result(ok: bool, why: str | None = None) -> ArchiveVerification:
+        return ArchiveVerification(chain, ok, segments, rows, dropped, why)
+
+    try:
+        with local.lock("access_decision_lock", cache_dir=cache_dir):
+            manifest = log.manifest()
+        seq, digest = 0, GENESIS
+        for entry in manifest["archives"]:
+            name = entry["name"]
+            if (entry["first_seq"], entry["start_hash"]) != (seq + 1, digest):
+                return result(False, f"archive {name} does not follow the one before it")
+            if entry.get("mode") == "drop":
+                seq, digest = entry["last_seq"], entry["last_hash"]
+                dropped += 1
+                continue
+            packed = log.archive(name)
+            if not packed.present():
+                return result(False, f"archive {name} is not there")
+            found, bad = _segment_rows(packed.iter_gzip_lines(), seq, digest, entry)
+            if bad is not None:
+                return result(
+                    False,
+                    f"archive {name} breaks at seq {bad}, or does not end where it did "
+                    "when it was archived",
+                )
+            seq, digest = entry["last_seq"], entry["last_hash"]
+            rows += found
+            segments += 1
+        if [seq, digest] != manifest["start"]:
+            return result(False, "the archives do not reach the start of the live chain")
+    except Exception as exc:  # noqa: BLE001 - a verification reports, it never crashes
+        return result(False, f"the archive cannot be read: {type(exc).__name__}")
+    return result(True)
 
 
 def log_decision(
@@ -420,7 +1237,11 @@ def log_decision(
 
 @dataclass(frozen=True)
 class ChainVerification:
-    """The result of walking a chain."""
+    """The result of walking a chain.
+
+    :attr:`sealed` is the ``seq`` the head record names and :attr:`unsealed` the
+    number of rows after it. An intact chain may have unsealed rows.
+    """
 
     chain: str
     ok: bool
@@ -428,6 +1249,15 @@ class ChainVerification:
     head: str
     bad_seq: int | None = None
     problem: str | None = None
+    sealed: int = 0
+    unsealed: int = 0
+    sealed_head: str = GENESIS
+    #: ``seq`` and hash of the row before the oldest retained one: ``0`` and
+    #: genesis until a segment has been archived or dropped.
+    start_seq: int = 0
+    start_hash: str = GENESIS
+    #: Compressed segments the chain records, present and unchanged.
+    archived: int = 0
 
 
 def verify_chain(
@@ -441,54 +1271,323 @@ def verify_chain(
     Detects an edited row (the next row's ``prev`` no longer matches, and a row
     whose bytes are not its own canonical form), a removed row (a ``seq`` gap or
     a wrong ``prev``), a non-JSON line and a row with unknown fields. It also
-    compares the tail with the saved head record, which catches a changed or
-    dropped tail (and a missing record on a non-empty chain); *expect_head* is an
-    external anchor on top of that.
+    checks the saved head record: the row it names must still hash to it, and the
+    log must not end before it. Rows after it are counted as unsealed.
+    *expect_head* is an external anchor on top of that, compared with the newest
+    row, or with the sealed head (:attr:`ChainVerification.sealed_head`) when two or
+    more rows are unsealed.
     """
     _check_chain(chain)
-    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
-    # Read the log and its head record under the append lock, so a concurrent
-    # append (row, then record) is never seen half done as a removed tail.
-    with local.lock("access_decision_lock", cache_dir=cache_dir):
-        text = led.read_all()
-        record = _record(chain, cache_dir)
-    prev = GENESIS
-    count = 0
-    last_prev: str | None = None
+    log = Segments(cache_dir, chain)
+    # The head record, the start anchor and the extent of the rows are taken under
+    # the append lock, so a concurrent append or rotation is never seen half done;
+    # the walk runs outside it. The archive lock keeps the segments in place.
+    try:
+        with held_lock("access_ledger_archive_lock", cache_dir=cache_dir):
+            with held_lock("access_decision_lock", cache_dir=cache_dir):
+                manifest = log.manifest()
+                start = manifest["start"][0], manifest["start"][1]
+                lines = log.snapshot_lines()
+                record = _record(chain, cache_dir)
+                sealed_start = _head_start(chain, cache_dir)
+            found: list[str] = []
+            result = _walk_chain(chain, lines, record, start, expect_head, found)
+            if not result.ok:
+                return result
+            problem = _start_problem(manifest, sealed_start, found[-1] if found else None)
+            problem = problem or _archive_files_problem(log, manifest)
+    except Exception as exc:  # noqa: BLE001 - a verification reports, it never crashes
+        return ChainVerification(
+            chain,
+            False,
+            0,
+            GENESIS,
+            1,
+            f"the segments or their manifest cannot be read: {type(exc).__name__}: {exc}",
+        )
+    if problem is None:
+        return replace(result, archived=_kept(manifest))
+    return replace(result, ok=False, bad_seq=start[0] + 1, problem=problem)
+
+
+def _kept(manifest: Mapping[str, Any]) -> int:
+    return sum(1 for entry in manifest["archives"] if entry.get("mode") != "drop")
+
+
+def _archive_files_problem(log: Segments, manifest: Mapping[str, Any]) -> str | None:
+    """A compressed segment the chain says exists that is gone or changed."""
+    for entry in manifest["archives"]:
+        if entry.get("mode") != "drop":
+            digest = log.archive(entry["name"]).digest()
+            if digest is None:
+                return f"archive {entry['name']} is not there"
+            if digest != entry.get("sha256"):
+                return f"archive {entry['name']} is not the file that was archived"
+    return None
+
+
+def _walk_chain(
+    chain: str,
+    lines: Iterable[bytes],
+    record: tuple[int, str] | None,
+    start: tuple[int, str],
+    expect_head: str | None,
+    witnesses: list[str],
+) -> ChainVerification:
+    """:func:`verify_chain` over *lines* from the *start* anchor.
+
+    Collects in *witnesses* what each row for *start* records."""
+    sealed = max(record[0], 0) if record is not None else 0
+    start_seq, prev = start
+    last = start_seq
+    at_record = start[1] if record is not None and record[0] == start_seq else GENESIS
+
+    def result(
+        ok: bool, seq: int | None = None, why: str | None = None
+    ) -> ChainVerification:
+        unsealed = max(last - sealed, 0) if record is not None else 0
+        return ChainVerification(
+            chain,
+            ok,
+            last - start_seq,
+            prev,
+            seq,
+            why,
+            sealed,
+            unsealed,
+            at_record,
+            start_seq,
+            start[1],
+        )
 
     def bad(seq: int, why: str) -> ChainVerification:
-        return ChainVerification(chain, False, count, prev, seq, why)
+        if record is not None and seq > sealed:
+            why = f"{why} (after seq {sealed}, the last sealed row)"
+        return result(False, seq, why)
 
-    for line in text.split("\n"):
-        if not line:
+    for raw in lines:
+        if not raw:
             continue
-        expected = count + 1
+        line = raw.decode("utf-8", errors="replace")
+        expected = last + 1
         try:
             row = json.loads(line)
         except ValueError:
-            return bad(expected, "line is not JSON")
-        if not isinstance(row, dict):
-            return bad(expected, "line is not a row")
-        if tuple(sorted(row)) != tuple(sorted(FIELDS)):
-            return bad(expected, "row fields are not the decision-log fields")
+            return bad(expected, "not a JSON line")
+        if not isinstance(row, dict) or set(row) != set(FIELDS):
+            return bad(expected, "row does not have the decision-log fields")
         if row["seq"] != expected:
             return bad(expected, f"expected seq {expected}, found {row['seq']!r}")
         if row["prev"] != prev:
             return bad(expected, "prev does not match the previous row")
         if line != _canonical(row):
             return bad(expected, "row is not in canonical form")
-        last_prev = prev
         prev = _hash(row)
-        count += 1
-    problem = _tail_problem((count, prev), record, last_prev)
-    if problem is not None:
-        at = count + 1 if record is not None and record[0] > count else max(count, 1)
-        return ChainVerification(chain, False, count, prev, at, problem)
-    if expect_head is not None and expect_head != prev:
-        return ChainVerification(
-            chain, False, count, prev, count + 1, "head does not match the expected head"
+        last = expected
+        if record is not None and last == record[0]:
+            at_record = prev
+        if start_seq and (recorded := _witnessed(row, start)) is not None:
+            witnesses.append(recorded)
+    if record is None:
+        if last:
+            return result(False, last, "the head record is missing")
+    elif last < record[0]:
+        return result(
+            False,
+            last + 1,
+            "the log is shorter than its head record: the tail was removed",
         )
-    return ChainVerification(chain, True, count, prev)
+    elif at_record != record[1]:
+        return result(
+            False,
+            max(sealed, 1),
+            "the row the head record names does not match it: the log was changed",
+        )
+    anchored = at_record if record is not None and last - sealed >= 2 else prev
+    if expect_head is not None and expect_head != anchored:
+        return result(False, last + 1, "head does not match the expected head")
+    return result(True)
+
+
+@dataclass(frozen=True)
+class LogStatus:
+    """The cheap answer to "can this chain be appended to, and is it sealed?".
+
+    ``state`` is ``"sealed"``, ``"unsealed"`` or ``"broken"``, or ``"busy"`` when
+    this thread is already inside the append lock and nothing was read. At most the head record
+    and the rows after it are read, and with a saved cursor only the rows from the
+    cursor on: :func:`verify_chain` walks the whole chain.
+    """
+
+    state: str
+    sealed: int = 0
+    unsealed: int = 0
+    problem: str | None = None
+
+
+def log_status(
+    chain: str = DEFAULT_CHAIN,
+    *,
+    cache_dir: Path | str | None = None,
+    use_cursor: bool = True,
+) -> LogStatus:
+    """The :class:`LogStatus` of *chain*. A chain that does not exist creates no file.
+
+    By default the answer is the one the next append would get. With *use_cursor*
+    false every row after the head record is read, so a row changed behind a saved
+    cursor is reported.
+    """
+    _check_chain(chain)
+    try:
+        led = Segments(cache_dir, chain)
+        if (
+            next(led.iter_lines_reversed(), None) is None
+            and _record(chain, cache_dir) is None
+        ):
+            return LogStatus("sealed")
+        if holds_lock("access_decision_lock", cache_dir=cache_dir):
+            return LogStatus("busy")
+        with held_lock("access_decision_lock", cache_dir=cache_dir):
+            tail, record, problem = _check_tail(chain, cache_dir, use_cursor=use_cursor)
+    except Exception as exc:  # noqa: BLE001 - a status reports, it never crashes
+        return LogStatus("broken", problem=f"it cannot be read: {type(exc).__name__}")
+    sealed = max(record[0], 0) if record is not None else 0
+    if problem is not None:
+        return LogStatus("broken", sealed, problem=problem)
+    behind = _unsealed_rows(tail, record)
+    return LogStatus("unsealed" if behind >= 2 else "sealed", sealed, behind)
+
+
+def note_unlogged(reads: int) -> None:
+    """Add *reads* (may be negative) to the run's tally of unlogged decisions."""
+    _count("unlogged", reads)
+
+
+def run_log_report(*, cache_dir: Path | str | None = None) -> dict[str, object] | None:
+    """What a run summary says about the log, or ``None`` when there is nothing to say.
+
+    The two counts are those since the previous report in this process. Counted
+    reads not yet written are written first (athenaeum#4171).
+    """
+    flush_counts()
+    with _TALLY_LOCK:
+        # a count can fall: a summary that failed and was later written
+        counted = {key: max(0, _TALLY[key] - _REPORTED[key]) for key in _TALLY}
+        _REPORTED.update(_TALLY)
+    status = log_status(cache_dir=cache_dir)
+    if status.state == "busy":  # a signal landed inside an append: nothing to read
+        if not any(counted.values()):
+            return None
+        status = LogStatus("broken" if counted["unlogged"] else "sealed")
+    state = status.state
+    if state == "sealed":
+        if not any(counted.values()):
+            return None
+        state = "unwritable" if counted["unlogged"] else "sealed"
+    elif state == "broken":
+        state = "unwritable"
+    return {
+        "state": state,
+        "unsealed_rows": status.unsealed,
+        "logged_unsealed": counted["unsealed"],
+        "unlogged": counted["unlogged"],
+    }
+
+
+@dataclass(frozen=True)
+class Reseal:
+    """What :func:`reseal_chain` found: ``rows`` unsealed, ``first_seq`` to ``last_seq``.
+
+    :attr:`first` and :attr:`last` are the rows at those ends, to look at before
+    sealing; :attr:`supersedes` is the seq of an earlier re-seal row that was
+    written but never took effect.
+    """
+
+    chain: str
+    ok: bool
+    rows: int = 0
+    first_seq: int = 0
+    last_seq: int = 0
+    applied: bool = False
+    problem: str | None = None
+    first: Mapping[str, Any] | None = None
+    last: Mapping[str, Any] | None = None
+    supersedes: int | None = None
+
+
+def reseal_chain(
+    chain: str = DEFAULT_CHAIN,
+    *,
+    cache_dir: Path | str | None = None,
+    apply: bool = False,
+    principal: str | tuple[str, ...] | list[str] | None = None,
+) -> Reseal:
+    """Check the unsealed rows of *chain* and, with *apply*, seal them.
+
+    Under the append lock, every row after the head record must chain from the
+    record's hash; otherwise nothing is changed and ``ok`` is false. No saved cursor
+    is used. Applying appends one row and then moves the head record to it. That row
+    records maintenance, not a decision, so its ``right``, ``outcome``, ``reason``
+    and ``kind`` are null: ``resource="access-log:reseal"``, *principal* when given,
+    and the count and seq range in ``reason_ref``. When an earlier re-seal row never
+    took effect (the head record was not saved), ``reason_ref`` also names it as
+    superseded. A sealed chain has ``rows == 0`` and is left alone. Rows before the
+    head record are not read: :func:`verify_chain` walks those. Raises
+    :class:`AuditUnwritable` when the re-seal cannot be written.
+    """
+    _check_chain(chain)
+    who = _key("principal", principal)
+    status = log_status(chain, cache_dir=cache_dir)
+    if status.state == "sealed" and status.unsealed == 0:
+        return Reseal(chain, True)
+    try:
+        with held_lock("access_decision_lock", cache_dir=cache_dir) as nested:
+            if nested:
+                raise AuditUnwritable("the re-seal interrupted an append; run it again")
+            led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+            record = _record(chain, cache_dir)
+            if record is None or record[0] < 0:
+                return Reseal(chain, False, problem="the head record is missing or unreadable")
+            seen: dict[str, Any] = {}
+            tail = _walk_back(Segments(cache_dir, chain), record, seen)
+            if tail is None:
+                actual, _ = _tail(chain, cache_dir)
+                why = (
+                    "the log is shorter than its head record: the tail was removed"
+                    if actual[0] < record[0]
+                    else _NO_CHAIN
+                )
+                return Reseal(chain, False, problem=why)
+            rows = tail[0] - record[0]
+            found = Reseal(
+                chain,
+                True,
+                rows,
+                record[0] + 1,
+                tail[0],
+                first=seen.get("first"),
+                last=seen.get("last"),
+                supersedes=seen.get("marker"),
+            )
+            if rows == 0 or not apply:
+                return found
+            note = f"reseal/rows:{rows}/seq:{found.first_seq}-{found.last_seq}"
+            if found.supersedes is not None:
+                note += f"/supersedes:{found.supersedes}"
+            marker = _maintenance_row(
+                tail, principal=who, resource=_RESEAL_RESOURCE, reason_ref=note
+            )
+            led.append_line(_canonical(marker) + "\n")
+            _save_head(chain, cache_dir, marker)
+            _CURSORS.pop((str(cache_dir), chain), None)
+            _UNCHAINED.pop((str(cache_dir), chain), None)
+            try:
+                local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).delete()
+            except OSError:
+                pass  # it names the old head record, so it is ignored anyway
+    except Exception as exc:
+        raise AuditUnwritable(f"the re-seal was not completed: {type(exc).__name__}") from exc
+    return replace(found, applied=True)
 
 
 class ChainBroken(RuntimeError):
@@ -507,7 +1606,10 @@ class ChainBroken(RuntimeError):
 
 
 def export_head(chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = None) -> str:
-    """The hash of the chain's newest row (:data:`GENESIS` when empty), verified.
+    """The hash to anchor outside the machine (:data:`GENESIS` when empty), verified.
+
+    It is the newest row's hash, except on an unsealed chain, where it is the sealed
+    head: unsealed rows are not tamper-evident, so they are never anchored.
 
     Walks the chain with :func:`verify_chain` first and returns that walk's own
     head, so a saved anchor is never taken from a tampered log. Raises
@@ -517,4 +1619,4 @@ def export_head(chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = No
     result = verify_chain(chain, cache_dir=cache_dir)
     if not result.ok:
         raise ChainBroken(result)
-    return result.head
+    return result.sealed_head if result.unsealed >= 2 else result.head

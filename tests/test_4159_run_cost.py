@@ -81,11 +81,13 @@ def _append(cache: Path) -> dict[str, Any]:
 
 
 def _wedged_log(cache: Path, rows: int) -> None:
-    """A log two rows past its head record: "the tail was changed"."""
+    """A log whose head record does not match its newest row: "the tail was changed".
+
+    Two unrecorded appends no longer refuse (athenaeum#4160); a changed tail still does.
+    """
     written = [_append(cache) for _ in range(rows)]
-    head = written[-3]
     local.state("access_decision_head", cache_dir=cache, key="main").put(
-        {"seq": head["seq"], "hash": audit._hash(head)}, expect=local.ANY
+        {"seq": written[-1]["seq"], "hash": "1" * 64}, expect=local.ANY
     )
 
 
@@ -113,6 +115,38 @@ def test_a_refused_append_parses_one_row_however_long_the_log_is(
 
     # the last line is empty (the file ends in a newline), then the newest row
     assert len([line for line in parsed if line]) == 1
+
+
+def test_a_refused_unsealed_stretch_is_walked_once_across_processes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refused state that costs a walk: two or more rows past the head, broken."""
+    written = [_append(tmp_path) for _ in range(600)]
+    local.state("access_decision_head", cache_dir=tmp_path, key="main").put(
+        {"seq": 2, "hash": audit._hash(written[1])}, expect=local.ANY
+    )
+    path = tmp_path / "access-decisions" / "main.jsonl"
+    lines = path.read_text().splitlines()
+    lines[5] = lines[5].replace('"granted"', '"grantex"', 1)
+    path.write_text("\n".join(lines) + "\n")
+    with pytest.raises(audit.AuditUnwritable, match="does not chain"):
+        _append(tmp_path)
+
+    read: list[bytes] = []
+    original = local.Ledger.iter_lines_reversed
+
+    def counting(self: Any, **kw: Any) -> Any:
+        for line in original(self, **kw):
+            read.extend([line] if line else [])
+            yield line
+
+    monkeypatch.setattr(local.Ledger, "iter_lines_reversed", counting)
+    for _ in range(3):
+        audit._UNCHAINED.clear()  # as a new process starts
+        audit._CURSORS.clear()
+        with pytest.raises(audit.AuditUnwritable, match="does not chain"):
+            _append(tmp_path)
+    assert len(read) == 3  # one tail row per refusal, never the stretch
 
 
 def _authorizer(cache: Path, *, access_block: bool) -> authorization.AccessAuthorizer:

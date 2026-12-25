@@ -7758,6 +7758,17 @@ class RunContext:
                 )
         except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
             log.debug("run-summary: vault page counts skipped: %s", exc)
+        # athenaeum#4160: an unsealed or unwritable access decision log; omitted when sealed.
+        try:
+            from athenaeum.access import run_log_report
+
+            _access_log = run_log_report(cache_dir=_resolve_cache_dir(self.cache_dir))
+            if _access_log:
+                self.run_profile.append(
+                    ("access-log", 0.0, {"reason": "completed", **_access_log})
+                )
+        except Exception as exc:  # noqa: BLE001 — pragma: no cover - defensive
+            log.debug("run-summary: access log report skipped: %s", exc)
         # Issue athenaeum#2615: per-surface git pull/push outcomes (omitted
         # entirely when no extra git-backed surface took part, so a run with
         # no extra surfaces keeps an unchanged run_profile).
@@ -14469,6 +14480,46 @@ def _maybe_run_nightly_witness_readout(ctx: "RunContext") -> None:
         log.warning("witness readout failed (non-fatal): %s", exc)
 
 
+def _run_access_archive(ctx: RunContext) -> None:
+    """athenaeum#4171: archive the access ledgers past their bounds.
+
+    An ordinary append leaves a large segment alone; this run has the time, unless
+    its deadline is near, and then it defers and says so.
+    """
+    if ctx.dry_run:
+        return
+    try:
+        from athenaeum.access import run_archive
+        from athenaeum.storage import Bounds
+
+        def seconds_left() -> float | None:
+            if ctx.run_deadline is None:
+                return None
+            return ctx.run_deadline - time.monotonic()
+
+        results = run_archive(
+            cache_dir=_resolve_cache_dir(ctx.cache_dir),
+            bounds=Bounds.from_config(ctx.config),
+            seconds_left=seconds_left,
+            progress=log.info,
+        )
+        for result in results:
+            if result.refused or result.deferred:
+                log.warning("%s", result.describe())
+        applied = sum(r.bytes for r in results if r.applied)
+        waiting = sum(1 for r in results if r.refused or r.deferred)
+        if applied or waiting:
+            ctx.run_profile.append(
+                (
+                    "access-archive",
+                    0.0,
+                    {"reason": "completed", "archived_bytes": applied, "waiting": waiting},
+                )
+            )
+    except Exception as exc:  # noqa: BLE001 - maintenance never fails a run
+        log.warning("access ledger archiving skipped: %s", type(exc).__name__)
+
+
 def _run_finalize_phase(ctx: RunContext) -> int:
     """Finalize: run-level spend summary + athenaeum#378 ledger write, the
     athenaeum#2040 witness-anchor step, post-run push, the athenaeum#310
@@ -14857,6 +14908,9 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # `_stop_on_deadline` above already emits on its own early-return paths —
     # those paths `return` before reaching here, so in practice this only ever
     # fires once per run.
+    # athenaeum#4171: last before the summary (which reports it), so a signal
+    # during a long archive costs neither the spend record nor the push.
+    _run_access_archive(ctx)
     ctx.emit_run_summary()
 
     # Issue athenaeum#470: backlog-drain ETA advisor. At the end of any real run that

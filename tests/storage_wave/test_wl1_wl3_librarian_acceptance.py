@@ -101,7 +101,8 @@ def test_librarian_reads_a_vault_page_and_the_audit_row_names_it(tmp_path: Path)
     from athenaeum.storage.authz import AccessDenied
     from tests.storage.facade_support import VAULT_CONFIG, facade
 
-    store = facade(tmp_path, VAULT_CONFIG)
+    # athenaeum#4171: this asserts a row per read, so ask for rows, not per-run counts.
+    store = facade(tmp_path, {**VAULT_CONFIG, "access_ledgers": {"own_reads": "rows"}})
     with acting_as(Caller.system("scheduled")):
         store.pages.put("s.md", b"secret", page_type="secret")
     with acting_as(Caller.system("librarian")):

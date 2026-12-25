@@ -1281,6 +1281,32 @@ def check_index_rebuild(cache_dir: Path) -> CheckResult:
 # ---------------------------------------------------------------------------
 
 
+def check_vector_health(cache_dir: Path) -> CheckResult:
+    """WARN while a vector refresh or query failure stands: recall keeps
+    answering, from an index that is behind or from keyword matches only."""
+    from athenaeum.hook_status import unresolved_vector_failures
+
+    failures = unresolved_vector_failures(cache_dir)
+    if not failures:
+        return CheckResult(
+            name="vector_health", status="ok", detail="no unresolved vector failure"
+        )
+    return CheckResult(
+        name="vector_health",
+        status="warn",
+        detail="; ".join(
+            (
+                f"the build record could not be written at {f.get('ts')} "
+                f"({f.get('detail')}); the index itself is current"
+                if "indexed_at" in f
+                else f"{f.get('event')} at {f.get('ts')} ({f.get('detail')})"
+            )
+            for f in failures
+        ),
+        fix="run `athenaeum reindex --path <knowledge-root>`",
+    )
+
+
 def check_last_compile(cache_dir: Path) -> CheckResult:
     """The most recent librarian compile run's timestamp, if any (issue
     athenaeum#2298 AC1). Always ``"ok"`` -- "never compiled yet" is a normal
@@ -2369,6 +2395,82 @@ def check_storage_layout(
     return CheckResult(name, "ok", f"layout version {plan.stamped} (current)")
 
 
+def check_access_log(cache_dir: Path) -> CheckResult:
+    """The access decision log: WARN when unsealed, FAIL when it refuses appends.
+
+    Reads the head record and every row after it, ignoring the saved append cursor,
+    and holds the writers' lock while it does. A sealed log costs one row however
+    large it is. ``athenaeum access log verify`` walks the whole chain
+    (athenaeum#4160).
+    """
+    from athenaeum.access import UNSEALED_CAUTION, log_status
+
+    status = log_status(cache_dir=cache_dir, use_cursor=False)
+    if status.state == "broken":
+        return CheckResult(
+            "access_log",
+            "fail",
+            f"the access decision log is broken: {status.problem}",
+            fix="run `athenaeum access log verify` to find the row",
+        )
+    if status.state == "unsealed":
+        return CheckResult(
+            "access_log",
+            "warn",
+            f"the access decision log is unsealed: sealed through seq {status.sealed}, "
+            f"{status.unsealed} unsealed row(s) after it",
+            fix=f"{UNSEALED_CAUTION} `athenaeum access log reseal` lists them; "
+            "`athenaeum access log reseal --apply` seals them",
+        )
+    return CheckResult(
+        "access_log",
+        "ok",
+        "the head record matches the newest rows (`athenaeum access log verify` walks "
+        "the whole chain)",
+    )
+
+
+def check_access_ledgers(cache_dir: Path, config: dict[str, Any] | None) -> CheckResult:
+    """Each access ledger's live and archived size, and the bound in force (athenaeum#4171).
+
+    WARN when a ledger is over its size bound: segments leave it only while the
+    decision log is sealed and as rows are appended.
+    """
+    from athenaeum.config import resolve_access_own_reads
+    from athenaeum.storage import Bounds, Segments
+
+    bounds = Bounds.from_config(config)
+    parts = []
+    over = False
+    for label, chain in (("decision log", "main"), ("audit ledger", None)):
+        log = Segments(cache_dir, chain)
+        try:
+            live, archived = log.live_bytes(), log.archived_bytes()
+        except Exception as exc:  # noqa: BLE001 - a check reports, it never crashes
+            return CheckResult(
+                "access_ledgers", "warn", f"the access {label} cannot be sized: {exc}"
+            )
+        over = over or bool(bounds.max_bytes and live > bounds.max_bytes)
+        parts.append(f"{label} {live} bytes live, {archived} archived")
+    size = f"{bounds.max_bytes} bytes" if bounds.max_bytes else "no size bound"
+    age = f"{bounds.max_age_days:g} days" if bounds.max_age_days else "no age bound"
+    own = resolve_access_own_reads(config)
+    from athenaeum.access import archive_status
+
+    waiting = [
+        status
+        for status in archive_status(cache_dir=cache_dir, bounds=bounds)
+        if status.refused or status.bytes
+    ]
+    detail = (
+        f"{'; '.join(parts)}. Each ledger keeps {size} and {age}, then "
+        f"{bounds.at_limit}s the oldest segment; own reads recorded as {own}"
+    )
+    stuck = [status for status in waiting if status.refused or status.large]
+    detail = " ".join([detail, *(status.describe() for status in waiting)])
+    return CheckResult("access_ledgers", "warn" if over or stuck else "ok", detail)
+
+
 def run_checks(
     store: StorageFacade,
     *,
@@ -2412,6 +2514,7 @@ def run_checks(
         check_witness_package(config, resolved_cache_dir),
         check_witness_hook_errors(config, resolved_cache_dir),
         check_index_rebuild(resolved_cache_dir),
+        check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_ingest_set_aside(resolved_cache_dir),
         check_schedule_state(home=home),
@@ -2433,6 +2536,8 @@ def run_checks(
         check_quarantined_journals(store),
         check_deferred_journals(store),
         check_storage_layout(store, resolved_cache_dir),
+        check_access_log(resolved_cache_dir),
+        check_access_ledgers(resolved_cache_dir, config),
     ]
 
 

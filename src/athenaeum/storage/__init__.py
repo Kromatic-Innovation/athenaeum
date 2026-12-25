@@ -297,6 +297,21 @@ __all__ = [
     "restore_undo",
     "undo_filed",
     "undo_operation",
+    "Bounds",
+    "Segments",
+    "INLINE_ARCHIVE_BYTES",
+    "archive_due_audit",
+    "rotate_audit_if_due",
+    "time_bounded",
+    "count_read",
+    "countable_read",
+    "defer_archive",
+    "flush_on_sigterm",
+    "held_lock",
+    "holds_lock",
+    "flush_counts",
+    "holding_ledger_lock",
+    "is_own_read",
 ]
 
 
@@ -347,6 +362,22 @@ _BACKEND_MODULES: dict[str, str] = {
 #: ``athenaeum.storage.facade.open_store``: ``open_store`` here is the
 #: store builder in ``routing``.
 _FACADE_NAMES: dict[str, tuple[str, str]] = {
+    # athenaeum#4171: the access ledgers' read counts, segments and bounds.
+    "Bounds": ("athenaeum.storage.ledger_bounds", "Bounds"),
+    "Segments": ("athenaeum.storage.ledger_bounds", "Segments"),
+    "count_read": ("athenaeum.storage.ledger_bounds", "count"),
+    "INLINE_ARCHIVE_BYTES": ("athenaeum.storage.ledger_bounds", "INLINE_ARCHIVE_BYTES"),
+    "archive_due_audit": ("athenaeum.storage.ledger_bounds", "archive_due_audit"),
+    "rotate_audit_if_due": ("athenaeum.storage.ledger_bounds", "rotate_audit_if_due"),
+    "time_bounded": ("athenaeum.storage.ledger_bounds", "time_bounded"),
+    "countable_read": ("athenaeum.storage.ledger_bounds", "countable"),
+    "defer_archive": ("athenaeum.storage.ledger_bounds", "defer_archive"),
+    "flush_on_sigterm": ("athenaeum.storage.ledger_bounds", "flush_on_sigterm"),
+    "held_lock": ("athenaeum.storage.ledger_bounds", "held"),
+    "holds_lock": ("athenaeum.storage.ledger_bounds", "holds"),
+    "flush_counts": ("athenaeum.storage.ledger_bounds", "flush"),
+    "holding_ledger_lock": ("athenaeum.storage.ledger_bounds", "busy"),
+    "is_own_read": ("athenaeum.storage.ledger_bounds", "is_own_read"),
     "AccessDenied": ("athenaeum.storage.authz", "AccessDenied"),
     "Authorizer": ("athenaeum.storage.authz", "Authorizer"),
     "DefaultAuthorizer": ("athenaeum.storage.authz", "DefaultAuthorizer"),

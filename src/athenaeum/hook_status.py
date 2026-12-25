@@ -58,10 +58,11 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Literal
 
-from athenaeum.storage import local
+from athenaeum.storage import ANY, local
 
 #: The three degradation kinds AC7 names, verbatim. A plain ``Literal``
 #: rather than an ``Enum``: the shell hook reaches this module only via a
@@ -70,15 +71,37 @@ from athenaeum.storage import local
 #: mypy honest for the in-process caller (:mod:`athenaeum.claude_code_adapter`)
 #: without pretending the shell side carries anything richer.
 DegradationEvent = Literal[
-    "no_api_key", "index_not_ready", "step_timeout", "credential_fetch_failed"
+    "no_api_key",
+    "index_not_ready",
+    "step_timeout",
+    "credential_fetch_failed",
+    "vector_refresh_failed",
+    "vector_query_failed",
 ]
+
+#: The two vector-index failures. They are read by kind, not as "the last row":
+#: every session start records ``no_api_key`` on a keyless install, which would
+#: otherwise hide them. Each has its own once-per-session notice slot.
+VECTOR_EVENTS = ("vector_refresh_failed", "vector_query_failed")
+
+#: Vector-manifest key: when the last SUCCESSFUL build started (epoch seconds).
+MANIFEST_BUILT_AT = "built_at"
+
+#: How long a failed query is reported when no build has succeeded since. A
+#: failed refresh has no such window: it stands until a build succeeds.
+QUERY_FAILURE_WINDOW = timedelta(hours=24)
 
 #: What a degradation read or write may fail with and still be swallowed: a refusal
 #: from the local face (a cache directory inside a store, an unusable kind) is as
 #: much "never block a turn/session" as an ``OSError``.
 _NEVER_FAIL = (OSError, local.LocalRefusal)
 
+#: Vector events this process has hit and not yet announced. A hook run is one
+#: process per prompt, so this is "what failed on this turn".
+_failed_this_process: set[str] = set()
+
 _DEGRADATION_FILENAME = "hook_degradation.jsonl"
+_VECTOR_FAILURES_FILENAME = "vector-failures.json"
 _NOTICE_SHOWN_DIRNAME = "hook_notice_shown"
 
 #: How recent a degradation must be for :func:`maybe_session_notice` to
@@ -94,6 +117,8 @@ _NOTICE_SHOWN_DIRNAME = "hook_notice_shown"
 #: The window only has to span the gap between a session's start and its
 #: first prompt, which is where the notice is claimed.
 NOTICE_MAX_AGE = timedelta(hours=1)
+
+_LEDGER_SCAN_ROWS = 200
 
 _NOTICE_TEXT: dict[str, str] = {
     "no_api_key": (
@@ -120,6 +145,15 @@ _NOTICE_TEXT: dict[str, str] = {
         "recall is running on whatever was already cached. Run "
         "`athenaeum status` for details."
     ),
+    "vector_refresh_failed": (
+        "[athenaeum] The last vector index refresh failed, so semantic recall may "
+        "be out of date until a rebuild succeeds. Run `athenaeum doctor` for "
+        "details."
+    ),
+    "vector_query_failed": (
+        "[athenaeum] Semantic recall failed -- these results are keyword matches "
+        "only. Run `athenaeum doctor` for details."
+    ),
 }
 
 _DEFAULT_NOTICE_TEXT = (
@@ -140,12 +174,16 @@ def record_degradation(
     degradation-tracking write must never itself become a second failure for
     a hook whose whole contract is "never block a turn/session."
     """
-    record = {
+    record: dict[str, object] = {
         "ts": datetime.now(timezone.utc).isoformat(),
         "hook": hook,
         "event": event,
         "detail": detail,
     }
+    if event in VECTOR_EVENTS:
+        _failed_this_process.add(event)
+        if not _note_vector_failure(cache_dir, record):
+            return
     try:
         local.ledger("hook_degradation", cache_dir=cache_dir).append_line(
             json.dumps(record) + "\n"
@@ -154,19 +192,118 @@ def record_degradation(
         pass
 
 
-def read_latest_degradation(cache_dir: Path) -> dict[str, object] | None:
-    """The most recently recorded degradation event, or ``None`` when the
-    status file is missing, empty, or every line fails to parse.
-
-    Best-effort, matching every other advisory read
-    :func:`athenaeum.status.status` already performs -- a corrupt or
-    half-written status file must never break ``athenaeum status``.
-    """
+def _vector_failures(cache_dir: Path) -> dict[str, dict[str, object]]:
+    """The standing vector failures, by event: one small state file, so the
+    per-prompt path never reads the vector manifest or scans the ledger."""
     try:
-        rows = local.ledger("hook_degradation", cache_dir=cache_dir).read(tolerant=True)
+        found = local.state("vector_failures", cache_dir=cache_dir).get()
+    except (ValueError, *_NEVER_FAIL):
+        return {}
+    value = found.value if found is not None else None
+    if not isinstance(value, dict):
+        return {}
+    return {k: v for k, v in value.items() if k in VECTOR_EVENTS and isinstance(v, dict)}
+
+
+def _note_vector_failure(cache_dir: Path, record: dict[str, object]) -> bool:
+    """Put *record* in the state file. ``True`` when it also belongs in the
+    ledger: a new failure, a different one, or the last row has gone stale, so a
+    broken install does not add a row on every prompt."""
+    failures = _vector_failures(cache_dir)
+    event = str(record["event"])
+    previous = failures.get(event, {})
+    logged_at = previous.get("logged_at")
+    fresh = isinstance(logged_at, str) and not _is_stale(
+        {"ts": logged_at}, datetime.now(timezone.utc)
+    )
+    repeat = fresh and previous.get("detail") == record["detail"]
+    failures[event] = {**record, "logged_at": logged_at if repeat else record["ts"]}
+    try:
+        local.state("vector_failures", cache_dir=cache_dir).put(failures, expect=ANY)
+    except (*_NEVER_FAIL, local.VersionConflict):
+        pass
+    return not repeat
+
+
+def record_unrecorded_build(cache_dir: Path, detail: str, indexed_at: float) -> None:
+    """A build indexed the pages (as of *indexed_at*) but could not record that
+    it did. Rebuilding again would not help until the pages change, so the time
+    is kept for :func:`athenaeum.search.vector_refresh_needed` to back off on."""
+    previous = _vector_failures(cache_dir).get("vector_refresh_failed", {})
+    record_degradation(cache_dir, "vector-index", "vector_refresh_failed", detail)
+    failures = _vector_failures(cache_dir)
+    row = failures.setdefault("vector_refresh_failed", {})
+    row["indexed_at"] = indexed_at
+    # Kept across repeats, so the notice is said once rather than per session.
+    row["unrecorded_since"] = previous.get("unrecorded_since", row.get("ts"))
+    try:
+        local.state("vector_failures", cache_dir=cache_dir).put(failures, expect=ANY)
+    except (*_NEVER_FAIL, local.VersionConflict):
+        pass
+
+
+def clear_vector_failures(cache_dir: Path) -> None:
+    """Called by a build that succeeded and recorded it."""
+    try:
+        if _vector_failures(cache_dir):
+            local.state("vector_failures", cache_dir=cache_dir).delete()
+    except _NEVER_FAIL:
+        pass
+
+
+def vector_built_at(cache_dir: Path) -> float | None:
+    """When the last successful vector build started, or ``None`` when no build
+    has recorded one. Only a build that finishes writes it."""
+    try:
+        found = local.state("vector_manifest", cache_dir=cache_dir).get()
+    except (ValueError, *_NEVER_FAIL):
+        return None
+    value = found.value if found is not None else None
+    built = value.get(MANIFEST_BUILT_AT) if isinstance(value, dict) else None
+    return float(built) if isinstance(built, (int, float)) else None
+
+
+def unresolved_vector_failures(cache_dir: Path) -> list[dict[str, object]]:
+    """The vector failures no later successful build has cleared, refresh
+    first. A query failure also drops out after :data:`QUERY_FAILURE_WINDOW`."""
+    failures = _vector_failures(cache_dir)
+    now = datetime.now(timezone.utc)
+    found = []
+    for event in VECTOR_EVENTS:
+        row = failures.get(event)
+        if row is None:
+            continue
+        ts = _timestamp(row)
+        if event == "vector_query_failed" and ts is not None:
+            if now - ts > QUERY_FAILURE_WINDOW:
+                continue
+        found.append({**row, "event": event})
+    return found
+
+
+def read_latest_degradation(cache_dir: Path) -> dict[str, object] | None:
+    """The most recent ledger row that is not a vector failure (those are read
+    from their own state file, where a success can clear them), or ``None``.
+
+    Reads from the end of the ledger, no further than :data:`_LEDGER_SCAN_ROWS`,
+    and never raises: a corrupt or half-written status file must not break
+    ``athenaeum status``."""
+    try:
+        rows = local.ledger("hook_degradation", cache_dir=cache_dir).iter_reversed(
+            block_size=4096
+        )
+        for row in islice(rows, _LEDGER_SCAN_ROWS):
+            if row.get("event") not in VECTOR_EVENTS:
+                return row
     except _NEVER_FAIL:
         return None
-    return rows[-1] if rows else None
+    return None
+
+
+_UNRECORDED_NOTICE = (
+    "[athenaeum] The vector index is current, but the build record could not be "
+    "written. Run `athenaeum doctor` for details."
+)
 
 
 def notice_text(latest: dict[str, object]) -> str:
@@ -176,6 +313,8 @@ def notice_text(latest: dict[str, object]) -> str:
     caller that records a new event kind before this table is extended --
     rather than raising or saying nothing.
     """
+    if "indexed_at" in latest:
+        return _UNRECORDED_NOTICE
     event = latest.get("event")
     return _NOTICE_TEXT.get(str(event), _DEFAULT_NOTICE_TEXT)
 
@@ -189,16 +328,19 @@ def _is_stale(latest: dict[str, object], now: datetime) -> bool:
     ISO-8601 UTC ``ts``, so this only matters for a hand-edited or corrupt
     line.
     """
-    raw = latest.get("ts")
+    ts = _timestamp(latest)
+    return ts is not None and now - ts > NOTICE_MAX_AGE
+
+
+def _timestamp(row: dict[str, object]) -> datetime | None:
+    raw = row.get("ts")
     if not isinstance(raw, str):
-        return False
+        return None
     try:
         ts = datetime.fromisoformat(raw)
     except ValueError:
-        return False
-    if ts.tzinfo is None:
-        ts = ts.replace(tzinfo=timezone.utc)
-    return now - ts > NOTICE_MAX_AGE
+        return None
+    return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
 
 
 def _sanitize_session_id(session_id: str) -> str:
@@ -230,19 +372,53 @@ def maybe_session_notice(cache_dir: Path, session_id: str) -> str | None:
     older one is treated as "nothing degraded" and no marker is claimed, so
     a later, fresh degradation in the same session can still surface.
     """
+    session = _sanitize_session_id(session_id)
+    notices = []
     latest = read_latest_degradation(cache_dir)
-    if latest is None or _is_stale(latest, datetime.now(timezone.utc)):
+    if latest is not None and not _is_stale(latest, datetime.now(timezone.utc)):
+        notices.append(_claim(cache_dir, session, latest))
+    for row in unresolved_vector_failures(cache_dir):
+        if row["event"] == "vector_refresh_failed":
+            marker = f"{session}--vector_refresh_failed"
+            if "indexed_at" in row:
+                # One marker for every session: nothing is wrong with recall.
+                since = _sanitize_session_id(str(row.get("unrecorded_since")))
+                marker = f"unrecorded--{since}"
+            notices.append(_claim(cache_dir, marker, row, only_if_marked=True))
+    return "\n".join(n for n in notices if n) or None
+
+
+def maybe_query_failure_notice(cache_dir: Path, session_id: str) -> str | None:
+    """The notice for a vector query that failed in THIS process, at most once per
+    session. An earlier process's failure is not this turn's: ``doctor`` and
+    ``status`` report it, with its time."""
+    if "vector_query_failed" not in _failed_this_process:
         return None
-    marker = _sanitize_session_id(session_id)
+    _failed_this_process.discard("vector_query_failed")
+    marker = f"{_sanitize_session_id(session_id)}--vector_query_failed"
+    row: dict[str, object] = {"event": "vector_query_failed"}
+    return _claim(cache_dir, marker, row, only_if_marked=True)
+
+
+def _claim(
+    cache_dir: Path, marker: str, row: dict[str, object], *, only_if_marked: bool = False
+) -> str | None:
+    """*row*'s notice the first time *marker* is claimed, else ``None``.
+
+    With *only_if_marked* a notice whose marker cannot be written is not shown:
+    it could not be held to once per session.
+    """
     try:
         markers = local.area("hook_notice_shown", cache_dir=cache_dir)
         if markers.present(marker):
             return None
         markers.put(marker, b"", create_only=True)
     except (*_NEVER_FAIL, local.VersionConflict):
+        if only_if_marked:
+            return None
         # Couldn't claim the marker (lost a race against a concurrent
         # caller for the SAME session id, or a read-only cache dir) --
         # show the notice anyway. A rare duplicate is a smaller defect
         # than a notice that silently never fires.
         pass
-    return notice_text(latest)
+    return notice_text(row)

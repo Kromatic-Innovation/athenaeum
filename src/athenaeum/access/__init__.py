@@ -18,7 +18,10 @@ Exported:
   :func:`log_decision`, :func:`should_log`, :func:`verify_chain`,
   :func:`export_head`, :class:`ChainVerification`, :class:`ChainBroken`,
   :class:`AuditUnwritable` and its
-  subclass :class:`AuditRefused` (callers deny on :class:`AuditUnwritable`).
+  subclass :class:`AuditRefused` (callers deny on :class:`AuditUnwritable`);
+  :class:`AuditUnsealed`, :func:`reseal_chain`, :class:`Reseal`,
+  :func:`log_status`, :class:`LogStatus` and :func:`run_log_report` for a log
+  whose head record is behind (athenaeum#4160).
 * :class:`Policy`, :class:`PolicyError`, :func:`compile_policy` and
   :func:`load_policy` from :mod:`athenaeum.access.policy`: the parsed and
   validated ``access:`` block.
@@ -99,14 +102,26 @@ if TYPE_CHECKING:
         xqueue,
     )
     from athenaeum.access.audit import (
+        UNSEALED_CAUTION,
+        ArchiveStatus,
         AuditRefused,
+        AuditUnsealed,
         AuditUnwritable,
         ChainBroken,
         ChainVerification,
+        LogStatus,
+        Reseal,
         append_decision,
+        archive_due,
+        archive_status,
         export_head,
         log_decision,
+        log_status,
+        reseal_chain,
+        run_archive,
+        run_log_report,
         should_log,
+        verify_archives,
         verify_chain,
     )
     from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
@@ -197,6 +212,7 @@ __all__ = [
     "SUPPORTED_REGISTRY_VERSION",
     "AsserterKind",
     "AuditRefused",
+    "AuditUnsealed",
     "AuditUnwritable",
     "Authorship",
     "Channel",
@@ -227,11 +243,22 @@ __all__ = [
     "load_writer_registry",
     "parse_principals",
     "parse_writer_registry",
+    "LogStatus",
+    "Reseal",
+    "UNSEALED_CAUTION",
+    "log_status",
+    "reseal_chain",
+    "run_log_report",
     "append_decision",
+    "archive_due",
     "export_head",
     "log_decision",
     "should_log",
     "verify_chain",
+    "verify_archives",
+    "archive_status",
+    "ArchiveStatus",
+    "run_archive",
     "compile_policy",
     "load_policy",
     "acts",
@@ -280,15 +307,27 @@ _PROVIDER_NAMES = frozenset(
 
 _AUDIT_NAMES = frozenset(
     {
+        "UNSEALED_CAUTION",
+        "AuditUnsealed",
+        "LogStatus",
+        "Reseal",
+        "log_status",
+        "reseal_chain",
+        "run_log_report",
         "AuditRefused",
         "AuditUnwritable",
         "ChainBroken",
         "ChainVerification",
         "append_decision",
+        "archive_due",
         "export_head",
         "log_decision",
         "should_log",
         "verify_chain",
+        "verify_archives",
+        "archive_status",
+        "ArchiveStatus",
+        "run_archive",
     }
 )
 
