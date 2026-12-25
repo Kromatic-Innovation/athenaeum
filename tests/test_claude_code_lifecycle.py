@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -728,6 +729,36 @@ def test_session_start_says_the_decision_log_needs_attention(
         assert _start("compact", monkeypatch, capsys) == ""
     finally:
         log.chmod(0o600)
+
+
+def test_a_held_decision_log_lock_does_not_hold_the_session_up(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum import config
+
+    _decision_log(cache)
+    monkeypatch.setattr(config, "resolve_hook_budget_seconds", lambda *_a: 1)
+    held = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import fcntl, sys, time\n"
+            "f = open(sys.argv[1], 'a')\n"
+            "fcntl.flock(f, fcntl.LOCK_EX)\n"
+            "print('held', flush=True)\n"
+            "time.sleep(30)\n",
+            str(cache / "access-decisions.lock"),
+        ],
+        stdout=subprocess.PIPE,
+    )
+    try:
+        assert held.stdout is not None and held.stdout.readline().strip() == b"held"
+        began = time.monotonic()
+        assert _start("startup", monkeypatch, capsys) == ""
+        assert time.monotonic() - began < 15
+    finally:
+        held.kill()
+        held.wait()
 
 
 def test_session_start_says_nothing_of_a_sound_decision_log(

@@ -745,13 +745,21 @@ def access_log_warning() -> str:
 
     A hook's stderr is discarded, so the warning the log raises there never reaches
     the session. Reads the head record and the rows after it, not the whole chain,
-    and never raises: a session starts whatever the log is like.
+    and never raises: a session starts whatever the log is like. The status takes the
+    log's lock, so it runs inside the hook budget and says nothing when that runs out.
     """
     try:
         from athenaeum.access import log_status
+        from athenaeum.claude_code_adapter import _HookTimeoutExceeded, _run_within_timeout
+        from athenaeum.config import resolve_hook_budget_seconds
 
         cache_dir = _cache_dir()
-        status = log_status(cache_dir=cache_dir)
+        try:
+            status = _run_within_timeout(
+                resolve_hook_budget_seconds(None), log_status, cache_dir=cache_dir
+            )
+        except _HookTimeoutExceeded:
+            return ""
         if status.state == "sealed":
             led = local.ledger("access_decision_log", cache_dir=cache_dir, key="main")
             # ``size`` first: a log that was never written is not created here.
