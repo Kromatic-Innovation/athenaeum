@@ -104,6 +104,10 @@ _ONE_LINE_REASON = "answer on one line only; a second line may qualify or withdr
 class _PageNames(Protocol):
     def names_of(self, view: Any, page_id: str) -> list[str]: ...
 
+    def link_owners(
+        self, build: Callable[[], dict[str, set[str]]]
+    ) -> dict[str, set[str]]: ...
+
 
 @dataclass(frozen=True)
 class _Side:
@@ -117,10 +121,6 @@ def _first_line(answer_body: str) -> str:
         if line.strip():
             return " ".join(line.strip().strip("*\"'`").replace("_", " ").split()).lower()
     return ""
-
-    def link_owners(
-        self, build: Callable[[], dict[str, set[str]]]
-    ) -> dict[str, set[str]]: ...
 
 
 def _find_sides(
