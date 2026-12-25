@@ -40,10 +40,12 @@ from athenaeum.config import (
 )
 from athenaeum.dimensions import MEMORY_CLASS, SCOPE, coordinate_value
 from athenaeum.models import parse_frontmatter
-from athenaeum.storage import BackendKeyError, dir_view, local, read_file
+from athenaeum.storage import ANY, BackendKeyError, dir_view, local, read_file
 from athenaeum.verdicts import list_by_verdict
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from athenaeum.storage import StorageFacade
 
 log = logging.getLogger(__name__)
@@ -115,7 +117,7 @@ def _within_window(entry: dict[str, Any], *, now: datetime, window_days: int) ->
 def _meta_for_page_id(
     store: StorageFacade,
     page_id: str,
-    cache: dict[str, dict[str, Any] | None],
+    cache: dict[str, Any],
 ) -> dict[str, Any] | None:
     """Resolve one comparator-side page id back to its frontmatter.
 
@@ -127,29 +129,40 @@ def _meta_for_page_id(
     raising — a resolution miss just means that side contributes no
     memory_class/scope signal, not a mining failure.
     """
-    wiki_dir = store.directory() / "wiki"
     if page_id in cache:
         return cache[page_id]
-    from athenaeum.verdicts import page_id_for_path
+    # The page-id lookup is built ONCE per pass and kept in *cache*. Resolving
+    # an entry used to list and sort the whole wiki for each of its two page
+    # ids, which made a pass cost entries x pages. Where two pages share an id
+    # the first in name order wins, as the per-id walk did.
+    index = cache.get(_PAGE_INDEX_KEY)
+    if index is None:
+        from athenaeum.verdicts import page_id_for_path
 
+        wiki_dir = store.directory() / "wiki"
+        index = {}
+        # ``hidden=True``: every ``.md`` whose own file name does not start with ``_``.
+        listed = dir_view(wiki_dir).pages.list(hidden=True)
+        for path in sorted(wiki_dir / entry.key.name for entry in listed):
+            index.setdefault(page_id_for_path(path), path)
+        cache[_PAGE_INDEX_KEY] = index
     found: dict[str, Any] | None = None
-    # ``hidden=True``: every ``.md`` whose own file name does not start with ``_``.
-    listed = dir_view(wiki_dir).pages.list(hidden=True)
-    for candidate in sorted(wiki_dir / entry.key.name for entry in listed):
-        if page_id_for_path(candidate) != page_id:
-            continue
+    candidate = index.get(page_id)
+    if candidate is not None:
         try:
             raw = read_file(candidate)
-            if raw is None:
-                break
-            text = raw.decode("utf-8")
+            if raw is not None:
+                meta, _ = parse_frontmatter(raw.decode("utf-8"))
+                found = meta or {}
         except (OSError, UnicodeDecodeError, local.LocalRefusal, BackendKeyError):
-            break
-        meta, _ = parse_frontmatter(text)
-        found = meta or {}
-        break
+            found = None
     cache[page_id] = found
     return found
+
+
+#: Key under which one mining pass keeps its page-id lookup in its meta cache.
+#: Not a page id: a pair side is never empty.
+_PAGE_INDEX_KEY = ""
 
 
 def shape_key_for_entry(
@@ -178,12 +191,99 @@ def shape_key_for_entry(
     )
 
 
+#: Cache-dir file holding an unfinished mining pass (see :func:`load_mining_progress`).
+PROGRESS_STATE_NAME = "signal-mining-progress.json"
+
+
+def entry_id(entry: dict[str, Any]) -> str:
+    """A stable name for one underdetermined verdict-ledger entry."""
+    missing = ",".join(sorted(str(m) for m in (entry.get("missing") or [])))
+    return f"{entry.get('pair') or ''}|{entry.get('at') or ''}|{missing}"
+
+
+#: Version of the progress file's shape. A file of any other version is ignored.
+PROGRESS_VERSION = 1
+
+
+def _coordinate_pair(value: Any) -> tuple[str | None, str | None]:
+    if (
+        not isinstance(value, list)
+        or len(value) != 2
+        or not all(item is None or isinstance(item, str) for item in value)
+    ):
+        raise ValueError("not a pair of coordinate values")
+    return (value[0], value[1])
+
+
+def load_mining_progress(cache_dir: Path | None, *, store_id: str) -> dict[str, ShapeKey]:
+    """The shape keys an unfinished pass over *store_id* already worked out.
+
+    Empty, so the pass starts again from the first entry, when there is no
+    file, when it is unreadable, when it belongs to another store sharing the
+    cache directory, or when ANYTHING in it is not exactly the shape this
+    version writes (another version, a row of the wrong type). A half-trusted
+    file would otherwise break every later pass.
+    """
+    try:
+        found = local.state("signal_mining_progress", cache_dir=cache_dir).get()
+    except (OSError, ValueError, KeyError, local.LocalRefusal):
+        return {}
+    value = None if found is None else found.value
+    if (
+        not isinstance(value, dict)
+        or value.get("v") != PROGRESS_VERSION
+        or value.get("store") != store_id
+        or not isinstance(value.get("keys"), dict)
+    ):
+        return {}
+    progress: dict[str, ShapeKey] = {}
+    try:
+        for name, row in value["keys"].items():
+            if not isinstance(name, str) or not isinstance(row, list) or len(row) != 4:
+                raise ValueError("not a progress row")
+            verdict_type, missing, memory_classes, scopes = row
+            if not isinstance(verdict_type, str) or not isinstance(missing, list):
+                raise ValueError("not a progress row")
+            if not all(isinstance(item, str) for item in missing):
+                raise ValueError("not a progress row")
+            progress[name] = ShapeKey(
+                verdict_type=verdict_type,
+                missing_dimensions=tuple(missing),
+                memory_classes=_coordinate_pair(memory_classes),
+                scopes=_coordinate_pair(scopes),
+            )
+    except (TypeError, ValueError):
+        return {}
+    return progress
+
+
+def save_mining_progress(
+    cache_dir: Path | None, *, store_id: str, progress: dict[str, ShapeKey]
+) -> None:
+    """Keep *progress* for the next pass over *store_id*; an empty one clears it."""
+    payload = {
+        "v": PROGRESS_VERSION,
+        "store": store_id,
+        "keys": {
+            name: [
+                key.verdict_type,
+                list(key.missing_dimensions),
+                list(key.memory_classes),
+                list(key.scopes),
+            ]
+            for name, key in progress.items()
+        },
+    }
+    local.state("signal_mining_progress", cache_dir=cache_dir).put(payload, expect=ANY)
+
+
 def mine_underdetermined_shapes(
     store: StorageFacade,
     *,
     config: dict[str, Any] | None = None,
     now: datetime | None = None,
     should_stop: Callable[[], bool] | None = None,
+    progress: dict[str, ShapeKey] | None = None,
 ) -> list[MinedShape]:
     """AC1's detector: recurring typed shapes among the live ``underdetermined``
     verdict-ledger entries, over :func:`athenaeum.config.resolve_signal_mining_window_days`.
@@ -195,10 +295,17 @@ def mine_underdetermined_shapes(
     highest-value shapes first; :attr:`MinedShape.triggered` tells the
     caller which ones actually crossed :func:`athenaeum.config.resolve_signal_mining_threshold`.
 
-    *should_stop* is asked before each ledger entry is resolved (one entry can
-    cost a walk of the whole wiki). Once it returns true the loop ends, and the
-    shapes returned are counted over only the entries reached: a caller that
-    passes it must discard the result when it stopped the loop.
+    *should_stop* is asked before each ledger entry is resolved (each costs
+    up to two page reads). Once it returns true the loop ends, and the shapes
+    returned are counted over only the entries reached: a caller that passes
+    it must discard the result when it stopped the loop.
+
+    *progress* makes a pass resumable. It maps :func:`entry_id` to the shape
+    key already worked out for that entry: an entry found there is not
+    resolved again, and every entry resolved in this call is added to it.
+    Entries are taken in :func:`entry_id` order, so a pass cut short and
+    resumed with the same mapping ends with the same shapes as one that ran
+    through (see :func:`load_mining_progress`).
     """
     now = now or datetime.now(timezone.utc)
     threshold = resolve_signal_mining_threshold(config)
@@ -212,10 +319,14 @@ def mine_underdetermined_shapes(
 
     cache: dict[str, dict[str, Any] | None] = {}
     grouped: dict[ShapeKey, list[dict[str, Any]]] = {}
-    for entry in entries:
-        if should_stop is not None and should_stop():
-            break
-        key = shape_key_for_entry(entry, store=store, cache=cache)
+    for entry in sorted(entries, key=entry_id):
+        key = progress.get(entry_id(entry)) if progress is not None else None
+        if key is None:
+            if should_stop is not None and should_stop():
+                break
+            key = shape_key_for_entry(entry, store=store, cache=cache)
+            if progress is not None:
+                progress[entry_id(entry)] = key
         grouped.setdefault(key, []).append(entry)
 
     shapes: list[MinedShape] = []
