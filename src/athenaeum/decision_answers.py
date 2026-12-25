@@ -88,6 +88,7 @@ import yaml
 from athenaeum import storage
 from athenaeum.clock import now_iso
 from athenaeum.decision_framing import (
+    ACCEPT_LOSS_VERDICT,
     DISMISS_VERDICT,
     SHORT_NAME_ESCALATED_CONFLICT_TYPE,
     shape_errors_only,
@@ -834,7 +835,7 @@ def preflight_merge(
 
     Returns ``(ok, error_code, message)``. Never mutates.
     """
-    if decision not in ("approve", "reject", "attach-as-subpage"):
+    if decision not in ("approve", "reject", "attach-as-subpage", ACCEPT_LOSS_VERDICT):
         return (
             False,
             "invalid_decision",
@@ -1758,6 +1759,9 @@ def _apply_merge_answer(
     from athenaeum.pending_merges import parse_pending_merges, resolve_merge
 
     decision = answer.verdict.strip().lower()
+    accept_loss = decision == ACCEPT_LOSS_VERDICT  # athenaeum#4152
+    if accept_loss:
+        decision = "approve"
     if decision not in ("approve", "reject", "attach-as-subpage", "already-merged"):
         return DecisionAnswerOutcome(
             path=answer.path,
@@ -1842,6 +1846,7 @@ def _apply_merge_answer(
         cache_dir=cache_dir,
         search_backend=search_backend,
         rejection_cooldown_lapsed=rejection_cooldown_lapsed,
+        accept_loss=accept_loss,
     )
 
     # Issue athenaeum#712: record this decision — approve/reject on a proposed
@@ -3178,7 +3183,7 @@ def is_coordinate_dismissal(verdict: str) -> bool:
 
 def validate_coordinate_answer(
     store: StorageFacade,
-    pending_path: Path,
+    pending_path: Path | None = None,
     *,
     decision_id: str,
     verdict: str,
@@ -3224,6 +3229,8 @@ def validate_coordinate_answer(
     from athenaeum.verdict_effects import parse_coordinate_batch_members
 
     wiki_dir = store.directory("wiki", location=location)
+    if pending_path is None:  # athenaeum#4155: the store's own queue file
+        pending_path = wiki_dir / "_pending_questions.md"
     if is_coordinate_dismissal(verdict):
         # Issue athenaeum#3560: a dismissal writes no coordinate, so it needs
         # no pair/dimension checks, only an open item. An empty plan is how

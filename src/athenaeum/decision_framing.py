@@ -96,6 +96,7 @@ import json
 from typing import Any
 
 from athenaeum.context import estimate_tokens
+from athenaeum.merge_drop_guard import ACCEPT_LOSS_VERDICT
 
 # ---------------------------------------------------------------------------
 # Reversibility classes
@@ -431,7 +432,13 @@ def _merge_verdict_schema(*, description: str) -> dict[str, Any]:
         "properties": {
             "verdict": {
                 "type": "string",
-                "enum": ["approve", "attach-as-subpage", "already-merged", "reject"],
+                "enum": [
+                    "approve",
+                    "attach-as-subpage",
+                    "already-merged",
+                    "reject",
+                    ACCEPT_LOSS_VERDICT,
+                ],
                 "description": description,
             },
             "note": _NOTE_PROPERTY,
@@ -992,6 +999,10 @@ def response_schema_for_item(item: dict[str, Any]) -> dict[str, Any]:
     decision_type = str(item.get("type") or "")
     schema = response_schema_for(decision_type)
     payload = item.get("payload")
+    if decision_type == "merge" and not _dropped_fields_of(item):
+        # Offered only when there is something to lose (athenaeum#4152).
+        verdict = schema["properties"]["verdict"]
+        verdict["enum"] = [v for v in verdict["enum"] if v != ACCEPT_LOSS_VERDICT]
     if decision_type == "question" and isinstance(payload, dict):
         conflict_type = str(payload.get("conflict_type") or "")
         if conflict_type == SHORT_NAME_ESCALATED_CONFLICT_TYPE:
@@ -1501,6 +1512,27 @@ def _option_values(schema: dict[str, Any]) -> list[str]:
     return [v for v in enum if isinstance(v, str)] if isinstance(enum, list) else []
 
 
+#: Rationale sentence naming the fields a merge draft leaves out, followed by a
+#: JSON array of field names (athenaeum#4152).
+DROPPED_FIELDS_MARKER = "Approving would drop values of:"
+
+
+def _dropped_fields_of(item: dict[str, Any]) -> list[str]:
+    """Field names a merge item says approving would drop (athenaeum#4152)."""
+    payload = item.get("payload")
+    names = payload.get("dropped_fields") if isinstance(payload, dict) else None
+    return [str(n) for n in names] if isinstance(names, list) else []
+
+
+def _body_only_note(item: dict[str, Any]) -> str:
+    """The warning for source pages that have no fields to compare (athenaeum#4152)."""
+    payload = item.get("payload")
+    names = payload.get("body_only_sources") if isinstance(payload, dict) else None
+    if not isinstance(names, list) or not names:
+        return ""
+    return f"{', '.join(map(str, names))}: no fields to compare; its body is not merged."
+
+
 def _presentation_context(item: dict[str, Any], rationale: str) -> str:
     parts = [str(item.get("summary") or "").strip()]
     subjects = subjects_for(item)
@@ -1533,11 +1565,20 @@ def template_presentation(
 
     decision_type = str(item.get("type") or "")
     values = _option_values(response_schema_for_item(item))
+    dropped = _dropped_fields_of(item) if decision_type == "merge" else []
     options = []
     for value in values:
         label, pros, cons = _OPTION_COPY.get(
             (decision_type, value), _GENERIC_OPTION.get(value, (value, [], []))
         )
+        if dropped and value == "approve":
+            cons = [f"Refused: the draft drops values of: {', '.join(dropped)}.", *cons]
+        if value == ACCEPT_LOSS_VERDICT:
+            label = "Merge and lose some values"
+            pros = ["One page for recall to return."]
+            cons = [f"The merged page loses values of: {', '.join(dropped)}."]
+        if value == "approve" and (note := _body_only_note(item)):
+            cons = [note, *cons]
         options.append({"value": value, "label": label, "pros": list(pros), "cons": list(cons)})
     payload = item.get("payload")
     signal = payload.get("recommended_verdict") if isinstance(payload, dict) else None
@@ -1547,8 +1588,13 @@ def template_presentation(
             "value": signal,
             "rationale": "The step that raised this item named this as its recommended answer.",
         }
+    context = _presentation_context(item, escalation_rationale_for(item))
+    if dropped:
+        context = f"Approving would drop values of: {', '.join(dropped)}. {context}"
+    if note := _body_only_note(item):
+        context = f"{note} {context}"
     return {
-        "context": _presentation_context(item, escalation_rationale_for(item)),
+        "context": context,
         "job": _JOB.get(decision_type, _JOB_UNKNOWN),
         "options": options,
         "recommendation": recommendation,

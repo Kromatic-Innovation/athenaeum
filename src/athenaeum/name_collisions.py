@@ -29,6 +29,7 @@ writes anything.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -41,15 +42,39 @@ from athenaeum.config import (
     resolve_rejected_merge_cooldown_days,
     resolve_reversible_verdict_auto_apply_enabled,
 )
-from athenaeum.models import is_tombstone, parse_frontmatter, resolve_page_type, slugify
+from athenaeum.decision_framing import DROPPED_FIELDS_MARKER
+from athenaeum.dedupe import owner_signal
+from athenaeum.merge_drop_guard import (
+    AUDIT_BOOKKEEPING_KEYS,
+    CANONICAL_ONLY_KEYS,
+    FOLD_WIDENED_KEYS,
+    NEVER_ADOPTED_KEYS,
+    VISIBILITY_KEYS,
+    digest_sentence,
+    draft_was_edited,
+    dropped_fields,
+    is_empty,
+    listed,
+    value_key,
+)
+from athenaeum.models import (
+    is_tombstone,
+    parse_frontmatter,
+    render_frontmatter,
+    resolve_page_type,
+    slugify,
+)
+from athenaeum.owner_settings import owner_addresses, resolve_owner
 from athenaeum.pending_merges import (
     NAME_COLLISION_RATIONALE_PREFIX,
     _wiki_store_of,
     parse_pending_merges,
     resolve_merge,
+    supersede_pending_merges,
     write_pending_merge,
 )
 from athenaeum.prior_rulings import all_pairs_rejection_lapsed, load_prior_rulings, match_rulings
+from athenaeum.registry import collect_handles, identity_handle_keys
 from athenaeum.storage import BackendKeyError, dir_view, local, read_file
 from athenaeum.t1_census import T1_UNSCREENED_NAME_COLLISION, get_t1_census
 
@@ -86,8 +111,200 @@ log = logging.getLogger(__name__)
 #: identity/provenance fields that differ between two pages BY
 #: CONSTRUCTION (every page has its own ``uid``, its own ``created``/
 #: ``updated`` stamps, etc.) and therefore carry no signal about whether the
-#: page adds substantive content the canonical page lacks.
-_IGNORED_FRONTMATTER_KEYS = frozenset({"uid", "name", "created", "updated", "source", "aliases"})
+#: page adds substantive content the canonical page lacks. The engine's own
+#: bookkeeping differs between copies for the same reason (athenaeum#4153).
+_IGNORED_FRONTMATTER_KEYS = AUDIT_BOOKKEEPING_KEYS | {
+    "recorded_at",
+    "observed_at",
+    "uid",
+    "name",
+    "created",
+    "updated",
+    "source",
+    "aliases",
+}
+
+
+@dataclass(frozen=True)
+class _MergedDraft:
+    """The draft a name-collision proposal stores, and what it leaves out."""
+
+    text: str
+    #: Fields where two pages hold different values (the draft keeps the first).
+    conflicts: tuple[str, ...]
+    #: Fields holding a value on some source page that the draft does not carry.
+    dropped: tuple[str, ...]
+
+
+def _field_source(meta: dict[str, Any], key: str) -> object:
+    """The source *meta* records for the whole field *key* (or for the page)."""
+    per_field = meta.get("field_sources")
+    entry = per_field.get(key) if isinstance(per_field, dict) else None
+    return meta.get("source") if entry is None else entry
+
+
+def _item_sources(meta: dict[str, Any], key: str) -> dict[str, object]:
+    """``{item key: source}`` for one list field of one page, where recorded."""
+    entry = _field_source(meta, key)
+    if isinstance(entry, list):
+        return {
+            value_key(record["value"]): record["source"]
+            for record in entry
+            if isinstance(record, dict) and "value" in record and "source" in record
+        }
+    if entry is None:
+        return {}
+    return {value_key(item): entry for item in listed(meta.get(key))}
+
+
+def _union_metas(
+    canonical: dict[str, Any], others: list[dict[str, Any]]
+) -> tuple[dict[str, Any], set[str]]:
+    """Union *others* into a copy of *canonical*; returns it and the conflicts.
+
+    Lists are unioned. A scalar (or mapping) field takes the first non-empty
+    value, canonical page first; a later, different value is a conflict. Each
+    adopted value brings the source its page records for it.
+    """
+    merged = dict(canonical)
+    conflicts: set[str] = set()
+    raw_sources = canonical.get("field_sources")
+    field_sources = dict(raw_sources) if isinstance(raw_sources, dict) else {}
+    sources_changed = False
+    contributors = [canonical]
+    for meta in others:
+        if any(meta.get(k) != canonical.get(k) for k in VISIBILITY_KEYS):
+            continue
+        for key, value in meta.items():
+            if key in CANONICAL_ONLY_KEYS | FOLD_WIDENED_KEYS | NEVER_ADOPTED_KEYS:
+                continue
+            if key in VISIBILITY_KEYS or is_empty(value):
+                continue
+            held = merged.get(key)
+            if isinstance(value, list) or isinstance(held, list):
+                items = list(listed(held))
+                have = {value_key(item) for item in items}
+                added = []
+                for item in listed(value):
+                    if value_key(item) not in have:
+                        have.add(value_key(item))
+                        added.append(item)
+                if not added:
+                    continue
+                merged[key] = items + added
+                records: dict[str, object] = {}
+                for page in (*contributors, meta):
+                    for item_key, source in _item_sources(page, key).items():
+                        records.setdefault(item_key, source)
+                if records:
+                    field_sources[key] = [
+                        {"value": item, "source": records[value_key(item)]}
+                        for item in merged[key]
+                        if value_key(item) in records
+                    ]
+                    sources_changed = True
+            elif is_empty(held):
+                merged[key] = value
+                source = _field_source(meta, key)
+                if source is not None and source != _field_source(canonical, key):
+                    field_sources[key] = source
+                    sources_changed = True
+            elif held != value:
+                conflicts.add(key)
+        contributors.append(meta)
+    if sources_changed:
+        merged["field_sources"] = field_sources
+    return merged, conflicts
+
+
+#: Keys the owner-address guard (athenaeum#1739) filters.
+_EMAIL_KEYS = ("emails", "alt_emails")
+
+
+def _withheld_addresses(
+    canonical_meta: dict[str, Any], config: dict[str, Any] | None
+) -> set[str]:
+    """Owner addresses that must not be written onto *canonical_meta*'s page.
+
+    Asked the way :func:`athenaeum.dedupe._merge_meta` asks it: empty when no
+    owner is configured or the page is the owner's own.
+    """
+    owner = resolve_owner(config)
+    if not owner or owner_signal(canonical_meta, owner) is not None:
+        return set()
+    return owner_addresses(owner)
+
+
+def _withhold_addresses(meta: dict[str, Any], withheld: set[str]) -> None:
+    """Remove the owner's addresses from the draft *meta* (athenaeum#1739)."""
+    for key in _EMAIL_KEYS:
+        values = listed(meta.get(key))
+        kept = [v for v in values if str(v).strip().lower() not in withheld]
+        if len(kept) == len(values):
+            continue
+        meta[key] = kept
+        per_field = meta.get("field_sources")
+        if isinstance(per_field, dict) and isinstance(per_field.get(key), list):
+            records = [
+                r
+                for r in per_field[key]
+                if str(r.get("value", "")).strip().lower() not in withheld
+            ]
+            meta["field_sources"] = {**per_field, key: records}
+
+
+def _merged_draft(
+    collision: NameCollision,
+    canonical: CollisionPage,
+    config: dict[str, Any] | None,
+) -> _MergedDraft:
+    """Build the proposal draft: canonical body, union of every page's fields.
+
+    When nothing is added the draft is the canonical page's own text, verbatim,
+    so approving it changes only the alias bookkeeping (athenaeum#4152).
+    """
+    try:
+        text = _read_page_text(canonical.path)
+    except (*_READ_ERRORS, UnicodeDecodeError):
+        return _MergedDraft(canonical.body, (), ("(unreadable page)",))
+    meta, body = parse_frontmatter(text)
+    others: list[dict[str, Any]] = []
+    unreadable = False
+    for page in collision.pages:
+        if page.path == canonical.path:
+            continue
+        other = _page_frontmatter(page)
+        if other is None:
+            unreadable = True
+        else:
+            others.append(other)
+    merged, conflicts = _union_metas(meta, others)
+    _withhold_addresses(merged, _withheld_addresses(meta, config))
+    dropped = dropped_fields(merged, others) | conflicts
+    if unreadable:
+        dropped.add("(unreadable page)")
+    if merged != meta:
+        text = render_frontmatter(merged) + body
+    return _MergedDraft(text, tuple(sorted(conflicts)), tuple(sorted(dropped)))
+
+
+def union_page_text(
+    canonical_text: str, other_texts: list[str], *, config: dict[str, Any] | None = None
+) -> str:
+    """*canonical_text* with every other page's frontmatter fields unioned into it.
+
+    The scan's own draft rule, for another writer that folds pages together
+    (athenaeum#4152). The canonical body is unchanged, and the text is returned
+    verbatim when nothing is added. A field it cannot carry (a conflicting
+    value, a more restricted page) is left for the fold to refuse.
+    """
+    meta, body = parse_frontmatter(canonical_text)
+    if not meta:
+        return canonical_text
+    others = [dict(parse_frontmatter(text)[0]) for text in other_texts]
+    merged, _conflicts = _union_metas(meta, others)
+    _withhold_addresses(merged, _withheld_addresses(meta, config))
+    return canonical_text if merged == meta else render_frontmatter(merged) + body
 
 
 @dataclass(frozen=True)
@@ -326,6 +543,61 @@ def classify_collision(collision: NameCollision) -> Literal["unambiguous", "ambi
             if key not in canonical_meta or canonical_meta[key] != value:
                 return "ambiguous"
     return "unambiguous"
+
+
+def _shared_identity_keys(collision: NameCollision) -> tuple[str, ...]:
+    """Registered identity handle keys on which EVERY page of the group agrees.
+
+    A list-valued key agrees when the pages have at least one entry in common.
+    Nothing is returned when two pages hold wholly different values for any
+    identity key: then identity IS in question. A shared value only says identity
+    is not in question: it does not hide any other difference, and a differing
+    value still makes the group ambiguous through :func:`classify_collision`'s
+    field comparison (athenaeum#4153).
+    """
+    metas = [_page_frontmatter(page) for page in collision.pages]
+    if any(meta is None for meta in metas):
+        return ()
+    handles = [collect_handles(meta) for meta in metas if meta is not None]
+    shared = []
+    for key in identity_handle_keys(collision.type):
+        values = [set(listed(h.get(key))) for h in handles]
+        held = [v for v in values if v]
+        if any(a.isdisjoint(b) for a in held for b in held):
+            return ()
+        if len(held) == len(values) and set.intersection(*values):
+            shared.append(key)
+    return tuple(shared)
+
+
+def _verdict_for(
+    store: storage.StorageFacade,
+    collision: NameCollision,
+    canonical: CollisionPage,
+    draft: _MergedDraft,
+    *,
+    location: str | None,
+) -> Literal["unambiguous", "ambiguous"]:
+    """:func:`classify_collision`, forced ``ambiguous`` whenever applying it
+    unattended would be wrong: the fold target is not the canonical page's own
+    file, or the draft leaves a field value out (athenaeum#4152)."""
+    verdict = classify_collision(collision)
+    if verdict == "unambiguous" and not _fold_target_matches_canonical(
+        store, canonical, location=location
+    ):
+        log.warning(
+            "name-collision-fold-target-mismatch name=%r canonical=%s — "
+            "canonical page's filename does not match the fold "
+            "machinery's derived target (slugify(name).md); forcing "
+            "ambiguous so this is queued for a human instead of "
+            "auto-merged incorrectly",
+            collision.name,
+            canonical.path.name,
+        )
+        return "ambiguous"
+    if draft.dropped:
+        return "ambiguous"
+    return verdict
 
 
 def _collision_pages_still_live(collision: NameCollision) -> bool:
@@ -640,6 +912,7 @@ def resolve_name_collisions(
     ambiguous = 0
     merged = 0
     ruled_out = 0
+    edited_left = 0
 
     # Issue athenaeum#2514 AC1: the third proposer now consults the same
     # prior-ruling record the qualified-name scan
@@ -668,11 +941,13 @@ def resolve_name_collisions(
             ):
                 ruled_out += 1
                 continue
-            verdict = classify_collision(collision)
-            if verdict == "unambiguous" and not _fold_target_matches_canonical(
-                store, canonical, location=location
-            ):
-                verdict = "ambiguous"
+            verdict = _verdict_for(
+                store,
+                collision,
+                canonical,
+                _merged_draft(collision, canonical, config),
+                location=location,
+            )
             if verdict == "unambiguous":
                 unambiguous += 1
             else:
@@ -719,26 +994,31 @@ def resolve_name_collisions(
                 matched.in_force.describe(),
             )
             continue
-        verdict = classify_collision(collision)
-        if verdict == "unambiguous" and not _fold_target_matches_canonical(
-            store, canonical, location=location
-        ):
-            log.warning(
-                "name-collision-fold-target-mismatch name=%r canonical=%s — "
-                "canonical page's filename does not match the fold "
-                "machinery's derived target (slugify(name).md); forcing "
-                "ambiguous so this is queued for a human instead of "
-                "auto-merged incorrectly",
-                collision.name,
-                canonical.path.name,
-            )
-            verdict = "ambiguous"
+        # Issue athenaeum#4152: the draft is the union of every page's fields,
+        # canonical page first. Anything it cannot carry is named, by field
+        # name only, so approving never removes a value nobody was told about.
+        draft = _merged_draft(collision, canonical, config)
+        verdict = _verdict_for(store, collision, canonical, draft, location=location)
         type_note = f" (type: {collision.type})" if collision.type else " (type: unknown)"
         rationale = (
             f"{NAME_COLLISION_RATIONALE_PREFIX}: {len(collision.pages)} pages "
             f"share the name {collision.name!r}{type_note}; classified {verdict} "
             f"(canonical: {canonical.path.name})."
         )
+        shared_keys = _shared_identity_keys(collision)
+        if shared_keys and verdict == "ambiguous":
+            rationale += (
+                f" The pages share the registered key(s) {', '.join(shared_keys)}, "
+                "so identity is not in question."
+            )
+        if draft.conflicts:
+            rationale += (
+                " Conflicting fields (the draft keeps the canonical page's value, "
+                f"or the first one held): {', '.join(draft.conflicts)}."
+            )
+        if draft.dropped:
+            rationale += f" {DROPPED_FIELDS_MARKER} {json.dumps(list(draft.dropped))}."
+        rationale += digest_sentence(draft.text)
         if matched.expired is not None:
             # Issue athenaeum#2514 AC1: the cooldown lapsed (or a source page
             # changed since the archive), so this is a fresh question -- but
@@ -748,19 +1028,6 @@ def resolve_name_collisions(
                 f" Earlier ruling on this group ({matched.expired.merge_id}): "
                 f"{matched.expired.describe()}; it no longer binds this scan."
             )
-        # Pass the canonical page's FULL raw text (frontmatter included),
-        # not just its body. _apply_fold_into_existing's step 1 overwrites
-        # target_path verbatim with draft_merged_body, and step 3 only
-        # carries the PRIOR target's uid/type/etc. forward when the draft
-        # itself already has frontmatter to parse (see that function's own
-        # step-3 comment) — passing body-only would silently drop the
-        # canonical page's own uid/type/name on every auto-merge. Since the
-        # canonical page IS the fold target, writing its own unchanged text
-        # back is a content no-op; only the aliases: line changes.
-        try:
-            draft_full_text = _read_page_text(canonical.path)
-        except (*_READ_ERRORS, UnicodeDecodeError):
-            draft_full_text = canonical.body
         # Issue athenaeum#1620: deliberately unscreened by T1. `verdict`
         # above is name IDENTITY — two-plus pages literally sharing a
         # `name:` value (see `scan_name_collisions` above) — a deterministic
@@ -794,7 +1061,7 @@ def resolve_name_collisions(
             display_name=canonical.name,
             sources=sources,
             rationale=rationale,
-            draft_merged_body=draft_full_text,
+            draft_merged_body=draft.text,
             confidence=confidence,
             write_kind=None,
             audit_client=audit_client,
@@ -803,11 +1070,32 @@ def resolve_name_collisions(
             audit_freshness_hours=audit_freshness_hours,
             audit_now=audit_now,
             store=_wiki_store_of(storage.Resolved(store, location)),
+            # A proposal queued by an earlier run under the same id must not
+            # keep a stale draft (athenaeum#4152).
+            replace_open=True,
         )
+        # Issue athenaeum#4153: one open item per group. Retire what this
+        # proposal covers, before either auto-merge branch resolves it.
+        current_id = _find_open_merge_id(merges_path, sources, canonical.path.stem)
+        if current_id is not None:
+            supersede_pending_merges(merges_path, current_id, store=store, location=location)
+        # A draft somebody edited is theirs: never rewritten, never applied here.
+        edited = any(
+            pm.id == current_id and not pm.resolved and draft_was_edited(pm)
+            for pm in parse_pending_merges(merges_path)
+        )
+        if edited:
+            edited_left += 1
+            log.warning(
+                "name-collision-draft-edited name=%r id=%s — the queued draft was "
+                "edited; left as it is and not applied",
+                collision.name,
+                current_id,
+            )
         merged_this_collision = False
         if verdict == "unambiguous":
             unambiguous += 1
-            if auto_merge:
+            if auto_merge and not edited:
                 merge_id = _find_open_merge_id(merges_path, sources, canonical.path.stem)
                 if merge_id is not None:
                     result = resolve_merge(
@@ -877,6 +1165,9 @@ def resolve_name_collisions(
         if (
             not merged_this_collision
             and confidence == 1.0
+            # Never apply unattended a draft that leaves a field value out.
+            and not draft.dropped
+            and not edited
             and resolve_reversible_verdict_auto_apply_enabled(config)
         ):
             merge_id = _find_open_merge_id(merges_path, sources, canonical.path.stem)
@@ -934,4 +1225,5 @@ def resolve_name_collisions(
         "vanished": vanished,
         "ruled_out": ruled_out,
         "queued": len(collisions) - merged - vanished - ruled_out,
+        **({"edited_left": edited_left} if edited_left else {}),
     }
