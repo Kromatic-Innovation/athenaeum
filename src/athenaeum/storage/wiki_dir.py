@@ -1182,6 +1182,14 @@ def scan_checks(memo: dict[tuple[Any, str, int, str], Any]) -> Iterator[None]:
     finally:
         _SCAN_CHECKS.reset(token)
 
+def scan_memo() -> dict[tuple[Any, str, int, str], Any] | None:
+    """The memory of the :func:`scan_checks` block in progress, or ``None`` outside one.
+
+    For the facade's keyed read, which asks its authorizer on a path of its own.
+    """
+    return _SCAN_CHECKS.get()
+
+
 class _Pages:
     """The pages of a view (see the module docstring for what a page name is)."""
 

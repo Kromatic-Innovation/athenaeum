@@ -84,6 +84,7 @@ def _server(
     tmp_path: Path,
     knowledge: Path,
     issuer: _FakeIssuer | None,
+    backend: str = "keyword",
 ) -> Any:
     from athenaeum.mcp_server import create_server
     from tests.test_mcp_oauth_resource_server import _serve_auth
@@ -101,6 +102,7 @@ def _server(
             wiki_store=knowledge / "wiki",
             cache_dir=tmp_path / "cache",
             config=_person_config(),
+            search_backend=backend,
             **remote,
         )
     return server if issuer is None else server.http_app(path="/mcp")
@@ -141,9 +143,9 @@ def test_a_remote_read_of_one_person_does_not_grow_with_the_store(
 
     assert (error, many_error) == (False, False), text
     assert (len(many), len(many_audit)) == (len(few), len(few_audit))
-    # the listing, the scan that found the record, and the record that was read
-    assert [r["resource"] for r in many].count(f"loc:{EXCLUDED}") == 3
-    assert [r["location"] for r in many_audit].count(EXCLUDED) == 3
+    # the listing, the look-up of the record, the check of its uid, and the read of it
+    assert [r["resource"] for r in many].count(f"loc:{EXCLUDED}") == 4
+    assert [r["location"] for r in many_audit].count(EXCLUDED) == 4
 
 
 def test_a_remote_listing_of_people_does_not_grow_with_the_store(
@@ -331,3 +333,227 @@ def test_a_record_with_no_uid_value_is_not_indexed_as_the_word_none(tmp_path: Pa
     assert pii.ExcludedRecordIndex(records).by_uid("None") is None
     assert pii.resolve_contact_record_for_uid(records, "None") is None
 
+
+
+# -- what a request can make the store walk (athenaeum#4229) ----------------------------
+
+
+def _key_file(base: Path) -> Path:
+    return base / "cache" / "_erasure_hmac_key"
+
+
+@pytest.mark.parametrize("broken", ["corrupt", "directory"])
+def test_an_unusable_erasure_key_does_not_change_what_a_read_answers(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any, broken: str
+) -> None:
+    def read(count: int) -> Any:
+        base = tmp_path / str(count)
+        app = _server(base, _people(base, count), issuer)
+        (base / "cache").mkdir(exist_ok=True)
+        if broken == "corrupt":
+            _key_file(base).write_text("not a key", encoding="utf-8")
+        else:
+            _key_file(base).mkdir()
+        return _rows_of(
+            base, lambda: _call(app, issuer, "read_entity", uid="p001", entity_class="person")
+        )
+
+    few, _, (error, text) = read(FEW)
+    many, _, (many_error, _) = read(MANY)
+
+    assert (error, many_error) == (False, False), text
+    assert "p001-contact" in text
+    assert len(many) == len(few)
+
+
+def test_an_unknown_uid_does_not_grow_with_the_store(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    args = {"uid": "nobody", "entity_class": "person"}
+    few, few_audit, (_, text) = _remote(tmp_path, issuer, FEW, "read_entity", **args)
+    many, many_audit, _ = _remote(tmp_path, issuer, MANY, "read_entity", **args)
+
+    assert "not found" in text
+    assert (len(many), len(many_audit)) == (len(few), len(few_audit))
+
+
+def test_the_first_read_of_a_page_named_without_its_uid_does_not_grow_with_the_store(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    def read(count: int) -> Any:
+        base = tmp_path / str(count)
+        knowledge = _people(base, count)
+        (knowledge / "wiki" / "p001.md").rename(knowledge / "wiki" / "one.md")
+        app = _server(base, knowledge, issuer)
+        return _rows_of(
+            base, lambda: _call(app, issuer, "read_entity", uid="p001", entity_class="person")
+        )
+
+    few, few_audit, (error, text) = read(FEW)
+    many, many_audit, _ = read(MANY)
+
+    assert error is False, text
+    assert "Person 1" in text
+    assert (len(many), len(many_audit)) == (len(few), len(few_audit))
+
+
+@pytest.mark.parametrize("backend", ["keyword", "fts5"])
+def test_a_recall_records_what_it_returns_not_what_it_looked_at(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    from athenaeum import search
+
+    def recall(count: int) -> Any:
+        base = tmp_path / str(count)
+        monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(base / "cache"))
+        knowledge = _people(base, count)
+        if backend == "fts5":
+            with acting_as(access.context.cli(request_id="index")):
+                search.build_fts5_index(_store(base, _person_config()), base / "cache")
+        app = _server(base, knowledge, issuer, backend)
+        return _rows_of(base, lambda: _call(app, issuer, "recall", query="Person", top_k=2))
+
+    # Both counts are over the hits returned, so only the returned ones may differ.
+    few, few_audit, (error, text) = recall(10)
+    many, many_audit, (_, many_text) = recall(MANY)
+
+    assert error is False, text
+    assert many_text.count("uid") == text.count("uid")
+    assert (len(many), len(many_audit)) == (len(few), len(few_audit))
+
+
+@pytest.mark.parametrize("face", ["view", "keyed"])
+def test_a_scan_answered_for_one_location_is_not_answered_for_another(
+    tmp_path: Path, face: str
+) -> None:
+    config = _config()
+    config["access"]["roles"]["remote"] = ["read"]
+    config["access"]["grants"].append({"to": "person:me-remote", "role": "remote", "on": ["main"]})
+    store = _store(tmp_path, config)
+    records = _records(tmp_path)
+    page = tmp_path / "knowledge" / "wiki" / "a.md"
+    page.write_text("---\nuid: a\n---\n", encoding="utf-8")
+    remote = access.context.http((_ISSUER, ALLOWED_SUBJECT), "client", request_id="r1")
+
+    def read(path: Path) -> None:
+        if face == "view":
+            dir_view(path.parent).pages.read(path.name)
+        else:
+            store.content_reader().read(path)
+
+    once: dict[Any, Any] = {}
+    with acting_as(remote), scan_checks(once):
+        read(page)
+        with pytest.raises(AccessDenied):
+            read(records / "a.md")
+
+
+@pytest.mark.parametrize("face", ["view", "keyed"])
+def test_a_scan_answered_by_one_store_is_not_answered_for_another(
+    tmp_path: Path, face: str
+) -> None:
+    allowed = _config()
+    allowed["access"]["roles"]["remote"] = ["read"]
+    allowed["access"]["grants"].append(
+        {"to": "person:me-remote", "role": "remote", "on": [EXCLUDED]}
+    )
+    stores = {}
+    for name, config in (("allowed", allowed), ("refused", _config())):
+        base = tmp_path / name
+        stores[name] = (_store(base, config), _records(base) / "a.md")
+    remote = access.context.http((_ISSUER, ALLOWED_SUBJECT), "client", request_id="r1")
+
+    def read(name: str) -> None:
+        store, path = stores[name]
+        if face == "view":
+            dir_view(path.parent).pages.read(path.name)
+        else:
+            store.content_reader().read(path)
+
+    once: dict[Any, Any] = {}
+    with acting_as(remote), scan_checks(once):
+        read("allowed")
+        with pytest.raises(AccessDenied):
+            read("refused")
+
+
+def test_a_read_of_one_entity_uses_the_persisted_index(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _server(tmp_path, _people(tmp_path, MANY), issuer)
+    args = {"uid": "p001", "entity_class": "person"}
+    _call(app, issuer, "read_entity", **args)
+    parsed: list[Path] = []
+    real = pii.read_bounce_record
+    monkeypatch.setattr(pii, "read_bounce_record", lambda p: parsed.append(p) or real(p))
+
+    error, text = _call(app, issuer, "read_entity", **args)
+
+    assert error is False, text
+    assert {p.name for p in parsed} == {"p001-contact.md"}
+
+
+def test_a_cache_that_names_another_persons_record_is_not_believed(
+    tmp_path: Path, _no_ambient_serve_auth_env: Any
+) -> None:
+    server = _server(tmp_path, _people(tmp_path, FEW), None)
+    args = {"uid": "p001", "entity_class": "person", "include_sensitive": True}
+    _local_call(server, "read_entity", **args)
+    (cache,) = [
+        p for p in (tmp_path / "cache").rglob("*.json") if "p001-contact" in p.read_text("utf-8")
+        and "identifier" not in p.name and "key_fingerprint" in p.read_text("utf-8")
+    ]
+    stored = json.loads(cache.read_text(encoding="utf-8"))
+    one, two = (stored["records"][f"p{i:03d}-contact.md"] for i in (1, 2))
+    one[1], two[1] = two[1], one[1]
+    cache.write_text(json.dumps(stored), encoding="utf-8")
+
+    error, text = _local_call(server, "read_entity", **args)
+
+    assert error is False, text
+    assert "p1@example.org" in text
+    assert "p2@example.org" not in text
+
+
+def test_a_read_creates_no_erasure_key(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    app = _server(tmp_path, _people(tmp_path, FEW), issuer)
+
+    error, text = _call(app, issuer, "read_entity", uid="p001", entity_class="person")
+
+    assert error is False, text
+    assert "p001-contact" in text
+    assert not _key_file(tmp_path).exists()
+
+
+def test_a_read_of_unchanged_records_loads_no_erasure_key(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from athenaeum import erasure
+
+    knowledge = _people(tmp_path, FEW)
+    app = _server(tmp_path, knowledge, issuer)
+    erasure.load_or_create_erasure_key(tmp_path / "cache")
+    loads: list[str] = []
+    real = erasure.LocalFileKeySource.load
+    monkeypatch.setattr(
+        erasure.LocalFileKeySource, "load", lambda self: loads.append("load") or real(self)
+    )
+    args = {"uid": "p001", "entity_class": "person"}
+
+    _call(app, issuer, "read_entity", **args)
+    first = len(loads)
+    _call(app, issuer, "read_entity", **args)
+
+    assert (first, len(loads)) == (1, 1)

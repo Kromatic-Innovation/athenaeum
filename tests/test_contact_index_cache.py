@@ -594,3 +594,34 @@ def test_a_cache_that_kept_a_valueless_uid_as_the_word_none_is_rebuilt(tmp_path:
 
     assert index.by_uid("None") is None
 
+
+
+class TestAUidLookupWithNoKey:
+    """A read looks records up by uid and creates no key (athenaeum#4229)."""
+
+    def test_an_identifier_lookup_later_rebuilds_the_cache_it_wrote(
+        self, contacts_root: Path, tmp_path: Path
+    ) -> None:
+        record = _record(contacts_root, "a.md", "u1", ["a@example.org"])
+        cache = tmp_path / "cache"
+        index, _ = cic.load_with_stats(contacts_root, cache, uid_only=True)
+        assert index.by_uid("u1") == record
+
+        later, stats = cic.load_with_stats(contacts_root, cache)
+
+        assert stats.cache_was_valid is False
+        assert later.by_identifier("a@example.org") == record
+
+    def test_an_erasure_drops_its_entry_and_creates_no_key(
+        self, contacts_root: Path, tmp_path: Path
+    ) -> None:
+        record = _record(contacts_root, "zed.md", "u1", ["a@example.org"])
+        cache = tmp_path / "cache"
+        cic.load_with_stats(contacts_root, cache, uid_only=True)
+
+        record.unlink()
+        dropped = cic.invalidate_cached_record(contacts_root, cache, record)
+
+        assert dropped is True
+        assert '"zed.md"' not in cic.cache_path(contacts_root, cache).read_text(encoding="utf-8")
+        assert not (cache / "_erasure_hmac_key").exists()

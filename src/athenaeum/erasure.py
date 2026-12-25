@@ -186,6 +186,13 @@ class ErasureKeySource(Protocol):
         """
         ...
 
+    def load(self) -> bytes | None:
+        """The key the source already holds, or ``None``; never creates one (athenaeum#4229).
+
+        What a read uses. Raises :class:`ErasureKeyError` as :meth:`load_or_create` does.
+        """
+        ...
+
     def purge(self) -> bool:
         """Delete the key. ``True`` iff a key was deleted. Purge is total, with no grace window."""
         ...
@@ -217,22 +224,29 @@ class LocalFileKeySource:
         except local.LocalRefusal as exc:
             raise ErasureKeyError(f"erasure key at {self.path} is refused: {exc}") from exc
 
-    def load_or_create(self) -> bytes:
+    def load(self) -> bytes | None:
         secret = self._secret()
         try:
             data = secret.read()
         except OSError as exc:
             raise ErasureKeyError(f"erasure key at {self.path} is unreadable: {exc}") from exc
-        if data is not None:
-            raw = data.decode("utf-8", errors="replace").strip()
-            if not _HEX_KEY_RE.match(raw):
-                raise ErasureKeyError(
-                    f"erasure key at {self.path} is corrupt (expected "
-                    f"{_ERASURE_KEY_BYTES * 2} hex chars); purge it explicitly "
-                    "before a new one can be generated (purge_configured_erasure_key() for "
-                    "a configured key source; purge_erasure_key() for the cache default)"
-                )
-            return bytes.fromhex(raw)
+        if data is None:
+            return None
+        raw = data.decode("utf-8", errors="replace").strip()
+        if not _HEX_KEY_RE.match(raw):
+            raise ErasureKeyError(
+                f"erasure key at {self.path} is corrupt (expected "
+                f"{_ERASURE_KEY_BYTES * 2} hex chars); purge it explicitly "
+                "before a new one can be generated (purge_configured_erasure_key() for "
+                "a configured key source; purge_erasure_key() for the cache default)"
+            )
+        return bytes.fromhex(raw)
+
+    def load_or_create(self) -> bytes:
+        stored = self.load()
+        if stored is not None:
+            return stored
+        secret = self._secret()
         key = os.urandom(_ERASURE_KEY_BYTES)
         try:
             secret.write(key.hex().encode("ascii"))
@@ -288,6 +302,13 @@ class KeychainKeySource:
 
     def __init__(self, *, backend: Any = None) -> None:
         self._item = local.keychain(KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT, backend=backend)
+
+    def load(self) -> bytes | None:
+        try:
+            stored = self._item.read()
+        except local.LocalRefusal as exc:
+            raise ErasureKeyError(f"erasure key in the macOS keychain is refused: {exc}") from exc
+        return None if stored is None else _parse_hex_key(stored, "the macOS keychain")
 
     def load_or_create(self) -> bytes:
         try:
@@ -435,9 +456,15 @@ class OnePasswordKeySource:
             expect_output=False,
         )
 
+    def load(self) -> bytes | None:
+        if not self._matching_ids():
+            return None
+        return _parse_hex_key(self._read(), "the 1Password item")
+
     def load_or_create(self) -> bytes:
-        if self._matching_ids():
-            return _parse_hex_key(self._read(), "the 1Password item")
+        stored = self.load()
+        if stored is not None:
+            return stored
         key = os.urandom(_ERASURE_KEY_BYTES)
         self._create(key.hex())
         # A key that cannot be read back by its reference would be lost with this process.
