@@ -492,6 +492,7 @@ wx-shared,tests/test_json_utils.py
 wl1-wl3-librarian,tests/test_kill_switch.py
 wb27-cli-ledgers,tests/test_kill_switch_compile_commands.py
 wb12-page-recompile,tests/test_knob_attribution.py
+wb10-merge-dedupe,tests/test_ledger_yaml_dates_callers.py
 wb23-spend-batch,tests/test_legacy_ledger_migration_open_store.py
 wl1-wl3-librarian,tests/test_librarian.py
 wl1-wl3-librarian,tests/test_librarian_audit_nightly_drain_phase.py
@@ -691,6 +692,7 @@ wb05-mcp-memory,tests/test_recall_with_pii.py
 wl1-wl3-librarian,tests/test_receipt_anchoring.py
 wb08-corrections,tests/test_receipt_sealers.py
 wb04-pending-merges,tests/test_recompare.py
+wb04-pending-merges,tests/test_recompare_yaml_dates.py
 wb15-raw-recovery,tests/test_reconcile.py
 wb04-pending-merges,tests/test_record_merge.py
 wb02-pii,tests/test_record_placement.py
