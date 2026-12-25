@@ -5069,7 +5069,6 @@ def create_server(
               a field no filter implements.
         """
         try:
-            declared_entity_classes(_wiki_store_arg, location=_wiki_location)
             classes = _entity_classes()
         except UnicodeDecodeError:
             return {"error": _TYPES_NOT_UTF8, "queryable_fields": list(QUERYABLE_FIELDS)}
