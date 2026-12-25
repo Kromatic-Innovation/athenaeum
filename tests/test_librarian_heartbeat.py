@@ -28,6 +28,7 @@ from athenaeum.merge import merge_clusters_to_wiki
 from athenaeum.models import EscalationItem
 from athenaeum.tiers import reresolve_open_questions, tier4_escalate
 from athenaeum.wiki_dedupe import propose_wiki_page_merges
+from tests.conftest import as_stored_plain
 from tests.store_support import queue_store
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: closes _store_over stores)
@@ -331,6 +332,7 @@ def _escalate_proposalless(knowledge_root: Path) -> Path:
         ],
         pending, store=queue_store(pending),
     )
+    as_stored_plain(pending)
     return pending
 
 
