@@ -1220,11 +1220,17 @@ class DownEmbedder(SlowEmbedder):
 
 
 def _model_down(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, *, warm: bool, files: int = 1
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    *,
+    warm: bool,
+    files: int = 1,
+    pages: int = 100,
 ) -> tuple[Path, DownEmbedder, list[Path]]:
     """A model client and a match confirmation over an embedder that raises."""
     root, slow, raws = _cold_tick_setup(
-        tmp_path, monkeypatch, clock, pages=100, files=files, file_limit=100_000.0
+        tmp_path, monkeypatch, clock, pages=pages, files=files, file_limit=100_000.0
     )
     slow.__class__ = DownEmbedder
     assert isinstance(slow, DownEmbedder)
@@ -1475,3 +1481,59 @@ def test_two_new_pages_close_to_each_other_are_queued_once(tmp_path: Path) -> No
         counts = queue_uncompared_names(store, embedder=embedder)
 
     assert counts == {"compared": 2, "queued": 1, "waiting": 0}
+
+
+def test_a_model_down_over_an_empty_wiki_defers_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False, pages=0)
+    calls = _counted_classify(monkeypatch)
+
+    _compile(root)
+
+    assert calls[0] == 0
+    assert raws[0].exists()
+
+
+def test_a_structured_record_after_the_model_died_is_not_noted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    """It needed no name check, so no later comparison is owed for it."""
+    root, slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False, files=2)
+    raws[1].write_text(
+        "---\nuid: rec00001\ntype: person\nname: Structured Person\n---\n\nA record.\n"
+    )
+    slow.down = False
+    real_classify = librarian.tier2_classify
+
+    def classify(*args: Any, **kwargs: Any) -> Any:
+        slow.down = True
+        return real_classify(*args, **kwargs)
+
+    monkeypatch.setattr("athenaeum.librarian.tier2_classify", classify)
+
+    _compile(root)
+
+    assert [r.exists() for r in raws] == [False, False]
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(root), root)
+        noted = stuck_ledger.load_uncompared_names(store)
+    assert [entry["name"] for entry in noted.values()] == ["Delta Person"]
+
+
+def test_the_late_name_check_stops_at_the_run_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, raws = _cold_tick_setup(tmp_path, monkeypatch, clock, pages=400, files=0)
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(root), root)
+        stuck_ledger.write_uncompared_names(store, {"uid00000": {"name": "Existing Person 0"}})
+    began = clock.now
+
+    _compile(root, max_runtime=150)
+
+    # Two batches of 100 s, not the seven that 400 names take.
+    assert clock.now - began < 300
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(root), root)
+        assert list(stuck_ledger.load_uncompared_names(store)) == ["uid00000"]

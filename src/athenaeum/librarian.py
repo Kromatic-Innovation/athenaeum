@@ -12796,6 +12796,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # passing real bound values here is harmless either way.
                         _file_calls_before = ctx.usage.api_calls
                         _file_start = time.monotonic()
+                        _failed_before = getattr(index.name_vectors, "failed", False)
                         try:
                             # A deadline cuts the name fill at the entity
                             # phase's own end (athenaeum#4190).
@@ -13156,12 +13157,18 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # see RawFileOverBudgetError's docstring).
                         ctx.total_created += len(result.created)
                         # The model may also have stopped during this file.
-                        if result.created and (
-                            raw.ref in _unchecked
-                            or (
-                                not ctx.dry_run
-                                and getattr(index.name_vectors, "failed", False)
-                                and embedder_installed()
+                        # A file that needed no check (a structured record) is
+                        # not one of them, however long the model stays down.
+                        if (
+                            not ctx.dry_run
+                            and result.created
+                            and (
+                                raw.ref in _unchecked
+                                or (
+                                    not _failed_before
+                                    and getattr(index.name_vectors, "failed", False)
+                                    and embedder_installed()
+                                )
                             )
                         ):
                             _record_uncompared(ctx, result.created)
@@ -15207,6 +15214,8 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     """
     # Resolved to a concrete bool by ``_resolve_run_config`` before any phase
     # runs (athenaeum#546: narrows ``bool | None`` — never fires for a valid run).
+    # A targeted run runs no wiki scan, so a failed note is retried here.
+    _save_uncompared(ctx)
     assert ctx.push_after_run is not None
     # Issue athenaeum#461: run-level spend summary + athenaeum#378 ledger write, moved here from
     # the (now-earlier) entity phase so ``usage`` reflects BOTH phases — the
