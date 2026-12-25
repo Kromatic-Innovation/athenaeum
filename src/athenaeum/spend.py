@@ -2321,6 +2321,10 @@ RESERVATION_LEDGER_VERSION = 1
 #: Ledger filename, mirroring :data:`LEDGER_FILENAME`'s convention.
 RESERVATION_LEDGER_FILENAME = "batch_reservations.jsonl"
 
+#: Days the Batch API retains a batch's results. A batch older than this cannot
+#: be collected (issue athenaeum#1146 AC3).
+BATCH_RETENTION_DAYS: float = 29.0
+
 #: The two states a reservation record can carry. A ``settled`` record
 #: SUPERSEDES the ``reserved`` one for the same batch id; both are kept,
 #: because the estimate-vs-actual delta is the whole point of keeping a
@@ -2585,14 +2589,31 @@ def outstanding_reservations(
     return [r for batch_id, r in sorted(reserved.items()) if batch_id not in settled]
 
 
+def _past_retention(record: dict[str, Any]) -> bool:
+    """Whether *record*'s batch is too old to collect; an unreadable stamp is not."""
+    try:
+        stamp = datetime.fromisoformat(str(record.get("ts")))
+        age = datetime.now(timezone.utc) - stamp
+    except (TypeError, ValueError):
+        return False
+    return age.total_seconds() > BATCH_RETENTION_DAYS * 86400
+
+
 def outstanding_reservation_usd(
     store: StorageFacade | None = None,
     *,
     cache_dir: Path | None = None,
 ) -> float:
-    """Total committed-but-unbilled dollars across outstanding reservations."""
+    """Total committed-but-unbilled dollars across outstanding reservations.
+
+    A reservation past the batch retention window counts against no ceiling
+    (athenaeum#4188): nothing can collect it, so it must not block a run. The
+    next run closes it and says so.
+    """
     total = 0.0
     for record in outstanding_reservations(store, cache_dir=cache_dir):
+        if _past_retention(record):
+            continue
         try:
             total += float(record.get("est_usd") or 0.0)
         except (TypeError, ValueError):

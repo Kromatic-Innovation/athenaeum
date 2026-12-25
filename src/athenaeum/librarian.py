@@ -15169,6 +15169,7 @@ def _run_pipeline(
     ctx.pre_deadline_secs = time.monotonic() - started_monotonic
     if install_signal_handlers and not dry_run:
         _install_interrupt_guard(ctx)
+    _reconcile_batch_spend(ctx)  # athenaeum#4188: before any ceiling check
 
     # Phase: shape-rule engine (issue athenaeum#901) -- deterministic, LLM-free,
     # own runtime share. Ordered BEFORE the field-correction phase (next):
@@ -15197,8 +15198,6 @@ def _run_pipeline(
     # `_run_raw_retention_phase`'s docstring).
     if not targeted:
         _timed_phase(ctx, "raw_retention", _run_raw_retention_phase)
-
-    _reconcile_batch_spend(ctx)
 
     # Phase: field-correction fast path (issue athenaeum#797) -- deterministic,
     # LLM-free, own runtime share. Ordered here (after the deadline is armed,

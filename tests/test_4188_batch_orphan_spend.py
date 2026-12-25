@@ -470,7 +470,65 @@ def test_an_old_reservation_with_no_handle_stops_counting(
 
     left = {r["batch_id"] for r in spend.outstanding_reservations(_store_over(root))}
     assert "b-old" not in left
-    assert "b-young" in left
+    assert {"b-young", "b-held"} <= left
     assert any(
         "b-old" in r.getMessage() and "retention" in r.getMessage() for r in caplog.records
     )
+
+
+def test_an_expired_reservation_does_not_trip_the_preflight_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Commands check the per-day limit before any run has closed it."""
+    root, _clock, _client = _run_setup(tmp_path, monkeypatch)
+    monkeypatch.setenv("ATHENAEUM_SPEND_MAX_USD_PER_DAY", "1.0")
+    check = lambda: spend.per_day_limit_reached(  # noqa: E731
+        provider="api", config=None, store=_store_over(root), cache_dir=_cache()
+    )
+    _reserve(root, "b-old", age_days=batch.BATCH_RETENTION_DAYS + 1)
+    assert check() is None
+
+    _reserve(root, "b-young", age_days=1)  # counter-example: this one counts
+    assert check() is not None
+
+
+def test_a_file_that_failed_assembly_is_not_in_the_write_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _clock, client = _run_setup(tmp_path, monkeypatch)
+    _quick_polls(monkeypatch)
+    real_params = batch.tier3_create_params
+    calls: list[int] = []
+
+    def fails_once(*args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 2:
+            raise ValueError("assembly failed")
+        return real_params(*args, **kwargs)
+
+    real_create = client.batches.create
+    real_retrieve = client.batches.retrieve
+
+    def create(*, requests: list[dict[str, Any]]) -> Any:
+        made = real_create(requests=requests)
+        if requests[0]["custom_id"].startswith("t3-"):
+            made.processing_status = "in_progress"
+        return made
+
+    monkeypatch.setattr(batch, "tier3_create_params", fails_once)
+    monkeypatch.setattr(client.batches, "create", create)
+    monkeypatch.setattr(client.batches, "retrieve", _die)
+    with pytest.raises(_Killed):
+        _run(root)
+
+    (handle,) = [h for h in batch_state.load(_cache()).values() if h.knob == "write"]
+    assert set(handle.work["files"]) == {r.ref for r in handle.refs.values()}
+    assert len(handle.refs) == 4
+
+    monkeypatch.setattr(batch, "tier3_create_params", real_params)
+    monkeypatch.setattr(client.batches, "create", real_create)
+    monkeypatch.setattr(client.batches, "retrieve", real_retrieve)
+    _run(root)
+
+    assert len(_widget_pages(root)) >= 4
+    assert _batch_entries()[handle.batch_id] == 1

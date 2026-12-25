@@ -128,6 +128,8 @@ from athenaeum.relevance_policy import RelevancePolicy, gate_raw_content, load_r
 from athenaeum.schema_amendment_proposals import record_field_group_misfits
 from athenaeum.schemas import validate_wiki_meta
 from athenaeum.self_resolving import flag_self_resolving_claims
+from athenaeum.spend import BATCH_RETENTION_DAYS
+from athenaeum.spend_settings import resolve_spend_ledger_enabled
 from athenaeum.storage import (
     BackendError,
     ReadOnlySurfaceError,
@@ -456,6 +458,8 @@ def reconcile_batch_spend(
     records = spend.read_reservation_ledger(store, cache_dir=cache_dir)
     if not records:
         return
+    replay = resolve_spend_ledger_enabled(None)
+    too_old: list[str] = []
     at = now or datetime.now(timezone.utc)
     ledger_ids = _ledger_batch_ids()
 
@@ -472,15 +476,16 @@ def reconcile_batch_spend(
         booking = record.get("booking")
         batch_id = str(record.get("batch_id") or "")
         age = _age_days(record)
-        if (
-            not isinstance(booking, dict)
-            # Another live process (a run on a second knowledge base sharing
-            # this cache dir) has not written its row yet.
-            or (booking.get("pid") != os.getpid() and _process_alive(int(booking.get("pid") or 0)))
-            or batch_id in ledger_ids
-            or age is None
-            or age > BATCH_RETENTION_DAYS
-        ):
+        if not replay or not isinstance(booking, dict) or batch_id in ledger_ids:
+            continue
+        pid = int(booking.get("pid") or 0)
+        # Another live process (a run on a second knowledge base sharing this
+        # cache dir) has not written its row yet.
+        if age is None or (pid != os.getpid() and _process_alive(pid)):
+            continue
+        # A pruned or replaced spend ledger must not re-book old history.
+        if age > BATCH_RETENTION_DAYS:
+            too_old.append(batch_id)
             continue
         usage = TokenUsage()
         knob = str(record.get("knob") or "")
@@ -498,6 +503,15 @@ def reconcile_batch_spend(
                 batch_id,
             )
             ledger_ids.add(batch_id)
+
+    if too_old:
+        log.warning(
+            "not booking %d batch settlement(s) older than %.0f days that the "
+            "spend ledger does not name: %s",
+            len(too_old),
+            BATCH_RETENTION_DAYS,
+            ", ".join(too_old),
+        )
 
     reservation = _SpendReservation(store=store, config=config, cache_dir=cache_dir)
     handles = batch_state.load(cache_dir)
@@ -1413,12 +1427,11 @@ def _ref_records(
 
 def _record_submitted(
     batch_id: str,
-    raw_by_cid: dict[str, RawFile],
+    refs: dict[str, batch_state.RefRecord],
     *,
     knob: str,
     cache_dir: Path,
     config: dict[str, object] | None,
-    model_by_cid: dict[str, str | None],
     work: dict[str, Any] | None = None,
     supersedes: str = "",
 ) -> None:
@@ -1438,7 +1451,7 @@ def _record_submitted(
             cache_dir,
             batch_id=batch_id,
             knob=knob,
-            refs=_ref_records(raw_by_cid, model_by_cid),
+            refs=refs,
             config=cast("dict[str, Any] | None", config),
             work=work,
             supersedes=supersedes,
@@ -1968,7 +1981,10 @@ def process_batch_run(
         for st in pending:
             st.deferred = True
     elif t2_requests:
-        t2_models = {r.custom_id: r.params.get("model") for r in t2_requests}
+        # Built before the submit: the handle must follow the accept at once.
+        t2_records = _ref_records(
+            t2_raw_by_cid, {r.custom_id: r.params.get("model") for r in t2_requests}
+        )
         try:
             t2_outcome = execute_batch(
                 client,
@@ -1981,11 +1997,10 @@ def process_batch_run(
                 reservation=reservation,
                 on_submitted=lambda batch_id: _record_submitted(
                     batch_id,
-                    t2_raw_by_cid,
+                    t2_records,
                     knob="classify",
                     cache_dir=effective_cache_dir,
                     config=config,
-                    model_by_cid=t2_models,
                 ),
             )
         except BatchExecutionError as exc:
@@ -2572,7 +2587,14 @@ def process_batch_run(
         for st in t3_pending:
             st.deferred = True
     elif t3_requests:
-        t3_models = {r.custom_id: r.params.get("model") for r in t3_requests}
+        t3_records = _ref_records(
+            t3_raw_by_cid, {r.custom_id: r.params.get("model") for r in t3_requests}
+        )
+        # Issue athenaeum#1145: a tier-3 batch's application context — which
+        # entity to create, which page to merge into, the body the ops were
+        # anchored against — exists nowhere else once this run exits. A file
+        # that failed during assembly has nothing in the batch.
+        t3_work = _tier3_work_document([s for s in states if not s.failed])
         try:
             t3_outcome = execute_batch(
                 effective_write_client,
@@ -2585,16 +2607,11 @@ def process_batch_run(
                 reservation=reservation,
                 on_submitted=lambda batch_id: _record_submitted(
                     batch_id,
-                    t3_raw_by_cid,
+                    t3_records,
                     knob="write",
                     cache_dir=effective_cache_dir,
                     config=config,
-                    model_by_cid=t3_models,
-                    # Issue athenaeum#1145: a tier-3 batch's application context —
-                    # which entity to create, which page to merge into, the
-                    # body the ops were anchored against — exists nowhere else
-                    # once this run exits.
-                    work=_tier3_work_document(states),
+                    work=t3_work,
                     supersedes=t2_batch_id,
                 ),
             )
@@ -3327,12 +3344,6 @@ class BatchCollectResult:
     def _count(self, reason: str, n: int = 1) -> None:
         if n:
             self.reconciliation[reason] = self.reconciliation.get(reason, 0) + n
-
-
-#: Days the Batch API retains a batch's results. A handle older than this
-#: cannot be collected however well-formed it is, so it is retired without a
-#: retrieve attempt (issue athenaeum#1146 AC3).
-BATCH_RETENTION_DAYS: float = 29.0
 
 
 def _raw_file_from_record(
