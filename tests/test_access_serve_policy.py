@@ -1140,6 +1140,12 @@ def test_the_recipe_refuses_the_two_queue_tools_that_write_into_the_wiki(
         ALLOWED_SUBJECT, "raise_decision", question="Blue?", context="lab", entity="Lab"
     )
     assert error and "not-permitted" in text
+    (world.knowledge / "wiki" / "_schema").mkdir(exist_ok=True)
+    (world.knowledge / "wiki" / "_schema" / "tags.md").write_text(
+        "| Tag | U |\n|---|---|\n| personal | x |\n", encoding="utf-8"
+    )
+    error, text = world.call(ALLOWED_SUBJECT, "set_capture_rule", verdict="never", tag="personal")
+    assert error and "not-permitted" in text
 
 
 def test_serve_help_says_which_right_the_queue_tools_need(
