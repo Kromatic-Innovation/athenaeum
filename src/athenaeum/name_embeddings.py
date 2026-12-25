@@ -36,9 +36,11 @@ KIND = "name_embeddings"
 #: Bump to discard every stored vector when the key or blob format changes.
 _SCHEMA = "v1"
 
-#: Rows kept before the least recently used ones are dropped. A row used by the
-#: current run is never dropped, so a store with more names than this keeps them all.
+#: Rows kept before the least recently used ones are dropped. A row used within
+#: :data:`_KEEP_SECONDS` of the run is never dropped, so a store with more names
+#: than this still keeps the ones its runs are using.
 DEFAULT_MAX_ENTRIES = 100_000
+_KEEP_SECONDS = 86_400
 
 #: Texts embedded between two commits, so a run stopped part way keeps what it did.
 _BATCH = 512
@@ -96,6 +98,7 @@ class NameVectorCache:
         self._memory: dict[Any, dict[str, array[float]]] = {}
         self._started = int(time.time())
         self._warned = False
+        self._purged: set[str] = set()
 
     def embedder(self, embed: EmbedFn) -> EmbedFn:
         """*embed*, answering from the cache for every text it has seen."""
@@ -184,7 +187,8 @@ class NameVectorCache:
     def _save(self, ident: str, vectors: "dict[str, array[float]]") -> None:
         def work(conn: sqlite3.Connection) -> None:
             now = int(time.time())
-            conn.execute("DELETE FROM name_vec WHERE embedder != ?", (ident,))
+            if ident not in self._purged:
+                conn.execute("DELETE FROM name_vec WHERE embedder != ?", (ident,))
             conn.executemany(
                 "INSERT OR REPLACE INTO name_vec VALUES (?, ?, ?, ?, ?)",
                 [(_key(ident, t), ident, now, len(v), v.tobytes()) for t, v in vectors.items()],
@@ -194,7 +198,8 @@ class NameVectorCache:
                 conn.execute(
                     "DELETE FROM name_vec WHERE key IN (SELECT key FROM name_vec "
                     "WHERE used < ? ORDER BY used LIMIT ?)",
-                    (self._started, count - self._max_entries),
+                    (self._started - _KEEP_SECONDS, count - self._max_entries),
                 )
 
         self._with_db(work)
+        self._purged.add(ident)

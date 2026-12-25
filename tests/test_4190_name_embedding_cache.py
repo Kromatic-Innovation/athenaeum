@@ -272,15 +272,19 @@ class TestSameResults:
         cache_dir = tmp_path / "cache"
         _stored(cache_dir).embedder(near)([n.casefold() for n in EXISTING])
 
-        def observe(cache: NameVectorCache | None) -> tuple[str, list[Any]]:
+        def observe(cache: Any) -> tuple[str, list[Any]]:
             index = wiki_index(wiki, reader=content_reader)
             index.name_vectors = cache
             client = _client(reply)
             outcome = _check(index, "Delta Person", client)
             return outcome, client.messages.create.call_args_list
 
+        near.seen.clear()
         cached = observe(_stored(cache_dir))
-        fresh = observe(None)
+        # The cached side read the stored vectors and embedded only the new name.
+        assert near.seen == Counter(["delta person"])
+        fresh = observe(SimpleNamespace(embedder=lambda embed: embed))
+        assert near.seen["alpha person"] == 1
         assert cached[0] == fresh[0] == expected
         assert cached[1] == fresh[1]
         assert len(cached[1]) == 1
