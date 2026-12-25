@@ -191,3 +191,20 @@ def test_only_a_file_a_tick_could_take_keeps_the_triggers_overdue(
 
     assert rc == 0
     assert (cache / _STAMP).exists() is stamps
+
+
+def test_files_leased_to_a_batch_are_not_backlog(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, cache = _root(tmp_path)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "batch-cache"))
+    _hold(root, "leased", 2, monkeypatch)
+
+    capsys.readouterr()
+    main(["ingest", "--evaluate-only", "--path", str(root), "--cache-dir", str(cache)])
+    payload = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+
+    assert payload["backlog_files"] == 1
+    assert payload["backlog_bytes"] == len("a note\n")

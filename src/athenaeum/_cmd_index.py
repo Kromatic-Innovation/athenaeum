@@ -1139,6 +1139,9 @@ def _evaluate_ingest_trigger(
     # athenaeum#4222: nor is one waiting after a batch request error.
     waiting, due = request_error_waits(store, raws, config)
     held = {**held, **dict.fromkeys(waiting, "request-error")}
+    # athenaeum#4192: nor is one already leased to a batch; the batch poll has it.
+    leased = batch_state.leased_refs(batch_state.resolve_cache_dir())
+    held = {**held, **dict.fromkeys(leased, "leased")}
     backlog_files = len(raws) - sum(1 for r in raws if r.ref in held)
     backlog_bytes = discover_raw_backlog_bytes(
         store, config, reader=reader, location=raw_location
@@ -1159,7 +1162,7 @@ def _evaluate_ingest_trigger(
     # athenaeum#4222: a finished wait fires, or it would last until the next
     # interval. A file already back in a batch is that batch's to poll.
     idle = not decision.fired and decision.reason == "none"
-    if idle and due - set(held) - batch_state.leased_refs(batch_state.resolve_cache_dir()):
+    if idle and due - set(held):
         decision = TriggerDecision(fired=True, reason="retry-due")
     elif idle and _batch_poll_due(config):
         decision = TriggerDecision(fired=True, reason="batch-poll")
