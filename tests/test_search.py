@@ -2763,29 +2763,48 @@ class TestEmbedTextsFallbackObservability:
         monkeypatch.setattr(search_module, "_EF_LOADED", False)
         monkeypatch.setattr(search_module, "_EMBED_TEXTS_NONE_WARNED", False)
 
-    def test_the_model_is_built_once_and_held_to_few_threads(self) -> None:
+    def test_the_model_is_built_once_and_held_to_few_threads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """athenaeum#4190: chromadb's default function rebuilds it on every call."""
-        pytest.importorskip("chromadb")
-        built: list[Any] = []
+        minilm = pytest.importorskip("chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2")
+        sessions: list[dict[str, Any]] = []
+        instances: list[Any] = []
 
-        class _Options:
-            pass
+        class _Model:
+            DOWNLOAD_PATH, EXTRACTED_FOLDER_NAME = "d", "e"
+            ort = types.SimpleNamespace(
+                SessionOptions=types.SimpleNamespace,
+                GraphOptimizationLevel=types.SimpleNamespace(ORT_ENABLE_ALL=99),
+                get_available_providers=lambda: [
+                    "CoreMLExecutionProvider",
+                    "CPUExecutionProvider",
+                ],
+                InferenceSession=lambda path, **kwargs: sessions.append(kwargs) or object(),
+            )
 
-        first = search_module._get_ef()
-        assert first is search_module._get_ef()
-        first.DOWNLOAD_PATH, first.EXTRACTED_FOLDER_NAME = "d", "e"
-        first.ort = types.SimpleNamespace(
-            SessionOptions=_Options,
-            GraphOptimizationLevel=types.SimpleNamespace(ORT_ENABLE_ALL=99),
-            get_available_providers=lambda: ["CoreMLExecutionProvider", "CPUExecutionProvider"],
-            InferenceSession=lambda path, **kwargs: built.append(kwargs) or object(),
-        )
+            def __call__(self, texts: list[str]) -> list[list[float]]:
+                instances.append(self)
+                assert self.model
+                return [[1.0] for _ in texts]
 
-        assert first.model is first.model
+        monkeypatch.setattr(minilm, "ONNXMiniLM_L6_V2", _Model)
+        embedder = search_module._get_ef()
 
-        (session,) = built
+        embedder(["one"])
+        embedder(["two"])
+
+        assert instances[0] is instances[1]
+        (session,) = sessions
         assert session["sess_options"].intra_op_num_threads == 2
         assert session["providers"] == ["CPUExecutionProvider"]
+
+        class _Replaced(_Model):
+            pass
+
+        monkeypatch.setattr(minilm, "ONNXMiniLM_L6_V2", _Replaced)
+        embedder(["three"])
+        assert isinstance(instances[2], _Replaced)
 
     def test_get_ef_warns_once_naming_exception_class_and_message(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture

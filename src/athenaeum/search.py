@@ -4370,38 +4370,61 @@ _EMBED_TEXTS_NONE_WARNED: bool = False
 _EMBED_THREADS = 2
 
 
-def _kept_embedder(embedding_functions: Any) -> Any:
-    """chromadb's default model, loaded once and held to :data:`_EMBED_THREADS`.
+def _kept_model(base: type) -> Any:
+    """An instance of chromadb's model class *base*, held to :data:`_EMBED_THREADS`."""
+
+    class _Kept(base):
+        @functools.cached_property
+        def model(self) -> Any:
+            options = self.ort.SessionOptions()
+            options.log_severity_level = 3
+            options.graph_optimization_level = self.ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            options.intra_op_num_threads = _EMBED_THREADS
+            options.inter_op_num_threads = 1
+            return self.ort.InferenceSession(
+                os.path.join(self.DOWNLOAD_PATH, self.EXTRACTED_FOLDER_NAME, "model.onnx"),
+                # As chromadb chooses: everything available except CoreML.
+                providers=[
+                    p for p in self.ort.get_available_providers() if p != "CoreMLExecutionProvider"
+                ],
+                sess_options=options,
+            )
+
+    return _Kept()
+
+
+class _KeptEmbedder:
+    """chromadb's default model, loaded once and used by one call at a time.
 
     ``DefaultEmbeddingFunction`` builds a new tokenizer and ONNX session on every
-    call (athenaeum#4190). The same model class is used here, so the vectors are
-    the same. A chromadb laid out differently gets the default function.
+    call (athenaeum#4190). This keeps one instance of the same model class, so the
+    vectors are the same. The class is looked up on every call, as chromadb does,
+    so a replaced class is picked up.
     """
+
+    def __init__(self, module: Any) -> None:
+        self._module = module
+        self._built: tuple[type, Any] | None = None
+        # The first call builds the session and tokenizer lazily, unguarded.
+        self._lock = threading.Lock()
+
+    def __call__(self, texts: list[str]) -> Any:
+        with self._lock:
+            base = self._module.ONNXMiniLM_L6_V2
+            if self._built is None or self._built[0] is not base:
+                self._built = (base, _kept_model(base))
+            return self._built[1](texts)
+
+
+def _kept_embedder(embedding_functions: Any) -> Any:
+    """The embedder to memoize; a chromadb laid out differently gets its default."""
     try:
         from chromadb.utils.embedding_functions import onnx_mini_lm_l6_v2 as minilm
 
-        class _Kept(minilm.ONNXMiniLM_L6_V2):  # type: ignore[misc, name-defined]
-            @functools.cached_property
-            def model(self) -> Any:
-                options = self.ort.SessionOptions()
-                options.log_severity_level = 3
-                options.graph_optimization_level = self.ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-                options.intra_op_num_threads = _EMBED_THREADS
-                options.inter_op_num_threads = 1
-                return self.ort.InferenceSession(
-                    os.path.join(self.DOWNLOAD_PATH, self.EXTRACTED_FOLDER_NAME, "model.onnx"),
-                    # As chromadb chooses: everything available except CoreML.
-                    providers=[
-                        p
-                        for p in self.ort.get_available_providers()
-                        if p != "CoreMLExecutionProvider"
-                    ],
-                    sess_options=options,
-                )
-
-        return _Kept()
-    except Exception:  # noqa: BLE001 - another chromadb layout: its own default
+        minilm.ONNXMiniLM_L6_V2
+    except (ImportError, AttributeError):
         return embedding_functions.DefaultEmbeddingFunction()
+    return _KeptEmbedder(minilm)
 
 
 def _get_ef() -> Any | None:
