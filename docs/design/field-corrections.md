@@ -235,6 +235,25 @@ One of three shapes:
 The handle shape exists because external systems key on their own identifiers — an email
 address, a profile URL, a channel id — not on athenaeum uids.
 
+#### Folded, superseded and retired pages (issue athenaeum#4196)
+
+Nothing is ever written to a page that is folded (`status: folded` or `folded_into`),
+superseded (`superseded_by`) or retired (`status: retired`). This holds for every target
+shape, and for automatic and operator-ratified corrections alike, because it is applied
+in the shared resolver (`corrections.resolve_target`).
+
+- The page's `folded_into` or `superseded_by` pointer is followed, through a chain if
+  need be. When the chain ends at exactly one live entity page, the correction is applied
+  there and the result's reason names both pages.
+- Otherwise the correction is held (`raised-tier`, or `held` for a ratified one) with a
+  reason naming the pages: the chain ends nowhere (a missing page, or a retired page,
+  which carries no pointer), ends at more than one live page, or forms a cycle.
+- A pointer is matched by filename or uid first. A bare slug or a page name is matched
+  against every page it names, so two of them are held, never guessed between.
+- A declared `type` must also match the surviving page's type.
+- Supersession retires one claim of a page but marks the whole page, so a correction to
+  any field of a superseded page goes to the winner.
+
 #### The `email` handle resolves through `pii.py` (issue athenaeum#884)
 
 `email` is deliberately **not** a `SOURCE_HANDLE_KEYS` member and must never become one.
