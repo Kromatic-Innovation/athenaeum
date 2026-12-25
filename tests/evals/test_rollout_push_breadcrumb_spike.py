@@ -129,7 +129,11 @@ def embedding_model_cache(tmp_path_factory: pytest.TempPathFactory) -> Path | No
             "from chromadb.utils import embedding_functions as e; "
             "e.DefaultEmbeddingFunction()(['warm'])",
         ],
-        env={"HOME": str(home), "PATH": os.environ.get("PATH", "")},
+        env={
+            "HOME": str(home),
+            "ATHENAEUM_CACHE_DIR": str(home / ".cache" / "athenaeum"),
+            "PATH": os.environ.get("PATH", ""),
+        },
         capture_output=True,
         text=True,
         timeout=HOOK_INDEX_BUILD_TIMEOUT_SECONDS,
