@@ -124,17 +124,19 @@ def auto_memory_root(member: AutoMemoryFile) -> Path:
     return parent
 
 
-def _id_root(member: AutoMemoryFile, wiki_path: Path | None) -> Path:
-    """The root *member*'s ledger id is taken under: the wiki it sits in, else its own.
+def _member_id(member: AutoMemoryFile, wiki_path: Path | None) -> str:
+    """*member*'s ledger id: its path in the wiki, else under its own root, marked.
 
-    A member outside *wiki_path* would otherwise get the bare filename stem, so two
-    clusters with the same file names would share one pair key and one verdict.
+    A member outside *wiki_path* takes its id under :func:`auto_memory_root`, behind a
+    ``raw:`` mark: ``raw/auto-memory/<scope>/x.md`` and ``wiki/<scope>/x.md`` are two
+    pages. A slug holds no ``:``, so no wiki page can have a marked id.
     """
-    if wiki_path is not None:
-        resolved = storage.local.probe(member.path).resolved
-        if resolved.is_relative_to(storage.local.probe(wiki_path).resolved):
-            return wiki_path
-    return auto_memory_root(member)
+    if wiki_path is None:
+        return page_id_for_path(member.path, root=auto_memory_root(member))
+    resolved = storage.local.probe(member.path).resolved
+    if resolved.is_relative_to(storage.local.probe(wiki_path).resolved):
+        return page_id_for_path(member.path, root=wiki_path)
+    return "raw:" + page_id_for_path(member.path, root=auto_memory_root(member))
 
 
 def page_from_auto_memory_file(
@@ -462,13 +464,8 @@ def run_cluster_comparator(
             authority_manifest=authority_manifest,
             fallback_client=client,
         ):
-            root_a = _id_root(member_a, wiki_path)
-            root_b = _id_root(member_b, wiki_path)
             screened_out.append(
-                (
-                    page_id_for_path(member_a.path, root=root_a),
-                    page_id_for_path(member_b.path, root=root_b),
-                )
+                (_member_id(member_a, wiki_path), _member_id(member_b, wiki_path))
             )
             continue
 
@@ -487,8 +484,10 @@ def run_cluster_comparator(
                 "both store= and lock= through."
             )
 
-        page_a = page_from_auto_memory_file(member_a, root=_id_root(member_a, wiki_path))
-        page_b = page_from_auto_memory_file(member_b, root=_id_root(member_b, wiki_path))
+        page_a, page_b = (
+            replace(page_from_auto_memory_file(m), id=_member_id(m, wiki_path))
+            for m in (member_a, member_b)
+        )
         record = record_comparison(
             store,
             _json_safe_page(page_a),
