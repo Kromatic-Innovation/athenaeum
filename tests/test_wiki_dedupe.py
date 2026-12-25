@@ -2365,11 +2365,18 @@ def test_a_long_outage_ends_each_pass_early_and_is_made_up_afterwards(
     cache = tmp_path / "cache"
     down = _down_client()
 
-    for passes in range(1, 4):
+    first: dict[str, Any] = {}
+    _run_pass(root, client=down, out_stop=first, cache_dir=cache)
+    assert first["reason"] == "provider-errors"
+    assert down.messages.create.call_count == 5
+
+    # Once every pair left has already failed, the pass is complete: it waits
+    # for its interval and does not run again on every tick.
+    for _ in range(2):
         stop: dict[str, Any] = {}
         _run_pass(root, client=down, out_stop=stop, cache_dir=cache)
-        assert stop["reason"] == "provider-errors"
-        assert down.messages.create.call_count == 5 * passes
+        assert stop["reason"] == "completed"
+        assert stop["pairs_waiting"] == 6
 
     assert len(_failures(cache)) == 6  # one record a pair, not one a failure
     client = _billed_client(_COMPATIBLE, input_tokens=1)
@@ -2614,3 +2621,135 @@ def test_an_auto_apply_pair_is_compared_once(
     if " " in stems[0]:
         assert queued.read_text(encoding="utf-8").count("Acme Page") >= 1
         assert not (wiki / "_pending_merges.md").exists()
+
+
+def _refusing(*markers: str) -> MagicMock:
+    """A backend that refuses every request quoting one of *markers*."""
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    good = client.messages.create.return_value
+
+    def _create(**kwargs: Any) -> Any:
+        sent = kwargs["messages"][0]["content"]
+        if any(marker in sent for marker in markers):
+            raise _Outage("refused")
+        return good
+
+    client.messages.create.side_effect = _create
+    return client
+
+
+def _numbered_pages(tmp_path: Path, count: int) -> Path:
+    root = tmp_path / "knowledge"
+    for n in range(count):
+        _write_page(root / "wiki", f"page-{n:02d}.md", body=f"{_BODY_A} Marker-{n:02d}.")
+    return root
+
+
+def test_two_pages_the_provider_refuses_do_not_stop_the_pass_for_good(tmp_path: Path) -> None:
+    root = _numbered_pages(tmp_path, 12)
+    cache = tmp_path / "cache"
+    client = _refusing("Marker-00.", "Marker-01.")
+    reasons = []
+
+    for _ in range(12):
+        stop: dict[str, Any] = {}
+        _run_pass(root, client=client, out_stop=stop, cache_dir=cache)
+        reasons.append(stop["reason"])
+
+    # 66 pairs, 21 of them holding a refused page.
+    assert len(_rows(root)) == 45
+    assert reasons[-1] == "completed"
+
+
+def test_a_success_clears_the_failure_streak(tmp_path: Path) -> None:
+    root = _numbered_pages(tmp_path, 8)
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    good = client.messages.create.return_value
+    calls: list[int] = []
+
+    def _create(**kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) % 5:  # four refused, then one answered
+            raise _Outage("refused")
+        return good
+
+    client.messages.create.side_effect = _create
+    stop: dict[str, Any] = {}
+
+    _run_pass(root, client=client, out_stop=stop)
+
+    assert stop["reason"] == "completed"
+    assert len(calls) == 28
+
+
+def test_an_answer_that_never_parses_is_given_up_after_three_tries(tmp_path: Path) -> None:
+    root = _numbered_pages(tmp_path, 2)
+    cache = tmp_path / "cache"
+    client = _billed_client("no json here", input_tokens=1)
+
+    stops = []
+    for _ in range(5):
+        stop: dict[str, Any] = {}
+        _run_pass(root, client=client, out_stop=stop, cache_dir=cache)
+        stops.append(stop)
+
+    assert client.messages.create.call_count == 3
+    assert [s.get("pairs_given_up", 0) for s in stops] == [0, 0, 1, 1, 1]
+    assert "pairs_waiting" not in stops[-1]
+
+    _write_page(root / "wiki", "page-00.md", body=_BODY_B)
+    _run_pass(root, client=client, cache_dir=cache)
+
+    assert client.messages.create.call_count == 4
+
+
+def test_rows_that_cannot_tell_keep_a_fifth_of_the_places(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 5)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    # One row that cannot say whether a body moved, dated before all the others.
+    month = next((root / "wiki" / "_verdicts").glob("*.jsonl"))
+    rows = [json.loads(line) for line in month.read_text("utf-8").splitlines()]
+    for row in rows:
+        if row["pair"] == "page-c+page-d":
+            row["basis"]["content_hashes"] = ["earlier-a", "earlier-b"]
+    month.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    for name in ("page-a", "page-b"):
+        page = root / "wiki" / f"{name}.md"
+        page.write_text(
+            page.read_text("utf-8").replace("---\n", "---\nupdated: '2099-01-01'\n", 1),
+            encoding="utf-8",
+        )
+
+    _run_pass(root, client=_billed_client(_COMPATIBLE, input_tokens=1))
+
+    assert _paid(root, "page-c+page-d")
+    assert sum(_paid(root, pair) for pair in _rows(root)) == 5
+
+
+def test_a_page_is_read_once_and_again_after_it_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.comparator import page_from_path
+    from athenaeum.wiki_dedupe import _PageMemory
+
+    path = tmp_path / "page-a.md"
+    _write_page(tmp_path, "page-a.md", body=_BODY_A)
+    reads: list[Path] = []
+
+    def _read(found: Path) -> Any:
+        reads.append(found)
+        return page_from_path(found)
+
+    monkeypatch.setattr("athenaeum.wiki_dedupe.page_from_path", _read)
+    memory = _PageMemory()
+
+    assert memory.page(path) is memory.page(path)
+    assert len(reads) == 1
+    _write_page(tmp_path, "page-a.md", body=_BODY_B + " Changed.")
+    assert "Changed." in memory.page(path).body
+    assert len(reads) == 2
+    path.unlink()
+    with pytest.raises(FileNotFoundError):
+        memory.page(path)

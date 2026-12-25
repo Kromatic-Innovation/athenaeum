@@ -399,7 +399,7 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
             f"{stop.get('pairs_remaining', 0)} pair(s) not examined."
         )
     if stop.get("pairs_waiting"):
-        print(f"{stop['pairs_waiting']} changed pair(s) wait for a later run.")
+        print(f"{stop['pairs_waiting']} pair(s) wait for a later run.")
     return 0
 
 

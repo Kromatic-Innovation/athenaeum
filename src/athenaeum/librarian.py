@@ -11330,6 +11330,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                 "conflicts_dropped",
                 "pairs_waiting",
                 "pairs_set_aside",
+                "pairs_given_up",
             ):
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
