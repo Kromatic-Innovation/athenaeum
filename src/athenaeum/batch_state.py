@@ -184,6 +184,10 @@ class PendingBatch:
     #: describes can never disagree. ``None`` on a handle recorded before
     #: athenaeum#1145, and on any handle whose knob needs no extra context.
     work: dict[str, Any] | None = None
+    #: athenaeum#4188: how many runs have left this batch in flight, and
+    #: whether one of them got there through a failed or timed-out poll.
+    runs_in_flight: int = 0
+    poll_failed: bool = False
 
     def lease_active(self, now: datetime | None = None) -> bool:
         """Whether this handle's lease is still holding its refs."""
@@ -274,6 +278,8 @@ def _handle_from_json(batch_id: str, raw: Any) -> PendingBatch | None:
         # that is not an object reads as absent, which degrades the collect to
         # "retire and re-claim" rather than raising.
         work=work if isinstance(work, dict) else None,
+        runs_in_flight=int(raw.get("runs_in_flight") or 0),
+        poll_failed=raw.get("poll_failed") is True,
     )
 
 
@@ -295,6 +301,10 @@ def _handle_to_json(handle: PendingBatch) -> dict[str, Any]:
     }
     if handle.work is not None:
         out["work"] = handle.work
+    if handle.runs_in_flight:
+        out["runs_in_flight"] = handle.runs_in_flight
+    if handle.poll_failed:
+        out["poll_failed"] = True
     return out
 
 
@@ -344,7 +354,7 @@ def load(cache_dir: Path) -> dict[str, PendingBatch]:
     return out
 
 
-def _save(cache_dir: Path, handles: Mapping[str, PendingBatch]) -> None:
+def _save(cache_dir: Path, handles: Mapping[str, PendingBatch]) -> bool:
     """Persist *handles*, or remove the store when it is empty.
 
     Best-effort, matching :mod:`athenaeum.detection_state`: a write failure
@@ -359,7 +369,8 @@ def _save(cache_dir: Path, handles: Mapping[str, PendingBatch]) -> None:
             log.warning(
                 "pending-batch store removal failed (%s: %s)", type(exc).__name__, exc
             )
-        return
+            return False
+        return True
     payload = {
         "version": STORE_VERSION,
         "handles": {
@@ -376,6 +387,8 @@ def _save(cache_dir: Path, handles: Mapping[str, PendingBatch]) -> None:
             type(exc).__name__,
             exc,
         )
+        return False
+    return True
 
 
 def record_handle(
@@ -456,8 +469,7 @@ def record_handle(
     handles[batch_id] = handle
     if supersedes != batch_id:
         _narrow(handles, supersedes, {r.ref for r in records.values()})
-    _save(cache_dir, handles)
-    return handle
+    return handle if _save(cache_dir, handles) else None
 
 
 def retire_handle(cache_dir: Path, batch_id: str) -> None:
@@ -652,18 +664,34 @@ def extend_lease(
         if lease_seconds is not None
         else None
     )
-    updated = PendingBatch(
-        batch_id=handle.batch_id,
-        knob=handle.knob,
-        submitted_at=handle.submitted_at,
-        phase=handle.phase,
-        leased_until=leased_until,
-        refs=handle.refs,
-        work=handle.work,
-    )
+    updated = replace(handle, leased_until=leased_until)
     handles[batch_id] = updated
     _save(cache_dir, handles)
     return updated
+
+
+def mark_in_flight(
+    cache_dir: Path,
+    batch_id: str,
+    *,
+    poll_failed: bool,
+    config: dict[str, Any] | None = None,
+) -> None:
+    """Count one more run that left *batch_id* in flight, and re-take its lease."""
+    handles = load(cache_dir)
+    handle = handles.get(batch_id)
+    if handle is None:
+        return
+    seconds = resolve_lease_seconds(config)
+    handles[batch_id] = replace(
+        handle,
+        runs_in_flight=handle.runs_in_flight + 1,
+        poll_failed=handle.poll_failed or poll_failed,
+        leased_until=None
+        if seconds is None
+        else _fmt(_now() + timedelta(seconds=seconds)),
+    )
+    _save(cache_dir, handles)
 
 
 def submitted_age_days(

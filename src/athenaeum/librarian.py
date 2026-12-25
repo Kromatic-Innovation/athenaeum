@@ -6202,6 +6202,11 @@ def _apply_pending_batch_leases(ctx: "RunContext") -> None:
     if not ctx.dry_run:
         _sweep_pending_batch_leases()
     leased = batch_state.leased_refs(cache_dir)
+    if not ctx.dry_run:  # the ledger read may migrate a legacy file
+        from athenaeum.batch import orphaned_refs
+
+        # athenaeum#4188: a batch only its reservation names holds its files too.
+        leased |= orphaned_refs(_wiki_res(ctx).store)
     if not leased:
         return
     kept = [raw for raw in ctx.raw_files if raw.ref not in leased]
@@ -8681,6 +8686,7 @@ def _arm_run_deadline(ctx: RunContext) -> None:
     # increment the counter; the entity-tier loop below is the enforcement
     # point that defers remaining intake when the budget is spent.
     ctx.usage = TokenUsage()
+    ctx.usage.run_type = ctx.run_type or spend.RUN_TYPE_LIBRARIAN
     if ctx.provider == "claude-cli":
         # Subscription pays for the tokens (issue athenaeum#330): counts still
         # accumulate and appear in the run summary, but estimated_cost_usd
@@ -10953,6 +10959,31 @@ def _reconcile_batch_spend(ctx: "RunContext") -> None:
         log.exception("could not reconcile the batch spend records")
 
 
+def _in_flight_handles(ctx: "RunContext") -> dict[str, str]:
+    """The run-summary field for batches this run leaves in flight."""
+    if not ctx.in_flight_refs:
+        return {}
+    held = ",".join(
+        f"{h.batch_id}:{h.runs_in_flight}@{h.submitted_at}"
+        for h in batch_state.load(batch_state.resolve_cache_dir()).values()
+        if h.runs_in_flight
+    )
+    return {"in_flight_batches": held} if held else {}
+
+
+def _stopped_on_a_failed_poll(ctx: "RunContext") -> bool:
+    """Nothing compiled, and a batch is still out after a failed or timed-out poll."""
+    return (
+        not ctx.dry_run
+        and bool(ctx.in_flight_refs)
+        and ctx.files_processed_count == 0
+        and any(
+            handle.poll_failed
+            for handle in batch_state.load(batch_state.resolve_cache_dir()).values()
+        )
+    )
+
+
 def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     """Collect prior runs' outstanding batches, BEFORE this run claims anything.
 
@@ -12793,6 +12824,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         if ctx.in_flight_refs
                         else {}
                     ),
+                    # athenaeum#4188: per batch, the runs it has been in flight
+                    # and since when (``id:runs@submitted``).
+                    **_in_flight_handles(ctx),
                     # athenaeum#1145: files applied from a PRIOR run's batch. Rendered
                     # only when non-zero, matching the convention above.
                     **(
@@ -14543,6 +14577,17 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             "Failed files (will retry next run): %s", ", ".join(ctx.failed_files)
         )
         return 1
+
+    # athenaeum#4188: the work is left for a later run, so this is a graceful
+    # partial, not success. Failed files (above) still exit 1.
+    if _stopped_on_a_failed_poll(ctx):
+        log.warning(
+            "librarian: compiled nothing — %d file(s) are in a batch whose poll "
+            "failed or timed out (batch-in-flight); exiting %d",
+            len(ctx.in_flight_refs),
+            EXIT_GRACEFUL_PARTIAL,
+        )
+        return EXIT_GRACEFUL_PARTIAL
 
     # Issue athenaeum#227: opt-in strict mode for exit-code-based alerting. The
     # default stays 0 (a trip is not a crash — the next run picks the

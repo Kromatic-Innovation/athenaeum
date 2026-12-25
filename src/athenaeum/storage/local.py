@@ -626,7 +626,7 @@ register_kind(
     "spend_ledger",
     private=False,
     relpath="spend.jsonl",
-    apis=("ledger",),
+    apis=("ledger", "lock"),
     overridable=True,
     override_env="ATHENAEUM_SPEND_LEDGER",
     create_mode=0o644,

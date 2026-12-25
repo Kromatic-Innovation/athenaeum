@@ -70,10 +70,9 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Sequence, cast
@@ -94,6 +93,7 @@ from athenaeum.intake import tier0_passthrough
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
 from athenaeum.logconf import run_id_var
 from athenaeum.models import (
+    BATCH_COUNT_KEYS,
     SURFACE_SAME_PAGE_MULTI_MERGE,
     ContentReader,
     EntityAction,
@@ -357,26 +357,6 @@ def _same_dir(left: Path, right: Path) -> bool:
     return probe(left).resolved == probe(right).resolved
 
 
-#: The token counters of one batch result, in ``add_batch_tokens`` order.
-_COUNT_KEYS = ("input", "output", "cache_write", "cache_read")
-
-
-def _add_counts(
-    usage: TokenUsage, counts: list[dict[str, Any]], *, knob: str | None
-) -> None:
-    """Book one batch's per-model token *counts* into *usage*."""
-    for entry in counts:
-        inp, out, cache_write, cache_read = (int(entry.get(k) or 0) for k in _COUNT_KEYS)
-        usage.add_batch_tokens(
-            inp,
-            out,
-            cache_write,
-            cache_read,
-            model=entry.get("model"),
-            knob=knob or None,
-        )
-
-
 def _book_batch(
     counts: list[dict[str, Any]],
     *,
@@ -396,24 +376,8 @@ def _book_batch(
         reservation.settle_measured(
             batch_id=batch_id, knob=knob, counts=counts, result_types=result_types
         )
-    if usage is None:
-        return
-    _add_counts(usage, counts, knob=knob)
-    if any(entry.get(k) for entry in counts for k in _COUNT_KEYS):
-        usage.batch_ids[batch_id] = knob
-
-
-def _process_alive(pid: int) -> bool:
-    """Whether *pid* names a live process on this machine."""
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+    if usage is not None:
+        usage.book_batch(batch_id, knob, counts)
 
 
 def _ledger_batch_ids() -> set[str]:
@@ -437,6 +401,42 @@ def _recorded_batch_ids(store: storage.StorageFacade, cache_dir: Path) -> set[st
     }
 
 
+def _restore_orphans(
+    store: storage.StorageFacade,
+    *,
+    cache_dir: Path,
+    config: dict[str, object] | None,
+) -> None:
+    """Rebuild the handle of a batch only its reservation record names."""
+    handles = batch_state.load(cache_dir)
+    for record in spend.counted_reservations(store, cache_dir=cache_dir):
+        orphan = record.get("orphan")
+        batch_id = str(record.get("batch_id"))
+        if not orphan or batch_id in handles:
+            continue
+        refs = {
+            cid: batch_state.RefRecord(**entry)
+            for cid, entry in (orphan.get("refs") or {}).items()
+        }
+        if batch_state.record_handle(
+            cache_dir,
+            batch_id=batch_id,
+            knob=str(record.get("knob") or ""),
+            refs=refs,
+            config=cast("dict[str, Any] | None", config),
+            work=orphan.get("work"),
+            now=datetime.fromisoformat(str(record["ts"])),
+        ):
+            batch_state.extend_lease(
+                cache_dir, batch_id, config=cast("dict[str, Any] | None", config)
+            )
+            log.warning(
+                "batch %s: restored its pending handle from the reservation "
+                "record (athenaeum#4188)",
+                batch_id,
+            )
+
+
 def reconcile_batch_spend(
     store: storage.StorageFacade,
     *,
@@ -449,53 +449,48 @@ def reconcile_batch_spend(
     Run at the start of a run. Idempotent on the batch id:
 
     - a settlement carrying token counts whose batch is in no spend-ledger row
-      is written to the spend ledger now;
+      is written to the spend ledger now, however old, dated at its settlement
+      and marked ``booked_late``. The ledger decides under its own lock, so a
+      second sweep, or the collecting run's own later row, leaves the batch out;
+    - a reservation carrying an orphaned batch gets its handle back;
     - a reservation still open although the ledger has its batch is settled;
     - a reservation with no handle, older than the batch retention window, is
-      settled at its estimate, so it stops counting against every ceiling.
+      settled at its estimate.
     """
     cache_dir = cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
     records = spend.read_reservation_ledger(store, cache_dir=cache_dir)
     if not records:
         return
     replay = resolve_spend_ledger_enabled(None)
-    too_old: list[str] = []
     at = now or datetime.now(timezone.utc)
     ledger_ids = _ledger_batch_ids()
 
-    def _age_days(record: dict[str, Any]) -> float | None:
+    def _stamp(record: dict[str, Any]) -> "datetime | None":
         try:
             stamp = datetime.fromisoformat(str(record.get("ts")))
         except ValueError:
             return None
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone.utc)
-        return (at - stamp).total_seconds() / 86400.0
+        return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+    def _age_days(record: dict[str, Any]) -> float | None:
+        stamp = _stamp(record)
+        return None if stamp is None else (at - stamp).total_seconds() / 86400.0
 
     for record in records:
         booking = record.get("booking")
         batch_id = str(record.get("batch_id") or "")
-        age = _age_days(record)
         if not replay or not isinstance(booking, dict) or batch_id in ledger_ids:
             continue
-        pid = int(booking.get("pid") or 0)
-        # Another live process (a run on a second knowledge base sharing this
-        # cache dir) has not written its row yet.
-        if age is None or (pid != os.getpid() and _process_alive(pid)):
-            continue
-        # A pruned or replaced spend ledger must not re-book old history.
-        if age > BATCH_RETENTION_DAYS:
-            too_old.append(batch_id)
-            continue
         usage = TokenUsage()
-        knob = str(record.get("knob") or "")
-        _add_counts(usage, booking.get("tokens") or [], knob=knob)
-        usage.batch_ids[batch_id] = knob
+        usage.book_batch(
+            batch_id, str(record.get("knob") or ""), booking.get("tokens") or []
+        )
         if spend.record_spend(
             usage,
-            run_type=spend.RUN_TYPE_LIBRARIAN,
+            run_type=booking.get("run_type") or spend.RUN_TYPE_LIBRARIAN,
             provider="api",  # only the API provider runs batches
-            ts=datetime.fromisoformat(str(record["ts"])),
+            ts=_stamp(record) or at,
+            late=True,
         ):
             log.warning(
                 "batch %s: booked its cost to the spend ledger — the run that "
@@ -504,15 +499,7 @@ def reconcile_batch_spend(
             )
             ledger_ids.add(batch_id)
 
-    if too_old:
-        log.warning(
-            "not booking %d batch settlement(s) older than %.0f days that the "
-            "spend ledger does not name: %s",
-            len(too_old),
-            BATCH_RETENTION_DAYS,
-            ", ".join(too_old),
-        )
-
+    _restore_orphans(store, cache_dir=cache_dir, config=config)
     reservation = _SpendReservation(store=store, config=config, cache_dir=cache_dir)
     handles = batch_state.load(cache_dir)
     for record in spend.outstanding_reservations(store, cache_dir=cache_dir):
@@ -579,9 +566,16 @@ class _SpendReservation:
     store: storage.StorageFacade
     config: dict[str, object] | None
     cache_dir: Path | None = None
+    #: Repeated on a row booked late (athenaeum#4188).
+    run_type: str = ""
 
     def reserve(
-        self, *, batch_id: str, knob: str, requests: list[BatchRequest]
+        self,
+        *,
+        batch_id: str,
+        knob: str,
+        requests: list[BatchRequest],
+        orphan: dict[str, Any] | None = None,
     ) -> None:
         if not batch_id:
             return
@@ -609,6 +603,7 @@ class _SpendReservation:
             est_usd=priced.estimated_cost_usd,
             model=model,
             requests=len(requests),
+            orphan=orphan,
             config=cast("dict[str, Any] | None", self.config),
             cache_dir=self.cache_dir,
         )
@@ -640,7 +635,7 @@ class _SpendReservation:
         ):
             return  # already settled: never a second settlement
         priced = TokenUsage()
-        _add_counts(priced, counts, knob=knob)
+        priced.book_batch(batch_id, knob, counts)
         types = result_types or {}
         record = self._outstanding(batch_id)
         spend.record_settlement(
@@ -657,7 +652,7 @@ class _SpendReservation:
                 if not priced.estimated_cost_usd and set(types) == {"expired"}
                 else "measured"
             ),
-            booking={"pid": os.getpid(), "tokens": counts}
+            booking={"tokens": counts, "run_type": self.run_type}
             if priced.total_tokens or priced.billable_tokens
             else None,
             config=cast("dict[str, Any] | None", self.config),
@@ -842,7 +837,7 @@ def execute_batch(
     timeout: float = BATCH_POLL_TIMEOUT_SECONDS,
     deadline: float | None = None,
     reservation: "_SpendReservation | None" = None,
-    on_submitted: Callable[[str], None] | None = None,
+    on_submitted: Callable[[str], dict[str, Any] | None] | None = None,
 ) -> BatchOutcome:
     """Submit *requests*, poll to completion, return a :class:`BatchOutcome`.
 
@@ -881,7 +876,11 @@ def execute_batch(
     *on_submitted* (athenaeum#4188) is called with the batch id as soon as the
     API accepts the submit, before the reservation and the first poll, so the
     caller can record the batch durably. A failure after that point raises a
-    :class:`BatchExecutionError` carrying the batch id.
+    :class:`BatchExecutionError` carrying the batch id. When the callback
+    could not record the batch it returns what a later run needs to find it;
+    the batch is then cancelled rather than polled, and the error carries no
+    batch id (its files are reported failed). If the cancel fails too, the
+    reservation record keeps the returned document.
 
     The deadline is converted ONCE at entry into a remaining-seconds budget
     and then measured against the same ``waited`` accumulator the *timeout*
@@ -912,8 +911,16 @@ def execute_batch(
         len(requests),
         description,
     )
-    if on_submitted is not None:
-        on_submitted(batch.id)
+    unrecorded = on_submitted(batch.id) if on_submitted is not None else None
+    if unrecorded is not None:
+        _abandon_unrecorded(
+            client,
+            batch.id,
+            unrecorded,
+            knob=knob or "",
+            requests=requests,
+            reservation=reservation,
+        )
     # Issue athenaeum#1147: the submit is the moment the cost becomes committed
     # and unstoppable, so the reservation is written HERE — before the poll,
     # before any deadline spill, and before the tier-3 ceiling check that runs
@@ -1069,14 +1076,70 @@ def collect_batch_results(
             f"batch results failed ({description}): {exc}"
         ) from exc
     counts = [
-        dict(zip(("model", *_COUNT_KEYS), (model, *totals)))
+        dict(zip(("model", *BATCH_COUNT_KEYS), (model, *totals)))
         for model, totals in by_model.items()
     ]
     if usage is not None:
-        _add_counts(usage, counts, knob=knob)
+        usage._add_counts(counts, knob or "")
     if out_counts is not None:
         out_counts.extend(counts)
     return results
+
+
+def _abandon_unrecorded(
+    client: anthropic.Anthropic,
+    batch_id: str,
+    orphan: dict[str, Any],
+    *,
+    knob: str,
+    requests: list[BatchRequest],
+    reservation: "_SpendReservation | None",
+) -> None:
+    """Give up on a batch whose handle could not be written (athenaeum#4188).
+
+    Polling it blind would leave paid work nothing can collect. Cancel it and
+    close the reservation; if the cancel fails, the reservation record keeps
+    *orphan* so a later run finds the batch and does not resubmit its files.
+    Always raises :class:`BatchExecutionError`.
+    """
+    try:
+        client.messages.batches.cancel(batch_id)
+        cancelled = True
+    except Exception as exc:  # noqa: BLE001 — reported in the error below
+        log.error("could not cancel batch %s (%s: %s)", batch_id, type(exc).__name__, exc)
+        cancelled = False
+    if reservation is not None:
+        reservation.reserve(
+            batch_id=batch_id,
+            knob=knob,
+            requests=requests,
+            orphan=None if cancelled else orphan,
+        )
+        if cancelled:
+            reservation.settle_at_estimate(
+                batch_id=batch_id, knob=knob, reason="handle-write-failed-cancelled"
+            )
+    raise BatchExecutionError(
+        f"the pending-batch handle for {batch_id} could not be written; "
+        + (
+            "the batch was cancelled"
+            if cancelled
+            else "the cancel failed, so a later run collects it from its reservation"
+        )
+    )
+
+
+def orphaned_refs(
+    store: storage.StorageFacade, *, cache_dir: Path | None = None
+) -> set[str]:
+    """Files of a submitted batch that only its reservation record names."""
+    handles = batch_state.load(cache_dir or batch_state.resolve_cache_dir())
+    return {
+        str(entry.get("ref"))
+        for record in spend.counted_reservations(store, cache_dir=cache_dir)
+        if record.get("orphan") and str(record.get("batch_id")) not in handles
+        for entry in (record["orphan"].get("refs") or {}).values()
+    }
 
 
 def _refuse_oversized_batch(
@@ -1434,7 +1497,7 @@ def _record_submitted(
     config: dict[str, object] | None,
     work: dict[str, Any] | None = None,
     supersedes: str = "",
-) -> None:
+) -> dict[str, Any] | None:
     """Persist an athenaeum#1143 handle as soon as the API accepts a batch.
 
     Written before the reservation and the first poll (athenaeum#4188), so a
@@ -1442,12 +1505,11 @@ def _record_submitted(
     its files leased. *supersedes* is the classify batch whose files this
     write batch now holds; the handle store is updated in one write.
 
-    Fail-open like the rest of :mod:`athenaeum.batch_state`: a store that
-    cannot be written must not turn a submitted batch into a crashed run. It IS
-    logged loudly, because the next run would resubmit the cohort at full price.
+    Returns ``None`` when the handle is written, else the document a later run
+    needs to find the batch (see :func:`_abandon_unrecorded`).
     """
     try:
-        batch_state.record_handle(
+        written = batch_state.record_handle(
             cache_dir,
             batch_id=batch_id,
             knob=knob,
@@ -1456,13 +1518,12 @@ def _record_submitted(
             work=work,
             supersedes=supersedes,
         )
-    except Exception:  # a marker store must never wedge a run
-        log.exception(
-            "could not record the pending-batch handle for %s (%s) — the next "
-            "run may rediscover and RESUBMIT this cohort at full price",
-            batch_id,
-            knob,
-        )
+    except Exception:  # a marker store must never crash a run
+        log.exception("could not record the pending-batch handle for %s", batch_id)
+        written = None
+    if written is not None:
+        return None
+    return {"refs": {cid: asdict(rec) for cid, rec in refs.items()}, "work": work}
 
 
 def _book_in_flight(
@@ -1664,7 +1725,9 @@ def process_batch_run(
     )
     # Issue athenaeum#1147: one reservation recorder for the whole run, shared by
     # both phase submits and by the collect path.
-    reservation = _SpendReservation(store=store, config=config, cache_dir=effective_cache_dir)
+    reservation = _SpendReservation(
+        store=store, config=config, cache_dir=effective_cache_dir, run_type=usage.run_type
+    )
     from athenaeum.config import resolve_owner
     from athenaeum.storage import load_config
 
@@ -1988,6 +2051,7 @@ def process_batch_run(
             t2_raw_by_cid, {r.custom_id: r.params.get("model") for r in t2_requests}
         )
         try:
+            deadline_spill = True
             t2_outcome = execute_batch(
                 client,
                 t2_requests,
@@ -2006,6 +2070,7 @@ def process_batch_run(
                 ),
             )
         except BatchExecutionError as exc:
+            deadline_spill = False
             if exc.batch_id:
                 log.error(
                     "Tier-2 batch %s failed (%s) — it was submitted, so a later "
@@ -2014,9 +2079,10 @@ def process_batch_run(
                     exc,
                 )
                 t2_outcome = BatchOutcome(batch_id=exc.batch_id, in_flight=True)
-                batch_state.extend_lease(
+                batch_state.mark_in_flight(
                     effective_cache_dir,
                     exc.batch_id,
+                    poll_failed=True,
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
@@ -2027,6 +2093,13 @@ def process_batch_run(
             # for. Every file with a request in it goes in-flight — not
             # failed (which would retry, and re-bill, the same work) and
             # not deferred (which would claim nothing was submitted).
+            if deadline_spill:
+                batch_state.mark_in_flight(
+                    effective_cache_dir,
+                    t2_outcome.batch_id,
+                    poll_failed=False,
+                    config=cast("dict[str, Any] | None", config),
+                )
             _book_in_flight(
                 t2_outcome.batch_id, t2_raw_by_cid, knob="classify", result=result
             )
@@ -2600,6 +2673,7 @@ def process_batch_run(
         # that failed during assembly has nothing in the batch.
         t3_work = _tier3_work_document([s for s in states if not s.failed])
         try:
+            deadline_spill = True
             t3_outcome = execute_batch(
                 effective_write_client,
                 t3_requests,
@@ -2620,6 +2694,7 @@ def process_batch_run(
                 ),
             )
         except BatchExecutionError as exc:
+            deadline_spill = False
             if exc.batch_id:
                 log.error(
                     "Tier-3 batch %s failed (%s) — it was submitted, so a later "
@@ -2628,9 +2703,10 @@ def process_batch_run(
                     exc,
                 )
                 t3_outcome = BatchOutcome(batch_id=exc.batch_id, in_flight=True)
-                batch_state.extend_lease(
+                batch_state.mark_in_flight(
                     effective_cache_dir,
                     exc.batch_id,
+                    poll_failed=True,
                     config=cast("dict[str, Any] | None", config),
                 )
             else:
@@ -2645,6 +2721,13 @@ def process_batch_run(
             # requests are in this batch cannot finalize — its
             # write-only-when-all-calls-succeeded guarantee is unmet — so
             # it goes in-flight rather than being half-written.
+            if deadline_spill:
+                batch_state.mark_in_flight(
+                    effective_cache_dir,
+                    t3_outcome.batch_id,
+                    poll_failed=False,
+                    config=cast("dict[str, Any] | None", config),
+                )
             _book_in_flight(
                 t3_outcome.batch_id, t3_raw_by_cid, knob="write", result=result
             )
@@ -3660,9 +3743,10 @@ def _keep_handle(
     work that is still in flight and already paid for.
     """
     if extend:
-        batch_state.extend_lease(
+        batch_state.mark_in_flight(
             cache_dir,
             handle.batch_id,
+            poll_failed=reason in ("retrieve-error", "results-unreadable"),
             config=cast("dict[str, Any] | None", config),
         )
     out.kept_handles.append(handle.batch_id)
@@ -3743,7 +3827,9 @@ def collect_pending_batches(
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
     )
-    reservation = _SpendReservation(store=store, config=config, cache_dir=effective_cache_dir)
+    reservation = _SpendReservation(
+        store=store, config=config, cache_dir=effective_cache_dir, run_type=usage.run_type
+    )
     out = BatchCollectResult()
     relevance_policy: RelevancePolicy | None = None  # athenaeum#2644, loaded lazily
     handles = batch_state.load(effective_cache_dir)

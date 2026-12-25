@@ -188,7 +188,8 @@ def test_a_failed_poll_keeps_the_handle_and_is_settled_later(
     monkeypatch.setattr(client.batches, "create", create)
     monkeypatch.setattr(client.batches, "retrieve", retrieve)
 
-    assert _run(root) == 0  # the files are in flight, not failed
+    # Left for a later run: a graceful partial, neither success nor failure.
+    assert _run(root) == librarian.EXIT_GRACEFUL_PARTIAL
 
     (handle,) = [h for h in batch_state.load(_cache()).values() if h.knob == knob]
     assert len(handle.refs) == 5
@@ -401,39 +402,6 @@ def test_a_sigkill_before_the_spend_record_is_booked_by_the_next_run(
 
     assert _raws(root) == []
     _assert_settled_and_booked_once(root, client)
-
-
-@pytest.mark.parametrize("alive", [True, False], ids=["still-running", "exited"])
-def test_a_settlement_is_replayed_only_once_its_process_is_gone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alive: bool
-) -> None:
-    """A second knowledge base may share the cache dir while its run is live."""
-    root, _clock, _client = _run_setup(tmp_path, monkeypatch)
-    other = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
-                             stdin=subprocess.PIPE)
-    try:
-        if not alive:
-            other.communicate()
-        assert spend.record_settlement(
-            _store_over(root),
-            batch_id="b-other",
-            knob="write",
-            actual_input_tokens=7,
-            actual_output_tokens=1,
-            actual_usd=0.1,
-            booking={
-                "pid": other.pid,
-                "tokens": [{"model": "claude-sonnet-5", "input": 7, "output": 1}],
-            },
-            cache_dir=_cache(),
-        )
-
-        batch.reconcile_batch_spend(_store_over(root), config=None)
-        batch.reconcile_batch_spend(_store_over(root), config=None)
-
-        assert _booked_tokens() == (0 if alive else 7)
-    finally:
-        other.communicate()
 
 
 # ---------------------------------------------------------------------------
