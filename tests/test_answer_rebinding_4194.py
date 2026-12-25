@@ -872,6 +872,22 @@ def test_a_corrected_answer_updates_the_note_written_at_the_hold(
     assert _notes(kb) == [note]
 
 
+def test_a_correction_is_noted_again_when_the_first_note_is_gone(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _direction(kb)
+    _file_answer(kb, _only(kb).id, "maybe")
+    _ingest(kb, capsys)
+    [note] = _notes(kb)
+    note.unlink()
+    _edit(_pending(kb), "\nmaybe\n", "\nA\n")
+
+    _ingest(kb, capsys)
+
+    [again] = _notes(kb)
+    assert again.read_text(encoding="utf-8").split("---\n", 2)[2].strip() == "A"
+
+
 def test_a_held_block_is_not_rewritten_when_only_the_date_moves(
     kb: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
