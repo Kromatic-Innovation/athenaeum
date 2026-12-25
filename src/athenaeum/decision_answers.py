@@ -543,12 +543,16 @@ def _decided_by(answer: DecisionAnswer, fallback: str) -> str:
 
     Issue athenaeum#2530 takes over the attribution athenaeum#2523 stubbed:
     an answer whose answerer is a recorded agent is stamped ``agent:<id>``;
-    a human answerer (or the older ``actor`` key) is ``human:<id>``; an
-    answer with neither keeps the caller's pipeline *fallback*.
+    one whose answerer is of unknown kind is ``unknown:unattributed``
+    (athenaeum#4044); a human answerer (or the older ``actor`` key) is
+    ``human:<id>``; an answer with neither keeps the caller's pipeline
+    *fallback*.
     """
     answerer_id = answer.answerer.get("id", "")
     if answer.answerer_kind == ANSWERER_AGENT and answerer_id:
         return f"agent:{answerer_id}"
+    if _unidentified(answer):
+        return "unknown:unattributed"
     if answer.actor:
         return f"human:{answer.actor}"
     return fallback
