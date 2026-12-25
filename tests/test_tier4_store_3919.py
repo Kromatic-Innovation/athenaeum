@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import answers, storage, tiers
+from athenaeum.models import EscalationItem
 from tests.store_support import scratch_store
 
 _SURFACE = (
@@ -58,3 +59,18 @@ def test_a_correction_in_another_stores_queue_is_held(tmp_path: Path) -> None:
     with scratch_store(other):
         assert answers.ingest_answers(pending, store, report=report) == 0
     assert report.held == 1 and report.corrections_applied == 0
+
+
+def test_an_escalation_on_a_surface_leaves_the_default_wiki_alone(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    store = storage.facade_for(root)
+    default = root / "wiki" / "_pending_questions.md"
+    default.write_text("# Pending Questions\n", encoding="utf-8")
+    item = EscalationItem("sessions/a.md", "Acme", "ambiguous", "Which one?")
+
+    with scratch_store(root):
+        tiers.tier4_escalate([item], root / "shared" / "_pending_questions.md", store=store)
+
+    assert "Acme" in (root / "shared" / "_pending_questions.md").read_text(encoding="utf-8")
+    assert default.read_text(encoding="utf-8") == "# Pending Questions\n"
+
