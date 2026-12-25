@@ -21,13 +21,15 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, _answer_body, parse_pending_questions
 from athenaeum.comparator import (
+    AGENT_RULING_VERSION,
     COEXIST_SEPARATOR,
     HUMAN_RULING_VERSION,
     VERDICT_CONTRADICTION,
@@ -35,11 +37,19 @@ from athenaeum.comparator import (
     VERDICT_SPECIALIZATION,
     ComparatorPage,
     CompareOutcome,
+    asked_fingerprint,
     ledger_outcome,
     page_from_path,
     passages_located,
+    ruling_hash,
 )
-from athenaeum.models import is_retired, is_tombstone
+from athenaeum.models import (
+    aliases_of,
+    is_retired,
+    is_tombstone,
+    slugify,
+    tombstone_target,
+)
 from athenaeum.pii import is_pii_flagged
 from athenaeum.storage import RunLock
 from athenaeum.supersession import SUPERSESSION_APPLIED, SupersessionDecision
@@ -49,7 +59,13 @@ from athenaeum.verdict_effects import (
     _rewrite_frontmatter,
     write_refines_declaration,
 )
-from athenaeum.verdicts import page_id_for_path
+from athenaeum.verdicts import (
+    content_hash,
+    iter_live_entries,
+    make_pair_key,
+    page_id_for_path,
+    read_history_entries,
+)
 
 log = logging.getLogger(__name__)
 
@@ -76,7 +92,15 @@ _DIRECTION_RE = re.compile(
     r"| refines (?:side )?([ab]))?[.!]?$"
 )
 _CONFIRM_RE = re.compile(r"^(?:ratify|approve|yes|done|added)[.!]?$")
+# The tag triage appended to a free-text verdict (athenaeum#1995).
+_AGENT_TAG_RE = re.compile(r"\s*\(decided_by: agent:(?P<agent>[^)\n]+)\)\s*$")
+# A guard result, not a reason: the question has to be put again.
+_ASK_AGAIN = "ask-again"
 _ONE_LINE_REASON = "answer on one line only; a second line may qualify or withdraw the first"
+
+
+class _PageNames(Protocol):
+    def names_of(self, view: Any, page_id: str) -> list[str]: ...
 
 
 @dataclass(frozen=True)
@@ -93,20 +117,29 @@ def _first_line(answer_body: str) -> str:
     return ""
 
 
-def _find_sides(pending_path: Path, page_ids: list[str]) -> list[_Side]:
+def _find_sides(
+    pending_path: Path, page_ids: list[str], pages: _PageNames | None = None
+) -> list[_Side]:
     """The live page behind each id, among the pages beside the pending file.
 
-    A missing, retired or folded page has no path.
+    A missing, retired or folded page has no path. *pages* is a listing the
+    caller shares between questions (athenaeum#4164).
     """
+    view = storage.dir_view(pending_path.parent)
+    by_id: dict[str, list[str]] = {}
+    if pages is None:
+        for info in view.pages.list(hidden=True):
+            by_id.setdefault(page_id_for_path(Path(info.key.name)), []).append(info.key.name)
+    else:
+        by_id = {page_id: pages.names_of(view, page_id) for page_id in page_ids}
     found: dict[str, tuple[Path, ComparatorPage]] = {}
-    for info in storage.dir_view(pending_path.parent).pages.list(hidden=True):
-        path = pending_path.parent / info.key.name
-        page_id = page_id_for_path(path)
-        if page_id not in page_ids or page_id in found:
-            continue
-        page = page_from_path(path)
-        if not (is_retired(page.meta) or is_tombstone(page.meta)):
-            found[page_id] = (path, page)
+    for page_id in page_ids:
+        for name in by_id.get(page_id, []):
+            path = pending_path.parent / name
+            page = page_from_path(path)
+            if not (is_retired(page.meta) or is_tombstone(page.meta)):
+                found[page_id] = (path, page)
+                break
     return [_Side(i, *found.get(i, (None, None))) for i in page_ids]
 
 
@@ -123,7 +156,158 @@ def _passages(description: str) -> list[str]:
     return items
 
 
-def _guard(description: str, sides: list[_Side]) -> str:
+def _is_direction_write(description: str) -> bool:
+    """Whether *description* asks a question whose answer writes ``refines:``."""
+    return (
+        "Which side is the more specific claim?" in description
+        or _NAMED_SPECIFIC_RE.search(description) is not None
+    )
+
+
+def _pages_now(sides: list[_Side]) -> str:
+    """The ``**Pages as asked**:`` value for *sides* as they read now."""
+    pages = sorted((s.page for s in sides if s.page is not None), key=lambda p: p.id)
+    return " ".join(f"{page.id}={asked_fingerprint(page)}" for page in pages)
+
+
+def _folded_to(old: str, new: str, pending_path: Path, pages: _PageNames | None) -> bool:
+    """Whether folds alone lead from the page *old* to the page *new*."""
+    seen = {old}
+    while old != new:
+        page = _find_folded(pending_path, old, pages)
+        target = tombstone_target(page.meta) if page else None
+        if page and not target:
+            # A fold rewrites links to the canonical page's name, not its file name.
+            return slugify(str(page.meta.get("name") or "")) == new and not _owned_elsewhere(
+                pending_path, new, page.id
+            )
+        old = slugify(target or "")
+        if not old or old in seen:
+            return False
+        seen.add(old)
+    return True
+
+
+def _owned_elsewhere(pending_path: Path, slug: str, page_id: str) -> bool:
+    """Whether a live page other than *page_id* also answers to the link *slug*.
+
+    A link to a name two pages share may mean either one. Reads every page, on
+    the rare path where a link changed to a page's name.
+    """
+    view = storage.dir_view(pending_path.parent)
+    for info in view.pages.list(hidden=True):
+        name = info.key.name
+        if name.startswith("_") or page_id_for_path(Path(name)) == page_id:
+            continue
+        page = page_from_path(pending_path.parent / name)
+        if is_retired(page.meta) or tombstone_target(page.meta):
+            continue
+        names = [page.id, str(page.meta.get("name") or ""), *aliases_of(page.meta)]
+        if slug in {slugify(n) for n in names}:
+            return True
+    return False
+
+
+def _find_folded(
+    pending_path: Path, page_id: str, pages: _PageNames | None
+) -> ComparatorPage | None:
+    view = storage.dir_view(pending_path.parent)
+    names = (
+        pages.names_of(view, page_id)
+        if pages is not None
+        else [
+            info.key.name
+            for info in view.pages.list(hidden=True)
+            if page_id_for_path(Path(info.key.name)) == page_id
+        ]
+    )
+    if len(names) != 1:
+        return None
+    page = page_from_path(pending_path.parent / names[0])
+    return None if is_retired(page.meta) else page
+
+
+def _reads_as_asked(
+    asked: str, page: ComparatorPage, pending_path: Path, pages: _PageNames | None
+) -> bool:
+    """Whether *page* still says what its ``**Pages as asked**:`` value records."""
+    then, _, then_links = asked.partition(":")
+    now, _, now_links = asked_fingerprint(page).partition(":")
+    before, after = then_links.split(","), now_links.split(",")
+    return (
+        then == now
+        and len(before) == len(after)
+        and all(
+            a == b or _folded_to(a, b, pending_path, pages) for a, b in zip(before, after)
+        )
+    )
+
+
+def _unchanged_since_asked(
+    pq: PendingQuestion,
+    pages: list[ComparatorPage],
+    store: storage.StorageFacade,
+    location: str | None,
+) -> bool:
+    """Whether the verdict ledger shows both pages as they read when *pq* was asked.
+
+    The comparison that raised a question ledgers both content hashes first.
+    One entry has to date from then (a day either side: the ledger and the header
+    may count days differently), and every entry from then on has to match the
+    pages as they are. A later entry alone proves nothing.
+    """
+    try:
+        asked_on = date.fromisoformat(pq.created_at)
+        since = (asked_on - timedelta(days=1)).isoformat()
+        until = (asked_on + timedelta(days=1)).isoformat()
+    except ValueError:
+        return False
+    key = make_pair_key(pages[0].id, pages[1].id)
+    entries = [e for _, e in iter_live_entries(store, location=location)]
+    entries += read_history_entries(store, location=location)
+    recent = [e for e in entries if e.pair == key and e.at >= since]
+    now = {
+        ruled: sorted(ruling_hash(p) if ruled else content_hash(p.text) for p in pages)
+        for ruled in (False, True)
+    }
+    return any(e.at <= until for e in recent) and all(
+        sorted(e.basis.content_hashes, key=str)
+        == now[e.basis.comparator_version in (HUMAN_RULING_VERSION, AGENT_RULING_VERSION)]
+        for e in recent
+    )
+
+
+def _state_guard(
+    pq: PendingQuestion,
+    sides: list[_Side],
+    store: storage.StorageFacade,
+    location: str | None,
+    pending_path: Path,
+    listing: _PageNames | None,
+) -> str:
+    """Why a direction answer no longer holds for these pages, or ``""``."""
+    if not _is_direction_write(pq.description):
+        return ""
+    pages = [side.page for side in sides if side.page is not None]
+    asked = dict(part.partition("=")[::2] for part in pq.pages_as_asked.split())
+    if not asked:
+        return "" if _unchanged_since_asked(pq, pages, store, location) else _ASK_AGAIN
+    if all(
+        _reads_as_asked(asked.get(page.id, ""), page, pending_path, listing)
+        for page in pages
+    ):
+        return ""
+    return _ASK_AGAIN
+
+
+def _guard(
+    pq: PendingQuestion,
+    sides: list[_Side],
+    store: storage.StorageFacade,
+    location: str | None,
+    pending_path: Path,
+    listing: _PageNames | None,
+) -> str:
     """Why a ruling must not touch these two live pages, or ``""``."""
     pages = [side.page for side in sides]
     assert pages[0] is not None and pages[1] is not None
@@ -132,10 +316,44 @@ def _guard(description: str, sides: list[_Side]) -> str:
     if any(is_pii_flagged(page.meta) for page in pages if page is not None):
         return "erasure-class (pii-flagged) page: nothing is written to the in-git ledgers"
     # The answer was given about the passages shown, so both must still be there.
-    passages = _passages(description)
+    passages = _passages(pq.description)
     if passages and not passages_located(passages, pages[0].body, pages[1].body):
         return "page changed since the question was raised"
-    return ""
+    return _state_guard(pq, sides, store, location, pending_path, listing)
+
+
+def _refused(reason: str, sides: list[_Side]) -> tuple[str, str]:
+    """What a guard's *reason* does to the answer."""
+    if reason == _ASK_AGAIN:
+        return "reask", _pages_now(sides)
+    return "held", reason
+
+
+def direction_pages_as_asked(
+    pq: PendingQuestion, *, pending_path: Path, pages: _PageNames | None = None
+) -> str:
+    """The ``**Pages as asked**:`` value to add to an open direction question.
+
+    For one queued before the line existed. An answer given from here on is
+    about the pages as they read from here on. ``""`` when there is nothing to
+    add: another kind of question, a page gone, or an erasure-class page.
+    """
+    ids = pq.source.removeprefix(_PREFIX).strip().split("+")
+    if not (
+        pq.source.startswith(_PREFIX)
+        and _is_direction_write(pq.description)
+        and len(ids) == 2
+        and all(ids)
+    ):
+        return ""
+    try:
+        sides = _find_sides(pending_path, ids, pages)
+        if any(s.page is None or is_pii_flagged(s.page.meta) for s in sides):
+            return ""
+        return _pages_now(sides)
+    except Exception:  # a page that cannot be read is tried again next run
+        log.warning("comparator question %s: could not read its pages", pq.id, exc_info=True)
+        return ""
 
 
 def _clear_contested(pq: PendingQuestion, sides: list[_Side], pending_path: Path) -> None:
@@ -177,15 +395,20 @@ def _record(
 ) -> None:
     """Ledger the ruling against the pages as they read AFTER the edits."""
     pages = [page_from_path(s.path) for s in sides if s.path is not None]
-    outcome.comparator_version = HUMAN_RULING_VERSION
+    agent = pq.answered_by_agent
+    # An answer not known to be a person's is not ledgered as one.
+    who = "agent" if agent else "unknown" if pq.answerer_unknown else "human"
+    outcome.comparator_version = (
+        HUMAN_RULING_VERSION if who == "human" else AGENT_RULING_VERSION
+    )
     ledger_outcome(
         store,
         pages[0],
         pages[1],
         outcome,
         lock=lock,
-        authority_basis=f"human:{pq.id}",
-        decided_by=f"human:{pq.id}",
+        authority_basis=f"human:{pq.id}" if who == "human" else f"{who}-answer:{pq.id}",
+        decided_by=f"agent:{agent}" if agent else f"{who}:{pq.id}",
         location=location,
     )
 
@@ -197,13 +420,23 @@ def apply_comparator_answer(
     pending_path: Path,
     lock: RunLock,
     location: str | None = None,
+    pages: _PageNames | None = None,
 ) -> tuple[str, str]:
     """Apply one answered comparator question. Never raises.
 
-    Returns ``("applied", what_was_done)`` or ``("held", why_not)``.
+    Returns ``("applied", what_was_done)``, ``("held", why_not)``, or
+    ``("reask", pages_line)`` for a direction question whose pages cannot be shown
+    to read as they did when it was asked.
     """
     try:
-        return _apply(pq, store, pending_path=pending_path, lock=lock, location=location)
+        return _apply(
+            pq,
+            store,
+            pending_path=pending_path,
+            lock=lock,
+            location=location,
+            pages=pages,
+        )
     except Exception as exc:
         log.exception("comparator question %s: could not apply the answer", pq.id)
         return "held", f"unexpected error: {type(exc).__name__}: {exc}"
@@ -216,6 +449,7 @@ def _apply(
     pending_path: Path,
     lock: RunLock,
     location: str | None,
+    pages: _PageNames | None,
 ) -> tuple[str, str]:
     ids = pq.source.removeprefix(_PREFIX).strip().split("+")
     if len(ids) != 2 or not all(ids):
@@ -224,9 +458,12 @@ def _apply(
     named = {m.group("side"): m.group("id") for m in _SIDE_RE.finditer(pq.description)}
     if set(named) == {"A", "B"}:
         ids = [named["A"], named["B"]]
-    sides = _find_sides(pending_path, ids)
+    sides = _find_sides(pending_path, ids, pages)
     missing = [s.page_id for s in sides if s.path is None]
     body = _answer_body(pq)
+    if tag := _AGENT_TAG_RE.search(body):
+        body = body[: tag.start()]
+        pq = replace(pq, answered_by_agent=pq.answered_by_agent or tag.group("agent").strip())
     answer = _first_line(body)
     # A second line may take the first one back, so it blocks any write.
     one_line = len([line for line in body.splitlines() if line.strip()]) == 1
@@ -247,8 +484,8 @@ def _apply(
             return "applied", f"no conflict; {', '.join(missing)} is gone, so nothing to record"
         if not one_line:
             return "held", _ONE_LINE_REASON
-        if reason := _guard(pq.description, sides):
-            return "held", reason
+        if reason := _guard(pq, sides, store, location, pending_path, pages):
+            return _refused(reason, sides)
         _clear_contested(pq, sides, pending_path)
         _record(
             store,
@@ -285,8 +522,8 @@ def _apply(
         return "held", _ONE_LINE_REASON
     if missing:
         return "held", f"page {', '.join(missing)} no longer exists"
-    if reason := _guard(pq.description, sides):
-        return "held", reason
+    if reason := _guard(pq, sides, store, location, pending_path, pages):
+        return _refused(reason, sides)
 
     if specific is not None:
         general_side = sides[1 - specific]
@@ -315,7 +552,11 @@ def _apply(
         located_passages=passages,
         conditions={},
         blocked_by=[],
-        reason=f"operator answer to question {pq.id}",
+        reason=(
+            f"agent:{pq.answered_by_agent} answer to question {pq.id}"
+            if pq.answered_by_agent
+            else f"operator answer to question {pq.id}"
+        ),
     )
     page_a, page_b = sides[0].page, sides[1].page
     assert page_a is not None and page_b is not None

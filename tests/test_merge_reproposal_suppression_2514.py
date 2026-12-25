@@ -38,6 +38,7 @@ from athenaeum.pending_merges import (
     source_content_digest,
 )
 from athenaeum.prior_rulings import load_prior_rulings, match_rulings
+from tests.store_support import queue_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -202,7 +203,7 @@ class TestArchivedProposalsAreNotReproposed:
 
     def _archive(self, wiki: Path, floor: float = 0.5) -> None:
         result = revalidate_pending_merges(
-            wiki / "_pending_merges.md",
+            wiki / "_pending_merges.md", store=queue_store(wiki / "_pending_merges.md"),
             config={"librarian": {"min_merge_confidence": floor}},
             apply=True,
         )

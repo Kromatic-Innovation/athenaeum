@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.storage_wave.support import Guard, run_entry
-from tests.store_support import wiki_index, wiki_store
+from tests.store_support import queue_store, wiki_index, wiki_store
 
 RAW = "raw"
 WIKI = "wiki"
@@ -103,7 +103,7 @@ def merge(root: Path, config: dict[str, Any], guard: Guard) -> str | None:
         merges = root / WIKI / "_pending_merges.md"
         with acting_as(_caller()):
             write_pending_merge(
-                merges,
+                merges, store=queue_store(merges),
                 merge_target_name="riley",
                 sources=["riley-a.md", "riley-b.md"],
                 rationale="same person",

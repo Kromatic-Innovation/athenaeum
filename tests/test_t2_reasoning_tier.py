@@ -44,6 +44,7 @@ from athenaeum.reasoning_tiers import (
     run_t2_tier,
     safe_class_violation,
 )
+from tests.store_support import queue_store
 
 
 def _mock_client(response_text: str) -> MagicMock:
@@ -388,7 +389,7 @@ class TestT2DecisionLogging:
         # Caller behavior on escalate: write to the human queue exactly as
         # the T1-pass-up-with-no-T2 path already does.
         write_pending_merge(
-            wiki_root / "_pending_merges.md",
+            wiki_root / "_pending_merges.md", store=queue_store(wiki_root / "_pending_merges.md"),
             merge_target_name=proposal.merge_target_name,
             sources=list(proposal.sources),
             rationale="T2 escalated: " + decision.reason,

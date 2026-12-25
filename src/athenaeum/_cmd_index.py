@@ -287,7 +287,8 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "spend, runs the normal incremental ingest exactly as without this flag, with the "
         "firing trigger's name in the summary, and — on a clean non-dry-run completion — "
         "advances the reasoning-trigger last-run stamp used by the elapsed-interval and "
-        "nightly-backstop checks. This adds a control signal to the existing on-demand poke; "
+        "nightly-backstop checks. A batch due for a poll fires too (batch-poll). "
+        "This adds a control signal to the existing on-demand poke; "
         "it is not a second way for data to enter, and it never forces a full recompile "
         "(always --incremental's budgeted, resumable path).",
     )
@@ -617,19 +618,9 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
         return 1
 
     cfg = load_config(knowledge_root)
-    # athenaeum#3919: the pull and the index builds read the store, not the folder. An
-    # as-of rewind never opened one and still does not; a store that cannot be opened
-    # leaves the folder as it was: the pull is skipped and the last good copy indexed.
-    store: Any = None
-    if getattr(args, "as_of", None) is None:
-        try:
-            store = facade_for(knowledge_root, cfg)
-        except Exception as exc:  # noqa: BLE001 -- the pull step's own rule: never fatal
-            print(
-                f"[warn] could not open the store ({exc}); skipping the pull of "
-                "read-only surfaces and indexing the last good copy.",
-                file=sys.stderr,
-            )
+    # athenaeum#3919: the pull and the index builds read the root's store, opened from
+    # its settings (athenaeum#4109); one that cannot be opened stops the command.
+    store = facade_for(knowledge_root, cfg)
     if args.backend is not None:
         backend = args.backend
     else:
@@ -640,7 +631,8 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
 
     # Issue athenaeum#2621: pull read-only mounts before building; a failed
     # pull is reported and the last good copy is indexed.
-    if store is not None:
+    # An as-of rewind reads the past and pulls nothing.
+    if getattr(args, "as_of", None) is None:
         from athenaeum.librarian import pull_read_only_surfaces
 
         for _surface, _ok in pull_read_only_surfaces(store, cfg).items():
@@ -691,16 +683,11 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                 # be partial under a manifest that reads as reusable.
                 incremental = False
                 mode = "full"
-            # athenaeum#3919: the builds take a store and the location of its wiki. With
-            # no store open (an as-of rewind, or one that could not be opened) the
-            # wiki folder stands for one, as it did when the builds took the folder.
-            wiki_at = storage.resolve_store_arg(store or wiki_root, "wiki_root")
             if backend == "vector":
                 try:
                     count = build_vector_index(
-                        wiki_at.store,
+                        store,
                         cache_dir,
-                        location=wiki_at.location,
                         indexed_roots=indexed_roots,
                         incremental=incremental,
                         include_globs=include_globs,
@@ -738,7 +725,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     )
                     _rebuild_off_corpus_index_if_live(
                         cfg,
-                        store or storage.facade_for(knowledge_root),
+                        store,
                         cache_dir,
                         as_of,
                         incremental,
@@ -748,9 +735,8 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
 
             if backend == "fts5":
                 count = build_fts5_index(
-                    wiki_at.store,
+                    store,
                     cache_dir,
-                    location=wiki_at.location,
                     indexed_roots=indexed_roots,
                     incremental=incremental,
                     include_globs=include_globs,
@@ -760,7 +746,7 @@ def cmd_rebuild_index(args: argparse.Namespace) -> int:
                     config=cfg,
                 )
                 _rebuild_off_corpus_index_if_live(
-                    cfg, store or storage.facade_for(knowledge_root), cache_dir, as_of, incremental
+                    cfg, store, cache_dir, as_of, incremental
                 )
                 print(
                     f"FTS5 index rebuilt{as_of_note} ({mode}): {count} pages "
@@ -803,6 +789,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     from athenaeum.killswitch import DisabledError
     from athenaeum.librarian import (
         DEFAULT_KNOWLEDGE_ROOT,
+        EXIT_GRACEFUL_PARTIAL,
         RawTargetError,
         ingest,
         librarian_run_type,
@@ -1000,6 +987,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         if tick_key is not None:
             os.environ["ANTHROPIC_API_KEY"] = tick_key
         result = ingest(
+            poll_due=trigger_reason == "batch-poll",
             raw_store=raw_root,
             wiki_store=wiki_root,
             store=knowledge_root,
@@ -1058,13 +1046,22 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     summary = result.summary()
     if getattr(args, "if_triggered", False):
         summary["trigger"] = trigger_reason
-        # Issue athenaeum#909 (D4): advance the reasoning-trigger last-run stamp
-        # on a clean, real (non-dry-run) completion, regardless of exit
-        # code detail beyond "no exception" — a triggered run that ran to
-        # completion (even a compile-internal noop) resets BOTH the
-        # elapsed-interval and nightly-backstop clocks. A dry-run never
-        # stamps, mirroring every other stamp in this module.
-        if not args.dry_run and result.exit_code == 0:
+        # Issue athenaeum#909 (D4): advance the reasoning-trigger last-run stamp,
+        # which resets BOTH the elapsed-interval and nightly-backstop clocks, on
+        # a real (non-dry-run) run that compiled something, cleanly or up to its
+        # deadline (75), or that ended cleanly with nothing a tick could take now
+        # (athenaeum#4192). A run that compiled nothing while such files wait
+        # never stamps, whatever its exit code, so it stays overdue. Neither does
+        # a poll-only tick: it ran no full compile. The backlog-size triggers are
+        # unaffected either way.
+        if (
+            not args.dry_run
+            and not result.poll_only
+            and (
+                (result.did_work and result.exit_code in (0, EXIT_GRACEFUL_PARTIAL))
+                or (result.exit_code == 0 and not result.takeable)
+            )
+        ):
             _record_ingest_trigger_completion(args.cache_dir)
     print(json.dumps(summary))
     if result.file_outcomes is not None:
@@ -1110,7 +1107,7 @@ def _evaluate_ingest_trigger(
         librarian_stuck_file_threshold,
     )
     from athenaeum.quiesce import read_quiesce_state
-    from athenaeum.reasoning_triggers import evaluate_triggers
+    from athenaeum.reasoning_triggers import TriggerDecision, evaluate_triggers
     from athenaeum.storage import content_reader_for
 
     # athenaeum#3919: the raw intake is the store's own (its default location); the
@@ -1140,6 +1137,8 @@ def _evaluate_ingest_trigger(
         config=config,
         quiesce=quiesce_state,
     )
+    if not decision.fired and decision.reason == "none" and _batch_poll_due(config):
+        decision = TriggerDecision(fired=True, reason="batch-poll")
     facts = {
         "backlog_files": backlog_files,
         "backlog_bytes": backlog_bytes,
@@ -1148,6 +1147,20 @@ def _evaluate_ingest_trigger(
         ),
     }
     return decision, quiesce_state, facts
+
+
+def _batch_poll_due(config: dict[str, Any]) -> bool:
+    """Whether a tick has a pending batch to poll (athenaeum#4192).
+
+    One that is backing off is not due. With batch mode off nothing collects it.
+    """
+    from athenaeum import batch_state
+    from athenaeum.config import resolve_batch_mode
+
+    if not resolve_batch_mode(config):
+        return False
+    handles = batch_state.load(batch_state.resolve_cache_dir())
+    return any(not handle.backing_off() for handle in handles.values())
 
 
 def _trigger_evaluation_failed(mode: str, exc: Exception) -> int:

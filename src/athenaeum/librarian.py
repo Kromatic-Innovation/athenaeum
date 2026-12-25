@@ -154,6 +154,7 @@ from athenaeum.config import (
     resolve_audit_on_touch_freshness_hours,
     resolve_authority_manifest_path,
     resolve_auto_apply_proposals_enabled,
+    resolve_batch_failure_report_after,
     resolve_batch_mode,
     resolve_corrections_max_escalations_per_run,
     resolve_corrections_runtime_share,
@@ -7340,6 +7341,8 @@ class RunContext:
     # in-process callers) behaves exactly as it did before per-knob selection.
     batch_classify: bool = True
     batch_write: bool = True
+    #: athenaeum#4191: the excluded-record index the batch collect and submit share.
+    batch_excluded_indexes: Any = None
     # Issue athenaeum#1146 AC7: every pending-batch reconciliation outcome this run
     # reached, counted by reason (``BatchCollectResult.reconciliation``). None
     # of them is silent: the map is rendered in the run summary and exported
@@ -7356,8 +7359,14 @@ class RunContext:
     #: They are not in this run's window, so they are not subtracted from it.
     collect_failed: int = 0
     collect_in_flight: int = 0
+    #: athenaeum#4192: collect pending batches and compile nothing else.
+    poll_only: bool = False
+    #: athenaeum#4189: batches this run did not poll because they are backing off.
+    backed_off_batches: set[str] = field(default_factory=set)
     #: athenaeum#4188: files of a batch only its reservation record names.
     orphaned_refs: set[str] = field(default_factory=set)
+    #: athenaeum#4189: ``id:attempts:reason`` per batch this run retired.
+    retired_batches: list[str] = field(default_factory=list)
     #: athenaeum#4159: True while a delivered signal should commit partial work
     #: (the entity phase, including the pending-batch collect).
     interrupt_commit: bool = False
@@ -10882,6 +10891,11 @@ def _phase_inputs(ctx: RunContext, phase: str | None) -> str:
     found unchanged.
     """
     base = _wiki_inputs(ctx)
+    if phase == "wiki-dedup":
+        # athenaeum#4193: new screen rules reopen old rejects, so scan again.
+        from athenaeum.reasoning_tiers import T1_SCREEN_VERSION
+
+        return f"{base}-t1v{T1_SCREEN_VERSION}"
     if phase != "tier-movement-proposals":
         return base
     from athenaeum.push_metrics import PUSH_RECORDS_FILENAME, REFERENCE_RECORDS_FILENAME
@@ -11330,7 +11344,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
     """
     if _path_is_dir(ctx.wiki_root) and not _skip_maintenance_scan(ctx, "wiki-dedup"):
         _wiki_dedup_start = time.monotonic()
-        _dedup_inputs = _scan_inputs(ctx)
+        _dedup_inputs = _scan_inputs(ctx, phase="wiki-dedup")
         # Issue athenaeum#2132 (AC2): declared OUTSIDE the ``try`` so the
         # ``finally`` below can read whatever the pass published even when it
         # raised. Left EMPTY by a pass that never entered its pair loop
@@ -11456,7 +11470,13 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
             if _dedup_reason == "completed":
-                _fields.update(_dedup_inputs)
+                # athenaeum#4193: with a screen still owed, leave out the
+                # fingerprint, so the pass runs again after its interval.
+                _fields.update(
+                    _scan_inputs(ctx, fingerprint=False)
+                    if _wiki_dedup_stop.get("t1_rescreen_pending")
+                    else _dedup_inputs
+                )
             ctx.run_profile.append(
                 (
                     "wiki-dedup",
@@ -11832,16 +11852,41 @@ def _reconcile_batch_spend(ctx: "RunContext") -> None:
         log.exception("could not reconcile the batch spend records")
 
 
-def _in_flight_handles(ctx: "RunContext") -> dict[str, str]:
-    """The run-summary field for batches this run leaves in flight."""
-    if not ctx.in_flight_refs:
-        return {}
+def _batch_excluded_indexes(ctx: "RunContext") -> Any:
+    """The run's one ``athenaeum.batch.ExcludedIndexCache`` (athenaeum#4191)."""
+    if ctx.batch_excluded_indexes is None:
+        from athenaeum.batch import ExcludedIndexCache
+
+        ctx.batch_excluded_indexes = ExcludedIndexCache()
+    return ctx.batch_excluded_indexes
+
+
+def _in_flight_handles(ctx: "RunContext") -> dict[str, object]:
+    """The run-summary fields for batches this run could not finish."""
+    fields: dict[str, object] = {}
+    # athenaeum#4188: files of a batch whose handle could not be restored.
+    if ctx.orphaned_refs:
+        fields["orphan_held"] = len(ctx.orphaned_refs)
+    handles = batch_state.load(batch_state.resolve_cache_dir()).values()
     held = ",".join(
         f"{h.batch_id}:{h.runs_in_flight}@{h.submitted_at}"
-        for h in batch_state.load(batch_state.resolve_cache_dir()).values()
+        for h in handles
         if h.runs_in_flight
     )
-    return {"in_flight_batches": held} if held else {}
+    if held and ctx.in_flight_refs:
+        fields["in_flight_batches"] = held
+    # athenaeum#4189: ``id:attempts:reason`` for each batch that keeps failing.
+    after = resolve_batch_failure_report_after(ctx.config)
+    failing = ",".join(
+        f"{h.batch_id}:{h.failed_attempts}:{h.last_failure}"
+        for h in handles
+        if h.failed_attempts >= after
+    )
+    if failing:
+        fields["failing_batches"] = failing
+    if ctx.retired_batches:
+        fields["retired_batches"] = ",".join(ctx.retired_batches)
+    return fields
 
 
 def _name_cache_fields(ctx: "RunContext") -> dict[str, str]:
@@ -11868,6 +11913,8 @@ def _stopped_on_a_failed_poll(ctx: "RunContext") -> bool:
         and any(
             handle.poll_failed
             for handle in batch_state.load(batch_state.resolve_cache_dir()).values()
+            # athenaeum#4192: a poll not made this run did not fail this run.
+            if handle.batch_id not in ctx.backed_off_batches
         )
     )
 
@@ -11947,6 +11994,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             cache_dir=cache_dir,
             location=_collect_wiki.location,
             knowledge_store=_collect_knowledge,
+            excluded_indexes=_batch_excluded_indexes(ctx),
             on_file_done=ctx.batch_file_counter(),
         )
 
@@ -11968,6 +12016,8 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.total_type_rejected += outcome.type_rejected  # issue athenaeum#1196
     ctx.collected_refs = list(outcome.collected_refs)
     ctx.batch_reconciliation = dict(outcome.reconciliation)
+    ctx.retired_batches = list(outcome.retired_failing)
+    ctx.backed_off_batches = set(outcome.backed_off)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -12039,6 +12089,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # Issue athenaeum#3223: a targeted run skips the collect -- it writes OTHER
         # files' results, which the named files must not drag in.
         ctx.interrupt_commit = not ctx.dry_run
+        # athenaeum#4192: a poll-only run claims only what its collect releases.
+        _leased_before = (
+            batch_state.leased_refs(batch_state.resolve_cache_dir())
+            if ctx.poll_only
+            else set()
+        )
         if not ctx.targeted:
             _run_pending_batch_collect_phase(ctx)
         _raw_reader = ctx.content_reader()
@@ -12053,6 +12109,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         )
         _discovered_raw = list(ctx.raw_files)
         _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable
+        if ctx.poll_only:
+            # A batch retired just now leaves no handle to fire a later tick.
+            ctx.raw_files = [r for r in ctx.raw_files if r.ref in _leased_before]
         if ctx.unsupported_format_files:
             log.warning(
                 "librarian-unsupported-format count=%d files=%s -- left in place, "
@@ -12123,7 +12182,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
             # auto-memory block below is skipped for some reason.
             # Issue athenaeum#3223: the deferred manifest and the lease sweep
             # describe the WHOLE queue; a targeted run never touches them.
-            if not ctx.dry_run and not ctx.targeted:
+            if not ctx.dry_run and not ctx.targeted and not ctx.poll_only:
                 _dwiki = _wiki_res(ctx)
                 _clear_stale_deferred_manifest(_dwiki.store, location=_dwiki.location)
                 _sweep_pending_batch_leases()
@@ -12408,6 +12467,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             relevance_policy=relevance_policy,
                             location=_batch_wiki.location,
                             knowledge_store=_batch_knowledge,
+                            excluded_indexes=_batch_excluded_indexes(ctx),
                             on_file_done=ctx.batch_file_counter(),
                         )
                     # athenaeum#4159: added to what the collect phase applied.
@@ -15326,11 +15386,12 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         ctx.zero_yield_consecutive = (
             _zy_previous["consecutive"] + 1 if ctx.zero_yield_tripped else 0
         )
-        zero_yield.write_state(
-            _zy_cache_dir,
-            consecutive=ctx.zero_yield_consecutive,
-            deferred_refs=list(ctx.deferred_refs),
-        )
+        if not ctx.poll_only:  # athenaeum#4192: it claimed nothing to judge
+            zero_yield.write_state(
+                _zy_cache_dir,
+                consecutive=ctx.zero_yield_consecutive,
+                deferred_refs=list(ctx.deferred_refs),
+            )
         if ctx.zero_yield_tripped:
             _zy_total_secs = sum(secs for _phase, secs, _fields in ctx.run_profile)
             # Issue athenaeum#1177: report ``attempted_calls`` when ``api_calls``
@@ -15534,8 +15595,13 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             from athenaeum.pending_merges import revalidate_pending_merges
 
             _merges_path = ctx.wiki_root / "_pending_merges.md"
+            _reval_wiki = _wiki_res(ctx)
             _reval = revalidate_pending_merges(
-                _merges_path, config=ctx.config, apply=False
+                _merges_path,
+                store=_reval_wiki.store,
+                location=_reval_wiki.location,
+                config=ctx.config,
+                apply=False,
             )
             if _reval.retired:
                 log.warning(
@@ -15952,6 +16018,7 @@ def run(
     staged_import: bool = False,
     targeted: bool = False,
     cache_dir: Path | None = None,
+    poll_only: bool = False,
     provider_override: str | None = None,
     spend_max_usd_per_run_override: float | None = None,
     spend_drain_budget: bool = False,
@@ -16115,6 +16182,9 @@ def run(
     index rebuild and commit, and the finalize phase. Each named file's fate
     lands in ``out_run_stats["file_outcomes"]``.
 
+    ``poll_only`` (athenaeum#4192) collects the pending batches and compiles
+    nothing else: no raw file is claimed and no corpus-wide phase runs.
+
     ``provider_override`` and ``spend_max_usd_per_run_override`` (issue
     athenaeum#3379) are the caller's explicit settings for THIS run only; each beats
     configuration and the environment. ``provider_override`` replaces the global
@@ -16175,6 +16245,7 @@ def run(
             staged_import=staged_import,
             targeted=targeted,
             cache_dir=cache_dir,
+            poll_only=poll_only,
             started_monotonic=started_monotonic,
             startup_clock=startup_clock,
         )
@@ -16237,6 +16308,7 @@ def _run_pipeline(
     staged_import: bool = False,
     targeted: bool = False,
     cache_dir: Path | None = None,
+    poll_only: bool = False,
     started_monotonic: float | None = None,
     startup_clock: tuple[float, float] | None = None,
 ) -> int:
@@ -16314,6 +16386,9 @@ def _run_pipeline(
     # dataclass untouched.
     ctx.entity_changed_paths = entity_changed_paths
     ctx.targeted = targeted
+    ctx.poll_only = poll_only
+    #: A targeted run and a batch poll both leave the corpus-wide phases alone.
+    narrow = targeted or poll_only
     ctx.cache_dir = cache_dir
     # athenaeum#3919: same "set after construction" rationale.
     ctx.knowledge_res = knowledge_res
@@ -16414,7 +16489,7 @@ def _run_pipeline(
     # correction batch written into raw/<source>/, and that batch must be
     # visible to the correction phase's OWN fresh raw_root walk later in
     # THIS SAME RUN -- see `_run_shape_rule_phase`'s docstring.
-    if not targeted:
+    if not narrow:
         _timed_phase(ctx, "shape_rule", _run_shape_rule_phase)
 
     # Phase: unrecognised-raw-intake audit (issue athenaeum#836) -- deterministic,
@@ -16424,7 +16499,7 @@ def _run_pipeline(
     # exclusion check, and before the correction/entity/auto-memory phases
     # since none of them can affect which raw files are UNRECOGNISED (they
     # only ever act on files those phases' OWN discovery already claims).
-    if not targeted:
+    if not narrow:
         _timed_phase(ctx, "intake_audit", _run_intake_audit_phase)
 
     # Phase: configurable raw-intake size ceilings, per-file and per-source
@@ -16433,19 +16508,19 @@ def _run_pipeline(
     # ordered right after it for that reason alone; detect-and-report only,
     # never blocks intake, moves a file, or writes an exempt row (see
     # `_run_raw_retention_phase`'s docstring).
-    if not targeted:
+    if not narrow:
         _timed_phase(ctx, "raw_retention", _run_raw_retention_phase)
 
     # Phase: field-correction fast path (issue athenaeum#797) -- deterministic,
     # LLM-free, own runtime share. Ordered here (after the deadline is armed,
     # before the entity tier phase) per docs/design/field-corrections.md §10.1 so an
     # entity-phase overrun never starves this cheap path.
-    if not targeted:
+    if not narrow:
         _timed_phase(ctx, "correction", _run_correction_phase)
 
     # Phase: a store's raw intake on this install (athenaeum#3000) -- deterministic,
     # LLM-free; the discovery that feeds classify skips raw/_stores/.
-    if not targeted:
+    if not narrow:
         _timed_phase(ctx, "store_intake", _run_store_intake_phase)
 
     # Phase: OS signal handling is installed/removed INSIDE the entity-tier
@@ -16467,7 +16542,7 @@ def _run_pipeline(
     # on them, and ahead of the entity tier they spent its window before it
     # claimed a file. A ``merge_only`` / ``cluster_only`` run has no entity
     # tier and keeps them here.
-    if not ctx.scans_after_compile and not targeted:
+    if not ctx.scans_after_compile and not narrow:
         _rc = _run_wiki_scans(ctx)
         if _rc is not None:
             return _rc
@@ -16487,7 +16562,7 @@ def _run_pipeline(
     # Phase: the ENTITY tier loop (tier1-4 routing INCLUDING the Batch API
     # fan-out branch), ahead of auto-memory so it claims the shared deadline
     # / budget first (issue athenaeum#461).
-    if ctx.scans_after_compile and not targeted:
+    if ctx.scans_after_compile and not narrow:
         _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
     _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
     _note_entity_pace(ctx)
@@ -16495,12 +16570,12 @@ def _run_pipeline(
     # Phase: auto-memory block (C1 discover + C2 cluster / C3 merge / C4
     # detect, retire, athenaeum#188 reresolve) — skipped entirely if the entity loop
     # already tripped the wall-clock deadline.
-    if not ctx.deadline_tripped and not targeted:
+    if not ctx.deadline_tripped and not narrow:
         _rc = _timed_phase(ctx, "auto_memory", _run_auto_memory_phase)
         if _rc is not None:
             return _rc
 
-    if targeted:
+    if narrow:
         # Issue athenaeum#3223: nothing after the entity loop touches files the
         # caller did not name; go straight to finalize (spend ledger, exit codes).
         return _timed_phase(ctx, "finalize", _run_finalize_phase)
@@ -16647,6 +16722,15 @@ class IngestResult:
     #: phase the compile ran. ``None`` when no compile ran (a no-op or a
     #: dry-run preview), so those summaries stay byte-identical to before.
     phase_durations: dict[str, dict[str, float]] | None = None
+    #: athenaeum#4192: a raw file left the queue or was compiled in place. A run
+    #: with this unset did nothing (nothing new, a batch still in flight, a
+    #: failed poll), whatever its exit code. Not part of the summary.
+    did_work: bool = False
+    #: athenaeum#4192: waiting files the next tick could take now (not leased to
+    #: a batch, orphan-held, stuck, refused or backing off). Not in the summary.
+    #: athenaeum#4192: only collected pending batches.
+    poll_only: bool = False
+    takeable: int = 0
 
     def summary(self) -> dict[str, object]:
         """One-line JSON-serializable summary (counts + duration)."""
@@ -17430,6 +17514,53 @@ def _classify_ingest_backlog(
     return pending, set_aside, jsonl
 
 
+def _split_raws_by_takeable(
+    raw_at: "_storage.Resolved",
+    wiki_at: "_storage.Resolved",
+    *,
+    config: dict[str, object],
+    reader: ContentReader,
+) -> tuple[set[Path], set[Path]]:
+    """``(takeable, held)`` raw files on disk, as the next tick sees them (athenaeum#4192).
+
+    Held files are leased to a batch, orphan-held, stuck, refused or backing
+    off. When that cannot be read, none are held, so the triggers stay overdue.
+    """
+    from athenaeum.batch import orphaned_refs
+
+    raws: list[RawFile] = []
+    try:
+        raws = discover_raw_files(
+            raw_at.store, config, reader=reader, location=raw_at.location
+        )
+        busy = batch_state.leased_refs(batch_state.resolve_cache_dir())
+        busy |= orphaned_refs(wiki_at.store)
+        busy |= set(
+            held_raw_refs(
+                wiki_at.store,
+                raws,
+                stuck_threshold=librarian_stuck_file_threshold(config),
+                location=wiki_at.location,
+            )
+        )
+        ledger = _load_stuck_ledger(wiki_at.store, wiki_at.location)
+        base = librarian_stuck_file_backoff_base_seconds(config)
+        now = datetime.now(timezone.utc)
+        for raw in raws:
+            entry = ledger.get(raw.ref)
+            if (
+                entry is not None
+                and entry.get("hash") == _stuck_content_hash(raw)
+                and _stuck_backoff_window_open(entry, base_seconds=base, now=now)
+            ):
+                busy.add(raw.ref)
+        held = {_resolved(r.path) for r in raws if r.ref in busy}
+        return {_resolved(r.path) for r in raws} - held, held
+    except (OSError, ValueError, TypeError) as exc:
+        log.warning("ingest: could not tell which waiting files are held (%s)", exc)
+        return {_resolved(r.path) for r in raws}, set()
+
+
 def _merge_set_aside(
     reported: dict[str, str],
     set_aside: dict[str, str],
@@ -17454,6 +17585,7 @@ def ingest(
     config: dict[str, object] | None = None,
     dry_run: bool = False,
     raw_targets: Sequence[str] | None = None,
+    poll_due: bool = False,
     **run_kwargs: Any,
 ) -> IngestResult:
     """Compile new/changed raw intake into the wiki on demand (issue athenaeum#349).
@@ -17480,6 +17612,9 @@ def ingest(
     forwarded verbatim, e.g. ``install_signal_handlers=True`` from the CLI).
     On a nonzero compile the stamp manifest is left UNTOUCHED so the next run
     retries; a ``dry_run`` never stamps.
+
+    ``poll_due`` (athenaeum#4192) says a due batch is the only reason to run:
+    :func:`run` then only collects the pending batches.
 
     Issue athenaeum#895: the stamp advances PER FILE. A clean run records a content
     hash for exactly the raw files it drained from the intake queue (compiled or
@@ -17637,7 +17772,11 @@ def ingest(
     # here would let a session-scoped no-op absorb OTHER sessions' still-pending
     # files as "seen" (they were never compiled). The stamp only grows when a
     # real compile runs and actually processes every pending file.
-    if incremental and stored is not None and new_or_changed == 0:
+    nothing_new = incremental and stored is not None and new_or_changed == 0
+    # athenaeum#4192: a tick whose only reason is a due batch just collects it;
+    # new files wait for a trigger of their own.
+    poll_only = poll_due
+    if stored is not None and nothing_new and not poll_only:
         if set_aside != reported or excluded != reported_excluded:
             _write_ingest_manifest(
                 manifest_path,
@@ -17647,7 +17786,18 @@ def ingest(
                 excluded=excluded,
             )
             _report_set_aside(set_aside, reported)
+        others = 0
+        if session is not None:
+            others = len(
+                _split_raws_by_takeable(
+                    raw_at,
+                    wiki_at,
+                    config=config,
+                    reader=content_reader_for(knowledge_root, config),
+                )[0]
+            )
         return IngestResult(
+            takeable=others,
             mode=mode,
             new_or_changed=0,
             compiled=0,
@@ -17704,6 +17854,7 @@ def ingest(
         entity_changed_paths=entity_changed,
         out_run_stats=run_stats,
         cache_dir=cache_dir,
+        poll_only=poll_only,
         **run_kwargs,
     )
 
@@ -17795,6 +17946,25 @@ def ingest(
     if session is None:
         still += [OWNER_ENTITY for p in jsonl_paths if _path_exists(p)]
     waiting = _counts(still)
+    takeable = len(still)
+    if recorded and (still or session is not None):
+        on_disk, held_paths = _split_raws_by_takeable(
+            raw_at,
+            wiki_at,
+            config=config,
+            reader=content_reader_for(knowledge_root, config),
+        )
+        if session is None:
+            left = [
+                located[r][0]
+                for r in pending
+                if r not in processed and r not in handled and r not in aside
+            ]
+            left += [_resolved(p) for p in jsonl_paths if _path_exists(p)]
+            takeable = sum(1 for path in left if path not in held_paths)
+        else:
+            # A session's own delta says nothing of other sessions' files.
+            takeable = len(on_disk)
     if recorded and exit_code == EXIT_GRACEFUL_PARTIAL:
         _write_ingest_manifest(
             manifest_path,
@@ -17858,6 +18028,9 @@ def ingest(
         phase_durations=run_stats.get("phase_durations"),
         waiting=waiting,
         set_aside=_counts(set_aside.values()),
+        did_work=bool(processed or handled.keys() - aside.keys()),
+        takeable=takeable,
+        poll_only=poll_only,
     )
 
 

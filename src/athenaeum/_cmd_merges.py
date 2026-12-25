@@ -74,7 +74,6 @@ from athenaeum.pending_merges import (
     _list_files,
     _read_text,
     _resolved,
-    _store_if_its_wiki,
     _universal_newlines,
 )
 from athenaeum.provenance import read_merge_provenance
@@ -241,11 +240,7 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         pins that no store opens before). An invalid storage configuration stops it, as it
         stops :func:`_store` (athenaeum#4109).
         """
-        knowledge_root = _resolve_knowledge_root(args)
-        opened = facade_for(knowledge_root, load_config(knowledge_root))
-        # The store only when *wiki_root* is its own wiki: a ``--wiki-root`` naming
-        # another directory keeps the collision check on the wiki the fold acts on.
-        return _store_if_its_wiki(opened, wiki_root)
+        return storage.Resolved(_store(), None)
 
     def _fail(message: str) -> int:
         if args.json:
@@ -554,17 +549,20 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         print("\nNo changes written. Re-run with --apply to queue the proposal.")
         return 0
 
-    write_pending_merge(
-        wiki_root / "_pending_merges.md",
-        merge_target_name=merge_target_name,
-        sources=sources,
-        rationale=rationale,
-        draft_merged_body=draft_merged_body,
-        confidence=1.0,
-        write_kind=None,  # derived (athenaeum#748) — never taken from the caller
-        display_name=display_name,
-        store=_store(),
-    )
+    try:
+        write_pending_merge(
+            wiki_root / "_pending_merges.md",
+            merge_target_name=merge_target_name,
+            sources=sources,
+            rationale=rationale,
+            draft_merged_body=draft_merged_body,
+            confidence=1.0,
+            write_kind=None,  # derived (athenaeum#748) — never taken from the caller
+            display_name=display_name,
+            store=_store(),
+        )
+    except ValueError as exc:
+        return _fail(str(exc))
 
     if args.json:
         sys.stdout.write(json.dumps(plan) + "\n")
@@ -756,6 +754,7 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
     config = load_config(knowledge_root)
     apply = getattr(args, "apply", False)
 
+    opened = storage.facade_for(knowledge_root, config)
     wiki = storage.dir_view(knowledge_root / "wiki")
     # athenaeum#4154: the same question for coordinate batches and
     # comparator-raised questions.
@@ -763,16 +762,20 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
     lock: "RunLock | None" = None
     if apply and (queue.retired or queue.trimmed):
         # Taken before anything is written, so a held lock leaves nothing half done.
-        opened = storage.facade_for(knowledge_root)
         acquired = _acquire_or_exit(opened, args, config)
         if isinstance(acquired, int):
-            _report_revalidate_locked(
-                args, revalidate_pending_merges(merges_path, config=config), queue
-            )
+            try:
+                left = revalidate_pending_merges(merges_path, store=opened, config=config)
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            _report_revalidate_locked(args, left, queue)
             return acquired
         lock = acquired
     try:
-        result = revalidate_pending_merges(merges_path, config=config, apply=apply)
+        result = revalidate_pending_merges(
+            merges_path, store=opened, config=config, apply=apply
+        )
         if lock is not None:
             held = lock
             queue = retire_tombstoned_items(
@@ -780,6 +783,11 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
                 apply=True,
                 before_rewrite=lambda r: reopen_pairs(opened, r, lock=held),
             )
+    except ValueError as exc:
+        # athenaeum#3919: a wiki/ that is not this store's own, such as a symlink
+        # that leaves the knowledge root.
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     finally:
         if lock is not None:
             lock.release()
@@ -1057,16 +1065,9 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    # athenaeum#3919: the run reads the wiki through the root's store. A dry run opens
-    # none (a detached store over the root); an apply opens the root's store, and keeps
-    # the detached one when a configured wiki is not ``<root>/wiki``, the folder this
-    # command has always acted on.
-    store = storage.as_store(knowledge_root)
-    if apply:
-        opened = facade_for(knowledge_root, config)
-        kept = _store_if_its_wiki(opened, knowledge_root / "wiki")
-        if kept.store is opened and kept.location in (None, storage.DEFAULT_ADAPTER_NAME):
-            store = opened
+    # athenaeum#3919: the run reads the wiki through the root's store, opened from its
+    # settings (athenaeum#4109), dry run or apply.
+    store = facade_for(knowledge_root, config)
 
     if apply:
         # Issue athenaeum#2456: a bare `with RunLock(knowledge_root)` had no
@@ -1075,7 +1076,7 @@ def _cmd_recompare(args: argparse.Namespace) -> int:
         # mutating command returns. `_acquire_or_exit` is that standard path:
         # it prints the holder to stderr and returns 75 on contention,
         # BEFORE any write is attempted.
-        lock = _acquire_or_exit(storage.facade_for(knowledge_root), args, config)
+        lock = _acquire_or_exit(store, args, config)
         if isinstance(lock, int):
             return lock
         try:

@@ -256,7 +256,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
     assert doctor.exit_code(results) == 0
 
 
-def test_healthy_install_cli_exits_zero(healthy_install: dict, monkeypatch) -> None:
+def test_healthy_install_cli_exits_zero(layout_install: dict, monkeypatch) -> None:
     from athenaeum import __version__ as installed_version
 
     monkeypatch.setattr(doctor, "_default_fetch", _fake_fetch_matching(installed_version))
@@ -264,11 +264,11 @@ def test_healthy_install_cli_exits_zero(healthy_install: dict, monkeypatch) -> N
         [
             "doctor",
             "--path",
-            str(healthy_install["knowledge_root"]),
+            str(layout_install["knowledge_root"]),
             "--cache-dir",
-            str(healthy_install["cache_dir"]),
+            str(layout_install["cache_dir"]),
             "--claude-config-dir",
-            str(healthy_install["claude_dir"]),
+            str(layout_install["claude_dir"]),
         ]
     )
     assert rc == 0
@@ -1231,21 +1231,21 @@ def test_placement_conflict_fails_doctor_and_exits_non_zero(healthy_install: dic
 
 
 def test_placement_conflict_cli_exits_non_zero(
-    healthy_install: dict, monkeypatch: pytest.MonkeyPatch
+    layout_install: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from athenaeum import __version__ as installed_version
 
     monkeypatch.setattr(doctor, "_default_fetch", _fake_fetch_matching(installed_version))
-    _append_yaml(healthy_install, _PLACEMENT_CONFLICT_YAML)
+    _append_yaml(layout_install, _PLACEMENT_CONFLICT_YAML)
     rc, out = _run_cli(
         [
             "doctor",
             "--path",
-            str(healthy_install["knowledge_root"]),
+            str(layout_install["knowledge_root"]),
             "--cache-dir",
-            str(healthy_install["cache_dir"]),
+            str(layout_install["cache_dir"]),
             "--claude-config-dir",
-            str(healthy_install["claude_dir"]),
+            str(layout_install["claude_dir"]),
         ]
     )
     assert rc != 0
@@ -1472,3 +1472,26 @@ def test_storage_layout_skips_when_the_store_cannot_be_opened(healthy_install: d
     row = _storage_layout(results)
     assert row.status == "skip", row
     assert doctor.exit_code(results) == 0
+
+
+def test_cli_reports_a_store_that_cannot_be_opened(healthy_install: dict, monkeypatch) -> None:
+    """athenaeum#3919: ``doctor`` opens the store from its settings. A bare ``.git``
+    directory is no repository, so the open fails: that is a failed check, the rows that
+    need no store still run, and nothing is raised."""
+    from athenaeum import __version__ as installed_version
+
+    monkeypatch.setattr(doctor, "_default_fetch", _fake_fetch_matching(installed_version))
+    rc, out = _run_cli(
+        [
+            "doctor",
+            "--path",
+            str(healthy_install["knowledge_root"]),
+            "--cache-dir",
+            str(healthy_install["cache_dir"]),
+            "--claude-config-dir",
+            str(healthy_install["claude_dir"]),
+        ]
+    )
+    assert rc == 1
+    assert "[FAIL] knowledge_store" in out
+    assert "placement_conflicts" in out and "hooks" in out

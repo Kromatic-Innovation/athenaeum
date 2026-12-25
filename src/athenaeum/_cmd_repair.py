@@ -42,6 +42,7 @@ from athenaeum._cli_shared import (
     _refuse_external_wiki_root,
     _resolve_knowledge_root,
 )
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for, local
 
 if TYPE_CHECKING:
@@ -187,16 +188,17 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
         "--wiki-root",
         type=Path,
         default=None,
-        help="Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, "
-        "and must be inside it (one store owns one wiki).",
+        help="Wiki folder of the knowledge store: its wiki/ or a surface root "
+        "(default: <knowledge-root>/wiki). Needs --knowledge-root (one store owns "
+        "one wiki).",
     )
     repair_parser.add_argument(
         "--knowledge-root",
         type=Path,
         default=None,
-        help="Knowledge root for --backfill-sources / --bounce-fold "
-        "(default: ~/knowledge); auto-memory is read from "
-        "<root>/raw/auto-memory, and the contacts surface is resolved from "
+        help="Knowledge root (default: ~/knowledge). For --backfill-sources, "
+        "auto-memory is read from <root>/raw/auto-memory, and the contacts surface is "
+        "resolved from "
         "it via the configured storage mapping unless --contacts-root "
         "overrides that.",
     )
@@ -225,31 +227,43 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def _repair_wiki_store(
-    wiki: Path, args: argparse.Namespace
-) -> tuple[StorageFacade, RunLock | None] | int:
-    """The store a repair pass runs on, and its run lock when it writes (athenaeum#3919).
+    args: argparse.Namespace,
+) -> tuple[StorageFacade, str | None, RunLock | None] | int:
+    """The store a repair pass runs on, its wiki location, and its run lock (athenaeum#3919).
 
-    A dry run reads only: it gets a detached store over the folder itself, which opens
-    nothing and so needs no valid storage configuration. ``--apply`` opens the root's
-    store (``<wiki's parent>``) and takes the run lock on it. The pass is handed that
-    store only when no ``--wiki-root`` was given and *wiki* is its own ``wiki/`` directory; any
-    other folder (an explicit ``--wiki-root``, a default wiki that resolves elsewhere) is
-    repaired through a detached store over that folder, as a bare path was, so the folder
-    the command named stays the one repaired. Returns the exit code when the run lock is
-    held.
+    The knowledge root's store is opened from its settings (athenaeum#4109), dry run or
+    ``--apply``. ``--wiki-root`` names a location of that store (its ``wiki/`` folder or
+    a surface root) and any other folder is refused; without it the pass runs on the
+    store's own wiki. ``--apply`` takes the run lock. Returns the exit code when the
+    folder is missing or refused, or the lock is held.
     """
-    if not args.apply:
-        return storage.resolve_store_arg(wiki, "wiki_root").store, None
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, location_of
 
-    cfg = load_config(wiki.parent)
-    store = facade_for(wiki.parent, cfg)  # the writes below run under it
-    lock = _acquire_or_exit(store, args, cfg)
+    # ``cmd_repair`` refuses a --wiki-root without --knowledge-root; a direct caller that
+    # gives only the wiki means the root it sits in.
+    default_root = args.wiki_root.parent if args.wiki_root else DEFAULT_KNOWLEDGE_ROOT
+    knowledge_root = local.probe((args.knowledge_root or default_root).expanduser()).resolved
+    wiki = local.probe(
+        (args.wiki_root or (knowledge_root / "wiki")).expanduser()
+    ).resolved
+    if not local.probe(wiki).is_dir:
+        print(f"Wiki root not found: {wiki}", file=sys.stderr)
+        return 1
+    cfg = load_config(knowledge_root)
+    store = facade_for(knowledge_root, cfg)
+    location: str | None = None
+    if args.wiki_root is not None:
+        try:
+            location = location_of(store, args.wiki_root.expanduser(), "wiki")
+        except TypeError as exc:
+            print(f"error: `repair` --wiki-root: {exc}", file=sys.stderr)
+            return 1
+    if not args.apply:
+        return store, location, None
+    lock = _acquire_or_exit(store, args, cfg)  # the writes below run under it
     if isinstance(lock, int):
         return lock
-    if args.wiki_root is None and wiki.name == "wiki":
-        return store, lock
-    return storage.resolve_store_arg(wiki, "wiki_root").store, lock
+    return store, location, lock
 
 
 def cmd_repair(args: argparse.Namespace) -> int:
@@ -309,29 +323,24 @@ def cmd_repair(args: argparse.Namespace) -> int:
     ):
         return _cmd_repair_tombstones(args)
 
-    wiki_root = local.probe((args.wiki_root or Path("~/knowledge/wiki")).expanduser()).resolved
-    if not local.probe(wiki_root).is_dir:
-        print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
-        return 1
-
     # Issue athenaeum#309: --apply mutates wiki frontmatter and can race a concurrent
     # `run`, so it takes the run lock. A dry-run reads only — no lock.
-    # athenaeum#3919: the lock and the passes take the root's store. An explicit
-    # --wiki-root keeps naming its own directory (the store alone names its default
-    # wiki); a dry run opens no store, so it keeps the path.
-    opened = _repair_wiki_store(wiki_root, args)
+    opened = _repair_wiki_store(args)
     if isinstance(opened, int):
         return opened
-    wiki, lock = opened
+    store, location, lock = opened
     try:
         # The legacy-source-slugs pass uses a different report shape, so it
         # runs through a dedicated branch instead of the RepairReport pipeline.
         if args.legacy_source_slugs:
             return _cmd_repair_legacy_slugs(
-                wiki, apply=args.apply, runner=migrate_legacy_source_slugs
+                store,
+                location=location,
+                apply=args.apply,
+                runner=migrate_legacy_source_slugs,
             )
 
-        RepairFn = Callable[[Any, bool], RepairReport]
+        RepairFn = Callable[..., RepairReport]
         passes: list[tuple[str, RepairFn]]
         if args.all:
             passes = [
@@ -339,7 +348,7 @@ def cmd_repair(args: argparse.Namespace) -> int:
                 ("value-quoting", repair_value_quoting),
             ]
         elif getattr(args, "board_retellings", False):
-            return _cmd_repair_board_retellings(wiki, args)
+            return _cmd_repair_board_retellings(store, args, location=location)
         elif getattr(args, "trailing_prose", False):
             passes = [("trailing-prose", repair_trailing_prose)]
         elif args.tag_indent:
@@ -357,7 +366,7 @@ def cmd_repair(args: argparse.Namespace) -> int:
             # keyword-argument names for mypy to match), so call positionally
             # here even though the underlying functions' `apply` param also
             # accepts the keyword form.
-            report: RepairReport = func(wiki, args.apply)
+            report: RepairReport = func(store, args.apply, location=location)
             total_changed += report.files_changed
             total_errors += len(report.errors)
             print(f"=== repair {name} ({mode}) ===")
@@ -382,7 +391,9 @@ def cmd_repair(args: argparse.Namespace) -> int:
             lock.release()
 
 
-def _cmd_repair_board_retellings(store: StorageFacade, args: argparse.Namespace) -> int:
+def _cmd_repair_board_retellings(
+    store: StorageFacade, args: argparse.Namespace, *, location: str | None = None
+) -> int:
     """Run the athenaeum#3539 board-retelling detector.
 
     Exit codes: 0 clean (or ``--flag-recompile --apply`` succeeded); 1 errors;
@@ -392,6 +403,7 @@ def _cmd_repair_board_retellings(store: StorageFacade, args: argparse.Namespace)
 
     report = find_board_retellings(
         store,
+        location=location,
         min_sources=args.min_board_sources,
         marker=args.board_marker,
         flag_for_recompile=args.flag_recompile,
@@ -442,29 +454,33 @@ def _cmd_repair_backfill_sources(args: argparse.Namespace) -> int:
     cfg = load_config(knowledge_root)
     asserter = resolve_owner_asserter(cfg)
 
+    if (
+        not args.apply
+        and projects_root is not None
+        and projects_root.is_relative_to(knowledge_root)
+    ):
+        print(
+            f"warning: --apply would refuse --projects-root {projects_root}: it is inside "
+            "the knowledge root. Move the transcripts out of it, or omit --projects-root.",
+            file=sys.stderr,
+        )
     # --apply mutates frontmatter and can race a concurrent `run`, so it takes
     # the run lock (issue athenaeum#309). A dry-run reads only — no lock.
     lock: RunLock | int | None = None
     if args.apply:
-        # athenaeum#3919: the lock takes the store when one is opened below.
-        in_root = projects_root is not None and projects_root.is_relative_to(knowledge_root)
-        lock = _acquire_or_exit(
-            storage.as_store(knowledge_root) if in_root else facade_for(knowledge_root, cfg),
-            args,
-            cfg,
-        )
+        # athenaeum#3919: the apply writes under the root's open store, which refuses
+        # a transcript inside its own folder, so name that before anything is read.
+        if projects_root is not None and projects_root.is_relative_to(knowledge_root):
+            print(
+                f"error: `repair --backfill-sources --apply` --projects-root {projects_root} "
+                f"is inside the knowledge root {knowledge_root}: transcripts cannot be read "
+                "from inside the store. Move them out of it, or omit --projects-root.",
+                file=sys.stderr,
+            )
+            return 1
+        lock = _acquire_or_exit(facade_for(knowledge_root, cfg), args, cfg)
         if isinstance(lock, int):
             return lock
-        # With a store open, a transcript read from a ``projects_root`` inside the
-        # knowledge root is refused and reported ``transcript-unavailable``
-        # (``repair.backfill_sources``). Open the store only when the transcripts
-        # live outside it (resolved paths, so a symlink is followed; no
-        # ``--projects-root`` means the default ``~/.claude/projects``, which is
-        # outside), and otherwise run exactly as before. KNOWN RESIDUE: the in-root
-        # layout keeps writing through an unbound view; athenaeum#3646's refusal
-        # step must settle it.
-        if not in_root:
-            facade_for(knowledge_root, cfg)  # the writes below run under an open store
     try:
         report = backfill_sources(
             storage.dir_view(
@@ -598,23 +614,18 @@ def _cmd_repair_fold_targets(args: argparse.Namespace) -> int:
     """
     from athenaeum.fold_target_repair import repair_dangling_fold_targets
 
-    wiki_root = local.probe((args.wiki_root or Path("~/knowledge/wiki")).expanduser()).resolved
-    if not local.probe(wiki_root).is_dir:
-        print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
-        return 1
 
     # --apply rewrites tombstone frontmatter and can race a concurrent
     # `run`, so it takes the run lock (issue athenaeum#309), same as the
     # other write-capable repair modes. A dry-run reads only — no lock.
-    # athenaeum#3919: as in ``cmd_repair``, the lock and the pass take the root's
-    # store, and an explicit --wiki-root keeps naming its own directory.
-    opened = _repair_wiki_store(wiki_root, args)
+    # athenaeum#3919: as in ``cmd_repair``, the lock and the pass take the root's store.
+    opened = _repair_wiki_store(args)
     if isinstance(opened, int):
         return opened
-    wiki, lock = opened
+    store, location, lock = opened
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
-        report = repair_dangling_fold_targets(wiki, apply=args.apply)
+        report = repair_dangling_fold_targets(store, apply=args.apply, location=location)
 
         print(f"=== repair fold-targets ({mode}) ===")
         print(f"  pages_scanned: {report.pages_scanned}")
@@ -659,20 +670,17 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
         repair_tombstone_status,
     )
 
-    wiki_root = local.probe((args.wiki_root or Path("~/knowledge/wiki")).expanduser()).resolved
-    if not local.probe(wiki_root).is_dir:
-        print(f"Wiki root not found: {wiki_root}", file=sys.stderr)
-        return 1
-    # athenaeum#3919: as in ``cmd_repair``, the lock and the pass take the root's
-    # store, and an explicit --wiki-root keeps naming its own directory.
-    opened = _repair_wiki_store(wiki_root, args)
+    # athenaeum#3919: as in ``cmd_repair``, the lock and the pass take the root's store.
+    opened = _repair_wiki_store(args)
     if isinstance(opened, int):
         return opened
-    wiki, lock = opened
+    store, location, lock = opened
     try:
         mode = "APPLY" if args.apply else "DRY RUN"
         if getattr(args, "stacked_frontmatter", False):
-            report = repair_tombstone_status(wiki, apply=args.apply, stacked=True)
+            report = repair_tombstone_status(
+                store, apply=args.apply, stacked=True, location=location
+            )
             print(f"=== repair stacked-frontmatter ({mode}) ===")
             print(f"  pages_scanned: {report.pages_scanned}")
             verb = "merged" if args.apply else "would_merge"
@@ -683,7 +691,7 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
             for reason, files in report.unresolved:
                 print(f"  UNRESOLVED: {', '.join(files)}: {reason}", file=sys.stderr)
         elif getattr(args, "tombstone_status", False):
-            report = repair_tombstone_status(wiki, apply=args.apply)
+            report = repair_tombstone_status(store, apply=args.apply, location=location)
             print(f"=== repair tombstone-status ({mode}) ===")
             print(f"  pages_scanned: {report.pages_scanned}")
             verb = "restored" if args.apply else "would_restore"
@@ -691,7 +699,7 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
             for name, old in report.status_changes[:20]:
                 print(f"    {name}: status {old!r} -> 'folded'")
         else:
-            report = repair_tombstone_pairs(wiki, apply=args.apply)
+            report = repair_tombstone_pairs(store, apply=args.apply, location=location)
             print(f"=== repair tombstone-pairs ({mode}) ===")
             print(f"  pages_scanned: {report.pages_scanned}")
             print(f"  {'removed' if args.apply else 'would_remove'}: {len(report.removed)}")
@@ -833,6 +841,7 @@ def _cmd_repair_legacy_slugs(
     *,
     apply: bool,
     runner: Callable[..., Any],
+    location: str | None = None,
 ) -> int:
     """Run the legacy bare-slug ``source:`` migration (issue athenaeum#97).
 
@@ -844,7 +853,7 @@ def _cmd_repair_legacy_slugs(
             design-lock §5.2).
         2 — dry-run found candidates that WOULD be migrated.
     """
-    report = runner(store, apply=apply)
+    report = runner(store, apply=apply, location=location)
     mode = "APPLY" if apply else "DRY RUN"
     print(f"=== repair legacy-source-slugs ({mode}) ===")
     print(f"  files_scanned: {report.files_scanned}")
