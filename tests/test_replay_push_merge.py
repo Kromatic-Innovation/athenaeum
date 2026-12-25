@@ -35,6 +35,7 @@ sys.modules["replay_push_merge"] = replay
 _spec.loader.exec_module(replay)
 
 TERMS = ["zebrafish"]
+_EXTRACT_TERMS = ctx._extract_terms  # before the autouse stub below replaces it
 PROMPT = "tell me about zebrafish tanks"
 
 
@@ -671,3 +672,109 @@ def test_uid_delivered_page_is_repushed_once_the_builder_resolved_it(
     raw = replay.Row("r", "", ("zebrafish",), frozenset(), (UID8,))
     unresolved = replay.replay_row(raw, cache_dir=tmp_path, floors=None)
     assert unresolved["delivered_repushed_by_baseline"] == []
+
+
+# --- athenaeum#4048: run() takes ledger id forms, and the ledger round trip ---
+
+
+def test_run_takes_uids_filenames_and_subdirectory_filenames_as_one_form(
+    tmp_path: Path, fake_vector
+) -> None:
+    cache = tmp_path / "index"
+    cache.mkdir()
+    _ledger_index(cache)
+    fake_vector(cache, [])
+    rows_file = tmp_path / "rows.jsonl"
+    _write_rows(
+        rows_file,
+        [
+            {
+                "id": "a",
+                "prompt": PROMPT,
+                "terms": TERMS,
+                # a uid, a filename, a subdirectory filename, one page twice,
+                # and a uid with no page
+                "delivered": [
+                    UID8,
+                    "plain-note.md",
+                    "notes/field-guide.md",
+                    f"{UID8}-ada-example.md",
+                    "deadbeef",
+                ],
+            },
+            {
+                "id": "b",
+                "prompt": PROMPT,
+                "terms": TERMS,
+                "seen": [UID8, "plain-note.md", "notes/field-guide.md", "0badcafe"],
+                "delivered": [UID8],
+            },
+        ],
+    )
+
+    summary = replay.run(rows_file, cache, tmp_path / "out", floors=None, diagnose_misses=True)
+
+    text = (tmp_path / "out" / "rows.jsonl").read_text()
+    first, second = [json.loads(x) for x in text.splitlines()]
+    assert first["delivered_repushed_by_baseline"] == [
+        f"{UID8}-ada-example.md",
+        "plain-note.md",
+        "notes/field-guide.md",
+    ]
+    assert first["delivered_unresolved"] == ["deadbeef"]
+    assert first["delivered_miss_reasons"] == {"deadbeef": "absent_from_index"}
+    for page in (f"{UID8}-ada-example.md", "plain-note.md", "notes/field-guide.md"):
+        assert page not in second["baseline"]["pages"]
+    assert second["delivered_miss_reasons"] == {f"{UID8}-ada-example.md": "excluded_by_seen"}
+    assert second["delivered_unresolved"] == []
+    assert summary["delivered"]["pages"] == 5
+    assert summary["id_resolution"] == {
+        "delivered": {"filename": 3, "uid": 2, "unresolved": 1, "ambiguous": 0},
+        "seen": {"filename": 2, "uid": 1, "unresolved": 1, "ambiguous": 0},
+    }
+    written = text + (tmp_path / "out" / "summary.json").read_text()
+    for private in (PROMPT, "Ada Example", "Field Guide"):  # no prompt or page text
+        assert private not in written
+
+
+def test_help_names_the_id_forms(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        replay.main(["--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "page uids, index filenames, or filenames with a subdirectory" in text
+
+
+def test_a_live_push_replays_in_full_from_its_own_ledger_rows(
+    tmp_path: Path, fake_vector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two turns of one session, pushed by the live code onto an unchanged
+    index with default settings, are pushed again page for page."""
+    cache = tmp_path / "index"
+    cache.mkdir()
+    pages = [(f"{i:08x}-page.md", f"Zebrafish {i}", "zebrafish " * (12 - i)) for i in range(1, 11)]
+    pages.append(("notes/abcdef12-guide.md", "Guide", "zebrafish " * 12))
+    _build_index(cache, pages)
+    fake_vector(cache, [(pages[3][0], "Zebrafish 4", 0.1)])
+    monkeypatch.setattr(ctx, "_extract_terms", _EXTRACT_TERMS)  # use_llm=False: no model
+    monkeypatch.setenv("ATHENAEUM_PUSH_METRICS", "1")
+    monkeypatch.setenv("ATHENAEUM_PUSH_RECORD_QUERY_TERMS", "1")
+    delivered = []
+    for _ in range(2):
+        envelope = ctx.build_context_for_turn(
+            PROMPT, "s1", cache_dir=cache, n=7, use_llm=False, search_backend="vector"
+        )
+        delivered.append([c["filename"] for c in envelope["candidates"]])
+    assert len(delivered[0]) == 7 and delivered[1]
+
+    (ledger,) = cache.rglob("*push_records*.jsonl")
+    rows_file = tmp_path / "rows.jsonl"
+    assert (
+        replay.main(
+            ["build-rows", "--ledger", str(ledger), "--index", str(cache), "--out", str(rows_file)]
+        )
+        == 0
+    )
+    summary = replay.run(rows_file, cache, tmp_path / "out", floors=None, diagnose_misses=True)
+
+    assert summary["delivered"]["pages"] == len(delivered[0]) + len(delivered[1])
+    assert summary["delivered"]["share_pushed_again_by_baseline"] == 1.0

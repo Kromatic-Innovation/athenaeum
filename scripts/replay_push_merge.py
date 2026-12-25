@@ -46,21 +46,22 @@ One JSON object per line (UTF-8). Fields:
     query from them joined by a space. A row with no terms queries nothing
     in either arm, as the live push does.
 ``seen`` (list of strings, optional)
-    Page filenames already pushed earlier in the session. Both arms exclude
-    them from both legs.
+    Pages already pushed earlier in the session. Both arms exclude them from
+    both legs.
 ``delivered`` (list of strings, optional)
-    Page filenames the real push delivered for this turn. Used only for the
-    summary's "baseline re-push" share and the miss reasons.
+    Pages the real push delivered for this turn. Used only for the summary's
+    "baseline re-push" share and the miss reasons.
 
-``seen`` and ``delivered`` hold **index filenames**: exactly the value in the
-``filename`` column of the ``wiki`` table in ``wiki-index.db``, which is what
-``pages`` in the output holds too (a page in a subdirectory keeps its
-subdirectory, for example ``notes/field-guide.md``). They are NOT the ids the
-push ledger records: about 70% of those are page uids (the 8- or 16-hex prefix
-of an entity's filename, see ``push_metrics.opaque_push_id_from_filename``) and
-the rest are whole filenames. The replay compares strings and does not resolve
-anything, so a raw ledger id that is a uid never matches a pushed page. Build
-rows with ``build-rows`` rather than by hand.
+``seen`` and ``delivered`` take page uids, index filenames, or filenames with a
+subdirectory. An index filename is exactly the value in the ``filename`` column
+of the ``wiki`` table in ``wiki-index.db``, which is what ``pages`` in the
+output holds too (a page in a subdirectory keeps its subdirectory, for example
+``notes/field-guide.md``). A uid is the 8- or 16-hex prefix of an entity's
+filename, which is what the push ledger records for such a page (see
+``push_metrics.opaque_push_id_from_filename``). Every id is resolved to an
+index filename before the replay, as under "Building rows"; one that resolves
+to no page, or to more than one, is kept as given, counted in ``summary.json``
+and, for ``delivered``, listed on its row.
 
 Building rows
 -------------
@@ -160,13 +161,14 @@ Output
 ``variant_only`` (pages only one arm pushed); ``vector_leg`` per arm
 (``vector``, ``fts5-fallback`` when the vector query was answered from FTS5
 because chromadb is missing, or ``no-hits``); and, when the row has
-``delivered``, ``delivered_repushed_by_baseline``. Prompts and page text are
-never written.
+``delivered``, ``delivered_repushed_by_baseline`` and ``delivered_unresolved``.
+Prompts and page text are never written.
 
 ``summary.json``: row count, per-arm mean tokens and mean pages per push, the
 total pages reached by only one arm, the delivered-page share the baseline
 pushes again (pooled over rows with ``delivered``), the floors and the
-fusion settings used, and how many rows each vector-leg status covers.
+fusion settings used, how many rows each vector-leg status covers, and under
+``id_resolution`` how the ``delivered`` and ``seen`` ids resolved.
 """
 
 from __future__ import annotations
@@ -586,6 +588,51 @@ def read_index_filenames(index_dir: Path) -> list[str]:
         conn.close()
 
 
+def resolve_rows(
+    rows: Sequence[Row], resolver: IdResolver
+) -> tuple[list[Row], list[list[str]], dict[str, dict[str, int]]]:
+    """Each row's ``seen`` and ``delivered`` as index filenames.
+
+    Returns the rows, each row's ``delivered`` ids that name no single page, and
+    how every id resolved. Such an id stays in the row, so it is still counted.
+    """
+    counts: dict[str, Counter[str]] = {"delivered": Counter(), "seen": Counter()}
+    out: list[Row] = []
+    unresolved: list[list[str]] = []
+    for row in rows:
+        missing: list[str] = []
+        seen = _resolve_ids(sorted(row.seen), resolver, counts["seen"], [])
+        delivered = (
+            tuple(_resolve_ids(row.delivered, resolver, counts["delivered"], missing))
+            if row.delivered is not None
+            else None
+        )
+        out.append(dataclasses.replace(row, seen=frozenset(seen), delivered=delivered))
+        unresolved.append(missing)
+    return out, unresolved, _id_counts(counts)
+
+
+def _resolve_ids(
+    ids: Iterable[str], resolver: IdResolver, counts: Counter[str], missing: list[str]
+) -> list[str]:
+    """*ids* resolved, without repeats; tallies each and collects the unmatched."""
+    out: dict[str, None] = {}
+    for ident in ids:
+        value, status = resolver.resolve(ident)
+        counts[status] += 1
+        out[value] = None
+        if status in ("unresolved", "ambiguous") and ident not in missing:
+            missing.append(ident)
+    return list(out)
+
+
+def _id_counts(counts: Mapping[str, Counter[str]]) -> dict[str, dict[str, int]]:
+    return {
+        kind: {status: found.get(status, 0) for status in ID_STATUSES}
+        for kind, found in counts.items()
+    }
+
+
 def read_ledger(path: Path) -> list[dict[str, Any]]:
     """The ledger's JSON objects in file order; a torn or non-object line is skipped."""
     out: list[dict[str, Any]] = []
@@ -643,22 +690,13 @@ def build_rows(
         kept = kept[-limit:] if limit > 0 else []
 
     resolved: dict[str, Counter[str]] = {"delivered": Counter(), "seen": Counter()}
-
-    def resolve_all(kind: str, ids: list[str]) -> list[str]:
-        out: list[str] = []
-        for ident in ids:
-            value, status = resolver.resolve(ident)
-            resolved[kind][status] += 1
-            out.append(value)
-        return list(dict.fromkeys(out))
-
     rows = [
         {
             "id": f"row-{i:05d}",
             "prompt": "",
             "terms": k["terms"],
-            "seen": resolve_all("seen", k["seen"]),
-            "delivered": resolve_all("delivered", k["delivered"]),
+            "seen": _resolve_ids(k["seen"], resolver, resolved["seen"], []),
+            "delivered": _resolve_ids(k["delivered"], resolver, resolved["delivered"], []),
         }
         for i, k in enumerate(kept, start=1)
     ]
@@ -666,10 +704,7 @@ def build_rows(
         "ledger_rows": len(ledger),
         "rows_built": len(rows),
         "rows_left_out": dict(left_out),
-        "id_resolution": {
-            kind: {status: resolved[kind].get(status, 0) for status in ID_STATUSES}
-            for kind in resolved
-        },
+        "id_resolution": _id_counts(resolved),
     }
     return rows, stats
 
@@ -704,12 +739,20 @@ def run(
             "no wiki-vectors/ under the index directory: both arms would be FTS5-only "
             "(pass --allow-missing-vector to run anyway)"
         )
+    unresolved: list[list[str]] = [[] for _ in rows]
+    id_resolution: dict[str, dict[str, int]] | None = None
+    if any(r.seen or r.delivered for r in rows):
+        resolver = IdResolver(read_index_filenames(index_dir))
+        rows, unresolved, id_resolution = resolve_rows(rows, resolver)
     results = [
         replay_row(
             r, cache_dir=index_dir, floors=floors, wiki_root=wiki_root, diagnose=diagnose_misses
         )
         for r in rows
     ]
+    for row, result, missing in zip(rows, results, unresolved):
+        if row.delivered is not None:
+            result["delivered_unresolved"] = missing
     summary = summarise(
         rows,
         results,
@@ -718,6 +761,8 @@ def run(
         diagnose=diagnose_misses,
         parent_names=wiki_root is not None,
     )
+    if id_resolution is not None:
+        summary["id_resolution"] = id_resolution
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "rows.jsonl").write_text(
         "".join(json.dumps(r, sort_keys=True) + "\n" for r in results), encoding="utf-8"
@@ -764,7 +809,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args_in[:1] == ["build-rows"]:
         return _main_build_rows(args_in[1:])
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0] if __doc__ else None)
-    ap.add_argument("--rows", type=Path, required=True, help="frozen input JSONL")
+    ap.add_argument(
+        "--rows",
+        type=Path,
+        required=True,
+        help="frozen input JSONL; its `delivered` and `seen` take page uids, index "
+        "filenames, or filenames with a subdirectory",
+    )
     ap.add_argument("--index", type=Path, required=True, help="search-index directory")
     ap.add_argument("--out", type=Path, required=True, help="output directory")
     ap.add_argument("--fts5-floor", type=float, default=None)
@@ -785,7 +836,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             wiki_root=args.wiki,
             diagnose_misses=args.diagnose_misses,
         )
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, sqlite3.Error) as exc:
         print(f"replay_push_merge: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(summary, indent=2, sort_keys=True))
