@@ -697,10 +697,7 @@ Return exactly one of:
 - "conflicting": one page asserts what the other denies, for the same scope, so
   the two claims CANNOT both be true/followed (a factual disagreement or
   opposing guidance). The same rules listed in a different order are not a
-  conflict unless the order is itself the claim. Lists ordered by different
-  things (each page saying what its own order follows) are not a conflict,
-  numbered or not: each order holds for its own purpose. Two different orders
-  for the steps of the same procedure are a conflict. One policy stated as a
+  conflict unless the order is itself the claim. One policy stated as a
   requirement ("X must happen") and as a prohibited/permitted pair ("not without
   X; with X it is allowed") is not a conflict.
 - "compatible": the two pages answer DIFFERENT QUESTIONS about a shared

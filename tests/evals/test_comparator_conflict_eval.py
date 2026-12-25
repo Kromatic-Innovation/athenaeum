@@ -114,8 +114,8 @@ CONTRADICTION_PAIRS: dict[str, tuple[str, str]] = {
         "Every release note must be reviewed by a second person before publishing.",
         "Authors publish their own release notes directly; no second review is needed.",
     ),
-    # Added with the prompt change that followed the first paid run: a real
-    # conflict about order must survive it.
+    # A real conflict about order: whatever stops the reordered pairs above from
+    # being raised must not stop this one.
     "procedure-steps-swapped": (
         "To migrate the sample database, follow these steps in order:\n\n"
         "1. Stop the service.\n2. Run the migration.",
