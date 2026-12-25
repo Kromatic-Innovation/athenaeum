@@ -1297,6 +1297,8 @@ def queue_uncompared_names(
     cooldown_days = resolve_rejected_merge_cooldown_days(config)
     done: list[str] = []
     queued = 0
+    # Two new pages close to each other are one proposal, not one each way.
+    queued_pairs: set[frozenset[str]] = set()
     for uid in list(waiting):
         if should_stop is not None and should_stop():
             break
@@ -1335,6 +1337,9 @@ def queue_uncompared_names(
             sources = [str(found.path), str(new.path)]
             if match_rulings(rulings, sources, cooldown_days=cooldown_days).in_force:
                 continue
+            if frozenset(sources) in queued_pairs:
+                continue
+            queued_pairs.add(frozenset(sources))
             pair = NameCollision(name=found.name, type=new.type, pages=(found, new))
             draft = _merged_draft(pair, found, config)
             rationale = (
