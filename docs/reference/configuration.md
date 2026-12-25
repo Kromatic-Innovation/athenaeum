@@ -1111,8 +1111,9 @@ Env ``ATHENAEUM_AUTO_SUPERSESSION_ENABLED``
 
 Failed attempts on one batch before the run reports it.
 
-At that count the run summary names the batch and a decision is filed in
-``_pending_questions.md``:
+At that count the run summary names the batch, and the next failed attempt
+at least three days after the first one retires it, so its files are
+classified again:
 ```
 librarian:
   batch_failure_report_after: 5
