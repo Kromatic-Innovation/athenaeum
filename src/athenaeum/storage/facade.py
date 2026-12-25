@@ -2000,10 +2000,21 @@ class StorageFacade:
             "location": location,
             "outcome": "granted" if decision.allowed else "denied",
         }
-        if counts and decision.allowed and ledger_bounds.is_own_read(caller, op):
+        if (
+            counts
+            and decision.allowed
+            and ledger_bounds.is_own_read(caller, op)
+            and self._may_summarise(caller, op, location)
+        ):
             log = ledger_bounds.Segments(self._cache_dir)
             ledger_id, cache_root = log.id, log.id[1]
-            if ledger_bounds.countable(ledger_id, lambda: log.active().ensure_writable()):
+            # Under a policy the ledger is opened before every counted read, so one
+            # that stops opening refuses the read at once, as a row per read did.
+            if ledger_bounds.countable(
+                ledger_id,
+                lambda: log.active().ensure_writable(),
+                every=(self._config or {}).get("access") is not None,
+            ):
 
                 def write(count: int, since: str) -> None:
                     ledger_bounds.append_audit(
@@ -2025,6 +2036,17 @@ class StorageFacade:
             cache_dir=self._cache_dir,
             bounds=bounds,
         )
+
+    def _may_summarise(self, caller: RequestContext, op: str, location: str) -> bool:
+        """Whether this store's authorizer lets an own read be counted (athenaeum#4171).
+
+        An authorizer that cannot say (no ``summarises_own_read``) knows nothing of
+        an ``access:`` block, so under one every read is a row.
+        """
+        asks = getattr(self._authorizer, "summarises_own_read", None)
+        if asks is None:
+            return (self._config or {}).get("access") is None
+        return bool(asks(caller, op, location))
 
     def _ledger_settings(self) -> tuple[ledger_bounds.Bounds, bool]:
         """The access ledgers' bounds, and whether the engine's own reads are counted."""
