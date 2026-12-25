@@ -181,9 +181,9 @@ def resolve_same_subject(
     cand_vec, *page_vecs = vectors
     threshold = resolve_name_similarity_threshold(config)
     scored = [
-        (page, _cosine(cand_vec, vec))
+        (page, score)
         for page, vec in zip(existing_pages, page_vecs)
-        if _cosine(cand_vec, vec) >= threshold
+        if (score := _cosine(cand_vec, vec)) >= threshold
     ]
     if not scored:
         return NoMatch()

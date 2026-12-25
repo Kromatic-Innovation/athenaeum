@@ -258,6 +258,8 @@ from athenaeum.models import (
     parse_frontmatter_selective,
     render_frontmatter,
 )
+from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
+from athenaeum.name_embeddings import NameVectorCache
 from athenaeum.name_structure import collect_create_name_variant_candidates
 from athenaeum.never_ingest import (
     NEVER_INGEST_TIER_ENTITY,
@@ -11754,6 +11756,19 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 location=_index_wiki.location,
             )
             log.info("Loaded %d wiki entries into index", len(index))
+            # Page names are embedded once and kept across runs (athenaeum#4190).
+            _vec_dir = _resolve_cache_dir(ctx.cache_dir)
+            index.name_vectors = NameVectorCache(
+                connect=functools.partial(
+                    _storage_local.sqlite,
+                    NAME_VECTOR_KIND,
+                    cache_dir=_vec_dir,
+                    busy_timeout_ms=5_000,
+                ),
+                set_aside=functools.partial(
+                    _storage_local.sqlite_set_aside, NAME_VECTOR_KIND, cache_dir=_vec_dir
+                ),
+            )
 
             # Issue athenaeum#1183: built once per run, mirroring `index` above —
             # threaded into `process_one` -> `tier0_passthrough`/

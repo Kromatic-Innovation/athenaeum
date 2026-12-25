@@ -4416,6 +4416,20 @@ def embed_texts(texts: list[str]) -> list[list[float]] | None:
         return None
 
 
+def default_embedder_id() -> str:
+    """Identity of the embedder behind :func:`embed_texts`, for vector cache keys.
+
+    The default is the chromadb ONNX MiniLM function, identified by the installed
+    chromadb version (a model swap ships with a version bump).
+    """
+    try:
+        from importlib.metadata import version
+
+        return f"chromadb-default:{version('chromadb')}"
+    except Exception:  # noqa: BLE001 - metadata lookup is best-effort
+        return "chromadb-default:unknown"
+
+
 def _warn_embed_texts_none_once(exc: BaseException | None = None) -> None:
     """One-time WARNING (issue athenaeum#1032) when ``embed_texts`` returns ``None``.
 

@@ -1,0 +1,200 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Each name is embedded once, not once per check (athenaeum#4190).
+
+The create-name gate compares a new name with every existing page name of its type
+(:func:`athenaeum.entity_resolution.resolve_same_subject`). Embedding those names
+again for each new name is the same work repeated, so :class:`NameVectorCache` wraps
+the embedder: a text whose vector is already known is not embedded again.
+
+Two layers. The in-memory one lasts as long as the object (one per compile run). The
+stored one, a SQLite file in the cache dir, lasts across runs and is used only when
+the caller supplies a way to open it. A stored row is keyed by a hash of the embedder
+identity and the text, so a renamed page is a new key and a different embedder reads
+none of the old rows. The file holds no names, only hashes and vectors. It is a cache:
+any failure to read or write it means the text is embedded, never a failed check.
+
+Layering: L3, beside :mod:`athenaeum.search`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import sqlite3
+import time
+from array import array
+from contextlib import closing
+from typing import Any, Callable, Sequence
+
+from athenaeum import search
+
+log = logging.getLogger(__name__)
+
+#: The stored file's kind in :mod:`athenaeum.storage.local`.
+KIND = "name_embeddings"
+
+#: Bump to discard every stored vector when the key or blob format changes.
+_SCHEMA = "v1"
+
+#: Rows kept before the least recently used ones are dropped. A row used by the
+#: current run is never dropped, so a store with more names than this keeps them all.
+DEFAULT_MAX_ENTRIES = 100_000
+
+#: Texts embedded between two commits, so a run stopped part way keeps what it did.
+_BATCH = 512
+
+#: Keys per ``IN (...)`` lookup, under SQLite's bound-parameter limit.
+_LOOKUP = 500
+
+EmbedFn = Callable[["list[str]"], "list[list[float]] | None"]
+
+
+def _key(embedder_id: str, text: str) -> str:
+    h = hashlib.sha256()
+    for part in (_SCHEMA, embedder_id, text):
+        h.update(part.encode("utf-8", errors="surrogatepass"))
+        h.update(b"\x00")
+    return h.hexdigest()
+
+
+def _pack(vec: Sequence[float]) -> "array[float]":
+    """*vec* as 4-byte floats when that loses nothing (model output), else 8-byte."""
+    narrow = array("f", vec)
+    return narrow if narrow.tolist() == list(vec) else array("d", vec)
+
+
+def _unpack(blob: bytes, dim: int) -> "array[float] | None":
+    """The vector in *blob*, or ``None`` when its length does not match *dim*."""
+    for code in ("f", "d"):
+        vec: array[float] = array(code)
+        if dim > 0 and len(blob) == dim * vec.itemsize:
+            vec.frombytes(blob)
+            return vec
+    return None
+
+
+class NameVectorCache:
+    """Vectors of names already embedded, in memory and optionally stored.
+
+    *connect* opens the stored cache and *set_aside* moves a damaged one out of the
+    way; without *connect* nothing is written. Vectors are stored only under a known
+    embedder identity: the real default embedder's, or *embedder_id* when given.
+    """
+
+    def __init__(
+        self,
+        *,
+        connect: "Callable[[], sqlite3.Connection] | None" = None,
+        set_aside: "Callable[[], Any] | None" = None,
+        embedder_id: str | None = None,
+        max_entries: int = DEFAULT_MAX_ENTRIES,
+    ) -> None:
+        self._connect = connect
+        self._set_aside = set_aside
+        self._embedder_id = embedder_id
+        self._max_entries = max_entries
+        self._memory: dict[Any, dict[str, array[float]]] = {}
+        self._started = int(time.time())
+        self._warned = False
+
+    def embedder(self, embed: EmbedFn) -> EmbedFn:
+        """*embed*, answering from the cache for every text it has seen."""
+
+        def cached(texts: list[str]) -> list[list[float]] | None:
+            known = self._memory.setdefault(embed, {})
+            wanted = [t for t in dict.fromkeys(texts) if t not in known]
+            if wanted:
+                ident = self._identity(embed)
+                if ident is not None:
+                    known.update(self._load(ident, wanted))
+                    wanted = [t for t in wanted if t not in known]
+                for start in range(0, len(wanted), _BATCH):
+                    batch = wanted[start : start + _BATCH]
+                    vectors = embed(batch)
+                    if vectors is None or len(vectors) != len(batch):
+                        return None
+                    fresh = {t: _pack(v) for t, v in zip(batch, vectors)}
+                    known.update(fresh)
+                    if ident is not None:
+                        self._save(ident, fresh)
+            return [known[t].tolist() for t in texts]
+
+        return cached
+
+    def _identity(self, embed: EmbedFn) -> str | None:
+        """The name stored vectors are filed under; ``None``: do not store."""
+        if self._connect is None:
+            return None
+        if self._embedder_id is not None:
+            return self._embedder_id
+        return search.default_embedder_id() if embed is search.embed_texts else None
+
+    def _with_db(self, work: Callable[[sqlite3.Connection], None]) -> None:
+        """Run *work* in one transaction; a damaged file is replaced and retried once."""
+        assert self._connect is not None
+        for attempt in (1, 2):
+            try:
+                with closing(self._connect()) as conn, conn:
+                    conn.execute(
+                        "CREATE TABLE IF NOT EXISTS name_vec (key TEXT PRIMARY KEY, "
+                        "embedder TEXT NOT NULL, used INTEGER NOT NULL, "
+                        "dim INTEGER NOT NULL, vec BLOB NOT NULL)"
+                    )
+                    work(conn)
+                return
+            except Exception as exc:  # noqa: BLE001 - a cache never fails a check
+                damaged = isinstance(exc, sqlite3.DatabaseError) and not isinstance(
+                    exc, sqlite3.OperationalError
+                )
+                if damaged and attempt == 1 and self._set_aside is not None:
+                    try:
+                        self._set_aside()
+                        continue
+                    except OSError:
+                        pass
+                if not self._warned:
+                    self._warned = True
+                    log.warning("name embedding cache unavailable (%s)", exc)
+                return
+
+    def _load(self, ident: str, texts: list[str]) -> "dict[str, array[float]]":
+        by_key = {_key(ident, t): t for t in texts}
+        found: dict[str, array[float]] = {}
+
+        def work(conn: sqlite3.Connection) -> None:
+            keys = list(by_key)
+            for start in range(0, len(keys), _LOOKUP):
+                chunk = keys[start : start + _LOOKUP]
+                marks = ",".join("?" * len(chunk))
+                rows = conn.execute(
+                    f"SELECT key, dim, vec FROM name_vec WHERE key IN ({marks})", chunk
+                ).fetchall()
+                for key, dim, blob in rows:
+                    vec = _unpack(blob, dim)
+                    if vec is not None:
+                        found[by_key[key]] = vec
+            conn.executemany(
+                "UPDATE name_vec SET used = ? WHERE key = ?",
+                [(int(time.time()), _key(ident, t)) for t in found],
+            )
+
+        self._with_db(work)
+        return found
+
+    def _save(self, ident: str, vectors: "dict[str, array[float]]") -> None:
+        def work(conn: sqlite3.Connection) -> None:
+            now = int(time.time())
+            conn.execute("DELETE FROM name_vec WHERE embedder != ?", (ident,))
+            conn.executemany(
+                "INSERT OR REPLACE INTO name_vec VALUES (?, ?, ?, ?, ?)",
+                [(_key(ident, t), ident, now, len(v), v.tobytes()) for t, v in vectors.items()],
+            )
+            (count,) = conn.execute("SELECT COUNT(*) FROM name_vec").fetchone()
+            if count > self._max_entries:
+                conn.execute(
+                    "DELETE FROM name_vec WHERE key IN (SELECT key FROM name_vec "
+                    "WHERE used < ? ORDER BY used LIMIT ?)",
+                    (self._started, count - self._max_entries),
+                )
+
+        self._with_db(work)

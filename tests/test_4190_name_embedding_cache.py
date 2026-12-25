@@ -1,0 +1,345 @@
+# SPDX-License-Identifier: Apache-2.0
+"""athenaeum#4190: existing page names are embedded once, not for every new name.
+
+The embedder is a counting stub; no real model is loaded.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import subprocess
+import threading
+from collections import Counter
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+
+from athenaeum import search, storage
+from athenaeum.entity_resolution import SubjectPage, resolve_same_subject
+from athenaeum.librarian import run
+from athenaeum.name_embeddings import KIND, NameVectorCache
+from athenaeum.request_context import RequestContext
+from athenaeum.storage import local
+from athenaeum.tiers import (
+    CreateNameAmbiguousError,
+    CreateNameCollisionError,
+    validate_create_name,
+)
+from tests.store_support import wiki_index
+
+EXISTING = ["Alpha Person", "Beta Person", "Gamma Person"]
+
+
+def _vector(text: str) -> list[float]:
+    """A deterministic vector per text; unrelated texts score near zero."""
+    digest = hashlib.sha256(text.encode()).digest()
+    return [(b - 127.5) / 100 for b in digest]
+
+
+class Embedder:
+    """Counts every text embedded; *same* maps a text onto another's vector."""
+
+    def __init__(self, same: dict[str, str] | None = None) -> None:
+        self.seen: Counter[str] = Counter()
+        self.same = same or {}
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        self.seen.update(texts)
+        return [_vector(self.same.get(t, t)) for t in texts]
+
+
+def _stored(
+    cache_dir: Path, *, embedder_id: str | None = "stub-1", **kwargs: Any
+) -> NameVectorCache:
+    return NameVectorCache(
+        connect=partial(local.sqlite, KIND, cache_dir=cache_dir, busy_timeout_ms=200),
+        set_aside=partial(local.sqlite_set_aside, KIND, cache_dir=cache_dir),
+        embedder_id=embedder_id,
+        **kwargs,
+    )
+
+
+def _rows(cache_dir: Path) -> int:
+    conn = sqlite3.connect(cache_dir / "name-embeddings.sqlite")
+    try:
+        return conn.execute("SELECT COUNT(*) FROM name_vec").fetchone()[0]
+    finally:
+        conn.close()
+
+
+def _write_page(wiki: Path, uid: str, name: str) -> None:
+    wiki.mkdir(parents=True, exist_ok=True)
+    (wiki / f"{uid}.md").write_text(
+        f"---\nuid: {uid}\nname: {name}\ntype: person\n---\n\nBody.\n", encoding="utf-8"
+    )
+
+
+def _wiki(tmp_path: Path, names: list[str] = EXISTING) -> Path:
+    wiki = tmp_path / "wiki"
+    for i, name in enumerate(names):
+        _write_page(wiki, f"uid{i:05d}", name)
+    return wiki
+
+
+def _client(reply: str = "NO_MATCH") -> MagicMock:
+    client = MagicMock()
+    response = MagicMock()
+    response.content = [MagicMock(text=reply)]
+    client.messages.create.return_value = response
+    return client
+
+
+def _check(index: Any, name: str, client: Any) -> str:
+    try:
+        validate_create_name(name, {}, index=index, entity_type="person", client=client)
+    except CreateNameCollisionError as exc:
+        return f"match {exc.existing_uid}"
+    except CreateNameAmbiguousError as exc:
+        return f"ambiguous {sorted(exc.candidate_uids)}"
+    return "no_match"
+
+
+@pytest.fixture
+def embed(monkeypatch: pytest.MonkeyPatch) -> Embedder:
+    stub = Embedder()
+    monkeypatch.setattr("athenaeum.entity_resolution.embed_texts", stub)
+    return stub
+
+
+class TestOncePerRun:
+    def test_two_new_names_embed_each_existing_name_once(
+        self, tmp_path: Path, content_reader, embed: Embedder
+    ) -> None:
+        index = wiki_index(_wiki(tmp_path), reader=content_reader)
+        _check(index, "Delta Person", _client())
+        _check(index, "Epsilon Person", _client())
+        assert {n: embed.seen[n.casefold()] for n in EXISTING} == dict.fromkeys(EXISTING, 1)
+        # N names against P pages: N + P embeddings.
+        assert sum(embed.seen.values()) == 2 + len(EXISTING)
+
+    def test_an_added_page_is_embedded_on_the_next_check(
+        self, tmp_path: Path, content_reader, embed: Embedder
+    ) -> None:
+        wiki = _wiki(tmp_path)
+        cache_dir = tmp_path / "cache"
+        index = wiki_index(wiki, reader=content_reader)
+        index.name_vectors = _stored(cache_dir)
+        _check(index, "Delta Person", _client())
+        _write_page(wiki, "uid00099", "Zeta Person")
+        _write_page(wiki, "uid00000", "Alpha Renamed")
+        embed.seen.clear()
+
+        later = wiki_index(wiki, reader=content_reader)
+        later.name_vectors = _stored(cache_dir)
+        _check(later, "Delta Person", _client())
+
+        assert embed.seen == Counter(["zeta person", "alpha renamed"])
+
+    def test_a_different_embedder_reuses_nothing(self) -> None:
+        cache = NameVectorCache()
+        first, second = Embedder(), Embedder()
+        cache.embedder(first)(["a"])
+        cache.embedder(second)(["a"])
+        assert second.seen["a"] == 1
+
+    def test_no_vectors_is_not_remembered(self) -> None:
+        cache = NameVectorCache()
+        answers: list[Any] = [None, [[1.0]]]
+
+        def flaky(texts: list[str]) -> Any:
+            return answers.pop(0)
+
+        cached = cache.embedder(flaky)
+        assert cached(["a"]) is None
+        assert cached(["a"]) == [[1.0]]
+
+
+class TestStored:
+    def test_a_second_run_embeds_nothing_again(self, tmp_path: Path) -> None:
+        texts = ["a", "b", "c"]
+        first = _stored(tmp_path).embedder(Embedder())(texts)
+        again = Embedder()
+        assert _stored(tmp_path).embedder(again)(texts) == first
+        assert not again.seen
+
+    def test_an_embedder_change_discards_the_stored_vectors(self, tmp_path: Path) -> None:
+        _stored(tmp_path).embedder(Embedder())(["a", "b"])
+        changed = Embedder()
+        _stored(tmp_path, embedder_id="stub-2").embedder(changed)(["a"])
+        assert changed.seen == Counter(["a"])
+        assert _rows(tmp_path) == 1
+
+    def test_four_byte_model_output_is_stored_in_four_bytes(self, tmp_path: Path) -> None:
+        def model(texts: list[str]) -> list[list[float]]:
+            return [[0.5, 0.25] for _ in texts]
+
+        _stored(tmp_path).embedder(model)(["a"])
+        conn = sqlite3.connect(tmp_path / "name-embeddings.sqlite")
+        try:
+            assert conn.execute("SELECT length(vec) FROM name_vec").fetchone() == (8,)
+        finally:
+            conn.close()
+        assert _stored(tmp_path).embedder(model)(["a"]) == [[0.5, 0.25]]
+
+    def test_a_substituted_default_embedder_is_never_stored(self, tmp_path: Path) -> None:
+        _stored(tmp_path, embedder_id=None).embedder(Embedder())(["a"])
+        assert not (tmp_path / "name-embeddings.sqlite").exists()
+
+    def test_a_damaged_file_is_rebuilt(self, tmp_path: Path) -> None:
+        path = tmp_path / "name-embeddings.sqlite"
+        path.write_bytes(b"this is not a database" * 100)
+        assert _stored(tmp_path).embedder(Embedder())(["a"]) == [_vector("a")]
+        assert _rows(tmp_path) == 1
+
+    def test_a_truncated_vector_is_embedded_again(self, tmp_path: Path) -> None:
+        _stored(tmp_path).embedder(Embedder())(["a"])
+        conn = sqlite3.connect(tmp_path / "name-embeddings.sqlite")
+        conn.execute("UPDATE name_vec SET vec = substr(vec, 1, 9)")
+        conn.commit()
+        conn.close()
+        again = Embedder()
+        assert _stored(tmp_path).embedder(again)(["a"]) == [_vector("a")]
+        assert again.seen["a"] == 1
+
+    def test_a_locked_file_does_not_fail_the_check(self, tmp_path: Path) -> None:
+        _stored(tmp_path).embedder(Embedder())(["a"])
+        holder = sqlite3.connect(tmp_path / "name-embeddings.sqlite")
+        holder.execute("BEGIN EXCLUSIVE")
+        try:
+            got = _stored(tmp_path).embedder(Embedder())(["a", "b"])
+        finally:
+            holder.close()
+        assert got == [_vector("a"), _vector("b")]
+        assert _rows(tmp_path) == 1
+
+    def test_two_writers_at_once(self, tmp_path: Path) -> None:
+        texts = [f"name {i}" for i in range(1200)]
+        results: list[Any] = []
+
+        def write() -> None:
+            results.append(_stored(tmp_path).embedder(Embedder())(texts))
+
+        threads = [threading.Thread(target=write) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert results == [[_vector(t) for t in texts]] * 2
+        assert _rows(tmp_path) == len(texts)
+
+    def test_the_size_bound_drops_old_rows_and_keeps_current_ones(self, tmp_path: Path) -> None:
+        _stored(tmp_path).embedder(Embedder())(["old 1", "old 2", "kept"])
+        conn = sqlite3.connect(tmp_path / "name-embeddings.sqlite")
+        conn.execute("UPDATE name_vec SET used = 0")
+        conn.commit()
+        conn.close()
+        later = _stored(tmp_path, max_entries=2).embedder(Embedder())
+        later(["kept"])
+        later(["new 1", "new 2"])
+        # Over the bound only by rows this run used, so those all stay.
+        assert _rows(tmp_path) == 3
+        again = Embedder()
+        _stored(tmp_path).embedder(again)(["kept", "new 1", "new 2"])
+        assert not again.seen
+
+
+class TestSameResults:
+    """Cached and uncached runs decide alike and send the model the same request."""
+
+    CASES = [
+        ("MATCH: uid00000", "match uid00000"),
+        ("AMBIGUOUS: uid00000, uid00001", "ambiguous ['uid00000', 'uid00001']"),
+        ("NO_MATCH", "no_match"),
+    ]
+
+    @pytest.mark.parametrize(("reply", "expected"), CASES)
+    def test_decision_scores_and_requests(
+        self,
+        tmp_path: Path,
+        content_reader,
+        monkeypatch: pytest.MonkeyPatch,
+        reply: str,
+        expected: str,
+    ) -> None:
+        near = Embedder(same={"delta person": "alpha person"})
+        monkeypatch.setattr("athenaeum.entity_resolution.embed_texts", near)
+        wiki = _wiki(tmp_path)
+        cache_dir = tmp_path / "cache"
+        _stored(cache_dir).embedder(near)([n.casefold() for n in EXISTING])
+
+        def observe(cache: NameVectorCache | None) -> tuple[str, list[Any]]:
+            index = wiki_index(wiki, reader=content_reader)
+            index.name_vectors = cache
+            client = _client(reply)
+            outcome = _check(index, "Delta Person", client)
+            return outcome, client.messages.create.call_args_list
+
+        cached = observe(_stored(cache_dir))
+        fresh = observe(None)
+        assert cached[0] == fresh[0] == expected
+        assert cached[1] == fresh[1]
+        assert len(cached[1]) == 1
+
+    def test_resolver_scores_are_equal(self, tmp_path: Path) -> None:
+        pages = [SubjectPage(name=n, uid=n) for n in EXISTING]
+        stub = Embedder(same={"delta": "beta person"})
+        _stored(tmp_path).embedder(stub)([n.casefold() for n in EXISTING])
+        seen: list[list[float]] = []
+
+        def confirm(_cand: SubjectPage, top: Any) -> Any:
+            seen.append([score for _, score in top])
+            return object()
+
+        for embedder in (stub, _stored(tmp_path).embedder(stub)):
+            resolve_same_subject("Delta", pages, embedder=embedder, confirm=confirm)
+        assert seen[0] == pytest.approx(seen[1], abs=1e-12)
+        assert seen[0]
+
+
+def test_a_compile_run_keeps_name_vectors_for_the_next_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run stores the default embedder's vectors in the cache dir."""
+    stub = Embedder()
+    monkeypatch.setattr(search, "_EF", stub)
+    monkeypatch.setattr(search, "_EF_LOADED", True)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache_dir))
+
+    root = tmp_path / "knowledge"
+    _write_page(root / "wiki", "uid00000", "Alpha Person")
+    sessions = root / "raw" / "sessions"
+    sessions.mkdir(parents=True)
+    (sessions / ".gitkeep").write_text("")
+    for args in (
+        ["init", "-q", "-b", "test-branch"],
+        ["config", "user.email", "test@example.com"],
+        ["config", "user.name", "Test Runner"],
+        ["add", "-A"],
+        ["commit", "-q", "-m", "seed"],
+    ):
+        subprocess.run(["git", *args], cwd=root, check=True)
+
+    def fake_process_one(raw, index, *args: Any, **kwargs: Any) -> Any:
+        _check(index, "Delta Person", _client())
+        return SimpleNamespace(created=[], updated=[], escalated=[], skipped=[raw.ref])
+
+    monkeypatch.setattr("athenaeum.librarian.process_one", fake_process_one)
+
+    def compile_once(n: int) -> None:
+        (sessions / f"2024041{n}T120000Z-aabbccd{n}.md").write_text("A note.\n")
+        kstore = storage.open_facade(storage.load_config(root), root)
+        with storage.acting_as(RequestContext.system("cli")):
+            assert run(raw_store=kstore, wiki_store=kstore, store=kstore) == 0
+
+    compile_once(0)
+    assert stub.seen["alpha person"] == 1
+    compile_once(1)
+    assert stub.seen["alpha person"] == 1
+    assert (cache_dir / "name-embeddings.sqlite").exists()
