@@ -67,6 +67,7 @@ from athenaeum.models import (
 from athenaeum.owner_settings import owner_addresses, resolve_owner
 from athenaeum.pending_merges import (
     NAME_COLLISION_RATIONALE_PREFIX,
+    _same_file,
     _wiki_store_of,
     parse_pending_merges,
     resolve_merge,
@@ -677,7 +678,7 @@ def _fold_target_matches_canonical(
     wiki_dir = store.directory("wiki", location=location)
     try:
         target_path = wiki_dir / f"{slugify(canonical.path.stem)}.md"
-        return local.probe(target_path).resolved == local.probe(canonical.path).resolved
+        return _same_file(target_path, canonical.path)
     except (OSError, TypeError):
         return False
 
@@ -1188,6 +1189,10 @@ def resolve_name_collisions(
             # Never apply unattended a draft that leaves a field value out.
             and not draft.dropped
             and not edited
+            # Same backstop as the deterministic branch (athenaeum#1170):
+            # otherwise the approval derives a create and mints a duplicate
+            # page. The pair stays queued (athenaeum#4047).
+            and _fold_target_matches_canonical(store, canonical, location=location)
             and resolve_reversible_verdict_auto_apply_enabled(config)
         ):
             merge_id = _find_open_merge_id(merges_path, sources, canonical.path.stem)
