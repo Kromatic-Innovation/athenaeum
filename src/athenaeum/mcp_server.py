@@ -3957,6 +3957,9 @@ def _remember_session_dir(source: str | None, default_subdir: str) -> str:
     return default_subdir
 
 
+_TYPES_NOT_UTF8 = "wiki/_schema/types.md is not UTF-8 text; save it as UTF-8"
+
+
 def create_server(
     store: storage.StoreArg | None = None,
     wiki_store: storage.StoreArg | None = None,
@@ -4232,6 +4235,12 @@ def create_server(
         try:
             _declared_class_names = sorted(
                 declared_entity_classes(_wiki_store_arg, location=_wiki_location)
+            )
+        except UnicodeDecodeError:
+            _declared_class_names = []
+            log.warning(
+                "%s; the server starts without the declared entity classes",
+                _TYPES_NOT_UTF8,
             )
         except storage.AccessDenied:
             # Even the operator is refused the store (no read grant, or a broken
@@ -5059,6 +5068,11 @@ def create_server(
               actually implement today — exactly `["type"]`. Never advertises
               a field no filter implements.
         """
+        try:
+            declared_entity_classes(_wiki_store_arg, location=_wiki_location)
+            classes = _entity_classes()
+        except UnicodeDecodeError:
+            return {"error": _TYPES_NOT_UTF8, "queryable_fields": list(QUERYABLE_FIELDS)}
         return {
             "classes": [
                 {
@@ -5068,7 +5082,7 @@ def create_server(
                     "observed": c.observed,
                     "fields": list(c.fields),
                 }
-                for c in _entity_classes()
+                for c in classes
             ],
             "queryable_fields": list(QUERYABLE_FIELDS),
         }

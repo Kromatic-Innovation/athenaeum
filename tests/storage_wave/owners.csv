@@ -530,6 +530,7 @@ wb05-mcp-memory,tests/test_mcp_remote_mode_safety.py
 wb05-mcp-memory,tests/test_mcp_remote_profile.py
 wb05-mcp-memory,tests/test_mcp_server.py
 wb05-mcp-memory,tests/test_mcp_steered_recall.py
+wb05-mcp-memory,tests/test_mcp_types_not_utf8.py
 wb24-metrics,tests/test_measure_cli.py
 wb25-ops-host,tests/test_measure_contradiction_baseline.py
 wb22-subjects-owner,tests/test_measure_coordinate_coverage_cli.py

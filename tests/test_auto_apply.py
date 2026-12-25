@@ -31,6 +31,7 @@ from typing import Any
 import pytest
 
 import athenaeum.auto_apply
+import athenaeum.name_collisions
 from athenaeum import storage
 from athenaeum.auto_apply import AUTO_FOLD_EXECUTED_ACTION, enact_verdict_effect
 from athenaeum.comparator import (
@@ -43,7 +44,7 @@ from athenaeum.comparator import (
     page_from_path,
 )
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
-from athenaeum.name_collisions import _fold_target_matches_canonical
+from athenaeum.name_collisions import _fold_target_matches_canonical, resolve_name_collisions
 from athenaeum.provenance import read_merge_provenance
 from athenaeum.request_context import RequestContext
 from athenaeum.storage.runlock import RunLock
@@ -587,6 +588,10 @@ def test_the_fold_checks_compare_files_not_path_strings(tmp_path: Path) -> None:
     page = SimpleNamespace(path=other)
     assert real != other
     assert _fold_target_matches_canonical(store, SimpleNamespace(path=real)) is True
+    second = tmp_path / "Acme!.md"
+    second.hardlink_to(real)
+    assert _fold_target_matches_canonical(store, SimpleNamespace(path=second)) is True
+    second.unlink()
     other.unlink()
     other.write_text("x")
     assert page.path.exists()
@@ -638,3 +643,28 @@ def test_the_fold_check_looks_in_the_wiki_being_folded(
     )
 
     assert effect.details["auto_apply_blocked_reason"] == "reached-the-fold"
+
+
+def test_the_comparator_auto_apply_check_reads_the_wiki_it_is_given(
+    tmp_path: Path, store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    surface = tmp_path / "excluded"
+    surface.mkdir(exist_ok=True)
+    _write_page(surface / "a1.md", name="Acme", body="One body.\n")
+    _write_page(surface / "a2.md", name="Acme", body="Another body.\n")
+    asked: list[str | None] = []
+
+    def check(_store: Any, _canonical: Any, *, location: str | None = None) -> bool:
+        asked.append(location)
+        return False
+
+    monkeypatch.setattr(athenaeum.name_collisions, "_fold_target_matches_canonical", check)
+    monkeypatch.setattr(
+        athenaeum.name_collisions, "_content_comparator_confidence", lambda *a, **k: (1.0, [])
+    )
+
+    resolve_name_collisions(
+        store, location="excluded", config=_AUTO_APPLY_CONFIG, auto_merge=False, dry_run=False
+    )
+
+    assert len(asked) >= 1 and set(asked) == {"excluded"}
