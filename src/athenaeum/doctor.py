@@ -1413,8 +1413,26 @@ def check_page_relations(store: StorageFacade) -> CheckResult:
 
 def check_name_comparison(store: StorageFacade) -> CheckResult:
     """Files and pages the duplicate-name comparison has not reached (athenaeum#4190)."""
-    from athenaeum.stuck_ledger import load_stuck_ledger, load_uncompared_names
+    from athenaeum.stuck_ledger import (
+        STUCK_MANIFEST_NAME,
+        UNCOMPARED_NAMES_MANIFEST_NAME,
+        check_manifest,
+        load_stuck_ledger,
+        load_uncompared_names,
+    )
 
+    # The loaders read a refused or damaged file as an empty list, so look first:
+    # a refusal raises here, and a file that is there but no list is reported.
+    for name in (STUCK_MANIFEST_NAME, UNCOMPARED_NAMES_MANIFEST_NAME):
+        try:
+            check_manifest(store, name)
+        except ValueError:
+            return CheckResult(
+                "name_comparison",
+                "warn",
+                f"wiki/{name} cannot be read as a list, so what is still to be "
+                "compared is unknown",
+            )
     waiting = sum(1 for entry in load_stuck_ledger(store).values() if entry.get("model_waits"))
     uncompared = len(load_uncompared_names(store))
     if not waiting and not uncompared:
