@@ -26,6 +26,7 @@ from athenaeum.tiers import (
     parse_merge_ops_response,
     parse_tier3_merge,
     parse_tier3_merge_append,
+    tier4_escalate,
 )
 from tests.test_batch_mode import (
     _clean_env,
@@ -243,5 +244,7 @@ def test_an_unverified_item_keeps_the_whole_observation(
         observations=observations,
         existing_body="body",
     )
+    pending = tmp_path / "_pending_questions.md"
+    tier4_escalate([escalation], pending)
 
-    assert ("The last sentence." in escalation.conflicting_claims) is kept_whole
+    assert ("The last sentence." in pending.read_text(encoding="utf-8")) is kept_whole

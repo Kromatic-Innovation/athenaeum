@@ -4635,7 +4635,7 @@ def attach_contradiction_writeback_copy(
         rel = str(existing_path)
     escalation.compiled_page = rel
     observation = observations.strip()
-    # athenaeum#4227: an unverified item's observation was not merged and the
+    # athenaeum#4227: an unverified item's observation may not have been merged and the
     # raw file is consumed, so it is kept whole.
     if escalation.conflict_type != "principled_unverified":
         observation = observation[:MAX_CONFLICTING_CLAIMS_CHARS]
