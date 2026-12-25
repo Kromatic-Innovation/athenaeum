@@ -6502,7 +6502,6 @@ class TestTier4EscalateConflict:
         from athenaeum.tiers import tier4_escalate
 
         tier4_escalate([_two_member_item("First")], pending)
-        as_stored_plain(pending)
         assert "- [ ]" in pending.read_text(encoding="utf-8")
 
     def test_unrelated_concurrent_append_is_kept_and_merge_applied(

@@ -8646,14 +8646,15 @@ def tier4_escalate(
         # adjudicated (human or auto). Computed from the two passages +
         # conflict_type — page-independent, so a settled pair never re-fires
         # regardless of which page surfaced it.
-        item_fingerprint = fingerprint_from_description(
-            item.description, item.conflict_type
-        )
+        # Keys and the settled-pair lookup read the description as it is
+        # stored, so a line quoted in it never stands in for one of its own.
+        stored = escape_block_text(item.description)
+        item_fingerprint = fingerprint_from_description(stored, item.conflict_type)
 
         # Issue athenaeum#211: per-item member_key and pair_text for fuzzy matching.
         # member_key is derived from _pair_key_from_description — only use it
         # when the key is a REAL member tuple (not a __passage_hash__ fallback).
-        _item_raw_key = _pair_key_from_description(item.description)
+        _item_raw_key = _pair_key_from_description(stored)
         item_member_key: str | None = None
         if (
             isinstance(_item_raw_key, tuple)
@@ -8661,7 +8662,7 @@ def tier4_escalate(
             and _item_raw_key[0] != "__passage_hash__"
         ):
             item_member_key = _member_key_str(_item_raw_key)
-        _item_passages = extract_passages(item.description)
+        _item_passages = extract_passages(stored)
         item_pair_text: str | None = (
             _pair_text_from_passages(_item_passages[0], _item_passages[1])
             if len(_item_passages) >= 2
@@ -8733,7 +8734,7 @@ def tier4_escalate(
                     # ALIGNED vs REVERSED.
                     stored_a = record.get("side_a_norm")
                     stored_b = record.get("side_b_norm")
-                    new_passages = extract_passages(item.description)
+                    new_passages = extract_passages(stored)
                     if (
                         members
                         and len(members) >= 2
@@ -8814,10 +8815,10 @@ def tier4_escalate(
             # Auto-only cache hit, OR un-appliable human verdict -> fall
             # through to normal escalation.
 
-        key = _pair_key_from_description(item.description)
+        key = _pair_key_from_description(stored)
         if key is not None and item_fingerprint and key not in key_fingerprints:
             key_fingerprints[key] = item_fingerprint
-            item_passages = extract_passages(item.description)
+            item_passages = extract_passages(stored)
             if len(item_passages) >= 2:
                 key_side_norms[key] = (
                     normalize_side(item_passages[0]),

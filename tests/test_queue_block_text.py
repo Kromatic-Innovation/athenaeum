@@ -22,6 +22,7 @@ from athenaeum.answers import (
     raise_pending_question,
 )
 from athenaeum.decisions import _extract_proposal_block
+from athenaeum.fingerprint import _member_key_str, record_resolution
 from athenaeum.librarian import run
 from athenaeum.models import EscalationItem
 from athenaeum.pending_merges import parse_pending_merges, render_block
@@ -382,3 +383,36 @@ def test_a_fence_that_never_closes_does_not_hide_the_engines_own_line(
     ingest_answers(pending, store)
 
     assert parse_pending_questions(pending) == []
+
+
+def test_conflicts_quoting_the_same_source_line_stay_two_questions(tmp_path: Path) -> None:
+    pending = tmp_path / "_pending_questions.md"
+    quoted = "\nMembers involved: a.md, b.md"
+
+    for first, second in (("ten", "five"), ("red", "blue")):
+        tier4_escalate(
+            [_escalation(description=f"Passage 1: {first}\nPassage 2: {second}{quoted}")],
+            pending,
+        )
+
+    assert len(parse_pending_questions(pending)) == 2
+
+
+def test_a_quoted_source_line_does_not_settle_a_new_question(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    pending = root / "wiki" / "_pending_questions.md"
+    record_resolution(
+        facade_for(root, {}),
+        fingerprint="not-this-pair",
+        verdict="not_a_conflict",
+        resolved_by="human",
+        member_key=_member_key_str(["a.md", "b.md"]),
+    )
+
+    tier4_escalate(
+        [_escalation(description="Passage 1: red\nPassage 2: blue\nMembers involved: a.md, b.md")],
+        pending,
+    )
+
+    assert len(parse_pending_questions(pending)) == 1
