@@ -38,6 +38,8 @@ from athenaeum.librarian import (
     EXIT_GRACEFUL_PARTIAL,
     EXIT_LIBRARIAN_REFUSAL,
     _clear_model_waits,
+    _model_waits,
+    _record_model_wait,
     _record_stuck_failure,
     _release_name_check_holds,
     _zero_yield_tripped,
@@ -1390,3 +1392,30 @@ def test_an_uncompared_page_is_queued_beside_its_near_name_once(tmp_path: Path) 
     (pending,) = parse_pending_merges(wiki / "_pending_merges.md")
     assert sorted(Path(s).name for s in pending.sources) == ["new00001.md", "uid00000.md"]
     assert not pending.resolved
+
+
+def test_a_file_the_run_did_not_reach_is_not_counted_as_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, _raws = _model_down(tmp_path, monkeypatch, clock, warm=False, files=2)
+
+    _compile(root, max_files=1)
+
+    assert [e["model_waits"] for e in _stuck_entries(root)] == [1]
+
+
+def test_changed_content_starts_a_new_wait(tmp_path: Path) -> None:
+    path = tmp_path / "a.md"
+    path.write_text("first")
+    raw = SimpleNamespace(ref="a.md", path=path, content="first")
+    ledger: dict[str, dict[str, Any]] = {}
+    for _run in range(3):
+        _record_model_wait(ledger, raw)
+    assert _model_waits(ledger, raw) == 3
+
+    path.write_text("second")
+    changed = SimpleNamespace(ref="a.md", path=path, content="second")
+
+    assert _model_waits(ledger, changed) == 0
+    _record_model_wait(ledger, changed)
+    assert _model_waits(ledger, changed) == 1
