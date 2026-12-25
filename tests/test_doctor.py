@@ -230,6 +230,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "schedule",
         "interval_schedule",
         "service_unit_flags",
+        "access_operator",
         "page_relations",
         "merge_rejected_with_targets",
         "page_dedup",

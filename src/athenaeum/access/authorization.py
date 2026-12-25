@@ -60,6 +60,7 @@ import hashlib
 import logging
 import re
 import threading
+import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -69,7 +70,7 @@ from typing import Any
 
 from athenaeum.access import admin
 from athenaeum.access.audit import AuditUnwritable, log_decision
-from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, decide
+from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, decide, names_operator
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.principals import PrincipalRegistry, PrincipalsError
 from athenaeum.access.source import stamper
@@ -80,6 +81,7 @@ from athenaeum.storage import (
     DefaultAuthorizer,
     StorageAdapter,
     available_adapters,
+    local,
     using_authorizer,
     using_stamper,
 )
@@ -119,10 +121,37 @@ def _report_unlogged() -> None:
 
 atexit.register(_report_unlogged)
 
+#: How long a registry a server read at start-up is trusted before the file is
+#: looked at again, in seconds. An identity removed from the file, or revoked in
+#: it, stops resolving within this time, without a restart.
+REGISTRY_RECHECK_SECONDS = 5.0
+
+
+@dataclass
+class _Preloaded:
+    """A registry a server read while it started, and how to read it again."""
+
+    registry: PrincipalRegistry | None
+    #: ``(mtime_ns, size, inode)`` of the file when it was read; ``None`` when absent.
+    stamp: tuple[int | None, int | None, int | None] | None
+    checked: float
+    #: Runs a function as the operator; given by the entry point that preloaded.
+    as_operator: Callable[[Callable[[], None]], None] | None
+
+
 #: Registries a server read while it started, by principals file path
 #: (:meth:`AccessAuthorizer.preload_principals`).
-_PRELOADED: dict[str, PrincipalRegistry | None] = {}
+_PRELOADED: dict[str, _Preloaded] = {}
 _PRELOADED_LOCK = threading.Lock()
+
+
+def _file_stamp(path: Path) -> tuple[int | None, int | None, int | None] | None:
+    """What identifies the file's current content without reading it; ``None`` when absent."""
+    try:
+        found = local.probe(path)
+    except (OSError, local.LocalRefusal):
+        return None
+    return (found.mtime_ns, found.size, found.ino) if found.exists else None
 
 #: ``(caller, location) -> bool``: the per-caller vault read predicate, as storage takes it.
 VaultReadCheck = Callable[[RequestContext, str], bool]
@@ -281,7 +310,8 @@ class AccessAuthorizer:
                 policy = exc
         self.policy: Policy | PolicyError = policy
         self._principals = principals
-        self._principals_loaded = principals is not None
+        self._principals_given = principals is not None
+        self._principals_loaded = False
 
     # -- the caller ----------------------------------------------------------
 
@@ -290,27 +320,81 @@ class AccessAuthorizer:
         """True when there is no ``access:`` block: today's checks are the whole answer."""
         return isinstance(self.policy, Policy) and self.policy.is_single_owner
 
+    def _principals_path(self) -> Path:
+        from athenaeum.config import resolve_principals_path
+
+        # The authorizer is built while its store is opened, so it holds the
+        # knowledge-root folder, not a store (athenaeum#3919).
+        return resolve_principals_path(self._root.expanduser(), self._config)
+
     def _registry(self) -> PrincipalRegistry | None:
+        if self._principals_given:
+            return self._principals
+        path = self._principals_path()
+        with _PRELOADED_LOCK:
+            shared = _PRELOADED.get(str(path))
+        if shared is not None:
+            return self._current(path, shared)
         if not self._principals_loaded:
             self._principals_loaded = True
             from athenaeum.access.principals import load_principals
-            from athenaeum.config import resolve_principals_path
 
-            # The authorizer is built while its store is opened, so it holds the
-            # knowledge-root folder, not a store (athenaeum#3919).
-            path = resolve_principals_path(self._root.expanduser(), self._config)
-            with _PRELOADED_LOCK:
-                preloaded = str(path) in _PRELOADED
-                if preloaded:
-                    self._principals = _PRELOADED[str(path)]
-            if not preloaded:
-                try:
-                    self._principals = load_principals(path)
-                except (PrincipalsError, OSError):
-                    self._principals = None
+            try:
+                self._principals = load_principals(path)
+            except (PrincipalsError, OSError):
+                self._principals = None
         return self._principals
 
-    def preload_principals(self) -> None:
+    def _current(self, path: Path, shared: _Preloaded) -> PrincipalRegistry | None:
+        """The preloaded registry, read again when its file has changed.
+
+        The file is looked at (never read) at most once every
+        :data:`REGISTRY_RECHECK_SECONDS`. When it changed it is read again as
+        the operator. A file that is gone, or no longer valid, resolves nobody
+        from then on, and a warning says so.
+        """
+        now = time.monotonic()
+        with _PRELOADED_LOCK:
+            due = now - shared.checked >= REGISTRY_RECHECK_SECONDS
+            if due:
+                shared.checked = now
+        if due and _file_stamp(path) != shared.stamp:
+            if shared.as_operator is None:
+                self._reload(path, shared.as_operator)
+            else:
+                shared.as_operator(lambda: self._reload(path, shared.as_operator))
+            with _PRELOADED_LOCK:
+                shared = _PRELOADED.get(str(path), shared)
+        return shared.registry
+
+    def _reload(
+        self, path: Path, as_operator: Callable[[Callable[[], None]], None] | None
+    ) -> None:
+        from athenaeum.access.principals import load_principals
+
+        stamp = _file_stamp(path)
+        registry: PrincipalRegistry | None
+        problem: str | None = None
+        try:
+            registry = load_principals(path) if stamp is not None else None
+            if stamp is None:
+                problem = "the file is gone"
+        except (PrincipalsError, OSError) as exc:
+            registry, problem = None, str(exc)
+        with _PRELOADED_LOCK:
+            previous = _PRELOADED.get(str(path))
+            _PRELOADED[str(path)] = _Preloaded(registry, stamp, time.monotonic(), as_operator)
+        if problem is not None and previous is not None and previous.registry is not None:
+            _LOGGER.warning(
+                "the principals registry %s can no longer be read (%s): no caller "
+                "resolves to a person or service until it is fixed",
+                path,
+                problem,
+            )
+
+    def preload_principals(
+        self, as_operator: Callable[[Callable[[], None]], None] | None = None
+    ) -> None:
         """Read the principals registry now, for every authorizer of this root in the process.
 
         The registry is the engine's own file, read to find out who is calling.
@@ -318,26 +402,36 @@ class AccessAuthorizer:
         refused for every caller ``anyone`` does not already let read the store:
         nobody a ``person:`` or ``service:`` grant names would ever resolve. A
         server calls this once while it starts, running as the operator, so a
-        request never has to read the file. Nothing in it is returned to a
-        caller. A registry that cannot be read resolves nobody (fail closed).
-        """
-        from athenaeum.access.principals import load_principals
-        from athenaeum.config import resolve_principals_path
+        request never has to read the file. The identities in it are never
+        returned to a caller. A registry that cannot be read resolves nobody
+        (fail closed).
 
-        path = resolve_principals_path(self._root.expanduser(), self._config)
-        try:
-            registry: PrincipalRegistry | None = load_principals(path)
-        except (PrincipalsError, OSError):
-            registry = None
-        with _PRELOADED_LOCK:
-            _PRELOADED[str(path)] = registry
-        self._principals, self._principals_loaded = registry, True
+        The file is looked at again every :data:`REGISTRY_RECHECK_SECONDS` and
+        read again when it changed, so removing or revoking an identity takes
+        effect within that time. *as_operator* runs that later read as the
+        operator: the entry point passes it, because only an entry point may
+        start work as a system caller.
+        """
+        self._reload(self._principals_path(), as_operator)
 
     def _operator_id(self) -> str:
         policy = self.policy
         if isinstance(policy, Policy) and policy.operator:
             return policy.operator
         return OWNER_ID
+
+    def _is_operator(self, principal_id: str | None) -> bool:
+        """Whether a caller resolved to *principal_id* is the policy's ``operator``.
+
+        ``operator: me`` and ``operator: person:me`` name the same registry
+        principal (:func:`athenaeum.access.decision.names_operator`). With no
+        ``operator:`` in the policy nobody the registry lists is the owner: the
+        owner is then the local account only, whatever a registry id spells.
+        """
+        policy = self.policy
+        if not isinstance(policy, Policy) or not policy.operator:
+            return False
+        return names_operator(principal_id, policy.operator)
 
     def _lookup(self, key: tuple[str, ...] | None) -> tuple[str | None, str | None]:
         """``(principal id, kind)`` *key* resolves to in the registry, or ``(None, None)``."""
@@ -416,7 +510,7 @@ class AccessAuthorizer:
                 person_owner = True
             else:
                 person_id, _ = self._lookup(person_key)
-                person_owner = person_id is not None and person_id == self._operator_id()
+                person_owner = self._is_operator(person_id)
             own_id, _ = self._lookup(caller.identity_key)
             agent_id = own_id or "agent:" + "/".join(caller.identity_key or ("unknown",))
             # Known exactly when its person is: an unlisted client is that
@@ -444,7 +538,7 @@ class AccessAuthorizer:
             kind=resolved_kind,
             known=True,
             active=True,
-            is_owner=principal_id == self._operator_id(),
+            is_owner=self._is_operator(principal_id),
             **common,
         )
         return _Resolved(ctx, resolved_kind, principal_id)

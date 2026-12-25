@@ -70,7 +70,7 @@ PRINCIPALS: dict[str, Any] = {
 }
 
 
-def config_with(grants: list[dict[str, Any]] | None) -> dict[str, Any]:
+def config_with(grants: list[dict[str, Any]] | None, operator: str | None = None) -> dict[str, Any]:
     """A store config; *grants* ``None`` is an install with no ``access:`` block."""
     config: dict[str, Any] = {"storage": {"history": "none"}, "search_backend": "keyword"}
     if grants is not None:
@@ -80,6 +80,8 @@ def config_with(grants: list[dict[str, Any]] | None) -> dict[str, Any]:
             "stores": {"main": {"location": MAIN}},
             "grants": json.loads(json.dumps(grants)),
         }
+        if operator is not None:
+            config["access"]["operator"] = operator
     return config
 
 
@@ -88,7 +90,7 @@ def make_knowledge(tmp_path: Path, principals: dict[str, Any] | None = PRINCIPAL
     (knowledge / "wiki").mkdir(parents=True)
     (knowledge / "raw").mkdir()
     (knowledge / "wiki" / "open-widget.md").write_text(
-        "---\nname: Open Widget\ntype: reference\naccess: open\n"
+        "---\nname: Open Widget\nuid: openwidget1\ntype: reference\naccess: open\n"
         "description: A widget anybody may read\n---\n\nThe open widget record.\n",
         encoding="utf-8",
     )
@@ -108,12 +110,13 @@ class World:
         grants: list[dict[str, Any]] | None = GRANTS,
         http: bool = True,
         principals: dict[str, Any] | None = PRINCIPALS,
+        operator: str | None = None,
     ) -> None:
         from athenaeum.mcp_server import create_server
 
         local._reset_store_locations()
         self.issuer = issuer
-        self.config = config_with(grants)
+        self.config = config_with(grants, operator)
         self.knowledge = make_knowledge(tmp_path, principals)
         self.cache = tmp_path / "cache"
         kwargs: dict[str, Any] = {}
@@ -314,7 +317,7 @@ def test_the_refusal_names_the_log_when_the_log_is_why() -> None:
 
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
 CALLERS = ("owner", "person", "service", "unmapped", "anonymous")
-OPS = ("read-main", "read-vault", "write", "remember", "compile")
+OPS = ("read-main", "read-vault", "write", "remember", "compile", "new-page")
 
 
 def _matrix_config(policy: bool) -> dict[str, Any]:
@@ -356,7 +359,7 @@ def matrix(tmp_path: Path, *, policy: bool, broken_log: bool = False) -> dict[st
 
     The store is opened as a server opens it, and the registry is the documented
     YAML file with bare ids. ``write`` changes a raw item that exists, ``remember``
-    creates a new one, ``compile`` puts a page.
+    creates a new one, ``compile`` puts a page, ``new-page`` creates one.
     """
     from athenaeum.access import authorization
     from athenaeum.access.audit import AuditUnwritable
@@ -388,6 +391,8 @@ def matrix(tmp_path: Path, *, policy: bool, broken_log: bool = False) -> dict[st
         "write": lambda n: store.raw.put("s/seed.md", b"changed"),
         "remember": lambda n: store.raw.put(f"s/new-{n}.md", b"new", expect=None),
         "compile": lambda n: store.pages.put(f"c-{n}.md", b"---\nname: C\n---\n\nbody\n"),
+        # A put that must create its object, like new intake, but a page: never ``write``.
+        "new-page": lambda n: store.pages.put(f"n-{n}.md", b"---\nname: N\n---\n", expect=None),
     }
     cells: dict[str, str] = {}
     if broken_log:
@@ -417,7 +422,10 @@ def _table(allowed: dict[str, tuple[str, ...]]) -> dict[str, str]:
 #: An install with no ``access:`` block, on the base branch and now. Measured on
 #: the base branch with this same function.
 NO_POLICY = _table(
-    {"owner": OPS, **{who: ("read-main", "write", "remember", "compile") for who in CALLERS[1:]}}
+    {
+        "owner": OPS,
+        **{who: ("read-main", "write", "remember", "compile", "new-page") for who in CALLERS[1:]},
+    }
 )
 
 #: Under the policy of :func:`_matrix_config`, on the base branch.
@@ -659,3 +667,387 @@ def test_a_registry_person_whose_id_is_owner_is_not_the_installs_owner_over_http
     assert resolved is not None and resolved.ctx.person_id == "person:owner"
     assert not resolved.ctx.person_is_owner
     assert not authz.check(caller, "read", MAIN).allowed
+
+
+# -- who the operator is ---------------------------------------------------------------
+
+_IDENT = [{"iss": ISSUER, "sub": ALLOWED_SUBJECT}]
+_ME = {"version": 2, "people": [{"id": "me", "identities": _IDENT}]}
+_NAMED_OWNER = {"version": 2, "people": [{"id": "owner", "identities": _IDENT}]}
+_BOT_ONLY = {
+    "version": 2,
+    "people": [{"id": "x"}],
+    "services": [{"id": "bot", "owner": "x", "identities": _IDENT}],
+}
+OWNER_ONLY: list[dict[str, Any]] = [
+    {"to": "owner", "rights": ALL_RIGHTS, "on": "main"},
+    {"to": "operator", "rights": ["read"], "on": "main"},
+]
+
+
+def _preloaded_authorizer(tmp_path: Path, config: dict[str, Any], principals: Any) -> Any:
+    def as_operator(work: Any) -> None:
+        with acting_as(access.context.cli()):
+            work()
+
+    knowledge = make_knowledge(tmp_path, principals)
+    authz = access.authorizer(config, knowledge, cache_dir=tmp_path / "cache")
+    with acting_as(access.context.cli()):
+        authz.preload_principals(as_operator)
+    return authz
+
+
+@pytest.mark.parametrize(
+    ("operator", "principals", "person", "owner"),
+    [
+        # No operator named: nobody the registry lists is the owner, whatever its id.
+        (None, _NAMED_OWNER, "person:owner", False),
+        # The bare spelling and the grant spelling name the same registry person.
+        ("me", _ME, "person:me", True),
+        ("person:me", _ME, "person:me", True),
+        # A service can be the operator, spelled either way.
+        ("service:bot", _BOT_ONLY, "service:bot", True),
+        ("bot", _BOT_ONLY, "service:bot", True),
+        # An operator that names somebody else.
+        ("person:someone-else", _ME, "person:me", False),
+    ],
+)  # fmt: skip
+def test_operator_spellings_name_the_same_registry_principal(
+    tmp_path: Path, operator: str | None, principals: dict[str, Any], person: str, owner: bool
+) -> None:
+    authz = _preloaded_authorizer(tmp_path, config_with(OWNER_ONLY, operator), principals)
+    caller = access.context.http((ISSUER, ALLOWED_SUBJECT), "client")
+    resolved = authz.resolve_caller(caller)
+    assert resolved is not None and resolved.ctx.person_id == person
+    assert resolved.ctx.person_is_owner is owner
+    decision = authz.check(caller, "read", MAIN)
+    assert decision.allowed is owner
+    assert authz.check(caller, "put", MAIN).allowed is owner
+
+
+def test_the_operator_grantee_matches_either_spelling(tmp_path: Path) -> None:
+    grants = [{"to": "operator", "rights": ["read"], "on": "main"}]
+    for i, operator in enumerate(("me", "person:me")):
+        authz = _preloaded_authorizer(tmp_path / str(i), config_with(grants, operator), _ME)
+        caller = access.context.http((ISSUER, ALLOWED_SUBJECT), "client")
+        assert authz.check(caller, "read", MAIN).allowed
+        assert not authz.check(caller, "put", MAIN).allowed
+
+
+def test_a_bare_operator_still_matches_the_local_operator_grants(tmp_path: Path) -> None:
+    """``operator: me`` on the command line: the principal is ``me``, as it always was."""
+    grants = [{"to": "operator", "rights": ["read"], "on": "main"}]
+    authz = _preloaded_authorizer(tmp_path, config_with(grants, "me"), _ME)
+    assert authz.check(access.context.cli(), "read", MAIN).allowed
+
+
+def _unwritable(**_fields: Any) -> Any:
+    from athenaeum.access.audit import AuditUnwritable
+
+    raise AuditUnwritable("the access decision log is unwritable: test")
+
+
+def test_the_owner_over_http_is_refused_when_the_log_is_unwritable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.access import authorization
+
+    authz = _preloaded_authorizer(tmp_path, config_with(OWNER_ONLY, "person:me"), _ME)
+    caller = access.context.http((ISSUER, ALLOWED_SUBJECT), "client")
+    assert authz.check(caller, "read", MAIN).allowed
+    monkeypatch.setattr(authorization, "log_decision", _unwritable)
+    for decision in (
+        authz.check(caller, "read", MAIN),
+        authz.check(caller, "put", MAIN),
+        authz.check_intake(caller, MAIN),
+    ):
+        assert not decision.allowed and decision.reason == "audit-unwritable"
+
+
+def _ctx(**fields: Any) -> Any:
+    from athenaeum.access.authorization import _Resolved
+    from athenaeum.access.decision import AccessContext
+    from athenaeum.access.vocab import PrincipalKind
+
+    base: dict[str, Any] = {
+        "policy": None,
+        "principal_id": "owner",
+        "kind": PrincipalKind.PERSON,
+        "known": True,
+        "active": True,
+        "is_owner": True,
+    }
+    base.update(fields)
+    ctx = AccessContext(**base)
+    return _Resolved(ctx, ctx.kind, ctx.principal_id)
+
+
+def test_who_counts_as_the_local_owner() -> None:
+    from athenaeum.access.authorization import _local_owner
+    from athenaeum.access.vocab import Channel, PrincipalKind
+
+    agent = {"kind": PrincipalKind.AGENT, "is_owner": False, "channel": Channel.STDIO}
+    assert _local_owner(_ctx(channel=Channel.CLI))
+    assert _local_owner(_ctx(channel=Channel.SCHEDULED))
+    assert _local_owner(_ctx(**agent, person_id="owner", person_is_owner=True))
+    assert not _local_owner(None)
+    # The owner over HTTP is not local.
+    assert not _local_owner(_ctx(channel=Channel.HTTP))
+    assert not _local_owner(
+        _ctx(**{**agent, "channel": Channel.HTTP}, person_id="owner", person_is_owner=True)
+    )
+    # A local agent whose person is not the owner, or is unknown or inactive.
+    assert not _local_owner(_ctx(**agent, person_id="person:x", person_is_owner=False))
+    assert not _local_owner(
+        _ctx(**agent, person_id="owner", person_is_owner=True, person_known=False)
+    )
+    assert not _local_owner(
+        _ctx(**agent, person_id="owner", person_is_owner=True, person_active=False)
+    )
+    # A local caller who is not the owner, or is not known or not active.
+    assert not _local_owner(_ctx(channel=Channel.CLI, is_owner=False))
+    assert not _local_owner(_ctx(channel=Channel.CLI, known=False))
+    assert not _local_owner(_ctx(channel=Channel.CLI, active=False))
+
+
+def test_doctor_says_who_the_operator_is(tmp_path: Path) -> None:
+    from athenaeum import doctor, storage
+
+    def row(operator: str | None, principals: Any, sub: str) -> Any:
+        knowledge = make_knowledge(tmp_path / sub, principals)
+        config = config_with(OWNER_ONLY, operator)
+        with acting_as(access.context.cli()):
+            return doctor.check_access_operator(storage.as_store(knowledge), config)
+
+    named = row("me", _ME, "a")
+    assert named.name == "access_operator" and named.status == "ok"
+    assert "person:me" in named.detail and "over HTTP" in named.detail
+    assert "1 linked identity" in named.detail and ALLOWED_SUBJECT not in named.detail
+    assert "local account only" in row(None, _ME, "b").detail
+    missing = row("person:nobody", _ME, "c")
+    assert missing.status == "warn" and "names no person or service" in missing.detail
+    with acting_as(access.context.cli()):
+        none = doctor.check_access_operator(
+            storage.as_store(make_knowledge(tmp_path / "d", None)), config_with(None)
+        )
+    assert none.status == "ok" and "no access: policy" in none.detail
+
+
+# -- the start-up block ends ------------------------------------------------------------
+
+
+def test_building_a_server_leaves_the_ambient_caller_as_it_was(tmp_path: Path) -> None:
+    from athenaeum.mcp_server import create_server
+    from athenaeum.request_context import current_caller
+
+    config = config_with(GRANTS)
+    knowledge = make_knowledge(tmp_path)
+    with acting_as(access.context.serve()), access.authorizing():
+        create_server(facade_for(knowledge, config), cache_dir=tmp_path / "cache", config=config)
+        after = current_caller()
+    assert after is not None and after.system_name == "serve" and after.kind == "anonymous"
+
+
+# -- removing or revoking an identity takes effect without a restart --------------------
+
+
+def _alice() -> Any:
+    return access.context.http((ISSUER, ALLOWED_SUBJECT), "client")
+
+
+def _write_principals(tmp_path: Path, principals: dict[str, Any]) -> None:
+    (tmp_path / "knowledge" / "principals.yaml").write_text(
+        yaml.safe_dump(principals), encoding="utf-8"
+    )
+
+
+def test_a_removed_identity_stops_resolving_once_the_file_is_looked_at_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.access import authorization
+
+    config = config_with(GRANTS)
+    authz = _preloaded_authorizer(tmp_path, config, PRINCIPALS)
+    assert authz.check(_alice(), "read", MAIN).allowed
+    removed = json.loads(json.dumps(PRINCIPALS))
+    removed["people"][0]["identities"] = []
+    _write_principals(tmp_path, removed)
+    # Inside the window the file is not looked at: the bound is the window.
+    assert authz.check(_alice(), "read", MAIN).allowed
+    monkeypatch.setattr(authorization, "REGISTRY_RECHECK_SECONDS", 0.0)
+    assert not authz.check(_alice(), "read", MAIN).allowed
+    # Every authorizer of the root, old or new, sees the same registry.
+    fresh = access.authorizer(config, tmp_path / "knowledge", cache_dir=tmp_path / "cache")
+    assert not fresh.check(_alice(), "read", MAIN).allowed
+    assert not fresh.check_intake(_alice(), MAIN).allowed
+
+
+def test_the_recheck_window_is_a_few_seconds() -> None:
+    from athenaeum.access import authorization
+
+    assert 0 < authorization.REGISTRY_RECHECK_SECONDS <= 10
+
+
+@pytest.mark.parametrize("damage", ["deleted", "malformed"])
+def test_a_registry_that_is_gone_or_broken_resolves_nobody_and_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, damage: str
+) -> None:
+    from athenaeum.access import authorization
+
+    authz = _preloaded_authorizer(tmp_path, config_with(GRANTS), PRINCIPALS)
+    assert authz.check(_alice(), "read", MAIN).allowed
+    path = tmp_path / "knowledge" / "principals.yaml"
+    if damage == "deleted":
+        path.unlink()
+    else:
+        path.write_text("version: 2\npeople: [not, a, mapping\n", encoding="utf-8")
+    monkeypatch.setattr(authorization, "REGISTRY_RECHECK_SECONDS", 0.0)
+    with caplog.at_level("WARNING", logger=authorization.__name__):
+        assert not authz.check(_alice(), "read", MAIN).allowed
+    assert "can no longer be read" in caplog.text
+    # Putting a good file back resolves the caller again.
+    _write_principals(tmp_path, PRINCIPALS)
+    assert authz.check(_alice(), "read", MAIN).allowed
+
+
+@pytest.mark.parametrize(
+    ("field", "when", "resolves"),
+    [
+        ("revoked_at", "2020-01-01T00:00:00Z", False),
+        ("revoked_at", "2999-01-01T00:00:00Z", True),
+        ("valid_from", "2999-01-01T00:00:00Z", False),
+        ("valid_from", "2020-01-01T00:00:00Z", True),
+    ],
+)
+def test_an_identity_link_is_honoured_only_inside_its_dates(
+    tmp_path: Path, field: str, when: str, resolves: bool
+) -> None:
+    principals = json.loads(json.dumps(PRINCIPALS))
+    principals["people"][0]["identities"][0][field] = when
+    authz = _preloaded_authorizer(tmp_path, config_with(GRANTS), principals)
+    assert authz.check(_alice(), "read", MAIN).allowed is resolves
+
+
+# -- a remote caller is told one thing, by every tool -----------------------------------
+
+NOT_PERMITTED = "athenaeum: not-permitted"
+
+
+def test_every_tool_gives_a_remote_caller_without_the_right_the_same_answer(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    from athenaeum.access.exposure import TOOL_RIGHTS
+    from athenaeum.remote_policy import ACT_TOOLS
+
+    world = World(tmp_path, issuer)
+    refused = 0
+    for sub, holds_read in ((STRANGER_SUBJECT, False), (ALLOWED_SUBJECT, True)):
+        for name, right in sorted(TOOL_RIGHTS.items()):
+            if holds_read and right.value == "read":
+                continue  # the mapped reader may call it
+            error, text = world.call(sub, name)
+            assert error, (sub, name, text)
+            for leak in (str(tmp_path), MAIN, "unknown-principal", "no-grant", "refused on"):
+                assert leak not in text, (sub, name, text)
+            if name in ACT_TOOLS and "not-permitted" not in text:
+                continue  # an act is not served over HTTP at all
+            assert text == NOT_PERMITTED, (sub, name, text)
+            refused += 1
+    assert refused >= len(TOOL_RIGHTS) - len(ACT_TOOLS)
+
+
+def test_a_refusal_inside_a_tool_is_the_same_answer(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    """The reader is listed ``recall`` but a write inside any tool is refused the same way."""
+    world = World(tmp_path, issuer)
+
+    @world.server.tool
+    def probe_write() -> str:
+        """Write a page as the caller."""
+        world.store.pages.put("x.md", b"x")
+        return "written"
+
+    error, text = world.call(ALLOWED_SUBJECT, "probe_write")
+    assert error and text == NOT_PERMITTED
+
+
+def test_a_remote_caller_is_not_told_where_a_page_is_on_the_server(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    world = World(tmp_path, issuer)
+    error, text = world.call(
+        ALLOWED_SUBJECT, "read_entity", uid="openwidget1", entity_class="reference"
+    )
+    assert not error, text
+    payload = json.loads(text)
+    assert payload["page_path"] == "wiki/open-widget.md"
+    assert str(tmp_path) not in text
+
+
+def test_a_local_caller_still_gets_the_page_path(tmp_path: Path) -> None:
+    world = World(tmp_path, None, http=False)
+    error, text = world.call_local("read_entity", uid="openwidget1", entity_class="reference")
+    assert not error and json.loads(text)["page_path"].startswith(str(world.knowledge))
+
+
+# -- write does not let a remote caller declare authority -------------------------------
+
+
+def _remembered(world: World) -> dict[str, Any]:
+    from athenaeum.models import parse_frontmatter
+
+    files = [p for p in (world.knowledge / "raw").rglob("*.md") if p.is_file()]
+    assert len(files) == 1, files
+    meta, _body = parse_frontmatter(files[0].read_text(encoding="utf-8"))
+    return meta
+
+
+@pytest.mark.parametrize(
+    "declared",
+    ["linkedin:someone", "api:vendor:2026-01-01", "user:owner", {"_source": "witnessed:owner"}],
+)
+def test_a_write_only_remote_callers_declared_source_ranks_as_any_remote_note(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any, declared: Any
+) -> None:
+    from athenaeum.access.effective_token import effective_source_token
+
+    world = World(tmp_path, issuer)
+    error, text = world.call(SERVICE_SUBJECT, "remember", content="a fact", sources=declared)
+    assert not error and "unverified remote note" in text, text
+    meta = _remembered(world)
+    assert effective_source_token(meta, world.config) == "remote"
+    # What was declared is kept, as a declaration.
+    assert json.dumps(declared, sort_keys=True) in meta["source"]["notes"]
+    assert "field_sources" not in meta
+
+
+def test_a_write_only_remote_caller_cannot_exempt_a_note_from_capture_rules(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    world = World(tmp_path, issuer)
+    content = (
+        "---\nexplicit_remember: true\nsource_type: user-stated\n"
+        "field_sources: {name: 'user:owner'}\nasserter: {iss: x, sub: y}\n---\n\na fact\n"
+    )
+    error, text = world.call(SERVICE_SUBJECT, "remember", content=content, explicit_request=True)
+    assert not error and "explicit_request" in text, text
+    meta = _remembered(world)
+    for key in ("explicit_remember", "source_type", "field_sources", "asserter"):
+        assert key not in meta, (key, meta)
+
+
+def test_a_remote_caller_who_holds_compile_declares_as_before(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    world = World(tmp_path, issuer, grants=OWNER_ONLY, principals=_ME, operator="person:me")
+    error, text = world.call(
+        ALLOWED_SUBJECT,
+        "remember",
+        content="a fact",
+        sources="api:vendor:2026-01-01",
+        explicit_request=True,
+    )
+    assert not error and "unverified remote note" not in text, text
+    meta = _remembered(world)
+    assert meta["source"] == "api:vendor:2026-01-01" and meta["explicit_remember"] is True
