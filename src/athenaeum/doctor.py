@@ -1358,11 +1358,12 @@ def check_schedule_state(
     """Whether a recurring ``athenaeum run`` schedule is installed, and
     which platform's generator applies (issue athenaeum#2304 AC4).
 
-    Always ``"ok"`` -- reports BOTH the scheduled and the unscheduled state
-    (an unscheduled install is a normal, common state, not a broken one;
-    real-host verification that an installed schedule actually FIRES is
-    athenaeum#2366, out of scope here). ``"skip"`` only for a platform with
-    no generator (Windows). Delegates entirely to
+    ``"ok"`` for both the scheduled and the unscheduled state (an unscheduled
+    install is a normal, common state, not a broken one; real-host verification
+    that an installed schedule actually FIRES is athenaeum#2366, out of scope
+    here). ``"warn"`` when the state is unknown because the crontab cannot be
+    read (athenaeum#4200). ``"skip"`` only for a platform with no generator
+    (Windows). Delegates entirely to
     :func:`athenaeum.schedule.status`, which is itself read-only.
     ``platform_override`` mirrors that function's own injection, for tests.
     """
@@ -1371,6 +1372,8 @@ def check_schedule_state(
     result = schedule.status(home=home, platform_override=platform_override)
     if result.platform is None:
         return CheckResult(name="schedule", status="skip", detail=result.detail)
+    if result.scheduled is None:
+        return CheckResult(name="schedule", status="warn", detail=result.detail)
     if result.scheduled:
         return CheckResult(name="schedule", status="ok", detail=f"scheduled: {result.detail}")
     return CheckResult(
@@ -2455,6 +2458,19 @@ def check_access_ledgers(cache_dir: Path, config: dict[str, Any] | None) -> Chec
     size = f"{bounds.max_bytes} bytes" if bounds.max_bytes else "no size bound"
     age = f"{bounds.max_age_days:g} days" if bounds.max_age_days else "no age bound"
     own = resolve_access_own_reads(config)
+    if own == "counts":
+        # a store that writes ``audit_reads: true`` keeps a row per read
+        from athenaeum.access import PolicyError, load_policy
+
+        try:
+            stores = load_policy(config).stores
+        except PolicyError:  # a broken policy refuses every read; nothing to add
+            stores = {}
+        rows = sorted(
+            name for name, block in stores.items() if block.get("audit_reads") is True
+        )
+        if rows:
+            own = f"counts, except as rows on {', '.join(rows)} (audit_reads: true)"
     from athenaeum.access import archive_status
 
     waiting = [

@@ -174,6 +174,7 @@ wb19-sync-federation,tests/test_access_log.py
 wb19-sync-federation,tests/test_access_log_unsealed_4160.py
 wb19-sync-federation,tests/test_access_migrate.py
 wb19-sync-federation,tests/test_access_one_decider.py
+wb19-sync-federation,tests/test_access_own_reads_policy_4171.py
 wb19-sync-federation,tests/test_access_policy.py
 wb19-sync-federation,tests/test_access_principals.py
 wb19-sync-federation,tests/test_access_providers.py
@@ -466,6 +467,7 @@ wb03-pii-attribution,tests/test_ingest_answers_pass_4184.py
 wl1-wl3-librarian,tests/test_ingest_policy_4159.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
 wb11-fold-repair,tests/test_ingest_tick_compiles_first.py
+wb10-merge-dedupe,tests/test_ingest_tick_scan_resume.py
 wl1-wl3-librarian,tests/test_ingest_waiting_4159.py
 wa1-config,tests/test_init.py
 wa1-config,tests/test_init_destination_and_hooks_notice.py

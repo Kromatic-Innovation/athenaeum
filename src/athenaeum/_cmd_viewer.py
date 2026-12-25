@@ -101,6 +101,8 @@ import json
 import secrets
 import shlex
 import sys
+import uuid
+from dataclasses import replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -108,6 +110,7 @@ from typing import TYPE_CHECKING, Any
 
 from athenaeum._cli_shared import DOCS_URL, _resolve_knowledge_root
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT, resolve_cache_dir
+from athenaeum.request_context import acting_as, current_caller
 from athenaeum.storage import AccessDenied, BackendKeyError, facade_for, local
 
 if TYPE_CHECKING:
@@ -991,6 +994,20 @@ class _ViewerRequestHandler(BaseHTTPRequestHandler):
     poll_interval: float = DEFAULT_POLL_INTERVAL
 
     server_version = "athenaeum-viewer/1"
+
+    def handle_one_request(self) -> None:  # stdlib-mandated method name
+        """Serve one request with a request id on the caller.
+
+        The server runs as the command line. A read made while answering a
+        request is not the engine's own, so it must be a row in the access
+        ledgers, never a count (athenaeum#4171).
+        """
+        outer = current_caller()
+        request = (
+            None if outer is None else replace(outer, request_id=f"viewer-{uuid.uuid4().hex}")
+        )
+        with acting_as(request):
+            super().handle_one_request()
 
     def log_message(self, format: str, *args: Any) -> None:  # stdlib-mandated signature
         # Quiet by default -- a local read-only viewer has no operational
