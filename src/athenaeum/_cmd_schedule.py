@@ -21,8 +21,8 @@ Exit codes:
 
     0 -- success.
     1 -- ``install`` refused (no key source, issue athenaeum#2304 AC3, or an
-         unsupported platform) OR the platform loader reported a non-zero
-         exit.
+         unsupported platform), the crontab could not be read (athenaeum#4200),
+         OR the platform loader reported a non-zero exit.
 
 Factoring rule (L5 presentation): a self-contained CLI subcommand lives in
 its own ``_cmd_<name>.py`` and registers via ``add_<name>_subparser`` — see
@@ -313,7 +313,7 @@ def _cmd_remove(args: argparse.Namespace) -> int:
             platform_override=args.backend,
             keep_logs=args.keep_logs,
         )
-    except schedule.UnsupportedPlatformError as exc:
+    except (schedule.UnsupportedPlatformError, schedule.CrontabReadError) as exc:
         print(f"athenaeum schedule remove: error: {exc}", file=sys.stderr)
         return 1
 
