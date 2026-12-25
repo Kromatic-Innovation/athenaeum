@@ -143,7 +143,7 @@ from tests.evals.harness import (
     build_live_client,
     live_ready,
 )
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 pytestmark = pytest.mark.eval
 
@@ -349,7 +349,7 @@ def test_attachment_case(
     result = process_one(
         raw,
         wiki_index(wiki, reader=content_reader),
-        wiki,
+        wiki_store(wiki),
         classify_client,
         valid_types=valid_types,
         valid_tags=valid_tags,

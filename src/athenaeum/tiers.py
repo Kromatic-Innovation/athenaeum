@@ -88,7 +88,7 @@ if TYPE_CHECKING:
     from athenaeum.answers import PendingQuestion
     from athenaeum.pii import ExcludedRecordIndex
 
-from athenaeum import storage
+from athenaeum import entity_resolution, storage
 from athenaeum._retry import with_retry
 from athenaeum.config import (  # noqa: F401  (re-exported: existing import paths)
     DEFAULT_CREATE_NAME_ESCALATE_MAX_CHARS,
@@ -157,6 +157,7 @@ from athenaeum.models import (
     render_frontmatter,
     resolve_page_type,
 )
+from athenaeum.name_embeddings import NameVectorCache
 from athenaeum.outbound_pii import redact_outbound_text
 from athenaeum.page_description import (
     derive_description_from_body,
@@ -1884,7 +1885,16 @@ def _apply_similarity_resolution(
     def confirm(cand: SubjectPage, top: "Sequence[tuple[SubjectPage, float]]") -> Any:
         return _tier2_confirm_same_subject(cand, top, client=client, config=config, usage=usage)
 
-    result = resolve_same_subject(name, candidates, config=config, confirm=confirm)
+    # Each name is embedded once per run, not once per new name (athenaeum#4190).
+    if index.name_vectors is None:
+        index.name_vectors = NameVectorCache()
+    result = resolve_same_subject(
+        name,
+        candidates,
+        embedder=index.name_vectors.embedder(entity_resolution.embed_texts),
+        config=config,
+        confirm=confirm,
+    )
     if isinstance(result, Match):
         matched = next((c for c in candidates if c.uid == result.uid), None)
         # resolve_same_subject only ever returns a Match whose uid is one of

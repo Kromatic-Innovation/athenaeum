@@ -203,14 +203,35 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Over HTTP under an `access:` policy, every tool answers a caller who may not use it with exactly `athenaeum: not-permitted`: no location name, no path, and no difference between a caller the registry does not list and one with no grant. `read_entity` gives a remote caller paths relative to the store instead of absolute server paths.
 - A remote caller who holds `write` and not `compile` can no longer raise a note's standing: the `sources` it declares to `remember` are recorded as a declaration and the note ranks as any remote note, source keys in the note's own frontmatter are dropped, and `explicit_request` is ignored. A caller who holds `compile`, a local caller and an install with no policy are unchanged.
 - Copies of a structured page that differ only in the engine's own bookkeeping (`last_audited`, `audit_version`, `schema_version`, `audit_findings`) are classified `unambiguous`; a shared registered source-handle key is stated in the rationale; and a proposal archives the open proposals it covers, so one group has one open item (athenaeum#4153).
+- Existing page names are embedded once, not again for every new name
+  (athenaeum#4190). The create-name check on the synchronous transport embedded
+  every page name of the candidate's type for each new name. Vectors are now
+  reused for the run and kept across runs in `name-embeddings.sqlite` in the
+  cache dir (names as hashes; rebuilt when missing or damaged, and not reused
+  across a chromadb version change). Where numpy is installed, the comparison
+  with every page is one computation instead of a Python loop. Embedding page
+  names now stops at the entity phase's or the run's deadline, and at the
+  per-file time limit once names have been stored, with a progress line at least
+  once a minute: the file is deferred with nothing written and never treated as
+  having no duplicate. A run cut with names stored logs `names stored: N of M`
+  and exits `75`. When the file cannot be written, the per-file limit does not
+  cut the fill, and a file cut by a deadline counts toward the stuck-file
+  threshold. Match results and model requests are unchanged.
 - Approving a queued name-collision merge no longer drops the other pages' field values (athenaeum#4152). The proposal's draft is now the union of the group's frontmatter, canonical page first, with per-value sources where pages record them. Conflicting fields, and fields the draft cannot carry (a page with different `access`/`audience`/`embedded`), are named in the rationale. Every fold is now checked where it is applied, whoever queued it: a draft that would drop a field value is refused (`fold_drops_values`) and the proposal stays open, unless a person answers the new verdict `approve-drop-values`. An unedited scan draft is rewritten in place on the next scan; an edited one is left alone. Owner addresses are not unioned onto other people's pages. The qualified-name scan builds its draft with the same union, so folding the qualified page keeps its fields (tags among them).
 - `athenaeum schedule install` on the cron backend now stops, writing nothing,
   when `crontab -l` fails for any reason other than "no crontab for user"; it
   used to replace the whole crontab with its one line (athenaeum#4163).
+- `athenaeum repair --stacked-frontmatter` now merges a fold's stacked block when it holds more than names and the block below has no `uid`, `type` or `name`, keeps a single-value `aliases:` instead of dropping it, and reports every page it leaves alone with the reason. A block is merged only when it holds names and either nothing else or a key the block below also has, shared keys hold equal values or lists, and no value or repeated key would change in the rewrite. A page merged with a block still under its own is reported as partly merged; read the dry-run list before `--apply` (athenaeum#4198).
+- `athenaeum schedule remove` on the cron backend now exits non-zero and changes nothing when the crontab cannot be read, instead of reporting that no schedule was installed; `athenaeum doctor` reports both schedule checks as unknown. A crontab write that fails is no longer reported as a removal (athenaeum#4200).
+- The eval tests that passed a directory path where a store is expected now pass an opened store, and a check in the default test run fails if one under `tests/evals` does that again (athenaeum#4201).
 - A trigger evaluation that raises now writes its cause to stderr and exits 1,
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).
+- `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
+- A page whose `valid_from` or `valid_until` is written as an unquoted YAML date
+  no longer stops a verdict being recorded with `TypeError`. This stopped wiki
+  dedupe, `recompare --apply` and applying a coordinate answer.
 - The push guard no longer refuses a push because an unpushed commit only deletes a held path; a deletion sends no content to the remote, so a retired raw file that is back on disk unscreened no longer blocks every later push. A commit that adds or changes a held path is still refused, even when a later commit deletes it (athenaeum#4134).
 - A failed refresh of the vector index is no longer treated as fresh, and no longer drops the page that changed. The session-start hook judged freshness by the index files' modification times, which a failed build also advances, so the edit stayed out of semantic recall until another page changed. Freshness now rests on a time only a successful build records (an index built before this release is rebuilt once), and the build notes which pages it is rewriting before it touches them, so a failed or killed build redoes exactly those.
 - A vector refresh or query failure is now visible: `athenaeum doctor` has a `vector_health` check, `athenaeum status` reports it ahead of later hook events, and the per-prompt hook says once per session that results are keyword matches only. Recall still never blocks a prompt.
