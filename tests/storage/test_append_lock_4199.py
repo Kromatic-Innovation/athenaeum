@@ -3,15 +3,17 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from athenaeum.storage import local
+from athenaeum.storage import local, paths
 from athenaeum.storage.backend import Key
 from athenaeum.storage.backends.files import FilesBackend
 from athenaeum.storage.filestore import append_line_durable
@@ -156,3 +158,44 @@ def test_the_store_writers_wait_their_turn_too(
     os.close(probe)
 
     assert path.read_bytes() == b'{"n": 0}\n{"n": 1}\n{"n": 2}\n'
+
+
+def _timed_turn(fd: int, *wait: float) -> float:
+    started = time.monotonic()
+    with paths.append_turn(fd, *wait):
+        pass
+    return time.monotonic() - started
+
+
+def test_the_wait_is_bounded_and_is_not_paid_twice(held: Path) -> None:
+    fd = os.open(held, os.O_RDONLY)
+    try:
+        assert 1.9 < _timed_turn(fd) < 6  # the default, against a lock never let go
+        assert _timed_turn(fd) < 0.5
+        paths._append_stuck.clear()
+        assert 0.25 < _timed_turn(fd, 0.3) < 1.5
+    finally:
+        os.close(fd)
+
+
+def test_the_ledger_waits_two_seconds_at_most() -> None:
+    assert local._APPEND_LOCK_SECONDS == 2.0
+
+
+@pytest.mark.parametrize("fails", ["every call", "unlock only"])
+def test_a_failing_flock_never_fails_an_append(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    real = fcntl.flock
+
+    def flock(fd: int, operation: int) -> None:
+        if fails == "every call" or operation == fcntl.LOCK_UN:
+            raise OSError(errno.ENOTSUP, "no locks here")
+        real(fd, operation)
+
+    monkeypatch.setattr(fcntl, "flock", flock)
+    path = tmp_path / "audit.jsonl"
+    path.write_bytes(b'{"n": 0}\n{"n"')
+    _ledger(path).append({"n": 1})
+    append_line_durable(path, b'{"n": 2}\n')
+    assert path.read_bytes() == b'{"n": 0}\n{"n"\n{"n": 1}\n{"n": 2}\n'
