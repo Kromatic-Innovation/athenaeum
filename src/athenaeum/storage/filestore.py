@@ -206,7 +206,9 @@ def append_line_durable(path: Path, line: bytes) -> None:
     try:
         if size := os.fstat(fd).st_size:
             line = line_break(os.pread(fd, 1, size - 1), line) + line
-        os.write(fd, line)
+        view = memoryview(line)
+        while view:  # a write may take only part of the line (athenaeum#4219)
+            view = view[os.write(fd, view) :]
         os.fsync(fd)
     finally:
         os.close(fd)
