@@ -1,6 +1,5 @@
 module,function,item,count
 _cmd_drain,cmd_drain,resolve_store_arg,1
-_cmd_run,cmd_run,as_store,7
 intake,discover_raw_files,as_store,1
 intake,discover_shape_rule_extra_intake_files,as_store,1
 librarian,_apply_tier3_results,param:store,1
