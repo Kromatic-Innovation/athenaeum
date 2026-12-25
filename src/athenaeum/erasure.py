@@ -469,11 +469,11 @@ class OnePasswordKeySource:
         self._create(key.hex())
         # A key that cannot be read back by its reference would be lost with this process.
         try:
-            stored = self._read()
+            text = self._read()
         except ErasureKeyError:
             self._discard_created()
             raise
-        if _parse_hex_key(stored, "the 1Password item") != key:
+        if _parse_hex_key(text, "the 1Password item") != key:
             self._discard_created()
             raise ErasureKeyError(f"the 1Password item {self._ref} did not return the new key")
         return key
