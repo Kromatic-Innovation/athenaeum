@@ -1835,9 +1835,9 @@ class TestWikiDedupPhaseReportsItsOwnEarlyStop:
             _run_wiki_dedup_phase(ctx)
         assert self._profile_fields(ctx) == {"reason": "completed"}
 
-    def test_exception_path_still_reports_completed(self, tmp_path: Path) -> None:
-        """Unchanged by this issue: a swallowed exception leaves the pass's
-        own reason unset, and the phase keeps reporting what it always did."""
+    def test_exception_path_reports_failed(self, tmp_path: Path) -> None:
+        """A pass that raised did not complete. It used to be reported
+        ``completed``, which a later triggered tick took for a pass."""
         wiki_root = tmp_path / "wiki"
         wiki_root.mkdir()
         ctx = _make_ctx(tmp_path, wiki_root=wiki_root)
@@ -1846,7 +1846,7 @@ class TestWikiDedupPhaseReportsItsOwnEarlyStop:
             side_effect=RuntimeError("boom"),
         ):
             _run_wiki_dedup_phase(ctx)
-        assert self._profile_fields(ctx) == {"reason": "completed"}
+        assert self._profile_fields(ctx) == {"reason": "failed"}
 
 
 class TestStarvedPhasesAreNamedNotOmitted:

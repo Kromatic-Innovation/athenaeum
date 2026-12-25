@@ -1626,6 +1626,12 @@ def write_pending_merge(
     pre-existing canonical page, so an empty draft blanks it at approve
     time. ``create-merged`` is unaffected (nothing exists to overwrite).
     """
+    if not isinstance(store, storage.StorageFacade):
+        raise TypeError(
+            f"write_pending_merge(store=) takes a StorageFacade, not {type(store).__name__} "
+            "(athenaeum#3919)"
+        )
+    _require_queue_in_location(merges_path, store, location)
     dead = tombstoned_sources(sources)
     # athenaeum#4154: a rejection of a retired+live pair is still recorded (retirement
     # is reversible), so the block carrying it is written unless the pair is settled.

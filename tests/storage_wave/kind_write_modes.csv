@@ -78,6 +78,7 @@ schedule_state_dir,umask,baseline
 schedule_systemd_service,private,baseline
 schedule_systemd_stamp,umask,baseline
 schedule_systemd_timer,umask,baseline
+signal_mining_progress,umask,born in storage (resumable signal-mining pass)
 spend_ledger,umask,baseline
 spend_limit_notice,umask,baseline
 spend_ledger_lock,umask,born in athenaeum.spend (athenaeum#4188: no pre-storage writer)
@@ -92,6 +93,7 @@ vector_failures,umask,born as a state file (no pre-storage writer)
 vector_manifest,umask,baseline
 vector_write_lock,private,baseline
 view_privacy_audit,private,athenaeum.storage.wiki_dir._privacy_audit (athenaeum#3522: born in storage; no pre-storage writer)
+name_embeddings,private,born in name_embeddings (athenaeum#4190: no pre-storage writer)
 wiki_dedupe_embeddings,umask,baseline
 wiki_index,umask,baseline
 wiki_vectors,umask,baseline

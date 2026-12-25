@@ -743,6 +743,19 @@ def main(argv: list[str] | None = None) -> int:
             raise
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    except Exception as exc:  # anything not named below is raised again
+        # athenaeum#3919: a command opens its store from the settings, so a failing git
+        # repository stops it. Say so instead of a traceback.
+        from athenaeum.storage import HistoryError
+
+        if not isinstance(exc, HistoryError):
+            raise
+        print(
+            f"error: a git operation on the knowledge repository failed: {exc}. Run "
+            "`athenaeum doctor` to check the repository.",
+            file=sys.stderr,
+        )
+        return 1
 
 
 def _get_version() -> str:

@@ -156,6 +156,7 @@ wb05-mcp-memory,tests/test_3878_routing_import_guard.py
 wa2-models,tests/test_4159_run_cost.py
 wb23-spend-batch,tests/test_4188_batch_money_gaps.py
 wb23-spend-batch,tests/test_4188_batch_orphan_spend.py
+wa2-models,tests/test_4190_name_embedding_cache.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
@@ -466,6 +467,7 @@ wb03-pii-attribution,tests/test_ingest_answers_pass_4184.py
 wl1-wl3-librarian,tests/test_ingest_policy_4159.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
 wb11-fold-repair,tests/test_ingest_tick_compiles_first.py
+wb10-merge-dedupe,tests/test_ingest_tick_scan_resume.py
 wl1-wl3-librarian,tests/test_ingest_waiting_4159.py
 wa1-config,tests/test_init.py
 wa1-config,tests/test_init_destination_and_hooks_notice.py
@@ -485,6 +487,7 @@ wx-shared,tests/test_json_utils.py
 wl1-wl3-librarian,tests/test_kill_switch.py
 wb27-cli-ledgers,tests/test_kill_switch_compile_commands.py
 wb12-page-recompile,tests/test_knob_attribution.py
+wb10-merge-dedupe,tests/test_ledger_yaml_dates_callers.py
 wb23-spend-batch,tests/test_legacy_ledger_migration_open_store.py
 wl1-wl3-librarian,tests/test_librarian.py
 wl1-wl3-librarian,tests/test_librarian_audit_nightly_drain_phase.py
@@ -684,6 +687,7 @@ wb05-mcp-memory,tests/test_recall_with_pii.py
 wl1-wl3-librarian,tests/test_receipt_anchoring.py
 wb08-corrections,tests/test_receipt_sealers.py
 wb04-pending-merges,tests/test_recompare.py
+wb04-pending-merges,tests/test_recompare_yaml_dates.py
 wb15-raw-recovery,tests/test_reconcile.py
 wb04-pending-merges,tests/test_record_merge.py
 wb02-pii,tests/test_record_placement.py
@@ -839,6 +843,8 @@ wb22-subjects-owner,tests/test_subject_population.py
 wb07-decisions-verdicts,tests/test_supersession.py
 wb07-decisions-verdicts,tests/test_supersession_recall.py
 wb22-subjects-owner,tests/test_surface_divergence.py
+wb04-pending-merges,tests/test_surface_queue_3919.py
+wb27-cli-ledgers,tests/test_surface_repair_3919.py
 wb19-sync-federation,tests/test_sync_filing_checks.py
 wb19-sync-federation,tests/test_sync_held_decision.py
 wb19-sync-federation,tests/test_sync_integrate.py

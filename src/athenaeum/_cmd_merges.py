@@ -761,11 +761,12 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
         # Taken before anything is written, so a held lock leaves nothing half done.
         acquired = _acquire_or_exit(opened, args, config)
         if isinstance(acquired, int):
-            _report_revalidate_locked(
-                args,
-                revalidate_pending_merges(merges_path, store=opened, config=config),
-                queue,
-            )
+            try:
+                left = revalidate_pending_merges(merges_path, store=opened, config=config)
+            except ValueError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return 1
+            _report_revalidate_locked(args, left, queue)
             return acquired
         lock = acquired
     try:
@@ -779,6 +780,11 @@ def _cmd_revalidate(args: argparse.Namespace) -> int:
                 apply=True,
                 before_rewrite=lambda r: reopen_pairs(opened, r, lock=held),
             )
+    except ValueError as exc:
+        # athenaeum#3919: a wiki/ that is not this store's own, such as a symlink
+        # that leaves the knowledge root.
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     finally:
         if lock is not None:
             lock.release()

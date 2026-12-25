@@ -1558,8 +1558,12 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     # could ever absorb their findings. Reported below rather than skipped
     # silently.
     scan_exclude_names = resolve_pii_scan_exclude_filenames(config)
-    excluded_wiki_paths = scan_excluded_by_name(store, scan_exclude_names)
-    excluded_raw_paths = scan_excluded_by_name(store, scan_exclude_names, namespace="raw")
+    try:
+        excluded_wiki_paths = scan_excluded_by_name(store, scan_exclude_names)
+        excluded_raw_paths = scan_excluded_by_name(store, scan_exclude_names, namespace="raw")
+    except storage.AccessDenied as exc:
+        print(f"error: `storage lint-pii` could not read the corpus: {exc}", file=sys.stderr)
+        return 1
     for excluded_path in excluded_wiki_paths + excluded_raw_paths:
         print(
             f"excluded from PII scan (machine-generated audit log, issue "
@@ -1577,6 +1581,16 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     try:
         findings = scan_corpus_pii(
             store,
+            exclude=ledger_exclude_paths,
+            exclude_names=scan_exclude_names,
+        )
+        # raw/ is scanned with the same self-exclusion (defensive: the allowlist
+        # is conventionally under wiki/, but an operator-supplied --allowlist
+        # could in principle point elsewhere) and NO adjudication -- it is a raw
+        # count, not a second gate. Read here so one handler covers both reads.
+        raw_findings = scan_corpus_pii(
+            store,
+            namespace="raw",
             exclude=ledger_exclude_paths,
             exclude_names=scan_exclude_names,
         )
@@ -1626,17 +1640,6 @@ def _cmd_storage_lint_pii(args: argparse.Namespace) -> int:
     if hazard_mode == MODE_PREFILTER:
         result = _drop_prefilter_cleared(result, prefilter_cleared_tokens(hazard_p_yes))
         prefilter_line = format_prefilter_summary(summarize_prefilter(hazard_p_yes))
-
-    # raw/ is scanned with the same self-exclusion (defensive: the allowlist
-    # is conventionally under wiki/, but an operator-supplied --allowlist
-    # could in principle point elsewhere) and NO adjudication — it is a raw
-    # count, not a second gate.
-    raw_findings = scan_corpus_pii(
-        store,
-        namespace="raw",
-        exclude=ledger_exclude_paths,
-        exclude_names=scan_exclude_names,
-    )
 
     for err in result.errors:
         print(f"warning: allowlist entry ignored -- {err}", file=sys.stderr)

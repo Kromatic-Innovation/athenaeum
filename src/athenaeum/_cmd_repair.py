@@ -122,9 +122,13 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
     repair_mode.add_argument(
         "--stacked-frontmatter",
         action="store_true",
-        help="Merge an `aliases:`-only block stacked on top of a page's own frontmatter "
-        "(left by folding a page with no body) back into it. Other stacked shapes are "
-        "reported, never touched, and make the exit code non-zero. An applied rewrite "
+        help="Merge a block stacked on top of a page's own frontmatter back into it, when "
+        "it is one a fold left (it holds `aliases:` or `merge_rejected_with:` and no uid, "
+        "type or name) and no value would be lost or rewritten differently. Every other "
+        "stack is reported with its reason, never touched, and makes the exit code "
+        "non-zero; a page merged with a block still under its own is reported as partly "
+        "merged. Read the dry-run list before `--apply`: a page with `aliases:` and no uid, "
+        "type or name above an example block looks the same as fold damage. An applied rewrite "
         "re-renders the block (YAML comments dropped, quoting normalised, CRLF becomes "
         "LF) and is not committed. Not included in --all.",
     )
@@ -450,6 +454,16 @@ def _cmd_repair_backfill_sources(args: argparse.Namespace) -> int:
     cfg = load_config(knowledge_root)
     asserter = resolve_owner_asserter(cfg)
 
+    if (
+        not args.apply
+        and projects_root is not None
+        and projects_root.is_relative_to(knowledge_root)
+    ):
+        print(
+            f"warning: --apply would refuse --projects-root {projects_root}: it is inside "
+            "the knowledge root. Move the transcripts out of it, or omit --projects-root.",
+            file=sys.stderr,
+        )
     # --apply mutates frontmatter and can race a concurrent `run`, so it takes
     # the run lock (issue athenaeum#309). A dry-run reads only — no lock.
     lock: RunLock | int | None = None
@@ -671,11 +685,11 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
             print(f"  pages_scanned: {report.pages_scanned}")
             verb = "merged" if args.apply else "would_merge"
             print(f"  {verb}: {len(report.unstacked)}")
-            print(f"  unresolved:    {len(report.unresolved)} (reported, never touched)")
+            print(f"  unresolved:    {len(report.unresolved)} (reported)")
             for name in report.unstacked[:20]:
                 print(f"    {name}")
-            for _kind, files in report.unresolved[:20]:
-                print(f"  UNRESOLVED: {', '.join(files)}", file=sys.stderr)
+            for reason, files in report.unresolved:
+                print(f"  UNRESOLVED: {', '.join(files)}: {reason}", file=sys.stderr)
         elif getattr(args, "tombstone_status", False):
             report = repair_tombstone_status(store, apply=args.apply, location=location)
             print(f"=== repair tombstone-status ({mode}) ===")

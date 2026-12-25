@@ -80,7 +80,9 @@ def _store(tmp_path: Path, kind: str, *, open_store: bool = True) -> tuple[Any, 
     return (_open(root) if open_store else None), root, wiki
 
 
-def _fold(store: Any, root: Path, wiki: Path, *, cache: Path | None = None) -> dict[str, Any]:
+def _fold(
+    store: Any, root: Path, wiki: Path, *, cache: Path | None = None, queue_with: Any = None
+) -> dict[str, Any]:
     merges = wiki / "_pending_merges.md"
     write_pending_merge(
         merges,
@@ -90,7 +92,7 @@ def _fold(store: Any, root: Path, wiki: Path, *, cache: Path | None = None) -> d
         draft_merged_body="MERGED\n",
         confidence=0.9,
         write_kind="fold-into-existing",
-        store=store,
+        store=queue_with or store,
     )
     pm = parse_pending_merges(merges)[0]
     return _apply_fold_into_existing(
@@ -244,7 +246,8 @@ def test_a_bare_wiki_store_refuses_the_fold_and_touches_nothing(tmp_path: Path) 
     assert bare.directory("wiki") == bare.directory() == wiki
     before = {p.name: p.read_text(encoding="utf-8") for p in wiki.glob("*.md")}
 
-    result = _fold(bare, root, wiki)
+    # the queue is written through the root's store: a bare wiki store has no queue of it
+    result = _fold(bare, root, wiki, queue_with=_open(root))
 
     assert result["ok"] is False
     assert result["error_code"] == "fold_undo_unwritable"

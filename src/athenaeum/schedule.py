@@ -598,7 +598,7 @@ def _cron_line(
 
 class CrontabReadError(RuntimeError):
     """``crontab -l`` failed for a reason other than "no crontab for user", so
-    writing a new crontab could discard entries that could not be read."""
+    what the crontab holds is unknown (athenaeum#4200)."""
 
 
 def _split_crontab(text: str) -> list[str]:
@@ -607,26 +607,17 @@ def _split_crontab(text: str) -> list[str]:
 
 
 def _read_crontab_for_write(loader: LoaderFn) -> tuple[list[str], bool]:
-    """``(lines, had_no_crontab)`` for a caller about to replace the crontab."""
+    """``(lines, had_no_crontab)``; raises :class:`CrontabReadError` when the
+    crontab could not be read."""
     result = loader(["crontab", "-l"], None)
     if result.returncode == 0:
         return _split_crontab(result.stdout), False
-    if "no crontab" in result.output.lower():
+    if "no crontab for" in result.output.lower():
         return [], True
     raise CrontabReadError(
         f"`crontab -l` exited {result.returncode}: {result.output.strip()[:500]} "
         "-- the crontab was left as it was"
     )
-
-
-def _crontab_lines(loader: LoaderFn) -> list[str]:
-    """Current crontab, split into lines; a non-zero exit (typically "no
-    crontab for user") reads as an empty crontab, never an error -- that is
-    the normal steady state before the first ``install``."""
-    result = loader(["crontab", "-l"], None)
-    if result.returncode != 0:
-        return []
-    return _split_crontab(result.stdout)
 
 
 # ---------------------------------------------------------------------------
@@ -839,7 +830,8 @@ def remove(
     """Unload and delete everything ``install`` wrote, plus what the schedule
     left behind (issue athenaeum#2304 AC1, athenaeum#2596). Idempotent:
     removing an already-absent schedule is a successful no-op
-    (``had_schedule=False``), not an error.
+    (``had_schedule=False``), not an error. A crontab that cannot be read raises
+    :class:`CrontabReadError` before anything is changed (athenaeum#4200).
 
     **Logs (athenaeum#2596):** unless *keep_logs*, ``remove`` also deletes the
     run log (macOS ``~/Library/Logs/athenaeum-run.log``; Linux
@@ -913,7 +905,7 @@ def remove(
         )
 
     # cron
-    existing = _crontab_lines(loader_fn)
+    existing, _ = _read_crontab_for_write(loader_fn)
     had = any(CRON_TAG in line for line in existing)
     if not had:
         return RemoveResult(plat, (), 0, "", False)
@@ -925,6 +917,9 @@ def remove(
     else:
         new_text = "\n".join(filtered) + ("\n" if filtered else "")
         result = loader_fn(["crontab", "-"], new_text)
+    if result.returncode != 0:
+        # The line is still there, so keep the logs and the marker too.
+        return RemoveResult(plat, (), result.returncode, result.output, True)
     # The interval unit (athenaeum#4163) shares the marker: keep it while that
     # line remains, so removing it later can still delete the emptied crontab.
     keep_marker = any(INTERVAL_CRON_TAG in line for line in filtered)
@@ -946,7 +941,8 @@ def remove(
 
 @dataclass(frozen=True)
 class ScheduleStatus:
-    scheduled: bool
+    #: ``None`` when it cannot be told (an unreadable crontab, athenaeum#4200).
+    scheduled: bool | None
     platform: Platform | None
     detail: str
 
@@ -979,7 +975,10 @@ def status(
         return ScheduleStatus(False, plat, f"no systemd timer at {timer_path}")
 
     # cron
-    existing = _crontab_lines(loader or _default_loader)
+    try:
+        existing, _ = _read_crontab_for_write(loader or _default_loader)
+    except CrontabReadError as exc:
+        return ScheduleStatus(None, plat, f"unknown: {exc}")
     if any(CRON_TAG in line for line in existing):
         return ScheduleStatus(True, plat, f"crontab entry present (tagged {CRON_TAG!r})")
     return ScheduleStatus(False, plat, "no athenaeum-managed crontab entry found")
