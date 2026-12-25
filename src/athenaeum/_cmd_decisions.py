@@ -85,6 +85,8 @@ def _format_block(decision: dict) -> str:
         f"  id: {decision['id']}",
         f"  question: {decision['summary']}",
     ]
+    if decision.get("state") == "held":
+        lines.append(f"  held: {decision.get('hold_reason') or ''}")
     payload = decision.get("payload", {})
     if decision["type"] == "merge":
         for src in payload.get("sources", []):
@@ -735,6 +737,8 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
         include_sensitive=bool(getattr(args, "include_sensitive", False)),
+        # athenaeum#4195: only the listing shows held answers.
+        include_held=sub == "list",
     )
 
     if sub == "count":

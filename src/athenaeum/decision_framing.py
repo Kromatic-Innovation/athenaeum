@@ -1740,9 +1740,11 @@ def frame_decision(
         else template_presentation(item)
     )
     framed["contract_version"] = CONTRACT_VERSION
-    framed["state"] = STATE_PENDING
-    framed["hold_reason"] = None
-    framed["answerable"] = answerable_as(decision_type) is not None
+    # athenaeum#4195: a held item was answered already and cannot be again.
+    held = item.get("state") == STATE_HELD
+    framed["state"] = STATE_HELD if held else STATE_PENDING
+    framed["hold_reason"] = item.get("hold_reason") if held else None
+    framed["answerable"] = not held and answerable_as(decision_type) is not None
     framed["presentation"] = presentation
     framed["fingerprint"] = fingerprint_for(item, presentation, digest)
     framed["priority"] = priority_for(item, routing=routing, today=today)

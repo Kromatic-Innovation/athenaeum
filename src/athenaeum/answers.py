@@ -1009,6 +1009,19 @@ def parse_pending_questions(pending_path: Path) -> list[PendingQuestion]:
 # ---------------------------------------------------------------------------
 
 
+def held_reason(pq: PendingQuestion) -> str | None:
+    """Why *pq*'s recorded answer was held, or ``None`` when it is not held.
+
+    Read from the ``**Write-back**: held`` line, which stays until the answer is
+    applied or the line is edited to ``waived`` (athenaeum#4195).
+    """
+    match = _WRITEBACK_STATUS_RE.search(pq.raw_block)
+    if not pq.answered or match is None or match.group("state").lower() != "held":
+        return None
+    line = pq.raw_block[match.start("state") :].split("\n", 1)[0]
+    return line.partition("held")[2].strip(" \u2014-")
+
+
 def _slugify(name: str) -> str:
     """Turn an entity name into a filesystem-safe slug."""
     slug = re.sub(r"[^a-zA-Z0-9]+", "-", name.strip().lower()).strip("-")

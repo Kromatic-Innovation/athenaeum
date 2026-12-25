@@ -117,10 +117,10 @@ from datetime import date
 from pathlib import Path
 
 from athenaeum import storage
-from athenaeum.answers import PendingQuestion, parse_pending_questions
+from athenaeum.answers import PendingQuestion, held_reason, parse_pending_questions
 from athenaeum.auto_apply_proposals import list_pending_auto_apply_threshold_proposals
 from athenaeum.calibration import AUDIT_KIND, REVIEW_KIND, read_calibration_ledger
-from athenaeum.decision_framing import frame_decision, state_digest_for
+from athenaeum.decision_framing import STATE_HELD, frame_decision, state_digest_for
 from athenaeum.decision_presentations import (
     load_presentations,
     save_presentations,
@@ -1315,8 +1315,14 @@ def list_pending_decisions(
     vault_read_allowed: Callable[[str], bool] | None = None,
     location: str | None = None,
     stats: dict[str, int] | None = None,
+    include_held: bool = False,
 ) -> list[dict]:
     """Unified list of pending questions + merges, oldest first.
+
+    *include_held* (athenaeum#4195) adds the answered items whose answer could
+    not be applied, each with ``state: held`` and ``hold_reason``. Off by
+    default: such an item cannot be answered again, so a caller that offers or
+    counts pending work leaves it out.
 
     *stats*, when given, receives ``hidden_total`` (athenaeum#4154).
 
@@ -1387,6 +1393,7 @@ def list_pending_decisions(
         max_item_context_tokens=max_item_context_tokens,
         offset=offset,
         limit=limit,
+        include_held=include_held,
     )
     _resolve_value_refs(
         page,
@@ -1424,6 +1431,7 @@ def _list_pending_decisions_unresolved(
     offset: int,
     limit: int | None,
     stats: dict[str, int] | None = None,
+    include_held: bool = False,
 ) -> list[dict]:
     """:func:`list_pending_decisions` before its field-correction references are resolved."""
     if store is None:
@@ -1434,6 +1442,7 @@ def _list_pending_decisions_unresolved(
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
         stats=stats,
+        include_held=include_held,
     )
     # Issue athenaeum#717: framing is applied to the WHOLE union, at the one
     # point every item passes through, so no item can enter the queue unframed
@@ -1538,6 +1547,7 @@ def collect_unframed_decisions(
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
     location: str | None = None,
     stats: dict[str, int] | None = None,
+    include_held: bool = False,
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, unsorted.
 
@@ -1588,7 +1598,8 @@ def collect_unframed_decisions(
         )
     decisions: list[dict] = []
     for rec in migrated:
-        if rec.get("disposition") != "pending" or rec.get("id") in hidden:
+        listed = ("pending", "held") if include_held else ("pending",)
+        if rec.get("disposition") not in listed or rec.get("id") in hidden:
             continue
         decisions.append({**rec["item"], "store_id": PERSONAL_STORE_ID})
 
@@ -1777,6 +1788,7 @@ def list_pending_decisions_page(
         max_item_context_tokens=max_item_context_tokens,
         offset=0,
         limit=None,
+        include_held=True,
     )
     envelope = paginate(all_decisions, offset=offset, limit=limit)
     envelope["hidden_total"] = stats.get("hidden_total", 0)
@@ -1875,8 +1887,18 @@ def _merge_disposition(pm: PendingMerge) -> str:
     return "resolved"
 
 
+#: What the operator can do with a held answer (athenaeum#4195).
+_HELD_NEXT_STEP = (
+    "Next: fix the cause, or change the answer in wiki/_pending_questions.md; "
+    "the next `athenaeum ingest-answers` run tries again. To close it without "
+    'applying it, change "held" to "waived" there.'
+)
+
+
 def _question_disposition(pq: PendingQuestion) -> str:
     """The migration-stable disposition of one legacy pending question."""
+    if held_reason(pq) is not None:
+        return "held"
     return "answered" if pq.answered else "pending"
 
 
@@ -2043,6 +2065,10 @@ def migrate_legacy_queues(
             item = coordinate_to_decision(pq)
         else:
             item = question_to_decision(pq, with_proposal=with_proposal, resolver=resolver)
+        if disposition == "held":
+            # athenaeum#4195: unfinished work, listed with what to do next.
+            item["state"] = STATE_HELD
+            item["hold_reason"] = f"{held_reason(pq)}. {_HELD_NEXT_STEP}"
         records.append(
             {
                 "id": pq.id,
