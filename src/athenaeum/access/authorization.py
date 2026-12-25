@@ -70,7 +70,7 @@ from typing import Any
 
 from athenaeum.access import admin
 from athenaeum.access.audit import AuditUnwritable, log_decision
-from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, decide, names_operator
+from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, decide
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.principals import PrincipalRegistry, PrincipalsError
 from athenaeum.access.source import stamper
@@ -430,6 +430,8 @@ class AccessAuthorizer:
         ``operator:`` in the policy nobody the registry lists is the owner: the
         owner is then the local account only, whatever a registry id spells.
         """
+        from athenaeum.access.decision import names_operator
+
         policy = self.policy
         if not isinstance(policy, Policy) or not policy.operator:
             return False
