@@ -80,6 +80,7 @@ vocabularies.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import re
@@ -486,9 +487,7 @@ def _sealed_active_damage(
     def check() -> tuple[int, str] | None:
         if (seq := _damage_among(lines, start, record[0])) is None:
             return None
-        return seq, (
-            "a torn line sits among sealed rows; `athenaeum access log reseal` shows the repair"
-        )
+        return seq, "a torn line sits among sealed rows"
 
     return check
 
@@ -513,10 +512,7 @@ _TALLY_LOCK = threading.RLock()
 _BEHIND = "the access decision log is unsealed: its head record is behind the newest row"
 _NO_CHAIN = "a row after the head record does not chain from its predecessor"
 _BROKEN_ROWS = "a row of the active file does not chain from the one before it"
-_STRAY = (
-    "a line of the log is neither a row nor what a cut-off write leaves; "
-    "run `athenaeum access log reseal` to see the repair"
-)
+_STRAY = "a line that is neither a row nor a cut-off write is in the log"
 _RESEAL_RESOURCE = "access-log:reseal"
 _REPAIR_RESOURCE = "access-log:repair"
 #: How every canonical row starts: where a row can be found again inside a damaged line.
@@ -546,8 +542,19 @@ def _count(key: str, n: int = 1) -> None:
 
 
 def _is_row(value: object) -> bool:
-    """Whether a decoded value is a row, altered or not: an object with a ``seq``."""
-    return isinstance(value, dict) and isinstance(value.get("seq"), int)
+    """Whether a decoded value is a row, altered or not: an object with an integer
+    ``seq`` and a ``prev``."""
+    return isinstance(value, dict) and isinstance(value.get("seq"), int) and "prev" in value
+
+
+def _is_complete_row(piece: bytes) -> bool:
+    """Whether *piece* is a whole object with a row's ``seq`` and ``prev``, whatever
+    they hold. A re-seal never removes one: it is an edited row, not a stray line."""
+    try:
+        value = json.loads(piece)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(value, dict) and "seq" in value and "prev" in value
 
 
 def _split(line: bytes) -> tuple[list[bytes], list[bytes]]:
@@ -574,7 +581,11 @@ def _is_fragment(piece: bytes) -> bool:
     """Whether *piece* can be what a cut-off write of a row leaves."""
     start = _ROW_START.encode("ascii")
     piece = piece.rstrip(b"\x00")
-    return piece.startswith(start) or start.startswith(piece)
+    try:  # a whole value is not what a cut-off write leaves
+        json.loads(piece)
+    except (ValueError, RecursionError):
+        return piece.startswith(start) or start.startswith(piece)
+    return False
 
 
 def _row_lines(line: bytes) -> list[bytes]:
@@ -678,7 +689,12 @@ def _walk_forward(led: local.Ledger, cursor: _Cursor) -> tuple[int, str] | None:
     seq, digest, offset = cursor
     last: tuple[int, str] | None = None
     try:
-        for line in (p for raw in led.iter_lines_from(offset) if raw for p in _row_lines(raw)):
+        # an offset that now falls inside an edited line reads as its stray end
+        lines = (raw for raw in led.iter_lines_from(offset) if raw)
+        first = next(lines, None)
+        if first is None or _stray(first):
+            return None
+        for line in (p for raw in itertools.chain([first], lines) for p in _row_lines(raw)):
             row = _strict_row(line)
             if row is None:
                 return None
@@ -787,6 +803,18 @@ class _Torn:
 
     rows: tuple[bytes, ...]
     removed: bytes
+    #: One of the removed pieces is a whole row, edited: the repair is refused.
+    holds_row: bool = False
+    #: Whole JSON values among what is removed.
+    whole_values: int = 0
+
+
+def _is_json(piece: bytes) -> bool:
+    try:
+        json.loads(piece)
+    except (ValueError, RecursionError):
+        return False
+    return True
 
 
 def _torn(chain: str, cache_dir: Path | str | None) -> _Torn | None:
@@ -804,7 +832,14 @@ def _torn(chain: str, cache_dir: Path | str | None) -> _Torn | None:
             damaged = True
             removed.extend(_split(line)[1])
         rows.extend(pieces)
-    return _Torn(tuple(rows), b"".join(removed)) if damaged else None
+    if not damaged:
+        return None
+    return _Torn(
+        tuple(rows),
+        b"".join(removed),
+        any(map(_is_complete_row, removed)),
+        sum(map(_is_json, removed)),
+    )
 
 
 @dataclass(frozen=True)
@@ -832,6 +867,8 @@ def _repaired_tail(
     :func:`_walk_back`'s."""
     if record is not None and record[0] < 0:
         return None, "the head record is unreadable"
+    if torn.holds_row:
+        return None, "a complete row would have to be removed, and no re-seal does that"
     log = Segments(cache_dir, chain)
     seq, digest = _active_anchor(log)
     for line in filter(None, torn.rows):
@@ -1202,12 +1239,36 @@ def _start_problem(
     return None
 
 
+def reseal_would_repair(chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = None) -> bool:
+    """Whether ``reseal --apply`` would repair the active file of *chain*."""
+    with held_lock("access_decision_lock", cache_dir=cache_dir):
+        torn = _torn(chain, cache_dir)
+        if torn is None:
+            return False
+        record = _record(chain, cache_dir)
+        return _repaired_tail(chain, cache_dir, torn, record, {})[0] is not None
+
+
+def _advice(chain: str, cache_dir: Path | str | None) -> str:
+    """The end of a message about damage: what a re-seal can do about it."""
+    if reseal_would_repair(chain, cache_dir=cache_dir):
+        return "`athenaeum access log reseal` shows the repair"
+    return "a re-seal cannot repair it"
+
+
+def closed_stray(chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = None) -> str | None:
+    """The name of a closed segment holding a line that is not a row and not a cut-off
+    write, else ``None``. :func:`verify_chain` does not accept it."""
+    for entry, ledger in Segments(cache_dir, chain).closed():
+        if any(line and _stray(line) for line in ledger.iter_lines_from(0)):
+            return str(entry["name"])
+    return None
+
+
 def _damage_advice(chain: str, cache_dir: Path | str | None) -> str:
-    """What to run for damage in the active file. Call under the append lock."""
-    torn = _torn(chain, cache_dir)
-    if torn is not None:
-        if _repaired_tail(chain, cache_dir, torn, _record(chain, cache_dir), {})[0]:
-            return "run `athenaeum access log reseal`"
+    """What to run for damage in the active file."""
+    if reseal_would_repair(chain, cache_dir=cache_dir):
+        return "run `athenaeum access log reseal`"
     return (
         "a re-seal cannot repair it; `athenaeum access log verify` names the row where "
         "the chain breaks"
@@ -1738,11 +1799,16 @@ def verify_chain(
                 torn = _head_torn(chain, cache_dir) or _torn(chain, cache_dir) is not None
                 active_damage = _sealed_active_damage(chain, cache_dir, record)
             damage = closed_damage or active_damage()
+            if damage is not None and closed_damage is None:
+                damage = damage[0], f"{damage[1]}; {_advice(chain, cache_dir)}"
             segments = _torn_segments(chain, cache_dir)[0]
             found: list[str] = []
             result = _walk_chain(chain, lines, record, start, expect_head, found, torn)
             result = replace(result, torn=torn, torn_segments=segments)
             if not result.ok:
+                if result.problem and result.problem.startswith(_STRAY):
+                    why = f"{result.problem}; {_advice(chain, cache_dir)}"
+                    return replace(result, problem=why)
                 return result
             if damage is not None:
                 return replace(result, ok=False, bad_seq=damage[0], problem=damage[1])
@@ -1909,6 +1975,8 @@ def log_status(
             tail, record, problem, torn = _check_tail(chain, cache_dir, use_cursor=use_cursor)
             active_damage = _sealed_active_damage(chain, cache_dir, record)
         damage = closed_damage or active_damage()
+        if damage is not None and closed_damage is None:
+            damage = damage[0], f"{damage[1]}; {_advice(chain, cache_dir)}"
         refuses = problem is not None
         if problem is None and damage:
             problem = damage[1]
@@ -1988,6 +2056,8 @@ class Reseal:
     torn_segments: tuple[str, ...] = ()
     #: Closed segments with a torn line that is not their last: broken, not changed.
     broken_segments: tuple[str, ...] = ()
+    #: Whole JSON values (none of them a row) among the removed bytes.
+    removed_values: int = 0
 
 
 def reseal_chain(
@@ -2038,7 +2108,9 @@ def reseal_chain(
                 after, refusal = _repaired_tail(chain, cache_dir, torn, record, waiting)
                 if after is None:
                     return Reseal(chain, False, problem=refusal, torn=True)
-                repaired.update(torn=True, torn_bytes=len(torn.removed))
+                repaired.update(
+                    torn=True, torn_bytes=len(torn.removed), removed_values=torn.whole_values
+                )
                 if not apply:
                     behind = after[0] - (record[0] if record else 0)
                     return Reseal(

@@ -242,6 +242,11 @@ def cmd_access_log_reseal(args: argparse.Namespace) -> int:
             f"chain {result.chain}: torn line: {verb} {result.torn_bytes} byte(s) "
             f"that are no complete row{kept}"
         )
+        if result.removed_values:
+            print(
+                f"  {result.removed_values} of the removed pieces are complete JSON, "
+                "not a cut-off write; look at them"
+            )
         if not result.applied:
             print("Re-run with --apply to repair it.")
     if not result.rows:

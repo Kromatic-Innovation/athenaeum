@@ -781,7 +781,13 @@ them.
 A torn line is what a cut-off write can leave: the start of a row, or NUL bytes.
 Any other line that is not a row (a stray space or line ending, or anything else)
 stops no append either: the rows after it stay unsealed, `verify` exits 1 and
-names it, and `reseal --apply` removes it the same way, keeping its bytes. If the head record cannot be written while the log is torn,
+names it, and `reseal --apply` removes it the same way, keeping its bytes and
+saying when what it removed was complete JSON. That covers a stray line after the
+head record; remote callers are refused from there as on any unsealed log. A stray
+line before the newest sealed row, or in a closed segment, leaves them allowed:
+`status` says broken and recording goes on. A re-seal does not change a closed
+segment. An object with a `seq` and a `prev` is an edited row, not a stray line:
+`verify` fails and no re-seal removes it. If the head record cannot be written while the log is torn,
 the row is still written, unsealed.
 
 A torn line among rows the head record has sealed, which an older release could

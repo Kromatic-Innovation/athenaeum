@@ -2407,7 +2407,7 @@ def check_access_log(cache_dir: Path) -> CheckResult:
     ``athenaeum access log verify`` walks the whole chain (athenaeum#4160).
     """
     from athenaeum.access import UNSEALED_CAUTION, log_status
-    from athenaeum.access.audit import TORN
+    from athenaeum.access.audit import TORN, closed_stray, reseal_would_repair
 
     status = log_status(cache_dir=cache_dir, use_cursor=False)
     if status.torn and status.state != "broken":
@@ -2416,8 +2416,12 @@ def check_access_log(cache_dir: Path) -> CheckResult:
             "warn",
             f"the access decision log is unsealed: {TORN}. It keeps recording; "
             f"{status.unsealed} unsealed row(s) after seq {status.sealed}",
-            fix=f"{UNSEALED_CAUTION} `athenaeum access log reseal` shows what would be "
-            "removed and sealed; `athenaeum access log reseal --apply` does it",
+            fix=(
+                f"{UNSEALED_CAUTION} `athenaeum access log reseal` shows what would be "
+                "removed and sealed; `athenaeum access log reseal --apply` does it"
+                if reseal_would_repair(cache_dir=cache_dir)
+                else "a re-seal cannot repair it; `athenaeum access log verify` names the line"
+            ),
         )
     if status.state == "broken":
         return CheckResult(
@@ -2425,6 +2429,15 @@ def check_access_log(cache_dir: Path) -> CheckResult:
             "fail",
             f"the access decision log is broken: {status.problem}",
             fix="run `athenaeum access log verify` to find the row",
+        )
+    segment = closed_stray(cache_dir=cache_dir)
+    if segment is not None:
+        return CheckResult(
+            "access_log",
+            "warn",
+            f"closed segment {segment} of the access decision log holds a line that is "
+            "not a row, so `verify` fails; a re-seal does not change a closed segment",
+            fix="run `athenaeum access log verify` to see it",
         )
     if status.state == "unsealed":
         return CheckResult(
