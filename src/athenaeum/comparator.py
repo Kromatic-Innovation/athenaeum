@@ -169,7 +169,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Callable, cast
 
 from athenaeum import storage
 from athenaeum._retry import TransientAPIError, with_retry
@@ -826,6 +826,7 @@ CONFLICT_UNSUBSTANTIATED = "conflict-unsubstantiated"
 
 _MARKUP_RE = re.compile(r"[*_`\"\u201c\u201d]")
 _LIST_ITEM_RE = re.compile(r"^\s*(?:(?P<bullet>[-*+])|(?P<number>\d+)[.)])\s+(?P<item>.+)$")
+_LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+", re.MULTILINE)
 #: One emphasis marker pair around a whole list item.
 _WRAPPING_EMPHASIS_RE = re.compile(r"^(\*{1,3}|_{1,3})((?:(?!\1).)+)\1$")
 
@@ -872,13 +873,29 @@ def _normalize_quote(text: str) -> str:
     return " ".join(_MARKUP_RE.sub("", text).split()).lower()
 
 
+def _without_markers(text: str) -> str:
+    """:func:`_normalize_quote` with each line's list marker taken off, which is
+    how a model quotes several list lines in one passage."""
+    return _normalize_quote(_LIST_MARKER_RE.sub("", text))
+
+
+def _quote_in(passage: str, body: str) -> bool:
+    """True when *passage* is on the page as written, or as its lines read with
+    their list markers taken off. Lines must follow one another: a skipped,
+    moved or added one is not a quote."""
+    return _normalize_quote(passage) in _normalize_quote(body) or (
+        _without_markers(passage) in _without_markers(body)
+    )
+
+
 def passages_located(passages: list[str], body_a: str, body_b: str) -> bool:
     """True when the two passages are one on each page, listed in either order."""
     if len(passages) != 2:
         return False
-    first, second = (_normalize_quote(passage) for passage in passages)
-    a, b = _normalize_quote(body_a), _normalize_quote(body_b)
-    return (first in a and second in b) or (first in b and second in a)
+    first, second = passages
+    return (_quote_in(first, body_a) and _quote_in(second, body_b)) or (
+        _quote_in(first, body_b) and _quote_in(second, body_a)
+    )
 
 
 def _claims_missing(content: ContentRelationResult) -> bool:
@@ -959,19 +976,31 @@ def _list_blocks(lines: list[str]) -> list[_ListBlock]:
 def _lines_quoted(lines: list[str], quote: str) -> set[int]:
     """The lines of a page that *quote* covers, wholly or in part. Empty when
     it is not there exactly once."""
+    covered = _lines_matching(lines, quote, _normalize_quote)
+    if covered is None:
+        covered = _lines_matching(lines, quote, _without_markers)
+    return covered or set()
+
+
+def _lines_matching(
+    lines: list[str], quote: str, normalise: Callable[[str], str]
+) -> set[int] | None:
+    """:func:`_lines_quoted` under one reading; None when it is not found."""
     pieces: list[str] = []
     spans: list[tuple[int, int, int]] = []
     position = 0
     for number, line in enumerate(lines):
-        piece = _normalize_quote(line)
+        piece = normalise(line)
         if not piece:
             continue
         pieces.append(piece)
         spans.append((position, position + len(piece), number))
         position += len(piece) + 1
-    text, wanted = " ".join(pieces), _normalize_quote(quote)
+    text, wanted = " ".join(pieces), normalise(quote)
     start = text.find(wanted)
-    if not wanted or start < 0 or text.find(wanted, start + 1) >= 0:
+    if not wanted or start < 0:
+        return None
+    if text.find(wanted, start + 1) >= 0:
         return set()
     end = start + len(wanted)
     return {number for first, last, number in spans if first < end and last > start}

@@ -303,6 +303,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   passes.
 - The wiki dedup pass and `recompare --apply` read the verdict ledger once and
   then only what was added to it, not once for every pair.
+- The comparator no longer drops a real contradiction because the model quoted
+  several list lines as one passage without their list markers. The lines must
+  still follow one another on the page (athenaeum#4158).
 - A merge `ESCALATE:` is queued as `principled` only when the model quotes a
   passage of the page and one of the new observation and both are found there
   (athenaeum#4227). Any other is queued as `principled_unverified` and counted

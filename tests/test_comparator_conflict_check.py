@@ -477,9 +477,15 @@ def test_the_items_are_read_from_the_page_not_from_the_quote(quote_a: str, quote
 
 
 def test_a_quote_that_is_not_on_the_page_is_not_believed() -> None:
-    quote = "Release it when owned. Refresh it before expiry."
+    quote = "Release it once owned, and refresh it in time."
 
     assert _compare_quoting(quote, _PAGE_B) == ("conflict-unsubstantiated", 1)
+
+
+def test_a_quote_of_list_lines_without_their_markers_is_read_from_the_page() -> None:
+    quote = "Release it when owned. Refresh it before expiry."
+
+    assert _compare_quoting(quote, _PAGE_B) == ("same-items-reordered", 2)
 
 
 @pytest.mark.parametrize(
@@ -605,3 +611,61 @@ def test_passages_listed_in_the_other_order_are_still_located() -> None:
     )
 
     assert outcome.dropped_conflict == ""
+
+
+_ALLOWED = "Allowed on the release branch:\n\n- Force-push.\n- Rebase."
+_FORBIDDEN = "Forbidden on the release branch:\n\n- Rebase.\n- Force-push."
+_FORBIDDEN_JOINED = "Forbidden on the release branch: Rebase. Force-push."
+
+
+def _compare_joined(quote_a: str, body_a: str, body_b: str, quote_b: str, **order: bool):
+    check = {"order_matters": False, "same_thing": False, "other_contradiction": True} | order
+    client = _sequence(_conflicting(quote_a, quote_b), check)
+    outcome = compare_pages(_page("a", body_a), _page("b", body_b), client=client)
+    return outcome, client.messages.create.call_count
+
+
+@pytest.mark.parametrize("numbered", [False, True], ids=["bulleted", "numbered"])
+def test_a_quote_joined_from_list_lines_is_shown(numbered: bool) -> None:
+    body_a, body_b = _ALLOWED, _FORBIDDEN
+    if numbered:
+        body_a = body_a.replace("- Force", "1. Force").replace("- Rebase", "2. Rebase")
+    quote_a = "Allowed on the release branch: Force-push. Rebase."
+
+    outcome, calls = _compare_joined(quote_a, body_a, body_b, _FORBIDDEN_JOINED)
+
+    assert outcome.verdict == "contradiction"
+    assert not outcome.dropped_conflict
+    assert calls == 2  # the two lists are still read, and their order asked about
+
+
+def test_a_joined_quote_of_a_mere_reordering_still_asks_about_order() -> None:
+    body_a = "The lock rules:\n\n- Release it.\n- Refresh it."
+    body_b = "The lock rules:\n\n- Refresh it.\n- Release it."
+
+    outcome, calls = _compare_joined(
+        "The lock rules: Release it. Refresh it.",
+        body_a,
+        body_b,
+        "The lock rules: Refresh it. Release it.",
+        other_contradiction=False,
+    )
+
+    assert calls == 2
+    assert outcome.dropped_conflict
+
+
+@pytest.mark.parametrize(
+    "quote_a",
+    [
+        "Allowed on the release branch: Rebase.",
+        "Allowed on the release branch: Rebase. Force-push.",
+        "Allowed on the release branch: Force-push. Squash.",
+        "Allowed on the release branch: Force-push, rebase and squash.",
+    ],
+    ids=["skips-a-line", "out-of-order", "invented-item", "reworded"],
+)
+def test_a_quote_that_is_not_on_the_page_is_still_not_shown(quote_a: str) -> None:
+    outcome, _calls = _compare_joined(quote_a, _ALLOWED, _FORBIDDEN, _FORBIDDEN_JOINED)
+
+    assert outcome.dropped_conflict == "conflict-unsubstantiated"
