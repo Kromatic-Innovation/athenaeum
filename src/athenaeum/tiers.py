@@ -8257,7 +8257,11 @@ def tier4_escalate(
         """
         if config is None:
             return None
-        wiki_location = _pending_wiki(store, pending_path)
+        try:
+            wiki_location = _pending_wiki(store, pending_path)
+        except TypeError as exc:
+            log.warning("auto-apply held for a person: %s", exc)
+            return None
         return resolve_auto_apply_threshold_for(
             config, action, store=store, location=wiki_location
         )
@@ -8297,7 +8301,11 @@ def tier4_escalate(
         if not isinstance(action, str):
             return (False, None)
         if action in _CORRECT_ACTIONS:
-            gate_store, gate_location = _correct_gate_wiki(store, pending_path, config)
+            try:
+                gate_store, gate_location = _correct_gate_wiki(store, pending_path, config)
+            except TypeError as exc:
+                log.warning("auto-apply held for a person: %s", exc)
+                return (False, None)
             authorized, channel_ref = _transcript_authorizes_correct(
                 prop,
                 members,
@@ -9327,7 +9335,13 @@ def _reresolve_open_questions_impl(
         # human authorship, not confidence — the per-action threshold is not
         # consulted for these two actions. See resolutions._transcript_authorizes_correct.
         if action in _CORRECT_ACTIONS:
-            gate_store, gate_location = _correct_gate_wiki(store, pending_path, resolved_config)
+            try:
+                gate_store, gate_location = _correct_gate_wiki(
+                    store, pending_path, resolved_config
+                )
+            except TypeError as exc:
+                log.warning("auto-apply held for a person: %s", exc)
+                return False
             authorized, channel_ref = _transcript_authorizes_correct(
                 prop,
                 members,
@@ -9351,7 +9365,11 @@ def _reresolve_open_questions_impl(
                     channel_ref,
                 )
             return authorized
-        wiki_location = _pending_wiki(store, pending_path)
+        try:
+            wiki_location = _pending_wiki(store, pending_path)
+        except TypeError as exc:
+            log.warning("auto-apply held for a person: %s", exc)
+            return False
         thr = resolve_auto_apply_threshold_for(
             resolved_config,
             action,

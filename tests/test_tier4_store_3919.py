@@ -224,3 +224,25 @@ def test_an_answer_applied_on_a_surface_is_recorded_at_the_store_root(tmp_path: 
 
     assert record is not None and record["resolved_by"] == "auto", record
     assert not [p for p in (root / "shared").iterdir() if "resolved" in p.name]
+
+
+@pytest.mark.parametrize(
+    "action, config",
+    [("keep_a", {"resolve": {"auto_apply": True}}), ("correct_a", None)],
+)
+def test_a_proposal_in_a_folder_of_no_location_is_held_for_a_person(
+    action: str, config: dict | None, tmp_path: Path
+) -> None:
+    root = _root(tmp_path)
+    store = storage.facade_for(root)
+    pending = root / "elsewhere" / "_pending_questions.md"
+    pending.parent.mkdir()
+    proposal = ResolutionProposal("a", action, "why", 0.99)
+    item = EscalationItem("sessions/a.md", "Acme", "factual", _CONFLICT, proposal=proposal)
+    config = config or {**_RECEIPTS, "resolve": {"auto_apply": True}}
+
+    with scratch_store(root):
+        tiers.tier4_escalate([item], pending, store=store, config=config)
+
+    text = pending.read_text(encoding="utf-8")
+    assert "- [ ]" in text and "- [x]" not in text, text

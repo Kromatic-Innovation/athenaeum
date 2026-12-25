@@ -193,7 +193,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Fixed
 
 - The agent triage lane's default researcher now finds pages named `<uid>-<slug>.md`: pair ids are filename slugs, and it looked them up as uids, so it declined every such coordinate item (athenaeum#4155).
-- `cluster_comparator.run_cluster_comparator` gave two clusters outside the store's wiki the same pair ids when their file names matched, so the second reused the first's verdict (athenaeum#3919). Their ids now carry the scope folder.
+- `cluster_comparator.run_cluster_comparator` gave two clusters outside the store's wiki the same pair ids when their file names matched, so the second reused the first's verdict (athenaeum#3919). Their ids now carry the scope folder, behind a `raw:` mark that no wiki page id can have, so a raw memory and a wiki page of one scope and file name stay two pages.
+- `tiers.tier4_escalate` and `tiers.reresolve_open_questions` raised `TypeError` for a proposal in a pending file whose folder is no location of the store. They now apply nothing and leave the question for a person (athenaeum#3919).
 - `athenaeum repair --wiki-root <surface> --apply` writes to that surface; it used to rewrite the default `wiki/` (athenaeum#3919).
 - `athenaeum repair --wiki-root <folder>` no longer creates a stray `wiki/athenaeum.yaml` (athenaeum#3919).
 - A triage answer to a question with a closed answer set (a widen option, or a short-name notice answered with a page uid) is submitted without the appended `decided_by` text, which made the applier refuse or misread it (athenaeum#4155).
