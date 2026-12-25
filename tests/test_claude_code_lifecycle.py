@@ -7,6 +7,7 @@ ports has a test here; the pull request maps them.
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -697,14 +698,16 @@ def _unsealed(log: Path) -> None:
 
 
 def _torn(log: Path) -> None:
-    from athenaeum.access.audit import append_decision
+    from athenaeum.access.audit import AuditUnwritable, append_decision
 
     with log.open("a", encoding="utf-8") as out:
         out.write('{"seq": 999999, "prev": "ab')
-    # The next row is written onto the cut line, and the log stops there.
-    append_decision(
-        right="read", outcome="granted", reason="granted", cache_dir=log.parent.parent
-    )
+    # Not the start of any row the log writes, so the log stops there, whether the
+    # next append is refused or written onto the line.
+    with contextlib.suppress(AuditUnwritable):
+        append_decision(
+            right="read", outcome="granted", reason="granted", cache_dir=log.parent.parent
+        )
 
 
 def _unwritable(log: Path) -> None:
