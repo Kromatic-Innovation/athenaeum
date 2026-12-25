@@ -98,7 +98,7 @@ from athenaeum.erasure import (
     LocalFileKeySource,
     erasure_content_hash,
 )
-from athenaeum.storage import local, remove_file
+from athenaeum.storage import local, remove_file, scan_checks
 
 log = logging.getLogger(__name__)
 
@@ -425,6 +425,7 @@ def load_with_stats(
     by_uid: dict[str, list[Path]] = {}
     by_digest: dict[str, list[Path]] = {}
     reparsed = 0
+    once: dict[Any, Any] = {}  # the records to re-parse are one scan of the surface
     for fpath in pii.iter_contact_records(contacts_root):
         rel = _record_key(contacts_root, fpath)
         stamp = _stamp(fpath)
@@ -436,7 +437,8 @@ def load_with_stats(
         if prior is not None and prior[0] == stamp:
             record = prior[1]
         else:
-            record = _build_record(fpath, key)
+            with scan_checks(once):
+                record = _build_record(fpath, key)
             reparsed += 1
         fresh[rel] = (stamp, record)
         if record.uid:

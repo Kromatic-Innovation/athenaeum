@@ -1,0 +1,269 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A scan of a surface is one decision per location, not one per record.
+
+Serving one entity, or a listing of a type, looks through every record to find the
+ones it returns. Each record looked at used to be checked and recorded on its own, so
+the ledgers grew by several rows per record in the store for one read. The pages and
+records actually returned are still checked and recorded one by one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import access, pii, storage
+from athenaeum.request_context import acting_as
+from athenaeum.storage import dir_view, ledger_bounds, local, scan_checks
+from athenaeum.storage.authz import AccessDenied
+from tests.test_access_own_reads_policy_4171 import (
+    EXCLUDED,
+    _audit,
+    _call,
+    _config,
+    _counted,
+    _decisions,
+    _knowledge,
+    _store,
+)
+from tests.test_mcp_oauth_resource_server import ALLOWED_SUBJECT, _FakeIssuer
+from tests.test_mcp_oauth_resource_server import (
+    _no_ambient_serve_auth_env as _env_fixture,
+)
+from tests.test_mcp_oauth_resource_server import (
+    issuer as _issuer_fixture,
+)
+
+_no_ambient_serve_auth_env = _env_fixture
+issuer = _issuer_fixture
+
+FEW, MANY = 3, 30
+
+
+@pytest.fixture(autouse=True)
+def _fresh_locations() -> Any:
+    local._reset_store_locations()
+    yield
+    ledger_bounds._reset()
+    local._reset_store_locations()
+
+
+def _person_config() -> dict[str, Any]:
+    """The published single-owner recipe, with a person's contact fields kept off the page."""
+    config = _config()
+    config["storage"]["mapping"] = {"pii": EXCLUDED}
+    config["storage"]["routes"] = [
+        {"page_type": "person", "fields": ["emails"], "to": [EXCLUDED]}
+    ]
+    config["search_backend"] = "keyword"
+    return config
+
+
+def _people(tmp_path: Path, count: int) -> Path:
+    knowledge = _knowledge(tmp_path)
+    records = pii.contacts_surface_root(knowledge, _person_config())
+    records.mkdir(parents=True, exist_ok=True)
+    for i in range(count):
+        (knowledge / "wiki" / f"p{i:03d}.md").write_text(
+            f"---\nuid: p{i:03d}\nname: Person {i}\ntype: person\n---\n\nNotes.\n",
+            encoding="utf-8",
+        )
+        (records / f"p{i:03d}-contact.md").write_text(
+            f"---\nuid: p{i:03d}\npii: true\nemails:\n  - p{i}@example.org\n---\n",
+            encoding="utf-8",
+        )
+    return knowledge
+
+
+def _server(tmp_path: Path, knowledge: Path, issuer: _FakeIssuer | None) -> Any:
+    from athenaeum.mcp_server import create_server
+    from tests.test_mcp_oauth_resource_server import _serve_auth
+
+    remote: dict[str, Any] = {}
+    if issuer is not None:
+        remote = {
+            "transport": "http",
+            "serve_auth": _serve_auth(allowed_identities=frozenset({ALLOWED_SUBJECT})),
+            "jwks_http_client": issuer.http_client(),
+        }
+    with acting_as(access.context.serve()), access.authorizing():
+        server = create_server(
+            store=knowledge / "raw",
+            wiki_store=knowledge / "wiki",
+            cache_dir=tmp_path / "cache",
+            config=_person_config(),
+            **remote,
+        )
+    return server if issuer is None else server.http_app(path="/mcp")
+
+
+def _local_call(server: Any, tool: str, **args: Any) -> tuple[bool, str]:
+    from fastmcp import Client
+
+    async def go() -> tuple[bool, str]:
+        async with Client(server) as client:
+            result = await client.call_tool(tool, args, raise_on_error=False)
+            return result.is_error, "".join(getattr(c, "text", "") for c in result.content)
+
+    with acting_as(access.context.serve()):
+        return asyncio.run(go())
+
+
+def _rows_of(tmp_path: Path, run: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Any]:
+    ledger_bounds.flush()
+    decisions, audit = len(_decisions(tmp_path)), len(_audit(tmp_path))
+    result = run()
+    ledger_bounds.flush()
+    return _decisions(tmp_path)[decisions:], _audit(tmp_path)[audit:], result
+
+
+def _remote(tmp_path: Path, issuer: _FakeIssuer, count: int, tool: str, **args: Any) -> Any:
+    base = tmp_path / str(count)
+    app = _server(base, _people(base, count), issuer)
+    return _rows_of(base, lambda: _call(app, issuer, tool, **args))
+
+
+def test_a_remote_read_of_one_person_does_not_grow_with_the_store(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    args = {"uid": "p001", "entity_class": "person"}
+    few, few_audit, (error, text) = _remote(tmp_path, issuer, FEW, "read_entity", **args)
+    many, many_audit, (many_error, _) = _remote(tmp_path, issuer, MANY, "read_entity", **args)
+
+    assert (error, many_error) == (False, False), text
+    assert (len(many), len(many_audit)) == (len(few), len(few_audit))
+    # the listing, the scan that found the record, and the record that was read
+    assert [r["resource"] for r in many].count(f"loc:{EXCLUDED}") == 3
+    assert [r["location"] for r in many_audit].count(EXCLUDED) == 3
+
+
+def test_a_remote_listing_of_people_does_not_grow_with_the_store(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    args = {"entity_type": "person", "limit": 2}
+    few, few_audit, (error, text) = _remote(tmp_path, issuer, FEW, "enumerate_entities", **args)
+    many, many_audit, (_, many_text) = _remote(
+        tmp_path, issuer, MANY, "enumerate_entities", **args
+    )
+
+    assert error is False, text
+    assert len(json.loads(many_text)["hits"]) == 2
+    assert (len(many), len(many_audit)) == (len(few), len(few_audit))
+
+
+def test_each_page_a_listing_returns_has_its_own_row(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    app = _server(tmp_path, _people(tmp_path, MANY), issuer)
+    args: dict[str, Any] = {"entity_type": "person"}
+    _call(app, issuer, "enumerate_entities", limit=1, **args)  # the classes are read once
+    one, _, _ = _rows_of(
+        tmp_path, lambda: _call(app, issuer, "enumerate_entities", limit=1, **args)
+    )
+    five, _, _ = _rows_of(
+        tmp_path, lambda: _call(app, issuer, "enumerate_entities", limit=5, **args)
+    )
+
+    assert len(five) - len(one) == 4
+
+
+def test_a_refused_local_sensitive_read_is_recorded_and_does_not_grow_with_the_store(
+    tmp_path: Path, _no_ambient_serve_auth_env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def read(count: int) -> Any:
+        base = tmp_path / str(count)
+        knowledge = _people(base, count)
+        monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(base / "cache"))
+        # As `athenaeum serve` does, a second store is open on the root, without
+        # the policy's authorizer: it refuses a local agent the excluded location.
+        other = storage.facade_for(knowledge, {"storage": _person_config()["storage"]})
+        server = _server(base, knowledge, None)
+        assert other is not None
+        return _rows_of(
+            base,
+            lambda: _local_call(
+                server, "read_entity", uid="p001", entity_class="person", include_sensitive=True
+            ),
+        )
+
+    few, few_audit, (error, text) = read(FEW)
+    many, many_audit, (many_error, _) = read(MANY)
+
+    assert (error, many_error) == (True, True), text
+    assert "read refused on location 'excluded'" in text
+    assert "p1@example.org" not in text
+    assert [r["outcome"] for r in many_audit if r["location"] == EXCLUDED].count("denied") == 1
+    assert (len(many), len(many_audit)) == (len(few), len(few_audit))
+
+
+# -- the scan's memory of a decision ----------------------------------------------------
+
+
+def _records(tmp_path: Path) -> Path:
+    records = tmp_path / "knowledge" / EXCLUDED
+    records.mkdir(parents=True, exist_ok=True)
+    for name in ("a.md", "b.md", "c.md"):
+        (records / name).write_text("---\nuid: x\n---\n", encoding="utf-8")
+    return records
+
+
+def _scan(records: Path, names: tuple[str, ...]) -> None:
+    once: dict[Any, Any] = {}
+    for name in names:
+        with scan_checks(once):
+            dir_view(records).pages.read(name)
+
+
+def test_the_owners_own_scan_is_still_counted_read_by_read(tmp_path: Path) -> None:
+    store = _store(tmp_path, _config())
+    records = _records(tmp_path)
+    with acting_as(access.context.cli()):
+        _scan(records, ("a.md", "b.md", "c.md"))
+    ledger_bounds.flush()
+
+    assert store is not None
+    assert [r["count"] for r in _counted(_audit(tmp_path))] == [3]
+
+
+def test_a_scan_is_one_row_for_a_caller_whose_reads_are_rows(tmp_path: Path) -> None:
+    store = _store(tmp_path, _config())
+    records = _records(tmp_path)
+    with acting_as(access.context.cli(request_id="r1")):
+        _scan(records, ("a.md", "b.md", "c.md"))
+
+    assert store is not None
+    assert [r["outcome"] for r in _audit(tmp_path)] == ["granted"]
+
+
+def test_a_scan_that_changes_caller_is_checked_again(tmp_path: Path) -> None:
+    store = _store(tmp_path, _config())
+    records = _records(tmp_path)
+    once: dict[Any, Any] = {}
+    with acting_as(access.context.cli(request_id="r1")):
+        with scan_checks(once):
+            dir_view(records).pages.read("a.md")
+    with acting_as(access.context.serve()):
+        with pytest.raises(AccessDenied):
+            with scan_checks(once):
+                dir_view(records).pages.read("b.md")
+
+    assert store is not None
+    assert [r["outcome"] for r in _audit(tmp_path)] == ["granted", "denied"]
+
+
+def test_a_refusal_is_not_remembered(tmp_path: Path) -> None:
+    store = _store(tmp_path, _config())
+    records = _records(tmp_path)
+    once: dict[Any, Any] = {}
+    with acting_as(access.context.serve()):
+        for name in ("a.md", "b.md"):
+            with pytest.raises(AccessDenied):
+                with scan_checks(once):
+                    dir_view(records).pages.read(name)
+
+    assert store is not None
+    assert [r["outcome"] for r in _audit(tmp_path)] == ["denied", "denied"]

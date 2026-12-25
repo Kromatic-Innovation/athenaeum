@@ -2055,6 +2055,14 @@ class StorageFacade:
             return (self._config or {}).get("access") is None
         return bool(asks(caller, op, location))
 
+    def _counts_read(self, caller: RequestContext, op: str, location: str) -> bool:
+        """Whether this granted *op* is recorded in a count rather than as a row."""
+        return (
+            self._ledger_settings()[1]
+            and ledger_bounds.is_own_read(caller, op)
+            and self._may_summarise(caller, op, location)
+        )
+
     def _ledger_settings(self) -> tuple[ledger_bounds.Bounds, bool]:
         """The access ledgers' bounds, and whether the engine's own reads are counted."""
         from athenaeum.config import resolve_access_own_reads

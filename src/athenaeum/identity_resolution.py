@@ -748,8 +748,12 @@ def prepare_excluded_index(
     *,
     config: dict[str, Any] | None,
     cache_dir: Path | None,
+    surface_class: str | None = None,
 ) -> ExcludedRecordIndex:
     """The contacts-surface index a handle lookup resolves email handles through.
+
+    *surface_class* indexes another excluded surface instead, for a served read of
+    one entity of any class.
 
     The one place both :func:`resolve_handle_query` (when not handed an index)
     and :func:`resolve_handles` (once per batch, issue athenaeum#3786) build
@@ -763,7 +767,7 @@ def prepare_excluded_index(
     from athenaeum import pii
 
     contacts_root = storage.records_root_for_read(
-        store, config, surface_class=pii.PII_ENTITY_CLASS
+        store, config, surface_class=surface_class or pii.PII_ENTITY_CLASS
     )
     if cache_dir is None:
         return pii.ExcludedRecordIndex(contacts_root)

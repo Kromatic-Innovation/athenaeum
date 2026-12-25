@@ -179,6 +179,7 @@ wb19-sync-federation,tests/test_access_policy.py
 wb19-sync-federation,tests/test_access_principals.py
 wb19-sync-federation,tests/test_access_providers.py
 wb19-sync-federation,tests/test_access_routing.py
+wb19-sync-federation,tests/test_access_scan_rows.py
 wb19-sync-federation,tests/test_access_serve_policy.py
 wb19-sync-federation,tests/test_access_source.py
 wb19-sync-federation,tests/test_access_startup.py

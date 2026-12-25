@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from athenaeum import storage
 from athenaeum.models import (
@@ -139,13 +139,16 @@ def resolve_entity_classes(
 
     view = storage.wiki_view(root)
     # Top-level pages only (the shallow scan, athenaeum#1194); ``list`` is
-    # recursive, so nested pages are filtered out by name.
+    # recursive, so nested pages are filtered out by name. The scan names classes
+    # and fields and returns no page, so it is one decision, not one a page.
+    once: dict[Any, Any] = {}
     for item in view.pages.list():
         name = item.key.name
         if "/" in name:
             continue
         try:
-            data = view.pages.read(name)
+            with storage.scan_checks(once):
+                data = view.pages.read(name)
             if data is None:
                 continue
             # ``Path.read_text`` semantics: UTF-8, universal newlines.

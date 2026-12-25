@@ -203,6 +203,7 @@ from athenaeum.storage import (
     inside_git_repository,
     load_entity_index,
     route_for,
+    scan_checks,
     surface_read_permitted,
     target_root,
     vault_for_path,
@@ -3059,8 +3060,10 @@ class ExcludedRecordIndex:
         # Set BEFORE indexing so a re-entrant call (a log handler that reads
         # the index, say) cannot trigger a second scan mid-load.
         self._loaded = True
+        once: dict[Any, Any] = {}
         for path in iter_contact_records(self.contacts_root):
-            self._index_record(path)
+            with scan_checks(once):
+                self._index_record(path)
         self._warn_collisions()
 
     def _index_record(self, path: Path) -> None:
@@ -5739,12 +5742,14 @@ def resolve_contact_record_for_uid(contacts_root: Path, uid: str) -> Path | None
     # per-vault gate decides which values a request principal receives.
     with internal_listing():
         records = iter_contact_records(contacts_root)
+    once: dict[Any, Any] = {}
+    matches = []
     with internal_listing():
-        matches = [
-            path
-            for path in records
-            if _normalize_frontmatter_uid(read_bounce_record(path).get("uid")) == wanted
-        ]
+        for path in records:
+            with scan_checks(once):
+                meta = read_bounce_record(path)
+            if _normalize_frontmatter_uid(meta.get("uid")) == wanted:
+                matches.append(path)
     if not matches:
         return None
     if len(matches) > 1:
@@ -5825,8 +5830,11 @@ def build_contact_record_uid_index(contacts_root: Path) -> dict[str, Path]:
     """
     index: dict[str, Path] = {}
     duplicates: dict[str, int] = {}
+    once: dict[Any, Any] = {}
     for path in iter_contact_records(contacts_root):
-        uid = _normalize_frontmatter_uid(read_bounce_record(path).get("uid"))
+        with scan_checks(once):
+            meta = read_bounce_record(path)
+        uid = _normalize_frontmatter_uid(meta.get("uid"))
         if not uid:
             continue
         if uid in index:

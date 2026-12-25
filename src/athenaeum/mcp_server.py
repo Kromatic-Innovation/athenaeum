@@ -1250,12 +1250,24 @@ def entity_read(
             include_excluded = False
             usage_classes = None
 
+    # The record is looked up in the persisted index, which re-reads only the records
+    # that changed, rather than by reading the whole surface for every request. A
+    # surface that is not excluded is the wiki itself and is never indexed.
+    excluded_index = None
+    if cache_dir is not None and is_excluded(surface_class, config):
+        from athenaeum.identity_resolution import prepare_excluded_index
+
+        excluded_index = prepare_excluded_index(
+            knowledge_store, config=config, cache_dir=cache_dir, surface_class=surface_class
+        )
+
     result = pii.read_entity(
         knowledge_store,
         config,
         uid,
         reader=content_reader_for(knowledge_path, store_config),
         surface_class=surface_class,
+        excluded_index=excluded_index,
         include_excluded=include_excluded,
         usage_classes=usage_classes,
         entity_index=entity_index,
