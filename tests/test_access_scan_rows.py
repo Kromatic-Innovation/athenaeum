@@ -407,23 +407,34 @@ def test_a_recall_records_what_it_returns_not_what_it_looked_at(
 ) -> None:
     from athenaeum import search
 
-    def recall(count: int) -> Any:
+    def recalls(count: int) -> list[Any]:
         base = tmp_path / str(count)
         monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(base / "cache"))
         knowledge = _people(base, count)
+        for i in range(count):  # every page links to another, so a hit has a link
+            page = knowledge / "wiki" / f"p{i:03d}.md"
+            link = f"\nSee [[p{(i + 1) % count:03d}]].\n"
+            page.write_text(page.read_text(encoding="utf-8") + link, encoding="utf-8")
         if backend == "fts5":
             with acting_as(access.context.cli(request_id="index")):
                 search.build_fts5_index(_store(base, _person_config()), base / "cache")
         app = _server(base, knowledge, issuer, backend)
-        return _rows_of(base, lambda: _call(app, issuer, "recall", query="Person", top_k=2))
+        _call(app, issuer, "recall", query="Person", top_k=1)  # the classes are read once
+        return [
+            _rows_of(base, lambda: _call(app, issuer, "recall", query="Person", top_k=k))
+            for k in (1, 5)
+        ]
 
-    # Both counts are over the hits returned, so only the returned ones may differ.
-    few, few_audit, (error, text) = recall(10)
-    many, many_audit, (_, many_text) = recall(MANY)
+    measured = {}
+    for count in (10, MANY):
+        (one, one_audit, (error, one_text)), (five, five_audit, (_, five_text)) = recalls(count)
+        assert error is False, one_text
+        assert (one_text.count("**Links:**"), five_text.count("**Links:**")) == (1, 5), five_text
+        measured[count] = (len(one), len(five), len(one_audit), len(five_audit))
+        # each extra hit returned has rows of its own
+        assert len(five) - len(one) >= 4, measured
 
-    assert error is False, text
-    assert many_text.count("uid") == text.count("uid")
-    assert (len(many), len(many_audit)) == (len(few), len(few_audit))
+    assert measured[10] == measured[MANY]
 
 
 @pytest.mark.parametrize("face", ["view", "keyed"])
