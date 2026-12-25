@@ -4298,6 +4298,7 @@ def review_sampled_audit(
     human_verdict: str,
     note: str = "",
     location: str | None = None,
+    reviewed_by: str = "",
 ) -> tuple[dict[str, Any], str]:
     """Record a review of any sampled audit item, re-filing where the tier needs it.
 
@@ -4307,6 +4308,9 @@ def review_sampled_audit(
     empty unless the value was not re-filed, and then says what to run. The
     review is recorded either way. Raises :class:`ValueError` as
     :func:`athenaeum.calibration.record_audit_review` does.
+
+    *reviewed_by* is set when the answerer is not a person: the review is
+    recorded under that name and no contact value is moved.
     """
     audit = next(
         (
@@ -4324,6 +4328,7 @@ def review_sampled_audit(
             audit_id=audit_id,
             human_verdict=human_verdict,
             note=note,
+            reviewed_by=reviewed_by,
         )
 
     if (
@@ -4336,6 +4341,11 @@ def review_sampled_audit(
         f"Re-file it with `athenaeum attribution place {audit.get('proposal_id')} "
         "--as own|other:<uid>|alias:<relation>|merge:<uid>`."
     )
+    if reviewed_by:
+        return _record(), (
+            f"the value was not moved: {reviewed_by} is not a person. A person can "
+            f"move it. {recovery}"
+        )
     try:
         context = replace(build_attribution_context(store, config), location=location)
     except Exception as exc:  # noqa: BLE001 - the review must still be recorded
@@ -4355,7 +4365,12 @@ def review_sampled_audit(
         )
         return written, str(exc)
     placement = outcome.placement
-    if placement is not None and placement.outcome == pii.PLACEMENT_SKIPPED:
+    withheld = (pii.PLACEMENT_SKIPPED, pii.PLACEMENT_QUEUED, pii.PLACEMENT_DECLINED)
+    if placement is not None and (
+        placement.outcome in withheld
+        # The re-check read it as non-personal; the reviewer did not say so.
+        or (placement.outcome == pii.PLACEMENT_LOGGED and human_verdict != "non-personal")
+    ):
         return outcome.review, (
             f"the value was not re-filed ({placement.detail}). {recovery}"
         )

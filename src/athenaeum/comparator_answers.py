@@ -46,6 +46,7 @@ from athenaeum.comparator import (
 )
 from athenaeum.models import (
     aliases_of,
+    has_unreadable_frontmatter,
     is_retired,
     is_tombstone,
     parse_refines,
@@ -194,8 +195,36 @@ def _folded_to(old: str, new: str, pending_path: Path, pages: _PageNames | None)
     return True
 
 
+# A page that cannot be read, listed as a possible owner under this mark.
+_UNREADABLE = "?"
+_UID_PREFIX_RE = re.compile(r"^[0-9a-f]{6,}-")
+
+
+class _UnreadableNamesake(Exception):
+    """A page that cannot be read may answer to the same name."""
+
+
+def _recorded_names(raw: str) -> list[str]:
+    """``name:`` and ``aliases:`` read line by line, for a page that will not parse."""
+    names: list[str] = []
+    in_aliases = False
+    for line in raw.splitlines():
+        key, sep, value = line.partition(":")
+        if in_aliases and line.lstrip().startswith("- "):
+            names.append(line.lstrip()[2:])
+            continue
+        in_aliases = bool(sep) and key == "aliases"
+        if sep and key in ("name", "aliases"):
+            names += value.strip().strip("[]").split(",")
+    return [n.strip().strip("\"'") for n in names if n.strip()]
+
+
 def _link_owners(pending_path: Path) -> dict[str, set[str]]:
-    """Each link text to the live pages that answer to it. Reads every page."""
+    """Each link text to the live pages that answer to it. Reads every page.
+
+    A page that cannot be read is listed, marked, under its file name and any
+    name it can still be seen to record.
+    """
     view = storage.dir_view(pending_path.parent)
     owners: dict[str, set[str]] = {}
     for info in view.pages.list(hidden=True):
@@ -206,10 +235,19 @@ def _link_owners(pending_path: Path) -> dict[str, set[str]]:
         names = [page_id]
         try:
             page = page_from_path(pending_path.parent / name)
+            unreadable = has_unreadable_frontmatter(page.text)
         except (OSError, UnicodeDecodeError) as exc:
-            # Its file name is all that can be said about it.
             log.warning("comparator answers: cannot read %s: %s", name, exc)
-        else:
+            page, unreadable = None, True
+        if unreadable:
+            try:
+                raw = view.pages.read(name) or b""
+            except OSError:
+                raw = b""
+            names += [_UID_PREFIX_RE.sub("", page_id)]
+            names += _recorded_names(raw.decode("utf-8", errors="replace"))
+            page_id = _UNREADABLE + name
+        elif page is not None:
             if is_retired(page.meta) or tombstone_target(page.meta):
                 continue
             names += [str(page.meta.get("name") or ""), *aliases_of(page.meta)]
@@ -231,7 +269,12 @@ def _owned_elsewhere(
         return _link_owners(pending_path)
 
     owners = pages.link_owners(build) if pages is not None else build()
-    return bool(owners.get(slug, set()) - {page_id})
+    found = owners.get(slug, set()) - {page_id}
+    if any(not owner.startswith(_UNREADABLE) for owner in found):
+        return True
+    if found:
+        raise _UnreadableNamesake(", ".join(sorted(o.removeprefix(_UNREADABLE) for o in found)))
+    return False
 
 
 def _find_folded(
@@ -318,12 +361,14 @@ def _state_guard(
     asked = dict(part.partition("=")[::2] for part in pq.pages_as_asked.split())
     if not asked:
         return "" if _unchanged_since_asked(pq, pages, store, location) else _ASK_AGAIN
-    if all(
-        _reads_as_asked(asked.get(page.id, ""), page, pending_path, listing)
-        for page in pages
-    ):
-        return ""
-    return _ASK_AGAIN
+    try:
+        same = all(
+            _reads_as_asked(asked.get(page.id, ""), page, pending_path, listing)
+            for page in pages
+        )
+    except _UnreadableNamesake as exc:
+        return f"cannot tell which page a link names: {exc} cannot be read"
+    return "" if same else _ASK_AGAIN
 
 
 def _guard(

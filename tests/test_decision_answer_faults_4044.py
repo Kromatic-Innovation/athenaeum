@@ -149,6 +149,43 @@ def test_two_renamed_links_share_one_reading_of_the_wiki(
         assert _meta(general)["refines"] == [specific.stem]
 
 
+NAMESAKES = {
+    "not utf-8": ("other", b"---\nname: Acme\n---\n\n\xff\xfe\n"),
+    "broken yaml": ("other", b"---\nname: Acme\ntags: [\n---\n\nB.\n"),
+    "broken yaml, alias": ("other", b"---\nname: B\naliases:\n- Acme\nt: [\n---\n"),
+    "no permission": ("acme", None),
+}
+
+
+@pytest.mark.parametrize("namesake", NAMESAKES)
+def test_an_unreadable_page_that_could_be_a_namesake_holds_the_answer(
+    kb: Path, capsys: pytest.CaptureFixture[str], namesake: str
+) -> None:
+    wiki = kb / "wiki"
+    _page(wiki, "alpha", "Acme", "The Texas one.")
+    general = _page(wiki, "c1", "c1", "Works at [[alpha]].")
+    specific = _page(wiki, "d1", "d1", "D.")
+    _raise(kb, general, specific, CompareOutcome(verdict="specialization", separator=["scope"]))
+    general.write_text(
+        general.read_text(encoding="utf-8").replace("[[alpha]]", "[[acme]]"), encoding="utf-8"
+    )
+    stem, content = NAMESAKES[namesake]
+    other = wiki / f"{stem}.md"
+    other.write_bytes(content or b"---\nname: B\n---\n")
+    if content is None:
+        other.chmod(0)
+    _file_answer(kb, _only(kb).id, "A")
+    before = general.read_bytes()
+
+    try:
+        _ingest(kb, capsys)
+    finally:
+        other.chmod(0o644)
+
+    assert general.read_bytes() == before
+    assert f"{stem}.md" in _pending(kb).read_text(encoding="utf-8")
+
+
 def test_an_applied_field_correction_drops_the_link_owner_table(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

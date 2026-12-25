@@ -574,8 +574,12 @@ def record_audit_review(
     note: str = "",
     ledger_path: Path | None = None,
     location: str | None = None,
+    reviewed_by: str = "",
 ) -> dict[str, Any]:
     """Record a human's review of an audit item (confirm or overturn).
+
+    *reviewed_by* names an answerer who is not a person; it is recorded only
+    when given.
 
     Looks up the sampled audit item by ``audit_id``; ``human_verdict`` is
     compared against the tier's original verdict — an audit item is
@@ -636,6 +640,8 @@ def record_audit_review(
         "overturned_applied": overturned and applied,
         "note": note,
     }
+    if reviewed_by:
+        record["reviewed_by"] = reviewed_by
     if audit.get("question_class") is not None:
         # Issue athenaeum#2219: carried through from the sampled audit record
         # so calibration_summary's per-class attribution breakdown can bucket

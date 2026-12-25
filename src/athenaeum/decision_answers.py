@@ -2053,6 +2053,11 @@ def _apply_audit_answer(
             audit_id=answer.decision_id,
             human_verdict=answer.verdict,
             note=answer.note,
+            reviewed_by=(
+                _decided_by(answer, "")
+                if answer.answerer and answer.answerer_kind != ANSWERER_HUMAN
+                else ""
+            ),
         )
     except ValueError as exc:
         msg = str(exc)
