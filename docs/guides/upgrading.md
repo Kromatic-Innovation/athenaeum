@@ -4,9 +4,10 @@
 
 ## I want to know why remote claims of `user` no longer outrank other sources
 
-This applies only to an install with an `access:` block that has more than one
-principal. A single-user install with no `access:` block ranks sources exactly
-as before.
+This applies to every install whose `athenaeum.yaml` has an `access:` block, even
+when the block names one person: the block is what switches it on, not the number
+of people in it. An install with no `access:` block ranks sources exactly as
+before.
 
 **What changed.** Field corrections and supersession used to rank a claim by
 the source type it declared, so a remote `remember` that said `user` ranked at

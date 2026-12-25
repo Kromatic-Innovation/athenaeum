@@ -541,3 +541,102 @@ def test_the_read_set_check_fails_when_no_caller_resolves_to_the_grantee() -> No
     result = _read_set_check(["someone-else"])
     assert not result.ok
     assert result.rows[0].unmatched and result.rows[0].after == 0
+
+
+# -- the documented recipe: single owner, one remote identity ---------------------------
+
+GUIDE = Path(__file__).resolve().parents[1] / "docs" / "guides" / "access-migration.md"
+RECIPE_ISSUER = "https://idp.example.org/"
+RECIPE_SUBJECT = "auth0|example-subject"
+
+
+def _recipe(marker: str) -> dict[str, Any]:
+    """The YAML block the guide publishes under ``<!-- recipe:<marker> -->``."""
+    text = GUIDE.read_text(encoding="utf-8")
+    after = text.split(f"<!-- recipe:{marker} -->", 1)[1]
+    return yaml.safe_load(after.split("```yaml", 1)[1].split("```", 1)[0])
+
+
+class RecipeWorld(World):
+    """The recipe as published, served the way the guide says to serve it."""
+
+    def __init__(self, tmp_path: Path, issuer: _FakeIssuer) -> None:
+        from athenaeum.mcp_server import create_server
+        from athenaeum.remote_policy import build_remote_policy
+
+        local._reset_store_locations()
+        self.issuer = issuer
+        self.config = {**config_with(None), **_recipe("single-owner-policy")}
+        principals = _recipe("single-owner-principals")
+        assert principals["people"][0]["identities"] == [
+            {"iss": RECIPE_ISSUER, "sub": RECIPE_SUBJECT}
+        ]
+        # The fake issuer signs as ISSUER; the recipe's own identity is swapped for it.
+        principals["people"][0]["identities"] = [{"iss": ISSUER, "sub": ALLOWED_SUBJECT}]
+        self.knowledge = make_knowledge(tmp_path, principals)
+        self.cache = tmp_path / "cache"
+        auth = _serve_auth(allowed_identities=frozenset({ALLOWED_SUBJECT, STRANGER_SUBJECT}))
+        with acting_as(access.context.serve()), access.authorizing():
+            self.store = facade_for(self.knowledge, self.config)
+            self.refusal = access.startup_refusal(
+                self.config, store=self.store, transport="http", authenticated=True
+            )
+            self.server = create_server(
+                self.store,
+                cache_dir=self.cache,
+                config=self.config,
+                transport="http",
+                serve_auth=auth,
+                jwks_http_client=issuer.http_client(),
+                remote_policy=build_remote_policy(profile="remote", sensitive_reads=False),
+            )
+            self.app = self.server.http_app(path="/mcp")
+
+
+def test_the_single_owner_recipe_works_as_the_guide_says(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    world = RecipeWorld(tmp_path, issuer)
+    assert world.refusal is None  # the server may start
+    # The mapped identity reads the wiki, and remember works for it.
+    error, text = world.call(ALLOWED_SUBJECT, "recall", query="widget")
+    assert not error and "Open Widget" in text
+    assert "remember" in world.call(ALLOWED_SUBJECT)
+    error, text = world.call(ALLOWED_SUBJECT, "remember", content="the zephyr fact")
+    assert not error, text
+    assert "the zephyr fact" in world.raw_text()
+    # A signed-in caller the registry does not list reads and writes nothing.
+    error, text = world.call(STRANGER_SUBJECT, "recall", query="widget")
+    assert error and "not-permitted" in text and "Open Widget" not in text
+    error, text = world.call(STRANGER_SUBJECT, "remember", content="the stranger fact")
+    assert error and "the stranger fact" not in world.raw_text()
+    # Sensitive values stay withheld: the ceiling is off, and the remote role holds
+    # nothing on the location they live in.
+    error, text = world.call(ALLOWED_SUBJECT, "recall", query="widget", include_sensitive=True)
+    assert not error and "sensitive_reads: off" in text
+    authz = access.authorizer(world.config, world.knowledge, cache_dir=world.cache)
+    remote = access.context.http((ISSUER, ALLOWED_SUBJECT), "client")
+    assert authz.check(remote, "read", MAIN).allowed
+    assert not authz.check(remote, "read", "excluded").allowed
+    assert not authz.check(remote, "put", MAIN).allowed  # no compile: pages stay the owner's
+
+
+def test_the_recipe_role_does_not_hold_compile_or_an_act() -> None:
+    block = _recipe("single-owner-policy")["access"]
+    assert block["roles"]["remote"] == ["read", "propose", "write"]
+    assert not [g for g in block["grants"] if g["to"] in ("anyone", "everyone")]
+
+
+def test_nothing_to_migrate_says_flags_cannot_be_seen_and_points_at_the_recipe(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum.cli import main
+
+    knowledge = make_knowledge(tmp_path, None)
+    (knowledge / "athenaeum.yaml").write_text("search_backend: keyword\n", encoding="utf-8")
+    assert main(["access", "migrate", "--path", str(knowledge)]) == 0
+    out = capsys.readouterr().out
+    assert "nothing to migrate" in out
+    assert "flags" in out and "cannot be seen" in out
+    assert "Single owner, one remote identity" in out
+    assert "## Single owner, one remote identity" in GUIDE.read_text(encoding="utf-8")

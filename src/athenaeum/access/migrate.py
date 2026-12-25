@@ -267,7 +267,14 @@ class MigrationPlan:
         if self.nothing_to_do:
             return (
                 "nothing to migrate: no audience, allow-list, client list or store "
-                "declaration is set, so the install behaves as before. Nothing was changed.\n"
+                "declaration is set in athenaeum.yaml, so the install behaves as before. "
+                "Nothing was changed.\n"
+                "A pin or an allow-list passed only as `athenaeum serve` flags or "
+                "environment variables (in a service unit, for example) is not in the "
+                "file and cannot be seen from here. If `athenaeum serve` sent you here "
+                "and this is one owner serving their own remote identity, write the "
+                "policy by hand: see 'Single owner, one remote identity' in "
+                "docs/guides/access-migration.md.\n"
             )
         lines = ["access migrate plan", ""]
         lines.append(f"audience-using install: {'yes' if self.audience_using else 'no'}")
