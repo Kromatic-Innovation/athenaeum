@@ -2132,6 +2132,9 @@ class EscalationItem:
     # function). ``"coordinate"`` is the one other value in use today
     # (:func:`athenaeum.verdict_effects.queue_coordinate_batch`).
     decision_kind: str = "question"
+    # Issue athenaeum#4194: ``<page id>=<hash>`` for both pages of a comparator
+    # direction question, as they read when it was asked.
+    pages_as_asked: str = ""
     # Issue athenaeum#2519: a durable copy of the conflicting claims and the
     # path of the compiled wiki page they landed in, captured by the raise
     # site at the moment a contradiction question is created. The

@@ -680,7 +680,7 @@ def propose_qualified_name_merges(
     ``splits == queued + unfoldable + ruled_out`` on a real one.
     """
     from athenaeum.name_collisions import union_page_text
-    from athenaeum.pending_merges import _wiki_store_of, write_pending_merge
+    from athenaeum.pending_merges import write_pending_merge
 
     wiki_path = store.directory("wiki", location=location)
     splits = scan_qualified_name_splits(store, config=config, location=location)
@@ -780,7 +780,8 @@ def propose_qualified_name_merges(
             ),
             confidence=QUALIFIED_NAME_CONFIDENCE,
             write_kind=None,
-            store=_wiki_store_of(storage.Resolved(store, location)),
+            store=store,
+            location=location,
         )
         if not written:
             continue  # athenaeum#4154: a tombstoned source queues nothing

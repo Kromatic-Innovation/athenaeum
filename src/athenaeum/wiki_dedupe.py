@@ -140,11 +140,13 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import logging
+import math
 import sqlite3
 import struct
 import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import replace
+from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -172,10 +174,12 @@ from athenaeum.comparator import (
     VERDICT_DUPLICATE,
     VERDICT_UNDERDETERMINED,
     ComparatorPage,
+    backlog_rank,
     begin_content_relation_unavailable_tracking,
     flush_content_relation_unavailable_warning,
     ledger_outcome,
     page_from_path,
+    pending_comparison,
     record_comparison,
 )
 from athenaeum.config import (
@@ -184,12 +188,12 @@ from athenaeum.config import (
     resolve_wiki_dedupe_min_body_chars,
     resolve_wiki_dedupe_min_confidence,
 )
+from athenaeum.content_hashing import content_hash
 from athenaeum.merge_type_gate import cross_class_precheck
 from athenaeum.models import (
     AutoMemoryFile,
     ContentReader,
     TokenUsage,
-    is_retired,
     is_tombstone,
     parse_frontmatter,
     parse_merge_rejected_with,
@@ -210,12 +214,14 @@ from athenaeum.storage import (
     local,
 )
 from athenaeum.store_boundary import locator_for, same_surface, surface_name_of
+from athenaeum.tombstone_sources import tombstoned_sources
 from athenaeum.vecmath import cosine, mean_pool
 from athenaeum.verdict_effects import (
     CONFLICT_DROPPED_ACTION,
     FOLD_EVIDENCE_DIRNAME,
     queue_coordinate_batch,
 )
+from athenaeum.verdicts import LedgerIndex, make_pair_key
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from athenaeum.provider import LLMBackend
@@ -235,6 +241,8 @@ DEDUPE_CANDIDATE_TYPES: frozenset[str] = frozenset(
 WIKI_ORIGIN_SCOPE = "wiki"
 
 EmbeddingProvider = Callable[[list[str]], "list[list[float]] | None"]
+#: A pair owed a model call: its cluster and two members.
+_Owed = tuple[Any, AutoMemoryFile, AutoMemoryFile]
 
 # Issue athenaeum#2132: the three ``reason`` tokens
 # :func:`propose_wiki_page_merges` reports for its own exit, published
@@ -248,8 +256,15 @@ STOP_REASON_COMPLETED = "completed"
 STOP_REASON_BUDGET = "budget"
 STOP_REASON_DEADLINE = "deadline"
 STOP_REASON_SPEND = "spend-ceiling"  # athenaeum#4228
+STOP_REASON_PROVIDER = "provider-errors"  # athenaeum#4226
 #: athenaeum#4226: how many decided pairs one pass compares again because a page
 #: changed. A large rewrite drains over several passes instead of all at once.
+#: athenaeum#4226: pairs whose last comparison gave no verdict, taken after all
+#: others and counted against this cap only.
+FAILED_PAIRS_PER_PASS = 5
+#: athenaeum#4226: the share of each queue, and of the pass's call and time
+#: limits, spent on owed pairs before any other.
+RESERVED_SHARE = 0.25
 REOPEN_PAIRS_PER_PASS = 50
 #: How many conflicts the model did not show get their second try in one pass.
 #: That try can queue a question, so this bounds how many arrive at once.
@@ -520,9 +535,9 @@ def discover_wiki_dedupe_candidates(
         page_type = str(meta.get("type") or "")
         if page_type not in DEDUPE_CANDIDATE_TYPES:
             continue
-        # athenaeum#3560: a reversibly retired page is out of scope for every
-        # comparator pass, whatever its type.
-        if is_retired(meta):
+        # athenaeum#3560, athenaeum#4193: a tombstone (retired, or folded into
+        # another page) is out of scope for every comparator pass.
+        if is_tombstone(meta):
             continue
         # athenaeum#429: honor the storage-adapter corpus policy — a class routed to a
         # non-merge-eligible surface is dropped (fail-closed). No-op by default
@@ -1191,6 +1206,35 @@ def _queue_cross_store_question(
         log.warning("wiki-page dedup: cross-store question not queued (%s)", type(exc).__name__)
 
 
+#: The pairs whose last comparison gave no verdict. Retry order only, so it lives in
+#: the cache: losing it costs one early second try (athenaeum#4226).
+FAILED_COMPARISONS_FILENAME = "failed-comparisons.json"
+#: This many provider failures in a row, not all on one page, end the pass.
+PROVIDER_ERRORS_END_PASS = 5
+
+
+def _read_failed_comparisons(cache_dir: Path | None) -> dict[str, dict[str, Any]]:
+    """``pair -> {"at", "content_hashes"}``; empty when the record cannot be read."""
+    try:
+        stored = local.state("failed_comparisons", cache_dir=cache_dir).get()
+    except (OSError, ValueError, local.LocalRefusal) as exc:
+        log.warning("wiki-page dedup: %s unreadable (%s)", FAILED_COMPARISONS_FILENAME, exc)
+        return {}
+    value = None if stored is None else stored.value
+    if not isinstance(value, dict):
+        return {}
+    return {str(k): v for k, v in value.items() if isinstance(v, dict)}
+
+
+def _write_failed_comparisons(
+    cache_dir: Path | None, records: dict[str, dict[str, Any]]
+) -> None:
+    try:
+        local.state("failed_comparisons", cache_dir=cache_dir).put(records, expect=local.ANY)
+    except (OSError, local.LocalRefusal) as exc:
+        log.warning("wiki-page dedup: %s not written (%s)", FAILED_COMPARISONS_FILENAME, exc)
+
+
 def propose_wiki_page_merges(
     store: storage.StorageFacade,
     *,
@@ -1281,12 +1325,18 @@ def propose_wiki_page_merges(
             ``classify`` knob. The loop stops between pairs with
             :data:`STOP_REASON_SPEND` once a ceiling is reached.
 
-    A decided pair whose pages have changed is compared again after every
-    other pair, oldest verdict first, at most :data:`REOPEN_PAIRS_PER_PASS`
-    to a pass (athenaeum#4226). The second try of a conflict the model did not
-    show waits the same way, at most :data:`RETRY_UNSHOWN_PAIRS_PER_PASS` to a
-    pass. ``out_stop["pairs_waiting"]`` counts the rest, and
-    ``out_stop["pairs_set_aside"]`` the pairs neither try stated claims for.
+    A decided pair whose pages have changed is owed a new comparison
+    (athenaeum#4226), and so is the second try of a conflict the model did not
+    show. At most :data:`REOPEN_PAIRS_PER_PASS` and
+    :data:`RETRY_UNSHOWN_PAIRS_PER_PASS` are taken to a pass: first those whose
+    bodies are known or dated to have changed, then oldest verdict first.
+    :data:`RESERVED_SHARE` of them is taken before any other pair, the rest
+    after. Pairs whose last comparison of these pages gave no verdict come last,
+    at most :data:`FAILED_PAIRS_PER_PASS` plus the room the other two queues left
+    unused. :data:`PROVIDER_ERRORS_END_PASS` provider failures in a row end the
+    pass with :data:`STOP_REASON_PROVIDER`. ``out_stop["pairs_waiting"]`` counts
+    those left, and ``out_stop["pairs_set_aside"]`` the pairs neither try
+    stated claims for.
 
     Stopping early is RESUMABLE and decides nothing by force (issue
     athenaeum#2132 AC1): the pairs not reached are simply not examined this
@@ -1398,13 +1448,14 @@ def propose_wiki_page_merges(
             total_pairs += _n_members * (_n_members - 1) // 2
     pairs_examined = 0
     conflicts_dropped = 0  # athenaeum#4158
-    # athenaeum#4226: changed pairs by key, taken up once every other pair is done.
-    changed_pairs: dict[str, tuple[str, Any, AutoMemoryFile, AutoMemoryFile]] = {}
-    retry_pairs: dict[str, tuple[str, Any, AutoMemoryFile, AutoMemoryFile]] = {}
-    reopened_pairs = 0
-    pairs_set_aside = 0
-    unshown_first_tries = 0  # their second try is a later pass's
+    # athenaeum#4226: decided pairs owed a model call, and those given one.
+    owed_pairs: set[str] = set()
+    paid_pairs: set[str] = set()
+    set_aside: set[str] = set()
+    unshown_first_tries: set[str] = set()  # their second try is a later pass's
     stop_reason = STOP_REASON_COMPLETED
+
+    t1_rescreen_pending = False
 
     def _publish_stop() -> None:
         """Issue athenaeum#2132 (AC2): hand the caller this pass's exit reason
@@ -1414,17 +1465,17 @@ def propose_wiki_page_merges(
         if out_stop is None:
             return
         out_stop["reason"] = stop_reason
+        if t1_rescreen_pending:  # athenaeum#4193
+            out_stop["t1_rescreen_pending"] = True
         out_stop["pairs_examined"] = pairs_examined
         out_stop["pairs_remaining"] = max(total_pairs - pairs_examined, 0)
         if conflicts_dropped:
             out_stop["conflicts_dropped"] = conflicts_dropped
-        waiting = (
-            len(changed_pairs) + len(retry_pairs) + unshown_first_tries - reopened_pairs
-        )
+        waiting = len((owed_pairs - paid_pairs) | unshown_first_tries)
         if waiting:
             out_stop["pairs_waiting"] = waiting
-        if pairs_set_aside:
-            out_stop["pairs_set_aside"] = pairs_set_aside
+        if set_aside:
+            out_stop["pairs_set_aside"] = len(set_aside)
 
     def _exhausted() -> str | None:
         """The run-level budget/deadline check applied BETWEEN pairs (issue
@@ -1575,9 +1626,13 @@ def propose_wiki_page_merges(
     t1_screen: ClusterScreenContext | None = None
     t1_manifest: Any = None
     t1_known_rejects: set[str] = set()
+    t1_old_rejects: set[str] = set()
     if resolve_reasoning_tier_auditing_enabled(resolved_config):
+        from athenaeum.provider import ProviderConfigError, resolve_provider
         from athenaeum.reasoning_tiers import (
+            T1_SCREEN_VERSION,
             T1_TIER_NAME,
+            answers_current_screen,
             load_authority_manifest_for_pipeline,
             read_reasoning_tier_decisions,
         )
@@ -1592,16 +1647,26 @@ def propose_wiki_page_merges(
             client=None,
             dry_run=dry_run,
         )
-        t1_manifest = load_authority_manifest_for_pipeline(store)
+        t1_manifest = load_authority_manifest_for_pipeline(store, config=resolved_config)
         # A pair T1 already rejected stays a ledgered ``duplicate`` with no
         # fold evidence, so it would look "fresh and unenacted" on every run
         # and re-spend a Gate 2 redo plus a T1 call each time. The decision
         # log is the memo: skip the redo for a pair it already rejected.
+        t1_log = read_reasoning_tier_decisions(wiki, tier=T1_TIER_NAME)
+        # athenaeum#4193: a reject made under earlier rules is screened again,
+        # and stands until that screen answers.
+        t1_answered = {
+            str(r.get("proposal_id")) for r in t1_log if answers_current_screen(r)
+        }
         t1_known_rejects = {
             str(r.get("proposal_id"))
-            for r in read_reasoning_tier_decisions(wiki, tier=T1_TIER_NAME)
+            for r in t1_log
             if r.get("decision") == "reject"
+            and r.get("screen_version") == T1_SCREEN_VERSION
         }
+        t1_old_rejects = {
+            str(r.get("proposal_id")) for r in t1_log if r.get("decision") == "reject"
+        } - t1_answered
 
     results: list[dict[str, Any]] = []
 
@@ -1625,23 +1690,118 @@ def propose_wiki_page_merges(
     # live on different surfaces is never proposed.
     surface_locator = locator_for(wiki, config)
 
+    def _members(cluster: Any) -> list[AutoMemoryFile]:
+        return [by_relpath[rp] for rp in cluster.member_paths if rp in by_relpath]
+
+    ledger = LedgerIndex(store)
+    failed_before = {} if dry_run else _read_failed_comparisons(cache_dir)
+    provider_failures: list[set[str]] = []  # the pages of each, since the last answer
+
+    def _owed_queues() -> tuple[list[_Owed], list[_Owed], list[_Owed]]:
+        """Second tries, changed pairs, and those that failed before: each in
+        the order to take them, cut to its cap for this pass. Nothing is called."""
+        read: dict[Path, ComparatorPage | None] = {}
+
+        def _page(path: Path) -> ComparatorPage | None:
+            if path not in read:
+                try:
+                    read[path] = page_from_path(path)
+                except (OSError, UnicodeDecodeError):
+                    read[path] = None  # the pair loop reports it
+            return read[path]
+
+        found: dict[str, list[tuple[tuple[Any, ...], _Owed]]] = {
+            "retry": [],
+            "changed": [],
+            "failed": [],
+        }
+        for cluster in clusters:
+            for am_a, am_b in combinations(_members(cluster), 2):
+                if _out_of_time():
+                    break
+                path_a = local.probe(am_a.path).resolved
+                path_b = local.probe(am_b.path).resolved
+                sources = [str(path_a), str(path_b)]
+                page_a, page_b = _page(path_a), _page(path_b)
+                if page_a is None or page_b is None:
+                    continue
+                key = make_pair_key(page_a.id, page_b.id)
+                previous = ledger.lookup(key)
+                if previous is None or key in owed_pairs:
+                    continue
+                # What the pair loop would skip is never owed a call.
+                matched = match_rulings(
+                    prior_rulings, sources, cooldown_days=rejected_cooldown_days
+                )
+                if (
+                    (
+                        surface_locator.surfaces
+                        and not same_surface(surface_locator, path_a, path_b)
+                    )
+                    or cross_class_precheck(sources) is not None
+                    or matched.in_force is not None
+                ):
+                    continue
+                if matched.expired is not None:
+                    page_a, page_b = _lift_lapsed_rejection(page_a, page_b)
+                why = pending_comparison(previous, page_a, page_b)
+                if not why:
+                    continue
+                owed_pairs.add(key)
+                failure = failed_before.get(key)
+                hashes = sorted((content_hash(page_a.body), content_hash(page_b.body)))
+                if failure is not None and failure.get("content_hashes") == hashes:
+                    order_failed = (str(failure.get("at")), key)
+                    found["failed"].append((order_failed, (cluster, am_a, am_b)))
+                    continue
+                order = (backlog_rank(previous, page_a, page_b), previous.at, key)
+                found[why].append((order, (cluster, am_a, am_b)))
+        retry, changed, failed = (
+            [owed for _, owed in sorted(found[name], key=lambda item: item[0])]
+            for name in ("retry", "changed", "failed")
+        )
+        retry = retry[:RETRY_UNSHOWN_PAIRS_PER_PASS]
+        changed = changed[:REOPEN_PAIRS_PER_PASS]
+        # Pairs that failed also get the room the untried queues leave unused,
+        # so they come back quickly once a provider outage ends.
+        unused = (RETRY_UNSHOWN_PAIRS_PER_PASS - len(retry)) + (
+            REOPEN_PAIRS_PER_PASS - len(changed)
+        )
+        return retry, changed, failed[: FAILED_PAIRS_PER_PASS + unused]
+
     def _work() -> Iterator[tuple[Any, Any, bool]]:
+        retry, changed, failed = ([], [], []) if dry_run else _owed_queues()
+        # athenaeum#4226: a share of the pass goes to owed pairs before any
+        # other, so new pairs that fill every limit cannot hold them back.
+        first: list[_Owed] = []
+        later: list[_Owed] = []
+        for queue in (retry, changed):
+            share = math.ceil(len(queue) * RESERVED_SHARE)
+            first += queue[:share]
+            later += queue[share:]
+        calls_then = usage.api_calls
+        call_limit = None
+        if max_api_calls is not None:
+            left = max_api_calls - calls_then
+            call_limit = calls_then + (max(1, int(left * RESERVED_SHARE)) if left > 1 else 0)
+        time_limit = None
+        if deadline is not None:
+            now = time.monotonic()
+            time_limit = now + (deadline - now) * RESERVED_SHARE
+        for position, (cluster, am_a, am_b) in enumerate(first):
+            if (call_limit is not None and usage.api_calls >= call_limit) or (
+                time_limit is not None and time.monotonic() >= time_limit
+            ):
+                later = first[position:] + later
+                break
+            yield cluster, [(am_a, am_b)], True
         for cluster in clusters:
             heartbeat.tick(cluster.cluster_id)
-            members = [
-                by_relpath[relpath]
-                for relpath in cluster.member_paths
-                if relpath in by_relpath
-            ]
+            members = _members(cluster)
             if len(members) >= 2:
                 yield cluster, combinations(members, 2), False
-        for waiting, cap in (
-            (retry_pairs, RETRY_UNSHOWN_PAIRS_PER_PASS),
-            (changed_pairs, REOPEN_PAIRS_PER_PASS),
-        ):
-            oldest = sorted(waiting.items(), key=lambda item: (item[1][0], item[0]))
-            for _key, (_at, cluster, am_a, am_b) in oldest[:cap]:
-                yield cluster, [(am_a, am_b)], True
+        for cluster, am_a, am_b in later + failed:
+            yield cluster, [(am_a, am_b)], True
 
     try:
         for cluster, pairs, reopening in _work():
@@ -1775,6 +1935,7 @@ def propose_wiki_page_merges(
                     continue
 
                 assert lock is not None  # guarded above
+                calls_before = usage.api_calls
                 record = record_comparison(
                     store,
                     page_a,
@@ -1786,23 +1947,53 @@ def propose_wiki_page_merges(
                     reopen_declared_rejection=matched.expired is not None,
                     may_reopen_changed=reopening,
                     may_retry_unshown=reopening,
+                    index=ledger,
                 )
+                if reopening and client is not None:
+                    key = record["pair"]
+                    if not record["ok"]:
+                        failed_before[key] = {
+                            "at": datetime.now(timezone.utc).isoformat(),
+                            "content_hashes": sorted(
+                                (content_hash(page_a.body), content_hash(page_b.body))
+                            ),
+                        }
+                        _write_failed_comparisons(cache_dir, failed_before)
+                    elif record.get("skipped") is None and failed_before.pop(key, None):
+                        _write_failed_comparisons(cache_dir, failed_before)
+                if client is not None and record.get("reason") == "llm-unavailable":
+                    provider_failures.append({page_a.id, page_b.id})
+                    recent = provider_failures[-PROVIDER_ERRORS_END_PASS:]
+                    # Failures that all involve one page say nothing about the provider.
+                    if len(recent) >= PROVIDER_ERRORS_END_PASS and not set.intersection(
+                        *recent
+                    ):
+                        stop_reason = STOP_REASON_PROVIDER
+                        log.error(
+                            "wiki-page dedup: %d comparisons in a row got no answer from "
+                            "the provider — stopping early; the rest wait for the next run",
+                            len(recent),
+                        )
+                        break
+                elif usage.api_calls > calls_before:
+                    provider_failures.clear()
                 if record.get("skipped") == "waiting":
-                    queue = retry_pairs if record["waiting_for"] == "retry" else changed_pairs
-                    queue[record["pair"]] = (record["at"], cluster, am_a, am_b)
+                    owed_pairs.add(record["pair"])
                     continue
                 if record.get("skipped") == "unstated" or (
                     record.get("outcome") is not None
                     and record["outcome"].dropped_conflict == _CLAIMS_NOT_STATED
                 ):
-                    pairs_set_aside += 1
+                    set_aside.add(record["pair"])
                 if (
                     record.get("outcome") is not None
                     and record["outcome"].dropped_conflict == CONFLICT_UNSUBSTANTIATED
                 ):
-                    unshown_first_tries += 1
+                    unshown_first_tries.add(record["pair"])
                 if reopening and record["ok"]:
-                    reopened_pairs += 1
+                    paid_pairs.add(record["pair"])
+                elif record["pair"] in paid_pairs:
+                    continue  # decided earlier in this pass
                 if not record["ok"]:
                     # ``record_comparison``'s own docstring says "nothing
                     # ledgered" here: Gate 2 unavailable, or Gate 1 could not
@@ -1939,12 +2130,32 @@ def propose_wiki_page_merges(
                             type(exc).__name__,
                             exc,
                         )
+                if (
+                    t1_screen is not None
+                    and not t1_rejected
+                    and fresh_unenacted_duplicate
+                    and t1_pair_proposal_id(sources, t1_target) in t1_old_rejects
+                    and not any(
+                        answers_current_screen(r)
+                        and str(r.get("proposal_id"))
+                        == t1_pair_proposal_id(sources, t1_target)
+                        for r in read_reasoning_tier_decisions(wiki, tier=T1_TIER_NAME)
+                    )
+                ):
+                    # No answer (a failed call, the spend ceiling): keep the old
+                    # reject and screen again on a later run.
+                    t1_rescreen_pending = True
+                    continue
                 if t1_rejected:
                     results.append(
                         {
                             "pair": record["pair"],
                             "verdict": record["verdict"],
-                            "action": "t1-rejected",
+                            # athenaeum#4193: a page folded since discovery is
+                            # dropped by the screen before any model call.
+                            "action": "tombstone-dropped"
+                            if tombstoned_sources(sources)
+                            else "t1-rejected",
                             "confidence": pair_confidence,
                             "sources": sources,
                         }

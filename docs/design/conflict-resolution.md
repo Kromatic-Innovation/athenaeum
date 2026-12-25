@@ -975,6 +975,10 @@ Every verdict is memoized in the athenaeum#712 verdict ledger, so a pair whose
 verdict is fresh is never re-compared and never re-spends an LLM call. One
 exception (athenaeum#4226): an engine-made `distinct` verdict is compared again
 once a page body changes. Other engine verdicts stay fresh after a rewrite.
+The wiki dedup pass gives such pairs a quarter of its call and time limits
+before other pairs. A comparison that gives no verdict is recorded in the cache
+(`failed-comparisons.json`, one record a pair) and that pair goes behind the
+rest. Five provider failures in a row, not all on one page, end the pass.
 **There are no confidence thresholds anywhere** in the new path: model
 self-reported confidence never ranks correctness (the two highest-confidence
 historical merge proposals were both wrong, at 0.84 and 0.82, while the one

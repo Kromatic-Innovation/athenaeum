@@ -111,6 +111,7 @@ from athenaeum.pii_hazard_classifier import (
 )
 from athenaeum.pii_verdicts import load_is_pii_values, load_not_pii_allowlist
 from athenaeum.storage import BackendKeyError, local
+from athenaeum.verdicts import LedgerIndex
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from athenaeum.provider import LLMBackend
@@ -481,6 +482,7 @@ def recompare_pending_merges(
         classifier_collector = None
 
     results: list[ProposalRecompare] = []
+    ledger = LedgerIndex(store) if apply else None
     compared = 0
     skipped_fresh = 0
     skipped_missing = 0
@@ -556,6 +558,7 @@ def recompare_pending_merges(
                             registry=registry,
                             may_reopen_changed=False,
                             may_retry_unshown=False,
+                            index=ledger,
                         )
                         if outcome.get("skipped") == "fresh":
                             skipped_fresh += 1

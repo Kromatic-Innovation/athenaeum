@@ -635,6 +635,67 @@ def lookup_pair(
     return max(enumerate(candidates), key=lambda p: (p[1].at, p[0]))[1]
 
 
+class LedgerIndex:
+    """The live ledger held by pair, for a loop that looks up many of them.
+
+    :func:`lookup_pair` parses every partition on each call. This parses a line
+    once: each lookup lists the partitions, and reads again only one whose
+    version or size moved, so a row another process appended is seen. Only the
+    new lines are parsed unless the earlier bytes changed.
+    """
+
+    def __init__(
+        self, store: storage.StorageFacade | None, *, location: str | None = None
+    ) -> None:
+        if store is None:
+            raise TypeError("a store is required (athenaeum#3940)")
+        self._store = store
+        self._location = location
+        #: month -> (version, size, parsed bytes, their digest, lines seen, by pair)
+        self._months: dict[str, tuple[str, int, int, bytes, int, dict[str, Any]]] = {}
+
+    def _refresh(self) -> None:
+        files = _files(self._store, location=self._location)
+        found = files.list(f"{LEDGER_DIRNAME}/", recursive=False, pattern="*.jsonl")
+        live: set[str] = set()
+        for meta in found:
+            path = Path(meta.key.name)
+            if path.name == HISTORY_FILENAME:
+                continue
+            month = path.stem
+            live.add(month)
+            held = self._months.get(month)
+            if held is not None and held[:2] == (meta.version, meta.size):
+                continue
+            raw = files.read(_name(f"{month}.jsonl")) or b""
+            start, seen, rows = 0, 0, {}
+            if held is not None and held[2] <= len(raw):
+                if hashlib.sha256(raw[: held[2]]).digest() == held[3]:
+                    start, seen, rows = held[2], held[4], held[5]
+            # A torn last line is left for the read that finds it whole.
+            end = raw.rfind(b"\n") + 1
+            for record in _parse_jsonl_tolerant(raw[start:end]):
+                seen += 1
+                rows[str(record.get("pair"))] = (str(record.get("at")), seen, record)
+            digest = hashlib.sha256(raw[:end]).digest()
+            self._months[month] = (meta.version, meta.size, end, digest, seen, rows)
+        for month in set(self._months) - live:
+            del self._months[month]
+
+    def lookup(self, pair_key: str) -> VerdictEntry | None:
+        """What :func:`lookup_pair` returns for *pair_key*."""
+        self._refresh()
+        best: tuple[tuple[str, str, int], dict[str, Any]] | None = None
+        for month, held in self._months.items():
+            row = held[5].get(pair_key)
+            if row is None:
+                continue
+            key = (row[0], month, row[1])
+            if best is None or key > best[0]:
+                best = (key, row[2])
+        return None if best is None else VerdictEntry.from_dict(best[1])
+
+
 def get_verdict_status(
     store: storage.StorageFacade | None = None,
     pair_key: str = _MISSING,

@@ -98,6 +98,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
+from xml.sax.saxutils import escape
 
 from athenaeum.config import parse_config_env
 from athenaeum.storage import local
@@ -456,9 +457,13 @@ def _launchd_plist(
     minute: int,
     log_path: Path,
 ) -> str:
-    """The plist text, running ``athenaeum run --path <run_dir>``."""
+    """The plist text, running ``athenaeum run --path <run_dir>``.
+
+    Every interpolated path, name and value is XML-escaped: an ``&``, ``<`` or
+    ``>`` in one made the whole file unloadable (athenaeum#4045).
+    """
     env_entries = "".join(
-        f"    <key>{name}</key>\n    <string>{value}</string>\n"
+        f"    <key>{escape(name)}</key>\n    <string>{escape(value)}</string>\n"
         for name, value in key_source.env.items()
     )
     return (
@@ -477,10 +482,10 @@ def _launchd_plist(
         f"  <string>{LAUNCHD_LABEL}</string>\n"
         "  <key>ProgramArguments</key>\n"
         "  <array>\n"
-        f"    <string>{athenaeum_bin}</string>\n"
+        f"    <string>{escape(str(athenaeum_bin))}</string>\n"
         "    <string>run</string>\n"
         "    <string>--path</string>\n"
-        f"    <string>{run_dir}</string>\n"
+        f"    <string>{escape(str(run_dir))}</string>\n"
         "  </array>\n"
         "  <key>EnvironmentVariables</key>\n"
         "  <dict>\n"
@@ -494,9 +499,9 @@ def _launchd_plist(
         f"    <integer>{minute}</integer>\n"
         "  </dict>\n"
         "  <key>StandardOutPath</key>\n"
-        f"  <string>{log_path}</string>\n"
+        f"  <string>{escape(str(log_path))}</string>\n"
         "  <key>StandardErrorPath</key>\n"
-        f"  <string>{log_path}</string>\n"
+        f"  <string>{escape(str(log_path))}</string>\n"
         "</dict>\n"
         "</plist>\n"
     )

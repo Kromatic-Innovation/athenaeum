@@ -162,7 +162,12 @@ wb05-mcp-memory,tests/test_3878_routing_import_guard.py
 wa2-models,tests/test_4159_run_cost.py
 wb23-spend-batch,tests/test_4188_batch_money_gaps.py
 wb23-spend-batch,tests/test_4188_batch_orphan_spend.py
+wb23-spend-batch,tests/test_4189_batch_backoff.py
 wl1-wl3-librarian,tests/test_4190_name_embedding_cache.py
+wb23-spend-batch,tests/test_4191_batch_excluded_index.py
+wb23-spend-batch,tests/test_4192_batch_poll_tick.py
+wb23-spend-batch,tests/test_4192_deadline_tick_stamp.py
+wb10-merge-dedupe,tests/test_4193_merge_screen_config.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
@@ -177,6 +182,7 @@ wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_ledger_bounds_4171.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
 wb19-sync-federation,tests/test_access_log.py
+wb19-sync-federation,tests/test_access_log_torn_4199.py
 wb19-sync-federation,tests/test_access_log_unsealed_4160.py
 wb19-sync-federation,tests/test_access_migrate.py
 wb19-sync-federation,tests/test_access_one_decider.py
@@ -196,6 +202,8 @@ wa1-config,tests/test_adaptive_thinking.py
 wa1-config,tests/test_address_entity_resolution_1126.py
 wx-shared,tests/test_ambient_caller_is_owner.py
 wb10-merge-dedupe,tests/test_annotate_shadow_parity_subject_scope.py
+wb07-decisions-verdicts,tests/test_answer_rebinding_4194.py
+wb06-answers,tests/test_answer_writeback_dead_page.py
 wb06-answers,tests/test_answers.py
 wb25-ops-host,tests/test_attribution_567.py
 wa2-models,tests/test_attribution_context_checks.py
@@ -376,6 +384,7 @@ wb25-ops-host,tests/test_deploy_check.py
 wx-shared,tests/test_deploy_guard.py
 wb27-cli-ledgers,tests/test_dimension_proposals.py
 wb27-cli-ledgers,tests/test_dimensions.py
+wb07-decisions-verdicts,tests/test_direction_answers_4194.py
 wa2-models,tests/test_disambiguation.py
 wb07-decisions-verdicts,tests/test_distinct_reopen_4226.py
 wb22-subjects-owner,tests/test_do_not_email_divergence.py
@@ -455,6 +464,7 @@ wx-shared,tests/test_git_config_isolation.py
 wx-shared,tests/test_git_tree_helpers.py
 wx-shared,tests/test_glossary_terms.py
 wb25-ops-host,tests/test_harness_recording.py
+wb06-answers,tests/test_held_approve_listing_4195.py
 wb05-mcp-memory,tests/test_help_text_no_history.py
 wb25-ops-host,tests/test_hook_budget_2204.py
 wx-shared,tests/test_hook_examples_guard.py
@@ -472,6 +482,8 @@ wb16-search-index,tests/test_index_separable_by_surface.py
 wb16-search-index,tests/test_indexed_surfaces.py
 wb14-intake,tests/test_inferred_provenance_stamping.py
 wb03-pii-attribution,tests/test_ingest_answers_pass_4184.py
+wa2-models,tests/test_ingest_index_rebuild_4197.py
+wb03-pii-attribution,tests/test_ingest_noop_pass_4164.py
 wl1-wl3-librarian,tests/test_ingest_policy_4159.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
 wb11-fold-repair,tests/test_ingest_tick_compiles_first.py
@@ -835,6 +847,7 @@ wb08-corrections,tests/test_store_reference_corrections.py
 wb11-fold-repair,tests/test_store_reference_fold_repair.py
 wb12-page-recompile,tests/test_store_reference_page_structure.py
 wb03-pii-attribution,tests/test_store_reference_pii.py
+wb04-pending-merges,tests/test_store_rename_commands_3919.py
 wb19-sync-federation,tests/test_store_reviews.py
 wb19-sync-federation,tests/test_store_rights.py
 wb19-sync-federation,tests/test_store_rights_run_start.py
@@ -850,6 +863,8 @@ wb22-subjects-owner,tests/test_subject_population.py
 wb07-decisions-verdicts,tests/test_supersession.py
 wb07-decisions-verdicts,tests/test_supersession_recall.py
 wb22-subjects-owner,tests/test_surface_divergence.py
+wb04-pending-merges,tests/test_surface_queue_3919.py
+wb27-cli-ledgers,tests/test_surface_repair_3919.py
 wb19-sync-federation,tests/test_sync_filing_checks.py
 wb19-sync-federation,tests/test_sync_held_decision.py
 wb19-sync-federation,tests/test_sync_integrate.py

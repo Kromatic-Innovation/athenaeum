@@ -94,6 +94,7 @@ vector_manifest,umask,baseline
 vector_write_lock,private,baseline
 view_privacy_audit,private,athenaeum.storage.wiki_dir._privacy_audit (athenaeum#3522: born in storage; no pre-storage writer)
 name_embeddings,private,born in name_embeddings (athenaeum#4190: no pre-storage writer)
+failed_comparisons,umask,born in wiki_dedupe (athenaeum#4226: no pre-storage writer)
 wiki_dedupe_embeddings,umask,baseline
 wiki_index,umask,baseline
 wiki_vectors,umask,baseline
@@ -116,3 +117,4 @@ schedule_interval_systemd_service,private,born in schedule_interval (athenaeum#4
 schedule_interval_systemd_timer,umask,born in schedule_interval (athenaeum#4163: no pre-storage writer)
 service_units_launchd,umask,read only (doctor.check_service_unit_flags: no writer)
 service_units_systemd,umask,read only (doctor.check_service_unit_flags: no writer)
+access_decision_removed,private,born in access (athenaeum#4199: no pre-storage writer)

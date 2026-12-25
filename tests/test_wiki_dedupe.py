@@ -18,6 +18,7 @@ import pytest
 
 from athenaeum.verdicts import lookup_pair
 from tests.conflict_fakes import conflict_client
+from tests.store_support import queue_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -685,9 +686,10 @@ class TestEmbedderAttributionOnProposals:
         field existed -- no ``**Embedder**:`` line, empty string on parse."""
         from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 
-        merges_path = tmp_path / "_pending_merges.md"
+        merges_path = tmp_path / "wiki" / "_pending_merges.md"
+        merges_path.parent.mkdir()
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="some-topic",
             sources=[str(tmp_path / "a.md"), str(tmp_path / "b.md")],
             rationale="test",
@@ -1534,7 +1536,9 @@ class TestAthenaeum2080ConfidenceFloor:
             for p in knowledge_root.rglob(name)
         )
 
-    def test_redo_non_duplicate_on_tombstone_is_ledgered_not_enacted(self, tmp_path: Path) -> None:
+    def test_redo_non_duplicate_on_tombstone_is_ledgered_not_enacted(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         """Review fix: a folded page is never re-flagged by the redo's effect.
 
         ``_content_payload("conflicting")`` on these coordinate-less pages
@@ -1549,8 +1553,22 @@ class TestAthenaeum2080ConfidenceFloor:
         self._run(knowledge_root, config=high)
         page = next(wiki_root.glob("low-x*.md"))
         text = page.read_text()
-        page.write_text(text.replace("---\n", "---\nstatus: folded\nfolded_into: low-y\n", 1))
         before = self._queue_artifacts(knowledge_root)
+        # Folded after discovery: a page already folded is no candidate at all
+        # (athenaeum#4193).
+        from athenaeum import wiki_dedupe
+
+        cluster = wiki_dedupe.find_wiki_page_clusters
+
+        def fold_after(*args, **kwargs):
+            found = cluster(*args, **kwargs)
+            if "status: folded" not in page.read_text():
+                page.write_text(
+                    text.replace("---\n", "---\nstatus: folded\nfolded_into: low-y\n", 1)
+                )
+            return found
+
+        monkeypatch.setattr(wiki_dedupe, "find_wiki_page_clusters", fold_after)
         client = _fake_llm_client(_content_payload("conflicting"))
         runs = [self._run(knowledge_root, config=low, client=client) for _ in range(2)]
         assert runs == [[], []]
@@ -2033,9 +2051,10 @@ def test_new_pairs_are_compared_before_changed_ones(
         root,
         client=_billed_client(_COMPATIBLE, input_tokens=1),
         usage=TokenUsage(),
-        max_api_calls=4,
+        max_api_calls=8,
     )
 
+    # A quarter of the calls goes to changed pairs first; the rest to new ones.
     store = _store(root)
     for other in ("a", "b", "c", "d"):
         assert lookup_pair(store, f"page-{other}+page-e") is not None
@@ -2170,3 +2189,428 @@ def test_an_order_checks_spend_stops_the_pair_loop(tmp_path: Path) -> None:
     assert client.messages.create.call_count == 2
     assert stop["reason"] == "spend-ceiling"
     assert stop["pairs_examined"] == 1
+
+
+def _rows(root: Path) -> dict[str, Any]:
+    """The live verdict of every pair."""
+    from athenaeum.verdicts import iter_live_entries
+
+    return {entry.pair: entry for _, entry in iter_live_entries(_store(root))}
+
+
+def _date_rows(root: Path, dates: dict[str, str]) -> None:
+    """Give the named pairs' ledger rows the dates in *dates*, the rest a later one."""
+    for month in (root / "wiki" / "_verdicts").glob("*.jsonl"):
+        rows = [json.loads(line) for line in month.read_text("utf-8").splitlines()]
+        for row in rows:
+            row["at"] = dates.get(row["pair"], "2030-01-01")
+        month.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+
+def _paid(root: Path, pair: str) -> bool:
+    """True once *pair* was compared on the rewritten bodies."""
+    from athenaeum.comparator import page_from_path
+    from athenaeum.content_hashing import content_hash
+
+    body = content_hash(page_from_path(root / "wiki" / "page-a.md").body)
+    return body in _rows(root)[pair].basis.content_hashes
+
+
+def test_the_oldest_verdict_is_compared_again_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 1)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    # Neither the first nor the last pair by name is the oldest.
+    _date_rows(root, {"page-b+page-c": "2020-01-01", "page-a+page-d": "2021-01-01"})
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+
+    _run_pass(root, client=client)
+    assert [pair for pair in _rows(root) if _paid(root, pair)] == ["page-b+page-c"]
+    _run_pass(root, client=client)
+    assert {p for p in _rows(root) if _paid(root, p)} == {"page-b+page-c", "page-a+page-d"}
+
+
+def test_an_older_row_with_a_later_updated_date_goes_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 1)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    _date_rows(root, {"page-a+page-b": "2020-01-01"})
+    page = root / "wiki" / "page-d.md"
+    page.write_text(
+        page.read_text("utf-8").replace("---\n", "---\nupdated: '2030-06-01'\n", 1),
+        encoding="utf-8",
+    )
+
+    _run_pass(root, client=_billed_client(_COMPATIBLE, input_tokens=1))
+
+    assert [p for p in _rows(root) if _paid(root, p)] == ["page-a+page-d"]
+
+
+def test_changed_pairs_get_a_share_when_new_pairs_take_the_whole_budget(
+    tmp_path: Path,
+) -> None:
+    from athenaeum.models import TokenUsage
+
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    for name in ("page-e", "page-f", "page-g", "page-h"):
+        _write_page(root / "wiki", f"{name}.md", body=_BODY_B)
+
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    _run_pass(root, client=client, usage=TokenUsage(), max_api_calls=8)
+
+    # 22 new pairs and 6 changed ones, 8 calls.
+    assert client.messages.create.call_count == 8
+    assert sum(_paid(root, p) for p in _rows(root) if p[-1] in "bcd") == 2
+
+
+def test_changed_pairs_get_a_share_of_the_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time as real_time
+    from types import SimpleNamespace
+
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    for name in ("page-e", "page-f", "page-g", "page-h"):
+        _write_page(root / "wiki", f"{name}.md", body=_BODY_B)
+    clock = [0.0]
+    monkeypatch.setattr(
+        "athenaeum.wiki_dedupe.time",
+        SimpleNamespace(monotonic=lambda: clock[0], time=real_time.time),
+    )
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    answer = client.messages.create.return_value
+
+    def _slow(**kwargs: Any) -> Any:
+        clock[0] += 10.0
+        return answer
+
+    client.messages.create.side_effect = _slow
+
+    _run_pass(root, client=client, deadline=80.0)
+
+    # A quarter of 80 seconds: two calls, before 6 of the 8 go to new pairs.
+    assert client.messages.create.call_count == 8
+    assert sum(_paid(root, p) for p in _rows(root) if p[-1] in "bcd") == 2
+
+
+def _failing_first(root: Path, failures: int) -> MagicMock:
+    """A backend whose first *failures* answers hold no verdict."""
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    good = client.messages.create.return_value
+    bad = MagicMock(content=[MagicMock(text="no json here")], usage=good.usage)
+    calls: list[int] = []
+
+    def _create(**kwargs: Any) -> Any:
+        calls.append(1)
+        return bad if len(calls) <= failures else good
+
+    client.messages.create.side_effect = _create
+    return client
+
+
+def _failures(cache: Path) -> dict[str, Any]:
+    record = cache / "failed-comparisons.json"
+    return json.loads(record.read_text("utf-8")) if record.exists() else {}
+
+
+def test_pairs_that_keep_failing_go_behind_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 2)
+    monkeypatch.setattr("athenaeum.wiki_dedupe.FAILED_PAIRS_PER_PASS", 1)
+    monkeypatch.setattr("athenaeum.wiki_dedupe.RETRY_UNSHOWN_PAIRS_PER_PASS", 0)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    cache = tmp_path / "cache"
+    failing = _failing_first(root, failures=1000)
+
+    stop: dict[str, Any] = {}
+    _run_pass(root, client=failing, out_stop=stop, cache_dir=cache)
+    # Both failures still wait.
+    assert stop["pairs_waiting"] == 6
+    assert failing.messages.create.call_count == 2
+    assert len(_failures(cache)) == 2
+    _run_pass(root, client=failing, cache_dir=cache)
+    # Two not yet tried, and one of those that failed.
+    assert failing.messages.create.call_count == 5
+
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    _run_pass(root, client=client, cache_dir=cache)
+
+    # The two never tried, then one of those that failed.
+    assert client.messages.create.call_count == 3
+    assert len(_failures(cache)) == 3
+    for _ in range(2):
+        _run_pass(root, client=client, cache_dir=cache)
+    assert all(_paid(root, p) for p in _rows(root))
+    # One record a pair while it fails, and none once it is decided.
+    assert _failures(cache) == {}
+
+
+class _Outage(Exception):
+    pass
+
+
+def _down_client() -> MagicMock:
+    client = MagicMock()
+    client.messages.create.side_effect = _Outage("provider unreachable")
+    return client
+
+
+def test_a_long_outage_ends_each_pass_early_and_is_made_up_afterwards(
+    tmp_path: Path,
+) -> None:
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    cache = tmp_path / "cache"
+    down = _down_client()
+
+    for passes in range(1, 4):
+        stop: dict[str, Any] = {}
+        _run_pass(root, client=down, out_stop=stop, cache_dir=cache)
+        assert stop["reason"] == "provider-errors"
+        assert down.messages.create.call_count == 5 * passes
+
+    assert len(_failures(cache)) == 6  # one record a pair, not one a failure
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    done: dict[str, Any] = {}
+    _run_pass(root, client=client, out_stop=done, cache_dir=cache)
+
+    # All six at once, although only five failed pairs have a queue of their own.
+    assert client.messages.create.call_count == 6
+    assert done["reason"] == "completed"
+    assert "pairs_waiting" not in done
+    assert _failures(cache) == {}
+
+
+def test_failures_all_on_one_page_do_not_end_the_pass(tmp_path: Path) -> None:
+    root = tmp_path / "knowledge"
+    for name in "abcdefg":
+        _write_page(root / "wiki", f"page-{name}.md", body=_BODY_A)
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    good = client.messages.create.return_value
+    calls: list[int] = []
+
+    def _create(**kwargs: Any) -> Any:
+        calls.append(1)
+        if len(calls) <= 6:  # page-a's six pairs, the first six compared
+            raise _Outage("this page is refused")
+        return good
+
+    client.messages.create.side_effect = _create
+    stop: dict[str, Any] = {}
+
+    _run_pass(root, client=client, out_stop=stop)
+
+    assert stop["reason"] == "completed"
+    assert len(calls) == 21
+
+
+def test_a_failure_on_earlier_bodies_does_not_hold_a_pair_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, cap in (("REOPEN", 1), ("RETRY_UNSHOWN", 0), ("FAILED", 0)):
+        monkeypatch.setattr(f"athenaeum.wiki_dedupe.{name}_PAIRS_PER_PASS", cap)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    _date_rows(root, {"page-b+page-c": "2020-01-01"})
+    cache = tmp_path / "cache"
+    _run_pass(root, client=_failing_first(root, failures=1000), cache_dir=cache)
+    assert list(_failures(cache)) == ["page-b+page-c"]
+    for name in ("page-a", "page-b", "page-c", "page-d"):
+        _write_page(root / "wiki", f"{name}.md", body=_BODY_A + " Again.")
+
+    _run_pass(root, client=_billed_client(_COMPATIBLE, input_tokens=1), cache_dir=cache)
+
+    # Still the oldest of the untried pairs: its failure was on other bodies.
+    assert [p for p in _rows(root) if _paid(root, p)] == ["page-b+page-c"]
+
+
+def test_the_ledger_is_read_once_a_pass_and_sees_another_appender(
+    tmp_path: Path,
+) -> None:
+    from athenaeum.verdicts import LedgerIndex, lookup_pair
+
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    index = LedgerIndex(_store(root))
+    assert index.lookup("page-a+page-b") == lookup_pair(_store(root), "page-a+page-b")
+    (month,) = (root / "wiki" / "_verdicts").glob("*.jsonl")
+    row = json.loads(month.read_text("utf-8").splitlines()[0])
+
+    with month.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row | {"verdict": "duplicate"}) + "\n")
+        handle.write(json.dumps(row | {"pair": "page-x+page-y"})[:20])  # torn
+    assert index.lookup(row["pair"]).verdict == "duplicate"
+    assert index.lookup("page-x+page-y") is None
+
+    month.write_text(json.dumps(row | {"verdict": "contradiction"}) + "\n", "utf-8")
+    assert index.lookup(row["pair"]).verdict == "contradiction"
+    assert index.lookup("page-c+page-d") is None
+
+
+def test_a_pass_does_not_read_the_ledger_for_every_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+
+    def _whole_ledger(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the pair loop parsed the whole ledger")
+
+    monkeypatch.setattr("athenaeum.comparator.lookup_pair", _whole_ledger)
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    _run_pass(root, client=client)
+
+    assert client.messages.create.call_count == 6
+
+
+def test_reopened_pairs_are_not_counted_as_examined_twice(tmp_path: Path) -> None:
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    stop: dict[str, Any] = {}
+
+    results = _run_pass(
+        root, client=_billed_client(_COMPATIBLE, input_tokens=1), out_stop=stop
+    )
+
+    assert stop["pairs_examined"] == 6
+    assert stop["pairs_remaining"] == 0
+    assert "pairs_waiting" not in stop
+    assert len(results) == 6
+
+
+def test_a_pair_gate_1_now_settles_takes_no_place_in_the_queue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.REOPEN_PAIRS_PER_PASS", 0)
+    root = _rewritten_after_a_compatible_pass(tmp_path)
+    page = root / "wiki" / "page-a.md"
+    page.write_text(
+        page.read_text("utf-8").replace(
+            "---\n", "---\nrefines:\n- page-b\n- page-c\n- page-d\n", 1
+        ),
+        encoding="utf-8",
+    )
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    stop: dict[str, Any] = {}
+
+    _run_pass(root, client=client, out_stop=stop)
+
+    assert client.messages.create.call_count == 0
+    assert stop["pairs_waiting"] == 3
+    rows = _rows(root)
+    for other in ("b", "c", "d"):
+        assert rows[f"page-a+page-{other}"].basis.comparator_version.startswith("v1.gate1")
+
+
+def test_the_spend_ceiling_reads_the_unit_of_the_provider_given(
+    tmp_path: Path,
+) -> None:
+    from athenaeum.models import TokenUsage
+
+    root = _four_identical_pages(tmp_path)
+    client = _billed_client(_COMPATIBLE)
+    stop: dict[str, Any] = {}
+    config = {
+        "librarian": {"wiki_dedupe_min_body_chars": 0},
+        "spend": {"max_tokens_per_run": 10},
+    }
+
+    _run_pass(
+        root,
+        config=config,
+        client=client,
+        usage=TokenUsage(),
+        out_stop=stop,
+        provider="claude-cli",
+    )
+
+    assert stop["reason"] == "spend-ceiling"
+    assert client.messages.create.call_count == 1
+
+
+def test_second_tries_that_keep_failing_leave_room_for_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("athenaeum.wiki_dedupe.RETRY_UNSHOWN_PAIRS_PER_PASS", 2)
+    monkeypatch.setattr("athenaeum.wiki_dedupe.FAILED_PAIRS_PER_PASS", 1)
+    root = _four_coordinated_pages(tmp_path)
+    misquoted = json.dumps(
+        {
+            "content_relation": "conflicting",
+            "claim_a": "claim of A",
+            "claim_b": "claim of B",
+            "why_incompatible": "one denies the other",
+            "conflicting_passages": ["not on a page", "not on a page either"],
+        }
+    )
+    cache = tmp_path / "cache"
+    _run_pass(root, client=_billed_client(misquoted, input_tokens=1), cache_dir=cache)
+    stop: dict[str, Any] = {}
+    failing = _failing_first(root, failures=1000)
+    _run_pass(root, client=failing, out_stop=stop, cache_dir=cache)
+    assert stop["pairs_waiting"] == 6
+
+    client = _billed_client(_COMPATIBLE, input_tokens=1)
+    _run_pass(root, client=client, out_stop=stop, cache_dir=cache)
+
+    # Two never tried, then the two that failed, in the room the changed queue left.
+    assert client.messages.create.call_count == 4
+    assert stop["pairs_waiting"] == 2
+
+
+def test_second_tries_are_taken_before_changed_pairs(tmp_path: Path) -> None:
+    """The one call there is goes to the second try."""
+    from athenaeum.models import TokenUsage
+    from athenaeum.verdicts import iter_live_entries
+
+    root = _four_coordinated_pages(tmp_path)
+    _run_pass(root, client=_billed_client(_COMPATIBLE, input_tokens=1))
+    month = next((root / "wiki" / "_verdicts").glob("*.jsonl"))
+    rows = [json.loads(line) for line in month.read_text("utf-8").splitlines()]
+    for row in rows:
+        if row["pair"] == "page-c+page-d":
+            row |= {"verdict": "contradiction", "stale": True, "stale_reason": "conflict-misquoted"}
+        else:
+            row["basis"]["content_hashes"] = ["earlier-a", "earlier-b"]
+    month.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    _run_pass(
+        root,
+        client=_billed_client(_COMPATIBLE, input_tokens=1),
+        usage=TokenUsage(),
+        max_api_calls=1,
+    )
+
+    entries = [e for _, e in iter_live_entries(_store(root))]
+    retried = [e for e in entries if e.pair == "page-c+page-d" and not e.stale]
+    assert retried
+
+
+@pytest.mark.parametrize("stems", [("Acme Page", "Beta Page"), ("acme", "beta")])
+def test_an_auto_apply_pair_is_compared_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stems: tuple[str, str]
+) -> None:
+    """athenaeum#4047: a pair the fold cannot take is queued once and remembered."""
+    from athenaeum import comparator
+    from athenaeum.comparator import VERDICT_DUPLICATE, CompareOutcome
+    from tests.conftest import init_git_repo
+
+    wiki = tmp_path / "knowledge" / "wiki"
+    for stem in stems:
+        _write_page(wiki, f"{stem}.md", body="Shared identical body text for this fixture.")
+    init_git_repo(wiki)
+    calls = [0]
+
+    def compare(*_a, **_kw):
+        calls[0] += 1
+        return CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={})
+
+    monkeypatch.setattr(comparator, "compare_pages", compare)
+    config = {"librarian": {"reversible_verdict_auto_apply_enabled": True}}
+
+    for _run in range(4):
+        _run_pass(wiki.parent, config=config)
+
+    assert calls[0] == 1
+    queued = wiki / "_pending_questions.md"
+    if " " in stems[0]:
+        assert queued.read_text(encoding="utf-8").count("Acme Page") >= 1
+        assert not (wiki / "_pending_merges.md").exists()
