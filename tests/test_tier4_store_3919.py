@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import answers, storage, tiers
+from athenaeum import answers, resolutions, storage, tiers
 from athenaeum.models import EscalationItem
+from athenaeum.resolutions import ResolutionProposal
+from tests import test_reresolve_open_questions as reresolve
 from tests.store_support import scratch_store
 
 _SURFACE = (
@@ -74,3 +76,59 @@ def test_an_escalation_on_a_surface_leaves_the_default_wiki_alone(tmp_path: Path
     assert "Acme" in (root / "shared" / "_pending_questions.md").read_text(encoding="utf-8")
     assert default.read_text(encoding="utf-8") == "# Pending Questions\n"
 
+
+
+_RECEIPTS = {"librarian": {"transcript_receipts_enabled": True}}
+
+
+def _spy_locations(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    """Record the location each gate reads the wiki at."""
+    seen: dict[str, list[str]] = {"threshold": [], "correct": []}
+
+    def threshold(*args: object, **kwargs: object) -> None:
+        seen["threshold"].append(kwargs["location"])
+
+    def correct(*args: object, **kwargs: object) -> tuple[bool, str]:
+        seen["correct"].append(kwargs["location"])
+        return False, "no-transcript"
+
+    monkeypatch.setattr(resolutions, "resolve_auto_apply_threshold_for", threshold)
+    monkeypatch.setattr(resolutions, "_transcript_authorizes_correct", correct)
+    return seen
+
+
+@pytest.mark.parametrize("action, gate", [("keep_a", "threshold"), ("correct_a", "correct")])
+def test_the_auto_apply_gates_read_the_surface(
+    action: str, gate: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    store = storage.facade_for(root)
+    seen = _spy_locations(monkeypatch)
+    proposal = ResolutionProposal("a", action, "why", 0.99)
+    item = EscalationItem("sessions/a.md", "Acme", "factual", "Which?", proposal=proposal)
+
+    with scratch_store(root):
+        tiers.tier4_escalate(
+            [item], root / "shared" / "_pending_questions.md", store=store, config=_RECEIPTS
+        )
+
+    assert seen[gate] and set(seen[gate]) == {"shared"}, seen
+
+
+@pytest.mark.parametrize("action, gate", [("keep_a", "threshold"), ("correct_a", "correct")])
+def test_the_reresolve_gates_read_the_surface(
+    action: str, gate: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    made = reresolve._escalate_proposalless(root)
+    pending = root / "shared" / "_pending_questions.md"
+    made.rename(pending)
+    store = storage.facade_for(root)
+    seen = _spy_locations(monkeypatch)
+    client = reresolve._fake_client(reresolve._payload(action, confidence=0.99))
+
+    with scratch_store(root):
+        tiers.reresolve_open_questions(pending, store=store, client=client, config=_RECEIPTS)
+
+    assert seen[gate] and set(seen[gate]) == {"shared"}, seen
+    assert not made.exists()

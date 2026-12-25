@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from datetime import date
 from pathlib import Path
@@ -614,3 +615,39 @@ def test_apply_retract_and_submit_raise_without_a_queue_store_raise_type_error(
         submit_raise(None, record, target_store_id=TARGET,
             mounts={TARGET: env.root}, asserter=COMPILER,
                      store=env.store, location="install_raw")
+
+
+def test_a_retract_changes_only_the_target_of_two_mounted_stores(env: RetractEnv) -> None:
+    other = env.kr / "other"
+    shutil.copytree(env.root, other)
+
+    def files(root: Path) -> dict[str, bytes]:
+        return {p.name: p.read_bytes() for p in root.glob("*.md")}
+
+    before = files(other)
+    assert before
+
+    out = rr.apply_retract(
+        env.store, env.retract_msg(), target_store_id=TARGET,
+        mounts={"another-store": other, TARGET: env.root}, asserter=COMPILER,
+        store=env.store, location="install_raw",
+    )
+
+    assert env.gone(), out
+    assert files(other) == before
+
+
+def test_a_raise_reads_only_the_target_of_two_mounted_stores(env: RetractEnv) -> None:
+    fresh = "rs_" + "z" * 20
+    other = env.kr / "other"
+    other.mkdir()
+    taken = other / f"{derived_uid(TARGET, fresh)}-elsewhere.md"
+    taken.write_text("---\nuid: x\n---\n", encoding="utf-8")
+
+    out = submit_raise(
+        env.store, env.msg(raise_id=fresh, message_id=_mid(7)), target_store_id=TARGET,
+        mounts={"another-store": other, TARGET: env.root}, asserter=COMPILER,
+        store=env.store, location="install_raw",
+    )
+
+    assert out.status == "asked", out
