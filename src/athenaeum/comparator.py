@@ -808,11 +808,9 @@ _WRAPPING_EMPHASIS_RE = re.compile(r"^(\*{1,3}|_{1,3})((?:(?!\1).)+)\1$")
 #: An unshown conflict that was still unshown on a second try of the same pages.
 _CLAIMS_NOT_STATED = "claims-not-stated"
 _SAME_ITEMS_REORDERED = "same-items-reordered"
-#: Ledger separators of dropped conflicts that are compared again once either
-#: page changes (athenaeum#4158).
-_REOPENED_ON_CHANGE = frozenset(
-    f"content:{reason}" for reason in (_SAME_ITEMS_REORDERED, _CLAIMS_NOT_STATED)
-)
+#: Ledger separator of a dropped reordering, compared again once either page
+#: changes (athenaeum#4158).
+_REORDER_DROP_SEPARATOR = f"content:{_SAME_ITEMS_REORDERED}"
 
 _ORDER_CHECK_MAX_TOKENS = 300
 
@@ -1558,16 +1556,16 @@ def _is_outdated_drop(entry: Any, page_a: ComparatorPage, page_b: ComparatorPage
     """True for a dropped conflict on a pair one of whose pages has since changed."""
     return bool(
         entry is not None
-        and _REOPENED_ON_CHANGE.intersection(entry.separator or [])
+        and _REORDER_DROP_SEPARATOR in (entry.separator or [])
         and not _page_hashes_match(entry, page_a, page_b)
     )
 
 
-def _was_unsubstantiated(entry: Any, page_a: ComparatorPage, page_b: ComparatorPage) -> bool:
-    """True when the last try on these same pages also showed no conflict."""
+def _last_try_was(entry: Any, reason: str, page_a: ComparatorPage, page_b: ComparatorPage) -> bool:
+    """True when the last try on these same pages ended stale for *reason*."""
     return bool(
         entry is not None
-        and entry.stale_reason == CONFLICT_UNSUBSTANTIATED
+        and entry.stale_reason == reason
         and _page_hashes_match(entry, page_a, page_b)
     )
 
@@ -1591,7 +1589,8 @@ def ledger_outcome(
     return the verdict written.
 
     A dropped conflict is not ledgered as a fresh ``contradiction``: an unshown
-    one is written stale, to be tried again, and any other as ``distinct``.
+    one is written stale, so it authorizes nothing, and any other as
+    ``distinct``.
 
     The write half of :func:`record_comparison`, split out (issue
     athenaeum#2095) so a caller that already holds a freshly computed
@@ -1616,7 +1615,8 @@ def ledger_outcome(
     )
     verdict, separator = outcome.verdict, outcome.separator
     dropped = outcome.dropped_conflict
-    if dropped and dropped != CONFLICT_UNSUBSTANTIATED:
+    unshown = dropped in (CONFLICT_UNSUBSTANTIATED, _CLAIMS_NOT_STATED)
+    if dropped and not unshown:
         verdict, separator = VERDICT_DISTINCT, [COEXIST_SEPARATOR, f"content:{dropped}"]
     entry = build_verdict_entry(
         page_a.id,
@@ -1628,8 +1628,8 @@ def ledger_outcome(
         assumed=outcome.assumed,
         decided_by=decided_by,
     )
-    if dropped == CONFLICT_UNSUBSTANTIATED:
-        entry.stale, entry.stale_reason = True, CONFLICT_UNSUBSTANTIATED
+    if unshown:
+        entry.stale, entry.stale_reason = True, dropped
     append_verdict(store, entry, lock=lock, location=location)
     return verdict
 
@@ -1745,6 +1745,18 @@ def record_comparison(
             "outcome": None,
         }
 
+    previous = lookup_pair(store, pair_key, location=location)
+    if _last_try_was(previous, _CLAIMS_NOT_STATED, page_a, page_b):
+        # Asked twice about these pages already: not again until one changes.
+        return {
+            "ok": False,
+            "pair": pair_key,
+            "verdict": None,
+            "skipped": None,
+            "reason": CONFLICT_UNSUBSTANTIATED,
+            "outcome": None,
+        }
+
     outcome = compare_pages(
         page_a,
         page_b,
@@ -1764,8 +1776,8 @@ def record_comparison(
             "outcome": None,
         }
 
-    if outcome.dropped_conflict == CONFLICT_UNSUBSTANTIATED and _was_unsubstantiated(
-        lookup_pair(store, pair_key, location=location), page_a, page_b
+    if outcome.dropped_conflict == CONFLICT_UNSUBSTANTIATED and _last_try_was(
+        previous, CONFLICT_UNSUBSTANTIATED, page_a, page_b
     ):
         # Two tries on unchanged pages is enough. A misquoted conflict goes to
         # a human; one with no stated claims is not a question (athenaeum#4158).

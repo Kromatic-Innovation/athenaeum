@@ -951,7 +951,8 @@ with two gates, cheapest first:
   both claims and why they cannot both hold. One that does not is not queued and
   is compared again, at most twice for the same pages: then a misquoted passage
   is queued for a human (and no page is superseded on it), and an answer with no
-  stated claims coexists until a page changes. One that says both can be true is
+  stated claims is left stale, so it authorizes nothing, and is not asked again
+  until a page changes. One that says both can be true is
   not queued and coexists. Where the two quotes point at lists holding the same items in
   different orders, the lists are read from the pages and a second question is
   asked: is the order meant, is it of the same thing, and do the pages disagree

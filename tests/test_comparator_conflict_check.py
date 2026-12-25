@@ -351,16 +351,20 @@ def test_a_misquoted_conflict_is_asked_twice_then_queued(
     assert (third["skipped"], third["verdict"], calls) == ("fresh", "contradiction", 0)
 
 
-def test_a_conflict_with_no_stated_claims_is_asked_twice_then_dropped(
+def test_a_conflict_with_no_stated_claims_is_asked_twice_then_left_stale(
     tmp_path: Path, open_test_store: Any
 ) -> None:
     unstated = _conflicting(_REQUIRE, _PERMIT) | _claims(why="")
 
     _record(tmp_path, open_test_store, _REQUIRE, _PERMIT, unstated)
     second, calls = _record(tmp_path, open_test_store, _REQUIRE, _PERMIT, unstated)
-    assert (second["verdict"], calls) == ("distinct", 1)
+    assert (second["outcome"].dropped_conflict, calls) == ("claims-not-stated", 1)
     third, calls = _record(tmp_path, open_test_store, _REQUIRE, _PERMIT)
-    assert (third["skipped"], calls) == ("fresh", 0)
+    assert (third["ok"], third["reason"], calls) == (False, "conflict-unsubstantiated", 0)
+    # Held, not decided: a stale row authorizes no automatic operation.
+    entry = lookup_pair(open_test_store(tmp_path), "a+b")
+    assert entry is not None
+    assert (entry.verdict, entry.stale) == ("contradiction", True)
 
     rewritten, calls = _record(
         tmp_path, open_test_store, _REQUIRE, _REWRITTEN, _conflicting(_REQUIRE, _REWRITTEN)
