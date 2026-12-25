@@ -6,6 +6,7 @@ pass that drops ``location=`` rewrites ``wiki/`` and fails here.
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -125,3 +126,61 @@ def test_repair_on_a_surface_needs_no_default_wiki(mode: str, tmp_path: Path) ->
 
     assert _snapshot(surface) != before, "the surface was not repaired"
     assert not wiki.exists()
+
+
+def _ledger(folder: Path) -> bytes:
+    return (folder / "_merge_provenance.jsonl").read_bytes()
+
+
+def _surface_copy(tmp_path: Path, wiki: Path) -> tuple[Path, Path]:
+    root = wiki.parent
+    surface = root / "shared"
+    shutil.copytree(wiki, surface)
+    with (root / "athenaeum.yaml").open("a", encoding="utf-8") as config:
+        config.write(
+            "storage:\n  adapters:\n    shared:\n      backing_store: markdown\n"
+            "      surface_root: shared\n"
+        )
+    return root, surface
+
+
+@pytest.mark.parametrize(
+    "mode, old_slug", [("tombstone-pairs", "debris"), ("fold-targets", "release-checklist")]
+)
+def test_repair_on_a_surface_rewrites_only_that_surfaces_merge_ledger(
+    mode: str, old_slug: str, tmp_path: Path
+) -> None:
+    argv, _modules, _rc = _MODES[mode](tmp_path)
+    (wiki,) = [p for p in tmp_path.rglob("wiki") if p.is_dir() and p.parent.name != "raw"]
+    record = {"merge_id": "m1", "write_kind": "fold-into-existing", "canonical_slug": old_slug}
+    (wiki / "_merge_provenance.jsonl").write_text(json.dumps(record) + "\n", encoding="utf-8")
+    root, surface = _surface_copy(tmp_path, wiki)
+    before, before_ledger = _snapshot(wiki), _ledger(wiki)
+    args = [
+        a for i, a in enumerate(argv) if a not in _ROOT_FLAGS and argv[i - 1] not in _ROOT_FLAGS
+    ]
+
+    main([*args, "--knowledge-root", str(root), "--wiki-root", str(surface)])
+
+    assert _snapshot(wiki) == before
+    assert _ledger(wiki) == before_ledger
+    (row,) = [json.loads(line) for line in _ledger(surface).splitlines()]
+    assert row["canonical_slug"] != old_slug, row
+    assert (surface / f"{row['canonical_slug']}.md").is_file(), row
+
+
+def test_fold_target_on_a_surface_ignores_a_same_named_default_page(tmp_path: Path) -> None:
+    argv, _modules, _rc = _MODES["fold-targets"](tmp_path)
+    (wiki,) = [p for p in tmp_path.rglob("wiki") if p.is_dir() and p.parent.name != "raw"]
+    root, surface = _surface_copy(tmp_path, wiki)
+    # in wiki/ only: the surface's pointer to this name still dangles
+    (wiki / "release-checklist.md").write_text(_PAGE, encoding="utf-8")
+    before = _snapshot(wiki)
+    args = [
+        a for i, a in enumerate(argv) if a not in _ROOT_FLAGS and argv[i - 1] not in _ROOT_FLAGS
+    ]
+
+    main([*args, "--knowledge-root", str(root), "--wiki-root", str(surface)])
+
+    assert _snapshot(wiki) == before
+    assert ": release-checklist\n" not in (surface / "old-checklist.md").read_text(encoding="utf-8")

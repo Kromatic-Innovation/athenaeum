@@ -395,7 +395,7 @@ def repair_tombstone_pairs(
     if renames and apply:
         try:
             report.ledger_records_updated = _rewrite_ledger_canonical_slugs(
-                store, renames, apply=True
+                store, renames, apply=True, location=location
             )
         except _REFUSALS:
             raise

@@ -549,17 +549,20 @@ def _cmd_propose_fold(args: argparse.Namespace) -> int:
         print("\nNo changes written. Re-run with --apply to queue the proposal.")
         return 0
 
-    write_pending_merge(
-        wiki_root / "_pending_merges.md",
-        merge_target_name=merge_target_name,
-        sources=sources,
-        rationale=rationale,
-        draft_merged_body=draft_merged_body,
-        confidence=1.0,
-        write_kind=None,  # derived (athenaeum#748) — never taken from the caller
-        display_name=display_name,
-        store=_store(),
-    )
+    try:
+        write_pending_merge(
+            wiki_root / "_pending_merges.md",
+            merge_target_name=merge_target_name,
+            sources=sources,
+            rationale=rationale,
+            draft_merged_body=draft_merged_body,
+            confidence=1.0,
+            write_kind=None,  # derived (athenaeum#748) — never taken from the caller
+            display_name=display_name,
+            store=_store(),
+        )
+    except ValueError as exc:
+        return _fail(str(exc))
 
     if args.json:
         sys.stdout.write(json.dumps(plan) + "\n")
