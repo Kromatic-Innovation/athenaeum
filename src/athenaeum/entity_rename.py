@@ -485,7 +485,7 @@ def record_rename_provenance(
             else default_rename_provenance_path(store)
         )
         line = (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8")
-        append_file(target, line)
+        append_file(target, line, whole_lines=True)
         return True
     except (local.LocalRefusal, AccessDenied, BackendKeyError):
         # A storage refusal is a decision, not an I/O failure: it is never swallowed.

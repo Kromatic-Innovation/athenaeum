@@ -203,7 +203,7 @@ class _ViewOps:
         return self._wiki.read(key)
 
     def append_ledger(self, key: str, data: bytes) -> None:
-        self._wiki.append(key, data)
+        self._wiki.append(key, data, whole_lines=True)
 
     def _common(self) -> tuple[str, str, str] | None:
         """``(common directory, wiki prefix, raw prefix)``; ``None`` if roots share only ``/``."""

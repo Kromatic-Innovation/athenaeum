@@ -239,7 +239,7 @@ def write_adapter_provenance(records: list[AdapterProvenanceRecord], *, store: A
         json.dumps(rec.to_dict(), separators=(",", ":")) + "\n" for rec in records
     )
     try:
-        store.ledgers.append(PROVENANCE_LEDGER_FILENAME, lines.encode("utf-8"))
+        store.ledgers.append(PROVENANCE_LEDGER_FILENAME, lines.encode("utf-8"), whole_lines=True)
     except _WRITE_FAILURES:
         log.warning(
             "adapter-provenance: failed to append %d record(s) to the store ledger %s "

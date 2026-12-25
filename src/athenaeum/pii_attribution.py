@@ -547,6 +547,7 @@ def _append_row(path: Path, row: dict[str, Any]) -> None:
         path,
         (json.dumps(row, separators=(",", ":")) + "\n").encode("utf-8"),
         mode=0o600,
+        whole_lines=True,
     )
 
 
