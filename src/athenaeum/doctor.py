@@ -86,6 +86,7 @@ from athenaeum.config import parse_config_env
 from athenaeum.storage import BackendKeyError, dir_view, has_repository, is_vault_record_name, local
 
 if TYPE_CHECKING:
+    from athenaeum.schedule import LoaderFn
     from athenaeum.storage import StorageFacade
 
 #: One check's outcome state (issue athenaeum#2298 AC2/AC5).
@@ -1442,6 +1443,21 @@ def check_merge_rejected_with_targets(store: StorageFacade) -> CheckResult:
     )
 
 
+def check_interval_schedule_state(
+    *, home: Path | None = None, loader: LoaderFn | None = None
+) -> CheckResult:
+    """Whether the periodic ``ingest --if-triggered`` unit is installed and
+    loaded (athenaeum#4163). Not installed is normal; installed and not loaded
+    is a warning. The platform loader is asked only when a unit is recorded."""
+    from athenaeum import schedule_interval
+
+    result = schedule_interval.status(home=home, loader=loader)
+    broken = result.detail != "not installed" and not result.loaded
+    return CheckResult(
+        name="interval_schedule", status="warn" if broken else "ok", detail=result.detail
+    )
+
+
 # ---------------------------------------------------------------------------
 # Orchestration + rendering.
 # ---------------------------------------------------------------------------
@@ -2178,6 +2194,7 @@ def run_checks(
         check_index_rebuild(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_schedule_state(home=home),
+        check_interval_schedule_state(home=home),
         check_page_relations(store),
         check_merge_rejected_with_targets(store),
         check_removed_config_keys(config),

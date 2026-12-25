@@ -107,6 +107,118 @@ Two cases still build at session end. A first build, when there is no
 index yet, builds there as before. `athenaeum session-end --full` is an
 explicit request for a full rebuild and is honoured.
 
+## I want intake compiled during the day
+
+`athenaeum ingest --if-triggered` evaluates the reasoning triggers
+(`librarian.reasoning_triggers.*`) and compiles only when one fired. Run it on
+a timer. These two command lines are the supported entry points for trigger
+evaluation; anything else that schedules them needs nothing more, and must not
+import athenaeum modules (they move between releases).
+
+```bash
+athenaeum ingest --if-triggered    # evaluate, compile on a fire
+athenaeum ingest --evaluate-only   # evaluate only: no lock, never compiles
+```
+
+`--evaluate-only` prints one JSON line:
+
+| Key | Meaning |
+|---|---|
+| `fired` | whether a compile should run |
+| `trigger` | `backlog-files`, `backlog-bytes`, `interval`, `nightly-backstop`, `quiesced` or `none` |
+| `backlog_files`, `backlog_bytes` | the pending raw intake it measured |
+| `seconds_since_last_run` | time since the last completed triggered run, or `null` |
+| `exit_code` | `2` fired, `0` not fired, `1` the evaluation failed |
+
+A failed evaluation exits `1`, puts `error` in the JSON line and writes the
+cause to stderr; keep stderr in your log. A usage error (a misspelled flag)
+also exits `2`, so read `fired`, not the exit code alone. With compilation
+disabled the line is `{"noop": true, "reason": "disabled", ...}` with no
+`fired` key.
+
+### Install the schedule
+
+```bash
+athenaeum schedule install --interval                      # every 30 minutes
+athenaeum schedule install --interval --every-minutes 60
+athenaeum schedule install --interval --unit-name com.example.ingest
+athenaeum schedule install --interval --key-command "/usr/local/bin/print-api-key"
+```
+
+This installs a second unit (launchd, a systemd user timer, or a crontab line)
+beside the nightly one, which it does not touch. The unit runs `athenaeum
+ingest --if-triggered` directly; there is no launcher script to maintain. To
+regenerate it (after an upgrade that moved the `athenaeum` program, or to
+change the interval) run `install --interval` again, with the same options: it
+replaces the unit it installed before. `install` refuses when a unit file of the
+chosen name exists that it did not install: to keep a label your monitoring
+already watches, unload your own unit and move its file away first.
+cron accepts only a divisor of 60 minutes, or a whole number of hours that
+divides 24.
+
+**Which key a tick uses.** It is read only when a trigger fired:
+
+- with `--key-command`, the command's output. The unit stores the command,
+  never the key. The command runs without a shell, so put a pipeline in an
+  executable script. It must print exactly one line;
+- otherwise the key cached in `<cache-dir>/config.env`;
+- if at install time your shell's environment holds a key that is not the
+  cached one, that key is written into the unit (owner-only for launchd and
+  systemd; in your crontab for cron), because a scheduled job could not see it
+  otherwise (`install` says so);
+- with `llm.provider: claude-cli`, no key is needed.
+
+Every tick appends its JSON line, or the error, to
+`~/Library/Logs/athenaeum-ingest.log` (macOS) or
+`~/.local/state/athenaeum/schedule-interval.log` (Linux). A failed tick exits
+non-zero. Exit 75 means either that another run holds the lock, or that the
+tick's ingest reached its deadline and left work for a later run (the systemd
+unit counts 75 as success).
+
+**Which triggers to set.** With none configured, only the nightly backstop
+fires: once when 24 hours have passed since the last completed triggered run.
+Set `librarian.reasoning_triggers.backlog_files`, `backlog_bytes` or
+`interval_hours` to compile during the day. Those runs spend money, up to your
+per-day limit.
+
+The "last completed run" clock advances only when a triggered ingest finishes
+with exit 0. A tick stopped by its deadline does not advance it, so while a
+backlog is too large to clear in one tick, the `interval` and
+`nightly-backstop` triggers fire again on every tick until one run completes,
+with or without thresholds configured.
+
+**Sharing the run lock with the nightly run.**
+
+- A tick never waits for the lock (`--wait 0`). If the nightly run holds it,
+  the tick exits 75 and the next one tries again.
+- The nightly `run` waits up to an hour for the lock by default
+  (`librarian.lock_timeout` or `--wait` change that).
+- A tick's ingest gets a 45 minute deadline (`--max-runtime`, written into the
+  unit as `ATHENAEUM_MAX_RUNTIME`), so it normally releases the lock before the
+  nightly run gives up. The deadline is checked between units of work and can
+  be overshot; if a tick overshoots by more than the remaining margin, that
+  night's `run` exits 75. If you shorten the nightly wait (or a wrapper of
+  your own passes a shorter `--wait`), shorten this too.
+- The embedded `ATHENAEUM_MAX_RUNTIME` overrides `librarian.max_runtime`, even
+  a stricter one. `--max-runtime 0` writes nothing and leaves the deadline to
+  your configuration.
+- The per-day spending limit is shared too: ticks can use it up before the
+  nightly run starts in the same accounting day.
+
+### Pause or remove it
+
+To pause compiling without unloading anything, use
+[`athenaeum quiesce`](#i-want-to-be-sure-a-quiesce-hold-is-actually-mine-before-i-apply):
+ticks keep running and report `quiesced`. To remove:
+
+```bash
+athenaeum schedule remove --interval   # only the interval unit
+athenaeum schedule remove              # the interval unit and the nightly one
+```
+
+`athenaeum doctor` reports under `interval_schedule` whether the unit is
+installed and loaded.
+
 ## I want to find claims restated across different wiki entities
 
 Read-only. Scans the wiki, embeds each claim, and prints a YAML report

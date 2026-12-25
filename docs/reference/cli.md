@@ -157,7 +157,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum resolve-handles`](#athenaeum-resolve-handles) (command) — Look up many handles (for example email addresses) in one process
 - [`athenaeum retire`](#athenaeum-retire) (command) — Retire information by uid, in whichever store holds it: a wiki page, a contact record or an off-corpus record. Only what the caller can access is retired: a uid on a store the caller cannot read reads as unknown, and one on a store the caller cannot write is refused by name. Default is dry-run; --apply takes a provenance snapshot commit, removes, reindexes and records --reason. Unknown, ambiguous or refused uids abort the whole run before any write. Recovery is git-only: a retired page's or contact record's content lives in the provenance-snapshot commit (HEAD~1 immediately after that store's archive commit) — run `git show <that-commit-sha>:<path>` to recover it, or `git log --diff-filter=D -- <path>` first if you need to find the commit. an off-corpus record is erased, not archived: that store keeps no history, so it cannot be recovered. For wiki pages only, `--mode tombstone` retires reversibly instead (file and history kept, fold tombstones carried, undone by `--restore`), and a page may be named by filename stem.
 - [`athenaeum run`](#athenaeum-run) (command) — Run the librarian pipeline
-- [`athenaeum schedule`](#athenaeum-schedule) (group) — Install or remove a recurring [`athenaeum run`](#athenaeum-run) schedule: a launchd plist on macOS, or a systemd user timer or crontab entry on Linux, with absolute paths and the key source resolved without a login shell.
+- [`athenaeum schedule`](#athenaeum-schedule) (group) — Install or remove a recurring [`athenaeum run`](#athenaeum-run) schedule, and optionally a periodic `ingest --if-triggered` one: a launchd plist on macOS, or a systemd user timer or crontab entry on Linux, with absolute paths and the key source resolved without a login shell.
 - [`athenaeum schedule install`](#athenaeum-schedule-install) (command) — Generate the platform's unit, write it, and load it. Refuses (exit 1) if no LLM key source is available, rather than installing a schedule that would fail every night.
 - [`athenaeum schedule remove`](#athenaeum-schedule-remove) (command) — Unload and delete everything `install` wrote, plus the run log(s) the schedule created (and, on Linux, the log directory when empty and a crontab athenaeum itself created). A no-op (exit 0) when nothing is installed.
 - [`athenaeum schema`](#athenaeum-schema) (group) — Page schema-version maintenance: apply pending EAGER rule-based kernel migrations corpus-wide.
@@ -1199,11 +1199,13 @@ Compile new/changed raw intake into the wiki on demand. --incremental (default) 
 |---|---|---|---|
 | `--cache-dir` | — | — | Cache directory holding the ingest stamp manifest (default: ~/.cache/athenaeum) |
 | `--dry-run` | off (flag absent) | — | Run the compile without writing files, committing, or updating the ingest stamp. |
-| `--evaluate-only` | off (flag absent) | — | Lock-free public trigger-evaluation mode: evaluate the configured reasoning-tier triggers against LIVE state and print the verdict, then exit — NEVER takes.athenaeum.lock and NEVER compiles, even when a trigger fired (unlike --if-triggered, which compiles on a fire). Reads the exact same reasoning-trigger stamp --if-triggered completion writes. Exit codes: 2 = a trigger fired, 0 = none fired, 1 = an error occurred evaluating (mirrors this repo's dry-run-found-something ternary, e.g. `athenaeum decay-sweep`/`athenaeum repair`). Cannot be combined with --if-triggered. |
+| `--evaluate-only` | off (flag absent) | — | Lock-free public trigger-evaluation mode: evaluate the configured reasoning-tier triggers against LIVE state and print the verdict, then exit — NEVER takes.athenaeum.lock and NEVER compiles, even when a trigger fired (unlike --if-triggered, which compiles on a fire). Reads the exact same reasoning-trigger stamp --if-triggered completion writes. Exit codes: 2 = a trigger fired, 0 = none fired, 1 = an error occurred evaluating (mirrors this repo's dry-run-found-something ternary, e.g. `athenaeum decay-sweep`/`athenaeum repair`). Prints one JSON line with fired, trigger, backlog_files, backlog_bytes and seconds_since_last_run; a failed evaluation also writes its cause to stderr. This is the supported entry point for an external scheduler: read the JSON `fired` field, since a usage error also exits 2. Cannot be combined with --if-triggered. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--full` | off (flag absent) | — | Recompile all pending raw intake, ignoring the ingest stamp. |
 | `--if-triggered` | off (flag absent) | — | Additive control signal: before compiling, evaluate the configured reasoning-tier triggers (backlog file count / bytes, elapsed interval, nightly backstop — librarian.reasoning_triggers.*) against LIVE state. When none fired, does NOT compile — prints the same one-line JSON summary carrying trigger="none" and exits 0 (cheap, side-effect-free: no lock taken). When one fired but today's spend already meets a per-day spending limit, it does not compile either: it prints the same summary carrying trigger="per-day-spend-limit" and the limit reached, exits 0 without taking the lock or calling a model, and logs a WARNING once per accounting day (the next accounting day runs normally). When one fired and there is room to spend, runs the normal incremental ingest exactly as without this flag, with the firing trigger's name in the summary, and — on a clean non-dry-run completion — advances the reasoning-trigger last-run stamp used by the elapsed-interval and nightly-backstop checks. This adds a control signal to the existing on-demand poke; it is not a second way for data to enter, and it never forces a full recompile (always --incremental's budgeted, resumable path). |
 | `--incremental` | off (flag absent) | — | Compile only raw files new/changed since the last successful ingest (tracked via a content-hash stamp). This is the DEFAULT. |
+| `--key-command` | — | — | Run COMMAND (no shell) and use its output as the API key. |
+| `--key-from-cache` | off (flag absent) | — | Use the ANTHROPIC_API_KEY cached in <cache-dir>/config.env. |
 | `--path`, `--knowledge-root` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge). --knowledge-root is an alias, matching `run`. |
 | `--raw` | — | — | Targeted compile: compile ONLY these raw files, given as paths or globs resolved against the raw root (<knowledge-root>/raw); repeatable. A path outside the raw root is refused with a non-zero exit. Any other pending raw file is left untouched and unstamped, and the corpus-wide phases (wiki-dedupe, name-collision, auto-memory, page recompile and the other late phases) are skipped. Prints an outcome per named file (created, updated, retained, dropped, failed, deferred, held, not-found, not-entity-intake), then refreshes the search index so `recall` finds the result. With --dry-run it runs the compile in no-write mode (no wiki page, raw deletion, stamp or index write) and reports the same outcomes; a file that needs an LLM tier reports would-reach-tier2-3. Cannot be combined with --session, --full, --incremental, --if-triggered or --evaluate-only. |
 | `--session` | — | — | Scope the new/changed detection to one originSessionId (the SessionEnd use-case). |
@@ -2068,7 +2070,7 @@ Run the librarian pipeline
 
 ## `athenaeum schedule`
 
-Install or remove a recurring [`athenaeum run`](#athenaeum-run) schedule: a launchd plist on macOS, or a systemd user timer or crontab entry on Linux, with absolute paths and the key source resolved without a login shell.
+Install or remove a recurring [`athenaeum run`](#athenaeum-run) schedule, and optionally a periodic `ingest --if-triggered` one: a launchd plist on macOS, or a systemd user timer or crontab entry on Linux, with absolute paths and the key source resolved without a login shell.
 
 Subcommands:
 
@@ -2083,10 +2085,15 @@ Generate the platform's unit, write it, and load it. Refuses (exit 1) if no LLM 
 |---|---|---|---|
 | `--backend` | — | launchd, systemd, cron | Force a backend instead of auto-detecting from the platform (macOS is always launchd; Linux auto-detects systemd when `systemctl` is on PATH, else cron). |
 | `--cache-dir` | — | — | Cache directory to read a cached ANTHROPIC_API_KEY from (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum). When it is not the default, `install` also sets ATHENAEUM_CACHE_DIR in the generated unit, so the scheduled run uses this same cache directory. |
+| `--every-minutes` | — | — | Minutes between ticks (default: 30). |
 | `--home` | — | — | Home directory the unit is written under / read from (default: the real home directory). Mainly for testing an unusual HOME layout. |
 | `--hour` | — | — | Hour (0-23, local time) to run at (default: 3). |
+| `--interval` | off (flag absent) | — | Install the periodic triggered-ingest unit instead of the nightly one. |
+| `--key-command` | — | — | Command whose output is the API key, run without a shell by a tick that compiles. The unit stores the command, never the key. |
+| `--max-runtime` | — | — | Deadline for a tick's ingest (default: 2700, below the hour the nightly run waits for the lock). 0 leaves it to the configuration. |
 | `--minute` | — | — | Minute (0-59) to run at (default: 0). |
 | `--path` | `~/knowledge` | — | Knowledge directory the generated unit runs `athenaeum run` against (default: ~/knowledge) |
+| `--unit-name` | — | — | launchd label, or systemd/cron unit name (default: com.athenaeum.ingest on macOS, athenaeum-ingest elsewhere). A unit file of this name that athenaeum did not install is refused. |
 
 ## `athenaeum schedule remove`
 
@@ -2097,6 +2104,7 @@ Unload and delete everything `install` wrote, plus the run log(s) the schedule c
 | `--backend` | — | launchd, systemd, cron | Force a backend instead of auto-detecting from the platform (macOS is always launchd; Linux auto-detects systemd when `systemctl` is on PATH, else cron). |
 | `--cache-dir` | — | — | Cache directory to read a cached ANTHROPIC_API_KEY from (default: ATHENAEUM_CACHE_DIR env, else ~/.cache/athenaeum). When it is not the default, `install` also sets ATHENAEUM_CACHE_DIR in the generated unit, so the scheduled run uses this same cache directory. |
 | `--home` | — | — | Home directory the unit is written under / read from (default: the real home directory). Mainly for testing an unusual HOME layout. |
+| `--interval` | off (flag absent) | — | Remove only the interval unit; the default removes both. |
 | `--keep-logs` | off (flag absent) | — | Keep the scheduled run's log file(s) instead of deleting them. |
 | `--path` | `~/knowledge` | — | Knowledge directory the generated unit runs `athenaeum run` against (default: ~/knowledge) |
 
