@@ -261,7 +261,12 @@ from athenaeum.models import (
     render_frontmatter,
 )
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
-from athenaeum.name_embeddings import NameCheckStopped, NameVectorCache
+from athenaeum.name_embeddings import (
+    NameCheckStopped,
+    NameModelUnavailable,
+    NameVectorCache,
+    embedder_installed,
+)
 from athenaeum.name_structure import collect_create_name_variant_candidates
 from athenaeum.never_ingest import (
     NEVER_INGEST_TIER_ENTITY,
@@ -5817,6 +5822,11 @@ def _record_stuck_failure(
             "first_failed": now_str,
             "escalated": False,
         }
+    if error == "NameCheckStopped":
+        # athenaeum#4190: what a release may take back, and what it must not.
+        entry["cache_failures"] = _cache_failures(entry) + 1
+        if entry.get("last_error") not in (None, error):
+            entry["other_error"] = entry["last_error"]
     entry["failures"] = int(entry.get("failures", 0)) + 1
     entry["last_failed"] = now_str
     entry["last_error"] = error
@@ -6274,24 +6284,73 @@ def _name_vector_cache(ctx: "RunContext") -> NameVectorCache:
     )
 
 
+#: Times one file's content is retried because the name cache works again; a cache
+#: that passes the test write and then fails each run would otherwise retry for ever.
+_NAME_CHECK_RELEASES = 2
+
+#: Runs a file waits for an installed embedding model that does not answer, before
+#: it is compiled with the documented no-match instead.
+_NAME_MODEL_WAITS = 3
+
+
+def _cache_failures(entry: dict[str, Any]) -> int:
+    """How many of a stuck-ledger entry's failures an unusable name cache caused."""
+    counted = entry.get("cache_failures")
+    if isinstance(counted, int):
+        return counted
+    # An entry from before the count was kept: only its last failure is known.
+    return 1 if entry.get("last_error") == "NameCheckStopped" else 0
+
+
 def _release_name_check_holds(ctx: "RunContext", ledger: dict[str, dict[str, Any]]) -> int:
-    """Forget failures recorded only because the name cache could not be used.
+    """Take back the failures recorded only because the name cache could not be used.
 
     athenaeum#4190: once the cache takes writes again the file can get through,
-    so it is tried again. Returns the number of entries dropped from *ledger*.
+    so it is tried again, at most :data:`_NAME_CHECK_RELEASES` times. Failures of
+    any other kind stay counted. Returns the number of entries changed.
     """
     held = [
-        ref for ref, entry in ledger.items() if entry.get("last_error") == "NameCheckStopped"
+        entry
+        for entry in ledger.values()
+        if _cache_failures(entry) > 0 and entry.get("releases", 0) < _NAME_CHECK_RELEASES
     ]
     if not held or not _name_vector_cache(ctx).usable():
         return 0
-    for ref in held:
-        del ledger[ref]
+    threshold = librarian_stuck_file_threshold(ctx.config)
+    for entry in held:
+        entry["releases"] = entry.get("releases", 0) + 1
+        entry["failures"] = max(0, int(entry.get("failures", 0)) - _cache_failures(entry))
+        entry["cache_failures"] = 0
+        entry["escalated"] = bool(entry.get("escalated")) and entry["failures"] >= threshold
+        other = entry.pop("other_error", None)
+        if not entry["failures"]:
+            for key in ("last_failed", "last_error", "last_error_detail", "last_action"):
+                entry.pop(key, None)
+        elif entry.get("last_error") == "NameCheckStopped" and other:
+            entry["last_error"] = other
+            entry.pop("last_error_detail", None)
     log.info(
-        "librarian: name embedding cache usable again; retrying %d file(s) held for it",
+        "librarian: name embedding cache usable again; %d file(s) no longer held for it",
         len(held),
     )
     return len(held)
+
+
+def _model_waits(ledger: dict[str, dict[str, Any]], raw: Any) -> int:
+    """Runs this content of *raw* has already waited for the embedding model."""
+    entry = ledger.get(raw.ref)
+    if not entry or entry.get("hash") != _stuck_content_hash(raw):
+        return 0
+    return int(entry.get("model_waits", 0))
+
+
+def _record_model_wait(ledger: dict[str, dict[str, Any]], raw: Any) -> None:
+    """Count one wait. It is not a failure: it never makes a file stuck."""
+    entry = ledger.get(raw.ref)
+    content_hash = _stuck_content_hash(raw)
+    if not entry or entry.get("hash") != content_hash:
+        entry = ledger[raw.ref] = {"hash": content_hash, "failures": 0, "escalated": False}
+    entry["model_waits"] = int(entry.get("model_waits", 0)) + 1
 
 
 def _create_name_texts(index: Any, entity_types: "Sequence[str]") -> list[str]:
@@ -7176,6 +7235,8 @@ class RunContext:
     name_cut_refs: list[str] = field(default_factory=list)
     name_fill_progress: tuple[int, int] | None = None
     name_cache_unavailable: str | None = None
+    #: athenaeum#4190: of ``deferred_refs``, the files held for the embedding model.
+    name_model_refs: list[str] = field(default_factory=list)
     # Issue athenaeum#1144: refs whose Batch API submission was still running when
     # the run's wall-clock deadline arrived. Batch transport only. Distinct
     # from BOTH neighbours above: ``failed_files`` means "retry from scratch",
@@ -11706,6 +11767,8 @@ def _name_cache_fields(ctx: "RunContext") -> dict[str, str]:
     if ctx.name_fill_progress is not None:
         stored, total = ctx.name_fill_progress
         fields["names_stored"] = f"{stored}/{total}"
+    if ctx.name_model_refs:
+        fields["name_model_down"] = str(len(ctx.name_model_refs))
     if ctx.name_cache_unavailable:
         fields["name_cache"] = f"unavailable:{ctx.name_cache_unavailable.split(':')[0]}"
     return fields
@@ -12398,6 +12461,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # athenaeum#3661: the drop ledger and quarantine live in the store.
                     _drops_store = _storage.facade_for(ctx.knowledge_root, ctx.config)
                     _names_prefilled = False
+                    _name_model_down = False
                     for i, raw in enumerate(ctx.raw_files):
                         # Issue athenaeum#526 (H10): heartbeat at every per-file boundary
                         # so a long healthy entity phase keeps the lock's
@@ -12665,15 +12729,30 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 """Embed the page names before the run's first
                                 classify call, so a cut fill does not pay for
                                 classifying again; then arm this file's limit."""
-                                nonlocal _names_prefilled
+                                nonlocal _names_prefilled, _name_model_down
                                 names = index.name_vectors
                                 filled = names.fill_seconds
                                 if not _names_prefilled:
                                     _names_prefilled = True
                                     names.stop_at(run=run_deadline)
-                                    names.prefill(
+                                    answered = names.prefill(
                                         entity_resolution.embed_texts,
                                         _create_name_texts(index, valid_types),
+                                    )
+                                    # athenaeum#4190: a model that is down would
+                                    # make every new name look new.
+                                    _name_model_down = (
+                                        answered is False and embedder_installed()
+                                    )
+                                if _name_model_down:
+                                    if _model_waits(stuck_ledger, raw) < _NAME_MODEL_WAITS:
+                                        raise NameModelUnavailable
+                                    log.warning(
+                                        "librarian: %s waited %d runs for the embedding "
+                                        "model; compiling it without the duplicate-name "
+                                        "comparison",
+                                        raw.ref,
+                                        _NAME_MODEL_WAITS,
                                     )
                                 names.stop_at(
                                     run=run_deadline,
@@ -12805,6 +12884,18 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     used=exc.used,
                                     limit=exc.limit,
                                 )
+                            continue
+                        except NameModelUnavailable:
+                            log.warning(
+                                "librarian: embedding model unavailable; deferring %s "
+                                "before any model call",
+                                raw.ref,
+                            )
+                            entity_heartbeat.tick(raw.ref)
+                            _record_model_wait(stuck_ledger, raw)
+                            ctx.deferred_refs.append(raw.ref)
+                            ctx.name_model_refs.append(raw.ref)
+                            ctx.note_outcome(raw, "deferred", "name-model-unavailable")
                             continue
                         except NameCheckStopped as exc:
                             # athenaeum#4190: the check had no result, so nothing of
@@ -13330,6 +13421,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # ordinary call-count trip in the run summary.
                         degraded_reason = "spend ceiling exhausted"
                         manifest_reason = "spend-ceiling"
+                    elif len(ctx.name_model_refs) == len(ctx.deferred_refs):
+                        degraded_reason = "embedding model unavailable"
+                        manifest_reason = "name-model"
                     elif len(ctx.name_cut_refs) == len(ctx.deferred_refs):
                         degraded_reason = "create-name check time limit"
                         manifest_reason = "name-check"

@@ -7,6 +7,7 @@ The embedder is a counting stub; no real model is loaded.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import sqlite3
 import subprocess
@@ -35,11 +36,18 @@ from athenaeum.entity_resolution import (
 from athenaeum.librarian import (
     EXIT_GRACEFUL_PARTIAL,
     EXIT_LIBRARIAN_REFUSAL,
+    _record_stuck_failure,
+    _release_name_check_holds,
     _zero_yield_tripped,
     run,
 )
 from athenaeum.models import ClassifiedEntity
-from athenaeum.name_embeddings import KIND, NameCheckStopped, NameVectorCache
+from athenaeum.name_embeddings import (
+    KIND,
+    NameCheckStopped,
+    NameVectorCache,
+    embedder_installed,
+)
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import local
 from athenaeum.tiers import (
@@ -1108,3 +1116,213 @@ def test_a_compile_run_keeps_name_vectors_for_the_next_run(
     assert 4 < first < 9
     assert rest < 1
     assert caplog.text.count("name embedding cache unavailable") == 1
+
+
+# --- Release bounds and a model that is down (athenaeum#4190) -------------------
+
+
+def _stuck_entries(root: Path) -> list[dict[str, Any]]:
+    ledger = root / "wiki" / "_stuck_files.json"
+    return list(json.loads(ledger.read_text())["files"].values()) if ledger.exists() else []
+
+
+@pytest.mark.parametrize(("backoff", "paid"), [(None, 3), ("0", 5)], ids=["backoff", "none"])
+def test_a_cache_that_passes_the_test_write_and_then_fails_stops_being_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, backoff: str | None, paid: int
+) -> None:
+    root, _slow, _raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=600, file_limit=100_000.0
+    )
+    if backoff is not None:
+        monkeypatch.setenv("ATHENAEUM_STUCK_FILE_BACKOFF_BASE_SECONDS", backoff)
+    calls = _counted_classify(monkeypatch)
+    _decide_only(monkeypatch)
+    _break_cache(monkeypatch, "read-only")
+    monkeypatch.setattr(NameVectorCache, "usable", lambda self: True)
+
+    for _tick in range(8):
+        _compile(root, max_runtime=400)
+
+    assert calls[0] == paid
+    (entry,) = _stuck_entries(root)
+    assert entry["releases"] == 2
+    assert entry["escalated"] is (backoff == "0")
+
+
+def test_a_release_takes_back_only_what_the_cache_caused(tmp_path: Path) -> None:
+    ctx = SimpleNamespace(cache_dir=tmp_path / "cache", config=None)
+    kept = {"hash": "h", "failures": 2, "escalated": False, "last_error": "TransientAPIError"}
+    spent = {
+        "hash": "h",
+        "failures": 1,
+        "cache_failures": 1,
+        "releases": 2,
+        "escalated": False,
+        "last_error": "NameCheckStopped",
+    }
+    ledger: dict[str, dict[str, Any]] = {
+        "other.md": dict(kept),
+        "spent.md": dict(spent),
+        "old.md": {"hash": "h", "failures": 7, "escalated": True, "last_error": "NameCheckStopped"},
+        "only.md": {
+            "hash": "h",
+            "failures": 3,
+            "cache_failures": 3,
+            "escalated": True,
+            "last_error": "NameCheckStopped",
+            "last_failed": "2024-04-10T00:00:00Z",
+        },
+    }
+
+    assert _release_name_check_holds(ctx, ledger) == 2
+
+    assert ledger["other.md"] == kept
+    assert ledger["spent.md"] == spent
+    assert ledger["old.md"]["failures"] == 6
+    assert ledger["old.md"]["escalated"] is True
+    assert ledger["only.md"] == {
+        "hash": "h",
+        "failures": 0,
+        "cache_failures": 0,
+        "releases": 1,
+        "escalated": False,
+    }
+
+
+def test_a_release_restores_the_failure_the_cache_one_covered(tmp_path: Path) -> None:
+    ledger: dict[str, dict[str, Any]] = {}
+    raw = SimpleNamespace(ref="a.md", path=tmp_path / "a.md", content="x")
+    (tmp_path / "a.md").write_text("x")
+    for error in ("ValueError", "ValueError", "NameCheckStopped"):
+        _record_stuck_failure(ledger, raw, error=error, action=None, threshold=3)
+    assert ledger["a.md"]["escalated"] is True
+
+    _release_name_check_holds(SimpleNamespace(cache_dir=tmp_path / "cache", config=None), ledger)
+
+    entry = ledger["a.md"]
+    assert (entry["failures"], entry["last_error"]) == (2, "ValueError")
+    assert entry["escalated"] is False
+
+
+class DownEmbedder(SlowEmbedder):
+    down = True
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        if self.down:
+            raise RuntimeError("model fell over")
+        return super().__call__(texts)
+
+
+def _model_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, *, warm: bool, files: int = 1
+) -> tuple[Path, DownEmbedder, list[Path]]:
+    """A model client and a match confirmation over an embedder that raises."""
+    root, slow, raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=100, files=files, file_limit=100_000.0
+    )
+    slow.__class__ = DownEmbedder
+    assert isinstance(slow, DownEmbedder)
+    if warm:
+        slow.down = False
+        monkeypatch.setattr(slow, "seconds", 0)
+        names = [f"existing person {i}" for i in range(100)]
+        _stored(tmp_path / "cache", embedder_id=None).prefill(search.embed_texts, names)
+        slow.down = True
+    _full_path(monkeypatch, "match")
+    return root, slow, raws
+
+
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+def test_a_model_that_is_down_defers_before_any_model_call(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    caplog: pytest.LogCaptureFixture,
+    warm: bool,
+) -> None:
+    root, _slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=warm, files=2)
+    calls = _counted_classify(monkeypatch)
+    caplog.set_level(logging.INFO, logger="athenaeum")
+    stats: dict[str, Any] = {}
+
+    for _tick in range(3):
+        _compile(root, out_run_stats=stats)
+
+    assert calls[0] == 0
+    assert [r.exists() for r in raws] == [True, True]
+    assert len(stats["deferred_refs"]) == 2
+    assert "name_model_down=2" in caplog.text
+    assert [(e["failures"], e["model_waits"]) for e in _stuck_entries(root)] == [(0, 3), (0, 3)]
+
+
+def test_a_file_does_not_wait_for_the_model_for_ever(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False)
+    calls = _counted_classify(monkeypatch)
+
+    for _tick in range(4):
+        _compile(root)
+
+    assert calls[0] == 1
+    assert not raws[0].exists()
+    assert _stuck_entries(root) == []
+
+
+def test_a_recovered_model_compares_the_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False)
+    _compile(root)
+    slow.down = False
+    decided = _decide_only(monkeypatch)
+
+    _compile(root)
+
+    assert decided == ["Match uid00099"]
+
+
+def test_an_install_without_an_embedder_compiles_as_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False)
+    monkeypatch.setattr("athenaeum.librarian.embedder_installed", lambda: False)
+    calls = _counted_classify(monkeypatch)
+    stats: dict[str, Any] = {}
+
+    _compile(root, out_run_stats=stats)
+
+    assert calls[0] == 1
+    assert not raws[0].exists()
+    assert stats.get("deferred_refs", []) == []
+
+
+@pytest.mark.parametrize("found", [True, False])
+def test_embedder_installed_asks_for_the_package(
+    monkeypatch: pytest.MonkeyPatch, found: bool
+) -> None:
+    monkeypatch.setattr("importlib.util.find_spec", lambda _name: object() if found else None)
+    assert embedder_installed() is found
+
+
+def test_the_names_are_looked_ahead_once_per_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, _raws = _cold_tick_setup(
+        tmp_path, monkeypatch, clock, pages=100, files=3, file_limit=100_000.0
+    )
+    _full_path(monkeypatch, "match")
+    calls = _counted_classify(monkeypatch)
+    looked: list[int] = []
+    real = NameVectorCache.prefill
+
+    def prefill(self: NameVectorCache, embed: Any, texts: list[str]) -> bool:
+        looked.append(len(texts))
+        return real(self, embed, texts)
+
+    monkeypatch.setattr(NameVectorCache, "prefill", prefill)
+
+    _compile(root, max_runtime=100_000)
+
+    assert calls[0] == 3
+    assert len(looked) == 1

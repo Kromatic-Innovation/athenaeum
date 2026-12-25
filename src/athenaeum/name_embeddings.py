@@ -26,6 +26,7 @@ Layering: L3, beside :mod:`athenaeum.search`.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import logging
 import sqlite3
 import time
@@ -101,6 +102,22 @@ class NameCheckStopped(Exception):
         )
 
 
+class NameModelUnavailable(Exception):
+    """The installed embedding model did not answer, so a new name cannot be checked."""
+
+
+def embedder_installed() -> bool:
+    """Whether the package behind the default embedder is installed at all.
+
+    Without it a create-name check is a documented no-match; only an installed
+    model that fails to answer is worth waiting for.
+    """
+    try:
+        return importlib.util.find_spec("chromadb") is not None
+    except (ImportError, ValueError):
+        return False
+
+
 def _key(embedder_id: str, text: str) -> str:
     h = hashlib.sha256()
     for part in (_SCHEMA, embedder_id, text):
@@ -161,17 +178,33 @@ class NameVectorCache:
         self.fill_seconds = 0.0
         #: Names written to the store so far.
         self.stored = 0
+        #: Batches the embedder has answered.
+        self._answered = 0
 
-    def prefill(self, embed: EmbedFn, texts: list[str]) -> None:
+    def prefill(self, embed: EmbedFn, texts: list[str]) -> bool:
         """Embed *texts* into the stored cache ahead of the checks that need them.
 
         Only while there is a store that takes them: without one the work would
         be lost with the run, so each check fills what it needs instead. Raises
         :class:`NameCheckStopped` at the run deadline.
+
+        Returns ``False`` when the embedder did not answer. When every vector was
+        already known, one name is embedded again to find that out.
         """
+        if not texts:
+            return True
+        answered = self._answered
         if self._identity(embed) is not None:
             known = self._memory.setdefault(embed, {})
-            self._fill(embed, known, texts, read_stored=True, store_only=True)
+            if not self._fill(embed, known, texts, read_stored=True, store_only=True):
+                return False
+        if self._answered != answered:
+            return True
+        began = time.monotonic()
+        try:
+            return embed(texts[:1]) is not None
+        finally:
+            self.fill_seconds += time.monotonic() - began
 
     def usable(self) -> bool:
         """Whether the stored cache takes a write of a few batches' size."""
@@ -275,6 +308,7 @@ class NameVectorCache:
                 vectors = embed(batch)
                 if vectors is None or len(vectors) != len(batch):
                     return False
+                self._answered += 1
                 fresh = {t: _pack(v) for t, v in zip(batch, vectors)}
                 known.update(fresh)
                 if ident is not None:
