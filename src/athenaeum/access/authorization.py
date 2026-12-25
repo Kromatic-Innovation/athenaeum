@@ -22,10 +22,11 @@ One check, in order
    is the whole answer, so every right is kept unchanged.
 5. The decision is logged (:func:`athenaeum.access.log_decision`) before the
    answer is returned, so before any backend is touched. Under an ``access:``
-   block a row that cannot be written denies (``audit-unwritable``). A
-   single-user install keeps today's answer when its log is unwritable, and a
-   warning names the failure: no right it holds today depends on the log. The
-   warning is written once per process, and the count once at exit.
+   block a row that cannot be written, or cannot be sealed, denies
+   (``audit-unwritable``); an unsealed log still records the denied decision
+   (athenaeum#4160). A single-user install keeps today's answer, and a warning
+   names the failure: no right it holds today depends on the log. The warning is
+   written once per process, and the count once at exit.
 
 The owner's local work does not depend on the log. Under an ``access:`` block
 the install's owner working through a local channel (the command line, a hook,
@@ -45,6 +46,11 @@ every write, act and refusal, and every read of a vault (a sensitive location
 or one outside the corpus). Any other read is logged when the store's
 ``audit_reads`` says so; it defaults to true under an ``access:`` block and to
 false for a single-user install, whose ordinary reads stay unlogged.
+
+On a single-user install the engine's own granted reads that would be logged are
+counted and written as one summary row per location and operation
+(:mod:`athenaeum.storage.ledger_bounds`, athenaeum#4171). Every other decision is
+a row of its own, as before.
 
 The module is named ``authorization`` so that its name does not shadow the
 facade function ``athenaeum.access.authorizer``, which lives here.
@@ -69,18 +75,34 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.access import admin
-from athenaeum.access.audit import AuditUnwritable, log_decision
+from athenaeum.access.audit import (
+    DEFAULT_CHAIN,
+    UNSEALED_CAUTION,
+    AuditUnsealed,
+    AuditUnwritable,
+    append_decision,
+    log_decision,
+    note_unlogged,
+    should_log,
+)
 from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, decide
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.principals import PrincipalRegistry, PrincipalsError
 from athenaeum.access.source import stamper
 from athenaeum.access.vocab import Authorship, Channel, IdentityProof, PrincipalKind, Reason, Right
+from athenaeum.config import resolve_access_own_reads
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
+    Bounds,
     DefaultAuthorizer,
+    Segments,
     StorageAdapter,
     available_adapters,
+    count_read,
+    countable_read,
+    flush_counts,
+    is_own_read,
     local,
     using_authorizer,
     using_stamper,
@@ -89,18 +111,31 @@ from athenaeum.storage import AuthzDecision as Decision
 
 _LOGGER = logging.getLogger(__name__)
 
-#: Decisions not logged in this process, by ``(cache dir, failure)``. Each key is
-#: warned about once and counted after that (athenaeum#4159, athenaeum#4160).
-_UNLOGGED: dict[tuple[str, str], int] = {}
-_UNLOGGED_LOCK = threading.Lock()
+#: Decisions the log did not take cleanly in this process, by ``(cache dir, failure,
+#: whether the row was written)``. Each key is warned about once and counted after
+#: that (athenaeum#4159, athenaeum#4160).
+_UNLOGGED: dict[tuple[str, str, bool], int] = {}
+_UNLOGGED_LOCK = threading.RLock()
 
 
 def _warn_unlogged(cache_dir: Path | str | None, exc: AuditUnwritable) -> None:
-    """Count one decision the log could not take; warn at the first one only."""
-    key = (str(cache_dir), str(exc))
+    """Count one decision the log did not seal; warn at the first one only."""
+    written = isinstance(exc, AuditUnsealed)
+    key = (str(cache_dir), str(exc), written)
     with _UNLOGGED_LOCK:
         count = _UNLOGGED[key] = _UNLOGGED.get(key, 0) + 1
-    if count == 1:
+    if count != 1:
+        return
+    if written:
+        _LOGGER.warning(
+            "access decision recorded but not sealed: %s. Run `athenaeum access log "
+            "verify` to check the log, then `athenaeum access log reseal` to list the "
+            "rows and `athenaeum access log reseal --apply` to seal them. %s Later "
+            "decisions recorded the same way are counted and reported at exit.",
+            exc,
+            UNSEALED_CAUTION,
+        )
+    else:
         _LOGGER.warning(
             "access decision not logged: %s. Run `athenaeum access log verify` to "
             "check the log. Later decisions lost the same way are counted and "
@@ -109,17 +144,27 @@ def _warn_unlogged(cache_dir: Path | str | None, exc: AuditUnwritable) -> None:
         )
 
 
+def _forget_unlogged(cache_dir: Path | str | None) -> None:
+    """Drop the exit report for decisions not logged: a later summary recorded them."""
+    with _UNLOGGED_LOCK:
+        for key in [k for k in _UNLOGGED if k[0] == str(cache_dir) and not k[2]]:
+            del _UNLOGGED[key]
+
+
 def _report_unlogged() -> None:
     """Warn with the final count of each failure; runs at interpreter exit."""
     with _UNLOGGED_LOCK:
         counted = list(_UNLOGGED.items())
         _UNLOGGED.clear()
-    for (_, problem), count in counted:
+    for (_, problem, written), count in counted:
         if count > 1:
-            _LOGGER.warning("%d access decisions were not logged: %s", count, problem)
+            what = "were recorded unsealed" if written else "were not logged"
+            _LOGGER.warning("%d access decisions %s: %s", count, what, problem)
 
 
 atexit.register(_report_unlogged)
+# Registered after it, so it runs before it: a flush that cannot write is reported.
+atexit.register(flush_counts)
 
 #: How long a registry a server read at start-up is trusted before the file is
 #: looked at again, in seconds. An identity removed from the file, or revoked in
@@ -309,6 +354,8 @@ class AccessAuthorizer:
             except PolicyError as exc:
                 policy = exc
         self.policy: Policy | PolicyError = policy
+        self._bounds = Bounds.from_config(config)
+        self._counts = resolve_access_own_reads(config) == "counts"
         self._principals = principals
         self._principals_given = principals is not None
         self._principals_loaded = False
@@ -608,6 +655,7 @@ class AccessAuthorizer:
             resource=resource,
             advisories=advisories,
             reason_ref=reason_ref,
+            op=op,
         )
 
     def _with_break_glass(
@@ -844,6 +892,7 @@ class AccessAuthorizer:
         resource: str | None = None,
         advisories: tuple[str, ...] = (),
         reason_ref: str | None = None,
+        op: str | None = None,
     ) -> Decision:
         try:
             self._log(
@@ -857,6 +906,7 @@ class AccessAuthorizer:
                 resource,
                 advisories,
                 reason_ref,
+                op,
             )
         except AuditUnwritable as exc:
             if self.single_user or _local_owner(resolved):
@@ -901,6 +951,7 @@ class AccessAuthorizer:
         resource: str | None = None,
         advisories: tuple[str, ...] = (),
         reason_ref: str | None = None,
+        op: str | None = None,
     ) -> None:
         adapter = self._adapters.get(location)
         sensitive = bool(adapter is not None and adapter.sensitive)
@@ -913,34 +964,99 @@ class AccessAuthorizer:
             channel: Channel | None = resolved.ctx.channel
         else:
             channel = _member(Channel, caller.channel, None)
+        audit_reads = bool(advisories) or self._audit_reads(store)
+        fields: dict[str, Any] = {
+            "right": right,
+            "outcome": "granted" if decision.allowed else "denied",
+            "reason": reason,
+            "principal": _key(principal) if isinstance(principal, tuple) else _ident(principal),
+            "identity_key": _key(caller.identity_key),
+            "kind": kind,
+            "on_behalf_of": _key(caller.on_behalf_of),
+            "host": _ident(resolved.ctx.host if resolved is not None else caller.host),
+            "resource": _ident(resource or f"loc:{location}", 256),
+            "store_id": _ident(store or location),
+            "request_id": _ident(caller.request_id),
+            "policy_version": policy.version_hash if isinstance(policy, Policy) else None,
+            "grant": _ident(grant),
+            "act_authorship": (
+                _member(Authorship, caller.act_authorship, Authorship.UNKNOWN)
+                if right in Right.ACTS
+                else None
+            ),
+            "channel": channel,
+        }
+        # athenaeum#4171: the engine's own granted reads are counted, not written one
+        # by one. Single-user only: under an ``access:`` block a caller other than
+        # the local owner is refused when its row cannot be written, which a count
+        # cannot do.
+        if (
+            op is not None
+            and self._counts
+            and self.single_user
+            and decision.allowed
+            and right is Right.READ
+            and reason is Reason.GRANTED
+            and not advisories
+            and reason_ref is None
+            and is_own_read(caller, op)
+            and countable_read(Segments(self._cache_dir, DEFAULT_CHAIN).id)
+            and should_log(
+                right, "granted", vault=vault, sensitive=sensitive, audit_reads=audit_reads
+            )
+        ):
+            self._count(op, fields)
+            return
         log_decision(
             vault=vault,
             sensitive=sensitive,
             # a decision that carried an advisory is always written: the log is
             # where a host condition that stdio could not enforce is recorded
-            audit_reads=bool(advisories) or self._audit_reads(store),
+            audit_reads=audit_reads,
             reason_ref=reason_ref or (advisories[0] if advisories else None),
-            right=right,
-            outcome="granted" if decision.allowed else "denied",
-            reason=reason,
-            principal=_key(principal) if isinstance(principal, tuple) else _ident(principal),
-            identity_key=_key(caller.identity_key),
-            kind=kind,
-            on_behalf_of=_key(caller.on_behalf_of),
-            host=_ident(resolved.ctx.host if resolved is not None else caller.host),
-            resource=_ident(resource or f"loc:{location}", 256),
-            store_id=_ident(store or location),
-            request_id=_ident(caller.request_id),
-            policy_version=policy.version_hash if isinstance(policy, Policy) else None,
-            grant=_ident(grant),
-            act_authorship=(
-                _member(Authorship, caller.act_authorship, Authorship.UNKNOWN)
-                if right in Right.ACTS
-                else None
-            ),
-            channel=channel,
             cache_dir=self._cache_dir,
+            # a single-user install, and the local owner under a policy, keep
+            # their answer when the log is unsealed, so the row says what it was
+            stands_unsealed=self.single_user or _local_owner(resolved),
+            bounds=self._bounds,
+            **fields,
         )
+
+    def _count(self, op: str, fields: dict[str, Any]) -> None:
+        """Count one read of the run: one summary row per distinct *fields* and *op*."""
+        ledger = Segments(self._cache_dir, DEFAULT_CHAIN)
+        cache_root, bounds = ledger.id[1], self._bounds
+
+        noted = 0  # reads already in the run's unlogged tally
+
+        def write(count: int, since: str) -> None:
+            nonlocal noted
+            try:
+                append_decision(
+                    **fields,
+                    reason_ref=f"own-reads/op:{op}/count:{count}/since:{since}",
+                    cache_dir=cache_root,
+                    stands_unsealed=True,
+                    bounds=bounds,
+                    archive=False,
+                )
+            except AuditUnsealed as exc:  # the row is on disk
+                _warn_unlogged(cache_root, exc)
+                note_unlogged(-noted)
+            except AuditUnwritable as exc:
+                # append_decision tallied one; the tally is of reads, each once
+                note_unlogged(count - noted - 1)
+                noted = count
+                _warn_unlogged(cache_root, exc)
+                raise
+            else:
+                if noted:  # recorded after all
+                    note_unlogged(-noted)
+                    _forget_unlogged(cache_root)
+            noted = 0
+
+        key = tuple(str(fields[name]) for name in sorted(fields))
+        count_read((ledger.id, op, *key), write)
 
 
 def _local_owner(resolved: _Resolved | None) -> bool:

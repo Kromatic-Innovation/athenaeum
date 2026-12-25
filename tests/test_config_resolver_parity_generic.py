@@ -250,6 +250,10 @@ _CLOSED_VOCABULARY_VALUE = frozenset(
         # this generically: the vocabulary is two specific words. Covered
         # directly by TestClosedVocabularyResolversDirect below.
         "resolve_serve_transport",
+        # athenaeum#4171: only "archive"/"drop" are valid and "archive" is the
+        # default, so no generic sentinel can change it. Covered directly by
+        # TestClosedVocabularyResolversDirect below.
+        "resolve_access_at_limit",
         # Issue athenaeum#2547: only "off"/"shadow"/"queue"/"auto" are valid
         # page-recompile modes, and only "none"/"structure-only" are valid
         # auto-apply classes, so every generic sentinel -- of any type -- is
@@ -816,6 +820,11 @@ class TestDecayHorizonResolverDirect:
 
 
 class TestClosedVocabularyResolversDirect:
+    def test_access_at_limit_reads_its_yaml_key(self) -> None:
+        read = config_mod.resolve_access_at_limit
+        assert read({"access_ledgers": {"at_limit": "drop"}}) == "drop"
+        assert read({"access_ledgers": {"at_limit": "delete"}}) == "archive"
+
     def test_standing_state_claim_kinds_reads_its_yaml_key(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
