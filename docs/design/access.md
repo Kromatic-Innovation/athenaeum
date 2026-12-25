@@ -895,9 +895,12 @@ A deferred archive leaves the ledger over its bound; appends go on working.
 `athenaeum doctor` and `athenaeum access log verify` say when archiving is due,
 and when it is refused (the log is unsealed, or the head record and the manifest
 disagree), and name the command to run. An unsealed log is neither closed nor
-archived: after `athenaeum access log reseal --apply` on an install with large
-ledgers from an earlier release, run `athenaeum access log archive --apply` once,
-or let the nightly run do it.
+archived: `access log archive --apply` leaves the decision log alone, still does
+the audit ledger, and exits 1. After `athenaeum access log reseal --apply` on an
+install with large ledgers from an earlier release, run `athenaeum access log
+archive --apply` once, or let the nightly run do it. The nightly run archives
+last, so one that regularly uses up its deadline defers every night: run the
+command by hand then.
 
 For the decision log:
 

@@ -1413,13 +1413,29 @@ def test_the_librarian_archives_when_it_has_the_time_and_defers_when_not(
     assert len(_gz(cache)) == 2 and enough.run_profile[0][2]["archived_bytes"] > 0
 
 
-def test_the_librarian_finalize_phase_runs_the_archive() -> None:
-    import inspect
-
+def test_the_librarian_archives_after_the_spend_record_and_the_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from athenaeum import librarian
+    from tests.test_librarian_run_phases import _make_ctx
 
-    assert "_run_access_archive(ctx)" in inspect.getsource(librarian._run_finalize_phase)
+    order: list[str] = []
 
+    def note(name: str, value: Any = None) -> Any:
+        def call(*a: Any, **k: Any) -> Any:
+            order.append(name)
+            return value
+
+        return call
+
+    monkeypatch.setattr(librarian.spend, "record_spend_per_knob_provider", note("spend", True))
+    monkeypatch.setattr(librarian, "_maybe_push_after_run", note("push"))
+    monkeypatch.setattr(librarian, "_run_access_archive", note("archive"))
+    monkeypatch.setattr(librarian.RunContext, "emit_run_summary", note("summary"))
+    ctx = _make_ctx(tmp_path, push_after_run=True, dry_run=False)
+    ctx.usage.api_calls = 1
+    librarian._run_finalize_phase(ctx)
+    assert order == ["spend", "push", "archive", "summary"]
 
 def test_doctor_and_verify_say_archiving_is_waiting(
     tmp_path: Path,
@@ -1514,4 +1530,36 @@ def test_the_protected_ledger_paths_never_refuse(tmp_path: Path) -> None:
     inside = tmp_path / "wiki" / "cache"
     for chain in (None, "main"):
         assert ledger_bounds.Segments(inside, chain).paths() == []
+    del store
+
+
+def test_protected_paths_survive_a_cache_inside_a_store_and_a_bad_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "wiki" / "cache"
+    _rotating(monkeypatch)
+    _segmented(cache, 30, _archiving())
+    _rotating(monkeypatch, 300)
+    for n in range(60):
+        ledger_bounds.append_audit(
+            {"at": "2026-01-01T00:00:00+00:00", "n": n},
+            cache_dir=cache,
+            bounds=ledger_bounds.Bounds(max_bytes=1000, max_age_days=0),
+        )
+    store = open_store({"storage": {"history": "none"}}, tmp_path, create=True)
+    for chain in (None, "main"):
+        prefix = "access-audit" if chain is None else "access-decision"
+        expected = set((cache / f"{prefix}-segments").iterdir())
+        expected |= set((cache / f"{prefix}-archive").iterdir())
+        assert expected
+        log = ledger_bounds.Segments(cache, chain)
+        assert expected <= set(log.paths())
+        manifest = (
+            cache / "access-audit.manifest.json"
+            if chain is None
+            else _manifest_path(cache)
+        )
+        manifest.write_text("{nope")
+        ledger_bounds._PATHS.clear()
+        assert expected <= set(log.paths())
     del store

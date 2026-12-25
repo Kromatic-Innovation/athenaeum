@@ -14123,7 +14123,6 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # Resolved to a concrete bool by ``_resolve_run_config`` before any phase
     # runs (athenaeum#546: narrows ``bool | None`` — never fires for a valid run).
     assert ctx.push_after_run is not None
-    _run_access_archive(ctx)
     # Issue athenaeum#461: run-level spend summary + athenaeum#378 ledger write, moved here from
     # the (now-earlier) entity phase so ``usage`` reflects BOTH phases — the
     # entity tiers AND the auto-memory C2-C4 detector/resolver spend that
@@ -14487,6 +14486,9 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # `_stop_on_deadline` above already emits on its own early-return paths —
     # those paths `return` before reaching here, so in practice this only ever
     # fires once per run.
+    # athenaeum#4171: last before the summary (which reports it), so a signal
+    # during a long archive costs neither the spend record nor the push.
+    _run_access_archive(ctx)
     ctx.emit_run_summary()
 
     # Issue athenaeum#470: backlog-drain ETA advisor. At the end of any real run that

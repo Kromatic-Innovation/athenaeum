@@ -22,7 +22,8 @@ athenaeum access log archive --apply   # do it now
 If `athenaeum doctor` says the decision log is unsealed, nothing is archived until
 you have checked and re-sealed it. Run `athenaeum access log reseal`, then
 `athenaeum access log reseal --apply`, then `athenaeum access log archive --apply`
-once (or let the nightly run do it). `access_ledgers.max_bytes`, `max_age_days`
+once (or let the nightly run do it). The nightly run archives last: if your runs
+use up their deadline it defers every time, so run the command yourself. `access_ledgers.max_bytes`, `max_age_days`
 and `at_limit` change the bounds. See
 [section 13 of the access design](../design/access.md).
 

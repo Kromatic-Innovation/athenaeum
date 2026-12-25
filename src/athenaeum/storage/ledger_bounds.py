@@ -400,6 +400,14 @@ class Bounds:
         return self.max_age_days / 4
 
 
+def _mtime(path: Path) -> int:
+    """*path*'s change time, ``0`` when it is not there."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
 
@@ -420,7 +428,7 @@ def _older(stamp: object, days: float) -> bool:
 #: first row of its active file.
 _CHECKED: dict[Hashable, float] = {}
 _FIRST_TS: dict[Hashable, str] = {}
-_PATHS: dict[Hashable, tuple[tuple[int, int, int], list[Path]]] = {}
+_PATHS: dict[Hashable, tuple[tuple[int, ...], list[Path]]] = {}
 
 
 @dataclass(frozen=True)
@@ -554,29 +562,34 @@ class Segments:
         )
 
     def paths(self) -> list[Path]:
-        """This ledger's manifest, segments and archives; ``[]`` before the first
-        rotation. The manifest is read again only when it changes.
+        """This ledger's manifest, segment files and archive files.
 
-        Never refuses: a facade asks this while it serves ordinary file operations,
-        also over a store that contains the cache folder. The manifest's path is
-        therefore built, not asked of the accessor, which refuses such a place.
+        Found by listing the folders, not by reading the manifest, so protection
+        does not depend on a readable one. Never refuses: a facade asks this while
+        it serves ordinary file operations, also over a store that contains the
+        cache folder, which every accessor here would refuse. The listing is read
+        again only when a folder changes.
         """
-        relpath = local.kind(f"{self._prefix}_manifest").relpath
-        state = local.cache_root(self.cache_dir) / relpath.replace("{key}", self.chain or "")
-        try:
-            seen = state.stat()
-        except OSError:
-            return []
-        stamp = seen.st_ino, seen.st_mtime_ns, seen.st_size
+        cache = local.cache_root(self.cache_dir)
+
+        def where(kind: str) -> Path:
+            return cache / local.kind(f"{self._prefix}_{kind}").relpath.replace(
+                "{key}", self.chain or ""
+            )
+
+        folders = [where("segment").parent, where("archive").parent]
+        manifest = where("manifest")
+        stamp = tuple(_mtime(path) for path in (manifest, *folders))
         kept = _PATHS.get(self.id)
         if kept is None or kept[0] != stamp:
-            try:
-                manifest = self.manifest()
-                found = [self.segment(e["name"]).path for e in manifest["segments"]]
-                found += [self.archive(e["name"]).path for e in manifest["archives"]]
-            except (OSError, ValueError, KeyError, TypeError):
-                found = []
-            kept = _PATHS[self.id] = stamp, [state, *found]
+            found = [manifest] if stamp[0] else []
+            prefix = "" if self.chain is None else f"{self.chain}."
+            for folder in folders:
+                try:
+                    found += [p for p in folder.iterdir() if p.name.startswith(prefix)]
+                except OSError:
+                    continue
+            kept = _PATHS[self.id] = stamp, found
         return kept[1]
 
     def _first_ts(self, field: str) -> str | None:
