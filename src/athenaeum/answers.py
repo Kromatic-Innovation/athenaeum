@@ -77,6 +77,7 @@ if TYPE_CHECKING:
 
     from athenaeum.entity_index_cache import PageMemo
     from athenaeum.models import EntityIndex, TokenUsage
+    from athenaeum.corrections import PointerMemo
     from athenaeum.pii_attribution import PageScans
     from athenaeum.provider import LLMBackend
 
@@ -672,13 +673,18 @@ def _parse_block(
         _MALFORMED_BLOCK_WARNED.add(block_key)
         location = f"block #{block_index}" if block_index is not None else "block"
         if not already_warned:
-            log.warning(
-                "Skipping %s with malformed header: %r", location, lines[0][:80]
+            # athenaeum#4164: one report per block. The log record stands in
+            # only when the stderr line is suppressed.
+            log.log(
+                logging.WARNING if quiet else logging.DEBUG,
+                "Skipping %s with malformed header: %r",
+                location,
+                lines[0][:80],
             )
             if not quiet:
                 print(
                     f"{_stamp()} [warn] skipping pending-question {location} with malformed "
-                    f"header: {lines[0][:80]!r}",
+                    f"header, preserved verbatim: {lines[0][:80]!r}",
                     file=sys.stderr,
                 )
         return None
@@ -704,7 +710,12 @@ def _parse_block(
         # unrecoverable and are still skipped.
         synthesized = _synthesize_checkbox_block(lines)
         if synthesized is None:
-            log.warning(
+            # athenaeum#4164: once, like the malformed header above.
+            block_key = hashlib.sha1(block_text.encode("utf-8")).hexdigest()[:12]
+            if block_key in _MALFORMED_BLOCK_WARNED:
+                return None
+            _MALFORMED_BLOCK_WARNED.add(block_key)
+            log.debug(
                 "Skipping block without checkbox line and no recoverable "
                 "question: %r",
                 lines[0][:80],
@@ -2048,6 +2059,7 @@ class _CorrectionPass:
         # athenaeum#4197: what a rebuild does not have to read again.
         self._page_records: "PageMemo" = {}
         self._page_scans: "PageScans" = {}
+        self._pointer_maps: "PointerMemo" = {}
         self.filename_only = False
         self.invalidate()
 
@@ -2066,6 +2078,7 @@ class _CorrectionPass:
         from athenaeum import corrections
 
         self._index: "EntityIndex | None" = None
+        self._pointer_maps.clear()
         self._context: Any = None
         self.surfaces = corrections.SurfaceRecordIndexes()
 
@@ -2075,6 +2088,11 @@ class _CorrectionPass:
             return False
         wiki = local.probe(self._index.wiki_directory()).resolved
         return any(local.probe(p).resolved.is_relative_to(wiki) for p in paths)
+
+    def pointer_maps(self) -> Any:
+        from athenaeum import corrections
+
+        return corrections.sharing_pointer_maps(self._pointer_maps)
 
     def registry(self) -> "dict[str, Any]":
         from athenaeum import corrections
@@ -2168,7 +2186,7 @@ def _apply_field_correction(
     shared = shared or _CorrectionPass()
     shared.bind(store, location, config, reader)
     shared.filename_only = False
-    with sharing_entity_index(shared.lookup):
+    with sharing_entity_index(shared.lookup), shared.pointer_maps():
         return _apply_one_field_correction(
             pq, store, location=location, config=config, shared=shared
         )
@@ -2700,7 +2718,11 @@ def ingest_answers(
             # caller raises the `athenaeum.answers` logger's level rather
             # than this function structurally deleting the call, so the
             # record stays visible to caplog-style capture.
-            log.warning("Preserving malformed block verbatim in primary file.")
+            # athenaeum#4164: `_parse_block` already reported the block.
+            log.log(
+                logging.WARNING if quiet else logging.DEBUG,
+                "Preserving malformed block verbatim in primary file.",
+            )
             unanswered.append(
                 PendingQuestion(
                     id="malformed",

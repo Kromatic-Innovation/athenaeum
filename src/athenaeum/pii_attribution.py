@@ -5043,6 +5043,25 @@ _ATTRIBUTION_ENFORCED_CLASSES_CACHE: (
 ) = weakref.WeakKeyDictionary()
 
 
+_PASS_ENFORCED: "ContextVar[dict[tuple[str, str], frozenset[str]] | None]" = ContextVar(
+    "athenaeum_attribution_pass_classes", default=None
+)
+
+
+@contextmanager
+def deciding_enforced_classes_once() -> Iterator[None]:
+    """Evaluate which question classes enforce once for the whole block.
+
+    The answer depends on configuration and the calibration files only, and a
+    pass rebuilds its context after its own writes (athenaeum#4164).
+    """
+    token = _PASS_ENFORCED.set({})
+    try:
+        yield
+    finally:
+        _PASS_ENFORCED.reset(token)
+
+
 def attribution_enforced_classes(
     config: dict[str, Any] | None,
     contacts_root: Path,
@@ -5087,6 +5106,10 @@ def attribution_enforced_classes(
     if mode == "enforce":
         return frozenset(QUESTION_CLASSES)
     resolved_contacts_root = Path(contacts_root)
+    pass_memo = _PASS_ENFORCED.get()
+    pass_key = (mode, str(resolved_contacts_root))
+    if pass_memo is not None and pass_key in pass_memo:
+        return pass_memo[pass_key]
     if excluded_index is not None:
         cached = _ATTRIBUTION_ENFORCED_CLASSES_CACHE.get(excluded_index)
         if cached is not None:
@@ -5110,6 +5133,8 @@ def attribution_enforced_classes(
                 ack_ok,
             )
     result = frozenset(enforced)
+    if pass_memo is not None:
+        pass_memo[pass_key] = result
     if excluded_index is not None:
         _ATTRIBUTION_ENFORCED_CLASSES_CACHE[excluded_index] = (
             mode,

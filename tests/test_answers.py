@@ -2940,6 +2940,11 @@ class TestFieldCorrectionOneSide:
             ),
         )
         monkeypatch.setattr(storage_mod, "load_entity_index", fake_index)
+        # The pass builds its index with load_reusing (athenaeum#4197).
+        monkeypatch.setattr(
+            "athenaeum.entity_index_cache.load_reusing",
+            lambda index_store, _memo, **kw: fake_index(index_store, **kw),
+        )
         monkeypatch.setattr(
             storage_mod,
             "content_reader_for",

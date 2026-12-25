@@ -59,8 +59,11 @@ def add_pending_subparsers(subparsers: argparse._SubParsersAction) -> None:
     ingest_answers_parser = subparsers.add_parser(
         "ingest-answers",
         help="Ingest answered pending questions from _pending_questions.md. The summary ends "
-        "with a Timing: line; without --quiet, a progress line goes to stderr at least once "
-        "a minute",
+        "with a Timing: line (total elapsed seconds); without --quiet, a progress line goes to "
+        "stderr at least once a minute. Holds the run lock for the whole pass, so a run started "
+        "meanwhile waits or exits 75. A pass with nothing to write takes time in proportion to "
+        "the pending-questions file, plus one listing of the wiki (and one read of it when an "
+        "answered correction names a page): seconds, or a few minutes on a very large wiki",
     )
     ingest_answers_parser.add_argument(
         "--path",
@@ -146,40 +149,50 @@ def _read_page_text(path: Path) -> str:
     return raw.decode("utf-8")
 
 
-def _page_names_by_id(view: Any) -> dict[str, str]:
-    """``{page id: file name}`` of the wiki; the first name in path order wins."""
+def _page_names_by_id(view: Any) -> dict[str, list[str]]:
+    """``{page id: file names}`` of the wiki, the names in path order."""
     from athenaeum.verdicts import page_id_for_path
 
     names = sorted(
         (m.key.name for m in view.pages.list(hidden=True)),
         key=lambda n: Path(n).parts,
     )
-    found: dict[str, str] = {}
+    found: dict[str, list[str]] = {}
     for name in names:
-        found.setdefault(page_id_for_path(Path(name)), name)
+        found.setdefault(page_id_for_path(Path(name)), []).append(name)
     return found
 
 
 class _FoldPageLookup:
-    """The page listing the fold questions of one pass share (athenaeum#4184).
+    """The page listing the fold and comparator questions of one pass share
+    (athenaeum#4184, athenaeum#4164).
 
-    One listing, taken at the first fold question, serves every page it holds.
-    The pass can create or delete pages afterwards, so an id it does not hold,
-    or holds under a file that is gone, is looked for in a new listing. Pages
-    nest, so no stat of the wiki folder could say that nothing changed. One
+    One listing, taken at the first question, serves every page it holds. An id
+    it holds under a file that is gone is looked for in a new listing. An id it
+    does not hold is too, unless *trust_misses*: ``ingest-answers`` creates no
+    wiki page once its questions start, and a page another process creates
+    meanwhile is found by the next run, which tries a held answer again. One
     lookup serves one wiki.
     """
 
-    def __init__(self) -> None:
-        self._names: dict[str, str] | None = None
+    def __init__(self, *, trust_misses: bool = False) -> None:
+        self._names: dict[str, list[str]] | None = None
+        self._trust_misses = trust_misses
+
+    def names_of(self, view: Any, page_id: str) -> list[str]:
+        if self._names is not None:
+            names = self._names.get(page_id)
+            if names is None:
+                if self._trust_misses:
+                    return []
+            elif all(view.pages.meta(name) is not None for name in names):
+                return names
+        self._names = _page_names_by_id(view)
+        return self._names.get(page_id, [])
 
     def name_of(self, view: Any, page_id: str) -> str | None:
-        if self._names is not None:
-            name = self._names.get(page_id)
-            if name is not None and view.pages.meta(name) is not None:
-                return name
-        self._names = _page_names_by_id(view)
-        return self._names.get(page_id)
+        names = self.names_of(view, page_id)
+        return names[0] if names else None
 
 
 class _FoldResult(tuple):
@@ -673,6 +686,8 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     from athenaeum.answers import IngestAnswersReport, ingest_answers
     from athenaeum.comparator_answers import apply_comparator_answer
     from athenaeum.decision_answers import apply_decision_answers
+    from athenaeum.logconf import configure_logging
+    from athenaeum.pii_attribution import deciding_enforced_classes_once
     from athenaeum.provider import ProviderConfigError, build_llm_client
     from athenaeum.provider_gate import store_allowed_providers
     from athenaeum.storage import facade_for, load_config
@@ -763,9 +778,13 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
     lock = _acquire_or_exit(store, args, cfg)  # issue athenaeum#309
     if isinstance(lock, int):
         return lock
+    # athenaeum#4164: the log lines of a long pass say when they happened.
+    configure_logging(level=logging.WARNING)
     progress = _PassProgress(sys.stderr)  # athenaeum#4184
     if not quiet:
         progress.start()
+    once = deciding_enforced_classes_once()  # athenaeum#4164
+    once.__enter__()
     try:
         progress.phase("decision answers")
         # Issue athenaeum#908: apply pending decision-answer files FIRST, in the same
@@ -794,7 +813,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         report = IngestAnswersReport()  # issue athenaeum#1804
         progress.blocks = lambda: (report.blocks_done, report.blocks_total)
         progress.phase("answered questions")
-        fold_pages = _FoldPageLookup()
+        fold_pages = _FoldPageLookup(trust_misses=True)
         try:
             count = ingest_answers(
                 pending_path,
@@ -811,7 +830,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
                 ),
                 # Issue athenaeum#4158: the ledger append needs the lock held here.
                 comparator_applier=lambda pq: apply_comparator_answer(
-                    pq, store, pending_path=pending_path, lock=lock
+                    pq, store, pending_path=pending_path, lock=lock, pages=fold_pages
                 ),
             )
         finally:
@@ -824,6 +843,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
         )
         return 2
     finally:
+        once.__exit__(None, None, None)
         progress.stop()
         lock.release()
     timing = progress.timing_line()

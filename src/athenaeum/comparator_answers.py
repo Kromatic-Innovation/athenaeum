@@ -23,7 +23,7 @@ import logging
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from athenaeum import storage
 from athenaeum.answers import PendingQuestion, _answer_body, parse_pending_questions
@@ -83,6 +83,10 @@ _AGENT_TAG_RE = re.compile(r"\s*\(decided_by: agent:(?P<agent>[^)\n]+)\)\s*$")
 _ONE_LINE_REASON = "answer on one line only; a second line may qualify or withdraw the first"
 
 
+class _PageNames(Protocol):
+    def names_of(self, view: Any, page_id: str) -> list[str]: ...
+
+
 @dataclass(frozen=True)
 class _Side:
     page_id: str
@@ -97,20 +101,29 @@ def _first_line(answer_body: str) -> str:
     return ""
 
 
-def _find_sides(pending_path: Path, page_ids: list[str]) -> list[_Side]:
+def _find_sides(
+    pending_path: Path, page_ids: list[str], pages: _PageNames | None = None
+) -> list[_Side]:
     """The live page behind each id, among the pages beside the pending file.
 
-    A missing, retired or folded page has no path.
+    A missing, retired or folded page has no path. *pages* is a listing the
+    caller shares between questions (athenaeum#4164).
     """
+    view = storage.dir_view(pending_path.parent)
+    by_id: dict[str, list[str]] = {}
+    if pages is None:
+        for info in view.pages.list(hidden=True):
+            by_id.setdefault(page_id_for_path(Path(info.key.name)), []).append(info.key.name)
+    else:
+        by_id = {page_id: pages.names_of(view, page_id) for page_id in page_ids}
     found: dict[str, tuple[Path, ComparatorPage]] = {}
-    for info in storage.dir_view(pending_path.parent).pages.list(hidden=True):
-        path = pending_path.parent / info.key.name
-        page_id = page_id_for_path(path)
-        if page_id not in page_ids or page_id in found:
-            continue
-        page = page_from_path(path)
-        if not (is_retired(page.meta) or is_tombstone(page.meta)):
-            found[page_id] = (path, page)
+    for page_id in page_ids:
+        for name in by_id.get(page_id, []):
+            path = pending_path.parent / name
+            page = page_from_path(path)
+            if not (is_retired(page.meta) or is_tombstone(page.meta)):
+                found[page_id] = (path, page)
+                break
     return [_Side(i, *found.get(i, (None, None))) for i in page_ids]
 
 
@@ -230,13 +243,21 @@ def apply_comparator_answer(
     pending_path: Path,
     lock: RunLock,
     location: str | None = None,
+    pages: _PageNames | None = None,
 ) -> tuple[str, str]:
     """Apply one answered comparator question. Never raises.
 
     Returns ``("applied", what_was_done)`` or ``("held", why_not)``.
     """
     try:
-        return _apply(pq, store, pending_path=pending_path, lock=lock, location=location)
+        return _apply(
+            pq,
+            store,
+            pending_path=pending_path,
+            lock=lock,
+            location=location,
+            pages=pages,
+        )
     except Exception as exc:
         log.exception("comparator question %s: could not apply the answer", pq.id)
         return "held", f"unexpected error: {type(exc).__name__}: {exc}"
@@ -249,6 +270,7 @@ def _apply(
     pending_path: Path,
     lock: RunLock,
     location: str | None,
+    pages: _PageNames | None,
 ) -> tuple[str, str]:
     ids = pq.source.removeprefix(_PREFIX).strip().split("+")
     if len(ids) != 2 or not all(ids):
@@ -257,7 +279,7 @@ def _apply(
     named = {m.group("side"): m.group("id") for m in _SIDE_RE.finditer(pq.description)}
     if set(named) == {"A", "B"}:
         ids = [named["A"], named["B"]]
-    sides = _find_sides(pending_path, ids)
+    sides = _find_sides(pending_path, ids, pages)
     missing = [s.page_id for s in sides if s.path is None]
     body = _answer_body(pq)
     if tag := _AGENT_TAG_RE.search(body):
