@@ -994,6 +994,24 @@ def _follow_dead_page(
     )
 
 
+def live_page(path: Path, *, index: EntityIndex) -> tuple[Path | None, str | None]:
+    """Where a write addressed to the page at *path* belongs.
+
+    ``(path, None)`` for a live page. For a dead one, the surviving page a fold
+    leads to, or ``(None, why)`` when nothing may be written: the same rule a
+    field correction follows (athenaeum#4196).
+    """
+    landed = _follow_dead_page(path, index=index, dry_run_pages=None)
+    return landed.path, landed.reason
+
+
+def dead_page_state(path: Path) -> str | None:
+    """``folded``, ``superseded`` or ``retired``; ``None`` for a live page."""
+    meta = _page_meta(path, None)
+    dead = None if meta is None else _dead_meta(meta)
+    return None if dead is None else dead[0]
+
+
 def _resolve_live_page(
     target: Any,
     *,

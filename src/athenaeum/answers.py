@@ -1645,8 +1645,12 @@ def _writeback_source(
     client: "LLMBackend | None" = None,
     config: "dict | None" = None,
     usage: "TokenUsage | None" = None,
+    redirects: "dict[Path, Path] | None" = None,
 ) -> int:
     """Apply ``pq``'s ratified answer to its source memory file(s).
+
+    *redirects* maps a folded page a ref names to the page that survived it
+    (:func:`_dead_page_plan`); the edit goes to the survivor.
 
     Resolves the primary ``pq.source`` plus any ``**Member paths**:`` refs,
     parses a leading verdict token (falling back to a non-destructive
@@ -1688,6 +1692,8 @@ def _writeback_source(
 
         refs = _block_source_refs(pq)
         member_paths = _resolve_source_files(refs, roots)
+        if redirects:
+            member_paths = list(dict.fromkeys(redirects.get(p, p) for p in member_paths))
         if not member_paths:
             return 0
 
@@ -1842,6 +1848,54 @@ def _writeback_source(
     except Exception:
         log.exception("answers: source write-back failed for entity=%s", pq.entity)
         return 0
+
+
+def _dead_page_plan(
+    pq: PendingQuestion,
+    roots: list[Path],
+    *,
+    wiki_dir: Path,
+    index_of: "Callable[[], EntityIndex]",
+) -> "tuple[str | None, dict[Path, Path]]":
+    """``(why to hold, redirects)`` for the wiki pages an answer would write to.
+
+    A raw memory is not judged. A folded page is followed to its survivor for
+    an edit or a note; a verdict that deletes or retires a side is held instead,
+    because on the survivor it would do something other than what was answered.
+    A superseded or retired page is held.
+    """
+    from athenaeum import corrections
+    from athenaeum.resolutions import ENACTING_ACTIONS
+
+    body = _answer_body(pq)
+    if not body:
+        return None, {}
+    paths = _resolve_source_files(_block_source_refs(pq), roots)
+    if pq.compiled_page:
+        paths = paths[:1]
+    wiki = local.probe(wiki_dir).resolved
+    verdict, _ = _parse_verdict(body)
+    acts_on_the_page = not pq.compiled_page and (
+        verdict in ENACTING_ACTIONS or verdict in _HISTORICAL_VERDICTS
+    )
+    redirects: dict[Path, Path] = {}
+    for path in paths:
+        if not local.probe(path).resolved.is_relative_to(wiki):
+            continue
+        state = corrections.dead_page_state(path)
+        if state is None:
+            continue
+        if acts_on_the_page:
+            return (
+                f"page {path.name} is {state}, so the verdict {verdict!r} is not applied; "
+                "nothing was written",
+                {},
+            )
+        survivor, why = corrections.live_page(path, index=index_of())
+        if survivor is None:
+            return why or f"page {path.name} is {state}; nothing was written", {}
+        redirects[path] = survivor
+    return None, redirects
 
 
 def _replan_freetext_edit(
@@ -2704,6 +2758,22 @@ def ingest_answers(
         _corrections.refuse_removed_sensitive_fields(config)
 
     shared = _CorrectionPass()  # athenaeum#4184: built once, for every correction
+
+    def _wiki_index() -> "EntityIndex":
+        """The index of the pending file's own wiki, shared with the corrections."""
+        from athenaeum.storage import content_reader_for, load_entity_index
+
+        wiki_dir = pending_path.parent
+        if store.directory() == knowledge_root and store.directory("wiki") == wiki_dir:
+            shared.bind(store, None, cfg, content_reader_for(store.directory(), cfg))
+            return shared.index()
+        found = storage.resolve_store_arg(wiki_dir, "wiki_root")
+        return load_entity_index(
+            found.store,
+            reader=content_reader_for(found.store.directory(), cfg),
+            location=found.location,
+        )
+
     if report is not None:
         report.blocks_total = len(blocks)
 
@@ -2757,6 +2827,9 @@ def ingest_answers(
 
         will_hold = False
         hold_refs: list[str] = []
+        # athenaeum#4164 lane: a dead page a source write-back must not touch.
+        dead_hold: str | None = None
+        redirects: dict[Path, Path] = {}
         # Issue athenaeum#1850: (outcome, detail) from the ratified-apply
         # attempt, computed here (before the provenance write below) so a
         # field-correction block's hold/apply/reject status is known before
@@ -2799,6 +2872,15 @@ def ingest_answers(
             hold_refs = _block_source_refs(pq)
             if hold_body and not _resolve_source_files(hold_refs, source_roots):
                 will_hold = True
+            else:
+                with shared.pointer_maps():
+                    dead_hold, redirects = _dead_page_plan(
+                        pq,
+                        source_roots,
+                        wiki_dir=pending_path.parent,
+                        index_of=_wiki_index,
+                    )
+                will_hold = dead_hold is not None
         elif writeback_class == "field-correction" and existing_state != "waived":
             if (
                 location in (None, storage.DEFAULT_ADAPTER_NAME)
@@ -3086,6 +3168,11 @@ def ingest_answers(
                     '"approve" or "reject", or change "held" to "waived" to '
                     "archive without a write"
                 )
+            elif dead_hold is not None:
+                held_line = (
+                    f"**Write-back**: held — {dead_hold} as of {iso_ts}; "
+                    'change "held" to "waived" to archive without a write'
+                )
             elif ruling_outcome is not None:
                 held_line = (
                     f"**Write-back**: held — {ruling_outcome[1]} as of {iso_ts}; "
@@ -3118,10 +3205,18 @@ def ingest_answers(
         else:
             # athenaeum#4184: looked up first, as an enacted verdict can delete one.
             writes_wiki = shared.indexes_any(
-                _resolve_source_files(_block_source_refs(pq), source_roots)
+                [
+                    *_resolve_source_files(_block_source_refs(pq), source_roots),
+                    *redirects.values(),
+                ]
             )
             edited = _writeback_source(
-                pq, source_roots, client=client, config=config, usage=usage
+                pq,
+                source_roots,
+                client=client,
+                config=config,
+                usage=usage,
+                redirects=redirects,
             )
             if report is not None:
                 report.files_written += edited
