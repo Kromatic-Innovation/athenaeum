@@ -130,7 +130,7 @@ except ImportError:  # pragma: no cover - non-POSIX (Windows)
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage.backends.git import _commit_all, _repo_has_remote
 from athenaeum.storage.backends.gitexec import GitTimeoutError, run_git
-from athenaeum.storage.paths import PathRefused, is_within_path
+from athenaeum.storage.paths import PathRefused, append_turn, is_within_path, line_break
 
 # ---------------------------------------------------------------------------
 # Atomic whole-file write
@@ -187,6 +187,9 @@ def append_line_durable(path: Path, line: bytes) -> None:
     """``O_APPEND`` + ``fsync``: append *line* to *path*, creating the parent
     directory and the file itself if needed.
 
+    *line* starts on a new line when the file ends part way through one
+    (athenaeum#4219); the bytes already there are left as they are.
+
     THE single implementation of the primitive design note §2.4 found
     duplicated across "12 modules, no shared implementation" — a plain
     ``O_APPEND`` write of one small record is atomic on local filesystems, so
@@ -198,9 +201,14 @@ def append_line_durable(path: Path, line: bytes) -> None:
     what used to be 12+ independent copies of this exact body onto one.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o644)
+    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_RDWR, 0o644)
     try:
-        os.write(fd, line)
+        with append_turn(fd):  # no one else's write is mistaken for a cut-off one
+            if size := os.fstat(fd).st_size:
+                line = line_break(os.pread(fd, 1, size - 1), line) + line
+            view = memoryview(line)
+            while view:  # a write may take only part of the line (athenaeum#4219)
+                view = view[os.write(fd, view) :]
         os.fsync(fd)
     finally:
         os.close(fd)

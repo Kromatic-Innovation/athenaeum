@@ -103,7 +103,7 @@ def proposal_item_id(page_type: str, field_group: str) -> str:
 
 
 def _append_jsonl_line(path: Path, line: str) -> None:
-    storage.append_file(path, line.encode("utf-8"))
+    storage.append_file(path, line.encode("utf-8"), whole_lines=True)
 
 
 def read_schema_amendment_proposals_ledger(
