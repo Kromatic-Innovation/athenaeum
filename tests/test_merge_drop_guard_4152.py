@@ -366,21 +366,44 @@ def test_item_shows_the_drop_for_a_name_keyed_proposal_on_a_uid_page(tmp_path: P
     assert "approve-drop-values" in item["response_schema"]["properties"]["verdict"]["enum"]
 
 
-def test_qualified_name_writer_is_refused(tmp_path: Path, open_test_store) -> None:
-    from athenaeum.name_structure import propose_qualified_name_merges
-
-    wiki = tmp_path / "wiki"
+def _qualified_split(wiki: Path, store_opener: Any, bare: str, qualified: str) -> Any:
     wiki.mkdir()
     for filename, name, extra in (
-        ("parent01.md", "Acme", ""),
-        ("child001.md", "Acme (Pricing)", "b: beta\n"),
+        ("parent01.md", "Acme", bare),
+        ("child001.md", "Acme (Pricing)", qualified),
     ):
         (wiki / filename).write_text(
             f"---\nuid: {filename[:-3]}\ntype: project\nname: {name}\n{extra}---\nBody.\n",
             encoding="utf-8",
         )
     init_git_repo(wiki)
-    store = open_test_store.for_directory(wiki).store
+    return store_opener.for_directory(wiki).store
+
+
+def test_qualified_name_writer_keeps_every_value(tmp_path: Path, open_test_store) -> None:
+    from athenaeum.name_structure import propose_qualified_name_merges
+
+    wiki = tmp_path / "wiki"
+    store = _qualified_split(
+        wiki, open_test_store, "tags: [one, shared]\n", "tags: [shared, two]\nb: beta\n"
+    )
+    assert propose_qualified_name_merges(store)["queued"] == 1
+
+    result = resolve_merge(
+        wiki / "_pending_merges.md", _proposal(wiki).id, "approve", store=store
+    )
+
+    assert result["ok"], result
+    meta = parse_frontmatter((wiki / "parent01.md").read_text(encoding="utf-8"))[0]
+    assert meta["tags"] == ["one", "shared", "two"]
+    assert meta["b"] == "beta"
+
+
+def test_qualified_name_writer_is_refused_on_a_conflict(tmp_path: Path, open_test_store) -> None:
+    from athenaeum.name_structure import propose_qualified_name_merges
+
+    wiki = tmp_path / "wiki"
+    store = _qualified_split(wiki, open_test_store, "b: alpha\n", "b: beta\n")
     assert propose_qualified_name_merges(store)["queued"] == 1
 
     result = resolve_merge(

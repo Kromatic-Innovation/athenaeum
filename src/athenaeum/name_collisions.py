@@ -288,6 +288,25 @@ def _merged_draft(
     return _MergedDraft(text, tuple(sorted(conflicts)), tuple(sorted(dropped)))
 
 
+def union_page_text(
+    canonical_text: str, other_texts: list[str], *, config: dict[str, Any] | None = None
+) -> str:
+    """*canonical_text* with every other page's frontmatter fields unioned into it.
+
+    The scan's own draft rule, for another writer that folds pages together
+    (athenaeum#4152). The canonical body is unchanged, and the text is returned
+    verbatim when nothing is added. A field it cannot carry (a conflicting
+    value, a more restricted page) is left for the fold to refuse.
+    """
+    meta, body = parse_frontmatter(canonical_text)
+    if not meta:
+        return canonical_text
+    others = [dict(parse_frontmatter(text)[0]) for text in other_texts]
+    merged, _conflicts = _union_metas(meta, others)
+    _withhold_addresses(merged, _withheld_addresses(meta, config))
+    return canonical_text if merged == meta else render_frontmatter(merged) + body
+
+
 @dataclass(frozen=True)
 class CollisionPage:
     """One page participating in a :class:`NameCollision`."""

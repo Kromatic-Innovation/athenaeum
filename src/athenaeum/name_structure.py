@@ -674,6 +674,7 @@ def propose_qualified_name_merges(
     ``queued`` is 0 on a dry run, and
     ``splits == queued + unfoldable + ruled_out`` on a real one.
     """
+    from athenaeum.name_collisions import union_page_text
     from athenaeum.pending_merges import _wiki_store_of, write_pending_merge
 
     wiki_path = store.directory("wiki", location=location)
@@ -761,7 +762,13 @@ def propose_qualified_name_merges(
             display_name=split.bare_name,
             sources=split.sources,
             rationale=rationale,
-            draft_merged_body=build_draft_body(bare.text, split.qualified_name, qualified.body),
+            # The bare page's frontmatter takes the qualified page's fields
+            # too (athenaeum#4152): the fold tombstones that page.
+            draft_merged_body=build_draft_body(
+                union_page_text(bare.text, [qualified.text], config=config),
+                split.qualified_name,
+                qualified.body,
+            ),
             confidence=QUALIFIED_NAME_CONFIDENCE,
             write_kind=None,
             store=_wiki_store_of(storage.Resolved(store, location)),
