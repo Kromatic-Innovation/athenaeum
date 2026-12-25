@@ -16337,9 +16337,9 @@ class IngestResult:
     #: phase the compile ran. ``None`` when no compile ran (a no-op or a
     #: dry-run preview), so those summaries stay byte-identical to before.
     phase_durations: dict[str, dict[str, float]] | None = None
-    #: athenaeum#4192: a raw file left the queue or was compiled in place. An
-    #: exit 75 with this unset did nothing (a batch still in flight, a failed
-    #: poll). Not part of the summary.
+    #: athenaeum#4192: a raw file left the queue or was compiled in place. A run
+    #: with this unset did nothing (nothing new, a batch still in flight, a
+    #: failed poll), whatever its exit code. Not part of the summary.
     did_work: bool = False
 
     def summary(self) -> dict[str, object]:

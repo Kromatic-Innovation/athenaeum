@@ -70,6 +70,7 @@ def test_deadline_stop_after_work_advances_the_stamp(
     ("code", "drains"),
     [
         (75, 0),  # nothing compiled: a batch in flight, or a failed poll
+        (0, 0),  # nothing compiled, although the run was clean
         (1, 1),
         (3, 1),
     ],
