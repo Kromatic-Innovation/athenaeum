@@ -3264,9 +3264,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         path="registry-body-emails-{key}.json",
         private=True,
         personal_data=True,
-        owners=(
-            "registry.py:BODY_EMAIL_INDEX_NAME",
-        ),
+        names=("registry-body-emails-",),
     ),
     ArtifactDeclaration(
         name="body-email-index-unkeyed",
@@ -3281,7 +3279,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
         personal_data=True,
         owners=(
-            "registry.py:lookup_body_email",
+            "registry.py:BODY_EMAIL_INDEX_NAME",
         ),
     ),
     ArtifactDeclaration(
