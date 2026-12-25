@@ -43,6 +43,7 @@ from athenaeum.models import (
 from athenaeum.page_relations import is_hidden_split_child
 from athenaeum.pii import CONTACT_FRONTMATTER_FIELDS
 from athenaeum.schemas import KNOWN_TYPES
+from athenaeum.storage.authz import noting_unlogged_refusals
 
 if TYPE_CHECKING:
     from athenaeum.storage import StorageFacade
@@ -226,8 +227,12 @@ def resolve_entity_classes_cached(
     )
     cached = _RESOLVED_CACHE.get(key)
     if cached is None:
-        cached = resolve_entity_classes(store, include_split=include_split, location=location)
-        _RESOLVED_CACHE[key] = cached
+        with noting_unlogged_refusals() as refused:
+            cached = resolve_entity_classes(
+                store, include_split=include_split, location=location
+            )
+        if not refused:  # pages were skipped: answer this call only (athenaeum#4229)
+            _RESOLVED_CACHE[key] = cached
     return cached
 
 

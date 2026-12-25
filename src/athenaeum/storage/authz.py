@@ -144,6 +144,38 @@ class AccessDenied(PermissionError):
         self.reason = reason
 
 
+#: The refusals made for want of a log row in the call being watched.
+_UNLOGGED_REFUSALS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "athenaeum_unlogged_refusals", default=None
+)
+
+
+@contextmanager
+def noting_unlogged_refusals() -> Iterator[list[str]]:
+    """Collect the locations refused because the decision log could not take a row.
+
+    Code that looks through a store skips what it is refused, so such a refusal in
+    the middle of a call reads as "nothing there". A caller that answers or keeps
+    a result checks this first (athenaeum#4229).
+    """
+    outer = _UNLOGGED_REFUSALS.get()
+    noted: list[str] = []
+    token = _UNLOGGED_REFUSALS.set(noted)
+    try:
+        yield noted
+    finally:
+        _UNLOGGED_REFUSALS.reset(token)
+        if outer is not None:
+            outer.extend(noted)
+
+
+def note_unlogged_refusal(location: str) -> None:
+    """Tell a watching caller that *location* was refused for want of a log row."""
+    noted = _UNLOGGED_REFUSALS.get()
+    if noted is not None:
+        noted.append(location)
+
+
 @runtime_checkable
 class Authorizer(Protocol):
     """Decides whether *caller* may perform *op* on *location*."""

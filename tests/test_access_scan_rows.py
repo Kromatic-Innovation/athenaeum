@@ -251,6 +251,68 @@ def test_an_unchanged_surface_still_refuses_a_caller_who_may_not_list_it(
         load_with_stats(records, cache)
 
 
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [
+        ("recall", {"query": "Person Notes"}),
+        ("enumerate_entities", {"entity_type": "person"}),
+        ("read_entity", {"uid": "p001", "entity_class": "person"}),
+        ("entity_schema", {}),
+    ],
+)
+def test_a_log_that_fails_part_way_through_a_read_is_never_a_shorter_answer(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    args: dict[str, Any],
+) -> None:
+    from athenaeum import search
+    from athenaeum.access import audit
+    from athenaeum.entity_schema import clear_entity_class_cache
+
+    config = {**_person_config(), "search_backend": "fts5"}
+    monkeypatch.setattr(f"{__name__}._person_config", lambda: config)
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "cache"))
+    knowledge = _people(tmp_path, FEW)
+    with acting_as(access.context.cli(request_id="index")):
+        search.build_fts5_index(_store(tmp_path, config), tmp_path / "cache")
+    app = _server(tmp_path, knowledge, issuer)
+
+    real = audit.append_decision
+    left = [1000]
+
+    def failing_later(**fields: Any) -> Any:
+        if left[0] <= 0:
+            raise audit.AuditUnwritable("cannot write the decision log")
+        left[0] -= 1
+        return real(**fields)
+
+    monkeypatch.setattr(audit, "append_decision", failing_later)
+
+    def call(rows: int) -> tuple[bool, str]:
+        clear_entity_class_cache()
+        left[0] = rows
+        return _call(app, issuer, tool, **args)
+
+    call(1000)  # the server's own first reads
+    whole = call(1000)
+    appended = 1000 - left[0]
+    assert whole[0] is False, whole[1]
+
+    for rows in range(appended):
+        error, text = call(rows)
+        if error:
+            assert "not-permitted" in text
+        else:
+            assert text == whole[1], f"after {rows} rows"
+        left[0] = 1000
+        after = _call(app, issuer, tool, **args)  # nothing short was kept for later
+        assert after == whole, f"the call following one that failed after {rows} rows"
+    assert call(1000) == whole
+
+
 # -- the scan's memory of a decision ----------------------------------------------------
 
 

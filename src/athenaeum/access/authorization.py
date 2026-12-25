@@ -111,6 +111,7 @@ from athenaeum.storage import (
     using_stamper,
 )
 from athenaeum.storage import AuthzDecision as Decision
+from athenaeum.storage.authz import note_unlogged_refusal
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -920,6 +921,7 @@ class AccessAuthorizer:
                 # about once and counted. Everyone else is refused below.
                 _warn_unlogged(self._cache_dir, exc)
                 return decision
+            note_unlogged_refusal(location)
             return Decision.deny(Reason.AUDIT_UNWRITABLE.value)
         return decision
 

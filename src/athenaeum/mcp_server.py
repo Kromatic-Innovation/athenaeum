@@ -4556,6 +4556,27 @@ def create_server(
         _listing_policy = _policy_error
     _listing_over_http = transport == "http" or serve_auth is not None
 
+    def _whole_or_refused(fn: Any) -> Any:
+        """Refuse a read during which something was refused for want of a log row.
+
+        athenaeum#4229: the answer would otherwise be silently short, or empty.
+        """
+        from fastmcp.exceptions import ToolError
+
+        from athenaeum.storage.authz import noting_unlogged_refusals
+
+        @functools.wraps(fn)
+        def _checked(*args: Any, **kwargs: Any) -> Any:
+            with noting_unlogged_refusals() as refused:
+                result = fn(*args, **kwargs)
+            if refused:
+                raise ToolError(
+                    read_refused_message("audit-unwritable", local=not _over_http())
+                )
+            return result
+
+        return _checked
+
     def _register_tool(**kwargs: Any) -> Callable[[Any], Any]:
         def _register(fn: Any) -> Any:
             _candidate_tool_names.append(fn.__name__)
@@ -4574,7 +4595,8 @@ def create_server(
                 # callable (so nothing in this closure breaks), but FastMCP
                 # never learns the tool exists.
                 return fn
-            registered = fn
+            annotations = kwargs.get("annotations") or {}
+            registered = _whole_or_refused(fn) if annotations.get("readOnlyHint") else fn
             if serve_auth is not None:
                 # Issue athenaeum#2384: the read/write class comes from the
                 # tool's OWN `readOnlyHint` annotation -- the one already
@@ -4583,9 +4605,8 @@ def create_server(
                 # never disagree with the annotation a client reads. A tool
                 # registered with no annotation requires the WRITE scope
                 # (`ServeAuth.required_scope` fails closed).
-                annotations = kwargs.get("annotations") or {}
                 registered = _scope_guarded(
-                    fn,
+                    registered,
                     serve_auth.required_scope(read_only=annotations.get("readOnlyHint")),
                 )
             return mcp.tool(**kwargs)(registered)
