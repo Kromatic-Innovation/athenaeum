@@ -187,7 +187,7 @@ def test_a_new_screen_version_reopens_the_dedup_scan(
     assert librarian._phase_inputs(ctx, "signal-mining") == other
 
 
-@pytest.mark.parametrize("how", ["call-fails", "spend-ceiling"])
+@pytest.mark.parametrize("how", ["call-fails", "spend-ceiling", "unreadable"])
 def test_an_old_reject_stands_until_the_new_screen_answers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
 ) -> None:
@@ -203,6 +203,12 @@ def test_an_old_reject_stands_until_the_new_screen_answers(
         if how == "call-fails":
             gate2, _t1 = list(client.messages.create.side_effect)[:2]
             client.messages.create.side_effect = [gate2, RuntimeError("down")]
+        elif how == "unreadable":
+            gate2, _t1 = list(client.messages.create.side_effect)[:2]
+            garbage = SimpleNamespace(
+                content=[SimpleNamespace(type="text", text="no idea")]
+            )
+            client.messages.create.side_effect = [gate2, garbage]
         else:
             tripped = SimpleNamespace(ceiling_tripped=lambda *a, **k: "usd")
             patched.setattr(reasoning_screens, "spend", tripped)
@@ -211,7 +217,7 @@ def test_an_old_reject_stands_until_the_new_screen_answers(
         )
 
     assert [r["action"] for r in results if r["action"] == "fold-proposal"] == []
-    assert stop["reason"] != "completed"  # the next run takes the pass again
+    assert stop["t1_rescreen_pending"]
     again = _run_pass(root, config=_T1_ON, client=_client("reject"))
     assert [r["action"] for r in again] == ["t1-rejected"]
 

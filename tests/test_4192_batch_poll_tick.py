@@ -13,7 +13,11 @@ from athenaeum import batch_state, librarian
 from athenaeum.cli import main
 from tests.test_4188_batch_money_gaps import _expire_backoff
 from tests.test_4188_batch_orphan_spend import _quick_polls
-from tests.test_4189_batch_backoff import _failing_retrieve, _stuck_batch
+from tests.test_4189_batch_backoff import (
+    _age_failures,
+    _failing_retrieve,
+    _stuck_batch,
+)
 from tests.test_batch_deadline_4159 import _cache, _raws, _run_setup
 from tests.test_batch_mode import _open_stores  # noqa: F401  (autouse)
 
@@ -103,6 +107,30 @@ def test_a_slow_batch_is_collected_as_soon_as_it_ends(
     assert _raws(root) == []
     # Two ticks in flight at each batch stage, and no wait for a time trigger.
     assert tick <= 1 + 2 * len(first_seen)
+
+
+def test_files_of_a_batch_a_poll_tick_retires_are_claimed_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, client, _real, calls = _stuck_batch(tmp_path, monkeypatch)
+    monkeypatch.setenv("ATHENAEUM_BATCH_MODE", "1")
+    monkeypatch.setenv("ATHENAEUM_BATCH_FAILURE_REPORT_AFTER", "2")
+    monkeypatch.setattr(client.batches, "retrieve", _failing_retrieve(calls))
+    for _ in range(3):  # until a tick stamps: nothing left to take
+        _tick(root, capsys)
+    (old,) = batch_state.load(_cache())
+    runs = _count_compiles(monkeypatch)
+    _age_failures(3.5)
+    _expire_backoff()
+    submitted = len(client.batches.submitted)
+
+    _rc, payload = _tick(root, capsys)
+
+    assert (payload["trigger"], runs) == ("batch-poll", [True])
+    assert old not in batch_state.load(_cache())
+    assert len(client.batches.submitted) > submitted
 
 
 def test_a_session_tick_does_not_stamp_over_other_sessions_files(

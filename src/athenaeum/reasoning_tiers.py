@@ -835,6 +835,17 @@ class T1VerdictResponse(BaseModel):
         return self
 
 
+def answers_current_screen(row: dict[str, Any]) -> bool:
+    """Whether a logged row is an answer under the current rules (athenaeum#4193).
+
+    A reply that could not be read is logged as a pass-up, and is not one.
+    """
+    reason = str(row.get("reason", ""))
+    return row.get("screen_version") == T1_SCREEN_VERSION and not reason.startswith(
+        ("T1 response unparseable", "T1 response failed schema")
+    )
+
+
 def _parse_t1_response(
     text: str,
 ) -> tuple[ReasoningTierVerdict, str, str | None, bool | None]:

@@ -11259,7 +11259,13 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
             if _dedup_reason == "completed":
-                _fields.update(_dedup_inputs)
+                # athenaeum#4193: with a screen still owed, leave out the
+                # fingerprint, so the pass runs again after its interval.
+                _fields.update(
+                    _scan_inputs(ctx, fingerprint=False)
+                    if _wiki_dedup_stop.get("t1_rescreen_pending")
+                    else _dedup_inputs
+                )
             ctx.run_profile.append(
                 (
                     "wiki-dedup",
@@ -11857,6 +11863,12 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         # Issue athenaeum#3223: a targeted run skips the collect -- it writes OTHER
         # files' results, which the named files must not drag in.
         ctx.interrupt_commit = not ctx.dry_run
+        # athenaeum#4192: a poll-only run claims only what its collect releases.
+        _leased_before = (
+            batch_state.leased_refs(batch_state.resolve_cache_dir())
+            if ctx.poll_only
+            else set()
+        )
         if not ctx.targeted:
             _run_pending_batch_collect_phase(ctx)
         _raw_reader = ctx.content_reader()
@@ -11872,7 +11884,8 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
         _discovered_raw = list(ctx.raw_files)
         _apply_pending_batch_leases(ctx)  # athenaeum#1143: a leased raw file is NOT claimable
         if ctx.poll_only:
-            ctx.raw_files = []
+            # A batch retired just now leaves no handle to fire a later tick.
+            ctx.raw_files = [r for r in ctx.raw_files if r.ref in _leased_before]
         if ctx.unsupported_format_files:
             log.warning(
                 "librarian-unsupported-format count=%d files=%s -- left in place, "
