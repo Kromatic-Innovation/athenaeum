@@ -41,17 +41,18 @@ def test_tilde_literal_appears_in_exactly_one_module() -> None:
     )
 
 
+#: The home the constants below were expanded under: read at import, because the
+#: autouse ``_isolate_home`` fixture gives each test its own ``HOME``.
+IMPORT_HOME = Path.home()
+
+
 def test_config_default_is_the_tilde_template() -> None:
     assert config.DEFAULT_KNOWLEDGE_ROOT == Path("~/knowledge")
 
 
 def test_librarian_default_is_the_expanded_form_of_the_template() -> None:
     """librarian's runtime default is the pre-expanded config template."""
-    assert (
-        librarian.DEFAULT_KNOWLEDGE_ROOT
-        == config.DEFAULT_KNOWLEDGE_ROOT.expanduser()
-    )
     # Byte-for-byte identical to the former ``Path.home() / "knowledge"`` literal.
-    assert librarian.DEFAULT_KNOWLEDGE_ROOT == Path.home() / "knowledge"
-    assert librarian.DEFAULT_RAW_ROOT == Path.home() / "knowledge" / "raw"
-    assert librarian.DEFAULT_WIKI_ROOT == Path.home() / "knowledge" / "wiki"
+    assert librarian.DEFAULT_KNOWLEDGE_ROOT == IMPORT_HOME / "knowledge"
+    assert librarian.DEFAULT_RAW_ROOT == IMPORT_HOME / "knowledge" / "raw"
+    assert librarian.DEFAULT_WIKI_ROOT == IMPORT_HOME / "knowledge" / "wiki"
