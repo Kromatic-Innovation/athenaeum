@@ -42,6 +42,7 @@ from athenaeum._cli_shared import (
     _refuse_external_wiki_root,
     _resolve_knowledge_root,
 )
+from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for, local
 
 if TYPE_CHECKING:
@@ -236,7 +237,7 @@ def _repair_wiki_store(
 
     # ``cmd_repair`` refuses a --wiki-root without --knowledge-root; a direct caller that
     # gives only the wiki means the root it sits in.
-    default_root = args.wiki_root.parent if args.wiki_root else Path("~/knowledge")
+    default_root = args.wiki_root.parent if args.wiki_root else DEFAULT_KNOWLEDGE_ROOT
     knowledge_root = local.probe((args.knowledge_root or default_root).expanduser()).resolved
     wiki = local.probe(
         (args.wiki_root or (knowledge_root / "wiki")).expanduser()
