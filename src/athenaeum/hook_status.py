@@ -229,9 +229,13 @@ def record_unrecorded_build(cache_dir: Path, detail: str, indexed_at: float) -> 
     """A build indexed the pages (as of *indexed_at*) but could not record that
     it did. Rebuilding again would not help until the pages change, so the time
     is kept for :func:`athenaeum.search.vector_refresh_needed` to back off on."""
+    previous = _vector_failures(cache_dir).get("vector_refresh_failed", {})
     record_degradation(cache_dir, "vector-index", "vector_refresh_failed", detail)
     failures = _vector_failures(cache_dir)
-    failures.setdefault("vector_refresh_failed", {})["indexed_at"] = indexed_at
+    row = failures.setdefault("vector_refresh_failed", {})
+    row["indexed_at"] = indexed_at
+    # Kept across repeats, so the notice is said once rather than per session.
+    row["unrecorded_since"] = previous.get("unrecorded_since", row.get("ts"))
     try:
         local.state("vector_failures", cache_dir=cache_dir).put(failures, expect=ANY)
     except (*_NEVER_FAIL, local.VersionConflict):
@@ -296,6 +300,12 @@ def read_latest_degradation(cache_dir: Path) -> dict[str, object] | None:
     return None
 
 
+_UNRECORDED_NOTICE = (
+    "[athenaeum] The vector index is current, but the build record could not be "
+    "written. Run `athenaeum doctor` for details."
+)
+
+
 def notice_text(latest: dict[str, object]) -> str:
     """Render the AC9 one-line notice for *latest* (the dict
     :func:`read_latest_degradation` returns). Falls back to a generic line
@@ -303,6 +313,8 @@ def notice_text(latest: dict[str, object]) -> str:
     caller that records a new event kind before this table is extended --
     rather than raising or saying nothing.
     """
+    if "indexed_at" in latest:
+        return _UNRECORDED_NOTICE
     event = latest.get("event")
     return _NOTICE_TEXT.get(str(event), _DEFAULT_NOTICE_TEXT)
 
@@ -368,6 +380,10 @@ def maybe_session_notice(cache_dir: Path, session_id: str) -> str | None:
     for row in unresolved_vector_failures(cache_dir):
         if row["event"] == "vector_refresh_failed":
             marker = f"{session}--vector_refresh_failed"
+            if "indexed_at" in row:
+                # One marker for every session: nothing is wrong with recall.
+                since = _sanitize_session_id(str(row.get("unrecorded_since")))
+                marker = f"unrecorded--{since}"
             notices.append(_claim(cache_dir, marker, row, only_if_marked=True))
     return "\n".join(n for n in notices if n) or None
 

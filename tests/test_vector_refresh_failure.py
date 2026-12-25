@@ -59,6 +59,11 @@ def _documents(cache: Path) -> str:
     return "\n".join(r[0] for r in rows)
 
 
+def _indexed_hash(cache: Path, name: str) -> str | None:
+    manifest = json.loads((cache / "vector-manifest.json").read_text())
+    return manifest["hashes"].get(name)
+
+
 def _break_embedder(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
         raise ConnectionError("model download refused")
@@ -89,7 +94,7 @@ def cache(_isolate_cache_dir: Path) -> Path:
     return _isolate_cache_dir
 
 
-def test_failed_refresh_keeps_the_old_entry_and_is_reported(
+def test_failed_refresh_marks_the_page_unindexed_and_is_reported(
     root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _build(root, cache)
@@ -99,7 +104,10 @@ def test_failed_refresh_keeps_the_old_entry_and_is_reported(
         with pytest.raises(ConnectionError):
             _build(root, cache)
 
-    assert "four weeks" in _documents(cache)
+    # The old entry is gone and the manifest says so; keyword recall still
+    # has the page.
+    assert "weeks" not in _documents(cache)
+    assert _indexed_hash(cache, "sabbatical-policy.md") == ""
     assert search.vector_refresh_needed(cache, newest_source_mtime=0)
     finding = doctor.check_vector_health(cache)
     assert finding.status == "warn" and "ConnectionError" in finding.detail
@@ -404,21 +412,23 @@ def _events(cache: Path) -> list[str]:
     return [r["event"] for r in hook_status.unresolved_vector_failures(cache)]
 
 
-def test_refresh_embeds_before_touching_the_collection_and_never_upserts(
+def test_refresh_marks_then_deletes_then_adds_and_never_upserts(
     root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The offline embedder cannot reproduce what an in-place HNSW update loses
-    on a real corpus, so the write path itself is pinned."""
+    """The offline embedder cannot reproduce what another write order costs in a
+    real HNSW index, so the order itself is pinned: ``add`` embeds, after the
+    delete."""
     _build(root, cache)
-    calls: list[tuple[str, bool]] = []
+    calls: list[tuple[str, str, bool]] = []
     real_add, real_delete = Collection.add, Collection.delete
 
     def add(self: Any, *args: Any, **kwargs: Any) -> Any:
-        calls.append(("add", kwargs.get("embeddings") is not None))
+        precomputed = kwargs.get("embeddings") is not None
+        calls.append(("add", _indexed_hash(cache, "sabbatical-policy.md"), precomputed))
         return real_add(self, *args, **kwargs)
 
     def delete(self: Any, *args: Any, **kwargs: Any) -> Any:
-        calls.append(("delete", True))
+        calls.append(("delete", _indexed_hash(cache, "sabbatical-policy.md"), False))
         return real_delete(self, *args, **kwargs)
 
     monkeypatch.setattr(Collection, "add", add)
@@ -426,14 +436,9 @@ def test_refresh_embeds_before_touching_the_collection_and_never_upserts(
     monkeypatch.setattr(Collection, "upsert", lambda *a, **k: pytest.fail("upsert"))
     _page(root, "sabbatical-policy", "Sabbatical leave is six weeks.")
 
-    with monkeypatch.context() as broken:
-        _break_embedder(broken)
-        with pytest.raises(ConnectionError):
-            _build(root, cache)
-    assert calls == []
-
     _build(root, cache)
-    assert calls == [("delete", True), ("add", True)]
+
+    assert calls == [("delete", "", False), ("add", "", False)]
 
 
 def test_incremental_rounds_answer_like_a_fresh_build(root: Path, cache: Path) -> None:
@@ -669,3 +674,170 @@ def test_a_write_failing_after_the_delete_loses_no_page(
 
     assert "four weeks" in _documents(cache)
     assert _events(cache) == []
+
+
+def test_a_failed_add_redoes_only_the_pages_it_was_writing(
+    root: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _build(root, cache)
+    _page(root, "sabbatical-policy", "Sabbatical leave is six weeks.")
+
+    def refuse(*_a: Any, **_k: Any) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(Collection, "add", refuse)
+        with pytest.raises(OSError):
+            _build(root, cache)
+    written: list[str] = []
+    real_add = Collection.add
+
+    def add(self: Any, *args: Any, **kwargs: Any) -> Any:
+        written.extend(kwargs["ids"])
+        return real_add(self, *args, **kwargs)
+
+    monkeypatch.setattr(Collection, "add", add)
+    _build(root, cache)
+
+    assert written == ["sabbatical-policy.md"]
+    assert "six weeks" in _documents(cache)
+
+
+def test_a_build_killed_between_delete_and_add_survives_a_revert(
+    root: Path, cache: Path
+) -> None:
+    _build(root, cache)
+    _page(root, "sabbatical-policy", "Sabbatical leave is six weeks.")
+    killed = textwrap.dedent(f"""\
+        import os, sys
+        sys.path[:0] = [{str(REPO / "src")!r}, {str(REPO)!r}]
+        import chromadb.utils.embedding_functions.onnx_mini_lm_l6_v2 as onnx
+        from chromadb.api.models.Collection import Collection
+        from tests.offline_embeddings import OfflineONNXMiniLMStub
+        onnx.ONNXMiniLM_L6_V2 = OfflineONNXMiniLMStub
+        from athenaeum import search
+        from athenaeum.storage import facade_for
+        Collection.add = lambda *a, **k: os._exit(9)
+        search.build_vector_index(facade_for({str(root)!r}), {str(cache)!r})
+        """)
+    result = subprocess.run(
+        [sys.executable, "-c", killed],
+        env={
+            "HOME": os.environ["HOME"],
+            "ATHENAEUM_CACHE_DIR": str(cache),
+            "PATH": os.environ.get("PATH", ""),
+            "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 9, result.stderr
+    assert "weeks" not in _documents(cache)  # deleted, never added
+    _page(root, "sabbatical-policy", "Sabbatical leave is four weeks.")
+    mtime = max(p.stat().st_mtime for p in (root / "wiki").glob("*.md"))
+
+    assert search.vector_refresh_needed(cache, int(mtime))  # the next start
+    _build(root, cache)
+
+    assert "four weeks" in _documents(cache)
+
+
+def test_a_page_the_manifest_forgot_is_replaced_not_ignored(
+    root: Path, cache: Path
+) -> None:
+    """``add`` ignores an existing id, so one already there is deleted first."""
+    _build(root, cache)
+    path = cache / "vector-manifest.json"
+    manifest = json.loads(path.read_text())
+    del manifest["hashes"]["sabbatical-policy.md"]
+    del manifest["stats"]["sabbatical-policy.md"]
+    path.write_text(json.dumps(manifest))
+    _page(root, "sabbatical-policy", "Sabbatical leave is six weeks.")
+
+    _build(root, cache)
+
+    assert "six weeks" in _documents(cache)
+    assert "four weeks" not in _documents(cache)
+
+
+def test_a_removed_page_leaves_the_index(root: Path, cache: Path) -> None:
+    _build(root, cache)
+    (root / "wiki" / "sabbatical-policy.md").unlink()
+
+    _build(root, cache)
+
+    assert "Sabbatical" not in _documents(cache)
+    assert _indexed_hash(cache, "sabbatical-policy.md") is None
+
+
+def test_an_as_of_build_clears_no_standing_failure(root: Path, cache: Path) -> None:
+    hook_status.record_degradation(cache, "vector-index", "vector_refresh_failed")
+
+    search.build_vector_index(facade_for(root), cache, as_of=date(2026, 1, 1))
+
+    assert _events(cache) == ["vector_refresh_failed"]
+
+
+def test_a_page_written_in_the_build_second_is_redone(root: Path, cache: Path) -> None:
+    _build(root, cache)
+    built = hook_status.vector_built_at(cache)
+    assert built is not None
+
+    assert search.vector_refresh_needed(cache, int(built))
+    assert not search.vector_refresh_needed(cache, int(built) - 1)
+
+
+def test_an_unwritable_build_record_is_announced_once(cache: Path) -> None:
+    hook_status.record_unrecorded_build(cache, "PermissionError", 100.0)
+
+    first = hook_status.maybe_session_notice(cache, "one") or ""
+    assert "build record could not be written" in first
+    assert "refresh failed" not in first
+    hook_status.record_unrecorded_build(cache, "PermissionError", 200.0)
+    assert hook_status.maybe_session_notice(cache, "two") is None
+    detail = doctor.check_vector_health(cache).detail
+    assert "build record could not be written" in detail
+
+    hook_status.clear_vector_failures(cache)
+    time.sleep(0.01)
+    hook_status.record_unrecorded_build(cache, "PermissionError", 300.0)
+    assert hook_status.maybe_session_notice(cache, "three")
+
+
+@pytest.mark.parametrize("unrecorded", [False, True])
+def test_session_start_announces_a_retry_only_for_a_failed_refresh(
+    tmp_path: Path, root: Path, unrecorded: bool
+) -> None:
+    if shutil.which("bash") is None:
+        pytest.skip("bash not available")
+    home = tmp_path / "hook_home"
+    cache = home / ".cache" / "athenaeum"
+    (cache / "wiki-vectors").mkdir(parents=True)
+    if unrecorded:
+        hook_status.record_unrecorded_build(cache, "PermissionError", time.time() + 60)
+    else:
+        hook_status.record_degradation(cache, "vector-index", "vector_refresh_failed")
+
+    result = subprocess.run(
+        ["bash", str(SESSION_START)],
+        env={
+            "HOME": str(home),
+            "ATHENAEUM_CACHE_DIR": str(cache),
+            "PATH": os.environ.get("PATH", ""),
+            "KNOWLEDGE_ROOT": str(root),
+            "ATHENAEUM_SRC": str(REPO),
+            "ATHENAEUM_PYTHON": sys.executable,
+            "PYTHONPATH": os.pathsep.join(
+                filter(None, [str(REPO / "src"), os.environ.get("PYTHONPATH", "")])
+            ),
+            "ATHENAEUM_HOOK_BUDGET_SECONDS": "60",
+            "ATHENAEUM_TEST_NO_AUTOFORK": "1",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert ("refresh failed -- retrying" in result.stderr) is not unrecorded

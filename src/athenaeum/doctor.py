@@ -1295,7 +1295,13 @@ def check_vector_health(cache_dir: Path) -> CheckResult:
         name="vector_health",
         status="warn",
         detail="; ".join(
-            f"{f.get('event')} at {f.get('ts')} ({f.get('detail')})" for f in failures
+            (
+                f"the build record could not be written at {f.get('ts')} "
+                f"({f.get('detail')}); the index itself is current"
+                if "indexed_at" in f
+                else f"{f.get('event')} at {f.get('ts')} ({f.get('detail')})"
+            )
+            for f in failures
         ),
         fix="run `athenaeum reindex --path <knowledge-root>`",
     )

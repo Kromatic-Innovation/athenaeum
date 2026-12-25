@@ -67,7 +67,6 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import date
 from fnmatch import fnmatch
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Protocol, runtime_checkable
 
 from athenaeum import storage
@@ -2314,11 +2313,28 @@ def _record_vector_failure(cache_dir: Path, event: str, exc: BaseException) -> N
     )
 
 
-def _default_embedding_function() -> Any:
-    """The embedder a collection created with no explicit one uses."""
-    from chromadb.utils import embedding_functions
+def _mark_unindexed(manifest_path: Path, ids: Sequence[str]) -> None:
+    """Rewrite the manifest so it vouches for none of *ids*, keeping the rest.
 
-    return embedding_functions.DefaultEmbeddingFunction()
+    Each gets an empty hash, which matches no page: the next build redoes a page
+    that exists and deletes one that does not. A manifest that cannot be
+    written is left alone; :func:`_publish_manifest` reports that.
+    """
+    if not ids:
+        return
+    try:
+        state = _manifest_state(manifest_path)
+        found = state.get()
+        if found is None or not isinstance(found.value, dict):
+            return
+        manifest = dict(found.value)
+        manifest["hashes"] = {**manifest.get("hashes", {}), **dict.fromkeys(ids, "")}
+        stats = manifest.get("stats")
+        if isinstance(stats, dict):
+            manifest["stats"] = {k: v for k, v in stats.items() if k not in set(ids)}
+        state.put(manifest, expect=ANY, sort_keys=False)
+    except (OSError, ValueError, local.LocalRefusal):
+        return
 
 
 def _publish_manifest(
@@ -2348,9 +2364,7 @@ def _publish_manifest(
     except (OSError, local.LocalRefusal) as exc:
         if built_at is None:
             raise
-        record_unrecorded_build(
-            cache_dir, f"manifest write failed: {type(exc).__name__}", built_at
-        )
+        record_unrecorded_build(cache_dir, type(exc).__name__, built_at)
         return
     if built_at is not None:
         clear_vector_failures(cache_dir)
@@ -3232,36 +3246,25 @@ class VectorBackend:
         stored_hashes = _manifest_hashes(stored)
         added, changed, removed = _compute_delta(current_hashes, stored_hashes)
 
-        # Embed everything first: that is the step that fails, and until it has
-        # succeeded the collection is not touched. Then delete and add, as
-        # before, with the vectors already computed (an in-place upsert cost
-        # true neighbours in the HNSW graph).
+        # Delete, then let ``add`` embed: any other write order (an upsert, or
+        # embedding first and adding straight after the delete) costs true
+        # neighbours in the HNSW graph. The safety is in the manifest instead:
+        # it says these ids are not indexed before anything is touched, so a
+        # failure or a kill from here on leaves exactly them to redo.
         reindex = set(added) | set(changed)
-        batches: list[dict[str, Any]] = []
+        _mark_unindexed(manifest_path, [*removed, *changed, *added])
+        to_delete = removed + changed
+        if added:
+            # A build that could not mark or record its work leaves ids behind,
+            # and ``add`` ignores an existing id.
+            to_delete += collection.get(ids=added, include=[])["ids"]
+        if to_delete:
+            collection.delete(ids=to_delete)
         if reindex:
-            embed = self._embedding_function() or _default_embedding_function()
-
-            def stage(**batch: Any) -> None:
-                batches.append({**batch, "embeddings": embed(batch["documents"])})
-
             self._add_records(
-                SimpleNamespace(add=stage),
+                collection,
                 [rec for rec in current if rec[0] in reindex],
             )
-        # ``added`` too: a build whose manifest write failed leaves ids behind
-        # that the next one sees as new, and ``add`` ignores an existing id.
-        to_delete = removed + changed + added
-        try:
-            if to_delete:
-                collection.delete(ids=to_delete)
-            for batch in batches:
-                collection.add(**batch)
-        except BaseException:
-            # Partly written: the manifest no longer describes the collection,
-            # so drop it and let the next build start over.
-            with contextlib.suppress(OSError):
-                _manifest_state(manifest_path).delete()
-            raise
         total = int(collection.count())
         _publish_manifest(
             cache_dir,
