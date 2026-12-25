@@ -10,12 +10,14 @@ actually read" from THIS process's own disk, not from someone else's log
 retention policy.
 
 This module owns the SHAPE of that record and the append primitive. It is
-deliberately small and has exactly two call sites, both already the sole
-choke points for the events they describe:
+deliberately small, and its call sites are the choke points for the events they
+describe:
 
 - :mod:`athenaeum.mcp_server`'s ``_guarded`` wrapper (the one place every
   scope-gated tool call dispatches through) — records ``ok``/``error``/a
-  scope ``refused``.
+  ``refused``, whether for a scope or by the access policy.
+- :mod:`athenaeum.mcp_server`'s refusal of a caller who holds no right to the
+  tool, which happens before the wrapper (athenaeum#4229) — ``refused``.
 - :mod:`athenaeum.mcp_auth`'s ``_IdentityAllowlistVerifier.verify_token`` —
   the one place a bearer token is accepted or refused before any tool is
   even named — records a bad-token or non-allowlisted-identity ``refused``.

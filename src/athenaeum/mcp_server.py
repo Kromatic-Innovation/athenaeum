@@ -4387,6 +4387,49 @@ def create_server(
     # the default ``tools/list`` byte-identical.
     _candidate_tool_names: list[str] = []
 
+    def _record_or_raise(**kwargs: Any) -> None:
+        """Append one audit record, or log loudly and propagate on failure.
+
+        The logging is purely for operator-side diagnosability (an
+        ``error``-level line naming the path, the tool and the outcome,
+        BEFORE the ``OSError`` reaches the caller as a failed call) — it
+        changes nothing about the fail-closed decision above; the
+        ``raise`` is unconditional.
+        """
+        from athenaeum.audit_log import record_tool_call
+
+        # Every call site below only calls this when `audit_log_path is
+        # not None` -- asserted rather than re-checked so mypy narrows
+        # the `Path | None` parameter the same way the caller already
+        # has, instead of carrying an unreachable `None` branch here too.
+        assert audit_log_path is not None
+        caller = _current_caller()
+        # The id the access ledgers' rows for this call carry, so the two join.
+        kwargs["request_id"] = None if caller is None else caller.request_id
+        try:
+            record_tool_call(audit_log_path, **kwargs)
+        except OSError:
+            log.error(
+                "Failed to append a remote-audit-log record to %s "
+                "(tool=%r, outcome=%r): the audit log is unwritable "
+                "(full disk, permissions, or a read-only path). Failing "
+                "CLOSED: this call is reported as an error rather than "
+                "recorded unaudited.",
+                audit_log_path,
+                kwargs.get("tool_name"),
+                kwargs.get("outcome"),
+                exc_info=True,
+            )
+            raise
+
+    def _refused_by_policy(exc: BaseException) -> bool:
+        """Whether *exc* is the call being refused, not failing (athenaeum#4229)."""
+        from fastmcp.exceptions import ToolError
+
+        return _is_refusal(exc) or (
+            isinstance(exc, ToolError) and str(exc) == REMOTE_NOT_PERMITTED
+        )
+
     def _scope_guarded(fn: Any, required_scope: str) -> Any:
         """Wrap *fn* so a call without *required_scope* is refused.
 
@@ -4466,38 +4509,6 @@ def create_server(
         that denies either way.
         """
 
-        def _record_or_raise(**kwargs: Any) -> None:
-            """Append one audit record, or log loudly and propagate on failure.
-
-            The logging is purely for operator-side diagnosability (an
-            ``error``-level line naming the path, the tool and the outcome,
-            BEFORE the ``OSError`` reaches the caller as a failed call) — it
-            changes nothing about the fail-closed decision above; the
-            ``raise`` is unconditional.
-            """
-            from athenaeum.audit_log import record_tool_call
-
-            # Every call site below only calls this when `audit_log_path is
-            # not None` -- asserted rather than re-checked so mypy narrows
-            # the `Path | None` parameter the same way the caller already
-            # has, instead of carrying an unreachable `None` branch here too.
-            assert audit_log_path is not None
-            try:
-                record_tool_call(audit_log_path, **kwargs)
-            except OSError:
-                log.error(
-                    "Failed to append a remote-audit-log record to %s "
-                    "(tool=%r, outcome=%r): the audit log is unwritable "
-                    "(full disk, permissions, or a read-only path). Failing "
-                    "CLOSED: this call is reported as an error rather than "
-                    "recorded unaudited.",
-                    audit_log_path,
-                    kwargs.get("tool_name"),
-                    kwargs.get("outcome"),
-                    exc_info=True,
-                )
-                raise
-
         @functools.wraps(fn)
         def _guarded(*args: Any, **kwargs: Any) -> Any:
             from fastmcp.exceptions import InsufficientScopeError
@@ -4536,23 +4547,27 @@ def create_server(
                 result = fn(*args, **kwargs)
             except Exception as exc:
                 if audit_log_path is not None:
+                    refused = _refused_by_policy(exc)
                     _record_or_raise(
                         tool_name=fn.__name__,
-                        outcome="error",
+                        outcome="refused" if refused else "error",
                         claims=claims,
                         args=args,
                         kwargs=kwargs,
-                        reason=type(exc).__name__,
+                        reason="not_permitted" if refused else type(exc).__name__,
                     )
                 raise
             if audit_log_path is not None:
+                # A tool that answers a refusal as a result rather than raising it.
+                refused = isinstance(result, dict) and result.get("error_code") == "forbidden"
                 _record_or_raise(
                     tool_name=fn.__name__,
-                    outcome="ok",
+                    outcome="refused" if refused else "ok",
                     claims=claims,
                     args=args,
                     kwargs=kwargs,
                     result=result,
+                    reason="not_permitted" if refused else None,
                 )
             return result
 
@@ -4789,6 +4804,19 @@ def create_server(
             return
         from fastmcp.exceptions import ToolError
 
+        if audit_log_path is not None and serve_auth is not None:
+            # athenaeum#4229: refused before any tool runs, so recorded here.
+            from fastmcp.server.dependencies import get_access_token
+
+            token = get_access_token()
+            _record_or_raise(
+                tool_name=name,
+                outcome="refused",
+                claims=token.claims if token is not None else None,
+                args=(),
+                kwargs=dict(getattr(context.message, "arguments", None) or {}),
+                reason="not_permitted",
+            )
         _tool_authorizer.check_act(caller, needed)  # the decision-log row of the refusal
         raise ToolError(REMOTE_NOT_PERMITTED)
 

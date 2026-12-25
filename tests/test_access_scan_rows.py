@@ -85,6 +85,7 @@ def _server(
     knowledge: Path,
     issuer: _FakeIssuer | None,
     backend: str = "keyword",
+    audit_log_path: Path | None = None,
 ) -> Any:
     from athenaeum.mcp_server import create_server
     from tests.test_mcp_oauth_resource_server import _serve_auth
@@ -95,6 +96,7 @@ def _server(
             "transport": "http",
             "serve_auth": _serve_auth(allowed_identities=frozenset({ALLOWED_SUBJECT})),
             "jwks_http_client": issuer.http_client(),
+            "audit_log_path": audit_log_path,
         }
     with acting_as(access.context.serve()), access.authorizing():
         server = create_server(
@@ -771,3 +773,72 @@ def test_a_local_listing_has_no_cap(
 
     assert len(json.loads(text)["hits"]) == FEW
     assert "truncated" not in json.loads(text)
+
+
+# -- the per-call audit log (athenaeum#4229) --------------------------------------------
+
+
+def _audited(tmp_path: Path, issuer: _FakeIssuer, tool: str, **args: Any) -> Any:
+    log = tmp_path / "remote-audit.jsonl"
+    app = _server(tmp_path, _people(tmp_path, FEW), issuer, audit_log_path=log)
+    decisions, _, _ = _rows_of(tmp_path, lambda: _call(app, issuer, tool, **args))
+    lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    return lines, decisions
+
+
+_READ = {"uid": "p001", "entity_class": "person"}
+
+
+def test_an_audit_line_carries_the_request_id_of_its_decision_rows(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    (line,), decisions = _audited(tmp_path, issuer, "read_entity", **_READ)
+
+    assert line["outcome"] == "ok"
+    assert line["request_id"]
+    assert line["request_id"] in {row["request_id"] for row in decisions}
+
+
+def test_a_call_refused_before_its_tool_runs_leaves_a_line(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    args = {"question": "Blue?", "context": "lab", "entity": "Lab"}
+
+    (line,), decisions = _audited(tmp_path, issuer, "raise_decision", **args)
+
+    assert (line["tool"], line["outcome"], line["reason"]) == (
+        "raise_decision",
+        "refused",
+        "not_permitted",
+    )
+    assert line["sub"] == ALLOWED_SUBJECT
+    assert line["request_id"] in {row["request_id"] for row in decisions}
+    assert "Blue?" not in json.dumps(line)
+
+
+@pytest.mark.parametrize(
+    "raised, outcome, reason",
+    [
+        (AccessDenied("read", "wiki", "no-grant"), "refused", "not_permitted"),
+        (ValueError("broken"), "error", "ValueError"),
+    ],
+)
+def test_a_refusal_inside_a_tool_is_told_from_a_failure(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    raised: Exception,
+    outcome: str,
+    reason: str,
+) -> None:
+    from athenaeum import mcp_server
+
+    def fail(*_a: Any, **_k: Any) -> str:
+        raise raised
+
+    monkeypatch.setattr(mcp_server, "entity_read", fail)
+
+    (line,), _ = _audited(tmp_path, issuer, "read_entity", **_READ)
+
+    assert (line["outcome"], line["reason"]) == (outcome, reason)
