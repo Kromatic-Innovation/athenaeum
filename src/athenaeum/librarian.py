@@ -5571,9 +5571,13 @@ def _stuck_backoff_window_open(
     withholding a file forever on a ledger read the caller has no way to
     fix.
     """
-    window = _stuck_backoff_seconds(
-        int(entry.get("failures", 0)), base_seconds=base_seconds
-    )
+    if "waits" in entry:  # athenaeum#4222: a batch request error
+        waits = batch_state.backoff_seconds(int(entry["waits"]) + 1)
+        window = waits if base_seconds > 0 else 0
+    else:
+        window = _stuck_backoff_seconds(
+            int(entry.get("failures", 0)), base_seconds=base_seconds
+        )
     if window <= 0:
         return False
     last_failed = entry.get("last_failed")
@@ -5807,6 +5811,7 @@ def _record_stuck_failure(
             "escalated": False,
         }
     entry["failures"] = int(entry.get("failures", 0)) + 1
+    entry.pop("waits", None)
     entry["last_failed"] = now_str
     entry["last_error"] = error
     if error_detail is not None:
@@ -5820,6 +5825,57 @@ def _record_stuck_failure(
         entry["escalated"] = True
         return entry
     return None
+
+
+#: ``last_error`` prefix of a stuck-ledger entry a batch request error wrote.
+_BATCH_REQUEST_ERROR = "BatchRequestError:"
+
+
+def _record_request_errors(
+    ctx: "RunContext",
+    errors: dict[str, tuple[Any, str, str]],
+    done_refs: Iterable[str],
+) -> None:
+    """Put the files a batch errored into the stuck ledger (athenaeum#4222).
+
+    Every error makes the file wait, longer each time in a row. Only one about
+    the request itself counts toward setting it aside. A file that compiled
+    loses its entry.
+    """
+    from athenaeum.batch import is_about_the_request
+
+    ledger_wiki = _wiki_res_or_none(ctx)
+    if ctx.dry_run or ledger_wiki is None:
+        return
+    ledger = _load_stuck_ledger(*ledger_wiki)
+    cleared = [ref for ref in done_refs if ledger.pop(ref, None) is not None]
+    if not errors and not cleared:
+        return
+    threshold = librarian_stuck_file_threshold(ctx.config)
+    for ref, (raw, error_type, message) in errors.items():
+        previous = dict(ledger.get(ref) or {})  # a copy: the call below mutates
+        if not previous or previous.get("hash") != _stuck_content_hash(raw):
+            previous = {}
+        about = is_about_the_request(error_type, message)
+        crossed = _record_stuck_failure(
+            ledger,
+            raw,
+            error=_BATCH_REQUEST_ERROR + error_type,
+            action="batch request",
+            threshold=threshold if about else sys.maxsize,
+            now=ctx.now,
+            error_detail=message[:500] or None,
+        )
+        entry = ledger[ref]
+        if not about:
+            entry["failures"] = int(previous.get("failures", 0))
+        entry["waits"] = int(previous.get("waits", 0)) + 1
+        ctx.request_error_waiting.add(ref)
+        if crossed is not None:
+            _surface_newly_stuck(ctx, raw, crossed)
+    _write_stuck_ledger(
+        ledger_wiki.store, ledger, config=ctx.config, location=ledger_wiki.location
+    )
 
 
 def _surface_newly_stuck(ctx: "RunContext", raw: Any, entry: dict[str, Any]) -> None:
@@ -6382,7 +6438,7 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
                 )
                 n_stuck += 1
                 held = True
-            elif failures > 0 and _stuck_backoff_window_open(
+            elif _stuck_backoff_window_open(
                 entry, base_seconds=backoff_base, now=now
             ):
                 ctx.backoff_skipped_files.append(raw.ref)
@@ -6398,6 +6454,10 @@ def _hold_out_unworkable_raw(ctx: "RunContext") -> tuple[int, int, int]:
             # Content unchanged but not (yet) stuck/in-backoff falls through
             # to the never-ingest check below, same as a file with no stuck
             # entry at all -- a file is never held out twice.
+        if held and str((entry or {}).get("last_error", "")).startswith(
+            _BATCH_REQUEST_ERROR
+        ):
+            ctx.request_error_waiting.add(raw.ref)
         if not held:
             ni_entry = ni_ledger.get(raw.ref)
             if ni_entry is not None and ni_entry.get("hash") == _stuck_content_hash(raw):
@@ -7158,6 +7218,8 @@ class RunContext:
     #: They are not in this run's window, so they are not subtracted from it.
     collect_failed: int = 0
     collect_in_flight: int = 0
+    #: athenaeum#4222: refs waiting because a batch request errored.
+    request_error_waiting: set[str] = field(default_factory=set)
     #: athenaeum#4192: collect pending batches and compile nothing else.
     poll_only: bool = False
     #: athenaeum#4189: batches this run did not poll because they are backing off.
@@ -11664,6 +11726,8 @@ def _in_flight_handles(ctx: "RunContext") -> dict[str, object]:
     # athenaeum#4188: files of a batch whose handle could not be restored.
     if ctx.orphaned_refs:
         fields["orphan_held"] = len(ctx.orphaned_refs)
+    if ctx.request_error_waiting:
+        fields["request_error_waiting"] = len(ctx.request_error_waiting)
     handles = batch_state.load(batch_state.resolve_cache_dir()).values()
     held = ",".join(
         f"{h.batch_id}:{h.runs_in_flight}@{h.submitted_at}"
@@ -11811,6 +11875,7 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
     ctx.batch_reconciliation = dict(outcome.reconciliation)
     ctx.retired_batches = list(outcome.retired_failing)
     ctx.backed_off_batches = set(outcome.backed_off)
+    _record_request_errors(ctx, outcome.request_errors, outcome.collected_refs)
     ctx.failed_files.extend(outcome.failed_refs)
     ctx.in_flight_refs.extend(outcome.in_flight_refs)
     ctx.collect_failed = len(outcome.failed_refs)
@@ -12299,6 +12364,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         | set(outcome.deferred_refs)
                         | set(outcome.in_flight_refs)
                     )
+                    _record_request_errors(
+                        ctx,
+                        outcome.request_errors,
+                        [r.ref for r in ctx.raw_files if r.ref not in _unfinished],
+                    )
                     for _raw in ctx.raw_files:
                         if _raw.ref not in _unfinished:
                             raw_screening.mark_processed(
@@ -12466,7 +12536,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                             not ctx.dry_run
                             and _stuck is not None
                             and _stuck.get("hash") == _raw_content_hash
-                            and 0 < int(_stuck.get("failures", 0)) < stuck_threshold
+                            and int(_stuck.get("failures", 0)) < stuck_threshold
                             and _stuck_backoff_window_open(
                                 _stuck,
                                 base_seconds=stuck_backoff_base_seconds,
