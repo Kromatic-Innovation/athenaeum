@@ -640,3 +640,22 @@ def test_nothing_to_migrate_says_flags_cannot_be_seen_and_points_at_the_recipe(
     assert "flags" in out and "cannot be seen" in out
     assert "Single owner, one remote identity" in out
     assert "## Single owner, one remote identity" in GUIDE.read_text(encoding="utf-8")
+
+
+def test_a_registry_person_whose_id_is_owner_is_not_the_installs_owner_over_http(
+    tmp_path: Path,
+) -> None:
+    """The bare id ``owner`` used to equal the default operator id and match ``owner`` grants."""
+    principals = {
+        "version": 2,
+        "people": [{"id": "owner", "identities": [{"iss": ISSUER, "sub": ALLOWED_SUBJECT}]}],
+    }
+    knowledge = make_knowledge(tmp_path, principals)
+    authz = access.authorizer(config_with(GRANTS), knowledge, cache_dir=tmp_path / "cache")
+    with acting_as(access.context.cli()):
+        authz.preload_principals()
+    caller = access.context.http((ISSUER, ALLOWED_SUBJECT), "client")
+    resolved = authz.resolve_caller(caller)
+    assert resolved is not None and resolved.ctx.person_id == "person:owner"
+    assert not resolved.ctx.person_is_owner
+    assert not authz.check(caller, "read", MAIN).allowed

@@ -1499,13 +1499,10 @@ def _athenaeum_arguments(command: list[str]) -> list[str] | None:
     return None
 
 
-def _unaccepted_flags(arguments: list[str]) -> list[str]:
-    """The ``--flags`` in *arguments* that the current command line does not accept."""
+def _unaccepted_flags(arguments: list[str], parser: Any) -> list[str]:
+    """The ``--flags`` in *arguments* that *parser* (the whole command line) does not accept."""
     import argparse
 
-    from athenaeum.cli import build_parser
-
-    parser: argparse.ArgumentParser = build_parser()
     accepted: set[str] = set(parser._option_string_actions)
     for token in arguments:
         if token.startswith("-"):
@@ -1535,7 +1532,9 @@ def _unaccepted_flags(arguments: list[str]) -> list[str]:
     return unknown
 
 
-def check_service_unit_flags(*, home: Path | None = None) -> CheckResult:
+def check_service_unit_flags(
+    *, home: Path | None = None, cli_parser: Callable[[], Any] | None = None
+) -> CheckResult:
     """FAIL when a service unit starts athenaeum with a flag the command line no longer takes.
 
     Such a unit exits as soon as its service manager starts it, and is started
@@ -1543,7 +1542,18 @@ def check_service_unit_flags(*, home: Path | None = None) -> CheckResult:
     launchd agents and systemd user units in the user's own directories whose
     program is athenaeum itself (:func:`_athenaeum_arguments`); nothing is
     written, and a unit that cannot be read is skipped.
+
+    *cli_parser* builds the whole command-line parser. The command line passes
+    its own builder; this module sits below it and cannot import it. Without
+    one nothing is judged, and the row says so.
     """
+    if cli_parser is None:
+        return CheckResult(
+            name="service_unit_flags",
+            status="ok",
+            detail="not checked: no command-line parser was given to compare units against",
+        )
+    parser = cli_parser()
     judged = 0
     problems: list[str] = []
     for kind, pattern in (
@@ -1560,7 +1570,7 @@ def check_service_unit_flags(*, home: Path | None = None) -> CheckResult:
             if arguments is None:
                 continue
             judged += 1
-            unknown = _unaccepted_flags(arguments)
+            unknown = _unaccepted_flags(arguments, parser)
             if unknown:
                 problems.append(f"{name} passes {', '.join(unknown)}")
     if problems:
@@ -2249,6 +2259,7 @@ def run_checks(
     claude_config_dir: Path | None = None,
     fetch: FetchFn | None = None,
     home: Path | None = None,
+    cli_parser: Callable[[], Any] | None = None,
 ) -> list[CheckResult]:
     """Run every check and return the full list (issue athenaeum#2298 AC1-AC3).
 
@@ -2287,7 +2298,7 @@ def run_checks(
         check_last_compile(resolved_cache_dir),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
-        check_service_unit_flags(home=home),
+        check_service_unit_flags(home=home, cli_parser=cli_parser),
         check_page_relations(store),
         check_merge_rejected_with_targets(store),
         check_removed_config_keys(config),

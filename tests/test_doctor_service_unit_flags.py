@@ -11,7 +11,15 @@ from __future__ import annotations
 import plistlib
 from pathlib import Path
 
+import pytest
+
 from athenaeum import doctor
+
+
+def _check(home: Path) -> doctor.CheckResult:
+    from athenaeum.cli import build_parser
+
+    return doctor.check_service_unit_flags(home=home, cli_parser=build_parser)
 
 
 def _plist(home: Path, name: str, args: list[str]) -> None:
@@ -31,7 +39,7 @@ def _service(home: Path, name: str, exec_start: str) -> None:
 
 
 def test_no_units_is_ok(tmp_path: Path) -> None:
-    result = doctor.check_service_unit_flags(home=tmp_path)
+    result = _check(tmp_path)
     assert result.name == "service_unit_flags" and result.status == "ok"
 
 
@@ -41,7 +49,7 @@ def test_a_launchd_unit_passing_a_removed_flag_fails_and_is_named(tmp_path: Path
         "org.example.memory-serve",
         ["/opt/tools/bin/athenaeum", "serve", "--transport", "http", "--audience", "owner"],
     )
-    result = doctor.check_service_unit_flags(home=tmp_path)
+    result = _check(tmp_path)
     assert result.status == "fail"
     assert "org.example.memory-serve.plist" in result.detail
     assert "--audience" in result.detail and "--transport" not in result.detail
@@ -51,7 +59,7 @@ def test_a_systemd_unit_passing_a_removed_flag_fails_and_is_named(tmp_path: Path
     _service(
         tmp_path, "memory-serve", "/usr/local/bin/athenaeum serve --audience=owner --port 9000"
     )
-    result = doctor.check_service_unit_flags(home=tmp_path)
+    result = _check(tmp_path)
     assert result.status == "fail"
     assert "memory-serve.service" in result.detail and "--audience" in result.detail
     assert "--port" not in result.detail
@@ -59,7 +67,7 @@ def test_a_systemd_unit_passing_a_removed_flag_fails_and_is_named(tmp_path: Path
 
 def test_a_unit_run_as_a_python_module_is_read_too(tmp_path: Path) -> None:
     _plist(tmp_path, "org.example.m", ["/usr/bin/python3", "-m", "athenaeum", "serve", "--bogus"])
-    assert doctor.check_service_unit_flags(home=tmp_path).status == "fail"
+    assert _check(tmp_path).status == "fail"
 
 
 def test_current_flags_pass(tmp_path: Path) -> None:
@@ -69,7 +77,7 @@ def test_current_flags_pass(tmp_path: Path) -> None:
         ["/opt/tools/bin/athenaeum", "serve", "--transport", "http", "--profile", "remote"],
     )
     _service(tmp_path, "ok", "/usr/local/bin/athenaeum ingest --if-triggered")
-    result = doctor.check_service_unit_flags(home=tmp_path)
+    result = _check(tmp_path)
     assert result.status == "ok" and "2 unit(s)" in result.detail
 
 
@@ -77,7 +85,7 @@ def test_a_unit_of_another_program_is_never_judged(tmp_path: Path) -> None:
     _plist(tmp_path, "org.example.other", ["/usr/bin/othertool", "serve", "--audience", "x"])
     _plist(tmp_path, "org.example.wrapped", ["/bin/sh", "-c", "athenaeum serve --audience x"])
     _service(tmp_path, "other", "/usr/bin/othertool --audience x")
-    result = doctor.check_service_unit_flags(home=tmp_path)
+    result = _check(tmp_path)
     assert result.status == "ok" and "0 unit(s)" in result.detail
 
 
@@ -85,10 +93,38 @@ def test_an_unreadable_unit_is_skipped_not_a_crash(tmp_path: Path) -> None:
     folder = tmp_path / "Library" / "LaunchAgents"
     folder.mkdir(parents=True)
     (folder / "broken.plist").write_bytes(b"not a plist")
-    assert doctor.check_service_unit_flags(home=tmp_path).status == "ok"
+    assert _check(tmp_path).status == "ok"
 
 
-def test_the_check_is_part_of_doctor(tmp_path: Path) -> None:
-    import inspect
+def test_doctor_on_the_command_line_fails_and_names_the_unit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from athenaeum.cli import main
 
-    assert "check_service_unit_flags(home=home)" in inspect.getsource(doctor.run_checks)
+    home = tmp_path / "home"
+    _plist(home, "org.example.memory-serve", ["/x/athenaeum", "serve", "--audience", "owner"])
+    knowledge = tmp_path / "knowledge"
+    (knowledge / "wiki").mkdir(parents=True)
+    code = main(
+        [
+            "doctor",
+            "--path",
+            str(knowledge),
+            "--home",
+            str(home),
+            "--cache-dir",
+            str(tmp_path / "cache"),
+            "--claude-config-dir",
+            str(tmp_path / "claude"),
+        ]  # fmt: skip
+    )
+    out = capsys.readouterr().out
+    assert code != 0
+    row = next(line for line in out.splitlines() if "service_unit_flags" in line)
+    assert "FAIL" in row and "org.example.memory-serve.plist" in out and "--audience" in out
+
+
+def test_without_a_parser_nothing_is_judged_and_the_row_says_so(tmp_path: Path) -> None:
+    _plist(tmp_path, "org.example.x", ["/x/athenaeum", "serve", "--audience", "owner"])
+    result = doctor.check_service_unit_flags(home=tmp_path)
+    assert result.status == "ok" and "not checked" in result.detail
