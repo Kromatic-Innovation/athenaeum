@@ -40,7 +40,7 @@ from datetime import datetime
 from typing import Any, Protocol, runtime_checkable
 
 from athenaeum.clock import now_epoch
-from athenaeum.storage.paths import line_break as line_break  # re-exported
+from athenaeum.storage import paths
 
 __all__ = [
     "ANY",
@@ -432,6 +432,9 @@ def logical_name(name: str) -> str:
 
 def _segment_prefix(key: Key) -> str:
     return key.name + "/"
+
+
+line_break = paths.line_break  # part of this module's interface
 
 
 def append(
