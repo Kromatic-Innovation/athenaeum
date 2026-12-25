@@ -146,15 +146,15 @@ def resolve_entity_classes(
         name = item.key.name
         if "/" in name:
             continue
-        try:
-            with storage.scan_checks(once):
+        with storage.scan_checks(once):
+            try:
                 data = view.pages.read(name)
-            if data is None:
+                if data is None:
+                    continue
+                # ``Path.read_text`` semantics: UTF-8, universal newlines.
+                text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            except (OSError, UnicodeDecodeError):
                 continue
-            # ``Path.read_text`` semantics: UTF-8, universal newlines.
-            text = data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-        except (OSError, UnicodeDecodeError):
-            continue
         meta, _ = parse_frontmatter(text)
         if not meta:
             continue
