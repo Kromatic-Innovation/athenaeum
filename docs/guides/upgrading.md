@@ -11,7 +11,7 @@ larger than that becomes the first segment unchanged.
 
 Compressing it takes minutes at several gigabytes (about 40 seconds per gigabyte
 of decision log, about 5 per gigabyte of audit ledger, on one machine), so no
-hook and no ordinary command does it. It waits for the librarian run, which does
+hook and no ordinary command does it. It waits for the nightly run, which does
 it when its deadline leaves time, or for you:
 
 ```sh
