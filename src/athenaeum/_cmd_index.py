@@ -1060,15 +1060,15 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     if getattr(args, "if_triggered", False):
         summary["trigger"] = trigger_reason
         # Issue athenaeum#909 (D4): advance the reasoning-trigger last-run stamp,
-        # which resets BOTH the elapsed-interval and nightly-backstop clocks,
-        # only on a real (non-dry-run) run that compiled something: a clean
-        # completion, or a deadline stop (75) (athenaeum#4192). A tick that
-        # compiled nothing never stamps, whatever its exit code, so it stays
-        # overdue. The backlog-size triggers are unaffected either way.
-        if (
-            not args.dry_run
-            and result.did_work
-            and result.exit_code in (0, EXIT_GRACEFUL_PARTIAL)
+        # which resets BOTH the elapsed-interval and nightly-backstop clocks, on
+        # a real (non-dry-run) run that compiled something, cleanly or up to its
+        # deadline (75), or that ended cleanly with nothing left waiting
+        # (athenaeum#4192). A run that compiled nothing and leaves files waiting
+        # never stamps, whatever its exit code, so it stays overdue. The
+        # backlog-size triggers are unaffected either way.
+        if not args.dry_run and (
+            (result.did_work and result.exit_code in (0, EXIT_GRACEFUL_PARTIAL))
+            or (result.exit_code == 0 and not result.waiting)
         ):
             _record_ingest_trigger_completion(args.cache_dir)
     print(json.dumps(summary))

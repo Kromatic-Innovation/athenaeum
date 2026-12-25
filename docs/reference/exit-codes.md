@@ -279,7 +279,8 @@ that answers "still running" ends this. After
 could not be restored are counted as `orphan_held`.
 
 A triggered `ingest` tick that exits `75` advances the trigger stamp only if it
-compiled something.
+compiled something. A tick of any exit code that compiled nothing while files
+are still waiting does not advance it.
 
 Results a later run applies from such a handle were booked and settled by the
 run that first read them. The later run's per-run spend ceiling does not see
