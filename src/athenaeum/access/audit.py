@@ -1185,6 +1185,18 @@ def _start_problem(
     return None
 
 
+def _damage_advice(chain: str, cache_dir: Path | str | None) -> str:
+    """What to run for damage in the active file. Call under the append lock."""
+    torn = _torn(chain, cache_dir)
+    if torn is not None:
+        if _repaired_tail(chain, cache_dir, torn, _record(chain, cache_dir), {})[0]:
+            return "run `athenaeum access log reseal`"
+    return (
+        "a re-seal cannot repair it; `athenaeum access log verify` names the row where "
+        "the chain breaks"
+    )
+
+
 def _rotate_if_due(
     chain: str,
     cache_dir: Path | str | None,
@@ -1208,8 +1220,8 @@ def _rotate_if_due(
         if _active_damage(chain, cache_dir, tail[0]) is not None:
             _DAMAGED[key] = mark
             _LOGGER.warning(
-                "access decision log not rotated: a torn line sits among its rows; "
-                "run `athenaeum access log reseal`"
+                "access decision log not rotated: a torn line sits among its rows; %s",
+                _damage_advice(chain, cache_dir),
             )
             return False
         rows = (p for raw in log.active().iter_lines_from(0) if raw for p in _row_lines(raw))
@@ -1849,6 +1861,9 @@ class LogStatus:
     problem: str | None = None
     #: A torn line follows the head record.
     torn: bool = False
+    #: Appends are refused. A broken chain can still record: damage behind the
+    #: newest rows is something an append does not read.
+    refuses: bool = False
 
 
 def log_status(
@@ -1875,13 +1890,15 @@ def log_status(
         with held_lock("access_decision_lock", cache_dir=cache_dir):
             tail, record, problem, torn = _check_tail(chain, cache_dir, use_cursor=use_cursor)
             damage = closed_damage or _sealed_active_damage(chain, cache_dir, record)
+            refuses = problem is not None
             if problem is None and damage:
                 problem = damage[1]
     except Exception as exc:  # noqa: BLE001 - a status reports, it never crashes
-        return LogStatus("broken", problem=f"it cannot be read: {type(exc).__name__}")
+        why = f"it cannot be read: {type(exc).__name__}"
+        return LogStatus("broken", problem=why, refuses=True)
     sealed = max(record[0], 0) if record is not None else 0
     if problem is not None:
-        return LogStatus("broken", sealed, problem=problem, torn=torn)
+        return LogStatus("broken", sealed, problem=problem, torn=torn, refuses=refuses)
     behind = _unsealed_rows(tail, record) if record is not None or not torn else tail[0]
     state = "unsealed" if behind >= 2 or torn else "sealed"
     return LogStatus(state, sealed, behind, torn=torn)
@@ -1914,7 +1931,8 @@ def run_log_report(*, cache_dir: Path | str | None = None) -> dict[str, object] 
             return None
         state = "unwritable" if counted["unlogged"] else "sealed"
     elif state == "broken":
-        state = "unwritable"
+        # still recording: the summary must not say the rows are being lost
+        state = "unwritable" if status.refuses or counted["unlogged"] else "damaged"
     return {
         "state": state,
         "unsealed_rows": status.unsealed,

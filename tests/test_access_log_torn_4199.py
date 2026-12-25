@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from athenaeum import access
 from athenaeum.access import (
     AccessContext,
     AuditUnsealed,
@@ -1015,9 +1016,38 @@ def test_a_stray_line_behind_sealed_rows_stays_broken(cache: Path) -> None:
     assert not verify_chain(cache_dir=cache).ok
 
 
-def test_a_stray_last_line_of_a_closed_segment_is_refused() -> None:
-    row = {"seq": 1, "prev": audit_mod.GENESIS}
-    line = audit_mod._canonical(row).encode("ascii")
+def test_a_stray_last_line_of_a_closed_segment_is_refused(cache: Path) -> None:
+    _row(cache)
+    line = _lines(cache)[0].rstrip(b"\n")
+    row = json.loads(line)
     entry = {"last_seq": 1, "last_hash": audit_mod._hash(row)}
     assert audit_mod._segment_rows([line], 0, audit_mod.GENESIS, entry) == (1, None)
     assert audit_mod._segment_rows([line, b"garbage"], 0, audit_mod.GENESIS, entry)[1] == 2
+
+
+def test_the_run_summary_calls_damage_that_still_records_damaged(cache: Path) -> None:
+    _older_writer(cache)
+    access.run_log_report(cache_dir=cache)
+    _row(cache)
+    report = access.run_log_report(cache_dir=cache)
+    assert report is not None and report["state"] == "damaged"
+    assert report["unlogged"] == 0
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["repairable", "a-row-gone"])
+def test_the_rotation_warning_recommends_only_a_re_seal_that_works(
+    cache: Path, caplog: pytest.LogCaptureFixture, lost: bool
+) -> None:
+    bounds = Bounds(max_bytes=600, max_age_days=0, at_limit="archive")
+    _older_writer(cache)
+    if lost:  # the fragment took a sealed row with it
+        lines = _lines(cache)
+        _put(cache, [lines[0], *lines[2:]])
+    for _ in range(2):
+        _row(cache, bounds=bounds)
+    assert Segments(cache, "main").closed() == []
+    said = [m for m in caplog.messages if "not rotated" in m]
+    assert said and all(("cannot repair" in m) is lost for m in said)
+    assert reseal_chain(cache_dir=cache, apply=True).applied or lost
+    assert verify_chain(cache_dir=cache).ok is not lost
+

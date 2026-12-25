@@ -728,7 +728,9 @@ A row after the head record that does not chain from its predecessor, a line tha
 is not a row, a log that ends before its head record, a changed row at the head
 record, and a missing head record on a non-empty log are all **broken**: appends
 are refused, and there is no command that repairs it (a torn final line, below, is
-the exception). A first-ever append that
+the exception). The run summary's `access-log` entry says `state=unwritable` when
+appends are refused or a decision went unlogged, and `state=damaged` when the
+chain is broken behind the newest rows and recording goes on. A first-ever append that
 crashes before any head record exists is in that last case.
 
 ### Re-sealing
