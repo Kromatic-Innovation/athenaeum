@@ -785,7 +785,8 @@ def test_tier4_render_round_trips_through_parser(tmp_path: Path) -> None:
     from athenaeum.models import EscalationItem
     from athenaeum.tiers import tier4_escalate
 
-    pending = tmp_path / "_pending_questions.md"
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(exist_ok=True)
     items = [
         EscalationItem(
             raw_ref="sessions/20240406T120000Z-aabb.md",
@@ -827,7 +828,8 @@ def test_tier4_round_trip_hostile_inputs(
     from athenaeum.models import EscalationItem
     from athenaeum.tiers import tier4_escalate
 
-    pending = tmp_path / "_pending_questions.md"
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(exist_ok=True)
     items = [
         EscalationItem(
             raw_ref=raw_ref,

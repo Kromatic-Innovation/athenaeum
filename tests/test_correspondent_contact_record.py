@@ -996,7 +996,8 @@ class TestMaskedEscalationsNeverLeakTheAddress:
     def _rendered(self, tmp_path: Path, escalated: list[object]) -> str:
         from athenaeum.tiers import tier4_escalate
 
-        pending = tmp_path / "pending" / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         tier4_escalate(escalated, pending, store=queue_store(pending))  # type: ignore[arg-type]
         return pending.read_text(encoding="utf-8")
 

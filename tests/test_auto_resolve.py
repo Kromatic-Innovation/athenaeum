@@ -253,7 +253,8 @@ class TestRoundTrip:
 
 class TestTier4Integration:
     def test_mixed_confidence(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         cfg = {"resolve": {"auto_apply": True, "auto_apply_threshold": 0.90}}
         items = [
             EscalationItem(
@@ -287,7 +288,8 @@ class TestTier4Integration:
         assert "**Auto-resolved**" not in low_block
 
     def test_exact_threshold_inclusive(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         cfg = {"resolve": {"auto_apply": True, "auto_apply_threshold": 0.90}}
         item = EscalationItem(
             raw_ref="wiki/edge.md",
@@ -302,7 +304,8 @@ class TestTier4Integration:
         assert "**Auto-resolved**: true" in text
 
     def test_auto_apply_disabled_short_circuit(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         cfg = {"resolve": {"auto_apply": False, "auto_apply_threshold": 0.90}}
         item = EscalationItem(
             raw_ref="wiki/highest.md",
@@ -318,7 +321,8 @@ class TestTier4Integration:
 
     def test_no_config_no_auto_apply(self, tmp_path: Path) -> None:
         """Legacy callers (config=None) get pre-athenaeum#156 behavior."""
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         item = EscalationItem(
             raw_ref="wiki/legacy.md",
             entity_name="LegacyEntity",

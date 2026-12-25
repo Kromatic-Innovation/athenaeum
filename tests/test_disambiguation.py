@@ -84,7 +84,8 @@ def _disambig_proposal(options: list[str]) -> ResolutionProposal:
 
 class TestTier4Disambiguation:
     def test_enumerated_question_rendered(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         item = EscalationItem(
             raw_ref="wiki/identity.md",
             entity_name="Nationality",
@@ -109,7 +110,8 @@ class TestTier4Disambiguation:
         assert "**Auto-resolved**" not in text
 
     def test_falls_back_to_free_text_without_options(self, tmp_path: Path) -> None:
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         item = EscalationItem(
             raw_ref="wiki/identity.md",
             entity_name="Nationality",
@@ -131,7 +133,8 @@ class TestTier4Disambiguation:
     def test_no_proposal_uses_free_text(self, tmp_path: Path) -> None:
         # Legacy escalation with no proposal at all renders the free-text
         # question — disambiguation is strictly opt-in.
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         item = EscalationItem(
             raw_ref="wiki/x.md",
             entity_name="X",

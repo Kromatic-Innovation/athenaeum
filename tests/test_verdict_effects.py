@@ -1136,7 +1136,8 @@ class TestEF17HouseStyle:
         # client and no config, exactly as this module calls it.
         from athenaeum.models import EscalationItem
 
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         tier4_escalate(
             [
                 EscalationItem(

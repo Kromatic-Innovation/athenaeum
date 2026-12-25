@@ -33,7 +33,7 @@ import pytest
 
 from athenaeum.cli import main
 from athenaeum.storage import facade as facade_mod
-from tests.store_support import queue_store, scratch_store
+from tests.store_support import scratch_store
 from tests.test_decision_answers import _seed_audit_item, _write_merge, _write_question_block
 from tests.test_decisions_cli import _RAISE_ARGV
 from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
@@ -181,7 +181,9 @@ def _ingest_answers(root: Path) -> tuple[list[str], set[tuple[str, str]]]:
     from tests.test_fingerprint_cache import CLAIM_A, CLAIM_B, _desc, _item
 
     pending = root / "wiki" / "_pending_questions.md"
-    tier4_escalate([_item("Acme", _desc(CLAIM_A, CLAIM_B))], pending, store=queue_store(pending))
+    # Seeding, not the run under test: the negative control hides every store owner.
+    with refusal_off(), scratch_store(root) as opened:
+        tier4_escalate([_item("Acme", _desc(CLAIM_A, CLAIM_B))], pending, store=opened)
     (root / "raw" / "wiki").mkdir(parents=True)
     (root / "raw" / "wiki" / "x.md").write_text("Acme notes.\n", encoding="utf-8")
     text = pending.read_text(encoding="utf-8").replace("- [ ]", "- [x]", 1)

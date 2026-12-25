@@ -223,7 +223,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "transient.md")
         b = _make_member(scope, "keeper.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}  # defaults → 0.90 floor.
 
         item = _item(
@@ -258,7 +259,8 @@ class TestTier4EnactsOnAutoApply:
             "---\noriginSessionId: sess1\noriginTurn: 3\n---\nthe correct claim",
         )
         b = _make_member(scope, "wrong.md", "the wrong claim")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
 
         projects_root = tmp_path / "projects"
@@ -299,7 +301,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "a.md")
         b = _make_member(scope, "b.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
 
         item = _item(
@@ -323,7 +326,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "a.md")
         b = _make_member(scope, "b.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
 
         item = _item(
@@ -344,7 +348,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "a.md")
         b = _make_member(scope, "b.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": False}}
 
         item = _item(
@@ -368,7 +373,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "a.md")
         b = _make_member(scope, "b.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
 
         low = _item(
@@ -401,7 +407,8 @@ class TestTier4EnactsOnAutoApply:
         scope = tmp_path / "scope"
         a = _make_member(scope, "a.md")
         b = _make_member(scope, "b.md")
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
 
         first = _item(

@@ -331,7 +331,8 @@ class TestTier4PerActionGate:
         * keep_a (threshold 0.90) → 0.80 < 0.90 → stays open.
         * propose_merge (threshold None) → never auto-applies.
         """
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}  # no thresholds — use defaults.
         items = [
             _escalation("NotAConflictEntity", _proposal("not_a_conflict", 0.80)),
@@ -364,7 +365,8 @@ class TestTier4PerActionGate:
 
         Even at 1.0 with auto_apply=True, the block stays ``- [ ]``.
         """
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
         item = _escalation("PerfectMergeEntity", _merge_proposal(1.0))
         tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
@@ -377,7 +379,8 @@ class TestTier4PerActionGate:
         self, tmp_path: Path
     ) -> None:
         """Pre-athenaeum#170 configs keep working: legacy scalar gates keep_a."""
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         cfg = {"resolve": {"auto_apply": True, "auto_apply_threshold": 0.85}}
         item = _escalation("LegacyEntity", _proposal("keep_a", 0.86))
         tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
@@ -399,7 +402,8 @@ class TestTier4PerActionGate:
         transcript would refuse them regardless of confidence, which is not
         what this test pins.
         """
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}  # defaults — 0.95 floor.
         item = _escalation(f"{action}Entity", _proposal(action, 0.96))
         tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
@@ -423,7 +427,8 @@ class TestTier4PerActionGate:
         result). The authorship-specific refusal paths are pinned
         separately in ``tests/test_correct_authorship_gate.py``.
         """
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         cfg = {"resolve": {"auto_apply": True}}
         item = _escalation(f"{action}Entity", _proposal(action, 0.80))
         tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
@@ -451,7 +456,8 @@ class TestTier4PerActionGate:
         correct_* no longer exists (see
         ``tests/test_correct_authorship_gate.py`` for the real gate).
         """
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         member_a = tmp_path / "member_a.md"
         member_b = tmp_path / "member_b.md"
         member_a.write_text("a-claim", encoding="utf-8")
@@ -492,7 +498,8 @@ class TestTier4PerActionGate:
         ``tests/test_correct_authorship_gate.py::TestTier4CorrectGateIntegration``
         for the transcript-gated equivalent of this test.
         """
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(exist_ok=True)
         members = [tmp_path / "member_a.md", tmp_path / "member_b.md"]
         members[0].write_text("a-claim", encoding="utf-8")
         members[1].write_text("b-claim", encoding="utf-8")

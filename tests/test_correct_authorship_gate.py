@@ -243,7 +243,8 @@ class TestTier4CorrectGateIntegration:
         b = _write_member(scope, "wrong.md", body="the wrong claim", session_id=None, turn=None)
         pr = tmp_path / "projects"
         _write_transcript(pr, "scope", "sess1", [_user_record("the correct claim")])
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
 
         item = _item(
             "CorrectEntity",
@@ -272,7 +273,8 @@ class TestTier4CorrectGateIntegration:
         b = _write_member(scope, "wrong.md", body="the wrong claim", session_id=None, turn=None)
         pr = tmp_path / "projects"
         pr.mkdir()  # No transcript at all.
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
 
         item = _item(
             "CorrectEntity",
@@ -307,7 +309,8 @@ class TestTier4CorrectGateIntegration:
         b = _write_member(scope, "wrong.md", body="the wrong claim", session_id=None, turn=None)
         pr = tmp_path / "projects"
         _write_transcript(pr, "scope", "sess1", [_user_record("the correct claim")])
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
 
         item = _item(
             "CorrectEntity",
@@ -335,7 +338,8 @@ class TestTier4CorrectGateIntegration:
         scope = tmp_path / "raw" / "scope"
         a = _write_member(scope, "transient.md", body="junk", session_id=None, turn=None)
         b = _write_member(scope, "keeper.md", body="keep", session_id=None, turn=None)
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
         # No projects_root/transcript at all — must not matter for forget_*.
 
         item = _item(
@@ -363,7 +367,8 @@ class TestTier4CorrectGateIntegration:
         b = _write_member(scope, "wrong.md", body="the wrong claim", session_id=None, turn=None)
         pr = tmp_path / "projects"
         _write_transcript(pr, "scope", "sess1", [_user_record("the correct claim")])
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
 
         item = _item(
             "CorrectEntity",
@@ -392,7 +397,8 @@ class TestTier4CorrectGateIntegration:
         b = _write_member(scope, "wrong.md", body="the wrong claim", session_id=None, turn=None)
         pr = tmp_path / "projects"
         pr.mkdir()
-        pending = tmp_path / "_pending_questions.md"
+        pending = tmp_path / "kb" / "wiki" / "_pending_questions.md"
+        pending.parent.mkdir(parents=True, exist_ok=True)
 
         item = _item(
             "CorrectEntity",

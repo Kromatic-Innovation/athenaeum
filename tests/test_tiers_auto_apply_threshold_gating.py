@@ -334,25 +334,29 @@ def test_correct_gate_resolves_no_store_with_receipts_off(tmp_path, monkeypatch)
 
     monkeypatch.delenv("ATHENAEUM_TRANSCRIPT_RECEIPTS_ENABLED", raising=False)
 
-    def _refuse(pending_path):
+    def _refuse(store, pending_path):
         raise TypeError("refused")
 
     monkeypatch.setattr(tiers, "_pending_wiki", _refuse)
     pending = tmp_path / "wiki" / "_pending_questions.md"
-    assert tiers._correct_gate_wiki(pending, None) == (None, None)
-    assert tiers._correct_gate_wiki(pending, {"librarian": {}}) == (None, None)
+    assert tiers._correct_gate_wiki(None, pending, None) == (None, None)
+    assert tiers._correct_gate_wiki(None, pending, {"librarian": {}}) == (None, None)
     with pytest.raises(TypeError, match="refused"):
-        tiers._correct_gate_wiki(pending, {"librarian": {"transcript_receipts_enabled": True}})
+        tiers._correct_gate_wiki(
+            None, pending, {"librarian": {"transcript_receipts_enabled": True}}
+        )
 
 
 def test_correct_gate_resolves_the_pending_wiki_with_receipts_on(tmp_path, monkeypatch):
-    from athenaeum import tiers
+    from athenaeum import storage, tiers
 
     monkeypatch.delenv("ATHENAEUM_TRANSCRIPT_RECEIPTS_ENABLED", raising=False)
     wiki = tmp_path / "wiki"
     wiki.mkdir()
     store, location = tiers._correct_gate_wiki(
-        wiki / "_pending_questions.md", {"librarian": {"transcript_receipts_enabled": True}}
+        storage.facade_for(tmp_path),
+        wiki / "_pending_questions.md",
+        {"librarian": {"transcript_receipts_enabled": True}},
     )
     assert store is not None
     assert store.directory("wiki", location=location) == wiki
