@@ -454,3 +454,111 @@ def test_cli_forwards_interval_max_age_and_n(
     assert _header(text, "refresh_interval_seconds") == "60"
     assert _ts(text, "stale_after") - _ts(text, "generated_at") == timedelta(seconds=45)
     assert len(_bullets(text)) == 1
+
+
+# athenaeum#4046: an index that cannot be read is not "no matches" ------------
+
+
+def _lock_whole_database(cache: Path) -> sqlite3.Connection:
+    holder = sqlite3.connect(cache / "wiki-index.db", isolation_level=None)
+    holder.execute("BEGIN EXCLUSIVE")
+    return holder
+
+
+def _fail_the_match_query(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lock taken after the index was opened: only the MATCH query is refused."""
+    from athenaeum import context
+
+    real = context._open_ro
+
+    class Locked:
+        def __init__(self, conn: sqlite3.Connection) -> None:
+            self.conn = conn
+
+        def execute(self, sql: str, *args: Any) -> Any:
+            if " MATCH " in sql:
+                raise sqlite3.OperationalError("database is locked")
+            return self.conn.execute(sql, *args)
+
+        def close(self) -> None:
+            self.conn.close()
+
+    monkeypatch.setattr(context, "_open_ro", lambda d: Locked(real(d)))
+
+
+def test_a_missing_index_keeps_the_good_snapshot(
+    cache: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "o.md"
+    assert _run(cache, out, backend="fts5") == 0
+    good = out.read_bytes()
+    (cache / "wiki-index.db").unlink()
+    assert _run(cache, out, backend="fts5") == 1
+    assert out.read_bytes() == good
+    assert "no wiki-index.db" in capsys.readouterr().err
+
+
+def test_a_locked_index_keeps_the_good_snapshot(
+    cache: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "o.md"
+    assert _run(cache, out, backend="fts5") == 0
+    good = out.read_bytes()
+    holder = _lock_whole_database(cache)
+    try:
+        assert _run(cache, out, backend="fts5") == 1
+    finally:
+        holder.close()
+    assert out.read_bytes() == good
+    assert "database is locked" in capsys.readouterr().err
+
+
+def test_a_lock_met_by_the_query_itself_keeps_the_good_snapshot(
+    cache: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    out = tmp_path / "o.md"
+    assert _run(cache, out, backend="fts5") == 0
+    good = out.read_bytes()
+    _fail_the_match_query(monkeypatch)
+    assert _run(cache, out, backend="fts5") == 1
+    assert out.read_bytes() == good
+    assert "database is locked" in capsys.readouterr().err
+
+
+def test_an_unavailable_index_without_a_good_snapshot_writes_the_tombstone(
+    cache: Path, tmp_path: Path
+) -> None:
+    (cache / "wiki-index.db").unlink()
+    out = tmp_path / "o.md"
+    assert _run(cache, out, backend="fts5") == 1
+    assert "- status: refresh-failed" in out.read_text()
+
+
+def test_an_available_index_with_no_match_still_writes_empty(cache: Path, tmp_path: Path) -> None:
+    out = tmp_path / "o.md"
+    assert _run(cache, out, backend="fts5") == 0
+    code = refresh("nothingmatchesthis", cache_dir=cache, output=out, backend="fts5", now=_clock)
+    assert code == 0
+    assert "- status: empty" in out.read_text()
+
+
+def test_the_kill_switch_still_clears_the_snapshot_without_an_index(
+    cache: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = tmp_path / "o.md"
+    assert _run(cache, out, backend="fts5") == 0
+    (cache / "wiki-index.db").unlink()
+    monkeypatch.setenv("ATHENAEUM_DISABLED", "1")
+    assert _run(cache, out, backend="fts5") == 0
+    assert "- status: disabled" in out.read_text()
+
+
+def test_a_vector_only_index_is_not_called_missing(cache: Path, tmp_path: Path) -> None:
+    (cache / "wiki-index.db").unlink()
+    (cache / "wiki-vectors").mkdir()
+    out = tmp_path / "o.md"
+    assert refresh(SEED, cache_dir=cache, output=out, backend="vector", now=_clock) == 0
+    assert "- status: empty" in out.read_text()

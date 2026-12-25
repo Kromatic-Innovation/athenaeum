@@ -232,6 +232,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `athenaeum audit` uses a model set only in `config.env` (athenaeum#4046). It picked the model before it loaded that file, so `ATHENAEUM_CLASSIFY_MODEL` there was ignored. `--model` still wins.
 - `athenaeum entity --path X rename` now renames in X (athenaeum#4046). The `rename` command's own `--path` default replaced the one given before it, so the default knowledge root was changed instead.
 - The viewer now reports itself as stale when it was started on an older version than the one installed (athenaeum#4046). The check compared the version of a freshly started helper process, which is always the installed one; `push-metrics liveness` takes a new `--running-version` for this.
+- `athenaeum codex-context` no longer replaces a good snapshot with an empty one when the index is missing or locked (athenaeum#4046). It now keeps the snapshot, prints the reason and exits 1.
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date
   no longer stops a verdict being recorded with `TypeError`. This stopped wiki
   dedupe, `recompare --apply` and applying a coordinate answer.
