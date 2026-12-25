@@ -333,9 +333,11 @@ def _tail(chain: str, cache_dir: Path | str | None) -> tuple[tuple[int, str], st
     return (0, GENESIS), None
 
 
-#: Per process: ``(cache dir, chain) -> (head record, verified tail)``, so an unsealed
-#: append checks only the rows added since the last one. Touched under the append lock.
-_CURSORS: dict[tuple[str, str], tuple[tuple[int, str], tuple[int, str]]] = {}
+#: ``(seq, hash, byte offset)`` of the newest row an unsealed append checked.
+_Cursor = tuple[int, str, int]
+#: Per process: ``(cache dir, chain) -> (head record, cursor)``. The fallback when the
+#: ``access_decision_cursor`` sidecar cannot be written. Touched under the append lock.
+_CURSORS: dict[tuple[str, str], tuple[tuple[int, str], _Cursor]] = {}
 #: ``(cache dir, chain) -> (head record, tail)`` of a stretch that did not chain, so
 #: each later refusal of the same tail does not walk it again (athenaeum#4159).
 _UNCHAINED: dict[tuple[str, str], tuple[tuple[int, str], tuple[int, str]]] = {}
@@ -391,15 +393,80 @@ def _walk_back(led: local.Ledger, anchor: tuple[int, str]) -> tuple[int, str] | 
     return tail if anchor == (0, GENESIS) and later == (1, GENESIS) else None
 
 
+def _walk_forward(led: local.Ledger, cursor: _Cursor) -> tuple[int, str] | None:
+    """The tail when the cursor's row is still at its offset and every later row chains.
+
+    ``None`` discards the cursor. Cost is the rows from the cursor on.
+    """
+    seq, digest, offset = cursor
+    last: tuple[int, str] | None = None
+    try:
+        for line in led.iter_lines_from(offset):
+            if not line:
+                continue
+            row = _strict_row(line)
+            if row is None:
+                return None
+            here = row["seq"], _hash(row)
+            if last is None:
+                if here != (seq, digest):
+                    return None
+            elif (row["seq"], row["prev"]) != (last[0] + 1, last[1]):
+                return None
+            last = here
+    except (OSError, OverflowError, ValueError):
+        return None
+    return last
+
+
+def _saved_cursor(
+    chain: str, cache_dir: Path | str | None, record: tuple[int, str]
+) -> _Cursor | None:
+    """The sidecar's cursor when it was taken against *record*; a bad one is ``None``."""
+    try:
+        stored = local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).get()
+    except (OSError, ValueError):
+        return None
+    value = stored.value if stored is not None else None
+    if not isinstance(value, dict) or (value.get("record_seq"), value.get("record_hash")) != record:
+        return None
+    seq, digest, offset = value.get("seq"), value.get("hash"), value.get("offset")
+    if not (isinstance(seq, int) and isinstance(digest, str) and isinstance(offset, int)):
+        return None
+    return (seq, digest, offset) if seq > record[0] and offset >= 0 else None
+
+
+def _save_cursor(
+    chain: str, cache_dir: Path | str | None, record: tuple[int, str], cursor: _Cursor
+) -> None:
+    """Keep *cursor* for this process and the next. A failure only costs a later walk."""
+    _CURSORS[str(cache_dir), chain] = record, cursor
+    seq, digest, offset = cursor
+    value = {
+        "record_seq": record[0],
+        "record_hash": record[1],
+        "seq": seq,
+        "hash": digest,
+        "offset": offset,
+    }
+    try:
+        local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).put(
+            value, expect=local.ANY
+        )
+    except Exception:  # noqa: BLE001 - the row is on disk; the cursor is only a hint
+        pass
+
+
 def _check_tail(
     chain: str, cache_dir: Path | str | None
 ) -> tuple[tuple[int, str], tuple[int, str] | None, str | None]:
     """``(tail, head record, problem)`` for *chain*. Call under the append lock.
 
     A tail at most one row past the record is judged by :func:`_tail_problem`. A
-    longer stretch is walked: from this process's cursor when that still holds,
-    else from the record, so the verdict is the one a new process would reach about
-    the tail.
+    longer stretch is checked from the saved cursor when that still matches the file,
+    else walked back to the record. Rows before a cursor are not read again here:
+    :func:`verify_chain` and :func:`reseal_chain` ignore it and read them all.
+    Writes nothing.
     """
     led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
     actual, pending = _tail(chain, cache_dir)
@@ -410,15 +477,19 @@ def _check_tail(
     if _UNCHAINED.get(key) == (record, actual):
         return actual, record, _NO_CHAIN
     tail = None
-    cursor = _CURSORS.get(key)
-    if cursor is not None and cursor[0] == record and cursor[1][0] <= actual[0]:
-        tail = _walk_back(led, cursor[1])
+    kept = _CURSORS.get(key)
+    found = [_saved_cursor(chain, cache_dir, record)]
+    if kept is not None and kept[0] == record:
+        found.append(kept[1])
+    # newest first: a sidecar that stopped being written is behind this process's copy
+    for cursor in sorted(filter(None, found), reverse=True):
+        if tail is None and cursor[0] <= actual[0]:
+            tail = _walk_forward(led, cursor)
     tail = tail or _walk_back(led, record)
     if tail is None:
         _CURSORS.pop(key, None)
         _UNCHAINED[key] = record, actual
         return actual, record, _NO_CHAIN
-    _CURSORS[key] = record, tail
     return tail, record, None
 
 
@@ -511,10 +582,12 @@ def append_decision(
                 body.update(outcome="denied", reason=Reason.AUDIT_UNWRITABLE.value, grant=None)
             row = {"seq": seq + 1, "prev": prev, **body}
             line = _canonical(row) + "\n"
-            local.ledger("access_decision_log", cache_dir=cache_dir, key=chain).append_line(line)
+            led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+            offset = led.size()
+            led.append_line(line)
             if unsealed:
                 assert record is not None
-                _CURSORS[str(cache_dir), chain] = record, (row["seq"], _hash(row))
+                _save_cursor(chain, cache_dir, record, (row["seq"], _hash(row), offset))
                 raise AuditUnsealed(_BEHIND, row)
             try:
                 _save_head(chain, cache_dir, row)

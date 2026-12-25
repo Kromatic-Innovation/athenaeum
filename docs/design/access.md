@@ -760,9 +760,18 @@ rows no longer reach the recorded hash. Above it, nothing anchors the end.
 
 Re-seal soon after you see the warning: it shortens the stretch nothing anchors.
 
-Cost: the first unsealed append in each process reads every row after the head
-record once, holding the writers' lock; later appends read only the rows added
-since. Short-lived processes pay that first read every time.
+### Cost, and the cursor
+
+Each unsealed append saves where it got to (`access-decisions/<chain>.cursor.json`:
+the `seq`, byte offset and hash of the newest row). The next append, in this
+process or a new one, reads from there, so it normally reads one row. A missing,
+unreadable or mismatched cursor costs one walk back to the head record, holding
+the writers' lock.
+
+The cursor is not the head record and is not trusted: `verify` and `reseal`
+ignore it and read every row after the head record. An append does not re-read
+rows behind it, so a row changed there is found by `verify` and `reseal`, not by
+the next append.
 
 ## What is out of scope
 

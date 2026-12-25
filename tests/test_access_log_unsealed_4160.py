@@ -266,6 +266,137 @@ def test_a_repeated_refusal_does_not_walk_the_stretch_again(
     assert len(read) <= 4  # the tail read only, none of the 50 unsealed rows
 
 
+# -- the persisted cursor ----------------------------------------------------
+
+
+def _sidecar(cache: Path) -> Path:
+    return cache / "access-decisions" / "main.cursor.json"
+
+
+def _new_process() -> None:
+    audit_mod._CURSORS.clear()
+    audit_mod._UNCHAINED.clear()
+
+
+def _lines_read(monkeypatch: pytest.MonkeyPatch) -> list[bytes]:
+    """Every non-blank log line an append reads, in either direction."""
+    read: list[bytes] = []
+    back = local.Ledger.iter_lines_reversed
+    forward = local.Ledger.iter_lines_from
+
+    def counting_back(self: Any, **kw: Any) -> Any:
+        for line in back(self, **kw):
+            read.extend([line] if line else [])
+            yield line
+
+    def counting_forward(self: Any, offset: int) -> Any:
+        for line in forward(self, offset):
+            read.extend([line] if line else [])
+            yield line
+
+    monkeypatch.setattr(local.Ledger, "iter_lines_reversed", counting_back)
+    monkeypatch.setattr(local.Ledger, "iter_lines_from", counting_forward)
+    return read
+
+
+def _long_stretch(cache: Path, monkeypatch: pytest.MonkeyPatch, rows: int) -> None:
+    _unseal(cache, monkeypatch)
+    for _ in range(rows):
+        _append_unsealed(cache)
+    _new_process()
+
+
+@pytest.mark.parametrize("rows", [5, 300])
+def test_a_new_process_reads_the_tail_and_the_cursor_row_only(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, rows: int
+) -> None:
+    _long_stretch(cache, monkeypatch, rows)
+    read = _lines_read(monkeypatch)
+    _append_unsealed(cache)
+    assert len(read) == 2  # the newest row, once from the end and once at the cursor
+    assert _sidecar(cache).stat().st_mode & 0o777 == 0o600
+    assert _head(cache)["seq"] == 2  # the cursor is not the head record
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        None,
+        "not json",
+        "[]",
+        {"offset": 10**30},
+        {"offset": -1},
+        {"offset": 7},
+        {"hash": "0" * 64},
+        {"seq": 1},
+        {"record_seq": 1},
+    ],
+    ids=["absent", "corrupt", "not-a-map", "past-eof", "negative", "mid-line",
+         "wrong-hash", "behind-head", "other-record"],
+)
+def test_a_missing_or_stale_cursor_costs_one_full_walk(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, damage: Any
+) -> None:
+    _long_stretch(cache, monkeypatch, 40)
+    if damage is None:
+        _sidecar(cache).unlink()
+    elif isinstance(damage, str):
+        _sidecar(cache).write_text(damage)
+    else:
+        value = {**json.loads(_sidecar(cache).read_text()), **damage}
+        _sidecar(cache).write_text(json.dumps(value))
+    read = _lines_read(monkeypatch)
+    _append_unsealed(cache)
+    assert len(read) >= 43  # the 42 unsealed rows and the sealed one they chain from
+    read.clear()
+    _new_process()
+    _append_unsealed(cache)
+    assert len(read) == 2  # and the cursor is good again
+
+
+def test_a_cursor_on_a_rewritten_row_is_discarded(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _long_stretch(cache, monkeypatch, 40)
+    lines = _file(cache).read_text().splitlines()
+    lines[-1] = lines[-1].replace("people/page", "people/pagX")
+    _file(cache).write_text("\n".join(lines) + "\n")
+    read = _lines_read(monkeypatch)
+    _append_unsealed(cache)
+    assert len(read) >= 43
+
+
+def test_a_row_changed_before_the_cursor_is_still_caught_by_verify_and_reseal(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _long_stretch(cache, monkeypatch, 10)
+    lines = _file(cache).read_text().splitlines()
+    lines[5] = lines[5].replace("people/page", "people/pagX")  # same length
+    _file(cache).write_text("\n".join(lines) + "\n")
+    _append_unsealed(cache)  # an append does not read behind its cursor
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and result.bad_seq == 7
+    assert not reseal_chain(cache_dir=cache, apply=True).ok
+
+
+def test_a_cursor_that_cannot_be_saved_still_appends(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _long_stretch(cache, monkeypatch, 3)
+    saved = _sidecar(cache).read_bytes()
+
+    def boom(self: Any, *a: Any, **k: Any) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(local.State, "put", boom)
+    for _ in range(5):
+        _append_unsealed(cache)
+    read = _lines_read(monkeypatch)
+    _append_unsealed(cache)
+    assert len(read) == 2  # this process's copy, not the sidecar left behind
+    assert _sidecar(cache).read_bytes() == saved
+
+
 def test_two_threads_append_while_unsealed(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
