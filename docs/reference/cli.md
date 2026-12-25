@@ -1135,7 +1135,7 @@ Rename a wiki page by uid: sets name:, records the previous name in aliases: (de
 | `--cache-dir` | — | — | Cache directory, used both for the single-uid resolution fast path and the recall-index rebuild after --apply (default: ~/.cache/athenaeum). |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--name` | — | — | The new name: value. Equal to the page's CURRENT name is a no-op (idempotent rename). |
-| `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
+| `--path` | — | — | Knowledge directory (default: ~/knowledge) |
 | `--reason` | `` | — | Why this page is being renamed. Recorded verbatim in the provenance record (--apply only). |
 | `--reslug` | off (flag absent) | — | Also rename the file to the new slug and rewrite every inbound [[old-slug]] wikilink to the new slug. Default off: the uid and file slug are left unchanged and only name:/aliases: change. |
 | `--uid` | — | — | The page's durable uid. |
