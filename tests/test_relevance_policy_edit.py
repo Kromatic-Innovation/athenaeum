@@ -22,12 +22,14 @@ from athenaeum.relevance_policy import (
     POLICY_FILENAME,
     RelevancePolicyError,
     load_relevance_policy,
+    policy_vocabulary,
 )
 from athenaeum.relevance_policy_edit import (
     apply_rule_edit,
     file_rule_edit_proposal,
     list_pending_proposals,
     read_audit,
+    validate_rule,
 )
 from athenaeum.storage import ConflictError
 from athenaeum.storage.wiki_dir import _Files
@@ -522,3 +524,19 @@ class TestSurfaceRootAsTheWikiSide:
         assert len(policy.rules) == 1
         assert not load_relevance_policy(store).present
         assert not (tmp_path / "wiki" / "_schema").exists()
+
+
+def test_a_rule_with_an_unreadable_vocabulary_and_no_policy_file_says_so(kb: Path) -> None:
+    (kb / "wiki" / "_schema" / "types.md").write_bytes(b"\xff\xfe")
+    assert not _policy_file(kb).exists()
+    with pytest.raises(RelevancePolicyError, match="not UTF-8"):
+        validate_rule(_store(kb), "drop", "person", None, None)
+
+
+def test_the_vocabulary_is_read_from_the_wiki_asked_for(kb: Path) -> None:
+    schema = kb / "excluded" / "_schema"
+    schema.mkdir(parents=True)
+    (schema / "types.md").write_text(TYPES.replace("person", "zebra"))
+    found, _tags = policy_vocabulary(_store(kb), location="excluded")
+    assert "zebra" in found
+    assert "zebra" not in policy_vocabulary(_store(kb))[0]

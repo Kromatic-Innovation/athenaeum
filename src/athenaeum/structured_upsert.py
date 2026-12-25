@@ -35,15 +35,13 @@ Contract:
   on: the caller records it as skipped and leaves the raw on disk, so it can
   never fall through to the uid-bind path or the LLM tiers (which would
   flatten the structure this exists to preserve).
-- A raw whose value for a declared ``librarian.field_groups.<type>`` field
-  collides with a different, already-held value is likewise REFUSED (issue
-  athenaeum#2197, ``REASON_FIELD_GROUP_MISFIT``) -- but only when NO other
-  field in the same group still agrees between the raw and the page; an
-  ordinary update to the record already on the page (e.g. the same deal's
-  stage moving forward while its name/amount stay put) applies normally
-  instead (post-merge review of athenaeum#2197). When a misfit does fire,
-  the whole raw is refused, not merged piecemeal, so neither value is
-  lost. The outcome's ``field_group_misfits`` names what collided;
+- A raw that would put another record's values into a declared
+  ``librarian.field_groups.<type>`` group the page already holds is likewise
+  REFUSED (issue athenaeum#2197, ``REASON_FIELD_GROUP_MISFIT``). A group's
+  declared ``identity`` fields decide which record a raw belongs to
+  (athenaeum#4049); a group with none treats one agreeing field as the same
+  record. When a misfit does fire, the whole raw is refused, not merged
+  piecemeal, so neither value is lost. The outcome's ``field_group_misfits`` names what collided;
   :mod:`athenaeum.schema_amendment_proposals` is what turns that into a
   growing pending-decisions proposal.
 - A type's ``drop_sections`` rules (issue athenaeum#2587) let a raw RETIRE
@@ -65,6 +63,7 @@ Contract:
 from __future__ import annotations
 
 import logging
+import unicodedata
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -79,6 +78,7 @@ from athenaeum.config import (
 )
 from athenaeum.intake import INTAKE_FORMAT_KEY
 from athenaeum.models import StructuredUpsertSpec, parse_frontmatter, render_frontmatter
+from athenaeum.page_settings import _field_group_identities, _warn_field_group
 from athenaeum.page_text import Section as _Section
 from athenaeum.page_text import as_list as _as_list
 from athenaeum.page_text import ends_in_open_fence as _ends_in_open_fence
@@ -124,12 +124,10 @@ REASON_FIELD_GROUP_MISFIT = "field-group-misfit"
 
 @dataclass(frozen=True)
 class FieldGroupMisfit:
-    """One declared single-valued field-group slot a raw's value collided
-    with (issue athenaeum#2197): the page already holds a DIFFERENT, non-empty
-    value for *field*, and -- per :func:`_detect_field_group_misfits`'s
-    group-level agreement check -- NO other field in the same group still
-    matches, so this is read as a different source record's data rather
-    than an ordinary update to the record already on the page.
+    """One declared single-valued field-group slot a raw would have written
+    on a record it is not confirmed to belong to (issue athenaeum#2197; the
+    rule is :func:`_detect_field_group_misfits`'s). ``existing_value`` is
+    ``None`` where the raw would have filled a field the record lacks.
 
     Pure data -- :func:`athenaeum.schema_amendment_proposals.record_field_group_misfits`
     is what turns a list of these into a growing pending-decisions proposal.
@@ -315,59 +313,34 @@ def _detect_field_group_misfits(
     page_type: str,
     existing: dict[str, Any],
     raw: dict[str, Any],
+    identities: dict[str, tuple[str, ...]],
 ) -> list[FieldGroupMisfit]:
     """Declared single-valued field-group conflicts between *raw* and *existing*
-    (issue athenaeum#2197; record-identity narrowing from athenaeum#2197's
-    post-merge review).
+    (issue athenaeum#2197, athenaeum#4049).
 
-    Only ``spec.set_keys`` are eligible: a field group names scalar,
-    single-valued slots (the motivating case is a flat ``crm_*`` deal
-    record), not the list-valued ``union_keys`` the ordinary merge already
-    unions without conflict. ``type_groups`` empty (no groups declared for
-    *page_type*) always returns ``[]`` regardless of field names or values --
-    the "no implicit groups" guarantee lives here, not in the caller.
+    ``type_groups`` empty (no groups declared for *page_type*) always returns
+    ``[]`` regardless of field names or values: there are no implicit groups.
 
-    A field is a CANDIDATE misfit when: it belongs to a declared group, the
-    raw carries a non-empty value for it, the page already holds a non-empty
-    value for it, and the two differ. Matching or absent-on-either-side
-    values are never a candidate -- they are the ordinary "no delta" /
-    "first value" cases ``_merge_frontmatter`` already handles correctly.
+    A group with declared ``identity`` fields (*identities*) is judged on those
+    alone. The raw is an update to the record on the page only when every
+    identity field is in the group, non-empty on both sides and equal. An
+    identity field holding different values is a misfit. When the record is
+    not confirmed and the page already holds some of the group, anything the
+    merge would change in the group is a misfit, filling an empty field
+    included, since that would mix two records.
 
-    A candidate only becomes a REPORTED misfit once per GROUP, not per
-    field, because this is where record identity is decided. Neither the
-    raw nor the page carries an explicit source-record id this deep in the
-    pipeline -- the raw's frontmatter is limited to the identity keys plus
-    whatever the spec's ``union_keys``/``set_keys``/``ordered_keys``/
-    ``keep_keys`` declare (an undeclared id field is refused upstream in
-    :func:`tier0_structured_upsert` as an unknown key), and
-    :mod:`athenaeum.registry`'s athenaeum#453 source-handle keys identify a
-    wiki ENTITY across adapters, not a sub-record within one page's field
-    group. Lacking that signal, this uses the group's OWN other declared
-    fields as the identity proxy the design doc already describes them as
-    ("a field group names a set of scalar fields that together hold ONE
-    record's worth of data"): if ANY other field in the same group has a
-    non-empty value on both sides that AGREES, the raw is treated as an
-    ordinary update to the record already on the page -- e.g. the same
-    deal's ``crm_deal_name``/``crm_deal_amount`` staying put while only
-    ``crm_deal_stage`` advances -- and no misfit is reported for ANY field
-    in that group, even the ones that differ; they apply normally. Only
-    when every comparable field in the group disagrees (no shared anchor)
-    is the group reported as a different source record's conflicting data,
-    exactly as before.
-
-    This is deliberately the conservative side of the tradeoff: a different
-    record that happens to coincidentally share one field's value with the
-    page's existing record (vanishingly unlikely for the motivating case --
-    two unrelated deals with an identical name AND amount) would wrongly be
-    let through rather than flagged. Closing that gap would need an
-    explicit per-record identity carried through the raw, which nothing in
-    this pipeline provides today.
+    A group with no declared identity keeps the older rule over
+    ``spec.set_keys``: a field differing from a non-empty value on the page is
+    a misfit only when no other field of the group agrees. One agreeing field,
+    a stage as much as a name, lets the rest be overwritten; declaring
+    ``identity`` is what closes that.
     """
     if not type_groups:
         return []
     field_to_group = {
         field_name: group_name
         for group_name, fields in type_groups.items()
+        if group_name not in identities
         for field_name in fields
     }
     # Per group: candidate (key, existing, incoming) diffs, and whether any
@@ -403,6 +376,42 @@ def _detect_field_group_misfits(
                     field=key,
                     existing_value=existing_value,
                     incoming_value=incoming_value,
+                )
+            )
+
+    empty: tuple[object, ...] = (None, "", [], {})
+
+    def identity_value(value: object) -> object:
+        # The one normalisation: surrounding space, and one Unicode form.
+        return unicodedata.normalize("NFC", value.strip()) if isinstance(value, str) else value
+
+    merged = _merge_frontmatter(spec, existing, raw)
+    for group_name, identity in identities.items():
+        fields = type_groups.get(group_name, ())
+        if all(existing.get(key) in empty for key in fields):
+            continue
+        held = {key: identity_value(existing.get(key)) for key in identity}
+        given = {key: identity_value(raw.get(key)) for key in identity}
+        conflicting = [
+            key
+            for key in identity
+            if held[key] not in empty and given[key] not in empty and held[key] != given[key]
+        ]
+        confirmed = bool(identity) and all(
+            key in fields and held[key] not in empty and given[key] == held[key]
+            for key in identity
+        )
+        if confirmed:
+            continue
+        changed = [key for key in fields if merged.get(key) != existing.get(key)]
+        for key in dict.fromkeys([*conflicting, *changed]):
+            misfits.append(
+                FieldGroupMisfit(
+                    page_type=page_type,
+                    field_group=group_name,
+                    field=key,
+                    existing_value=existing.get(key),
+                    incoming_value=raw.get(key),
                 )
             )
     return misfits
@@ -554,14 +563,26 @@ def tier0_structured_upsert(
     # `type_groups`, so this is a complete no-op for every pre-athenaeum#2197
     # deployment and every page type that declares no groups.
     type_groups = resolve_page_type_field_groups(config).get(etype, {})
-    misfits = _detect_field_group_misfits(type_groups, spec, etype, existing_meta, meta)
+    identities = _field_group_identities(config).get(etype, {})
+    for group_name, identity in identities.items():
+        if kept := [key for key in identity if key in spec.keep_keys]:
+            _warn_field_group(
+                etype,
+                group_name,
+                f"identity field(s) {kept} are listed under keep_keys, so a raw's "
+                "value never reaches the page and the group stops taking updates",
+            )
+    misfits = _detect_field_group_misfits(
+        type_groups, spec, etype, existing_meta, meta, identities
+    )
     if misfits:
         return refuse(
             REASON_FIELD_GROUP_MISFIT,
             "declared field group(s) "
             f"{sorted({m.field_group for m in misfits})} already hold a "
-            "different value, with no other field in the group still "
-            "agreeing -- read as a different source record's data",
+            "record this raw is not confirmed to belong to: the identity "
+            "differs or is formatted differently, or is missing -- its values "
+            "are not written onto it",
             misfits=tuple(misfits),
         )
 
