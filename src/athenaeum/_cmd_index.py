@@ -205,7 +205,11 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "(decision-answer records, applied in place and never compiled) and any directory "
         "listed in librarian.non_intake_sources; a second run with no new compile intake "
         "reports 0. A file no phase will compile is not counted: it is counted by reason under "
-        "set_aside and logged once. Files still waiting are counted by owner under waiting.",
+        "set_aside (reasons: no-source-directory, nested-too-deep, compiled-exempt, "
+        "unsupported-format, unclaimed, stuck, never-ingest, not-auto-memory, not-store-intake, "
+        "policy-excluded) and logged once; policy-excluded files are counted again when the "
+        "config, never-ingest classes or relevance policy change. Files still waiting are "
+        "counted by owner under waiting. athenaeum status and doctor show the set-aside counts.",
     )
     ingest_parser.add_argument(
         "--path",

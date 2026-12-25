@@ -110,8 +110,8 @@ def add_lifecycle_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--cache-dir",
         type=Path,
         default=None,
-        help="Cache directory holding the kill-switch state "
-        "(default: ~/.cache/athenaeum). Only affects the kill-switch line.",
+        help="Cache directory holding the kill-switch state and the ingest stamp "
+        "(default: ~/.cache/athenaeum).",
     )
     status_parser.add_argument(
         "--verbose",
@@ -475,6 +475,8 @@ def cmd_status(args: argparse.Namespace) -> int:
     """
     import json
 
+    from athenaeum.config import resolve_cache_dir
+    from athenaeum.intake_waiting import set_aside_summary
     from athenaeum.killswitch import format_status_line
     from athenaeum.status import format_status, status
 
@@ -499,13 +501,20 @@ def cmd_status(args: argparse.Namespace) -> int:
         )
         return 1
     info = status(facade_for(target))
+    # athenaeum#4159: raw files `ingest` set aside, with where their names are.
+    set_aside, names_in = set_aside_summary(resolve_cache_dir(getattr(args, "cache_dir", None)))
     if as_json:
         # ``default=str`` only so an unexpected non-JSON-native value a
         # future StatusInfo key introduces degrades to its repr instead of
         # raising — status must never break (see status.py's contract).
-        print(json.dumps(info, indent=2, sort_keys=True, default=str))
+        extra = {"ingest_set_aside": set_aside} if set_aside else {}
+        print(json.dumps({**info, **extra}, indent=2, sort_keys=True, default=str))
         return 0
     print(format_status(info, verbose=bool(getattr(args, "verbose", False))))
+    if set_aside:
+        counts = ", ".join(f"{reason}={n}" for reason, n in set_aside.items())
+        print(f"Raw files set aside by ingest: {counts}")
+        print(f"  names: {names_in}")
     return 0
 
 

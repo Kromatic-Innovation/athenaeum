@@ -162,6 +162,7 @@ from athenaeum.config import (
     resolve_dimension_proposals_enabled,
     resolve_drop_action,
     resolve_drop_log,
+    resolve_ephemeral_scopes,
     resolve_extra_intake_roots,
     resolve_full_compile_every_days,
     resolve_heartbeat_interval,
@@ -171,6 +172,7 @@ from athenaeum.config import (
     resolve_max_api_calls,
     resolve_max_files,
     resolve_model_rates,
+    resolve_operational_markers,
     resolve_owner_bridge_memory_types,
     resolve_page_recompile_mode,
     resolve_person_registry_root,
@@ -224,8 +226,10 @@ from athenaeum.intake_waiting import (
     OWNER_AUTO_MEMORY,
     OWNER_ENTITY,
     OWNER_STORE_INTAKE,
+    POLICY_EXCLUDED,
     classify_waiting,
     held_raw_refs,
+    never_claimable_auto_memory,
 )
 from athenaeum.logconf import run_id_var
 from athenaeum.merge import (
@@ -313,6 +317,7 @@ from athenaeum.relevance_policy import (
     filter_relevance_never,
     gate_raw_content,
     load_relevance_policy,
+    policy_hash_token,
 )
 from athenaeum.rule_proposals import (
     _get_rule_proposals_model,
@@ -9534,7 +9539,15 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
 
     ctx.page_recompile_summary = summary.to_dict()
     fields = summary.as_profile_fields()
-    if fields.get("reason") != "deadline-tripped" or summary.api_calls:
+    # A pass that achieved nothing because no call answered, or because its
+    # budget allowed none, is not the day's pass.
+    nothing_done = not (summary.planned or summary.applied) and (
+        (summary.invalid and summary.unreachable >= summary.invalid)
+        or (not summary.invalid and summary.skipped_budget)
+    )
+    if not nothing_done and (
+        fields.get("reason") != "deadline-tripped" or summary.api_calls
+    ):
         # athenaeum#4159: a pass that ran, or spent before stopping, counts
         # toward the maintenance interval.
         fields.update({SCAN_SPENT_FIELD: 1, **_scan_inputs(ctx)})
@@ -10169,9 +10182,10 @@ def _run_store_intake_phase(ctx: RunContext) -> None:
     except Exception as exc:  # noqa: BLE001 - a store's intake never stops the run
         log.warning("store intake phase failed (%s)", type(exc).__name__)
         return
-    if ctx.out_run_stats is not None:
+    out_run_stats = getattr(ctx, "out_run_stats", None)  # a partial context has none
+    if out_run_stats is not None:
         # athenaeum#4159: what `ingest` may stamp; a deferred file stays waiting.
-        ctx.out_run_stats["store_intake_settled"] = sorted(
+        out_run_stats["store_intake_settled"] = sorted(
             f"raw/{STORE_RAW_DIRNAME}/{name}" for name in report.settled
         )
     if report.files_read:
@@ -13741,6 +13755,8 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         reader=ctx.content_reader(),
     )
     if not auto_memory_files:
+        if ctx.out_run_stats is not None and not ctx.dry_run:
+            ctx.out_run_stats["auto_memory_compiled"] = {}
         return None
 
     # Issue athenaeum#968 part 2: the never-ingest class gate. A no-op (returns
@@ -16129,7 +16145,14 @@ def _ingest_raw_targets(
             manifest_path,
             stamp,
             stats=stamp_stats,
-            set_aside=_load_reported_set_aside(manifest_path),
+            set_aside={
+                k: v
+                for k, v in _load_reported_set_aside(manifest_path).items()
+                if k not in processed
+            },
+            excluded={
+                k: v for k, v in _load_excluded(manifest_path).items() if k not in processed
+            },
         )
     return IngestResult(
         mode="targeted",
@@ -16319,6 +16342,7 @@ def _write_ingest_manifest(
     hashes: dict[str, str],
     stats: dict[str, tuple[int, int]] | None = None,
     set_aside: dict[str, str] | None = None,
+    excluded: dict[str, str] | None = None,
 ) -> None:
     """Atomically write the ingest stamp manifest (temp file + rename).
 
@@ -16332,6 +16356,8 @@ def _write_ingest_manifest(
         payload["stats"] = {k: [v[0], v[1]] for k, v in stats.items()}
     if set_aside:
         payload["set_aside"] = set_aside  # athenaeum#4159: already reported
+    if excluded:
+        payload["excluded"] = excluded  # athenaeum#4159: content and policy digests
     _write_state(path, payload)
 
 
@@ -16551,6 +16577,36 @@ def _load_reported_set_aside(path: Path) -> dict[str, str]:
     return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
 
 
+def _load_excluded(path: Path) -> dict[str, str]:
+    """``rel -> content:policy`` for files the current policy left out."""
+    data = _read_state(path)
+    rows = data.get("excluded") if isinstance(data, dict) else None
+    return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
+
+
+#: Names one ``ingest-set-aside`` log line prints before it only counts.
+_SET_ASIDE_LOG_NAMES = 10
+
+
+def _policy_digest(
+    config: dict[str, object], authority_manifest: bytes, relevance_token: str | None
+) -> str:
+    """Changes when anything that can exclude an auto-memory file does
+    (athenaeum#4159): the config, the never-ingest classes or the relevance policy."""
+    try:
+        rendered = json.dumps(config, sort_keys=True, default=str)
+    except (TypeError, ValueError):  # mixed-type keys cannot be sorted
+        rendered = repr(config)
+    parts = (
+        rendered,
+        repr(sorted(resolve_ephemeral_scopes(config))),
+        repr(sorted(resolve_operational_markers(config))),
+        hashlib.sha256(authority_manifest).hexdigest(),
+        relevance_token or "",
+    )
+    return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
 def _report_set_aside(set_aside: dict[str, str], reported: dict[str, str]) -> None:
     """Log each newly set-aside raw file once, grouped by reason (athenaeum#4159)."""
     new: dict[str, list[str]] = {}
@@ -16558,12 +16614,16 @@ def _report_set_aside(set_aside: dict[str, str], reported: dict[str, str]) -> No
         if reported.get(rel) != reason:
             new.setdefault(reason, []).append(rel)
     for reason, rels in new.items():
+        names = ",".join(rels[:_SET_ASIDE_LOG_NAMES])
+        if len(rels) > _SET_ASIDE_LOG_NAMES:
+            names += f" (+{len(rels) - _SET_ASIDE_LOG_NAMES} more)"
         log.warning(
-            "ingest-set-aside reason=%s count=%d files=%s -- no phase will compile "
-            "these as they stand; they are not counted as waiting (athenaeum#4159)",
+            "ingest-set-aside reason=%s count=%d files=%s -- not compiled as things "
+            "stand and not counted as waiting; every name is in the ingest stamp "
+            "manifest under set_aside (athenaeum#4159)",
             reason,
             len(rels),
-            ",".join(rels),
+            names,
         )
 
 
@@ -16767,9 +16827,27 @@ def ingest(
         files=located,
     )
     reported = _load_reported_set_aside(manifest_path)
-    _report_set_aside(found_aside, reported)
+    reported_excluded = _load_excluded(manifest_path)
+    # A file the policy left out stays out until it or the policy changes.
+    wiki_at = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
+    authority = resolve_authority_manifest_path(knowledge_root, config)
+    policy = _policy_digest(
+        config,
+        _read_bytes(authority) if authority is not None and _path_is_file(authority) else b"",
+        policy_hash_token(wiki_at.store, location=wiki_at.location),
+    )
+    excluded: dict[str, str] = {}
+    for rel, owner in list(pending.items()):
+        key = f"{before[rel]}:{policy}"
+        if owner == OWNER_AUTO_MEMORY and reported_excluded.get(rel) == key:
+            del pending[rel]
+            found_aside[rel] = POLICY_EXCLUDED
+            excluded[rel] = key
     set_aside = _merge_set_aside(
         reported, found_aside, present=before_all, classified=located
+    )
+    excluded = _merge_set_aside(
+        reported_excluded, excluded, present=before_all, classified=located
     )
     jsonl_paths = list(jsonl)
     added = [k for k in added if k in pending]
@@ -16805,10 +16883,15 @@ def ingest(
     # files as "seen" (they were never compiled). The stamp only grows when a
     # real compile runs and actually processes every pending file.
     if incremental and stored is not None and new_or_changed == 0:
-        if set_aside != reported:
+        if set_aside != reported or excluded != reported_excluded:
             _write_ingest_manifest(
-                manifest_path, stored, stats=stored_stats, set_aside=set_aside
+                manifest_path,
+                stored,
+                stats=stored_stats,
+                set_aside=set_aside,
+                excluded=excluded,
             )
+            _report_set_aside(set_aside, reported)
         return IngestResult(
             mode=mode,
             new_or_changed=0,
@@ -16912,38 +16995,59 @@ def ingest(
     # on disk -- auto-memory once its compile finished, a store's intake once
     # its dispatch ran. A phase that did not get there reports nothing.
     am_compiled = run_stats.get("auto_memory_compiled")
+    if am_compiled is not None:
+        # A symlinked knowledge root: the phase may have keyed a file by the
+        # resolved path, which is this same stamp key once made relative.
+        real_root = _resolved(knowledge_root)
+        am_compiled = {
+            Path(k).relative_to(real_root).as_posix()
+            if Path(k).is_absolute() and Path(k).is_relative_to(real_root)
+            else k: v
+            for k, v in am_compiled.items()
+        }
     store_settled = set(run_stats.get("store_intake_settled") or ())
+    extra_roots = [_resolved(r) for r in indexed_roots]
     handled: dict[str, str] = {}
-    unclaimed: dict[str, str] = {}
+    aside: dict[str, str] = {}
     for rel, owner in pending.items():
         if rel in processed:
             continue
         if owner == OWNER_AUTO_MEMORY and am_compiled is not None:
-            handled[rel] = am_compiled.get(rel, before_all[rel])
-            if rel not in am_compiled:
-                unclaimed[rel] = NOT_AUTO_MEMORY  # stamped, and said so
+            if rel in am_compiled:
+                handled[rel] = am_compiled[rel]
+            elif never_claimable_auto_memory(located[rel][0], extra_roots):
+                handled[rel] = before_all[rel]  # stamped, and said so
+                aside[rel] = NOT_AUTO_MEMORY
+            else:
+                # Left out by current config or policy: never stamped.
+                aside[rel] = POLICY_EXCLUDED
+                excluded[rel] = f"{after_all.get(rel, before_all[rel])}:{policy}"
         elif owner == OWNER_STORE_INTAKE and rel in store_settled:
             handled[rel] = before_all[rel]
-    _report_set_aside(unclaimed, reported)
-    set_aside = {**set_aside, **unclaimed}
-    still = [o for r, o in pending.items() if r not in processed and r not in handled]
+    # Only a run that got somewhere records, so only it reports.
+    recorded = not dry_run and exit_code in (0, EXIT_GRACEFUL_PARTIAL)
+    if recorded:
+        set_aside = {**set_aside, **aside}
+    else:
+        new_or_changed += sum(1 for r in found_aside if reported.get(r) != found_aside[r])
+        set_aside = {k: v for k, v in reported.items() if k in before_all}
+    # One file, one place: what this run set aside is not also new or changed.
+    new_or_changed -= sum(1 for r in aside if r in added or r in changed) if recorded else 0
+    still = [
+        o for r, o in pending.items() if r not in processed and r not in handled and r not in aside
+    ]
     remaining = len(still)
     if session is None:
         still += [OWNER_ENTITY for p in jsonl_paths if _path_exists(p)]
     waiting = _counts(still)
-    if not dry_run:
-        # A failed run never writes a first stamp just to keep the report map.
-        if handled and exit_code == EXIT_GRACEFUL_PARTIAL:
-            _write_ingest_manifest(
-                manifest_path,
-                {**(stored or {}), **handled},
-                stats=dict(stored_stats),
-                set_aside=set_aside,
-            )
-        elif exit_code != 0 and stored is not None and set_aside != reported:
-            _write_ingest_manifest(
-                manifest_path, stored, stats=stored_stats, set_aside=set_aside
-            )
+    if recorded and exit_code == EXIT_GRACEFUL_PARTIAL:
+        _write_ingest_manifest(
+            manifest_path,
+            {**(stored or {}), **handled},
+            stats=dict(stored_stats),
+            set_aside=set_aside,
+            excluded=excluded,
+        )
     if exit_code == 0 and not dry_run:
         stamp = dict(stored or {})
         stamp_stats = dict(stored_stats)
@@ -16961,9 +17065,19 @@ def ingest(
         # Nothing drained and a stamp already exists → the stamp is unchanged;
         # skip the rewrite. With no stamp at all, write even an empty one so the
         # "a prior successful ingest exists" signal is recorded exactly as before.
-        if processed or handled or stored is None or set_aside != reported:
+        if (
+            processed
+            or handled
+            or stored is None
+            or set_aside != reported
+            or excluded != reported_excluded
+        ):
             _write_ingest_manifest(
-                manifest_path, stamp, stats=stamp_stats, set_aside=set_aside
+                manifest_path,
+                stamp,
+                stats=stamp_stats,
+                set_aside=set_aside,
+                excluded=excluded,
             )
         if remaining:
             log.info(
@@ -16976,6 +17090,8 @@ def ingest(
                 len(run_deferred),
             )
 
+    if recorded:
+        _report_set_aside(set_aside, reported)
     return IngestResult(
         mode=mode,
         new_or_changed=new_or_changed,

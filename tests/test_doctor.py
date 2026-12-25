@@ -227,6 +227,7 @@ def test_healthy_install_exits_zero_and_reports_every_check(
         "witness_hook_errors",
         "index_rebuild",
         "last_compile",
+        "ingest_set_aside",
         "schedule",
         "interval_schedule",
         "service_unit_flags",

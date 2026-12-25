@@ -258,6 +258,10 @@ class PageRecompileRunSummary:
     api_calls: int = 0
     #: Page-body characters planned over.
     input_chars: int = 0
+    #: Issue athenaeum#4159: attempts that failed because a model call never
+    #: answered, and pages whose verify retries reached their cap this run.
+    unreachable: int = 0
+    verify_capped: int = 0
     #: Per-page errors the planner reported, for the log line only.
     errors: list[str] = field(default_factory=list)
 
@@ -285,6 +289,8 @@ class PageRecompileRunSummary:
             "skipped_auto_apply_budget": self.skipped_auto_apply_budget,
             "api_calls": self.api_calls,
             "input_chars": self.input_chars,
+            "unreachable": self.unreachable,
+            "verify_capped": self.verify_capped,
         }
 
     def as_profile_fields(self) -> dict[str, Any]:
@@ -529,6 +535,14 @@ def run_nightly_page_recompile(
             continue
 
         plan = result.plan
+        summary.unreachable += result.unreachable
+        if result.verify_capped:
+            summary.verify_capped += 1
+            log.warning(
+                "page-recompile: %s: verify got no answer repeatedly; its plan is kept "
+                "and retried once per cool-down (athenaeum#4159)",
+                candidate.uid,
+            )
         if plan is None or not plan.valid:
             summary.invalid += 1
             if result.error:

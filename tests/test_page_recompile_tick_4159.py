@@ -82,6 +82,7 @@ def test_an_outage_never_suppresses_a_page(
     wiki: Path, monkeypatch: pytest.MonkeyPatch, system: str  # noqa: F811
 ) -> None:
     monkeypatch.setattr(planning, "with_retry", lambda fn, **_k: fn())
+    monkeypatch.setattr(planning, "TRANSPORT_BACKOFF_SECONDS", 0)
     _seed(wiki)
     client = _Answers(system, None)
     for _ in range(4):
@@ -213,3 +214,85 @@ def test_the_nightly_run_is_never_skipped(
     _ticks(tmp_path, client, monkeypatch, 3, config=config, run_type="librarian")
 
     assert _plan_calls(client, planning.PAGE_RECOMPILE_PLAN_SYSTEM) == 3
+
+
+def test_a_verify_outage_pays_for_the_plan_once(
+    wiki: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    monkeypatch.setattr(planning, "with_retry", lambda fn, **_k: fn())
+    _seed(wiki)
+    client = _Answers(planning.PAGE_RECOMPILE_VERIFY_SYSTEM, None)
+    for _ in range(6):
+        _run(wiki, client=client)
+    assert _plan_calls(client, planning.PAGE_RECOMPILE_PLAN_SYSTEM) == 1
+    assert _plan_calls(client, planning.PAGE_RECOMPILE_VERIFY_SYSTEM) == 1  # backing off
+
+    monkeypatch.setattr(planning, "TRANSPORT_BACKOFF_SECONDS", 0)
+    capped = [_run(wiki, client=client).verify_capped for _ in range(12)]
+    assert _plan_calls(client, planning.PAGE_RECOMPILE_PLAN_SYSTEM) == 1
+    verifies = _plan_calls(client, planning.PAGE_RECOMPILE_VERIFY_SYSTEM)
+    assert verifies == planning.MAX_TRANSPORT_ATTEMPTS
+    assert sum(capped) == 1  # reported once
+
+
+def test_verify_answering_again_completes_the_recorded_plan(
+    wiki: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    monkeypatch.setattr(planning, "with_retry", lambda fn, **_k: fn())
+    monkeypatch.setattr(planning, "TRANSPORT_BACKOFF_SECONDS", 0)
+    _seed(wiki)
+    _run(wiki, client=_Answers(planning.PAGE_RECOMPILE_VERIFY_SYSTEM, None))
+
+    working = _client_for(_BODY)
+    summary = _run(wiki, client=working)
+
+    assert summary.planned == 1
+    assert [c["system"] for c in working.calls] == [planning.PAGE_RECOMPILE_VERIFY_SYSTEM]
+
+
+@pytest.mark.parametrize("why", ["outage", "no-budget"])
+def test_a_pass_that_achieved_nothing_is_not_the_days_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    monkeypatch.setattr(planning, "with_retry", lambda fn, **_k: fn())
+    (tmp_path / "knowledge" / "wiki").mkdir(parents=True)
+    _seed(tmp_path / "knowledge" / "wiki", count=3)
+    config: dict[str, Any] = {"max_pages_per_run": 1}
+    client: _StubClient = _client_for(_BODY)
+    if why == "outage":
+        client = _Answers(planning.PAGE_RECOMPILE_PLAN_SYSTEM, None)
+    else:
+        config["max_input_chars_per_run"] = 1
+
+    entries = _ticks(tmp_path, client, monkeypatch, 3, config=config)
+
+    assert all(e["reason"] != "skipped-interval" for e in entries)
+
+
+def test_a_record_from_before_the_planner_field_still_holds(wiki: Path) -> None:  # noqa: F811
+    from athenaeum.page_recompile_plan import default_page_recompile_ledger_path
+    from tests.test_page_recompile_nightly import _wiki_store
+
+    _seed(wiki)
+    client = _StubClient(plan={"groups": [], "summary": ""})
+    _run(wiki, client=client)
+    ledger = default_page_recompile_ledger_path(_wiki_store(wiki))
+    rows = [json.loads(line) for line in ledger.read_text().splitlines() if line]
+    for row in rows:
+        row.pop("planner", None)
+    ledger.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    before = client.call_count
+
+    assert _run(wiki, client=client).skipped_invalid == 1
+    assert client.call_count == before
+
+
+def test_a_changed_page_alone_is_planned_again(wiki: Path) -> None:  # noqa: F811
+    system = planning.PAGE_RECOMPILE_PLAN_SYSTEM
+    _seed(wiki)
+    client = _Answers(system, "not json")
+    for _ in range(3):
+        _run(wiki, client=client)
+    _write_page(wiki, uid="page0000", name="Acme 0", body=_BODY + "\nOne more line.\n")
+    _run(wiki, client=client)
+    assert _plan_calls(client, system) == planning.MAX_PLAN_ATTEMPTS + 1

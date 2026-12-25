@@ -11,12 +11,19 @@ Read-only: no file is moved, no ledger is written, no model is called.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from athenaeum import storage, stuck_ledger
-from athenaeum.intake import unsupported_format_key
+from athenaeum.intake import (
+    AUTO_MEMORY_FILE_RE,
+    RAW_FILE_RE,
+    auto_memory_type_from_frontmatter,
+    unsupported_format_key,
+)
+from athenaeum.models import parse_frontmatter
 from athenaeum.storage import STORE_RAW_DIRNAME, local
 from athenaeum.store_ids import is_store_id
 
@@ -37,6 +44,8 @@ UNCLAIMED = "unclaimed"
 NOT_AUTO_MEMORY = "not-auto-memory"
 #: Under ``raw/_stores/`` where the store dispatch does not read.
 NOT_STORE_INTAKE = "not-store-intake"
+#: An auto-memory file the current config or policy leaves out. Not stamped.
+POLICY_EXCLUDED = "policy-excluded"
 
 
 def held_raw_refs(
@@ -71,6 +80,53 @@ def held_raw_refs(
         elif never is not None and never.get("hash") == digest:
             held[raw.ref] = HELD_NEVER_INGEST
     return held
+
+
+def never_claimable_auto_memory(path: Path, extra_roots: Collection[Path]) -> bool:
+    """Whether no config or policy could make auto-memory discovery claim *path*.
+
+    True for a file not directly in a scope directory, an entity-named file
+    there, and one with neither a typed name nor a declared type. Anything else
+    was left out by a setting that can change.
+    """
+    for root in extra_roots:
+        if path.is_relative_to(root):
+            if len(path.relative_to(root).parts) != 2:
+                return True
+            break
+    if AUTO_MEMORY_FILE_RE.match(path.name):
+        return False
+    if RAW_FILE_RE.match(path.name):
+        return True
+    try:
+        data = storage.read_file(path)
+    except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+        raise
+    except OSError:
+        return False
+    if data is None:
+        return False
+    meta, _body = parse_frontmatter(data.decode("utf-8", errors="replace"))
+    return auto_memory_type_from_frontmatter(meta) is None
+
+
+def read_set_aside(cache_dir: Path) -> dict[str, str]:
+    """``rel -> reason`` for the files the ingest stamp reports as set aside."""
+    try:
+        found = local.state("ingest_manifest", cache_dir=cache_dir).get()
+    except (OSError, ValueError, KeyError, local.LocalRefusal):
+        return {}
+    value = None if found is None else found.value
+    rows = value.get("set_aside") if isinstance(value, dict) else None
+    return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
+
+
+def set_aside_summary(cache_dir: Path) -> tuple[dict[str, int], str]:
+    """``({reason: count}, where the names are)`` for the ingest stamp's set-aside
+    files; the counts are empty when there are none."""
+    counts = Counter(read_set_aside(cache_dir).values())
+    where = f"{cache_dir / 'ingest-manifest.json'} under set_aside"
+    return dict(sorted(counts.items())), where
 
 
 def classify_waiting(

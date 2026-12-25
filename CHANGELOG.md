@@ -213,9 +213,13 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   does not hold. The summary ends with a `Timing:` line, and without `--quiet` a
   progress line is printed to stderr at least once a minute (athenaeum#4184).
 - `athenaeum ingest` no longer counts a raw file that no phase will compile
-  as waiting: a file with no source directory, nested too deep, compiled-exempt,
-  of an unsupported format, or held as stuck or never-ingest. Each is logged
-  once with its reason and counted under `set_aside` in the summary. A held
+  as waiting. The summary counts it under `set_aside` by reason
+  (`no-source-directory`, `nested-too-deep`, `compiled-exempt`,
+  `unsupported-format`, `unclaimed`, `stuck`, `never-ingest`,
+  `not-auto-memory`, `not-store-intake`, `policy-excluded`) and the log names it
+  once; `athenaeum status` and `athenaeum doctor` show the counts. A
+  `policy-excluded` file (left out by ephemeral scopes, never-ingest classes or
+  the relevance policy) is counted again when one of those changes. A held
   file also leaves the backlog triggers. Auto-memory and store intake are
   recorded as handled once their phase has run, and what is still waiting is
   counted by owner under `waiting`. A waiting `*.jsonl` record now counts, so
@@ -223,7 +227,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Page recompile no longer asks a model about the same unchanged page run
   after run when the answer is unusable: after two such answers the page is
   skipped until its content or the planner changes. A provider outage does
-  not count (athenaeum#4159).
+  not count; when only the verify call got no answer, the recorded plan is
+  reused and verify is retried with a growing wait (athenaeum#4159).
 - `storage.facade_for` no longer raises `TypeError` for a configuration whose mapping keys mix types (YAML reads keys such as `yes` or `1` as non-strings); its retained-store fingerprint now keeps such keys apart from their string spellings (athenaeum#3919).
 - A field correction addressed to a folded page is applied to the surviving page of the same
   type instead of the dead one. One addressed to a superseded or retired page, or whose fold
