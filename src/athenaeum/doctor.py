@@ -2423,6 +2423,14 @@ def check_access_log(cache_dir: Path) -> CheckResult:
                 else "a re-seal cannot repair it; `athenaeum access log verify` names the line"
             ),
         )
+    if status.head_note_lost:
+        return CheckResult(
+            "access_log",
+            "fail",
+            f"the access decision log is broken: {status.problem}. An athenaeum process "
+            "from a release without log archiving is still writing; restart it",
+            fix="restart that process, then run `athenaeum access log reseal --apply`",
+        )
     if status.state == "broken":
         return CheckResult(
             "access_log",

@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: Apache-2.0
+"""A head record rewritten by an older release can be put right (athenaeum#4253)."""
+
+from __future__ import annotations
+
+import gzip
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import claude_code_lifecycle
+from athenaeum.access import audit as audit_mod
+from athenaeum.access import log_status, reseal_chain, verify_chain
+from athenaeum.cli import main
+from athenaeum.doctor import check_access_log
+from athenaeum.storage import ledger_bounds, local
+from tests.test_access_ledger_bounds_4171 import _rotating, _row, _segmented
+
+NOTE = "lost its archive note"
+
+
+@pytest.fixture
+def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "cache"
+    path.mkdir()
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(path))
+    _rotating(monkeypatch)
+    return path
+
+
+def _head() -> local.State:
+    return local.state("access_decision_head", key="main")
+
+
+def _old_append(cache: Path) -> None:
+    """An append as a release without log archiving made it: no ``start`` saved."""
+    _row(cache)
+    value = dict(_head().get().value)
+    value.pop("start", None)
+    _head().put(value, expect=local.ANY)
+
+
+def _archived(cache: Path, mode: str = "archive") -> ledger_bounds.Bounds:
+    bounds = ledger_bounds.Bounds(max_bytes=5000, max_age_days=0, at_limit=mode)
+    _segmented(cache, 30, bounds)
+    assert verify_chain(cache_dir=cache).start_seq > 0
+    return bounds
+
+
+def _log_cli(cache: Path, *args: str) -> int:
+    return main(["access", "log", *args, "--cache-dir", str(cache)])
+
+
+@pytest.mark.parametrize("mode", ["archive", "drop"])
+@pytest.mark.parametrize("appends", [["old"], ["old"] * 3, ["old", "new", "old", "new"]])
+def test_the_note_is_named_and_restored(
+    cache: Path, capsys: pytest.CaptureFixture[str], mode: str, appends: list[str]
+) -> None:
+    _archived(cache, mode)
+    removed = verify_chain(cache_dir=cache).start_seq
+    for kind in appends:
+        _old_append(cache) if kind == "old" else _row(cache)
+    result = verify_chain(cache_dir=cache)
+    assert (result.ok, result.head_note_lost) == (False, True) and NOTE in str(result.problem)
+    status = log_status(cache_dir=cache)
+    assert (status.state, status.refuses, status.head_note_lost) == ("broken", False, True)
+    checked = check_access_log(cache)
+    assert checked.status == "fail" and "still writing; restart it" in checked.detail
+    assert _log_cli(cache, "verify") == 4
+    assert "damaged" in claude_code_lifecycle.access_log_warning()
+    before = (cache / "access-decisions" / "main.jsonl").read_bytes()
+    capsys.readouterr()
+    assert _log_cli(cache, "reseal") == 0
+    assert "would restore" in capsys.readouterr().out
+    assert (cache / "access-decisions" / "main.jsonl").read_bytes() == before
+    assert _log_cli(cache, "reseal", "--apply") == 0
+    assert _head().get().value["start"][0] == removed
+    assert verify_chain(cache_dir=cache).ok and log_status(cache_dir=cache).state == "sealed"
+    last = json.loads((cache / "access-decisions" / "main.jsonl").read_text().splitlines()[-1])
+    assert (last["resource"], last["reason_ref"]) == (
+        "access-log:repair",
+        f"repair/start:{removed}",
+    )
+
+
+def test_archiving_goes_on_after_the_restore(cache: Path) -> None:
+    bounds = _archived(cache)
+    _old_append(cache)
+    held = verify_chain(cache_dir=cache).start_seq
+    _segmented(cache, 30, bounds)  # nothing more leaves while the note is missing
+    assert audit_mod.Segments(cache, "main").manifest()["start"][0] == held
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    _segmented(cache, 30, bounds)
+    after = verify_chain(cache_dir=cache)
+    assert after.ok and after.start_seq > held
+
+
+def _changed_archive(cache: Path) -> None:
+    packed = sorted((cache / "access-decision-archive").glob("*.gz"))[-1]
+    packed.write_bytes(gzip.compress(gzip.decompress(packed.read_bytes()) + b"x\n"))
+
+
+def _missing_archive(cache: Path) -> None:
+    sorted((cache / "access-decision-archive").glob("*.gz"))[-1].unlink()
+
+
+def _manifest_moved(cache: Path) -> None:
+    log = audit_mod.Segments(cache, "main")
+    manifest: dict[str, Any] = log.manifest()
+    manifest["start"] = [manifest["start"][0] + 1, manifest["start"][1]]
+    log._state().put(manifest, expect=local.ANY)
+
+
+def _first_row_gone(cache: Path) -> None:
+    log = audit_mod.Segments(cache, "main")
+    path = log.closed()[0][1].path if log.closed() else log.active().path
+    path.write_bytes(path.read_bytes().split(b"\n", 1)[1])
+
+
+@pytest.mark.parametrize(
+    "harm", [_changed_archive, _missing_archive, _manifest_moved, _first_row_gone]
+)
+def test_any_disagreement_stays_broken(cache: Path, harm: Any) -> None:
+    _archived(cache)
+    _old_append(cache)
+    harm(cache)
+    result = verify_chain(cache_dir=cache)
+    assert (result.ok, result.head_note_lost) == (False, False)
+    assert reseal_chain(cache_dir=cache, apply=True).head_start == 0
+    assert "start" not in _head().get().value

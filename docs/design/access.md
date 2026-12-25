@@ -751,6 +751,17 @@ record; `verify` walks the whole chain.
 
 There is no automatic re-seal: moving the head record is an explicit act.
 
+### A head record that lost its archive note
+
+A release without log archiving saves the head record without `start`, so a
+process of one that is still running drops it with its next append, and a later
+append does not put it back. When the manifest, the newest archive, the first
+retained row and the row recording the removal all agree, `verify` says so and
+exits 4, `status`, `doctor` and the session-start notice say the log is damaged,
+and `reseal --apply` restores `start` and appends a row recording it. Restart the
+older process first. If any of them disagrees, the chain is broken as for any
+removal. A dropped segment has no archive file, so there the other three decide.
+
 ### A torn line
 
 A write cut off part way leaves a line that is not a row. Recording goes on: the

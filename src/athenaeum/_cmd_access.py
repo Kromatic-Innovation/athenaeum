@@ -72,6 +72,8 @@ def _root_arg(parser: argparse.ArgumentParser) -> None:
 
 #: ``verify``: the chain is intact but has rows the head record does not cover.
 EXIT_UNSEALED = 3
+#: ``verify``: nothing is wrong but a head record that lost its archive note.
+EXIT_HEAD_NOTE_LOST = 4
 
 
 def _verify_archived(args: argparse.Namespace) -> int:
@@ -152,7 +154,7 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
             f"chain {result.chain}: BROKEN at seq {result.bad_seq}: {result.problem}",
             file=sys.stderr,
         )
-        return 1
+        return EXIT_HEAD_NOTE_LOST if result.head_note_lost else 1
     from athenaeum.access import archive_status
 
     for status in archive_status(args.chain, cache_dir=args.cache_dir, bounds=_ledger_bounds(args)):
@@ -249,8 +251,16 @@ def cmd_access_log_reseal(args: argparse.Namespace) -> int:
             )
         if not result.applied:
             print("Re-run with --apply to repair it.")
+    if result.head_start:
+        verb = "restored" if result.applied else "would restore"
+        print(
+            f"chain {result.chain}: the head record lost its archive note, written by an "
+            f"older version; {verb} it (rows through seq {result.head_start} were archived)"
+        )
+        if not result.applied:
+            print("Restart the older process first, then re-run with --apply.")
     if not result.rows:
-        if result.torn or result.applied:
+        if result.torn or result.applied or result.head_start:
             return 0
         print(f"chain {result.chain}: sealed, nothing to re-seal")
         return 0
