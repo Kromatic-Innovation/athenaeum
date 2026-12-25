@@ -87,7 +87,7 @@ from tests.evals.person_hint import (
     score_case,
     snapshot_wiki,
 )
-from tests.store_support import wiki_index
+from tests.store_support import wiki_index, wiki_store
 
 pytestmark = pytest.mark.eval
 
@@ -265,7 +265,7 @@ def test_person_hint_case(
     result = process_one(
         raw,
         wiki_index(wiki, reader=content_reader),
-        wiki,
+        wiki_store(wiki),
         classify_client,
         valid_types=VALID_TYPES,
         valid_tags=VALID_TAGS,
