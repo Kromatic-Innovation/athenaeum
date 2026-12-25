@@ -1741,5 +1741,5 @@ def test_finalize_names_each_of_its_steps(
 
     _compile(root)
 
-    for name in ("push", "page-size-scan", "merge-revalidation", "backlog-advisory"):
+    for name in ("anchor-and-push", "page-size-scan", "merge-revalidation", "backlog-advisory"):
         assert f"step finalize/{name} done: wall=" in caplog.text

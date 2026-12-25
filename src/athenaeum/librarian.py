@@ -15543,7 +15543,6 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     # push so this run's own records are what gets pushed.
     _maybe_run_nightly_anchor(ctx)
 
-    step = _log_step_done("finalize/witness-anchor", step)
     _maybe_push_after_run(
         _knowledge_store(ctx),
         config=ctx.config,
@@ -15553,7 +15552,7 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         surface_sync=ctx.surface_sync,
     )
 
-    step = _log_step_done("finalize/push", step)
+    step = _log_step_done("finalize/anchor-and-push", step)
     # Issue athenaeum#2160: the witness-attestation readout. AFTER the
     # anchoring pass whose coverage it reports, so its numbers describe the
     # state this run leaves behind -- and after the push rather than between
