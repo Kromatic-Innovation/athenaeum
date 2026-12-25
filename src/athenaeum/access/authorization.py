@@ -107,11 +107,11 @@ from athenaeum.storage import (
     flush_counts,
     is_own_read,
     local,
+    note_unlogged_refusal,
     using_authorizer,
     using_stamper,
 )
 from athenaeum.storage import AuthzDecision as Decision
-from athenaeum.storage.authz import note_unlogged_refusal
 
 _LOGGER = logging.getLogger(__name__)
 

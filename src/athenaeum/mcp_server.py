@@ -4563,11 +4563,10 @@ def create_server(
         """
         from fastmcp.exceptions import ToolError
 
-        from athenaeum.storage.authz import noting_unlogged_refusals
 
         @functools.wraps(fn)
         def _checked(*args: Any, **kwargs: Any) -> Any:
-            with noting_unlogged_refusals() as refused:
+            with storage.noting_unlogged_refusals() as refused:
                 result = fn(*args, **kwargs)
             if refused:
                 raise ToolError(
