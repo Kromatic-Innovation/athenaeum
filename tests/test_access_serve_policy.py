@@ -1127,3 +1127,25 @@ def test_which_principal_an_operator_spelling_names(
     principal: str | None, operator: str, same: bool
 ) -> None:
     assert access.names_operator(principal, operator) is same
+
+
+def test_the_recipe_refuses_the_two_queue_tools_that_write_into_the_wiki(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    world = RecipeWorld(tmp_path, issuer)
+    assert {"raise_decision", "set_capture_rule"} <= set(world.call(ALLOWED_SUBJECT))
+    error, text = world.call(
+        ALLOWED_SUBJECT, "raise_decision", question="Blue?", context="lab", entity="Lab"
+    )
+    assert error and "not-permitted" in text
+
+
+def test_serve_help_says_which_right_the_queue_tools_need(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from athenaeum.cli import main
+
+    with pytest.raises(SystemExit):
+        main(["serve", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "raise_decision and set_capture_rule write into the wiki and need compile" in text

@@ -110,6 +110,11 @@ note does; `explicit_request`, which exempts a note from your `never` capture
 rules, is ignored. Both need `compile`. This recipe does not give the remote
 sign-in `compile`, on purpose: `compile` lets a caller change pages.
 
+For the same reason `raise_decision` and `set_capture_rule` are refused to the
+remote sign-in under this recipe, although `serve --profile remote` registers
+them. Both write into the wiki (a new pending question, a rule proposal), and
+that needs `compile`; `propose` alone is not enough.
+
 ### If you want the remote sign-in to be you
 
 Set `operator:` in the policy to the registry id, written either way:
