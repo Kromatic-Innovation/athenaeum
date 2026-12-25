@@ -17499,7 +17499,7 @@ def ingest(
             reader=content_reader_for(knowledge_root, config),
         )[0]
     )
-    if nothing_new and not poll_only:
+    if stored is not None and nothing_new and not poll_only:
         if set_aside != reported or excluded != reported_excluded:
             _write_ingest_manifest(
                 manifest_path,
