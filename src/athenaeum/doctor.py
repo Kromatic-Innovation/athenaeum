@@ -1281,6 +1281,32 @@ def check_index_rebuild(cache_dir: Path) -> CheckResult:
 # ---------------------------------------------------------------------------
 
 
+def check_vector_health(cache_dir: Path) -> CheckResult:
+    """WARN while a vector refresh or query failure stands: recall keeps
+    answering, from an index that is behind or from keyword matches only."""
+    from athenaeum.hook_status import unresolved_vector_failures
+
+    failures = unresolved_vector_failures(cache_dir)
+    if not failures:
+        return CheckResult(
+            name="vector_health", status="ok", detail="no unresolved vector failure"
+        )
+    return CheckResult(
+        name="vector_health",
+        status="warn",
+        detail="; ".join(
+            (
+                f"the build record could not be written at {f.get('ts')} "
+                f"({f.get('detail')}); the index itself is current"
+                if "indexed_at" in f
+                else f"{f.get('event')} at {f.get('ts')} ({f.get('detail')})"
+            )
+            for f in failures
+        ),
+        fix="run `athenaeum reindex --path <knowledge-root>`",
+    )
+
+
 def check_last_compile(cache_dir: Path) -> CheckResult:
     """The most recent librarian compile run's timestamp, if any (issue
     athenaeum#2298 AC1). Always ``"ok"`` -- "never compiled yet" is a normal
@@ -2471,6 +2497,7 @@ def run_checks(
         check_witness_package(config, resolved_cache_dir),
         check_witness_hook_errors(config, resolved_cache_dir),
         check_index_rebuild(resolved_cache_dir),
+        check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),

@@ -81,7 +81,10 @@ from athenaeum.config import (
     resolve_unmarked_sentence_max_ratio,
 )
 from athenaeum.footnote_markers import unmarked_sentence_ratio
-from athenaeum.hook_status import read_latest_degradation
+from athenaeum.hook_status import (
+    read_latest_degradation,
+    unresolved_vector_failures,
+)
 from athenaeum.intake import discover_raw_files
 from athenaeum.models import parse_frontmatter
 from athenaeum.page_recompile import (
@@ -1010,7 +1013,10 @@ def status(store: storage.StorageFacade) -> StatusInfo:
     # break status.
     hook_degradation: dict[str, object] | None = None
     try:
-        hook_degradation = read_latest_degradation(resolve_cache_dir())
+        # An unresolved vector failure outranks whatever a hook recorded last.
+        cache = resolve_cache_dir()
+        failures = unresolved_vector_failures(cache)
+        hook_degradation = failures[0] if failures else read_latest_degradation(cache)
     except Exception as exc:  # noqa: BLE001 — must never break status
         log.debug(
             "status: hook-degradation read skipped (%s): %s", type(exc).__name__, exc
