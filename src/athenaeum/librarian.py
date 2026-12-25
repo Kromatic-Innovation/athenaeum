@@ -10718,7 +10718,8 @@ def _run_correction_phase(ctx: RunContext) -> None:
             )
 
         _idx_wiki = _wiki_res(ctx)
-        index = load_entity_index(
+        index = functools.partial(
+            load_entity_index,
             _idx_wiki.store,
             reader=ctx.content_reader(),
             location=_idx_wiki.location,

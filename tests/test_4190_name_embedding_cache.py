@@ -34,6 +34,7 @@ from athenaeum.entity_resolution import (
     _near_threshold,
     resolve_same_subject,
 )
+from athenaeum.corrections import run_correction_phase
 from athenaeum.librarian import (
     EXIT_GRACEFUL_PARTIAL,
     EXIT_LIBRARIAN_REFUSAL,
@@ -1419,3 +1420,25 @@ def test_changed_content_starts_a_new_wait(tmp_path: Path) -> None:
     assert _model_waits(ledger, changed) == 0
     _record_model_wait(ledger, changed)
     assert _model_waits(ledger, changed) == 1
+
+
+def test_no_pending_correction_means_no_entity_index(tmp_path: Path) -> None:
+    (tmp_path / "wiki").mkdir()
+    (tmp_path / "raw").mkdir()
+
+    def load() -> Any:
+        pytest.fail("the index was loaded with nothing to correct")
+
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+        summary = run_correction_phase(
+            raw_store=store,
+            wiki_store=store,
+            knowledge_store=store,
+            index=load,
+            config=None,
+            escalate_one=lambda result, outcome: True,
+            cache_dir=tmp_path / "cache",
+        )
+
+    assert summary["batches_processed"] == 0
