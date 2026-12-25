@@ -235,6 +235,35 @@ One of three shapes:
 The handle shape exists because external systems key on their own identifiers — an email
 address, a profile URL, a channel id — not on athenaeum uids.
 
+#### Folded, superseded and retired pages (issue athenaeum#4196)
+
+Nothing is ever written to a page that is folded (`status: folded` or `folded_into`),
+superseded (`superseded_by`) or retired (`status: retired`). This holds for every target
+shape, and for automatic and operator-ratified corrections alike, because it is applied
+in the shared resolver (`corrections.resolve_target`).
+
+**Only a fold is followed.** A fold says one page is the other. Supersession retires one
+claim and marks the whole page, and nothing says the winner is the same entity, so a
+correction to a superseded page is held. So is one to a retired page, even one that also
+carries `folded_into`.
+
+- A folded page's `folded_into` is followed, through a chain if need be, to a live entity
+  page of the same type. The correction is applied there and the result's reason names
+  both pages.
+- Otherwise the correction is held (`raised-tier`, or `held` for a ratified one) with a
+  reason naming the pages: a superseded or retired page, a missing page, a cycle, a
+  pointer that names more than one page, or a survivor of another type (for every target
+  shape, including `uid`).
+- A pointer is read as a uid, or as the comparator id of one filename (the slug of its
+  stem, as the fold applier looks pages up) when that file is `<uid>-` prefixed. Failing
+  both, every page with that id, `<uid>-<slug>` filename or name counts, dead or alive,
+  and two of them are held.
+- A source handle carried by a folded page and its survivor resolves to the survivor.
+- A withheld value moves to the survivor only along such a fold, and the vault entry then
+  records `redirected_from` (uid and page). Otherwise it stays under the uid named.
+- The athenaeum#1949 correspondent guard follows a fold, and still names a superseded or
+  retired page.
+
 #### The `email` handle resolves through `pii.py` (issue athenaeum#884)
 
 `email` is deliberately **not** a `SOURCE_HANDLE_KEYS` member and must never become one.

@@ -135,9 +135,13 @@ from athenaeum.models import (
     WikiEntity,
     coerce_bucket,
     generate_uid,
+    is_retired,
+    is_tombstone,
     parse_frontmatter,
+    parse_superseded_by,
     render_frontmatter,
     slugify,
+    tombstone_target,
     validity_bound_str,
 )
 from athenaeum.precedence import source_rank
@@ -612,7 +616,6 @@ def _is_email_handle_target(target: Any) -> bool:
 
 def _resolve_email_handle(
     value: str,
-    declared_type: str | None,
     *,
     index: EntityIndex,
     store: StorageFacade | None,
@@ -677,14 +680,6 @@ def _resolve_email_handle(
         return EmailHandleResolution(
             kind="unresolvable", reason="email-handle-orphan-uid"
         )
-
-    if declared_type:
-        guarded = _cross_type_guard(path, declared_type)
-        if guarded is None:
-            return EmailHandleResolution(
-                kind="unresolvable", reason="email-handle-cross-type"
-            )
-        path = guarded
 
     return EmailHandleResolution(kind="resolved", path=path)
 
@@ -776,6 +771,10 @@ def resolve_target(
 ) -> Path | None:
     """Resolve a §3.3 target shape to an existing entity-format page path.
 
+    A page that is folded, retired or superseded is never returned
+    (athenaeum#4196). A folded page is followed to the surviving page of the
+    same type; anything else is ``None``.
+
     Returns ``None`` for anything that does not resolve UNAMBIGUOUSLY to
     exactly one existing entity-format page — a target resolving to zero or
     several entities is deliberately not a failure at this layer; the
@@ -802,17 +801,172 @@ def resolve_target(
             can never be uid/name-addressed). Optional and defaulting to
             ``None`` so every existing caller is untouched.
     """
-    if not isinstance(target, dict) or not target:
+    return _resolve_live_page(
+        target,
+        index=index,
+        registry_entities=registry_entities,
+        store=store,
+        config=config,
+        excluded_index=excluded_index,
+        dry_run_pages=dry_run_pages,
+    ).path
+
+
+@dataclass(frozen=True)
+class _LivePage:
+    """Where a target lands once folds are followed.
+
+    ``path`` is ``None`` when nothing may be written; ``reason`` then says why
+    where there is more to say than "no match". ``followed`` names both pages
+    when ``path`` is not the page the target named. ``named`` is that dead page,
+    set whether or not it could be followed.
+    """
+
+    path: Path | None = None
+    reason: str | None = None
+    followed: str | None = None
+    named: Path | None = None
+
+
+def _page_meta(path: Path, dry_run_pages: DryRunPageOverlay | None) -> dict[str, Any] | None:
+    """The frontmatter of *path*, from the dry-run overlay first; ``None`` if unreadable."""
+    if dry_run_pages is not None and path in dry_run_pages:
+        return dry_run_pages[path][0]
+    try:
+        meta, _ = parse_frontmatter(_read_text(path))
+    except _READ_ERRORS:
         return None
+    return meta
+
+
+def _dead_meta(meta: dict[str, Any]) -> tuple[str, str] | None:
+    """``(state, pointer)`` of a page nothing may be written to, else ``None``.
+
+    Read from the page itself: the index does not keep status or pointers.
+    """
+    if is_tombstone(meta):
+        if is_retired(meta):
+            return "retired", ""
+        return "folded", tombstone_target(meta) or ""
+    superseded_by = parse_superseded_by(meta)
+    if superseded_by:
+        return "superseded", superseded_by
+    return None
+
+
+def _pointer_pages(pointer: str, *, index: EntityIndex, origin: Path) -> list[Path]:
+    """The pages a ``folded_into`` value on *origin* can mean, live or dead.
+
+    One result resolves; several are ambiguous. A uid, or the only page with
+    the comparator id of *pointer* (the slug of its filename, as the fold
+    applier looks pages up) under its own ``<uid>-`` filename, is taken alone.
+    Otherwise every page matching by id, ``<uid>-<slug>`` or name counts.
+    """
+    by_uid = index.get_by_uid(pointer)
+    if by_uid is not None and by_uid != origin:
+        return [by_uid]
+    slug = slugify(pointer)
+    if not slug:
+        return []
+    indexed = {path: (uid, name) for uid, name, path in index.uid_pages()}
+    wiki = index.wiki_directory()
+    # Files with no uid are not indexed, but they claim an id too.
+    paths = set(indexed)
+    paths.update(wiki / m.key.name for m in storage.dir_view(wiki).pages.list(hidden=True))
+    paths.discard(origin)
+    claimants = [path for path in paths if slugify(path.stem) == slug]
+    if len(claimants) == 1:
+        only = claimants[0]
+        if only in indexed and only.stem.startswith(f"{indexed[only][0]}-"):
+            return claimants
+    named = {
+        path
+        for path, (uid, name) in indexed.items()
+        if path != origin and (path.stem == f"{uid}-{slug}" or slugify(name) == slug)
+    }
+    return sorted(named.union(claimants))
+
+
+def _follow_dead_page(
+    start: Path, *, index: EntityIndex, dry_run_pages: DryRunPageOverlay | None
+) -> _LivePage:
+    """*start*, or the live page its folds lead to (athenaeum#4196).
+
+    Only a fold is followed: it says one page is the other. Supersession retires
+    a claim and does not say the winner is the same entity.
+    """
+    meta = _page_meta(start, dry_run_pages)
+    dead = None if meta is None else _dead_meta(meta)
+    if meta is None or dead is None:
+        return _LivePage(path=start)
+    start_type = str(meta.get("type", "") or "").strip()
+    head = f"target page {start.name} is {dead[0]}"
+    chain = [start]
+
+    def held(why: str) -> _LivePage:
+        return _LivePage(reason=f"{head}; {why}; nothing was written", named=start)
+
+    while dead is not None:
+        page, (state, pointer) = chain[-1], dead
+        if state == "retired":
+            return held(f"{page.name} is retired")
+        if not pointer:
+            return held(f"{page.name} is folded with no pointer, so the chain ends nowhere")
+        found = _pointer_pages(pointer, index=index, origin=page)
+        names = ", ".join(p.name for p in found)
+        if state == "superseded":
+            return held(
+                f"{page.name} is superseded by {pointer!r} ({names or 'no such page'}), "
+                "and a superseded page is not followed"
+            )
+        if not found:
+            return held(
+                f"{page.name} points to {pointer!r}, which names no other page, "
+                "so the chain ends nowhere"
+            )
+        if len(found) > 1:
+            return held(f"{pointer!r} on {page.name} names more than one page ({names})")
+        if found[0] in chain:
+            return held(
+                f"its pointers form a cycle (pages: {', '.join(p.name for p in chain)})"
+            )
+        chain.append(found[0])
+        meta = _page_meta(found[0], dry_run_pages)
+        dead = None if meta is None else _dead_meta(meta)
+
+    end = chain[-1]
+    if not _page_exists(end, dry_run_pages) or not index.has_entity_format(end):
+        return held(f"{end.name} is not an entity page")
+    end_type = str((meta or {}).get("type", "") or "").strip()
+    if start_type and end_type and start_type != end_type:
+        return held(f"{end.name} is of type {end_type!r}, not {start_type!r}")
+    return _LivePage(
+        path=end, followed=f"{head}; followed to surviving page {end.name}", named=start
+    )
+
+
+def _resolve_live_page(
+    target: Any,
+    *,
+    index: EntityIndex,
+    registry_entities: dict[str, Any],
+    store: StorageFacade | None = None,
+    config: dict[str, Any] | None = None,
+    excluded_index: Any | None = None,
+    dry_run_pages: DryRunPageOverlay | None = None,
+) -> _LivePage:
+    """The body of :func:`resolve_target`, keeping why and what was followed."""
+    if not isinstance(target, dict) or not target:
+        return _LivePage()
 
     uid = target.get("uid")
     if uid is not None:
         if not isinstance(uid, str) or not uid.strip():
-            return None
+            return _LivePage()
         path = index.get_by_uid(uid.strip())
         if path is not None and _exists(path) and index.has_entity_format(path):
-            return path
-        return None
+            return _follow_dead_page(path, index=index, dry_run_pages=dry_run_pages)
+        return _LivePage()
 
     etype = target.get("type")
     name = target.get("name")
@@ -825,18 +979,18 @@ def resolve_target(
             or not isinstance(name, str)
             or not name.strip()
         ):
-            return None
+            return _LivePage()
         resolved = index.lookup(name.strip())
         if resolved is None:
-            return None
+            return _LivePage()
         path = resolved.path
         if not _exists(path) or not index.has_entity_format(path):
-            return None
-        return _cross_type_guard(path, etype.strip())
+            return _LivePage()
+        return _follow_typed(path, etype.strip(), index=index, dry_run_pages=dry_run_pages)
 
     if isinstance(handle, dict) and handle:
         if len(handle) != 1:
-            return None  # ambiguous handle shape
+            return _LivePage()  # ambiguous handle shape
         (key, value), = handle.items()
         if key == EMAIL_HANDLE_KEY:
             # Issue athenaeum#884: an email handle resolves through the PII
@@ -844,39 +998,115 @@ def resolve_target(
             # why it cannot be a registry handle key. Checked BEFORE the
             # SOURCE_HANDLE_KEYS allowlist below, which it is deliberately
             # not a member of.
-            if not isinstance(value, str) or not value.strip():
-                return None
-            etype_str = etype.strip() if isinstance(etype, str) and etype.strip() else None
-            return _resolve_email_handle(
+            # A blank address is looked up as "", for the reason it gives.
+            if not isinstance(value, str):
+                value = ""
+            found = _resolve_email_handle(
                 value.strip(),
-                etype_str,
                 index=index,
                 store=store,
                 config=config,
                 excluded_index=excluded_index,
-            ).path
-        uid_of_handle = _source_handle_uid(registry_entities, key, value)
-        if uid_of_handle is None:
-            return None  # not a handle key, or zero or ambiguous — §3.3, raise a tier
-        path = index.get_by_uid(uid_of_handle)
-        if (
-            path is None
-            or not _page_exists(path, dry_run_pages)
-            or not index.has_entity_format(path)
-        ):
-            return None
-        if isinstance(etype, str) and etype.strip():
-            return _cross_type_guard(path, etype.strip(), dry_run_pages=dry_run_pages)
-        return path
+            )
+            if found.path is None:
+                return _LivePage(reason=found.reason)
+            landed = _follow_dead_page(found.path, index=index, dry_run_pages=dry_run_pages)
+            declared = etype.strip() if isinstance(etype, str) and etype.strip() else None
+            if landed.path is not None and declared:
+                if _cross_type_guard(landed.path, declared) is None:
+                    return _LivePage(reason="email-handle-cross-type", named=landed.named)
+            return landed
+        if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
+            return _LivePage()
+        matches = _handle_matches(registry_entities, key, value)
+        landed_all: list[_LivePage] = []
+        for match in matches:
+            path = index.get_by_uid(match)
+            if (
+                path is None
+                or not _page_exists(path, dry_run_pages)
+                or not index.has_entity_format(path)
+            ):
+                return _LivePage()
+            landed_all.append(
+                _follow_dead_page(path, index=index, dry_run_pages=dry_run_pages)
+            )
+        if not landed_all:
+            return _LivePage()
+        # Several uids carry the handle only unambiguously when they are one
+        # page and the pages folded into it (athenaeum#4196).
+        if len(landed_all) > 1:
+            ends = {found.path for found in landed_all}
+            if ends == {None}:
+                return landed_all[0]
+            if len(ends) != 1 or None in ends:
+                return _LivePage()
+        landed = next((f for f in landed_all if f.followed), landed_all[0])
+        if landed.path is not None and isinstance(etype, str) and etype.strip():
+            guarded = _cross_type_guard(landed.path, etype.strip(), dry_run_pages=dry_run_pages)
+            if guarded is None:
+                return _wrong_type(landed, etype.strip())
+        return landed
 
-    return None
+    return _LivePage()
+
+
+def _wrong_type(landed: _LivePage, declared_type: str) -> _LivePage:
+    """The held outcome for *landed*, whose page is not of *declared_type*."""
+    if landed.followed is None:
+        return _LivePage()
+    return _LivePage(
+        reason=f"{landed.followed}, which is not of type {declared_type!r}; nothing was written",
+        named=landed.named,
+    )
+
+
+def _follow_typed(
+    path: Path,
+    declared_type: str,
+    *,
+    index: EntityIndex,
+    dry_run_pages: DryRunPageOverlay | None,
+) -> _LivePage:
+    """Follow *path*, then apply the cross-type guard to where it landed."""
+    landed = _follow_dead_page(path, index=index, dry_run_pages=dry_run_pages)
+    if landed.path is not None and _cross_type_guard(landed.path, declared_type) is None:
+        return _wrong_type(landed, declared_type)
+    return landed
+
+
+def resolve_contact_page(
+    target: dict[str, Any],
+    *,
+    index: EntityIndex,
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    excluded_index: Any | None = None,
+) -> Path | None:
+    """The page an address belongs to, for a guard that writes nothing to it.
+
+    Unlike :func:`resolve_target`, a superseded or retired page is still
+    returned: the guard must go on naming it. A folded page is followed.
+    """
+    found = _resolve_live_page(
+        target,
+        index=index,
+        registry_entities={},
+        store=store,
+        config=config,
+        excluded_index=excluded_index,
+    )
+    if found.path is not None or found.named is None:
+        return found.path
+    declared = str(target.get("type", "") or "")
+    return _cross_type_guard(found.named, declared) if declared else found.named
 
 
 def target_needs_index(target: Any, registry_entities: dict[str, Any]) -> bool:
     """Whether resolving *target* can depend on the entity index (athenaeum#4184).
 
-    ``False`` for a handle target that ``registry.json`` alone rules out (not
-    exactly one match, or a handle shape :func:`resolve_target` refuses):
+    ``False`` for a handle target that ``registry.json`` alone rules out (no
+    match, or a handle shape :func:`resolve_target` refuses):
     :func:`resolve_target_for_apply` then answers the same for any index, so an
     empty one will do.
     """
@@ -890,22 +1120,9 @@ def target_needs_index(target: Any, registry_entities: dict[str, Any]) -> bool:
     (key, value), = handle.items()
     if key == EMAIL_HANDLE_KEY:
         return True  # joins through the contacts surface to a uid
-    return _source_handle_uid(registry_entities, key, value) is not None
-
-
-def _source_handle_uid(
-    registry_entities: dict[str, Any], key: str, value: Any
-) -> str | None:
-    """The one registry uid a source-handle target names, else ``None``.
-
-    *value* is matched as written. :func:`resolve_target` and
-    :func:`target_needs_index` both ask here, so the second cannot rule out a
-    target the first would resolve (athenaeum#4184).
-    """
     if key not in SOURCE_HANDLE_KEYS or not isinstance(value, str) or not value.strip():
-        return None
-    matches = _handle_matches(registry_entities, key, value)
-    return matches[0] if len(matches) == 1 else None
+        return False
+    return bool(_handle_matches(registry_entities, key, value))
 
 
 def _handle_matches(registry_entities: dict[str, Any], key: str, value: str) -> list[str]:
@@ -965,6 +1182,9 @@ class TargetResolution:
     #: address is unknown") — both raise a tier, and only the reason tells
     #: them apart.
     reason: str | None = None
+    #: Set when ``path`` is the surviving page of a folded or superseded one
+    #: the target named (athenaeum#4196); names both.
+    followed: str | None = None
 
 
 def resolve_target_for_apply(
@@ -1002,7 +1222,7 @@ def resolve_target_for_apply(
     every existing caller is unaffected. ``dry_run_pages`` (issue athenaeum#873)
     is threaded the same way — see :func:`resolve_target`'s docstring.
     """
-    existing = resolve_target(
+    found = _resolve_live_page(
         target,
         index=index,
         registry_entities=registry_entities,
@@ -1011,8 +1231,11 @@ def resolve_target_for_apply(
         excluded_index=excluded_index,
         dry_run_pages=dry_run_pages,
     )
-    if existing is not None:
-        return TargetResolution(kind="existing", path=existing)
+    if found.path is not None:
+        return TargetResolution(kind="existing", path=found.path, followed=found.followed)
+    if found.reason is not None:
+        # A held tombstone, or an email address that named no usable page.
+        return TargetResolution(kind="unresolvable", reason=found.reason)
 
     if not isinstance(target, dict) or not target:
         return TargetResolution(kind="unresolvable")
@@ -1031,19 +1254,9 @@ def resolve_target_for_apply(
     (key, value), = handle.items()
     if key == EMAIL_HANDLE_KEY:
         # THE CARVE-OUT (issue athenaeum#884). Never creatable, notwithstanding
-        # athenaeum#865 — see this function's docstring for why. Re-run the
-        # resolution to recover WHICH non-resolving case this was, so the
-        # ledger can tell an orphan uid from an unknown address.
-        etype = target.get("type")
-        outcome = _resolve_email_handle(
-            value.strip() if isinstance(value, str) else "",
-            etype.strip() if isinstance(etype, str) and etype.strip() else None,
-            index=index,
-            store=store,
-            config=config,
-            excluded_index=excluded_index,
-        )
-        return TargetResolution(kind="unresolvable", reason=outcome.reason)
+        # athenaeum#865 — see this function's docstring for why. A non-resolving
+        # email handle's reason is returned above.
+        return TargetResolution(kind="unresolvable")
     if key not in SOURCE_HANDLE_KEYS:
         return TargetResolution(kind="unresolvable")
     if not isinstance(value, str) or not value.strip():
@@ -2100,6 +2313,9 @@ def _process_correction_record(
             existing_meta, existing_body = parse_frontmatter(existing_text)
             if not existing_meta:
                 return _raised("target page has no frontmatter")
+            if _dead_meta(existing_meta) is not None:
+                # Folded, retired or superseded since it was resolved.
+                return _replan()
         _route_for_page(existing_meta.get("type"))
         if discard_rule is not None:
             return _discarded(discard_rule)
@@ -2225,7 +2441,7 @@ def _process_correction_record(
         return CorrectionRecordResult(
             correction_id=correction_id,
             disposition=disposition,
-            reason=reason,
+            reason=f"{reason}; {resolution.followed}" if resolution.followed else reason,
             target=target,
             op=op,
             field=field_name,
@@ -3390,12 +3606,21 @@ def _withheld_target_uid(
 
     A ``uid`` target is handed to the placement helper as it is (it resolves a
     vault-only page too); every other shape goes through :func:`resolve_target`.
+    A folded page is followed to its survivor (athenaeum#4196). A superseded or
+    retired page, or a fold that cannot be followed, keeps the uid named.
     """
     if not isinstance(target, dict) or not target:
         return None
     uid = target.get("uid")
     if uid is not None:
-        return uid.strip() if isinstance(uid, str) and uid.strip() else None
+        if not isinstance(uid, str) or not uid.strip():
+            return None
+        named = index.get_by_uid(uid.strip())
+        if named is None:
+            return uid.strip()
+        landed = _follow_dead_page(named, index=index, dry_run_pages=None)
+        if landed.followed is None:
+            return uid.strip()
     try:
         path = resolve_target(
             target,
@@ -3405,12 +3630,46 @@ def _withheld_target_uid(
             config=config,
         )
         if path is None:
+            # A dead page that was not followed still has a uid to keep it under.
+            path = _resolve_live_page(
+                target,
+                index=index,
+                registry_entities=registry_entities,
+                store=store,
+                config=config,
+            ).named
+        if path is None:
             return None
         meta, _ = parse_frontmatter(_read_text(path))
     except (*_READ_ERRORS, ValueError):
         return None
     found = str(meta.get("uid") or "").strip()
     return found or None
+
+
+def _withheld_redirect(
+    target: Any,
+    *,
+    index: EntityIndex,
+    registry_entities: dict[str, Any],
+    store: StorageFacade | None = None,
+    config: dict[str, Any] | None,
+) -> dict[str, str] | None:
+    """The folded page a withheld value was moved off, or ``None`` if it was not."""
+    try:
+        found = _resolve_live_page(
+            target,
+            index=index,
+            registry_entities=registry_entities,
+            store=store,
+            config=config,
+        )
+        if found.followed is None or found.named is None:
+            return None
+        meta, _ = parse_frontmatter(_read_text(found.named))
+    except (*_READ_ERRORS, ValueError):
+        return None
+    return {"uid": str(meta.get("uid") or ""), "page": found.named.name}
 
 
 def store_withheld_corrections(
@@ -3453,6 +3712,13 @@ def store_withheld_corrections(
             config=config,
         )
         kind = WITHHELD_NOWHERE
+        redirect = _withheld_redirect(
+            r.target,
+            index=index,
+            registry_entities=registry_entities,
+            store=store,
+            config=config,
+        )
         if uid is not None and not r.entity_uid:
             r.entity_uid = uid
         if uid is not None:
@@ -3484,6 +3750,7 @@ def store_withheld_corrections(
                             "reason": r.reason,
                             "batch_id": outcome.batch_id,
                             "ref": correction_ref(outcome.batch_id, r.ordinal),
+                            **({"redirected_from": redirect} if redirect else {}),
                         },
                         targets=placement.targets,
                         reader=store.content_reader(),
