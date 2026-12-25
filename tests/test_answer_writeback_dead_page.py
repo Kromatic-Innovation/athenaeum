@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import answers
 from athenaeum.answers import IngestAnswersReport, ingest_answers, parse_pending_questions
 from athenaeum.storage import facade_for
 
@@ -116,3 +117,32 @@ def test_a_raw_memory_that_is_superseded_is_still_annotated(tmp_path: Path) -> N
 
     assert block == ""
     assert note.read_bytes() != before
+
+
+def test_a_dead_page_outside_the_stores_wiki_is_held_without_building_its_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pass's one index belongs to the wiki its corrections are for."""
+    _setup(tmp_path, _FOLDED)
+    second = tmp_path / "second"
+    second.mkdir()
+    old, new = second / "u1-old.md", second / "u2-new.md"
+    old.write_text(_page("u1", "Old", _FOLDED), encoding="utf-8")
+    new.write_text(_page("u2", "New"), encoding="utf-8")
+    before = old.read_bytes(), new.read_bytes()
+    built: list[bool] = []
+    monkeypatch.setattr(answers._CorrectionPass, "index", lambda self: built.append(True))
+    pending = second / "_pending_questions.md"
+    pending.write_text(
+        "# Pending Questions\n\n"
+        f'## [2026-04-20] Entity: "Old" (from {old})\n'
+        "- [x] Which is right?\n**Conflict type**: principled\n"
+        "**Description**: Conflicting info.\n\nThe second statement is right.\n",
+        encoding="utf-8",
+    )
+
+    ingest_answers(pending, facade_for(tmp_path))
+
+    assert not built
+    assert (old.read_bytes(), new.read_bytes()) == before
+    assert "its wiki is not the store's" in pending.read_text(encoding="utf-8")

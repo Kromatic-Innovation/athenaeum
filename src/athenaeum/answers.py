@@ -1855,7 +1855,7 @@ def _dead_page_plan(
     roots: list[Path],
     *,
     wiki_dir: Path,
-    index_of: "Callable[[], EntityIndex]",
+    index_of: "Callable[[], EntityIndex | None]",
 ) -> "tuple[str | None, dict[Path, Path]]":
     """``(why to hold, redirects)`` for the wiki pages an answer would write to.
 
@@ -1892,7 +1892,7 @@ def _dead_page_plan(
                 {},
             )
         index = index_of()
-        if local.probe(index.wiki_directory()).resolved != wiki:
+        if index is None:
             return f"page {path.name} is {state} and its wiki is not the store's", {}
         survivor, why = corrections.live_page(path, index=index)
         if survivor is None:
@@ -2763,10 +2763,23 @@ def ingest_answers(
 
     shared = _CorrectionPass()  # athenaeum#4184: built once, for every correction
 
-    def _wiki_index() -> "EntityIndex":
-        """The index of the store's wiki, shared with the corrections."""
+    # The pending file sits in the store's own wiki: the store alone says so.
+    in_store_wiki = (
+        location in (None, storage.DEFAULT_ADAPTER_NAME)
+        and store.directory() == knowledge_root
+        and store.directory("wiki") == pending_path.parent
+    )
+
+    def _wiki_index() -> "EntityIndex | None":
+        """The index of the store's wiki, shared with the corrections.
+
+        ``None``, with nothing built, when the pending file is in another wiki:
+        the pass's index belongs to the wiki its corrections are for.
+        """
         from athenaeum.storage import content_reader_for
 
+        if not in_store_wiki:
+            return None
         shared.bind(store, None, cfg, content_reader_for(knowledge_root, cfg))
         return shared.index()
 
@@ -2878,12 +2891,7 @@ def ingest_answers(
                     )
                 will_hold = dead_hold is not None
         elif writeback_class == "field-correction" and existing_state != "waived":
-            if (
-                location in (None, storage.DEFAULT_ADAPTER_NAME)
-                and store.directory() == knowledge_root
-                and store.directory("wiki") == pending_path.parent
-            ):
-                # The pending file sits in the store's own wiki: the store alone says so.
+            if in_store_wiki:
                 field_correction_outcome = _apply_field_correction(
                     pq, store, config=config, shared=shared
                 )
