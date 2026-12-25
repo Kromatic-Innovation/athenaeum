@@ -1445,6 +1445,21 @@ def check_pending_conflicts(
 
 
 def _load_decision_answer(path: Path) -> DecisionAnswer | None:
+    """:func:`_read_decision_answer`, with every fault in the file's own
+    content raised as :class:`MalformedDecisionAnswer` (athenaeum#4044): one bad
+    file is reported and the rest of the pass goes on.
+    """
+    try:
+        return _read_decision_answer(path)
+    except MalformedDecisionAnswer:
+        raise
+    except (TypeError, ValueError, AttributeError, KeyError) as exc:
+        raise MalformedDecisionAnswer(
+            f"{path}: unreadable ({type(exc).__name__}: {exc})"
+        ) from exc
+
+
+def _read_decision_answer(path: Path) -> DecisionAnswer | None:
     """Parse one ``raw/answers/*.md`` file as a decision-answer record.
 
     Returns ``None`` for a file with no ``decision_id`` key — a legacy

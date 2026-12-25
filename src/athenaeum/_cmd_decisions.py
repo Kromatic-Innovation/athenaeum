@@ -1024,14 +1024,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
             store, decision_id=args.id, decision_type=applier_type
         )
     except Exception as exc:  # noqa: BLE001 - best-effort visibility only (issue
-        # athenaeum#2544): a stray unreadable file elsewhere in raw/answers/
-        # (e.g. invalid UTF-8 — `_load_decision_answer` reads it with
-        # `encoding="utf-8"` and that raises `UnicodeDecodeError`, not
-        # caught by its own `except OSError`) must never take down an
-        # otherwise-valid answer for THIS id — same "lookup is best-effort"
-        # posture decision_answers.py's own `_raised_at_for` already takes,
-        # and the same guard triage.submit_answer already has around its
-        # own check_pending_conflicts call.
+        # athenaeum#2544): a failed lookup must never take down an otherwise-valid
+        # answer for THIS id.
         conflicts = []
         print(
             f"warning: pending-conflict scan skipped ({type(exc).__name__}): {exc}",
