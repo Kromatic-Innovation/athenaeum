@@ -125,7 +125,9 @@ def add_repair_subparser(subparsers: argparse._SubParsersAction) -> None:
         "it is one a fold left (it holds `aliases:` or `merge_rejected_with:` and no uid, "
         "type or name) and no value would be lost or rewritten differently. Every other "
         "stack is reported with its reason, never touched, and makes the exit code "
-        "non-zero. An applied rewrite "
+        "non-zero; a page merged with a block still under its own is reported as partly "
+        "merged. Read the dry-run list before `--apply`: a page with `aliases:` and no uid, "
+        "type or name above an example block looks the same as fold damage. An applied rewrite "
         "re-renders the block (YAML comments dropped, quoting normalised, CRLF becomes "
         "LF) and is not committed. Not included in --all.",
     )
@@ -675,7 +677,7 @@ def _cmd_repair_tombstones(args: argparse.Namespace) -> int:
             print(f"  pages_scanned: {report.pages_scanned}")
             verb = "merged" if args.apply else "would_merge"
             print(f"  {verb}: {len(report.unstacked)}")
-            print(f"  unresolved:    {len(report.unresolved)} (reported, never touched)")
+            print(f"  unresolved:    {len(report.unresolved)} (reported)")
             for name in report.unstacked[:20]:
                 print(f"    {name}")
             for reason, files in report.unresolved:

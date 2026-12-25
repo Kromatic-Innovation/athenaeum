@@ -695,7 +695,8 @@ def test_repair_merges_the_fold_block_and_keeps_an_example_in_the_body(
     page = _block("aliases:\n- x\n") + "\n" + _block(lower) + example
     _store, wiki = _setup(tmp_path, canonical=page)
 
-    assert _repair(wiki, "--apply") == 0
+    # The example still reads as a stacked block, so the page is not counted as merged.
+    assert _repair(wiki, "--apply") == 1
     text = (wiki / "ada-example.md").read_text(encoding="utf-8")
     assert text.split("\n---\n", 1)[1] == example
     meta, _ = parse_frontmatter(text)
@@ -811,3 +812,74 @@ def test_repair_names_why_it_left_a_page(
 
     assert (wiki / "ada-example.md").read_text(encoding="utf-8") == text
     assert reason in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("upper", "reason"),
+    [
+        ("aliases:\n- x\nbase: &b\n  k: 1\nmore:\n  <<: *b\n", "YAML this repair cannot rewrite"),
+        ("aliases:\n- x\nloop: &a\n- *a\n", "YAML this repair cannot rewrite"),
+        ("aliases:\n- x\nk: !!pairs\n- a: 1\n", "would not read back the same"),
+    ],
+    ids=["merge-key", "recursive-anchor", "pairs"],
+)
+def test_repair_reports_a_page_it_cannot_rewrite_and_goes_on(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], upper: str, reason: str
+) -> None:
+    bad = _block(upper + "subject: ada\n") + _block("uid: aa11\nsubject: ada\n")
+    _store, wiki = _setup(tmp_path, canonical=bad)
+    later = wiki / "zed-example.md"
+    later.write_text(_block("aliases:\n- z\n") + _block("uid: bb22\n"), encoding="utf-8")
+
+    assert _repair(wiki, "--apply") == 1
+    assert (wiki / "ada-example.md").read_text(encoding="utf-8") == bad
+    assert later.read_text(encoding="utf-8").count("---\n") == 2
+    assert reason in capsys.readouterr().err
+
+
+def test_repair_reports_a_page_still_stacked_as_partly_merged(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    below = _block("uid: aa11\n") + "Body.\n"
+    page = _block("aliases:\n- x\n") + _block("aliases:\n- y\nnote: n\n") + below
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 1
+    text = (wiki / "ada-example.md").read_text(encoding="utf-8")
+    assert text.endswith(below)
+    assert parse_frontmatter(text)[0]["aliases"] == ["y", "x"]
+    output = capsys.readouterr()
+    assert "merged: 0" in output.out
+    assert "partly merged" in output.err
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "reason"),
+    [
+        ("note: a\n", "note: b\n", "'note'"),
+        ("flags:\n  a: 1\n", "flags:\n  a: true\n", "'flags'"),
+    ],
+    ids=["upper-blocks-disagree", "nested-type"],
+)
+def test_repair_refuses_when_two_upper_blocks_disagree(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], first: str, second: str, reason: str
+) -> None:
+    page = (
+        _block("aliases:\n- x\n" + first)
+        + _block("aliases:\n- y\n" + second)
+        + _block("uid: aa11\naliases:\n- z\n")
+    )
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 1
+    assert (wiki / "ada-example.md").read_text(encoding="utf-8") == page
+    assert reason in capsys.readouterr().err
+
+
+def test_repair_keeps_a_date_alias_as_text(tmp_path: Path) -> None:
+    page = _block("aliases:\n- 2026-01-02\n") + _block("uid: aa11\naliases: 2026-03-04\n")
+    _store, wiki = _setup(tmp_path, canonical=page)
+
+    assert _repair(wiki, "--apply") == 0
+    meta, _ = parse_frontmatter((wiki / "ada-example.md").read_text(encoding="utf-8"))
+    assert meta["aliases"] == ["2026-03-04", "2026-01-02"]

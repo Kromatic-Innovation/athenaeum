@@ -138,8 +138,9 @@ def repair_tombstone_status(
                 if fixed is None:
                     report.unresolved.append((reason, (name,)))
                     break
-                done: list = report.unstacked
-                change: object = name
+                # A page still stacked after the merge is reported, not counted.
+                done: list = report.unresolved if reason else report.unstacked
+                change: object = (reason, (name,)) if reason else name
             else:
                 target = meta.get(FOLDED_INTO_FIELD)
                 if (
@@ -230,8 +231,12 @@ def _rewrite_loss(node: yaml.Node, key: str = "") -> str | None:
 def _block_loss(text: str, body: str) -> str | None:
     """:func:`_rewrite_loss` of the frontmatter block *text* holds above *body*."""
     lines = text[: len(text) - len(body)].strip().split("\n")[1:-1]
-    node = yaml.compose("\n".join(lines), Loader=yaml.SafeLoader)
-    return None if node is None else _rewrite_loss(node)
+    try:
+        node = yaml.compose("\n".join(lines), Loader=yaml.SafeLoader)
+        return None if node is None else _rewrite_loss(node)
+    except (yaml.YAMLError, RecursionError):
+        # A merge key or a self-referencing anchor: this page only, not the walk.
+        return "a block uses YAML this repair cannot rewrite"
 
 
 def _is_part_of_a_stack(meta: object) -> bool:
@@ -242,7 +247,8 @@ def _is_part_of_a_stack(meta: object) -> bool:
 def _unstack(text: str) -> tuple[str | None, str]:
     """*text* with each block a fold stacked merged into the one below it, as
     ``(merged, "")``, or ``(None, reason)`` when a merge could lose or change
-    something. Line breaks come out as LF.
+    something. A merge that leaves a block still stacked under the page's own
+    returns ``(merged, reason)``. Line breaks come out as LF.
 
     A fold's block has ``aliases`` or ``merge_rejected_with`` and no ``uid``,
     ``type`` or ``name``; one holding other keys too must share a key with the
@@ -303,10 +309,17 @@ def _unstack(text: str) -> tuple[str | None, str]:
     head = text[: len(text) - len(body)]
     gap = head[len(head.rstrip()) :].partition("\n")[2]
     result = render_frontmatter(merged) + gap + body
+    if not _same(parse_frontmatter(result)[0], merged):
+        return None, "the merged block would not read back the same"
     # The union can give the page a key the block under it has: a second run
     # must not take that block for one more stacked block.
     if _unstack(result)[0] is not None:
         return None, "the block under the page could be another stacked block or an example"
+    if has_stacked_frontmatter(result):
+        return result, (
+            "partly merged: a block still sits under the page's own, either an example "
+            "or one to merge by hand"
+        )
     return result, ""
 
 
