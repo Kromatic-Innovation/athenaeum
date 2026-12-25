@@ -180,6 +180,9 @@ class NameVectorCache:
         self.stored = 0
         #: Batches the embedder has answered.
         self._answered = 0
+        #: The embedder did not answer at least once, so a check may have
+        #: found nothing only because it could not compare.
+        self.failed = False
 
     def prefill(self, embed: EmbedFn, texts: list[str]) -> bool:
         """Embed *texts* into the stored cache ahead of the checks that need them.
@@ -189,12 +192,11 @@ class NameVectorCache:
         :class:`NameCheckStopped` at the run deadline.
 
         Returns ``False`` when the embedder did not answer. When every vector was
-        already known, one name is embedded again to find that out.
+        already known, one name is embedded again to find that out; with no page
+        names, a fixed word is.
         """
-        if not texts:
-            return True
         answered = self._answered
-        if self._identity(embed) is not None:
+        if texts and self._identity(embed) is not None:
             known = self._memory.setdefault(embed, {})
             if not self._fill(embed, known, texts, read_stored=True, store_only=True):
                 return False
@@ -202,7 +204,9 @@ class NameVectorCache:
             return True
         began = time.monotonic()
         try:
-            return embed(texts[:1]) is not None
+            alive = embed(texts[:1] or ["name"]) is not None
+            self.failed = self.failed or not alive
+            return alive
         finally:
             self.fill_seconds += time.monotonic() - began
 
@@ -307,6 +311,7 @@ class NameVectorCache:
                 batch = wanted[start : start + _BATCH]
                 vectors = embed(batch)
                 if vectors is None or len(vectors) != len(batch):
+                    self.failed = True
                     return False
                 self._answered += 1
                 fresh = {t: _pack(v) for t, v in zip(batch, vectors)}

@@ -125,6 +125,12 @@ LAYER_AUDIT_RETIREMENT = "audit_retirement"
 # permuted-candidate-order agreement scoring for classes where self-reported
 # confidence fails the AUROC bar (design docs/design/attribution-verification.md §12.2).
 LAYER_ATTRIBUTION = "attribution"
+# athenaeum#4156: the T1 merge screen's live verdict on same-entity and
+# distinct-entity pairs. athenaeum#4158: whether the comparator queues a
+# contradiction question for pages that agree, and still does for pages that do
+# not. Both keep their tokens in their own session, outside EVAL_TOKEN_CEILING.
+LAYER_T1_MERGE_SCREEN = "t1_merge_screen"
+LAYER_COMPARATOR_CONFLICT = "comparator_conflict"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EVAL_DATA_ROOT = REPO_ROOT / "tests" / "evals" / "data"
@@ -665,6 +671,8 @@ class EvalSession:
                         LAYER_DECOMPOSITION,
                         LAYER_AUDIT_RETIREMENT,
                         LAYER_ATTRIBUTION,
+                        LAYER_T1_MERGE_SCREEN,
+                        LAYER_COMPARATOR_CONFLICT,
                     )
                 )
                 if total

@@ -23,7 +23,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import search, storage, stuck_ledger
+from athenaeum import librarian, search, storage, stuck_ledger
 from athenaeum.doctor import check_name_comparison
 from athenaeum.entity_resolution import (
     Ambiguous,
@@ -1221,11 +1221,17 @@ class DownEmbedder(SlowEmbedder):
 
 
 def _model_down(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, *, warm: bool, files: int = 1
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clock: Clock,
+    *,
+    warm: bool,
+    files: int = 1,
+    pages: int = 100,
 ) -> tuple[Path, DownEmbedder, list[Path]]:
     """A model client and a match confirmation over an embedder that raises."""
     root, slow, raws = _cold_tick_setup(
-        tmp_path, monkeypatch, clock, pages=100, files=files, file_limit=100_000.0
+        tmp_path, monkeypatch, clock, pages=pages, files=files, file_limit=100_000.0
     )
     slow.__class__ = DownEmbedder
     assert isinstance(slow, DownEmbedder)
@@ -1405,7 +1411,7 @@ def test_a_file_the_run_did_not_reach_is_not_counted_as_waiting(
     assert [e["model_waits"] for e in _stuck_entries(root)] == [1]
 
 
-def test_changed_content_starts_a_new_wait(tmp_path: Path) -> None:
+def test_a_file_edited_between_runs_keeps_its_count_of_waits(tmp_path: Path) -> None:
     path = tmp_path / "a.md"
     path.write_text("first")
     raw = SimpleNamespace(ref="a.md", path=path, content="first")
@@ -1417,9 +1423,124 @@ def test_changed_content_starts_a_new_wait(tmp_path: Path) -> None:
     path.write_text("second")
     changed = SimpleNamespace(ref="a.md", path=path, content="second")
 
-    assert _model_waits(ledger, changed) == 0
+    assert _model_waits(ledger, changed) == 3
     _record_model_wait(ledger, changed)
-    assert _model_waits(ledger, changed) == 1
+    assert _model_waits(ledger, changed) == 4
+
+
+@pytest.mark.parametrize("write_fails", [False, True], ids=["written", "write-fails-once"])
+def test_a_model_that_dies_mid_run_leaves_the_page_to_compare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock, write_fails: bool
+) -> None:
+    """It answers the first check of the run and stops during the classify call."""
+    root, slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False, files=2)
+    slow.down = False
+    real_classify = librarian.tier2_classify
+
+    def classify(*args: Any, **kwargs: Any) -> Any:
+        slow.down = True
+        return real_classify(*args, **kwargs)
+
+    monkeypatch.setattr("athenaeum.librarian.tier2_classify", classify)
+    real_write = stuck_ledger.write_uncompared_names
+    attempts: list[int] = []
+
+    def write(*args: Any, **kwargs: Any) -> None:
+        attempts.append(1)
+        if write_fails and len(attempts) == 1:
+            raise OSError("disk full")
+        real_write(*args, **kwargs)
+
+    monkeypatch.setattr(stuck_ledger, "write_uncompared_names", write)
+    stats: dict[str, Any] = {}
+
+    _compile(root, out_run_stats=stats)
+
+    assert [r.exists() for r in raws] == [False, True]
+    assert len(stats["deferred_refs"]) == 1
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(root), root)
+        assert len(stuck_ledger.load_uncompared_names(store)) == 1
+
+
+@pytest.mark.parametrize("value", ["2", None, [1]])
+def test_a_release_count_that_is_no_number_counts_as_none(value: Any) -> None:
+    assert librarian._releases({"releases": value}) == 0
+
+
+def test_two_new_pages_close_to_each_other_are_queued_once(tmp_path: Path) -> None:
+    wiki = _wiki(tmp_path, ["Alpha Person"])
+    _write_page(wiki, "new00001", "Delta P. Person")
+    _write_page(wiki, "new00002", "Delta Person")
+    store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+    embedder = Embedder(same={"delta p. person": "delta person"})
+
+    with storage.acting_as(RequestContext.system("cli")):
+        stuck_ledger.write_uncompared_names(
+            store, {"new00001": {"name": "x"}, "new00002": {"name": "y"}}
+        )
+        counts = queue_uncompared_names(store, embedder=embedder)
+
+    assert counts == {"compared": 2, "queued": 1, "waiting": 0}
+
+
+def test_a_model_down_over_an_empty_wiki_defers_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False, pages=0)
+    (root / "wiki").mkdir(exist_ok=True)
+    calls = _counted_classify(monkeypatch)
+    stats: dict[str, Any] = {}
+
+    _compile(root, out_run_stats=stats)
+
+    assert calls[0] == 0
+    assert raws[0].exists()
+    assert len(stats["deferred_refs"]) == 1
+
+
+def test_a_structured_record_after_the_model_died_is_not_noted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    """It needed no name check, so no later comparison is owed for it."""
+    root, slow, raws = _model_down(tmp_path, monkeypatch, clock, warm=False, files=2)
+    raws[1].write_text(
+        "---\nuid: rec00001\ntype: person\nname: Structured Person\n---\n\nA record.\n"
+    )
+    slow.down = False
+    real_classify = librarian.tier2_classify
+
+    def classify(*args: Any, **kwargs: Any) -> Any:
+        slow.down = True
+        return real_classify(*args, **kwargs)
+
+    monkeypatch.setattr("athenaeum.librarian.tier2_classify", classify)
+
+    _compile(root)
+
+    assert [r.exists() for r in raws] == [False, False]
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(root), root)
+        noted = stuck_ledger.load_uncompared_names(store)
+    assert [entry["name"] for entry in noted.values()] == ["Delta Person"]
+
+
+def test_the_late_name_check_stops_at_the_run_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, raws = _cold_tick_setup(tmp_path, monkeypatch, clock, pages=400, files=0)
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(root), root)
+        stuck_ledger.write_uncompared_names(store, {"uid00000": {"name": "Existing Person 0"}})
+    began = clock.now
+
+    _compile(root, max_runtime=150)
+
+    # Two batches of 100 s, not the seven that 400 names take.
+    assert clock.now - began < 300
+    with storage.acting_as(RequestContext.system("cli")):
+        store = storage.open_facade(storage.load_config(root), root)
+        assert list(stuck_ledger.load_uncompared_names(store)) == ["uid00000"]
 
 
 def test_no_pending_correction_means_no_entity_index(tmp_path: Path) -> None:

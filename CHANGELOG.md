@@ -203,9 +203,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - Over HTTP under an `access:` policy, every tool answers a caller who may not use it with exactly `athenaeum: not-permitted`: no location name, no path, and no difference between a caller the registry does not list and one with no grant. `read_entity` gives a remote caller paths relative to the store instead of absolute server paths.
 - A remote caller who holds `write` and not `compile` can no longer raise a note's standing: the `sources` it declares to `remember` are recorded as a declaration and the note ranks as any remote note, source keys in the note's own frontmatter are dropped, and `explicit_request` is ignored. A caller who holds `compile`, a local caller and an install with no policy are unchanged.
 - Copies of a structured page that differ only in the engine's own bookkeeping (`last_audited`, `audit_version`, `schema_version`, `audit_findings`) are classified `unambiguous`; a shared registered source-handle key is stated in the rationale; and a proposal archives the open proposals it covers, so one group has one open item (athenaeum#4153).
-- Behaviour change: where the embedding model is installed but does not answer, a raw file that needs a new-name check now waits before any model call, for up to three runs, instead of being compiled at once with no duplicate comparison. Pages created after that limit are compared once the model answers, and close names are queued as proposed merges. `doctor` and the run summary say how many files and pages are waiting. Installs without the model are unchanged (athenaeum#4190).
 - A run with no field correction pending no longer reads every page for the correction phase (athenaeum#4190).
 - The default embedding model is loaded once per process and held to two threads, instead of being loaded again for every batch of names (athenaeum#4190).
+- Behaviour change: a model that stops answering during a run is treated the same way (the pages of the file in hand are recorded for the later comparison and the remaining files wait), the three runs are counted per file path, and the later comparison stops at the run deadline and queues each pair once. Where the embedding model is installed but does not answer, a raw file that needs a new-name check now waits before any model call, for up to three runs, instead of being compiled at once with no duplicate comparison. Pages created after that limit are compared once the model answers, and close names are queued as proposed merges. `doctor` and the run summary say how many files and pages are waiting. Installs without the model are unchanged (athenaeum#4190).
 - The MCP server starts when `_schema/types.md` is not UTF-8, names the file in a warning, and `entity_schema` reports the problem instead of failing. A typed `recall` or `--type` query keeps its results and says the type was not checked, and `enumerate` names the file in its error (athenaeum#4047).
 - A field-group entry that is not a field name is named in a warning (athenaeum#4049).
 - A file held because the name cache could not be written is retried at most twice, and a release no longer removes failures of other kinds (athenaeum#4190).
@@ -239,6 +239,22 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A trigger evaluation that raises now writes its cause to stderr and exits 1,
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).
+- Two lists of the same items in different orders no longer raise a
+  contradiction question when the order carries no conflict (athenaeum#4158).
+  The comparator reads both lists from the pages, at the place the model
+  quoted, and asks the model whether either page means the order, whether both
+  order the same thing, and whether they disagree about anything else. The
+  question is dropped only on an explicit answer that shows no conflict; for a
+  numbered list that means the two orders are of different things. Numbered
+  lists under identical text, and numbers that do not count from 1, are queued
+  without asking. Flat bulleted lists are no longer dropped on their shape
+  alone, so two pages ordering the steps of one procedure differently now raise
+  the question. A dropped pair is compared again once either page changes. A
+  conflict the model does not show is asked about at most twice for the same
+  pages: a misquoted one is then queued, and one with no stated claims is set
+  aside until a page changes. A failed second call records nothing, automatic
+  supersession never acts on a dropped or unlocated conflict, and
+  `recompare --apply` records the drop instead of a contradiction.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date

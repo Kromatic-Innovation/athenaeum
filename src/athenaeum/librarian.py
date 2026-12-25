@@ -6302,6 +6302,12 @@ def _cache_failures(entry: dict[str, Any]) -> int:
     return 1 if entry.get("last_error") == "NameCheckStopped" else 0
 
 
+def _releases(entry: dict[str, Any]) -> int:
+    """Times a stuck-ledger entry has been released; 0 for anything but a number."""
+    count = entry.get("releases")
+    return count if isinstance(count, int) else 0
+
+
 def _release_name_check_holds(ctx: "RunContext", ledger: dict[str, dict[str, Any]]) -> int:
     """Take back the failures recorded only because the name cache could not be used.
 
@@ -6312,13 +6318,13 @@ def _release_name_check_holds(ctx: "RunContext", ledger: dict[str, dict[str, Any
     held = [
         entry
         for entry in ledger.values()
-        if _cache_failures(entry) > 0 and entry.get("releases", 0) < _NAME_CHECK_RELEASES
+        if _cache_failures(entry) > 0 and _releases(entry) < _NAME_CHECK_RELEASES
     ]
     if not held or not _name_vector_cache(ctx).usable():
         return 0
     threshold = librarian_stuck_file_threshold(ctx.config)
     for entry in held:
-        entry["releases"] = entry.get("releases", 0) + 1
+        entry["releases"] = _releases(entry) + 1
         entry["failures"] = max(0, int(entry.get("failures", 0)) - _cache_failures(entry))
         entry["cache_failures"] = 0
         entry["escalated"] = bool(entry.get("escalated")) and entry["failures"] >= threshold
@@ -6337,11 +6343,12 @@ def _release_name_check_holds(ctx: "RunContext", ledger: dict[str, dict[str, Any
 
 
 def _model_waits(ledger: dict[str, dict[str, Any]], raw: Any) -> int:
-    """Runs this content of *raw* has already waited for the embedding model."""
-    entry = ledger.get(raw.ref)
-    if not entry or entry.get("hash") != _stuck_content_hash(raw):
-        return 0
-    return int(entry.get("model_waits", 0))
+    """Runs the file at *raw*'s path has already waited for the embedding model.
+
+    Counted by path, not content, so a file edited before every run still gets
+    through.
+    """
+    return int(ledger.get(raw.ref, {}).get("model_waits", 0))
 
 
 def _clear_model_waits(ledger: dict[str, dict[str, Any]]) -> None:
@@ -6354,17 +6361,34 @@ def _clear_model_waits(ledger: dict[str, dict[str, Any]]) -> None:
 
 def _record_uncompared(ctx: "RunContext", created: list[Any]) -> None:
     """Note pages created without a name comparison, for a later one (athenaeum#4190)."""
-    wiki = _wiki_res(ctx)
-    waiting = stuck_ledger_mod.load_uncompared_names(wiki.store, wiki.location)
     for entity in created:
-        waiting[entity.uid] = {"name": entity.name, "since": now_iso(ctx.now)}
-    stuck_ledger_mod.write_uncompared_names(wiki.store, waiting, wiki.location)
+        ctx.uncompared_unsaved[entity.uid] = {"name": entity.name, "since": now_iso(ctx.now)}
     ctx.names_not_compared += len(created)
+    _save_uncompared(ctx)
+
+
+def _save_uncompared(ctx: "RunContext") -> None:
+    """Write the noted pages down. A failed write keeps them for a later attempt."""
+    if not ctx.uncompared_unsaved:
+        return
+    wiki = _wiki_res(ctx)
+    try:
+        waiting = stuck_ledger_mod.load_uncompared_names(wiki.store, wiki.location)
+        waiting.update(ctx.uncompared_unsaved)
+        stuck_ledger_mod.write_uncompared_names(wiki.store, waiting, wiki.location)
+    except Exception:
+        # The pages are already written: stopping here would compile their raw again.
+        log.exception("could not note the pages created without a name comparison")
+        return
+    ctx.uncompared_unsaved.clear()
 
 
 def _queue_uncompared_pages(ctx: "RunContext") -> None:
     """Compare the pages left uncompared, once the embedding model answers."""
     if ctx.dry_run:
+        return
+    _save_uncompared(ctx)
+    if ctx.deadline_exceeded():
         return
     wiki = _wiki_res(ctx)
     try:
@@ -6372,11 +6396,24 @@ def _queue_uncompared_pages(ctx: "RunContext") -> None:
 
         if not stuck_ledger_mod.load_uncompared_names(wiki.store, wiki.location):
             return
+        names = _name_vector_cache(ctx)
+        names.stop_at(run=ctx.run_deadline)
+        cached = names.embedder(entity_resolution.embed_texts)
+
+        def within_deadline(texts: list[str]) -> Any:
+            try:
+                return cached(texts)
+            except NameCheckStopped as exc:
+                # What was embedded is stored; a later run carries on.
+                log.info("librarian: late duplicate-name check: %s", exc)
+                return None
+
         counts = queue_uncompared_names(
             wiki.store,
             location=wiki.location,
-            embedder=_name_vector_cache(ctx).embedder(entity_resolution.embed_texts),
+            embedder=within_deadline,
             config=ctx.config,
+            should_stop=ctx.deadline_exceeded,
         )
         log.info("librarian: late duplicate-name check %s", counts)
     except Exception:
@@ -6386,10 +6423,11 @@ def _queue_uncompared_pages(ctx: "RunContext") -> None:
 def _record_model_wait(ledger: dict[str, dict[str, Any]], raw: Any) -> None:
     """Count one wait. It is not a failure: it never makes a file stuck."""
     entry = ledger.get(raw.ref)
+    waits = _model_waits(ledger, raw)
     content_hash = _stuck_content_hash(raw)
     if not entry or entry.get("hash") != content_hash:
         entry = ledger[raw.ref] = {"hash": content_hash, "failures": 0, "escalated": False}
-    entry["model_waits"] = int(entry.get("model_waits", 0)) + 1
+    entry["model_waits"] = waits + 1
 
 
 def _create_name_texts(index: Any, entity_types: "Sequence[str]") -> list[str]:
@@ -7278,6 +7316,8 @@ class RunContext:
     name_model_refs: list[str] = field(default_factory=list)
     #: athenaeum#4190: pages this run created without a name comparison.
     names_not_compared: int = 0
+    #: Such pages not yet written to the waiting list (a failed write).
+    uncompared_unsaved: dict[str, dict[str, Any]] = field(default_factory=dict)
     # Issue athenaeum#1144: refs whose Batch API submission was still running when
     # the run's wall-clock deadline arrived. Batch transport only. Distinct
     # from BOTH neighbours above: ``failed_files`` means "retry from scratch",
@@ -12757,6 +12797,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # passing real bound values here is harmless either way.
                         _file_calls_before = ctx.usage.api_calls
                         _file_start = time.monotonic()
+                        _failed_before = getattr(index.name_vectors, "failed", False)
                         try:
                             # A deadline cuts the name fill at the entity
                             # phase's own end (athenaeum#4190).
@@ -12794,6 +12835,10 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                     )
                                     if answered:
                                         _clear_model_waits(stuck_ledger)
+                                # A model that stopped answering during an
+                                # earlier file is down too (athenaeum#4190).
+                                if names.failed and embedder_installed():
+                                    _name_model_down = True
                                 if _name_model_down:
                                     _unchecked.add(raw.ref)
                                     if _model_waits(stuck_ledger, raw) < _NAME_MODEL_WAITS:
@@ -13112,7 +13157,21 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                         # (a lesson from the pre-review shape of this code —
                         # see RawFileOverBudgetError's docstring).
                         ctx.total_created += len(result.created)
-                        if raw.ref in _unchecked and result.created:
+                        # The model may also have stopped during this file.
+                        # A file that needed no check (a structured record) is
+                        # not one of them, however long the model stays down.
+                        if (
+                            not ctx.dry_run
+                            and result.created
+                            and (
+                                raw.ref in _unchecked
+                                or (
+                                    not _failed_before
+                                    and getattr(index.name_vectors, "failed", False)
+                                    and embedder_installed()
+                                )
+                            )
+                        ):
                             _record_uncompared(ctx, result.created)
                         ctx.total_updated += len(result.updated)
                         ctx.total_escalated += len(result.escalated)
@@ -15156,6 +15215,8 @@ def _run_finalize_phase(ctx: RunContext) -> int:
     """
     # Resolved to a concrete bool by ``_resolve_run_config`` before any phase
     # runs (athenaeum#546: narrows ``bool | None`` — never fires for a valid run).
+    # A targeted run runs no wiki scan, so a failed note is retried here.
+    _save_uncompared(ctx)
     assert ctx.push_after_run is not None
     # Issue athenaeum#461: run-level spend summary + athenaeum#378 ledger write, moved here from
     # the (now-earlier) entity phase so ``usage`` reflects BOTH phases — the
