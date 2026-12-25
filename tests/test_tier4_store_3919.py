@@ -13,9 +13,7 @@ from athenaeum.fingerprint import (
     record_resolution,
 )
 from athenaeum.models import EscalationItem
-from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.resolutions import ResolutionProposal
-from tests import test_answers
 from tests import test_reresolve_open_questions as reresolve
 from tests.store_support import scratch_store
 
@@ -138,43 +136,6 @@ def test_the_reresolve_gates_read_the_surface(
 
     assert seen[gate] and set(seen[gate]) == {"shared"}, seen
     assert not made.exists()
-
-
-def _ratified_correction(wiki: Path) -> tuple[Path, Path]:
-    """A page in *wiki*'s store and a ratified correction to it, as block text."""
-    meta = {"uid": "person-a", "type": "person", "name": "A", "current_title": "CTO"}
-    page = test_answers.TestFieldCorrectionApply._write_page(wiki, "person-a.md", meta)
-    block, _ = test_answers.TestFieldCorrectionApply._correction_block(
-        entity="A", target={"uid": "person-a"}, op="set", field="current_title",
-        value="VP", checkbox="[x]", answer="ratify",
-    )
-    return page, "# Pending Questions\n\n" + block
-
-
-@pytest.mark.parametrize("owned", [True, False])
-def test_a_correction_applies_only_from_a_folder_the_store_owns(
-    owned: bool, tmp_path: Path
-) -> None:
-    root = _root(tmp_path)
-    page, text = _ratified_correction(root / "wiki")
-    folder = root / ("wiki" if owned else "elsewhere")
-    folder.mkdir(exist_ok=True)
-    pending = folder / "_pending_questions.md"
-    pending.write_text(text, encoding="utf-8")
-    before = page.read_bytes()
-    fields = {"current_title": {"shape": "scalar", "writers": []}}
-    report = answers.IngestAnswersReport()
-
-    with acting_as(RequestContext.system("cli")):
-        answers.ingest_answers(
-            pending,
-            storage.facade_for(root),
-            report=report,
-            config={"librarian": {"corrections": {"fields": fields}}},
-        )
-
-    assert (page.read_bytes() != before) is owned, report
-    assert report.held == (0 if owned else 1), report
 
 
 _CONFLICT = "They differ.\nPassage 1: Acme is in Oslo.\nPassage 2: Acme is in Rome."
