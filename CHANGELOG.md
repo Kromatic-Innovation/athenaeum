@@ -171,6 +171,14 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).
 - The push guard no longer refuses a push because an unpushed commit only deletes a held path; a deletion sends no content to the remote, so a retired raw file that is back on disk unscreened no longer blocks every later push. A commit that adds or changes a held path is still refused, even when a later commit deletes it (athenaeum#4134).
+- `athenaeum ingest-answers` builds the entity index and the attribution
+  context once per pass instead of once per field correction, and only when a
+  correction's target needs them; they are rebuilt only after the same pass
+  changes a page's identity or body, answers a fold question, or writes back
+  into the wiki. A held correction no longer costs a read of the whole wiki of
+  its own. Fold questions share one page listing, taken again only for a page it
+  does not hold. The summary ends with a `Timing:` line, and without `--quiet` a
+  progress line is printed to stderr at least once a minute (athenaeum#4184).
 - `storage.facade_for` no longer raises `TypeError` for a configuration whose mapping keys mix types (YAML reads keys such as `yes` or `1` as non-strings); its retained-store fingerprint now keeps such keys apart from their string spellings (athenaeum#3919).
 - The comparator no longer queues a contradiction question for a conflict that is not shown: the model is asked to state both claims and why both cannot be true and to quote each page, the same flat bulleted items reordered are not a conflict, and the `wiki-dedup` run summary counts the pairs dropped as `conflicts_dropped`. The prompt half of this change is not measured against a live model (athenaeum#4158).
 - An answered comparator question (`principled` or `ambiguous`) is now applied instead of being held as `no source ref resolved`: "no conflict" records a ruling that holds while both pages are unchanged, "A supersedes B" retires a side through the supersession path, and "A" or "B" writes `refines:`. An answer is applied only when it is one line, the quoted passages are still on their pages and neither page is pii-flagged; each applied ruling is listed in the run output. Answered coordinate blocks are archived, blocks already held are applied on the next `ingest-answers` run (or the run says why not), and a question with a source no applier knows is refused when raised (athenaeum#4158).

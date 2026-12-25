@@ -44,6 +44,7 @@ from athenaeum.storage import paths
 __all__ = [
     "PageLocator",
     "load_config",
+    "entity_index_of",
     "load_entity_index",
     "load_schema_list",
 ]
@@ -106,6 +107,21 @@ def load_entity_index(
     return EntityIndex.from_page_records(
         store, _read_page_records(locator, reader), locator, location=location
     )
+
+
+def entity_index_of(
+    store: Any,
+    records: "Iterable[tuple[Path, PageIndexRecord]]" = (),
+    *,
+    location: str | None = None,
+) -> EntityIndex:
+    """An index of *store*'s wiki holding only *records*; lists and reads nothing.
+
+    For a caller that knows which pages can answer its question, including the
+    case that none can (athenaeum#4184).
+    """
+    locator = PageLocator(store.directory("wiki", location=location))
+    return EntityIndex.from_page_records(store, records, locator, location=location)
 
 
 def _read_page_records(
