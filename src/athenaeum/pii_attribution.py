@@ -1585,6 +1585,14 @@ def scrub_compiled_contact_tokens(
                 field=record_field,
                 source=source_ref if source_ref is not None else "",
                 observed_at=now_iso(),
+                # athenaeum#4191: a later lookup in this run must see it. The
+                # index covers one surface; another place is scanned instead.
+                index=(
+                    context.excluded_index
+                    if context.excluded_index.contacts_root
+                    == getattr(context.contacts_place, "root", context.contacts_place)
+                    else None
+                ),
             )
         else:
             # Not fully enforced: unconditional shadow=True, byte-identical

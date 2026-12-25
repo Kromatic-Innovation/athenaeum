@@ -66,6 +66,7 @@ from athenaeum.triage import (
 )
 from athenaeum.verdict_effects import build_coordinate_request, queue_coordinate_batch
 from athenaeum.verdicts import page_id_for_path
+from tests.store_support import queue_store
 
 _SAMPLE_ALL_TRIAGE_CONFIG: dict[str, Any] = {
     "librarian": {"audit_sample_rate_agent_triage": 1.0}
@@ -229,7 +230,7 @@ class TestCompetenceScopeExclusions:
         from athenaeum.pending_merges import write_pending_merge
 
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="alpha+beta",
             sources=[str(src_a), str(src_b)],
             rationale="similar",

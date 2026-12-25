@@ -49,6 +49,7 @@ from athenaeum.contact_record_repair import (
 )
 from athenaeum.dedupe import DuplicatePair, merge_duplicate_persons
 from athenaeum.models import FOLDED_INTO_FIELD, parse_frontmatter
+from tests.store_support import queue_store
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -856,7 +857,7 @@ class TestMergePathsCallTheHook:
         init_git_repo(wiki)
         merges_path = wiki / "_pending_merges.md"
         write_pending_merge(
-            merges_path,
+            merges_path, store=queue_store(merges_path),
             merge_target_name="Casey Lee",
             sources=[str(src)],
             rationale="r",

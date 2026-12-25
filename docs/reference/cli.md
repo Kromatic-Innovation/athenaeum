@@ -18,7 +18,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum access log`](#athenaeum-access-log) (group) — The hash-chained access decision log.
 - [`athenaeum access log archive`](#athenaeum-access-log-archive) (command) — Rotate and archive both access ledgers past their bounds; dry run unless --apply.
 - [`athenaeum access log export-head`](#athenaeum-access-log-export-head) (command) — Print the chain's sealed head hash; exit 3 if unsealed rows follow it.
-- [`athenaeum access log reseal`](#athenaeum-access-log-reseal) (command) — Seal rows recorded after the head record; dry run unless --apply.
+- [`athenaeum access log reseal`](#athenaeum-access-log-reseal) (command) — Seal unsealed rows and remove a torn line; dry run unless --apply.
 - [`athenaeum access log verify`](#athenaeum-access-log-verify) (command) — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it); exit 3 if it is intact but has unsealed rows.
 - [`athenaeum access migrate`](#athenaeum-access-migrate) (command) — Write the first access: policy from today's settings, without widening any read.
 - [`athenaeum attribution`](#athenaeum-attribution) (group) — Read and answer parked contact-value attribution suspects. `show` prints one suspect through the excluded-surface read gate (the only place a raw contact value is shown); `place` files a human answer through the placement executor.
@@ -267,7 +267,7 @@ Subcommands:
 
 - `athenaeum access log archive` — Rotate and archive both access ledgers past their bounds; dry run unless --apply.
 - `athenaeum access log export-head` — Print the chain's sealed head hash; exit 3 if unsealed rows follow it.
-- `athenaeum access log reseal` — Seal rows recorded after the head record; dry run unless --apply.
+- `athenaeum access log reseal` — Seal unsealed rows and remove a torn line; dry run unless --apply.
 - `athenaeum access log verify` — Walk a chain; exit 1 and name the seq where it first breaks if a row was edited or deleted (a row edited in canonical form shows at the row after it); exit 3 if it is intact but has unsealed rows.
 
 ## `athenaeum access log archive`
@@ -292,7 +292,7 @@ Print the chain's sealed head hash; exit 3 if unsealed rows follow it.
 
 ## `athenaeum access log reseal`
 
-Seal rows recorded after the head record; dry run unless --apply.
+Seal unsealed rows and remove a torn line; dry run unless --apply.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
@@ -1217,7 +1217,7 @@ Compile new/changed raw intake into the wiki on demand. --incremental (default) 
 | `--evaluate-only` | off (flag absent) | — | Lock-free public trigger-evaluation mode: evaluate the configured reasoning-tier triggers against LIVE state and print the verdict, then exit — NEVER takes.athenaeum.lock and NEVER compiles, even when a trigger fired (unlike --if-triggered, which compiles on a fire). Reads the exact same reasoning-trigger stamp --if-triggered completion writes. Exit codes: 2 = a trigger fired, 0 = none fired, 1 = an error occurred evaluating (mirrors this repo's dry-run-found-something ternary, e.g. `athenaeum decay-sweep`/`athenaeum repair`). Prints one JSON line with fired, trigger, backlog_files, backlog_bytes and seconds_since_last_run; a failed evaluation also writes its cause to stderr. This is the supported entry point for an external scheduler: read the JSON `fired` field, since a usage error also exits 2. Cannot be combined with --if-triggered. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
 | `--full` | off (flag absent) | — | Recompile all pending raw intake, ignoring the ingest stamp. |
-| `--if-triggered` | off (flag absent) | — | Additive control signal: before compiling, evaluate the configured reasoning-tier triggers (backlog file count / bytes, elapsed interval, nightly backstop — librarian.reasoning_triggers.*) against LIVE state. When none fired, does NOT compile — prints the same one-line JSON summary carrying trigger="none" and exits 0 (cheap, side-effect-free: no lock taken). When one fired but today's spend already meets a per-day spending limit, it does not compile either: it prints the same summary carrying trigger="per-day-spend-limit" and the limit reached, exits 0 without taking the lock or calling a model, and logs a WARNING once per accounting day (the next accounting day runs normally). When one fired and there is room to spend, runs the normal incremental ingest exactly as without this flag, with the firing trigger's name in the summary, and — on a clean non-dry-run completion — advances the reasoning-trigger last-run stamp used by the elapsed-interval and nightly-backstop checks. This adds a control signal to the existing on-demand poke; it is not a second way for data to enter, and it never forces a full recompile (always --incremental's budgeted, resumable path). |
+| `--if-triggered` | off (flag absent) | — | Additive control signal: before compiling, evaluate the configured reasoning-tier triggers (backlog file count / bytes, elapsed interval, nightly backstop — librarian.reasoning_triggers.*) against LIVE state. When none fired, does NOT compile — prints the same one-line JSON summary carrying trigger="none" and exits 0 (cheap, side-effect-free: no lock taken). When one fired but today's spend already meets a per-day spending limit, it does not compile either: it prints the same summary carrying trigger="per-day-spend-limit" and the limit reached, exits 0 without taking the lock or calling a model, and logs a WARNING once per accounting day (the next accounting day runs normally). When one fired and there is room to spend, runs the normal incremental ingest exactly as without this flag, with the firing trigger's name in the summary, and — on a clean non-dry-run completion — advances the reasoning-trigger last-run stamp used by the elapsed-interval and nightly-backstop checks. A batch due for a poll fires too (batch-poll). This adds a control signal to the existing on-demand poke; it is not a second way for data to enter, and it never forces a full recompile (always --incremental's budgeted, resumable path). |
 | `--incremental` | off (flag absent) | — | Compile only raw files new/changed since the last successful ingest (tracked via a content-hash stamp). This is the DEFAULT. |
 | `--key-command` | — | — | Run COMMAND (no shell) and use its output as the API key. |
 | `--key-from-cache` | off (flag absent) | — | Use the ANTHROPIC_API_KEY cached in <cache-dir>/config.env. |
@@ -2000,7 +2000,7 @@ Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --app
 | `--flag-recompile` | off (flag absent) | — | --board-retellings --apply: mark each listed page `needs_split: true` so it becomes a page-recompile candidate. Dry-run only counts. |
 | `--fold-targets` | off (flag absent) | — | Rewrite a tombstone's dangling bare-slug `folded_into` (naming no file when the canonical lives at <uid>-<slug>.md) to the resolved canonical's filename stem, when the bare slug resolves to exactly one live page. Ambiguous (0 or >1 candidates) slugs are reported, never touched. Not included in --all. |
 | `--force` | off (flag absent) | — | Break the run lock even if a process is still holding it (the current holder is logged first) and proceed. Use ONLY when you are certain the holder is hung or dead; never run two --force invocations concurrently. |
-| `--knowledge-root` | — | — | Knowledge root for --backfill-sources / --bounce-fold (default: ~/knowledge); auto-memory is read from <root>/raw/auto-memory, and the contacts surface is resolved from it via the configured storage mapping unless --contacts-root overrides that. |
+| `--knowledge-root` | — | — | Knowledge root (default: ~/knowledge). For --backfill-sources, auto-memory is read from <root>/raw/auto-memory, and the contacts surface is resolved from it via the configured storage mapping unless --contacts-root overrides that. |
 | `--legacy-source-slugs` | off (flag absent) | — | Migrate legacy bare-slug `source:` values to typed `script:<slug>` form. |
 | `--limit` | — | — | --backfill-sources: cap memories acted on per run (bounded resumable batch). Idempotency makes the resume implicit. |
 | `--min-board-sources` | `10` | — | --board-retellings: minimum board-summary citations (default 10). |
@@ -2013,7 +2013,7 @@ Repair YAML-frontmatter corruption in wiki files. Default is dry-run; pass --app
 | `--trailing-prose` | off (flag absent) | — | Move prose that sits after a page's footnote definitions up above them, in order and unchanged. Lossless and idempotent. Not included in --all. |
 | `--value-quoting` | off (flag absent) | — | Quote unquoted YAML values that break safe_load (values starting with '-' or '['). |
 | `--wait` | — | — | Block up to SECONDS for the run lock instead of failing fast. Default: ATHENAEUM_LOCK_TIMEOUT env, then athenaeum.yaml librarian.lock_timeout, then 0 (fail fast). |
-| `--wiki-root` | — | — | Wiki directory (default: ~/knowledge/wiki). Needs --knowledge-root, and must be inside it (one store owns one wiki). |
+| `--wiki-root` | — | — | Wiki folder of the knowledge store: its wiki/ or a surface root (default: <knowledge-root>/wiki). Needs --knowledge-root (one store owns one wiki). |
 
 ## `athenaeum reresolve-questions`
 

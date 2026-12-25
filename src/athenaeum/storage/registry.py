@@ -2427,6 +2427,20 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
     ),
     ArtifactDeclaration(
+        name="access-decision-removed",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_decision_removed (athenaeum#4199): the bytes a "
+        "repair took out of a torn decision log; a cut-off row can hold a principal id",
+        face="local",
+        kind="access_decision_removed",
+        anchor="cache",
+        path="access-decisions/{key}.removed",
+        private=True,
+        personal_data=True,
+    ),
+    ArtifactDeclaration(
         name="access-notices",
         persistence_class="operational",
         operational_scope="machine-local",

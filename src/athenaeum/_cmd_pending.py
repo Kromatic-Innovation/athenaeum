@@ -287,7 +287,6 @@ def _resolve_fold_question(
     from athenaeum.models import parse_frontmatter, slugify
     from athenaeum.pending_merges import (
         _make_id,
-        _wiki_store_of,
         filename_slug_by_uid,
         find_fold_target_collisions,
         fold_key_for_canonical,
@@ -501,7 +500,8 @@ def _resolve_fold_question(
                 # --draft-file).
                 draft_merged_body=_read_page_text(canonical_path),
                 confidence=1.0,
-                store=_wiki_store_of(res),
+                store=res.store,
+                location=res.location,
                 for_rejection=answer_token != "ratify",
             )
         except ValueError as exc:

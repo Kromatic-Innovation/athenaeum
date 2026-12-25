@@ -34,6 +34,7 @@ from athenaeum.pending_merges import (
 from athenaeum.request_context import RequestContext, acting_as
 from athenaeum.unfold import unfold_page
 from tests.conftest import init_git_repo
+from tests.store_support import queue_store
 
 BODY_A = "THE-BODY-OF-PAGE-A unique prose that only page a holds.\n"
 BODY_B = "THE-BODY-OF-PAGE-B unique prose that only page b holds.\n"
@@ -79,7 +80,9 @@ def _store(tmp_path: Path, kind: str, *, open_store: bool = True) -> tuple[Any, 
     return (_open(root) if open_store else None), root, wiki
 
 
-def _fold(store: Any, root: Path, wiki: Path, *, cache: Path | None = None) -> dict[str, Any]:
+def _fold(
+    store: Any, root: Path, wiki: Path, *, cache: Path | None = None, queue_with: Any = None
+) -> dict[str, Any]:
     merges = wiki / "_pending_merges.md"
     write_pending_merge(
         merges,
@@ -89,7 +92,7 @@ def _fold(store: Any, root: Path, wiki: Path, *, cache: Path | None = None) -> d
         draft_merged_body="MERGED\n",
         confidence=0.9,
         write_kind="fold-into-existing",
-        store=store,
+        store=queue_with or store,
     )
     pm = parse_pending_merges(merges)[0]
     return _apply_fold_into_existing(
@@ -243,7 +246,8 @@ def test_a_bare_wiki_store_refuses_the_fold_and_touches_nothing(tmp_path: Path) 
     assert bare.directory("wiki") == bare.directory() == wiki
     before = {p.name: p.read_text(encoding="utf-8") for p in wiki.glob("*.md")}
 
-    result = _fold(bare, root, wiki)
+    # the queue is written through the root's store: a bare wiki store has no queue of it
+    result = _fold(bare, root, wiki, queue_with=_open(root))
 
     assert result["ok"] is False
     assert result["error_code"] == "fold_undo_unwritable"
@@ -348,7 +352,9 @@ def _legacy(tmp_path: Path, *, open_store: bool = True) -> tuple[Any, Path, Path
         "embedded: false\n---\nLEGACY-TOMBSTONE-BODY\n",
         encoding="utf-8",
     )
-    merges, _ = _proposal(store, wiki, "LEGACY-DRAFT-BODY\n")
+    merges, _ = _proposal(
+        store or queue_store(wiki / "_pending_merges.md"), wiki, "LEGACY-DRAFT-BODY\n"
+    )
     block = parse_pending_merges(merges)[0].raw_block
     (wiki / "_pending_merges_archive.md").write_text(
         "# Archived Merges\n\n" + block + "\n\n**Decision**: approve\n**Archived**: 2026-01-01\n",

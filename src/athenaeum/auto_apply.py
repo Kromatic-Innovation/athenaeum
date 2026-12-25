@@ -110,11 +110,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import storage
 from athenaeum.comparator import VERDICT_DUPLICATE, ComparatorPage, CompareOutcome
 from athenaeum.models import is_tombstone
 from athenaeum.pending_merges import (
-    _MISSING,
     _same_file,
     parse_pending_merges,
     resolve_merge,
@@ -239,7 +237,6 @@ def enact_verdict_effect(
     :func:`athenaeum.verdict_effects.apply_verdict_effect`.
     """
     wiki_path = store.directory("wiki", location=location)
-    is_default_wiki = location in (None, storage.DEFAULT_ADAPTER_NAME)
 
     if outcome.verdict != VERDICT_DUPLICATE:
         # Auto-apply only ever arms fold-on-duplicate (module docstring) —
@@ -339,7 +336,8 @@ def enact_verdict_effect(
         draft_merged_body=canonical_page.text,
         confidence=1.0,
         write_kind=None,
-        store=store if is_default_wiki else _MISSING,
+        store=store,
+        location=location,
     )
     merge_id = _find_open_merge_id(merges_path, sources, target_name)
     if merge_id is None:

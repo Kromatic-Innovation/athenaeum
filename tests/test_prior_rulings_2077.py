@@ -24,6 +24,7 @@ from athenaeum.pending_merges import (
     write_pending_merge,
 )
 from athenaeum.prior_rulings import load_prior_rulings, match_rulings
+from tests.store_support import queue_store
 
 
 def _page(wiki: Path, filename: str, name: str, body: str = "Some facts.") -> Path:
@@ -366,7 +367,7 @@ class TestProvenance:
         this guards is that it is never MISREAD as a human decision."""
         archive = wiki / "_pending_merges_archive.md"
         write_pending_merge(
-            wiki / "_pending_merges.md",
+            wiki / "_pending_merges.md", store=queue_store(wiki / "_pending_merges.md"),
             merge_target_name="orca",
             sources=[str(wiki / "orca.md"), str(wiki / "orca-coaching.md")],
             rationale="r",
