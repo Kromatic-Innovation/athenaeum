@@ -567,3 +567,333 @@ def test_a_joined_line_with_rows_after_it_is_not_repaired(cache: Path) -> None:
     before = _file(cache).read_bytes()
     assert not reseal_chain(cache_dir=cache, apply=True).ok
     assert _file(cache).read_bytes() == before and not _removed(cache)
+
+
+# -- where the torn line is decides what may be done with it ---------------------------
+
+
+def _put(cache: Path, lines: list[bytes], tail: bytes = b"") -> bytes:
+    """Replace the active file with *lines*, each ended, then *tail*."""
+    _file(cache).write_bytes(b"".join(line + b"\n" for line in lines) + tail)
+    return _file(cache).read_bytes()
+
+
+def _lines(cache: Path) -> list[bytes]:
+    return _file(cache).read_bytes().splitlines()
+
+
+def _verbs(cache: Path, *action: str) -> int:
+    return main(["access", "log", *action, "--cache-dir", str(cache)])
+
+
+def _assert_broken(cache: Path) -> None:
+    assert not verify_chain(cache_dir=cache).ok
+    assert log_status(cache_dir=cache).state == "broken"
+    assert check_access_log(cache).status == "fail"
+    assert _verbs(cache, "verify") == 1
+    assert _verbs(cache, "export-head") == 1
+
+
+def _assert_reseal_refused(cache: Path, before: bytes) -> None:
+    head = _head_seq(cache)
+    for apply in (False, True):
+        assert not reseal_chain(cache_dir=cache, apply=apply).ok
+    assert _file(cache).read_bytes() == before and _head_seq(cache) == head
+    assert _removed(cache) == []
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["one-cut", "three-cut", "one-gone-and-a-tail", "first-cut"],
+)
+def test_a_reseal_never_takes_a_row_out_of_the_sealed_part(cache: Path, damage: str) -> None:
+    for _ in range(10):
+        _row(cache)
+    lines = _lines(cache)
+    tail = b""
+    if damage == "one-cut":
+        lines[3] = lines[3][:-1]
+    elif damage == "three-cut":
+        lines[3:6] = [line[:-1] for line in lines[3:6]]
+    elif damage == "first-cut":
+        lines[0] = lines[0][:-1]
+    else:
+        del lines[3]
+        tail = FRAGMENT
+    before = _put(cache, lines, tail)
+    _assert_reseal_refused(cache, before)
+
+
+@pytest.mark.parametrize("tail", [b"garbage", b"garbage\n", b"123", b"{}"])
+def test_a_line_that_is_neither_a_row_nor_a_fragment_stops_appends(
+    cache: Path, tail: bytes
+) -> None:
+    before = _tear(cache, tail)
+    for _ in range(2):
+        with pytest.raises(AuditUnwritable, match="neither a row nor") as info:
+            _row(cache)
+        assert not isinstance(info.value, AuditUnsealed)
+    assert _file(cache).read_bytes() == before
+    _assert_broken(cache)
+    _assert_reseal_refused(cache, before)
+
+
+@pytest.mark.parametrize("tail", [b'{"act_a\x00\x00', b"\x00\x00\x00", b'{"a\x00'])
+def test_a_short_fragment_padded_with_nuls_is_a_torn_line(cache: Path, tail: bytes) -> None:
+    _tear(cache, tail)
+    assert _record_past(cache)["seq"] == 3
+    assert _record_past(cache)["seq"] == 4 and _head_seq(cache) == 2
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert verify_chain(cache_dir=cache).ok
+
+
+def _refuse_write(*args: Any, **kwargs: Any) -> None:
+    raise OSError("read-only")
+
+
+def test_a_head_record_that_cannot_be_written_still_gets_the_row(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tear(cache)
+    with monkeypatch.context() as m:
+        m.setattr(audit_mod, "_mark_torn", _refuse_write)
+        m.setattr(audit_mod, "_save_head", _refuse_write)
+        for seq in (3, 4, 5):
+            with pytest.raises(AuditUnsealed) as info:
+                _row(cache)
+            assert info.value.row["seq"] == seq
+    assert _head_seq(cache) == 2
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert verify_chain(cache_dir=cache).ok
+
+
+@pytest.mark.parametrize("unnoted", [1, 2])
+def test_an_unnoted_fragment_is_never_sealed_past(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, unnoted: int
+) -> None:
+    """The row went in, the note did not; the head record can be written again."""
+    _tear(cache)
+    with monkeypatch.context() as m:
+        m.setattr(audit_mod, "_mark_torn", _refuse_write)
+        m.setattr(audit_mod, "_save_head", _refuse_write)
+        for _ in range(unnoted):
+            _record_past(cache)
+    with pytest.raises(AuditUnsealed):
+        _row(cache)
+    assert _head_seq(cache) == 2
+
+
+def test_the_head_record_notes_the_torn_line_before_the_row_is_written(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tear(cache)
+    noted: list[bool] = []
+
+    def stopped(*args: Any, **kwargs: Any) -> None:
+        noted.append(audit_mod._head_torn("main", cache))
+        raise OSError("stopped")
+
+    monkeypatch.setattr(local.Ledger, "append_line", stopped)
+    with pytest.raises(AuditUnwritable):
+        _row(cache)
+    assert noted == [True]
+
+
+# -- a torn line among sealed rows -----------------------------------------------------
+
+
+def _older_writer(cache: Path) -> None:
+    """A fragment with sealed rows on both sides and no note on the head record."""
+    for _ in range(4):
+        _row(cache)
+    lines = _lines(cache)
+    _put(cache, [*lines[:2], FRAGMENT, *lines[2:]])
+    assert not audit_mod._head_torn("main", cache)
+
+
+def test_a_torn_line_among_sealed_rows_is_broken_until_repaired(cache: Path) -> None:
+    _older_writer(cache)
+    _assert_broken(cache)
+    assert "reseal" in str(verify_chain(cache_dir=cache).problem)
+    assert verify_chain(cache_dir=cache).problem == log_status(cache_dir=cache).problem
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert verify_chain(cache_dir=cache).ok and log_status(cache_dir=cache).state == "sealed"
+
+
+def test_a_file_with_a_torn_line_among_its_rows_is_not_rotated(cache: Path) -> None:
+    bounds = Bounds(max_bytes=600, max_age_days=0, at_limit="archive")
+    _older_writer(cache)
+    for _ in range(2):
+        _row(cache, bounds=bounds)
+    assert Segments(cache, "main").closed() == []
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    _row(cache, bounds=bounds)
+    log = Segments(cache, "main")
+    assert len(log.closed()) + len(log.manifest()["archives"]) == 1
+    assert verify_chain(cache_dir=cache).ok
+
+
+def _close(cache: Path) -> tuple[Segments, list[dict[str, Any]]]:
+    """Rotate the rows written so far into a segment."""
+    log = Segments(cache, "main")
+    rows = _rows(cache)
+    log.rotate(
+        {
+            "name": log.name(1),
+            "first_seq": 1,
+            "start_hash": rows[0]["prev"],
+            "last_seq": rows[-1]["seq"],
+            "last_hash": audit_mod._hash(rows[-1]),
+            "newest": rows[-1]["ts"],
+        }
+    )
+    return log, rows
+
+
+@pytest.mark.parametrize("where", ["middle", "twice-at-the-end", "joined"])
+def test_a_closed_segment_tolerates_a_fragment_only_as_its_last_line(
+    cache: Path, capsys: pytest.CaptureFixture[str], where: str
+) -> None:
+    for _ in range(3):
+        _row(cache)
+    log, _ = _close(cache)
+    segment = log.closed()[0][1].path
+    first, second, third = segment.read_bytes().splitlines()
+    lines = {
+        "middle": [first, FRAGMENT, second, third],
+        "twice-at-the-end": [first, second, third, FRAGMENT, FRAGMENT],
+        "joined": [first, FRAGMENT + second, third],
+    }[where]
+    segment.write_bytes(b"".join(line + b"\n" for line in lines))
+    _row(cache)
+    _assert_broken(cache)
+    capsys.readouterr()
+    assert _verbs(cache, "reseal", "--apply") == 0
+    out = capsys.readouterr().out
+    assert f"segment {log.name(1)} is BROKEN" in out and "rows chain" not in out
+
+
+def test_a_fragment_closing_the_segment_and_one_alone_after_it_are_repaired(
+    cache: Path,
+) -> None:
+    for _ in range(2):
+        _row(cache)
+    log, rows = _close(cache)
+    segment = log.closed()[0][1].path
+    segment.write_bytes(segment.read_bytes() + FRAGMENT)
+    audit_mod._save_head("main", cache, rows[-1])
+    _tear(cache, rows=0)
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert [r["seq"] for r in _rows(cache)] == [3, 4] and verify_chain(cache_dir=cache).ok
+
+
+# -- the other readers -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("line", [b"garbage", b"123", b"{}"])
+def test_the_pair_log_reader_refuses_a_line_that_is_not_a_row(cache: Path, line: bytes) -> None:
+    _row(cache)
+    with _file(cache).open("ab") as fh:
+        fh.write(line + b"\n")
+    with pytest.raises(ValueError, match="is not a row"):
+        audit_mod.read_rows("main", cache_dir=cache)
+
+
+def test_noting_a_torn_line_keeps_where_the_log_starts(cache: Path) -> None:
+    bounds = Bounds(max_bytes=600, max_age_days=0, at_limit="archive")
+    log = Segments(cache, "main")
+    while not log.manifest()["archives"]:
+        _row(cache, bounds=bounds)
+    with _file(cache).open("ab") as fh:
+        fh.write(FRAGMENT)
+    start = audit_mod._head_start("main", cache)
+    assert start[0] > 0
+    _record_past(cache)
+    assert audit_mod._head_start("main", cache) == start
+    assert verify_chain(cache_dir=cache).ok
+
+
+def test_nothing_is_retired_from_a_log_torn_since_it_was_prepared(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for _ in range(2):
+        _row(cache)
+    log, _ = _close(cache)
+    _row(cache)
+    bounds = Bounds(max_bytes=600, max_age_days=0, at_limit="archive")
+    prepare = audit_mod._prepare_retire
+
+    def torn_meanwhile(*args: Any) -> Any:
+        made = prepare(*args)
+        with _file(cache).open("ab") as fh:
+            fh.write(FRAGMENT)
+        return made
+
+    monkeypatch.setattr(audit_mod, "_prepare_retire", torn_meanwhile)
+    audit_mod.archive_due(cache_dir=cache, bounds=bounds)
+    assert log.manifest()["archives"] == [] and len(log.closed()) == 1
+
+
+def test_a_torn_log_may_not_be_advanced_even_with_nothing_after_the_head(cache: Path) -> None:
+    _tear(cache)
+    log = Segments(cache, "main")
+    assert audit_mod._may_advance("main", cache, log, None) == audit_mod._NOT_SEALED
+
+
+@pytest.mark.parametrize("after", [0, 1])
+def test_the_exported_head_is_the_sealed_one_after_a_fragment(
+    cache: Path, capsys: pytest.CaptureFixture[str], after: int
+) -> None:
+    _tear(cache)
+    sealed = audit_mod._hash(json.loads(_line(cache, 1)))
+    newer = [_record_past(cache) for _ in range(after)]
+    assert _verbs(cache, "export-head") == 3
+    assert capsys.readouterr().out.splitlines()[0] == sealed
+    assert verify_chain(cache_dir=cache, expect_head=sealed).ok
+    for row in newer:
+        assert not verify_chain(cache_dir=cache, expect_head=audit_mod._hash(row)).ok
+
+
+def test_rows_joined_on_one_line_are_split_by_every_walk(cache: Path) -> None:
+    for _ in range(4):
+        _row(cache)
+    rows = _rows(cache)
+    first, second, third, fourth = _lines(cache)
+    joined = [first, second + third, fourth]
+    digest = audit_mod._hash
+    entry = {"last_seq": 4, "last_hash": digest(rows[3])}
+    assert audit_mod._segment_rows(joined, 0, audit_mod.GENESIS, entry) == (4, None)
+    _put(cache, joined)
+    led = local.ledger("access_decision_log", cache_dir=cache, key="main")
+    offset = len(first) + 1
+    assert audit_mod._walk_forward(led, (2, digest(rows[1]), offset)) == (4, digest(rows[3]))
+
+
+def test_the_row_recording_an_archive_is_found_on_a_joined_line(cache: Path) -> None:
+    bounds = Bounds(max_bytes=600, max_age_days=0, at_limit="archive")
+    log = Segments(cache, "main")
+    while not log.manifest()["archives"]:
+        _row(cache, bounds=bounds)
+    _row(cache)
+    _row(cache)
+    lines = _lines(cache)
+    at = next(i for i, line in enumerate(lines) if b"access-log:archive" in line)
+    assert at + 2 < len(lines)
+    lines[at : at + 2] = [lines[at] + lines[at + 1]]
+    _put(cache, lines)
+    assert audit_mod._may_advance("main", cache, log, None) is None
+
+
+def test_an_unreadable_head_record_refuses_the_repair(cache: Path) -> None:
+    before = _tear(cache)
+    (cache / "access-decisions" / "main.head.json").write_bytes(b"not json")
+    done = reseal_chain(cache_dir=cache, apply=True)
+    assert not done.ok and done.problem == "the head record is unreadable"
+    assert _file(cache).read_bytes() == before
+
+
+def test_the_repair_row_names_who_ran_it(cache: Path) -> None:
+    _tear(cache)
+    reseal_chain(cache_dir=cache, apply=True, principal="person:bob")
+    repair = next(r for r in _rows(cache) if r["resource"] == "access-log:repair")
+    assert repair["principal"] == "person:bob"

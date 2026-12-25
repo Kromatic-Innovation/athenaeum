@@ -66,8 +66,7 @@ def _root_arg(parser: argparse.ArgumentParser) -> None:
         "--path",
         type=Path,
         default=DEFAULT_KNOWLEDGE_ROOT,
-        help="Knowledge root whose access_ledgers settings give the bounds "
-        "(default: ~/knowledge).",
+        help="Knowledge root whose access_ledgers settings give the bounds (default: ~/knowledge).",
     )
 
 
@@ -175,8 +174,7 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
             )
     for name in result.torn_segments:
         print(
-            f"chain {result.chain}: note: closed segment {name} holds a torn line; its "
-            "rows chain"
+            f"chain {result.chain}: note: closed segment {name} holds a torn line; its rows chain"
         )
     if result.torn:
         print(
@@ -193,8 +191,7 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
         )
         return EXIT_UNSEALED
     note = (
-        f"; 1 row is not sealed yet (sealed through seq {result.sealed}), "
-        "the next append seals it"
+        f"; 1 row is not sealed yet (sealed through seq {result.sealed}), the next append seals it"
         if result.unsealed
         else ""
     )
@@ -232,6 +229,11 @@ def cmd_access_log_reseal(args: argparse.Namespace) -> int:
         print(
             f"chain {result.chain}: note: closed segment {name} holds a torn line; its "
             "rows chain, and it is left as it is"
+        )
+    for name in result.broken_segments:
+        print(
+            f"chain {result.chain}: closed segment {name} is BROKEN: a torn line is not "
+            "its last line; a re-seal does not change it"
         )
     if result.torn:
         verb = "removed" if result.applied else "would remove"
@@ -663,7 +665,7 @@ def add_access_subparser(subparsers: argparse._SubParsersAction) -> None:
             "Rows cut off the end of the unsealed rows before a re-seal cannot be "
             "detected. Writers wait while it runs. A line torn by a cut-off write is "
             "taken out first: the bytes that are no complete row are kept in a file "
-            "beside the log, removed, and the repair is recorded as a row."
+            "beside the log and dropped from it, and the repair is recorded as a row."
         ),
     )
     _chain_args(reseal)

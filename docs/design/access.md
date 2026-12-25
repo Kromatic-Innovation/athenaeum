@@ -768,16 +768,29 @@ which appends its own row. This also covers a line an older release wrote by
 joining the next row to the fragment. A complete row that only lacks its newline
 is a row.
 
-A complete row is never removed, and one that does not chain makes the repair
-refuse. It also refuses when the torn line was a row the head record had already
+A complete row is never removed. Every row kept from the file must chain from the
+one before it, the first from the newest closed segment or the start of the log,
+or the repair refuses and changes nothing. It also refuses when the torn line was a row the head record had already
 sealed: the log is then shorter than its head record, and appends are refused as
 they are for any removed tail. No command continues such a chain. To start a new
 one, move the chain's files (`access-decisions/<chain>.jsonl` and
 `.head.json`, and any manifest, segments and archives) aside by hand and keep
 them.
 
-A closed segment that holds a torn line, which an older release could leave, is
-not changed. Its rows chain, and `verify` and `reseal` note it and carry on. The
+A torn line is what a cut-off write can leave: the start of a row, or NUL bytes.
+Any other line that is not a row stops appends, and `verify` names it; `reseal`
+does not remove it. If the head record cannot be written while the log is torn,
+the row is still written, unsealed.
+
+A torn line among rows the head record has sealed, which an older release could
+leave by writing after it, is broken: `verify` and `export-head` exit 1 and
+`athenaeum doctor` fails until `reseal --apply` removes it. A file holding one is
+not rotated. A closed segment is never changed. A torn line that is its last line
+is noted by `verify` and `reseal`, and the rows chain; anywhere else in the
+segment it is broken and stays so.
+
+The file of removed bytes is a copy for the operator. Nothing reads it, and a
+change to it or its removal is not detected; the repair row holds its hash. The
 other append-only files in the cache directory also start a new line after a
 fragment; files written inside a knowledge store do not.
 
