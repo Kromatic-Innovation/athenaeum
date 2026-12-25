@@ -247,6 +247,14 @@ def _is_opener(node: ast.expr) -> bool:
     return name in _STORE_OPENERS
 
 
+#: Stands for a binding whose annotation says it is a store.
+_A_STORE = ast.Constant(value=None)
+
+
+def _annotated_store(annotation: ast.expr | None) -> bool:
+    return annotation is not None and "StorageFacade" in ast.unparse(annotation)
+
+
 def _bound_values(tree: ast.AST, name: str) -> list[ast.expr | None]:
     """Every expression *name* is bound to; ``None`` for a binding that cannot be read."""
     found: list[ast.expr | None] = []
@@ -260,11 +268,15 @@ def _bound_values(tree: ast.AST, name: str) -> list[ast.expr | None]:
         elif isinstance(node, (ast.For, ast.comprehension)):
             pairs = [(node.target, None)]
         elif isinstance(node, ast.arg) and node.arg == name:
-            if name not in _STORE_FIXTURES:
+            if _annotated_store(node.annotation):
+                found.append(_A_STORE)
+            elif name not in _STORE_FIXTURES:
                 found.append(None)
             continue
         else:
             continue
+        if isinstance(node, ast.AnnAssign) and _annotated_store(node.annotation):
+            pairs = [(node.target, _A_STORE)]
         for target, value in pairs:
             names = [n.id for n in ast.walk(target) if isinstance(n, ast.Name)]
             if name in names:
@@ -272,7 +284,9 @@ def _bound_values(tree: ast.AST, name: str) -> list[ast.expr | None]:
     return found
 
 
-def _is_store(node: ast.expr, scope: ast.AST, tree: ast.Module) -> bool:
+def _is_store(
+    node: ast.expr, scope: ast.AST, tree: ast.Module, seen: frozenset[str] = frozenset()
+) -> bool:
     if isinstance(node, ast.Constant) and node.value is None:
         return True
     if not isinstance(node, ast.Name):
@@ -283,7 +297,13 @@ def _is_store(node: ast.expr, scope: ast.AST, tree: ast.Module) -> bool:
         values = _bound_values(ast.Module(body=top_level, type_ignores=[]), node.id)
     if not values:
         return node.id in _STORE_FIXTURES
-    return all(value is not None and _is_opener(value) for value in values)
+    if node.id in seen:
+        return False
+    # A plain alias (``t = s``) is followed to what it was bound to.
+    return all(
+        value is not None and _is_store(value, scope, tree, seen | {node.id})
+        for value in values
+    )
 
 
 def _athenaeum_imports(tree: ast.Module) -> dict[str, Any]:
@@ -376,6 +396,11 @@ def test_eval_tests_pass_a_store_where_one_is_expected() -> None:
         ("process_one(raw, index, wiki_store(wiki), client)", False),
         ("s = open_test_store(root)\nprocess_one(raw, index, store=s)", False),
         ("def f(store):\n    process_one(raw, index, store)", False),
+        ("s = wiki_store(w)\nt = s\nprocess_one(raw, index, t)", False),
+        ("def f(kb: StorageFacade):\n    process_one(raw, index, kb)", False),
+        ("kb: StorageFacade = make()\nprocess_one(raw, index, kb)", False),
+        ("s = wiki\nt = s\nprocess_one(raw, index, t)", True),
+        ("s = t\nt = s\nprocess_one(raw, index, t)", True),
         (
             "def g():\n    s = {}\n"
             "def f():\n    s = wiki_store(w)\n    process_one(raw, index, s)",
