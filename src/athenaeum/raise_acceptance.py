@@ -270,17 +270,29 @@ def _read_text(path: Path | str) -> str:
     return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def _pages_at_uid(store: storage.StoreArg, uid: str) -> list[Path]:
-    """Every page of the store whose file stem is the uid or ``<uid>-<slug>``.
+def mounted_store(mounts: Any, store_id: str) -> tuple[Path, storage.StorageFacade]:
+    """The root *mounts* declares for *store_id*, and the store opened there.
 
-    *store* is the store, or the wiki folder a caller holds (a mounted surface folder
-    from ``resolve_mounts``, for which no store is held); a folder resolves as a
-    ``wiki_root`` would.
+    *mounts* is :func:`athenaeum.store_decisions.resolve_mounts`'s answer, so the root
+    comes from this install's storage settings. The store is opened from the settings
+    of the mounted root itself (athenaeum#3919). :class:`ValueError` when *store_id* is
+    not mounted: nothing is read or written.
+    """
+    root = (mounts or {}).get(store_id)
+    if root is None:
+        raise ValueError(f"store {store_id!r} is not mounted on this install")
+    root = Path(root)
+    return root, storage.facade_for(root)
+
+
+def _pages_at_uid(store: storage.StorageFacade, uid: str) -> list[Path]:
+    """Every page of the mounted store *store* whose file stem is the uid or ``<uid>-<slug>``.
+
+    A mounted surface holds its pages at its top.
     """
     found: list[Path] = []
     try:
-        res = storage.resolve_store_arg(store, "wiki_root")
-        root = res.store.directory("wiki", location=res.location)
+        root = store.directory()
         for meta in storage.dir_view(root).pages.list(hidden=True):
             name = meta.key.name
             parts = name.split("/")
@@ -304,9 +316,9 @@ def _raise_id_of(path: Path) -> str | None:
     return block.raise_id if block is not None else None
 
 
-def _uid_state(root: Path, uid: str, raise_id: str) -> str:
+def _uid_state(target: storage.StorageFacade, uid: str, raise_id: str) -> str:
     """``free``, ``same`` (a copy of this raise exists) or ``taken`` (another page)."""
-    pages = _pages_at_uid(root, uid)
+    pages = _pages_at_uid(target, uid)
     if not pages:
         return "free"
     return "same" if all(_raise_id_of(p) == raise_id for p in pages) else "taken"
@@ -405,13 +417,15 @@ def submit_raise(
     record: object = _MISSING,
     *,
     target_store_id: str,
-    target_root: Path,
     store: Any,
     location: str,
     mounts: Any = None,
     asserter: Any = None,
 ) -> Outcome:
     """Run the rule checks on a waiting ``raise`` message and file the decision.
+
+    *mounts* (``store_id`` to root) must hold *target_store_id*; the target is opened
+    there (:func:`mounted_store`).
 
     A pass becomes a ``raise`` decision in the target's queue showing the
     payload (the ledger records the message ``held`` meanwhile). A failure is
@@ -438,11 +452,12 @@ def submit_raise(
         return Outcome(HELD, "unparseable", decision)
     msg = parsed
     assert msg.raise_id is not None
+    target_root, target = mounted_store(mounts, target_store_id)
     uid = derived_uid(target_store_id, msg.raise_id)
 
     # A re-delivery: the message was already given a disposition, or its copy exists.
     earlier = disposition_of(store, msg.message_id)
-    if earlier is not None or _uid_state(target_root, uid, msg.raise_id) == "same":
+    if earlier is not None or _uid_state(target, uid, msg.raise_id) == "same":
         row = _record(
             store, msg, target_store_id, location,
             disposition=DISPOSITION_HELD, reason="duplicate",
@@ -462,7 +477,7 @@ def submit_raise(
     reason = _check_message(
         msg, target_store_id=target_store_id, declaration=declaration, store=store
     )
-    if reason is None and _uid_state(target_root, uid, msg.raise_id) == "taken":
+    if reason is None and _uid_state(target, uid, msg.raise_id) == "taken":
         reason = "uid_taken"
     if reason is not None:
         row = _record(

@@ -84,6 +84,7 @@ from athenaeum.raise_acceptance import (
     _message_dict,
     _pages_at_uid,
     _read_text,
+    mounted_store,
 )
 from athenaeum.raise_acceptance_ledger import (
     DISPOSITION_ACCEPTED,
@@ -191,10 +192,10 @@ class _Found:
         self.tombstone = tombstone
 
 
-def _locate(root: Path, uid: str, raise_id: str) -> _Found | str | None:
+def _locate(target: storage.StorageFacade, uid: str, raise_id: str) -> _Found | str | None:
     """The page at *uid*; ``None`` when none is there; ``"other"`` when it is not
     this raise's copy (another ``raise_id``, none, or more than one page)."""
-    pages = _pages_at_uid(Path(root), uid)
+    pages = _pages_at_uid(target, uid)
     if not pages:
         return None
     if len(pages) != 1:
@@ -272,7 +273,6 @@ def apply_retract(
     record: object = _MISSING,
     *,
     target_store_id: str,
-    target_root: Path,
     store: Any,
     location: str,
     mounts: Any = None,
@@ -307,7 +307,7 @@ def apply_retract(
         return Outcome(HELD, "unparseable", decision)
     msg = parsed
     assert msg.raise_id is not None and msg.seq is not None
-    root = Path(target_root)
+    root, target = mounted_store(mounts, target_store_id)
     uid = derived_uid(target_store_id, msg.raise_id)
 
     def stop(reason: str, status: str = IGNORED) -> Outcome:
@@ -347,7 +347,7 @@ def apply_retract(
     if is_rejected(store, msg.raise_id):
         return stop("already_rejected")  # §7.2: rejected -- record the message and stop
 
-    found = _locate(root, uid, msg.raise_id)
+    found = _locate(target, uid, msg.raise_id)
     if found is None:
         accepted = _first_raise_row(store, msg.raise_id, accepted=True)
         if accepted is not None:
@@ -385,7 +385,7 @@ def apply_retract(
     protection = _protection(queue_store, found, uid)
     if untouched and protection is None:
         commit = _remove(
-            root, found, uid, msg, queue_store=queue_store,
+            root, found, uid, msg, target=target, queue_store=queue_store,
             cache_dir=cache_dir,
         )
         row = _record(
@@ -467,6 +467,7 @@ def _remove(
     uid: str,
     msg: RaiseMessage,
     *,
+    target: storage.StorageFacade,
     queue_store: storage.StorageFacade | None = None,
     forced: bool = False,
     cache_dir: Path | str | None = None,
@@ -487,7 +488,7 @@ def _remove(
         except RelevancePolicyError:  # an invalid policy: the operator's answer stands
             overridden = []
     report = apply_retirement(
-        storage.as_store(root),
+        target,
         [cand],
         reason="raised page withdrawn at its origin",
         trailer=commit_line(msg.raise_id, msg.seq),
@@ -558,7 +559,6 @@ def handle_retract(ctx: MessageContext, msg: RaiseMessage, record: dict[str, Any
         ctx.store,
         record,
         target_store_id=ctx.store_id,
-        target_root=ctx.target_root,
         store=ctx.store,
         location=ctx.location,
         mounts=dict(ctx.mounts),

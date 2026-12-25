@@ -413,8 +413,10 @@ from athenaeum.tiers import (
     TIER2_ADDRESS_RESOLVED_MARKER,
     TIER2_ADDRESS_UNRESOLVED_MARKER,
     Tier2ParseStats,
+    attach_contradiction_writeback_copy,
     gate_create_name_classifications,
     partition_code_artifact_classifications,
+    refuse_merge_that_drops_page,
     resolve_address_named_classifications,
     schema_fragment_state,
     tier1_programmatic_match,
@@ -649,23 +651,6 @@ def _same_store(ctx: Any, res: Any, path: Path) -> Any:
     ):
         return path
     return res.store
-
-
-def _one_store(ctx: Any, *, raw: bool = True) -> Any:
-    """The store the run's roots all name at its default locations, else ``None``.
-
-    athenaeum#3919: a callee that takes one store for its knowledge, wiki and raw
-    directories gets it only then; otherwise it is given the directories. With
-    ``raw=False`` the raw root is not compared (a callee that reads no raw files).
-    """
-    names = ("knowledge_res", "wiki_res") + (("raw_res",) if raw else ())
-    res: list[Any] = [getattr(ctx, name, None) for name in names]
-    if any(r is None or r.location not in _DEFAULT_LOCATIONS for r in res):
-        return None
-    store = res[0].store
-    if any(r.store is not store for r in res[1:]):
-        return None
-    return store
 
 
 def _require(function: str, **given: Any) -> None:
@@ -3325,6 +3310,31 @@ def _apply_tier3_results(
         if not _update_admitted:
             result.field_constraint_rejected += 1
             continue
+        _current = _storage.dir_view(_update_path.parent).pages.read(_update_path.name)
+        _shrunk = refuse_merge_that_drops_page(
+            None if _current is None else _current.decode("utf-8"),
+            _update_content,
+            source_ref=raw.ref if raw else "",
+            source_text=raw.content if raw else "",
+            page_name=_update_path.name,
+        )
+        if _shrunk is not None:
+            # The block names the page the way every contradiction block does,
+            # and keeps its own copy of the text.
+            _kept = _shrunk.conflicting_claims
+            attach_contradiction_writeback_copy(
+                _shrunk,
+                existing_path=_update_path,
+                store=_wres.store,
+                observations="",
+                existing_body="",
+                location=_wres.location,
+            )
+            _shrunk.conflicting_claims = _kept
+            escalations.append(_shrunk)
+            if raw is None:
+                result.retain_raw = True
+            continue
         _field_admitted.append(_update_idx)
 
     # Issue athenaeum#1949: now ask whether this file's updates are going
@@ -3634,9 +3644,7 @@ def _apply_tier3_results(
             escalations,
             wiki_root / "_pending_questions.md",
             config=config if config is not None else load_config(wiki_root.parent),
-            # athenaeum#3919: a store's wiki is ``<root>/wiki``, so its root is the
-            # knowledge root the pending path implies.
-            store=store if isinstance(store, _storage.StorageFacade) else None,
+            store=knowledge_store,
         )
 
 
@@ -5166,7 +5174,7 @@ def _run_reresolve_pass(
         return 0
     try:
         return reresolve_open_questions(
-            pending_path, client=client, config=config, usage=usage
+            pending_path, store=store, client=client, config=config, usage=usage
         )
     except Exception as exc:  # noqa: BLE001 — heal pass must not fail the run
         log.warning("reresolve pass failed (%s); leaving questions untouched", exc)
@@ -7492,7 +7500,7 @@ class RunContext:
     #: athenaeum#3919: what ``run()``'s three root arguments resolved to (store and
     #: location), kept so a phase hands a callee the store instead of the directory.
     #: ``None`` (a ``RunContext`` built without them) keeps every call on the path; see
-    #: :func:`_knowledge_arg`, :func:`_wiki_arg`, :func:`_raw_res`, :func:`_one_store`.
+    #: :func:`_knowledge_arg`, :func:`_wiki_arg`, :func:`_raw_res`.
     knowledge_res: _storage.Resolved | None = None
     wiki_res: _storage.Resolved | None = None
     raw_res: _storage.Resolved | None = None
@@ -10314,7 +10322,7 @@ def _run_attribution_shadow_phase(ctx: RunContext) -> None:
                     ctx.wiki_root / "_pending_questions.md",
                     config=ctx.config,
                     projects_root=ctx.projects_root,
-                    store=_one_store(ctx, raw=False),
+                    store=_knowledge_store(ctx),
                 )
     except Exception:
         log.exception("attribution escalation phase failed; continuing run")
@@ -10578,7 +10586,7 @@ def _run_correction_phase(ctx: RunContext) -> None:
                 pending_path,
                 config=ctx.config,
                 projects_root=ctx.projects_root,
-                store=_one_store(ctx, raw=False),
+                store=_knowledge_store(ctx),
             )
         except Exception:
             if stored_ref is not None:

@@ -921,7 +921,7 @@ class TestBatchEscalationStore3919:
         assert [kw.get("store") for kw in seen] == [store]
         assert "ghost@example.com" in (wiki / "_pending_questions.md").read_text("utf-8")
 
-    def test_a_bare_wiki_path_passes_no_store(
+    def test_a_bare_wiki_path_passes_the_callers_parent_store(
         self, tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seen = self._record(monkeypatch)
@@ -949,7 +949,7 @@ class TestBatchEscalationStore3919:
         result = self._run(raw, wiki, bare, client, content_reader, knowledge_store=parent)
 
         assert result.escalated == 1
-        assert len(seen) == 1 and "store" not in seen[0]
+        assert len(seen) == 1 and seen[0]["store"] is parent
         assert "ghost@example.com" in (wiki / "_pending_questions.md").read_text("utf-8")
         # athenaeum#3919: the address gate reads the knowledge root through the store
         # the caller handed over for the wiki's parent, not a store made from the folder.

@@ -26,6 +26,7 @@ from athenaeum.fingerprint import (
 )
 from athenaeum.models import EscalationItem
 from athenaeum.tiers import tier4_escalate
+from tests.store_support import queue_store
 
 
 def _store(root: Path) -> Any:
@@ -220,7 +221,7 @@ class TestEscalationEmbedsFingerprint:
         root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
         item = _item("Acme", _desc(CLAIM_A, CLAIM_B), conflict_type="factual")
-        tier4_escalate([item], pending)
+        tier4_escalate([item], pending, store=queue_store(pending))
         text = pending.read_text(encoding="utf-8")
         expected = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")
         assert f"**Fingerprint**: {expected}" in text
@@ -253,7 +254,7 @@ class TestEndToEndSuppression:
             _desc(CLAIM_B, CLAIM_A, ("pageY/c.md", "pageY/d.md")),
             conflict_type="factual",
         )
-        suppressed = tier4_escalate([item], pending)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending))
 
         # No new pending block created for the already-adjudicated pair.
         assert not pending.exists() or "AcmeOnPageY" not in pending.read_text()
@@ -263,7 +264,7 @@ class TestEndToEndSuppression:
         root = _knowledge_root(tmp_path)
         pending = root / "wiki" / "_pending_questions.md"
         item = _item("FreshConflict", _desc(CLAIM_A, CLAIM_B))
-        suppressed = tier4_escalate([item], pending)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending))
         assert suppressed == 0
         assert "FreshConflict" in pending.read_text()
 
@@ -280,7 +281,7 @@ class TestEndToEndSuppression:
         # Page Y carries a MATERIALLY edited claim → new fingerprint → escalates.
         edited = "Acme is headquartered in Denver."
         item = _item("EditedClaim", _desc(CLAIM_A, edited), conflict_type="factual")
-        suppressed = tier4_escalate([item], pending)
+        suppressed = tier4_escalate([item], pending, store=queue_store(pending))
         assert suppressed == 0
         assert "EditedClaim" in pending.read_text()
 
@@ -304,7 +305,7 @@ class TestResolvedByRecorded:
 
         # Escalate a fresh conflict (embeds the fingerprint line).
         item = _item("Acme", _desc(CLAIM_A, CLAIM_B), conflict_type="factual")
-        tier4_escalate([item], pending)
+        tier4_escalate([item], pending, store=queue_store(pending))
 
         # Issue athenaeum#1804: the default `_item` raw_ref ("wiki/x.md") must
         # resolve, or this non-empty-answer/detector-raised block is now HELD
@@ -346,7 +347,7 @@ class TestResolvedByRecorded:
             members=["a.md", "b.md"],
         )
         cfg = {"resolve": {"auto_apply": True, "auto_apply_threshold": 0.90}}
-        tier4_escalate([item], pending, config=cfg)
+        tier4_escalate([item], pending, store=queue_store(pending), config=cfg)
 
         recs = _resolved_records(root)
         fp = claim_pair_fingerprint(CLAIM_A, CLAIM_B, "factual")

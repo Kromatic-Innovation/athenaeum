@@ -168,6 +168,7 @@ from athenaeum.tiers import (
     parse_merge_ops_response,
     parse_tier2_entities,
     partition_code_artifact_classifications,
+    refuse_merge_that_drops_page,
     resolve_address_named_classifications,
     stamp_merge_provenance,
     tier1_programmatic_match,
@@ -1757,10 +1758,6 @@ def process_batch_run(
     ):
         root_store = wiki_res.store
     parent_store = _parent_store(root_store, knowledge_store, wiki_dir, "process_batch_run")
-    # athenaeum#3919: tier4_escalate takes the store only when the pending-questions file
-    # is that store's own ``wiki/_pending_questions.md``, which ``root_store`` being set
-    # guarantees; otherwise it derives the knowledge root from the path, as before.
-    _escalate_scope: dict[str, Any] = {"store": root_store} if root_store is not None else {}
     effective_write_client = write_client if write_client is not None else client
     effective_cache_dir = (
         cache_dir if cache_dir is not None else batch_state.resolve_cache_dir()
@@ -2890,7 +2887,7 @@ def process_batch_run(
                     st.address_escalations,
                     wiki_dir / "_pending_questions.md",
                     config=resolved_config,
-                    **_escalate_scope,
+                    store=parent_store,
                 )
                 result.escalated += len(st.address_escalations)
                 # Issue athenaeum#1248: same derived-from-conflict_type counting
@@ -3177,6 +3174,32 @@ def process_batch_run(
             # write-boundary behaviour belongs on both or on neither.
             # The lookup shares the run's excluded-record index (athenaeum#4191).
             _release(st.raw.ref)
+            # The same last guard as ``librarian._apply_tier3_results``: a merge
+            # that would drop most of a page is queued instead of written.
+            _admitted: list[int] = []
+            for _idx, (_path, _content) in enumerate(pending_updates):
+                _shrunk = refuse_merge_that_drops_page(
+                    _read_page_text(_path),
+                    _content,
+                    source_ref=st.raw.ref,
+                    source_text=st.raw.content,
+                    page_name=_path.name,
+                )
+                if _shrunk is None:
+                    _admitted.append(_idx)
+                else:
+                    # The same page path every contradiction block names.
+                    _kept = _shrunk.conflicting_claims
+                    attach_contradiction_writeback_copy(
+                        _shrunk,
+                        existing_path=_path,
+                        store=wiki_res.store,
+                        observations="",
+                        existing_body="",
+                        location=wiki_res.location,
+                    )
+                    _shrunk.conflicting_claims = _kept
+                    escalations.append(_shrunk)
             _route = classify_route(
                 correspondent_uid=resolved_correspondent_uid(
                     st.raw,
@@ -3190,15 +3213,9 @@ def process_batch_run(
                 ),
                 pending_updates=pending_updates,
                 updated_uids=updated_uids,
-                # This transport applies no field-constraint guard to a merge
-                # write (unlike `librarian._apply_tier3_results`, which
-                # evaluates athenaeum#1416's guard in its own pass first), so
-                # every pending update here is one that will actually be
-                # written and `admitted` is the full set. Passed explicitly
-                # rather than left to default so the difference is stated
-                # where a reader can see it: if this loop ever gains such a
-                # guard, this argument is what has to change with it.
-                admitted=range(len(pending_updates)),
+                # No field-constraint guard runs on this transport, so the
+                # shrink guard above is all that can hold a merge back here.
+                admitted=_admitted,
             )
             for _reason in _route.reasons:
                 log.warning(
@@ -3229,6 +3246,8 @@ def process_batch_run(
             _prevented_uids: list[str] = []
             _ro_refused = 0
             for _update_idx, (path, content) in enumerate(pending_updates):
+                if _update_idx not in _admitted:
+                    continue
                 if _update_idx in _route.prevented:
                     result.misrouted_prevented += 1
                     if _update_idx < len(updated_uids):
@@ -3358,7 +3377,7 @@ def process_batch_run(
                     escalations,
                     wiki_dir / "_pending_questions.md",
                     config=resolved_config,
-                    **_escalate_scope,
+                    store=parent_store,
                 )
 
             result.created += len(written_entities)
