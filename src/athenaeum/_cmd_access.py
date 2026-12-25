@@ -232,8 +232,8 @@ def cmd_access_log_reseal(args: argparse.Namespace) -> int:
         )
     for name in result.broken_segments:
         print(
-            f"chain {result.chain}: closed segment {name} is BROKEN: a torn line is not "
-            "its last line; a re-seal does not change it"
+            f"chain {result.chain}: closed segment {name} is BROKEN: it holds a torn "
+            "line, and `verify` names the row; a re-seal does not change it"
         )
     if result.torn:
         verb = "removed" if result.applied else "would remove"

@@ -388,7 +388,7 @@ def _tail(
                     prev = row.get("prev")
                     found = (row["seq"], _hash(row)), prev if isinstance(prev, str) else None
                     return (*found, torn, unknown)
-                unknown = unknown or (active and not _is_fragment(piece))
+                unknown = unknown or active
     seq, digest = log.manifest()["start"]
     return (seq, digest), None, torn, unknown
 
@@ -411,10 +411,9 @@ def _torn_behind_newest(chain: str, cache_dir: Path | str | None) -> bool:
     return False
 
 
-def _segment_damage(ledger: local.Ledger) -> int | None:
-    """The ``seq`` after which a closed segment holds a torn line that is not its
-    last line, else ``None``."""
-    seq = 0
+def _segment_damage(ledger: local.Ledger, seq: int) -> int | None:
+    """The first ``seq`` a torn line that is not the last line of a closed segment
+    leaves in doubt, else ``None``. *seq* is the one before the segment's first."""
     cut = False
     for line in ledger.iter_lines_from(0):
         if not line:
@@ -432,7 +431,7 @@ def _active_damage(chain: str, cache_dir: Path | str | None, sealed: int) -> int
     """The ``seq`` after which a torn line sits among the rows of the active file
     sealed through *sealed*, else ``None``. Stops at the first later row."""
     led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
-    seq = 0
+    seq = _active_anchor(Segments(cache_dir, chain))[0]
     cut = False
     for line in led.iter_lines_from(0):
         objects, other = _split(line)
@@ -446,16 +445,32 @@ def _active_damage(chain: str, cache_dir: Path | str | None, sealed: int) -> int
     return None
 
 
-def _sealed_damage(
-    chain: str, cache_dir: Path | str | None, record: tuple[int, str] | None
-) -> tuple[int, str] | None:
-    """``(seq, why)`` when a torn line sits where the rows are sealed: in the sealed
-    part of the active file, or anywhere but last in a closed segment."""
+def _active_anchor(log: Segments) -> tuple[int, str]:
+    """``(seq, hash)`` the active file's first row follows: the newest closed
+    segment's last row, or where the log starts."""
+    closed = log.closed()
+    if closed:
+        return closed[-1][0]["last_seq"], closed[-1][0]["last_hash"]
+    seq, digest = log.manifest()["start"]
+    return seq, digest
+
+
+def _closed_damage(chain: str, cache_dir: Path | str | None) -> tuple[int, str] | None:
+    """``(seq, why)`` for a torn line anywhere but last in a closed segment. A closed
+    segment does not change, so no writer is held up for this."""
     for entry, ledger in Segments(cache_dir, chain).closed():
-        if (seq := _segment_damage(ledger)) is not None:
+        if (seq := _segment_damage(ledger, entry["first_seq"] - 1)) is not None:
             return seq, (
                 f"closed segment {entry['name']} holds a torn line that is not its last line"
             )
+    return None
+
+
+def _sealed_active_damage(
+    chain: str, cache_dir: Path | str | None, record: tuple[int, str] | None
+) -> tuple[int, str] | None:
+    """``(seq, why)`` for a torn line among the sealed rows of the active file.
+    Call under the append lock."""
     if record is not None and (seq := _active_damage(chain, cache_dir, record[0])) is not None:
         return seq, (
             "a torn line sits among sealed rows; `athenaeum access log reseal` shows the repair"
@@ -472,9 +487,9 @@ _CURSORS: dict[tuple[str, str], tuple[tuple[int, str], _Cursor]] = {}
 #: chain, so each later refusal of the same file end does not walk it again
 #: (athenaeum#4159). The cursor sidecar keeps the same thing for the next process.
 _UNCHAINED: dict[tuple[str, str], tuple[tuple[int, str], tuple[int, str], int]] = {}
-#: ``(cache dir, chain) -> inode`` of an active file that holds a torn line among its
-#: sealed rows, so rotation does not read it again.
-_DAMAGED: dict[tuple[str, str], int] = {}
+#: ``(cache dir, chain) -> (inode, first line)`` of an active file that holds a torn
+#: line among its sealed rows, so rotation does not read it again.
+_DAMAGED: dict[tuple[str, str], tuple[int, bytes]] = {}
 #: Rows written unsealed, and decisions no row could be written for, in this process.
 _TALLY = {"unsealed": 0, "unlogged": 0}
 _REPORTED = dict(_TALLY)
@@ -777,11 +792,7 @@ def _repaired_tail(
     if record is not None and record[0] < 0:
         return None, "the head record is unreadable"
     log = Segments(cache_dir, chain)
-    closed = log.closed()
-    if closed:
-        seq, digest = closed[-1][0]["last_seq"], closed[-1][0]["last_hash"]
-    else:
-        seq, digest = log.manifest()["start"]
+    seq, digest = _active_anchor(log)
     for line in filter(None, torn.rows):
         row = _strict_row(line)
         if row is None or (row["seq"], row["prev"]) != (seq + 1, digest):
@@ -841,6 +852,7 @@ def _forget_positions(chain: str, cache_dir: Path | str | None) -> None:
     """Drop what was remembered about where rows are in the file."""
     _CURSORS.pop((str(cache_dir), chain), None)
     _UNCHAINED.pop((str(cache_dir), chain), None)
+    _DAMAGED.pop((str(cache_dir), chain), None)
     try:
         local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).delete()
     except OSError:
@@ -850,15 +862,16 @@ def _forget_positions(chain: str, cache_dir: Path | str | None) -> None:
 def _torn_segments(
     chain: str, cache_dir: Path | str | None
 ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The closed segments that hold a torn line, by name: those where it is the
-    last line, whose rows chain, and those where it is not."""
+    """The closed segments that hold a torn line, by name: those whose rows chain
+    all the same, and those that are broken."""
     ending: list[str] = []
     broken: list[str] = []
     for entry, ledger in Segments(cache_dir, chain).closed():
-        if _segment_damage(ledger) is not None:
-            broken.append(str(entry["name"]))
-        elif any(line and _split(line)[1] for line in ledger.iter_lines_from(0)):
-            ending.append(str(entry["name"]))
+        if not any(line and _split(line)[1] for line in ledger.iter_lines_from(0)):
+            continue
+        anchor = entry["first_seq"] - 1, entry["start_hash"]
+        _, bad = _segment_rows(ledger.iter_lines_from(0), *anchor, entry)
+        (ending if bad is None else broken).append(str(entry["name"]))
     return tuple(ending), tuple(broken)
 
 
@@ -1050,6 +1063,10 @@ def append_decision(
                 try:  # before the row: it outlasts a stop
                     _mark_torn(chain, cache_dir, record)
                 except Exception as exc:  # noqa: BLE001 - the row is still written
+                    # with no head record at all, a row would leave a log that no
+                    # append or re-seal accepts: nothing is written instead
+                    if record is None:
+                        raise
                     _LOGGER.warning(
                         "access decision head record not marked: %s", type(exc).__name__
                     )
@@ -1154,11 +1171,16 @@ def _rotate_if_due(
         if not log.due_rotation(bounds, "ts"):
             return False
         key = str(cache_dir), chain
-        inode = log.active().path.stat().st_ino
-        if _DAMAGED.get(key) == inode:  # read once; a repair replaces the file
+        # an inode can be used again, so the first line is part of the mark
+        mark = (
+            log.active().path.stat().st_ino,
+            next(log.active().iter_lines_from(0), b""),
+        )
+        if _DAMAGED.get(key) == mark:  # read once; a repair replaces the file
             return False
+        _DAMAGED.pop(key, None)
         if _active_damage(chain, cache_dir, tail[0]) is not None:
-            _DAMAGED[key] = inode
+            _DAMAGED[key] = mark
             _LOGGER.warning(
                 "access decision log not rotated: a torn line sits among its rows; "
                 "run `athenaeum access log reseal`"
@@ -1649,6 +1671,7 @@ def verify_chain(
     # runs outside it. The archive lock keeps the segments in place.
     try:
         with held_lock("access_ledger_archive_lock", cache_dir=cache_dir):
+            closed_damage = _closed_damage(chain, cache_dir)
             with held_lock("access_decision_lock", cache_dir=cache_dir):
                 manifest = log.manifest()
                 start = manifest["start"][0], manifest["start"][1]
@@ -1656,7 +1679,7 @@ def verify_chain(
                 record = _record(chain, cache_dir)
                 sealed_start = _head_start(chain, cache_dir)
                 torn = _head_torn(chain, cache_dir) or _torn(chain, cache_dir) is not None
-                damage = _sealed_damage(chain, cache_dir, record)
+                damage = closed_damage or _sealed_active_damage(chain, cache_dir, record)
             segments = _torn_segments(chain, cache_dir)[0]
             found: list[str] = []
             result = _walk_chain(chain, lines, record, start, expect_head, found, torn)
@@ -1804,7 +1827,8 @@ def log_status(
 ) -> LogStatus:
     """The :class:`LogStatus` of *chain*. A chain that does not exist creates no file.
 
-    By default the answer is the one the next append would get. With *use_cursor*
+    By default the answer is the one the next append would get, except that a torn
+    line among sealed rows, which an append does not read, makes the chain broken. With *use_cursor*
     false every row after the head record is read, so a row changed behind a saved
     cursor is reported.
     """
@@ -1815,9 +1839,11 @@ def log_status(
             return LogStatus("sealed")
         if holds_lock("access_decision_lock", cache_dir=cache_dir):
             return LogStatus("busy")
+        closed_damage = _closed_damage(chain, cache_dir)
         with held_lock("access_decision_lock", cache_dir=cache_dir):
             tail, record, problem, torn = _check_tail(chain, cache_dir, use_cursor=use_cursor)
-            if problem is None and (damage := _sealed_damage(chain, cache_dir, record)):
+            damage = closed_damage or _sealed_active_damage(chain, cache_dir, record)
+            if problem is None and damage:
                 problem = damage[1]
     except Exception as exc:  # noqa: BLE001 - a status reports, it never crashes
         return LogStatus("broken", problem=f"it cannot be read: {type(exc).__name__}")

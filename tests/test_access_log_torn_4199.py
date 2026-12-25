@@ -624,7 +624,9 @@ def test_a_reseal_never_takes_a_row_out_of_the_sealed_part(cache: Path, damage: 
     _assert_reseal_refused(cache, before)
 
 
-@pytest.mark.parametrize("tail", [b"garbage", b"garbage\n", b"123", b"{}"])
+@pytest.mark.parametrize(
+    "tail", [b"garbage", b"garbage\n", b"123", b"{}", b'{"act_authorship":null}\n']
+)
 def test_a_line_that_is_neither_a_row_nor_a_fragment_stops_appends(
     cache: Path, tail: bytes
 ) -> None:
@@ -897,3 +899,58 @@ def test_the_repair_row_names_who_ran_it(cache: Path) -> None:
     reseal_chain(cache_dir=cache, apply=True, principal="person:bob")
     repair = next(r for r in _rows(cache) if r["resource"] == "access-log:repair")
     assert repair["principal"] == "person:bob"
+
+
+@pytest.mark.parametrize("damage", ["last-row-cut", "row-gone"])
+def test_a_reseal_does_not_say_a_broken_closed_segment_chains(
+    cache: Path, capsys: pytest.CaptureFixture[str], damage: str
+) -> None:
+    for _ in range(3):
+        _row(cache)
+    log, _ = _close(cache)
+    segment = log.closed()[0][1].path
+    first, second, third = segment.read_bytes().splitlines()
+    lines = [first, second, third[:-1]] if damage == "last-row-cut" else [first, third, FRAGMENT]
+    _row(cache)
+    segment.write_bytes(b"".join(line + b"\n" for line in lines))
+    assert not verify_chain(cache_dir=cache).ok
+    capsys.readouterr()
+    assert _verbs(cache, "reseal", "--apply") == 0
+    out = capsys.readouterr().out
+    assert f"segment {log.name(1)} is BROKEN" in out and "rows chain" not in out
+
+
+def test_nothing_is_written_to_a_torn_log_that_has_no_head_record_and_cannot_get_one(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = _tear(cache, rows=0)
+    with monkeypatch.context() as m:
+        m.setattr(audit_mod, "_mark_torn", _refuse_write)
+        with pytest.raises(AuditUnwritable) as info:
+            _row(cache)
+        assert not isinstance(info.value, AuditUnsealed)
+    assert _file(cache).read_bytes() == before
+    _record_past(cache)
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert verify_chain(cache_dir=cache).ok
+
+
+def test_a_torn_line_after_a_closed_segment_is_named_by_its_own_seq(cache: Path) -> None:
+    for _ in range(3):
+        _row(cache)
+    _close(cache)
+    for _ in range(2):
+        _row(cache)
+    _put(cache, [FRAGMENT, *_lines(cache)])
+    assert verify_chain(cache_dir=cache).bad_seq == 4
+
+
+def test_a_reused_inode_does_not_stop_rotation(cache: Path) -> None:
+    bounds = Bounds(max_bytes=600, max_age_days=0, at_limit="archive")
+    for _ in range(3):
+        _row(cache)
+    key = str(cache), "main"
+    audit_mod._DAMAGED[key] = _file(cache).stat().st_ino, b"another file's first line"
+    _row(cache, bounds=bounds)
+    log = Segments(cache, "main")
+    assert len(log.closed()) + len(log.manifest()["archives"]) == 1
