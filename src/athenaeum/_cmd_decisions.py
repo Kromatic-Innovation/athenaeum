@@ -71,6 +71,8 @@ from athenaeum.config import (
     resolve_decisions_max_item_context_tokens,
     resolve_decisions_max_sources_per_merge,
 )
+from athenaeum.decision_digest import held_notice
+from athenaeum.decision_framing import STATE_HELD
 from athenaeum.decisions import age_days, list_pending_decisions
 from athenaeum.storage import facade_for, load_config, records_root_for_read
 from athenaeum.triage_recommendations import printable
@@ -737,9 +739,13 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         max_sources_per_merge=max_sources_per_merge,
         max_item_context_tokens=max_item_context_tokens,
         include_sensitive=bool(getattr(args, "include_sensitive", False)),
-        # athenaeum#4195: only the listing shows held answers.
-        include_held=sub == "list",
+        # athenaeum#4195: only the listing shows held answers; ``next`` counts them.
+        include_held=sub in ("list", "next"),
     )
+    held = 0
+    if sub == "next":
+        open_ones = [d for d in decisions if d.get("state") != STATE_HELD]
+        held, decisions = len(decisions) - len(open_ones), open_ones
 
     if sub == "count":
         total, questions, merges, retractions, audits, confirmations, oldest = _counts(
@@ -781,12 +787,16 @@ def cmd_decisions(args: argparse.Namespace) -> int:
         if not decisions:
             if args.json:
                 sys.stdout.write("null\n")
+            elif held:
+                print(held_notice(held))
             return 0
         decision = decisions[0]
         if args.json:
             sys.stdout.write(json.dumps(decision) + "\n")
         else:
             print(_format_block(decision))
+            if held:
+                print(held_notice(held))
         return 0
 
     # sub == "list"
@@ -1109,7 +1119,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     else:
         print(f"answer recorded for {args.id} ({decision_type}): {path}")
         if result.status == "applied":
-            print(f"applied: {result.message}")
+            pending = result.outcome is not None and result.outcome.pending_write
+            print(f"{'recorded' if pending else 'applied'}: {result.message}")
         elif result.status == "refused":
             print(
                 f"refused by the applier ({result.error_code}): {result.message}",

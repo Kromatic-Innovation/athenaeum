@@ -4187,7 +4187,10 @@ def resolve_by_id(
                 rewritten_blocks.append(pq.raw_block)
                 continue
             if pq.answered:
-                msg = f"question {question_id} already answered"
+                msg = (
+                    f"question {question_id} already answered; to change the answer, "
+                    f"edit it under that question in {pending_path}"
+                )
                 return {
                     "ok": False,
                     "error_code": "already_answered",

@@ -7,6 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from athenaeum import storage
+from athenaeum.cli import main as cli_main
+from athenaeum.decision_digest import _headline, queue_digest
 from tests.test_answer_rebinding_4194 import _file_answer, _only
 from tests.test_comparator_question_answers import (
     _direction,
@@ -59,3 +62,37 @@ def test_a_direction_answer_that_would_make_two_pages_refine_each_other_is_held(
 
     assert (a.read_bytes(), b.read_bytes()) == before
     assert "already refines" in _pending(kb).read_text(encoding="utf-8")
+
+
+def _cli(capsys: pytest.CaptureFixture[str], kb: Path, sub: str, *extra: str) -> str:
+    capsys.readouterr()
+    cli_main(["decisions", sub, "--path", str(kb), *extra])
+    out = capsys.readouterr()
+    return out.out + out.err
+
+
+def test_a_held_answer_is_announced_by_the_reply_next_and_the_headline(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _direction(kb)
+    qid = _only(kb).id
+    answer = ("--id", qid, "--type", "question", "--answer", '{"verdict": "maybe"}')
+
+    reply = _cli(capsys, kb, "answer", *answer)
+    _ingest(kb, capsys)
+
+    assert "recorded: question marked answered" in reply
+    assert "applied:" not in reply
+    notice = "1 held answer needs a correction"
+    assert notice in _cli(capsys, kb, "next")
+    assert queue_digest(storage.facade_for(kb))["headline"].startswith(notice)
+    again = _cli(capsys, kb, "answer", *answer)
+    assert "already answered" in again
+    assert str(_pending(kb)) in again
+
+
+def test_a_headline_with_open_and_held_items_names_both() -> None:
+    headline = _headline([{"type": "merge"}], 2)
+
+    assert headline.startswith("1 decision needs you")
+    assert "2 held answers need a correction" in headline

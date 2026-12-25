@@ -591,6 +591,9 @@ class DecisionAnswerOutcome:
     superseded_by: str = ""
     #: Already reported when the question was put again: not reported again.
     quiet: bool = False
+    #: The question is marked answered and nothing else is written yet: the
+    #: next ``ingest-answers`` pass writes it, or holds it.
+    pending_write: bool = False
     #: Issue athenaeum#2530: the evidence strength the answer was applied
     #: with (see :attr:`DecisionAnswer.evidence_strength`). Set on every
     #: outcome that reached the preflight; empty otherwise.
@@ -861,7 +864,12 @@ def preflight_question(pending_path: Path, decision_id: str) -> tuple[bool, str 
     if target is None:
         return False, "id_not_found", f"question id not found: {decision_id}"
     if target.answered:
-        return False, "already_answered", f"question {decision_id} already answered"
+        return (
+            False,
+            "already_answered",
+            f"question {decision_id} already answered; to change the answer, edit it "
+            f"under that question in {pending_path}",
+        )
     return True, None, "ok"
 
 
@@ -1677,10 +1685,11 @@ def _apply_question_answer(
             decision_id=answer.decision_id,
             decision_type=answer.decision_type,
             applied=True,
+            pending_write=True,
             error_code=None,
             message=(
-                "question marked answered; write-back to source + archival "
-                "completes on this same ingest-answers pass"
+                "question marked answered; nothing is written to pages yet. The next "
+                "`ingest-answers` pass writes it, or holds it for a correction"
             ),
         )
     return DecisionAnswerOutcome(
