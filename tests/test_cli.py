@@ -1063,15 +1063,12 @@ class TestIngestAnswers:
         self,
         tmp_path: Path,
         capsys: pytest.CaptureFixture[str],
-        caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         # AC3 positive control: the SAME fixture without `--quiet` still
         # emits both noise strings — proving the flag is additive, not a
-        # default-behavior change. See the sibling quiet test's docstring
-        # for why "Preserving malformed" (log-only, no paired print) is
-        # asserted via `caplog` rather than `capsys`.
-        import logging
+        # default-behavior change. Since athenaeum#4164 one line per block
+        # says both that the block was skipped and that it was preserved.
 
         import athenaeum.answers as answers_module
 
@@ -1081,15 +1078,12 @@ class TestIngestAnswers:
         # asserted (issue athenaeum#2516).
         monkeypatch.setattr(answers_module, "_MALFORMED_BLOCK_WARNED", set())
 
-        caplog.set_level(logging.WARNING, logger="athenaeum.answers")
         self._write_mixed_corpus(tmp_path)
         rc = main(["ingest-answers", "--path", str(tmp_path)])
         assert rc == 0
         captured = capsys.readouterr()
         assert "Ingested 1 answered question(s)." in captured.out
-        assert "malformed header" in captured.err
-        messages = [r.getMessage() for r in caplog.records]
-        assert any("Preserving malformed" in m for m in messages)
+        assert "malformed header, preserved verbatim" in captured.err
 
     def test_help_documents_quiet_flag(
         self, capsys: pytest.CaptureFixture[str]
