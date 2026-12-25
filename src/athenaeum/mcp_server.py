@@ -4212,20 +4212,16 @@ def create_server(
     # them. A caller who holds ``read`` on another store only does see the
     # names of this wiki's classes; they are schema names, never page content.
     from athenaeum.request_context import acting_as as _acting_as_operator
-    from athenaeum.request_context import current_caller as _ambient_caller
 
     def _as_operator(work: Callable[[], None]) -> None:
         """Run *work* as the operator: the engine reading its own files.
 
-        A request can trigger it (the registry changed), so it then carries a
-        request id: a read made while serving a request is a row, never a count
+        Only a request triggers it (the registry changed while a caller was being
+        resolved, in a tool call or a tool listing), so it carries a request id:
+        a read made while serving a request is a row, never a count
         (athenaeum#4171).
         """
-        outer = _ambient_caller()
-        serving = outer is not None and outer.transport == "mcp"
-        with _acting_as_operator(
-            _access.context.cli(request_id="served-request" if serving else None)
-        ):
+        with _acting_as_operator(_access.context.cli(request_id="served-request")):
             work()
 
     with _acting_as_operator(_access.context.cli()):

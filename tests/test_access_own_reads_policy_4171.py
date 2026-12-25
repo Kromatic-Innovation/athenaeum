@@ -334,6 +334,37 @@ def test_a_remote_caller_cannot_get_its_reads_summarised(
     assert _counted(new) == []
 
 
+def test_a_registry_read_made_by_a_remote_tools_list_is_a_row(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from athenaeum.access import authorization
+    from tests.test_mcp_oauth_resource_server import _mcp_client
+
+    app, knowledge = _served(tmp_path, issuer)
+    ledger_bounds.flush()
+    monkeypatch.setattr(authorization, "REGISTRY_RECHECK_SECONDS", 0.0)
+    registry = knowledge / "principals.yaml"
+    registry.write_text(registry.read_text(encoding="utf-8") + "\n\n", encoding="utf-8")
+    decisions = len(_decisions(tmp_path))
+    token = issuer.mint(sub=ALLOWED_SUBJECT)
+
+    async def go() -> Any:
+        async with app.router.lifespan_context(app):
+            async with _mcp_client(app, token) as client:
+                return await client.list_tools()
+
+    with acting_as(access.context.serve()):
+        assert asyncio.run(go())
+    assert ledger_bounds.pending() == 0
+    assert len(_decisions(tmp_path)) > decisions, "the registry was read again"
+    assert _counted(_decisions(tmp_path)[decisions:]) == []
+
+
 # -- more than one person --------------------------------------------------------------
 
 
