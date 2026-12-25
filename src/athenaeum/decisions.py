@@ -107,10 +107,11 @@ explicit reading of AC2 this rests on.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -135,6 +136,7 @@ from athenaeum.policy_pack_edit_proposals import (
     list_pending_policy_pack_edit_proposals,
 )
 from athenaeum.quarantine import list_pending_quarantine
+from athenaeum.queue_tombstones import hidden_item_ids
 from athenaeum.relevance_policy_edit import (
     list_pending_proposals as list_pending_relevance_policy_edits,
 )
@@ -313,6 +315,8 @@ class SubjectResolver:
         if store is not None:
             self.wiki_root = store.directory("wiki", location=location)
         self._merges: dict[str, list[str]] | None = None
+        self._names: list[str] | None = None
+        self._name_set: set[str] = set()
 
     def page(self, source: str) -> dict:
         """Subject for a page path (title from frontmatter ``name:``)."""
@@ -324,22 +328,47 @@ class SubjectResolver:
             "resolved": storage.local.probe(Path(source).expanduser()).is_file,
         }
 
+    def _page_names(self) -> list[str]:
+        """The wiki directory's ``*.md`` filenames, sorted, listed once per
+        resolver (athenaeum#4162: a listing per lookup made the queue cost grow
+        with pending questions times wiki size)."""
+        if self._names is None:
+            names: list[str] = []
+            if self.wiki_root is not None:
+                view = storage.dir_view(self.wiki_root)
+                if view.present():
+                    try:
+                        names = sorted(
+                            m.key.name
+                            for m in view.files.list("", recursive=False, pattern="*.md")
+                        )
+                    except OSError:
+                        names = []
+            self._names = names
+            self._name_set = set(names)
+        return self._names
+
     def _find(self, patterns: list[str]) -> Path | None:
+        """First name, in pattern order then sorted, matching one of *patterns*."""
+        names = self._page_names()
         if self.wiki_root is None:
             return None
-        view = storage.dir_view(self.wiki_root)
-        if not view.present():
-            return None
         for pattern in patterns:
-            try:
-                hits = sorted(
-                    m.key.name for m in view.files.list("", recursive=False, pattern=pattern)
-                )
-            except OSError:
-                continue
-            if hits:
-                return self.wiki_root / hits[0]
+            hit = next(self._matches(names, pattern), None)
+            if hit is not None:
+                return self.wiki_root / hit
         return None
+
+    def _matches(self, names: list[str], pattern: str) -> Iterator[str]:
+        # The literal and leading-``*`` shapes skip fnmatch, which over a large
+        # wiki, once per queue item, is slow by itself.
+        if not any(c in pattern for c in "*?["):
+            if pattern in self._name_set:
+                yield pattern
+        elif pattern.startswith("*") and not any(c in pattern[1:] for c in "*?["):
+            yield from (n for n in names if n.endswith(pattern[1:]))
+        else:
+            yield from (n for n in names if fnmatch.fnmatchcase(n, pattern))
 
     def uid(self, uid: str) -> dict:
         """Subject for an entity uid (full or prefix): the page whose filename
@@ -1280,8 +1309,11 @@ def list_pending_decisions(
     include_sensitive: bool = False,
     vault_read_allowed: Callable[[str], bool] | None = None,
     location: str | None = None,
+    stats: dict[str, int] | None = None,
 ) -> list[dict]:
     """Unified list of pending questions + merges, oldest first.
+
+    *stats*, when given, receives ``hidden_total`` (athenaeum#4154).
 
     Issue athenaeum#3180: a field-correction block whose field is kept in a vault
     carries a reference, not the value. With *include_sensitive* the item shows
@@ -1343,6 +1375,7 @@ def list_pending_decisions(
         raise TypeError("a store is required (athenaeum#3940)")
     page = _list_pending_decisions_unresolved(
         store,
+        stats=stats,
         location=location,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
@@ -1385,6 +1418,7 @@ def _list_pending_decisions_unresolved(
     max_item_context_tokens: int,
     offset: int,
     limit: int | None,
+    stats: dict[str, int] | None = None,
 ) -> list[dict]:
     """:func:`list_pending_decisions` before its field-correction references are resolved."""
     if store is None:
@@ -1394,6 +1428,7 @@ def _list_pending_decisions_unresolved(
         location=location,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
+        stats=stats,
     )
     # Issue athenaeum#717: framing is applied to the WHOLE union, at the one
     # point every item passes through, so no item can enter the queue unframed
@@ -1494,6 +1529,7 @@ def collect_unframed_decisions(
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
     location: str | None = None,
+    stats: dict[str, int] | None = None,
 ) -> list[dict]:
     """Every pending decision item BEFORE framing, unsorted.
 
@@ -1529,14 +1565,22 @@ def collect_unframed_decisions(
         location=location,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
+        resolver=resolver,
     )
     migrated = (
         load_migrated_queue(store, location=location) if report.persisted else report.records
     )
 
+    # athenaeum#4154: an item whose every pair names a page that is no longer
+    # live is never listed, whether or not a sweep has archived it yet.
+    hidden = hidden_item_ids(storage.dir_view(wiki_root), names=resolver._page_names())
+    if stats is not None:
+        stats["hidden_total"] = sum(
+            1 for r in migrated if r.get("disposition") == "pending" and r.get("id") in hidden
+        )
     decisions: list[dict] = []
     for rec in migrated:
-        if rec.get("disposition") != "pending":
+        if rec.get("disposition") != "pending" or rec.get("id") in hidden:
             continue
         decisions.append({**rec["item"], "store_id": PERSONAL_STORE_ID})
 
@@ -1694,6 +1738,7 @@ def list_pending_decisions_page(
             "offset": <int>,      # the clamped offset actually applied
             "limit": <int|None>,  # the effective limit actually applied
             "next_offset": <int|None>,  # offset for the next page, or None
+            "hidden_total": <int>,  # items not listed because no pair is live
         }
 
     ``next_offset`` is ``offset + len(items)`` when more items remain past
@@ -1714,8 +1759,10 @@ def list_pending_decisions_page(
     """
     if store is None:
         raise TypeError("a store is required (athenaeum#3940)")
+    stats: dict[str, int] = {}
     all_decisions = _list_pending_decisions_unresolved(
         store,
+        stats=stats,
         location=location,
         with_proposal=with_proposal,
         max_sources_per_merge=max_sources_per_merge,
@@ -1724,6 +1771,7 @@ def list_pending_decisions_page(
         limit=None,
     )
     envelope = paginate(all_decisions, offset=offset, limit=limit)
+    envelope["hidden_total"] = stats.get("hidden_total", 0)
     _resolve_value_refs(
         envelope["items"],
         store,
@@ -1844,6 +1892,7 @@ def migrate_legacy_queues(
     location: str | None = None,
     with_proposal: bool = False,
     max_sources_per_merge: int = _DECISIONS_MAX_SOURCES_DEFAULT,
+    resolver: SubjectResolver | None = None,
 ) -> MigrationReport:
     """Migrate every legacy merge + question + audit record into the unified schema.
 
@@ -1924,7 +1973,7 @@ def migrate_legacy_queues(
     wiki_root = store.directory("wiki", location=location)
     merges_path = wiki_root / "_pending_merges.md"
     questions_path = wiki_root / "_pending_questions.md"
-    resolver = SubjectResolver(store, location=location)
+    resolver = resolver or SubjectResolver(store, location=location)
 
     by_id: dict[str, str] = {}
     records: list[dict] = []

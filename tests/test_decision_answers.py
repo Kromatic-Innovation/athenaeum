@@ -527,11 +527,9 @@ class TestApplyMerge:
         target.write_text("---\nname: Canonical\ntype: concept\n---\nc\n", encoding="utf-8")
         src_a = wiki_root / "already-folded-elsewhere.md"
         src_a.write_text(
-            "---\nname: Already Folded Elsewhere\ntype: concept\nstatus: folded\n"
-            "folded_into: other\nembedded: false\n---\na\n",
+            "---\nname: Already Folded Elsewhere\ntype: concept\n---\na\n",
             encoding="utf-8",
         )
-        init_git_repo(wiki_root)
 
         merges_path = wiki_root / "_pending_merges.md"
         write_pending_merge(
@@ -543,6 +541,14 @@ class TestApplyMerge:
             confidence=0.9,
             write_kind="fold-into-existing",
         )
+        # Folded elsewhere after it was proposed (a proposal for a page that
+        # is already a tombstone is never written, athenaeum#4154).
+        src_a.write_text(
+            "---\nname: Already Folded Elsewhere\ntype: concept\nstatus: folded\n"
+            "folded_into: other\nembedded: false\n---\na\n",
+            encoding="utf-8",
+        )
+        init_git_repo(wiki_root)
         from athenaeum.pending_merges import parse_pending_merges
 
         mid = parse_pending_merges(merges_path)[0].id

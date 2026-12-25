@@ -822,6 +822,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_pending_questions.md",
         hand_edited=True,
+        owners=("queue_tombstones.py:PENDING_FILENAME",),
     ),
     ArtifactDeclaration(
         name="pending-questions-archive",
@@ -834,6 +835,7 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         anchor="knowledge-root",
         path="wiki/_pending_questions_archive.md",
         hand_edited=True,
+        owners=("queue_tombstones.py:ARCHIVE_FILENAME",),
     ),
     ArtifactDeclaration(
         name="pending-merges",
