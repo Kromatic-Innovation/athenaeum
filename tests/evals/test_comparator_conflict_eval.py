@@ -247,6 +247,10 @@ def run_comparator_trial(
         f"model={raw.get('content_relation')}"
         + (f" dropped={dropped}" if dropped else "")
     )
+    # Says whether the order check ran, so a pass that never reached it shows.
+    for check in answers[1:]:
+        keys = ("order_matters", "same_thing", "other_contradiction")
+        observed += f" order_check={[check.get(key) for key in keys]}"
     detail = str(raw.get("why_incompatible") or raw.get("rationale") or "")
     if passages:
         detail = f"passages={passages!r} why={detail[:120]}"
