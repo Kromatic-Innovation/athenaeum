@@ -13,7 +13,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 
@@ -669,6 +669,72 @@ def test_index_check_command(
     assert rc == 0 and out == ""
     assert "No " in err and "building in background" in err
     assert (cache / "config.env").exists() and (cache / "stopwords.txt").exists()
+
+
+def _decision_log(cache: Path) -> Path:
+    from athenaeum.access.audit import append_decision
+
+    for _ in range(3):
+        append_decision(right="read", outcome="granted", reason="granted", cache_dir=cache)
+    return cache / "access-decisions" / "main.jsonl"
+
+
+def _start(
+    source: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> str:
+    monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"source": source})))
+    rc, out, _err = _run(["index-check"], capsys)
+    assert rc == 0
+    return out
+
+
+def _unsealed(log: Path) -> None:
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    head = {"hash": rows[-2]["prev"], "seq": rows[-3]["seq"]}
+    log.with_name("main.head.json").write_text(json.dumps(head), encoding="utf-8")
+
+
+def _torn(log: Path) -> None:
+    from athenaeum.access.audit import append_decision
+
+    with log.open("a", encoding="utf-8") as out:
+        out.write('{"seq": 999999, "prev": "ab')
+    # The next row is written onto the cut line, and the log stops there.
+    append_decision(
+        right="read", outcome="granted", reason="granted", cache_dir=log.parent.parent
+    )
+
+
+def _unwritable(log: Path) -> None:
+    log.chmod(0o400)
+
+
+@pytest.mark.parametrize("damage", [_unsealed, _torn, _unwritable])
+def test_session_start_says_the_decision_log_needs_attention(
+    damage: Callable[[Path], None],
+    kroot: Path,
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    log = _decision_log(cache)
+    damage(log)
+    try:
+        notice = json.loads(_start("startup", monkeypatch, capsys))["systemMessage"]
+        assert "the access decision log" in notice
+        assert "athenaeum access log verify" in notice
+        assert _start("resume", monkeypatch, capsys) == ""
+        assert _start("compact", monkeypatch, capsys) == ""
+    finally:
+        log.chmod(0o600)
+
+
+def test_session_start_says_nothing_of_a_sound_decision_log(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _decision_log(cache)
+    assert _start("startup", monkeypatch, capsys) == ""
 
 
 def test_index_check_without_a_wiki_writes_nothing(
