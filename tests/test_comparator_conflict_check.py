@@ -59,6 +59,49 @@ def test_the_same_two_rules_in_opposite_order_are_not_a_conflict() -> None:
     assert outcome.dropped_conflict == "same-items-reordered"
 
 
+_CHECKED = "The lock rules in the order they are checked:\n\n1. Release it.\n2. Refresh it."
+_COME_UP = "The lock rules in the order they come up:\n\n1. Refresh it.\n2. Release it."
+_SWAPPED = "The lock rules in the order they are checked:\n\n1. Refresh it.\n2. Release it."
+
+
+def _compare_twice(body_a: str, body_b: str, second: object):
+    """Compare with a ``conflicting`` first answer and *second* after it."""
+    first = {"content_relation": "conflicting", "conflicting_passages": [body_a, body_b]}
+    answers = [MagicMock(content=[MagicMock(text=json.dumps(first | _claims()))])]
+    answers.append(
+        second
+        if isinstance(second, Exception)
+        else MagicMock(content=[MagicMock(text=json.dumps(second))])
+    )
+    client = MagicMock()
+    client.messages.create.side_effect = answers
+    outcome = compare_pages(_page("a", body_a), _page("b", body_b), client=client)
+    return outcome, client.messages.create.call_count
+
+
+def test_lists_that_order_different_things_are_not_a_conflict() -> None:
+    outcome, calls = _compare_twice(_CHECKED, _COME_UP, {"same_thing": False})
+
+    assert (outcome.dropped_conflict, calls) == ("different-orderings", 2)
+
+
+@pytest.mark.parametrize(
+    "second",
+    [{"same_thing": True}, {"same_thing": "false"}, {}, ValueError("backend down")],
+    ids=["same", "not-a-boolean", "empty", "call-failed"],
+)
+def test_a_reordering_is_queued_unless_shown_to_order_different_things(second: object) -> None:
+    outcome, calls = _compare_twice(_CHECKED, _COME_UP, second)
+
+    assert (outcome.dropped_conflict, calls) == ("", 2)
+
+
+def test_swapped_steps_under_the_same_text_need_no_second_question() -> None:
+    outcome, calls = _compare_twice(_CHECKED, _SWAPPED, {"same_thing": False})
+
+    assert (outcome.dropped_conflict, calls) == ("", 1)
+
+
 def test_a_requirement_and_a_compatible_permission_raise_nothing() -> None:
     # The model cannot say why both cannot hold, so it leaves the field empty.
     outcome = _compare(_REQUIRE, _PERMIT, **_claims(why=""))

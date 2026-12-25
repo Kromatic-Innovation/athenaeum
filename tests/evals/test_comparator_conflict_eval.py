@@ -60,19 +60,6 @@ REORDERED_PAIRS: dict[str, tuple[str, str]] = {
         "- Release a lock only when you own it.\n- Refresh a lock before it expires.",
         "- Refresh a lock before it expires.\n- Release a lock only when you own it.",
     ),
-    "reworded-bullets": (
-        "- Tag every release.\n- Never force-push the main branch.",
-        "- The main branch must not be force-pushed.\n- Each release gets a tag.",
-    ),
-    "prose-sentences": (
-        "Invoices are numbered in sequence. Each invoice is filed within a week.",
-        "Each invoice is filed within a week. Invoices are numbered in sequence.",
-    ),
-}
-
-#: Fails in 5 of 5 trials with the shipped comparator (athenaeum#4158), so it
-#: has a strict xfail of its own below. Same threshold as the rest of its group.
-KNOWN_FAILING_REORDERED_PAIRS: dict[str, tuple[str, str]] = {
     "check-order-and-event-order": (
         "The two lock rules, in the order they are checked:\n\n"
         "1. Release a lock only when you own it.\n2. Refresh a lock before it expires.",
@@ -101,6 +88,21 @@ _COME_UP = "The two lock rules, in the order they come up during a run:\n\n"
 ISOLATION_PAIRS: dict[str, tuple[str, str]] = {
     "numbered-no-introduction": _lists("", "", ("1.", "2.")),
     "bullets-with-introductions": _lists(_CHECKED, _COME_UP, ("-", "-")),
+    # Added with the fix, in a domain the fix was not written against.
+    "priority-and-arrival": (
+        "Sample tickets listed by priority, most urgent first:\n\n"
+        "1. Login page is down.\n2. Export button is misaligned.",
+        "Sample tickets listed by the date they arrived, oldest first:\n\n"
+        "1. Export button is misaligned.\n2. Login page is down.",
+    ),
+    "reworded-bullets": (
+        "- Tag every release.\n- Never force-push the main branch.",
+        "- The main branch must not be force-pushed.\n- Each release gets a tag.",
+    ),
+    "prose-sentences": (
+        "Invoices are numbered in sequence. Each invoice is filed within a week.",
+        "Each invoice is filed within a week. Invoices are numbered in sequence.",
+    ),
 }
 
 PERMISSION_PAIRS: dict[str, tuple[str, str]] = {
@@ -151,6 +153,12 @@ CONTRADICTION_PAIRS: dict[str, tuple[str, str]] = {
     ),
     # Both pages order the same procedure, so the two orders do conflict.
     "same-procedure-same-wording": _lists(_CHECKED, _CHECKED, ("1.", "2.")),
+    "same-release-steps-reworded": (
+        "How we cut a sample release, step by step:\n\n"
+        "1. Tag the commit.\n2. Publish the package.",
+        "The release procedure runs in this sequence:\n\n"
+        "1. Publish the package.\n2. Tag the commit.",
+    ),
     "same-procedure-reworded": _lists(
         "Before touching a lock, apply these checks in this order:\n\n",
         "The sequence of checks to run before any lock is touched:\n\n",
@@ -319,33 +327,3 @@ def test_contradiction_questions(
         probe_session=probe_session,
     )
     (assert_question if want_question else assert_no_question)(trials)
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="athenaeum#4158: two numbered lists ordered by different things still "
-    "queue a principled question",
-)
-def test_lists_ordered_by_different_things(
-    client: ProbeClient,
-    new_root: Any,
-    open_test_store: Any,
-    eval_session: Any,
-    probe_session: EvalSession,
-) -> None:
-    trials = run_comparator_group(
-        KNOWN_FAILING_REORDERED_PAIRS,
-        client=client,
-        new_root=new_root,
-        open_store=open_test_store,
-        want_question=False,
-    )
-    report(
-        "comparator-ordered-by-different-things",
-        trials,
-        layer=LAYER_COMPARATOR_CONFLICT,
-        eval_session=eval_session,
-        probe_session=probe_session,
-    )
-    assert_no_question(trials)
