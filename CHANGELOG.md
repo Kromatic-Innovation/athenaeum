@@ -212,6 +212,12 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   and exits `75`. When the file cannot be written, the per-file limit does not
   cut the fill, and a file cut by a deadline counts toward the stuck-file
   threshold. Match results and model requests are unchanged.
+- The time spent embedding page names is no longer counted against a raw
+  file's own time limit, so a file that was waiting on that work is not recorded
+  as over its limit or quarantined for it (athenaeum#4190). Names are now
+  embedded before the run's first classify call, so a fill cut by a deadline does
+  not pay for classifying the same file again. A file held as stuck only because
+  the name cache could not be used is tried again once the cache takes writes.
 - Approving a queued name-collision merge no longer drops the other pages' field values (athenaeum#4152). The proposal's draft is now the union of the group's frontmatter, canonical page first, with per-value sources where pages record them. Conflicting fields, and fields the draft cannot carry (a page with different `access`/`audience`/`embedded`), are named in the rationale. Every fold is now checked where it is applied, whoever queued it: a draft that would drop a field value is refused (`fold_drops_values`) and the proposal stays open, unless a person answers the new verdict `approve-drop-values`. An unedited scan draft is rewritten in place on the next scan; an edited one is left alone. Owner addresses are not unioned onto other people's pages. The qualified-name scan builds its draft with the same union, so folding the qualified page keeps its fields (tags among them).
 - `athenaeum schedule install` on the cron backend now stops, writing nothing,
   when `crontab -l` fails for any reason other than "no crontab for user"; it
