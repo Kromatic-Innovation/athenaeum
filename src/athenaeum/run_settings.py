@@ -446,13 +446,14 @@ def resolve_pre_entity_runtime_share(config: dict[str, Any] | None) -> float:
     """Resolve ``librarian.pre_entity_runtime_share`` (default ``0.3``).
 
     The most of ``max_runtime`` that the phases ahead of the entity tier (the
-    shape-rule and field-correction passes) may spend TOGETHER on a run that
-    has raw intake waiting, counted from the moment the run deadline starts.
+    shape-rule and field-correction passes, and the opted-in name-collision
+    auto-merge) may spend TOGETHER, counted from the moment the run deadline
+    starts.
     Their own shares (``librarian.shape_rules.runtime_share``,
     ``librarian.corrections.runtime_share``) still apply, but neither can run
     past this limit, so the entity tier always starts with most of the run
-    left whatever those shares are set to. A run with no raw intake waiting
-    is not held to it.
+    left whatever those shares are set to. An ``ingest`` that found no new
+    or changed raw file has nothing to compile and is not held to it.
 
     Only ``0 < share < 1`` is usable; anything else (a bool, a non-number, a
     value outside the range) resolves to the default, because there is no

@@ -318,9 +318,9 @@ from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home 
     CORRECTIONS_PROCESSED_FIELD,
     REASON_SKIPPED_DEADLINE,
     REASON_SKIPPED_INTERVAL,
-    REASON_SKIPPED_UNCHANGED,
     REGRESSION_ALERT_PREFIX,
     RUN_SUMMARY_PREFIX,
+    SCAN_STORE_FIELD,
     STALL_ALERT_PREFIX,
     STALL_FIELD,
     STALL_STREAK_THRESHOLD,
@@ -8703,25 +8703,11 @@ def _run_git_vcs_io(ctx: RunContext) -> None:
         )
 
 
-def _raw_intake_waiting(ctx: RunContext) -> bool:
-    """True when the entity tier has raw files to compile (or that cannot be told)."""
-    try:
-        _raw = _raw_res(ctx)
-        return bool(
-            discover_raw_files(
-                _raw.store, ctx.config, reader=ctx.content_reader(), location=_raw.location
-            )
-        )
-    except Exception as exc:  # noqa: BLE001 — unknown counts as waiting: compiling comes first
-        log.debug("raw intake probe failed, assuming intake is waiting: %s", exc)
-        return True
-
-
 def _arm_pre_entity_limit(ctx: RunContext) -> None:
     """Hold the phases ahead of the entity tier to one joint limit.
 
-    Compiling the backlog comes first: on a run with raw intake waiting, the
-    shape-rule and field-correction passes together may use at most
+    Compiling the backlog comes first: unless an ingest already found no new
+    or changed raw file, the shape-rule and field-correction passes together may use at most
     ``librarian.pre_entity_runtime_share`` of ``max_runtime``, counted from the
     moment the deadline is armed, whatever their own ``runtime_share`` settings
     say. Each of those shares used to be counted from its own phase's start, so
@@ -8740,7 +8726,10 @@ def _arm_pre_entity_limit(ctx: RunContext) -> None:
         or not ctx.max_runtime
         or ctx.skip_entity_tiers
         or ctx.targeted
-        or not _raw_intake_waiting(ctx)
+        # An ingest that listed the raw intake and found nothing new or
+        # changed has nothing to compile. Any other run is taken to have
+        # intake waiting: looking would cost a second listing of the raw tree.
+        or (ctx.entity_changed_paths is not None and not ctx.entity_changed_paths)
     ):
         return
     armed_at = ctx.run_deadline - ctx.max_runtime
@@ -8752,10 +8741,13 @@ def _arm_pre_entity_limit(ctx: RunContext) -> None:
     if limit > entity_window / 2:
         log.warning(
             "librarian: pre_entity_runtime_share %.2f would leave the entity tier "
-            "less than half of its %.0fs window; the earlier phases are held to "
+            "less than half of its %.0fs window (set by entity_runtime_share %.2f "
+            "and intake_runtime_floor %.2f); the earlier phases are held to "
             "%.0fs instead",
             share,
             entity_window,
+            librarian_entity_runtime_share(ctx.config),
+            resolve_intake_runtime_floor(ctx.config),
             entity_window / 2,
         )
         limit = entity_window / 2
@@ -10445,9 +10437,22 @@ def _note_correction_backlog(ctx: RunContext, summary: dict[str, Any]) -> None:
         )
 
 
+def _scan_store_id(ctx: RunContext) -> str:
+    """A short, stable name for the store this run scans (its resolved root)."""
+    return hashlib.sha256(str(_resolved(ctx.knowledge_root)).encode("utf-8")).hexdigest()[:12]
+
+
 def _scan_inputs(ctx: RunContext) -> dict[str, Any]:
-    """The store revision a maintenance scan read, for its run-profile entry."""
-    return {"head": ctx.head_at_start[:12]} if ctx.head_at_start else {}
+    """What a maintenance scan's run-profile entry records about its pass.
+
+    The store it ran over, so a later tick can tell this pass from one over
+    another store that shares the cache directory. A dry run records nothing:
+    it wrote no proposal, so it is not a pass. Nor does a phase run outside an
+    ordinary pipeline run (``merge_only`` / ``cluster_only``).
+    """
+    if ctx.dry_run or not ctx.scans_after_compile:
+        return {}
+    return {SCAN_STORE_FIELD: _scan_store_id(ctx)}
 
 
 def _skip_maintenance_scan(ctx: RunContext, phase: str) -> bool:
@@ -10455,47 +10460,36 @@ def _skip_maintenance_scan(ctx: RunContext, phase: str) -> bool:
 
     Two reasons. The run deadline has passed: no phase starts new work after
     it. Or this is a triggered ``ingest`` tick and the scan, which only writes
-    proposals for the decision queue, has nothing new to do: the store is
-    unchanged since its last completed pass (``skipped-unchanged``), or it
-    already ran within ``librarian.maintenance_scan_interval_hours``
-    (``skipped-interval``). A tick fires every few minutes to compile a
-    backlog; re-running every scan on every tick is what used to spend the
-    tick. The nightly ``run`` is never skipped this way.
+    proposals for the decision queue, COMPLETED a pass over this store within
+    ``librarian.maintenance_scan_interval_hours`` (``skipped-interval``). A
+    tick fires every few minutes to compile a backlog; re-running every scan
+    on every tick is what used to spend the tick. A pass that stopped early
+    is not a completed pass, so it is taken up again on the next tick. The
+    nightly ``run`` is never skipped this way, and an interval of ``0`` turns
+    the skip off.
     """
     if ctx.scans_after_compile and (ctx.deadline_tripped or ctx.deadline_exceeded()):
         ctx.note_deadline_stop(phase)
         ctx.run_profile.append((phase, 0.0, {"reason": REASON_SKIPPED_DEADLINE}))
         return True
-    if ctx.run_type != spend.RUN_TYPE_LIBRARIAN_TRIGGERED:
+    if ctx.run_type != spend.RUN_TYPE_LIBRARIAN_TRIGGERED or ctx.dry_run:
+        return False
+    interval_hours = resolve_maintenance_scan_interval_hours(ctx.config)
+    if interval_hours <= 0:
         return False
     if ctx._scan_history is None:
         ctx._scan_history = read_run_summary_history()
-    last = last_phase_pass(ctx._scan_history, phase)
-    if last is None:
+    last = last_phase_pass(ctx._scan_history, phase, store=_scan_store_id(ctx))
+    if last is None or last[0] is None:
         return False
-    when, entry = last
-    fields: dict[str, Any] | None = None
-    if (
-        entry.get("reason") == "completed"
-        and ctx.head_at_start
-        and entry.get("head") == ctx.head_at_start[:12]
-        and ctx.processed_count == 0
-    ):
-        fields = {"reason": REASON_SKIPPED_UNCHANGED}
-    else:
-        interval_hours = resolve_maintenance_scan_interval_hours(ctx.config)
-        if when is not None and interval_hours > 0:
-            now = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
-            age_hours = (now - when).total_seconds() / 3600.0
-            if 0 <= age_hours < interval_hours:
-                fields = {
-                    "reason": REASON_SKIPPED_INTERVAL,
-                    "last_ran_hours_ago": round(age_hours, 1),
-                }
-    if fields is None:
+    now = ctx.now if ctx.now is not None else datetime.now(timezone.utc)
+    age_hours = (now - last[0]).total_seconds() / 3600.0
+    if not 0 <= age_hours < interval_hours:
         return False
-    log.info("%s: not re-run on this triggered tick (%s)", phase, fields["reason"])
-    ctx.run_profile.append((phase, 0.0, fields))
+    log.info("%s: not re-run on this triggered tick (%s)", phase, REASON_SKIPPED_INTERVAL)
+    ctx.run_profile.append(
+        (phase, 0.0, {"reason": REASON_SKIPPED_INTERVAL, "last_ran_hours_ago": round(age_hours, 1)})
+    )
     return True
 
 
@@ -10589,6 +10583,62 @@ def _run_name_collision_phase(ctx: RunContext) -> None:
     finally:
         _stop.done()
         ctx.run_profile.append(("name-collisions", time.monotonic() - _start, _fields))
+
+
+def _run_name_collision_automerge_phase(ctx: RunContext) -> None:
+    """Fold exact and empty duplicate pages BEFORE the compile, when opted in.
+
+    The name-collision scan proposes; with
+    ``librarian.name_collision_automerge`` on it also enacts the folds it
+    classifies ``unambiguous``. That part is not a proposal-only scan, and it
+    must keep its place ahead of the entity tier: run after it, the compile
+    can write new content into a duplicate first, which then no longer reads
+    as an empty copy and is queued for a human instead of folded. So an
+    opted-in run folds those duplicates here, inside the joint pre-entity
+    limit, and leaves every ambiguous collision to the full scan that runs
+    after the compile. Off (the default), this phase does nothing.
+    """
+    from athenaeum.config import resolve_name_collision_automerge_enabled
+
+    if (
+        ctx.dry_run
+        or not _path_is_dir(ctx.wiki_root)
+        or not resolve_name_collision_automerge_enabled(ctx.config)
+    ):
+        return
+    _start = time.monotonic()
+    _fields: dict[str, Any] = {"reason": "completed"}
+    _stop = DeadlineWatch(
+        "name-collision-automerge",
+        _held_to_pre_entity(ctx, ctx.run_deadline),
+        interval_s=resolve_heartbeat_interval(ctx.config),
+    )
+    try:
+        from athenaeum.name_collisions import resolve_name_collisions
+
+        _nc_wiki = _wiki_res(ctx)
+        counts = resolve_name_collisions(
+            _nc_wiki.store,
+            location=_nc_wiki.location,
+            auto_merge=True,
+            dry_run=False,
+            config=ctx.config,
+            should_stop=_stop,
+            only_unambiguous=True,
+        )
+        _fields = {
+            "reason": "phase-limit" if _stop.stopped else "completed",
+            "merged": counts.get("merged", 0),
+            "unambiguous": counts.get("unambiguous", 0),
+        }
+    except Exception:
+        log.exception("name-collision auto-merge failed; continuing run")
+        _fields = {"reason": "failed"}
+    finally:
+        _stop.done()
+        ctx.run_profile.append(
+            ("name-collision-automerge", time.monotonic() - _start, _fields)
+        )
 
 
 def _run_qualified_name_phase(ctx: RunContext) -> None:
@@ -14541,6 +14591,15 @@ def _run_finalize_phase(ctx: RunContext) -> int:
         else:
             maybe_notify(_notify_res.store, ctx.config, location=_notify_res.location)
 
+    # Everything a run writes is committed by that run. The wiki scans and the
+    # phases after them run after the entity phase's own commit, so their queue
+    # and ledger writes are committed here, before the push, whether or not
+    # anything was compiled.
+    if not ctx.dry_run:
+        open_store(ctx.config, ctx.knowledge_root).snapshot(
+            "librarian: queue and ledger writes from the phases after the compile"
+        )
+
     # Issue athenaeum#2040: witness anchoring + off-machine mirror, BEFORE the
     # push so this run's own records are what gets pushed.
     _maybe_run_nightly_anchor(ctx)
@@ -14783,6 +14842,17 @@ def _run_finalize_phase(ctx: RunContext) -> int:
             f" spend={_spend_window}" if _spend_window else "",
             f" phase_secs={_phase_secs}" if _phase_secs else "",
         )
+
+    # A run that compiled nothing because a resource refused it (the call
+    # budget, a spend ceiling, the entity tier's share) is a refusal even when a
+    # LATER phase then met the deadline: that mark must not turn exit 3 into a
+    # "partial progress" 75. The entity loop's own deadline trip keeps 75.
+    if (
+        _librarian_refusal
+        and not ctx.allow_degraded
+        and ctx.entity_exit_reason != "deadline"
+    ):
+        return EXIT_LIBRARIAN_REFUSAL
 
     if ctx.deadline_tripped:
         log.warning(
@@ -15546,6 +15616,8 @@ def _run_pipeline(
     # Phase: the ENTITY tier loop (tier1-4 routing INCLUDING the Batch API
     # fan-out branch), ahead of auto-memory so it claims the shared deadline
     # / budget first (issue athenaeum#461).
+    if ctx.scans_after_compile and not targeted:
+        _timed_phase(ctx, "name_collision_automerge", _run_name_collision_automerge_phase)
     _timed_phase(ctx, "entity_tier", _run_entity_tier_phase)
 
     # Phase: auto-memory block (C1 discover + C2 cluster / C3 merge / C4
