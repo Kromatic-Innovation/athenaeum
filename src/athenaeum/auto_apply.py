@@ -117,9 +117,11 @@ from athenaeum.pending_merges import (
     _MISSING,
     parse_pending_merges,
     resolve_merge,
+    resolve_target_page,
     write_pending_merge,
 )
 from athenaeum.prior_rulings import rejection_still_binds
+from athenaeum.storage import local
 from athenaeum.verdict_effects import (
     EffectResult,
     _canonical_side,
@@ -337,6 +339,22 @@ def enact_verdict_effect(
             verdict=VERDICT_DUPLICATE,
             action="noop",
             artifacts=[str(merges_path)],
+            details=details,
+        )
+
+    # Approval folds into the page that owns the target name. When that is not
+    # the canonical page itself (a filename that is not a valid slug), it
+    # would create a third page, so the proposal stays queued (athenaeum#4047).
+    target = resolve_target_page(target_name, store, location=location)
+    if target is None or (
+        local.probe(target).resolved != local.probe(canonical_path).resolved
+    ):
+        details["auto_apply_blocked_reason"] = "fold_target_mismatch"
+        return EffectResult(
+            verdict=VERDICT_DUPLICATE,
+            action="noop",
+            artifacts=[str(merges_path)],
+            queued=[pair_key],
             details=details,
         )
 

@@ -1873,6 +1873,8 @@ def test_a_group_without_identity_keeps_the_old_rule_and_is_named_once(
         first = _record_upsert(tmp_path, wiki, content_reader, _DEAL, other)
         _record_upsert(tmp_path, wiki, content_reader, _DEAL, other)
     assert first.status == "applied"
+    # The fault of athenaeum#4049, kept for a group that declares no identity.
+    assert _page(wiki)[0]["crm_deal_name"] == "Beta Pilot"
     named = [r.getMessage() for r in caplog.records if "no identity field" in r.getMessage()]
     assert len(named) == 1
     assert "librarian.field_groups.person.record" in named[0]

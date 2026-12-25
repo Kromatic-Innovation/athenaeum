@@ -536,8 +536,8 @@ def test_a_note_that_fails_screening_is_reported_and_the_rest_are_bridged(
 
     monkeypatch.setattr(bridge_mod, "owner_uid_from_config", lambda config: "own1")
     monkeypatch.setattr(bridge_mod, "_owner_candidate", lambda uid, index, reg: object())
-    src_dir = tmp_path / "memories"
-    src_dir.mkdir()
+    src_dir = tmp_path / "raw" / "auto-memory" / "scope"  # where real notes live
+    src_dir.mkdir(parents=True)
 
     def _am(name: str, text: str) -> Any:
         path = src_dir / name
@@ -572,10 +572,20 @@ def test_a_note_that_fails_screening_is_reported_and_the_rest_are_bridged(
     assert "First fact." in bridged
     assert "Third fact." in bridged
     assert "Plum" not in caplog.text
-    if refused_in == "body":
-        assert count == 2
-        assert "two.md" in caplog.text
-        assert "Plum" not in bridged
-        assert notes[1].path.read_text(encoding="utf-8") == refused  # left unstamped
-    else:
-        assert count == 3
+    assert "two.md" in caplog.text
+    assert "Plum" not in bridged
+    assert notes[1].path.read_text(encoding="utf-8") == refused  # left unstamped
+    # A refused frontmatter stops only the stamp: the body itself is bridged.
+    assert count == (2 if refused_in == "body" else 3)
+
+
+def test_stamp_refused_after_a_concurrent_edit_is_reported_not_raised(
+    tmp_path: Path, open_test_store
+) -> None:
+    from athenaeum.storage.screen import REVEALED_MARK
+
+    open_test_store(tmp_path)  # the note sits in the store's raw folder
+    (tmp_path / "raw" / "auto-memory").mkdir(parents=True, exist_ok=True)
+    edited = f"---\nname: n\nextra: x{REVEALED_MARK}\n---\n" + FACT_BODY
+    path, _digest = _stamp_after_edit(tmp_path / "raw" / "auto-memory", edited)
+    assert path.read_text(encoding="utf-8") == edited

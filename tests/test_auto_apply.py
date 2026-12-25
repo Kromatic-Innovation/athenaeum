@@ -41,6 +41,7 @@ from athenaeum.comparator import (
     page_from_path,
 )
 from athenaeum.models import is_tombstone, parse_frontmatter, tombstone_target
+from athenaeum.pending_merges import parse_pending_merges
 from athenaeum.provenance import read_merge_provenance
 from athenaeum.request_context import RequestContext
 from athenaeum.storage.runlock import RunLock
@@ -199,6 +200,43 @@ class TestGateOnFreshDuplicateFoldExecutes:
         assert record["canonical_content_hash"]
         assert record["folded_sources"] == [str(other_path)]
         assert record["aliases_added"] == [other_path.stem]
+
+
+class TestNonSlugCanonicalIsNotFolded:
+    """athenaeum#4047: approving a fold whose target name is not the canonical
+    page's own file creates a third page."""
+
+    def test_no_page_is_created_and_the_proposal_stays_open(self, tmp_path: Path) -> None:
+        wiki = tmp_path / "wiki"
+        wiki.mkdir()
+        a_path, b_path = wiki / "Acme Page.md", wiki / "Beta Page.md"
+        _write_page(a_path, name="Alpha", body="Shared content about X.\n")
+        _write_page(b_path, name="Beta", body="Shared content about X.\n")
+        init_git_repo(wiki)
+        store = storage.open_facade(storage.load_config(tmp_path), tmp_path)
+        _OPEN_STORES.append(store)
+        page_a, page_b = page_from_path(a_path), page_from_path(b_path)
+        _append_entry(store, wiki, page_a.id, page_b.id)
+
+        effect = enact_verdict_effect(
+            page_a,
+            page_b,
+            CompareOutcome(verdict=VERDICT_DUPLICATE, widened_coords={}),
+            store=store,
+            path_a=a_path,
+            path_b=b_path,
+            config=_AUTO_APPLY_CONFIG,
+        )
+
+        assert effect.action == "noop"
+        assert effect.details["auto_apply_authorized"] is True
+        assert effect.details["auto_apply_blocked_reason"] == "fold_target_mismatch"
+        assert sorted(p.name for p in wiki.glob("*.md") if not p.name.startswith("_")) == [
+            "Acme Page.md",
+            "Beta Page.md",
+        ]
+        pending = parse_pending_merges(wiki / "_pending_merges.md")
+        assert [pm.resolved for pm in pending] == [False]
 
 
 class TestGateOnStaleVerdictNoFoldExecuted:

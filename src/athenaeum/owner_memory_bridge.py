@@ -137,7 +137,7 @@ def _stamp_routed(
             if not isinstance(meta, dict) or body_hash(body) != digest:
                 log.info("owner bridge: %s changed since it was bridged; not stamping", path)
                 return
-        except OSError as exc:
+        except (OSError, ScreeningError) as exc:
             log.warning("owner bridge: cannot stamp %s (%s)", path, exc)
             return
     log.warning("owner bridge: %s kept changing; not stamping", path)
