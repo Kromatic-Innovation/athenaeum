@@ -596,6 +596,8 @@ class Segments:
 
     def _first_ts(self, field: str) -> str | None:
         for line in self.active().iter_lines_from(0):
+            if not line.strip():
+                continue
             try:
                 value = json.loads(line).get(field)
             except (ValueError, AttributeError):
