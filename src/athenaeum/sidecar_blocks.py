@@ -91,7 +91,7 @@ def scan_fence_state(line: str, fence_len: int, *, fence_open_re: re.Pattern[str
 _LINE_BREAKS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 _HEADER_AT_LINE_START_RE = re.compile(f"(^|[{_LINE_BREAKS}])(?=## \\[)")
 #: A line a block reader takes for a field, or for the start of a fence.
-_FIELD_OR_FENCE_RE = re.compile(r"^(\s*)(?=\*\*[^*\n]+?(?:\*\*\s*:|:\*\*)|`{3,}|Members involved:)")
+_FIELD_OR_FENCE_RE = re.compile(r"^(\s*)(?=\*\*|`{3,}|Members involved:)")
 #: The pending-merges header, the only line that ends a draft's fence early.
 _MERGE_HEADER_AT_LINE_START_RE = re.compile(
     f'(^|[{_LINE_BREAKS}])(?=## \\[[^\\]]+\\] Merge: ")'

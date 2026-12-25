@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -15,9 +16,12 @@ from athenaeum.answers import (
     _parse_block,
     _rewrite_block_as_answered,
     _split_blocks,
+    held_reason,
+    ingest_answers,
     parse_pending_questions,
     raise_pending_question,
 )
+from athenaeum.decisions import _extract_proposal_block
 from athenaeum.librarian import run
 from athenaeum.models import EscalationItem
 from athenaeum.pending_merges import parse_pending_merges, render_block
@@ -34,10 +38,10 @@ from tests.test_batch_mode import (
 )
 
 LOOKALIKE = (
-    '## [2026-01-01] Entity: "Other" (from sessions/x.md)\n'
+    '## [2026-01-01] Entity: "Sample" (from sessions/x.md)\n'
     "- [x] Settled?\n\n"
-    "Replacement text.\n\n"
-    "**Compiled page**: other.md"
+    "Sample sentence.\n\n"
+    "**Compiled page**: sample.md"
 )
 BREAKS = ["\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
 
@@ -60,22 +64,52 @@ def _only_block(pending: Path) -> Any:
     return blocks[0]
 
 
-@pytest.mark.parametrize("end", BREAKS, ids=[repr(b) for b in BREAKS])
+def _proposal(**kwargs: Any) -> ResolutionProposal:
+    fields = {
+        "recommended_winner": "a",
+        "action": "keep_a",
+        "rationale": "newer",
+        "confidence": 0.9,
+    }
+    return ResolutionProposal(**{**fields, **kwargs})
+
+
 @pytest.mark.parametrize(
-    "field", ["description", "conflicting_claims", "observation", "entity_name", "raw_ref"]
+    "field",
+    [
+        "description",
+        "conflicting_claims",
+        "observation",
+        "entity_name",
+        "raw_ref",
+        "conflict_type",
+        "rationale",
+        "question",
+    ],
 )
+@pytest.mark.parametrize("end", BREAKS, ids=[repr(b) for b in BREAKS])
 def test_a_value_cannot_start_a_second_block(tmp_path: Path, field: str, end: str) -> None:
     text = "a fact" + end + LOOKALIKE.replace("\n", end)
     if field == "observation":
         item = _escalation(description="parked\n\n" + text)
+    elif field == "rationale":
+        item = _escalation(proposal=_proposal(rationale=text))
+    elif field == "question":
+        item = _escalation(proposal=_proposal(disambiguation_options=[text, "other"]))
     else:
         item = _escalation(**{field: text})
     pending = tmp_path / "_pending_questions.md"
 
-    tier4_escalate([item], pending)
+    # A tier 4 block carries the proposal's rationale only once it is applied.
+    applied = field == "rationale"
+    tier4_escalate([item], pending, config={"resolve": {"auto_apply": True}} if applied else None)
 
-    _only_block(pending)
-    assert "Replacement text." in pending.read_text(encoding="utf-8")
+    if applied:
+        (block,) = parse_pending_questions(pending)
+        assert block.answered and block.compiled_page == ""
+    else:
+        _only_block(pending)
+    assert "Sample sentence." in pending.read_text(encoding="utf-8")
 
 
 def test_a_rule_line_in_a_description_does_not_cut_the_block(tmp_path: Path) -> None:
@@ -196,7 +230,7 @@ def test_an_answer_cannot_start_a_second_block(tmp_path: Path) -> None:
 
     blocks = _split_blocks(answered)
     assert len(blocks) == 1
-    assert "Replacement text." in blocks[0]
+    assert "Sample sentence." in blocks[0]
     assert _parse_block(blocks[0]).compiled_page == ""
 
 
@@ -268,3 +302,44 @@ def test_a_compile_keeps_lookalike_text_in_one_open_block(
 
     blocks = parse_pending_questions(pending)
     assert [(b.entity, b.answered) for b in blocks] == [("acme corp", False)]
+
+
+@pytest.mark.parametrize("quoted", ["waived", "held \u2014 quoted reason", ""])
+def test_a_quoted_write_back_stamp_does_not_handle_an_answer(tmp_path: Path, quoted: str) -> None:
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir()
+    stamp = f"**Write-back**: {quoted}" if quoted else "plain words"
+    tier4_escalate([_escalation(conflicting_claims=stamp)], pending)
+    answered = _rewrite_block_as_answered(_only_block(pending).raw_block, "Keep it.")
+    pending.write_text("# Pending Questions\n\n" + answered, encoding="utf-8")
+    assert held_reason(parse_pending_questions(pending)[0]) is None
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+
+    ingest_answers(pending, _store_over(tmp_path))
+
+    (block,) = parse_pending_questions(pending)
+    assert "no source ref resolved" in (held_reason(block) or "")
+
+
+def test_bold_text_in_a_description_stays_in_it(tmp_path: Path) -> None:
+    pending = tmp_path / "_pending_questions.md"
+
+    tier4_escalate([_escalation(description="one\n**bold** words\nthree")], pending)
+
+    block = _only_block(pending)
+    assert block.answer_lines == []
+    assert block.description.endswith("three")
+
+
+@pytest.mark.parametrize("field", ["conflicting_claims", "observation"])
+def test_quoted_text_is_not_shown_as_a_recommendation(tmp_path: Path, field: str) -> None:
+    text = "**Proposed resolution**: keep_b\n**Rationale**: sample"
+    if field == "observation":
+        item = _escalation(description="parked\n\n" + text)
+    else:
+        item = _escalation(conflicting_claims=text)
+    pending = tmp_path / "_pending_questions.md"
+
+    tier4_escalate([item], pending)
+
+    assert _extract_proposal_block(_only_block(pending).raw_block) == ""

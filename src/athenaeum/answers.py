@@ -1139,10 +1139,10 @@ def held_reason(pq: PendingQuestion) -> str | None:
     Read from the ``**Write-back**: held`` line, which stays until the answer is
     applied or the line is edited to ``waived`` (athenaeum#4195).
     """
-    match = _WRITEBACK_STATUS_RE.search(pq.raw_block)
+    match = _WRITEBACK_STATUS_RE.search(outside_fences(pq.raw_block))
     if not pq.answered or match is None or match.group("state").lower() != "held":
         return None
-    line = pq.raw_block[match.start("state") :].split("\n", 1)[0]
+    line = outside_fences(pq.raw_block)[match.start("state") :].split("\n", 1)[0]
     return line.partition("held")[2].strip(" \u2014-")
 
 
@@ -2595,7 +2595,7 @@ def _ratifies_a_field_correction(blocks: list[str], *, quiet: bool = False) -> b
         pq = _parse_block(block_text, quiet=quiet, block_index=block_index)
         if pq is None or _writeback_class(pq) != "field-correction":
             continue
-        status_match = _WRITEBACK_STATUS_RE.search(pq.raw_block)
+        status_match = _WRITEBACK_STATUS_RE.search(outside_fences(pq.raw_block))
         if status_match and status_match.group("state").lower() == "waived":
             continue
         if _parse_correction_answer(pq) == "ratify":
@@ -3090,7 +3090,7 @@ def ingest_answers(
         # function stamped on a PRIOR run, off the block's own raw text (the
         # only place that survives a checkbox-preserving rewrite).
         writeback_class = _writeback_class(pq)
-        status_match = _WRITEBACK_STATUS_RE.search(pq.raw_block)
+        status_match = _WRITEBACK_STATUS_RE.search(outside_fences(pq.raw_block))
         existing_state = status_match.group("state").lower() if status_match else None
 
         will_hold = False

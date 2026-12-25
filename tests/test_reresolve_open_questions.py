@@ -105,6 +105,29 @@ def _is_proposalless_open(pending: Path) -> bool:
     )
 
 
+def test_a_stored_block_with_a_plain_source_line_is_re_resolved(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(parents=True)
+    ref_a = _write_member(tmp_path, "scope-x", "feedback_a.md", "The door is open.")
+    ref_b = _write_member(tmp_path, "scope-x", "feedback_b.md", "The door is shut.")
+    pending = wiki / "_pending_questions.md"
+    pending.write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-01] Entity: "Sample" (from wiki/auto-sample.md)\n'
+        "- [ ] Which holds?\n\n"
+        "**Conflict type**: factual\n"
+        "**Description**: Detector says these conflict.\n"
+        "Passage 1: The door is open.\n"
+        "Passage 2: The door is shut.\n"
+        f"Members involved: {ref_a}, {ref_b}\n",
+        encoding="utf-8",
+    )
+    client = _fake_client(_payload("not_a_conflict", winner="neither", confidence=0.9))
+
+    assert reresolve_open_questions(pending, client=client, config={}) == 1
+    assert parse_pending_questions(pending) == []
+
+
 # ---------------------------------------------------------------------------
 # not_a_conflict → drop + archive
 # ---------------------------------------------------------------------------
