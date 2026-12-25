@@ -151,7 +151,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `storage.location_of(store, folder, namespace)` names the location of an open store that a folder stands for: `DEFAULT_ADAPTER_NAME` for the store's `wiki/` (`raw/`) folder, or a surface's name for that surface's root under `"wiki"` (a surface holds pages only, so it is never a raw location) (athenaeum#3919). The folder is compared by identity and only the given store is searched; any other folder raises `TypeError`. Commands use it to turn a `--wiki-root` into a location of the store they opened.
 - `storage.find_undo_for_path(store, path)` lists the undo entries of a file named by its path, and `storage.put_undo_for_path(..., refuse_outside=True)` raises `ValueError` for a path no namespace of the store owns instead of copying it by path (athenaeum#3919).
 - `athenaeum.storage.owns_path(store, path)` answers whether a store has a place for an operator-named path, and `storage.place_file` takes `store=` to write through a store the caller opened (athenaeum#3919).
-- `athenaeum access log reseal` (dry run unless `--apply`) seals decision-log rows recorded after the head record and records that it did. `verify` exits 3 for an intact but unsealed chain, `athenaeum doctor` reports the log, and the run summary carries an `access-log` entry (athenaeum#4160).
+- `athenaeum access log reseal` (dry run unless `--apply`) seals decision-log rows recorded after the head record and records that it did. `verify` and `export-head` exit 3 for an intact but unsealed chain (`export-head` prints only the sealed head), `athenaeum doctor` reports the log, and the run summary carries an `access-log` entry (athenaeum#4160).
 
 ### Fixed
 

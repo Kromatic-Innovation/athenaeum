@@ -19,6 +19,7 @@ against the chain's saved head record); it exits 3 when the chain is intact but 
 unsealed rows;
 ``reseal`` seals those rows (dry run unless ``--apply``);
 ``export-head`` verifies first, exits 1 printing nothing when the chain is broken,
+exits 3 printing only the sealed head when rows are unsealed,
 and otherwise prints the head hash so it can be kept somewhere an attacker with
 the cache cannot reach. Rows hold no content, so
 no command can print any. Presentation only: the chain is
@@ -69,7 +70,7 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
 
     One row past the head record is exit 0: the next append seals it.
     """
-    from athenaeum.access import verify_chain
+    from athenaeum.access import UNSEALED_CAUTION, verify_chain
 
     try:
         result = verify_chain(args.chain, cache_dir=args.cache_dir, expect_head=args.expect_head)
@@ -86,7 +87,8 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
         print(
             f"chain {result.chain}: UNSEALED: sealed through seq {result.sealed}; "
             f"{result.unsealed} unsealed row(s) after it; they chain correctly, head "
-            f"{result.head}. Run `athenaeum access log reseal --apply` to seal them."
+            f"{result.head}. {UNSEALED_CAUTION} Run `athenaeum access log reseal` to list "
+            "them, then `athenaeum access log reseal --apply` to seal them."
         )
         return EXIT_UNSEALED
     note = (
@@ -101,10 +103,17 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
 
 def cmd_access_log_reseal(args: argparse.Namespace) -> int:
     """Exit 0 sealed or nothing to do; 1 refused or not completed; 2 for a bad chain name."""
-    from athenaeum.access import AuditUnwritable, reseal_chain
+    from athenaeum.access import UNSEALED_CAUTION, AuditUnwritable, reseal_chain
+    from athenaeum.request_context import current_caller
 
+    caller = current_caller()
     try:
-        result = reseal_chain(args.chain, cache_dir=args.cache_dir, apply=args.apply)
+        result = reseal_chain(
+            args.chain,
+            cache_dir=args.cache_dir,
+            apply=args.apply,
+            principal=caller.principal if caller is not None else None,
+        )
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -122,33 +131,52 @@ def cmd_access_log_reseal(args: argparse.Namespace) -> int:
         print(f"chain {result.chain}: sealed, nothing to re-seal")
         return 0
     found = f"{result.rows} unsealed row(s), seq {result.first_seq}-{result.last_seq}"
-    if result.applied:
-        print(f"chain {result.chain}: re-sealed {found}")
-    else:
+    print(f"chain {result.chain}: {'re-sealed ' if result.applied else ''}{found}")
+    for label, row in (("first", result.first), ("last", result.last)):
+        if row is not None:
+            who = row["principal"]
+            who = "/".join(who) if isinstance(who, list) else who or "-"
+            print(f"  {label}: seq {row['seq']}  {row['ts']}  principal {who}")
+    if result.supersedes is not None:
         print(
-            f"chain {result.chain}: {found}; they chain. Re-run with --apply to seal them."
+            f"  the re-seal recorded at seq {result.supersedes} never took effect "
+            "(its head record was not saved)"
         )
+    if not result.applied:
+        print(f"They chain. {UNSEALED_CAUTION} Re-run with --apply to seal them.")
     return 0
 
 
 def cmd_access_log_export_head(args: argparse.Namespace) -> int:
-    """Print the head only for an intact chain: exit 1 (nothing on stdout) when broken."""
-    from athenaeum.access import ChainBroken, export_head
+    """Print only a sealed head.
+
+    Exit 0 sealed; 3 unsealed (prints the sealed head, notes the rows after it on
+    stderr); 1 broken (nothing on stdout); 2 for a bad chain name.
+    """
+    from athenaeum.access import verify_chain
 
     try:
-        head = export_head(args.chain, cache_dir=args.cache_dir)
-    except ChainBroken as exc:
-        result = exc.verification
+        result = verify_chain(args.chain, cache_dir=args.cache_dir)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if not result.ok:
         print(
             f"chain {result.chain}: BROKEN at seq {result.bad_seq}: {result.problem}; "
             "refusing to export a head for a broken chain",
             file=sys.stderr,
         )
         return 1
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 2
-    print(head)
+    if result.unsealed >= 2:
+        print(result.sealed_head)
+        print(
+            f"chain {result.chain}: that is the head sealed through seq {result.sealed}; "
+            f"{result.unsealed} unsealed row(s) follow and are not covered. See "
+            "`athenaeum access log reseal`.",
+            file=sys.stderr,
+        )
+        return EXIT_UNSEALED
+    print(result.head)
     return 0
 
 
@@ -485,7 +513,8 @@ def add_access_subparser(subparsers: argparse._SubParsersAction) -> None:
     verify.add_argument(
         "--expect-head",
         default=None,
-        help="A head hash saved earlier; also fails if the tail was changed or dropped.",
+        help="A head hash saved earlier; also fails if the tail was changed or dropped. "
+        "On an unsealed chain it is compared with the sealed head.",
     )
     verify.set_defaults(func=cmd_access_log_verify)
     reseal = actions.add_parser(
@@ -506,6 +535,9 @@ def add_access_subparser(subparsers: argparse._SubParsersAction) -> None:
         help="Seal the rows (default: report them only).",
     )
     reseal.set_defaults(func=cmd_access_log_reseal)
-    head = actions.add_parser("export-head", help="Print the chain's head hash.")
+    head = actions.add_parser(
+        "export-head",
+        help="Print the chain's sealed head hash; exit 3 if unsealed rows follow it.",
+    )
     _chain_args(head)
     head.set_defaults(func=cmd_access_log_export_head)

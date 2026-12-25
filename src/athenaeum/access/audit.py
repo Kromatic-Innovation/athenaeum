@@ -98,6 +98,7 @@ __all__ = [
     "MAX_KEY_PARTS",
     "OUTCOMES",
     "Reseal",
+    "UNSEALED_CAUTION",
     "append_decision",
     "export_head",
     "log_decision",
@@ -338,9 +339,10 @@ _Cursor = tuple[int, str, int]
 #: Per process: ``(cache dir, chain) -> (head record, cursor)``. The fallback when the
 #: ``access_decision_cursor`` sidecar cannot be written. Touched under the append lock.
 _CURSORS: dict[tuple[str, str], tuple[tuple[int, str], _Cursor]] = {}
-#: ``(cache dir, chain) -> (head record, tail)`` of a stretch that did not chain, so
-#: each later refusal of the same tail does not walk it again (athenaeum#4159).
-_UNCHAINED: dict[tuple[str, str], tuple[tuple[int, str], tuple[int, str]]] = {}
+#: ``(cache dir, chain) -> (head record, tail, file size)`` of a stretch that did not
+#: chain, so each later refusal of the same file end does not walk it again
+#: (athenaeum#4159). The cursor sidecar keeps the same thing for the next process.
+_UNCHAINED: dict[tuple[str, str], tuple[tuple[int, str], tuple[int, str], int]] = {}
 #: Rows written unsealed, and decisions no row could be written for, in this process.
 _TALLY = {"unsealed": 0, "unlogged": 0}
 _REPORTED = dict(_TALLY)
@@ -350,6 +352,12 @@ _BEHIND = (
     "the access decision log is unsealed: its head record is behind the newest row"
 )
 _NO_CHAIN = "a row after the head record does not chain from its predecessor"
+_RESEAL_RESOURCE = "access-log:reseal"
+#: Said wherever an operator is told about unsealed rows (athenaeum#4160).
+UNSEALED_CAUTION = (
+    "Unsealed rows are not tamper-evident: anyone who can write the file could have "
+    "written them, so look at them before sealing."
+)
 
 
 def _count(key: str) -> None:
@@ -369,11 +377,15 @@ def _strict_row(line: bytes) -> dict[str, Any] | None:
     return row if isinstance(row["seq"], int) else None
 
 
-def _walk_back(led: local.Ledger, anchor: tuple[int, str]) -> tuple[int, str] | None:
+def _walk_back(
+    led: local.Ledger, anchor: tuple[int, str], seen: dict[str, Any] | None = None
+) -> tuple[int, str] | None:
     """The tail ``(seq, hash)`` when every row after *anchor* chains from it, else ``None``.
 
     Reads from the end of the file and stops at the anchor's row, which must still
     hash to the anchor's hash. Cost is the rows after the anchor, in constant memory.
+    *seen*, when given, collects the ``first`` and ``last`` rows after the anchor and
+    the ``marker`` seq of the newest unfinished re-seal among them.
     """
     tail: tuple[int, str] | None = None
     later: tuple[int, object] | None = None  # (seq, prev) of the row just read
@@ -389,6 +401,11 @@ def _walk_back(led: local.Ledger, anchor: tuple[int, str]) -> tuple[int, str] | 
         tail = tail or here
         if row["seq"] <= anchor[0]:
             return tail if here == anchor else None
+        if seen is not None:
+            seen.setdefault("last", row)
+            seen["first"] = row
+            if row["resource"] == _RESEAL_RESOURCE and row["outcome"] is None:
+                seen.setdefault("marker", row["seq"])
         later = row["seq"], row["prev"]
     return tail if anchor == (0, GENESIS) and later == (1, GENESIS) else None
 
@@ -436,10 +453,20 @@ def _saved_cursor(
     return (seq, digest, offset) if seq > record[0] and offset >= 0 else None
 
 
+def _put_sidecar(chain: str, cache_dir: Path | str | None, value: dict[str, Any]) -> None:
+    """Write the cursor sidecar. A failure only costs a later walk."""
+    try:
+        local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).put(
+            value, expect=local.ANY
+        )
+    except Exception:  # noqa: BLE001 - the log itself is unaffected; the sidecar is a hint
+        pass
+
+
 def _save_cursor(
     chain: str, cache_dir: Path | str | None, record: tuple[int, str], cursor: _Cursor
 ) -> None:
-    """Keep *cursor* for this process and the next. A failure only costs a later walk."""
+    """Keep *cursor* for this process and the next."""
     _CURSORS[str(cache_dir), chain] = record, cursor
     seq, digest, offset = cursor
     value = {
@@ -449,12 +476,29 @@ def _save_cursor(
         "hash": digest,
         "offset": offset,
     }
+    _put_sidecar(chain, cache_dir, value)
+
+
+def _broken_value(record: tuple[int, str], last: str, size: int) -> dict[str, Any]:
+    """The sidecar's note that the stretch after *record*, ending so, does not chain."""
+    return {
+        "record_seq": record[0],
+        "record_hash": record[1],
+        "broken": True,
+        "size": size,
+        "last": last,
+    }
+
+
+def _saved_broken(
+    chain: str, cache_dir: Path | str | None, record: tuple[int, str], last: str, size: int
+) -> bool:
+    """Whether an earlier refusal was saved for this head record and this file end."""
     try:
-        local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).put(
-            value, expect=local.ANY
-        )
-    except Exception:  # noqa: BLE001 - the row is on disk; the cursor is only a hint
-        pass
+        stored = local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).get()
+    except (OSError, ValueError):
+        return False
+    return stored is not None and stored.value == _broken_value(record, last, size)
 
 
 def _check_tail(
@@ -464,8 +508,9 @@ def _check_tail(
 
     A tail at most one row past the record is judged by :func:`_tail_problem`. A
     longer stretch is checked from the saved cursor when that still matches the file,
-    else walked back to the record. Rows before a cursor are not read again here:
-    :func:`verify_chain` and :func:`reseal_chain` ignore it and read them all.
+    else walked back to the record. Rows before a cursor are not read again here, and
+    a refusal saved for the same head record and file end is repeated without a walk.
+    :func:`verify_chain`, :func:`reseal_chain` and *use_cursor* false ignore both.
     Writes nothing.
     """
     led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
@@ -474,7 +519,11 @@ def _check_tail(
     if record is None or record[0] < 0 or actual[0] < record[0] + 2:
         return actual, record, _tail_problem(actual, record, pending)
     key = str(cache_dir), chain
-    if _UNCHAINED.get(key) == (record, actual):
+    end = record, actual, led.size()
+    if use_cursor and (
+        _UNCHAINED.get(key) == end
+        or _saved_broken(chain, cache_dir, record, actual[1], end[2])
+    ):
         return actual, record, _NO_CHAIN
     tail = None
     kept = _CURSORS.get(key)
@@ -488,7 +537,7 @@ def _check_tail(
     tail = tail or _walk_back(led, record)
     if tail is None:
         _CURSORS.pop(key, None)
-        _UNCHAINED[key] = record, actual
+        _UNCHAINED[key] = end
         return actual, record, _NO_CHAIN
     return tail, record, None
 
@@ -576,6 +625,11 @@ def append_decision(
         with local.lock("access_decision_lock", cache_dir=cache_dir):
             (seq, prev), record, problem = _check_tail(chain, cache_dir)
             if problem is not None:
+                if problem == _NO_CHAIN and record is not None:
+                    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+                    size = led.size()
+                    if not _saved_broken(chain, cache_dir, record, prev, size):
+                        _put_sidecar(chain, cache_dir, _broken_value(record, prev, size))
                 raise AuditUnwritable(f"the access decision log is unwritable: {problem}")
             unsealed = _unsealed_rows((seq, prev), record) >= 2
             if unsealed and not stands_unsealed and outcome == "granted":
@@ -655,6 +709,7 @@ class ChainVerification:
     problem: str | None = None
     sealed: int = 0
     unsealed: int = 0
+    sealed_head: str = GENESIS
 
 
 def verify_chain(
@@ -669,8 +724,10 @@ def verify_chain(
     whose bytes are not its own canonical form), a removed row (a ``seq`` gap or
     a wrong ``prev``), a non-JSON line and a row with unknown fields. It also
     checks the saved head record: the row it names must still hash to it, and the
-    log must not end before it. Rows after it are counted as unsealed;
-    *expect_head* is an external anchor on top of that.
+    log must not end before it. Rows after it are counted as unsealed.
+    *expect_head* is an external anchor on top of that, compared with the newest
+    row, or with the sealed head (:attr:`ChainVerification.sealed_head`) when two or
+    more rows are unsealed.
     """
     _check_chain(chain)
     led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
@@ -688,7 +745,9 @@ def verify_chain(
         ok: bool, seq: int | None = None, why: str | None = None
     ) -> ChainVerification:
         unsealed = max(count - sealed, 0) if record is not None else 0
-        return ChainVerification(chain, ok, count, prev, seq, why, sealed, unsealed)
+        return ChainVerification(
+            chain, ok, count, prev, seq, why, sealed, unsealed, at_record
+        )
 
     def bad(seq: int, why: str) -> ChainVerification:
         if record is not None and seq > sealed:
@@ -732,7 +791,8 @@ def verify_chain(
             max(sealed, 1),
             "the row the head record names does not match it: the log was changed",
         )
-    if expect_head is not None and expect_head != prev:
+    anchored = at_record if record is not None and count - sealed >= 2 else prev
+    if expect_head is not None and expect_head != anchored:
         return result(False, count + 1, "head does not match the expected head")
     return result(True)
 
@@ -809,7 +869,12 @@ def run_log_report(*, cache_dir: Path | str | None = None) -> dict[str, object] 
 
 @dataclass(frozen=True)
 class Reseal:
-    """What :func:`reseal_chain` found: ``rows`` unsealed, ``first_seq`` to ``last_seq``."""
+    """What :func:`reseal_chain` found: ``rows`` unsealed, ``first_seq`` to ``last_seq``.
+
+    :attr:`first` and :attr:`last` are the rows at those ends, to look at before
+    sealing; :attr:`supersedes` is the seq of an earlier re-seal row that was
+    written but never took effect.
+    """
 
     chain: str
     ok: bool
@@ -818,6 +883,9 @@ class Reseal:
     last_seq: int = 0
     applied: bool = False
     problem: str | None = None
+    first: Mapping[str, Any] | None = None
+    last: Mapping[str, Any] | None = None
+    supersedes: int | None = None
 
 
 def reseal_chain(
@@ -825,18 +893,23 @@ def reseal_chain(
     *,
     cache_dir: Path | str | None = None,
     apply: bool = False,
+    principal: str | tuple[str, ...] | list[str] | None = None,
 ) -> Reseal:
     """Check the unsealed rows of *chain* and, with *apply*, seal them.
 
     Under the append lock, every row after the head record must chain from the
-    record's hash; otherwise nothing is changed and ``ok`` is false. Applying
-    appends one row recording the re-seal (``resource="access-log:reseal"``, the
-    count and seq range in ``reason_ref``) and then moves the head record to it. A
-    sealed chain has ``rows == 0`` and is left alone. Rows before the head record
-    are not read: :func:`verify_chain` walks those. Raises :class:`AuditUnwritable`
-    when the re-seal cannot be written.
+    record's hash; otherwise nothing is changed and ``ok`` is false. No saved cursor
+    is used. Applying appends one row and then moves the head record to it. That row
+    records maintenance, not a decision, so its ``right``, ``outcome``, ``reason``
+    and ``kind`` are null: ``resource="access-log:reseal"``, *principal* when given,
+    and the count and seq range in ``reason_ref``. When an earlier re-seal row never
+    took effect (the head record was not saved), ``reason_ref`` also names it as
+    superseded. A sealed chain has ``rows == 0`` and is left alone. Rows before the
+    head record are not read: :func:`verify_chain` walks those. Raises
+    :class:`AuditUnwritable` when the re-seal cannot be written.
     """
     _check_chain(chain)
+    who = _key("principal", principal)
     status = log_status(chain, cache_dir=cache_dir)
     if status.state == "sealed" and status.unsealed == 0:
         return Reseal(chain, True)
@@ -845,10 +918,9 @@ def reseal_chain(
             led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
             record = _record(chain, cache_dir)
             if record is None or record[0] < 0:
-                return Reseal(
-                    chain, False, problem="the head record is missing or unreadable"
-                )
-            tail = _walk_back(led, record)
+                return Reseal(chain, False, problem="the head record is missing or unreadable")
+            seen: dict[str, Any] = {}
+            tail = _walk_back(led, record, seen)
             if tail is None:
                 actual, _ = _tail(chain, cache_dir)
                 why = (
@@ -858,29 +930,41 @@ def reseal_chain(
                 )
                 return Reseal(chain, False, problem=why)
             rows = tail[0] - record[0]
-            found = Reseal(chain, True, rows, record[0] + 1, tail[0])
+            found = Reseal(
+                chain,
+                True,
+                rows,
+                record[0] + 1,
+                tail[0],
+                first=seen.get("first"),
+                last=seen.get("last"),
+                supersedes=seen.get("marker"),
+            )
             if rows == 0 or not apply:
                 return found
+            note = f"reseal/rows:{rows}/seq:{found.first_seq}-{found.last_seq}"
+            if found.supersedes is not None:
+                note += f"/supersedes:{found.supersedes}"
             marker: dict[str, Any] = dict.fromkeys(FIELDS)
             marker.update(
                 seq=tail[0] + 1,
                 prev=tail[1],
                 ts=now_iso(),
-                kind=PrincipalKind.PERSON.value,
-                right=Right.MANAGE_POLICY.value,
-                resource="access-log:reseal",
-                outcome="granted",
-                reason=Reason.GRANTED.value,
+                principal=who,
+                resource=_RESEAL_RESOURCE,
                 channel=Channel.CLI.value,
-                reason_ref=f"reseal/rows:{rows}/seq:{found.first_seq}-{found.last_seq}",
+                reason_ref=note,
             )
             led.append_line(_canonical(marker) + "\n")
             _save_head(chain, cache_dir, marker)
             _CURSORS.pop((str(cache_dir), chain), None)
+            _UNCHAINED.pop((str(cache_dir), chain), None)
+            try:
+                local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).delete()
+            except OSError:
+                pass  # it names the old head record, so it is ignored anyway
     except Exception as exc:
-        raise AuditUnwritable(
-            f"the re-seal was not completed: {type(exc).__name__}"
-        ) from exc
+        raise AuditUnwritable(f"the re-seal was not completed: {type(exc).__name__}") from exc
     return replace(found, applied=True)
 
 
@@ -900,7 +984,10 @@ class ChainBroken(RuntimeError):
 
 
 def export_head(chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = None) -> str:
-    """The hash of the chain's newest row (:data:`GENESIS` when empty), verified.
+    """The hash to anchor outside the machine (:data:`GENESIS` when empty), verified.
+
+    It is the newest row's hash, except on an unsealed chain, where it is the sealed
+    head: unsealed rows are not tamper-evident, so they are never anchored.
 
     Walks the chain with :func:`verify_chain` first and returns that walk's own
     head, so a saved anchor is never taken from a tampered log. Raises
@@ -910,4 +997,4 @@ def export_head(chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = No
     result = verify_chain(chain, cache_dir=cache_dir)
     if not result.ok:
         raise ChainBroken(result)
-    return result.head
+    return result.sealed_head if result.unsealed >= 2 else result.head

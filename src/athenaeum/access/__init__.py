@@ -102,6 +102,7 @@ if TYPE_CHECKING:
         xqueue,
     )
     from athenaeum.access.audit import (
+        UNSEALED_CAUTION,
         AuditRefused,
         AuditUnsealed,
         AuditUnwritable,
@@ -232,6 +233,7 @@ __all__ = [
     "parse_writer_registry",
     "LogStatus",
     "Reseal",
+    "UNSEALED_CAUTION",
     "log_status",
     "reseal_chain",
     "run_log_report",
@@ -288,6 +290,7 @@ _PROVIDER_NAMES = frozenset(
 
 _AUDIT_NAMES = frozenset(
     {
+        "UNSEALED_CAUTION",
         "AuditUnsealed",
         "LogStatus",
         "Reseal",

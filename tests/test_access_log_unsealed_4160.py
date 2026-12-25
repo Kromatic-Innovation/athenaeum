@@ -400,6 +400,226 @@ def test_a_cursor_that_cannot_be_saved_still_appends(
     assert _sidecar(cache).read_bytes() == saved
 
 
+# -- what reseal, the append path and verify each insist on --------------------
+
+
+def _tamper(cache: Path, index: int, old: str = "people/page", new: str = "people/pagX") -> None:
+    lines = _file(cache).read_text().splitlines()
+    assert old in lines[index]
+    lines[index] = lines[index].replace(old, new, 1)
+    _file(cache).write_text("\n".join(lines) + "\n")
+
+
+def test_reseal_walks_every_row_however_fresh_the_cursor(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from athenaeum.doctor import check_access_log
+
+    _long_stretch(cache, monkeypatch, 10)
+    _tamper(cache, 5)  # behind a cursor that is still valid
+    head = _head(cache)
+    _new_process()
+    first = reseal_chain(cache_dir=cache, apply=True)
+    assert not first.ok and _head(cache) == head
+    assert not verify_chain(cache_dir=cache).ok
+    assert check_access_log(cache).status == "fail"
+    assert not reseal_chain(cache_dir=cache, apply=True).ok and _head(cache) == head
+
+
+def test_a_row_after_the_cursor_must_name_its_predecessor(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _long_stretch(cache, monkeypatch, 3)
+    behind = _sidecar(cache).read_bytes()
+    _append_unsealed(cache)
+    _append_unsealed(cache)
+    _sidecar(cache).write_bytes(behind)  # a cursor two rows behind the tail
+    rows = _rows(cache)
+    rows[-1]["prev"] = "1" * 64
+    _file(cache).write_text("".join(audit_mod._canonical(r) + "\n" for r in rows))
+    _new_process()
+    with pytest.raises(AuditUnwritable) as info:
+        _row(cache)
+    assert not isinstance(info.value, AuditUnsealed)
+
+
+@pytest.mark.parametrize("index", [-2, -1], ids=["middle", "last"])
+def test_a_line_that_is_not_canonical_is_refused(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, index: int
+) -> None:
+    _unseal(cache, monkeypatch, sealed=2)
+    _append_unsealed(cache)
+    _append_unsealed(cache)
+    _tamper(cache, index, ",", ", ")  # same values, other bytes
+    _new_process()
+    assert not reseal_chain(cache_dir=cache, apply=True).ok
+    _new_process()
+    if index != -1:  # an append does not read behind its cursor
+        _sidecar(cache).unlink()
+    with pytest.raises(AuditUnwritable) as info:
+        _row(cache)
+    assert not isinstance(info.value, AuditUnsealed)
+    assert not verify_chain(cache_dir=cache).ok
+
+
+# -- export-head anchors only what is sealed ----------------------------------
+
+
+def test_export_head_prints_only_a_sealed_head(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    export = ["access", "log", "export-head", "--cache-dir", str(cache)]
+    verify = ["access", "log", "verify", "--cache-dir", str(cache)]
+    _row(cache)
+    _row(cache)
+    sealed = _head(cache)["hash"]
+    assert main(export) == 0
+    assert capsys.readouterr() == (sealed + "\n", "")
+    _crash(cache, monkeypatch)
+    _crash(cache, monkeypatch)
+    assert main(export) == 3
+    out, err = capsys.readouterr()
+    assert out == sealed + "\n"
+    assert "sealed through seq 2; 2 unsealed row(s) follow" in err and RESEAL in err
+    assert err.count("\n") == 1
+    assert audit_mod.export_head(cache_dir=cache) == sealed
+    assert main([*verify, "--expect-head", sealed]) == 3
+    assert main([*verify, "--expect-head", audit_mod._hash(_rows(cache)[-1])]) == 1
+    _tamper(cache, -1, '"prev":"', '"prev":"0')
+    capsys.readouterr()
+    assert main(export) == 1
+    assert capsys.readouterr().out == ""
+
+
+# -- the caution, where the operator acts ---------------------------------------
+
+
+def test_every_unsealed_message_says_to_look_first(
+    tmp_path: Path,
+    cache: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from athenaeum.doctor import check_access_log
+
+    said = "not tamper-evident: anyone who can write the file could have written them"
+    _unseal(cache, monkeypatch)
+    assert main(["access", "log", "verify", "--cache-dir", str(cache)]) == 3
+    assert said in capsys.readouterr().out
+    assert said in (check_access_log(cache).fix or "")
+    gate = _authorizer(tmp_path, cache, multi=False)
+    with caplog.at_level(logging.WARNING, logger=authz.__name__):
+        gate.check(RequestContext.system("cli"), "put", DEFAULT_ADAPTER_NAME)
+    assert said in caplog.records[0].getMessage()
+
+
+def test_the_dry_run_shows_what_there_is_to_look_at(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _unseal(cache, monkeypatch)
+    _append_unsealed(cache, principal="person:mallory")
+    rows = _rows(cache)
+    assert main(["access", "log", "reseal", "--cache-dir", str(cache)]) == 0
+    out = capsys.readouterr().out
+    assert "3 unsealed row(s), seq 3-5" in out and "not tamper-evident" in out
+    assert f"first: seq 3  {rows[2]['ts']}  principal person:alice" in out
+    assert f"last: seq 5  {rows[4]['ts']}  principal person:mallory" in out
+
+
+# -- the re-seal row ------------------------------------------------------------
+
+
+def test_the_reseal_row_claims_no_decision(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unseal(cache, monkeypatch)
+    assert main(["access", "log", "reseal", "--apply", "--cache-dir", str(cache)]) == 0
+    marker = _rows(cache)[-1]
+    assert [marker[k] for k in ("right", "outcome", "reason", "kind", "grant")] == [None] * 5
+    assert marker["principal"] == "system:cli" and marker["channel"] == "cli"
+    assert not _sidecar(cache).exists()
+
+
+def test_a_later_reseal_says_it_supersedes_an_unfinished_one(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _unseal(cache, monkeypatch)
+
+    def boom(self: Any, *a: Any, **k: Any) -> str:
+        raise OSError("crash")
+
+    with monkeypatch.context() as m:
+        m.setattr(local.State, "put", boom)
+        with pytest.raises(AuditUnwritable):
+            reseal_chain(cache_dir=cache, apply=True)
+    assert reseal_chain(cache_dir=cache).supersedes == 5
+    reseal_chain(cache_dir=cache, apply=True)
+    assert _rows(cache)[-1]["reason_ref"] == "reseal/rows:3/seq:3-5/supersedes:5"
+    assert verify_chain(cache_dir=cache).ok
+
+
+# -- a saved refusal ------------------------------------------------------------
+
+
+def _broken_far_from_the_end(cache: Path, monkeypatch: pytest.MonkeyPatch) -> bytes:
+    """A 40-row unsealed stretch broken at its start; returns the unbroken bytes."""
+    _long_stretch(cache, monkeypatch, 40)
+    _sidecar(cache).unlink()
+    good = _file(cache).read_bytes()
+    _tamper(cache, 3)
+    with pytest.raises(AuditUnwritable):
+        _row(cache)  # walks, and saves the refusal
+    _new_process()
+    return good
+
+
+def _refused_reading(cache: Path, monkeypatch: pytest.MonkeyPatch) -> int:
+    _new_process()
+    with monkeypatch.context() as m:
+        read = _lines_read(m)
+        with pytest.raises(AuditUnwritable) as info:
+            _row(cache)
+    assert not isinstance(info.value, AuditUnsealed)
+    return len(read)
+
+
+def test_a_new_process_repeats_a_saved_refusal_without_walking(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _broken_far_from_the_end(cache, monkeypatch)
+    assert _refused_reading(cache, monkeypatch) == 1  # the newest row only
+    _sidecar(cache).unlink()
+    assert _refused_reading(cache, monkeypatch) >= 40  # and it is saved again
+    assert _refused_reading(cache, monkeypatch) == 1
+
+
+def test_an_appended_row_or_a_moved_head_discards_a_saved_refusal(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _broken_far_from_the_end(cache, monkeypatch)
+    last = _rows(cache)[-1]
+    extra = {**last, "seq": last["seq"] + 1, "prev": audit_mod._hash(last)}
+    with _file(cache).open("a") as fh:
+        fh.write(audit_mod._canonical(extra) + "\n")
+    assert _refused_reading(cache, monkeypatch) >= 40
+    assert _refused_reading(cache, monkeypatch) == 1
+    local.state("access_decision_head", cache_dir=cache, key="main").put(
+        {"seq": 1, "hash": audit_mod._hash(_rows(cache)[0])}, expect=local.ANY
+    )
+    assert _refused_reading(cache, monkeypatch) >= 40
+
+
+def test_reseal_and_verify_ignore_a_saved_refusal(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    good = _broken_far_from_the_end(cache, monkeypatch)
+    _file(cache).write_bytes(good)  # repaired by hand: same size, same last row
+    assert verify_chain(cache_dir=cache).ok
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert _row(cache)["seq"] == _head(cache)["seq"]
+
+
 def test_two_threads_append_while_unsealed(
     cache: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -496,7 +716,7 @@ def test_reseal_advances_the_head_and_records_itself(
     argv = ["access", "log", "reseal", "--apply", "--cache-dir", str(cache)]
     assert main(argv) == 0
     marker = _rows(cache)[-1]
-    assert marker["seq"] == 5 and marker["right"] == "manage-policy"
+    assert marker["seq"] == 5 and marker["right"] is None
     assert marker["resource"] == "access-log:reseal"
     assert marker["reason_ref"] == "reseal/rows:2/seq:3-4"
     assert _head(cache) == {"seq": 5, "hash": audit_mod._hash(marker)}
@@ -535,7 +755,7 @@ def test_reseal_can_be_rerun_after_a_crash_before_the_head_write(
         with pytest.raises(AuditUnwritable):
             reseal_chain(cache_dir=cache, apply=True)
     done = reseal_chain(cache_dir=cache, apply=True)
-    assert done.ok and done.rows == 3
+    assert done.ok and done.rows == 3 and done.supersedes == 5
     assert verify_chain(cache_dir=cache).unsealed == 0
 
 
@@ -646,7 +866,7 @@ def test_log_status(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert log_status(cache_dir=cache).state == "broken"
 
 
-def _summary(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> str:
+def _summary(tmp_path: Path, caplog: pytest.LogCaptureFixture, cache: Path) -> str:
     from athenaeum import librarian
 
     required = {
@@ -655,7 +875,9 @@ def _summary(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> str:
         if f.default is dataclasses.MISSING and f.default_factory is dataclasses.MISSING
     }
     roots = {"raw_root": tmp_path / "raw", "wiki_root": tmp_path / "wiki"}
-    ctx = librarian.RunContext(**{**required, **roots, "knowledge_root": tmp_path})
+    ctx = librarian.RunContext(
+        **{**required, **roots, "knowledge_root": tmp_path, "cache_dir": cache}
+    )
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="athenaeum"):
         ctx.emit_run_summary()
@@ -672,20 +894,20 @@ def test_run_summary_reports_unsealed_and_unlogged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     cache = tmp_path / "cache"
-    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))
+    monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(tmp_path / "other"))
     cache.mkdir()
-    _summary(tmp_path, caplog)  # drains what earlier tests counted
-    assert "access-log" not in _summary(tmp_path, caplog)
+    _summary(tmp_path, caplog, cache)  # drains what earlier tests counted
+    assert "access-log" not in _summary(tmp_path, caplog, cache)
     _unseal(cache, monkeypatch)
-    _summary(tmp_path, caplog)
+    _summary(tmp_path, caplog, cache)
     _append_unsealed(cache)
-    line = _summary(tmp_path, caplog)
+    line = _summary(tmp_path, caplog, cache)
     assert "access-log" in line and "state=unsealed" in line
     assert "unsealed_rows=3" in line and "logged_unsealed=1 unlogged=0" in line
     _file(cache).write_text("")
     with pytest.raises(AuditUnwritable):
         _row(cache)
-    line = _summary(tmp_path, caplog)
+    line = _summary(tmp_path, caplog, cache)
     assert "state=unwritable" in line and "logged_unsealed=0 unlogged=1" in line
 
 

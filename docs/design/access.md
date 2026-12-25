@@ -717,7 +717,10 @@ make the log **unsealed** (athenaeum#4160):
   it records says `denied`.
 - `athenaeum access log verify` reports `sealed through seq N; M unsealed row(s)
   after it; they chain correctly` and exits 3 (0 sealed, 1 broken, 2 bad chain
-  name). `export-head` still prints the newest row's hash.
+  name). `--expect-head` is compared with the sealed head.
+- `athenaeum access log export-head` prints only the **sealed** head, says on
+  stderr how many unsealed rows follow, and exits 3. Unsealed rows are never
+  anchored outside the machine. On a broken chain it prints nothing and exits 1.
 - `athenaeum doctor` warns, and the librarian's run summary carries an
   `access-log` entry.
 
@@ -729,10 +732,17 @@ crashes before any head record exists is in that last case.
 
 ### Re-sealing
 
+Unsealed rows are not tamper-evident: anyone who can write the file could have
+written them, so look at them before sealing.
+
 `athenaeum access log reseal` checks that every row after the head record chains
-from it and reports the count; `--apply` appends a row recording the re-seal
+from it and reports the count, the seq range, and the time and principal of the
+first and last rows; `--apply` appends a row recording the re-seal
 (`resource: access-log:reseal`, the count and seq range in `reason_ref`) and
-moves the head record to it. It refuses, changing nothing, if a row does not
+moves the head record to it. That row is maintenance, not an access decision, so
+its `right`, `outcome`, `reason` and `kind` are null; it names the invoking
+principal when there is one. If an earlier re-seal stopped between writing its
+row and saving the head record, the next one says `supersedes:<seq>`. It refuses, changing nothing, if a row does not
 chain. On a sealed log it does nothing. It is a local command only and takes the
 writer's lock, so appends wait while it runs. It checks the rows after the head
 record; `verify` walks the whole chain.
@@ -767,6 +777,12 @@ the `seq`, byte offset and hash of the newest row). The next append, in this
 process or a new one, reads from there, so it normally reads one row. A missing,
 unreadable or mismatched cursor costs one walk back to the head record, holding
 the writers' lock.
+
+A refusal is saved in the same file, bound to the head record, the file's size
+and its last row, so later processes refuse at once instead of walking again.
+Appending to the file or moving the head record discards it. A repair by hand
+that keeps both the size and the last row is not seen by appends until
+`reseal --apply` succeeds.
 
 The cursor is not the head record and is not trusted: `verify`, `reseal` and
 `doctor` ignore it and read every row after the head record. `doctor` holds the

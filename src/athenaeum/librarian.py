@@ -7651,7 +7651,7 @@ class RunContext:
         try:
             from athenaeum.access import run_log_report
 
-            _access_log = run_log_report()
+            _access_log = run_log_report(cache_dir=_resolve_cache_dir(self.cache_dir))
             if _access_log:
                 self.run_profile.append(
                     ("access-log", 0.0, {"reason": "completed", **_access_log})

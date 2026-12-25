@@ -63,7 +63,12 @@ from pathlib import Path
 from typing import Any
 
 from athenaeum.access import admin
-from athenaeum.access.audit import AuditUnsealed, AuditUnwritable, log_decision
+from athenaeum.access.audit import (
+    UNSEALED_CAUTION,
+    AuditUnsealed,
+    AuditUnwritable,
+    log_decision,
+)
 from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, decide
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.principals import PrincipalRegistry, PrincipalsError
@@ -100,10 +105,11 @@ def _warn_unlogged(cache_dir: Path | str | None, exc: AuditUnwritable) -> None:
     if written:
         _LOGGER.warning(
             "access decision recorded but not sealed: %s. Run `athenaeum access log "
-            "verify` to check the log, then `athenaeum access log reseal --apply` to "
-            "seal it. Later decisions recorded the same way are counted and reported "
-            "at exit.",
+            "verify` to check the log, then `athenaeum access log reseal` to list the "
+            "rows and `athenaeum access log reseal --apply` to seal them. %s Later "
+            "decisions recorded the same way are counted and reported at exit.",
             exc,
+            UNSEALED_CAUTION,
         )
     else:
         _LOGGER.warning(
