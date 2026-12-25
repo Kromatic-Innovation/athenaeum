@@ -3622,14 +3622,22 @@ def _withheld_target_uid(
         if landed.followed is None:
             return uid.strip()
     try:
-        found_page = _resolve_live_page(
+        path = resolve_target(
             target,
             index=index,
             registry_entities=registry_entities,
             store=store,
             config=config,
         )
-        path = found_page.path or found_page.named
+        if path is None:
+            # A dead page that was not followed still has a uid to keep it under.
+            path = _resolve_live_page(
+                target,
+                index=index,
+                registry_entities=registry_entities,
+                store=store,
+                config=config,
+            ).named
         if path is None:
             return None
         meta, _ = parse_frontmatter(_read_text(path))
