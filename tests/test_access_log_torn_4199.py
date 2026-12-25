@@ -1034,9 +1034,17 @@ def test_the_run_summary_calls_damage_that_still_records_damaged(cache: Path) ->
     assert report["unlogged"] == 0
 
 
-@pytest.mark.parametrize("lost", [False, True], ids=["repairable", "a-row-gone"])
+@pytest.mark.parametrize(
+    ("lost", "advice", "repaired"),
+    [(False, "access log reseal", True), (True, "a re-seal cannot repair it", False)],
+    ids=["repairable", "a-row-gone"],
+)
 def test_the_rotation_warning_recommends_only_a_re_seal_that_works(
-    cache: Path, caplog: pytest.LogCaptureFixture, lost: bool
+    cache: Path,
+    caplog: pytest.LogCaptureFixture,
+    lost: bool,
+    advice: str,
+    repaired: bool,
 ) -> None:
     bounds = Bounds(max_bytes=600, max_age_days=0, at_limit="archive")
     _older_writer(cache)
@@ -1047,9 +1055,10 @@ def test_the_rotation_warning_recommends_only_a_re_seal_that_works(
         _row(cache, bounds=bounds)
     assert Segments(cache, "main").closed() == []
     said = [m for m in caplog.messages if "not rotated" in m]
-    assert said and all(("cannot repair" in m) is lost for m in said)
-    assert reseal_chain(cache_dir=cache, apply=True).applied or lost
-    assert verify_chain(cache_dir=cache).ok is not lost
+    assert said and all(advice in m for m in said)
+    resealed = reseal_chain(cache_dir=cache, apply=True)
+    assert (resealed.ok, resealed.applied) == (repaired, repaired)
+    assert verify_chain(cache_dir=cache).ok is repaired
 
 
 
