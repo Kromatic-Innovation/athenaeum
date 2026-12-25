@@ -255,20 +255,23 @@ def load_with_stats(
 PageMemo = dict[str, tuple[_Stamp, "PageIndexRecord | None"]]
 
 
-def load_reusing(
-    store: WikiStore, memo: PageMemo, *, reader: ContentReader, location: str | None = None
-) -> EntityIndex:
-    """:func:`load_with_stats` against records the caller holds in memory.
+def reusing_records(
+    memo: PageMemo, reader: ContentReader
+) -> Callable[[PageLocator], list[tuple[Path, PageIndexRecord]]]:
+    """A ``read_records`` for :func:`athenaeum.storage.load_entity_index`.
 
-    *memo* is updated in place, so the next call re-reads only the pages whose
-    file changed since this one. For a pass that rebuilds its index after its
-    own writes (athenaeum#4197). Covers the wiki only.
+    *memo* holds the records in memory and is updated in place, so the next call
+    re-reads only the pages whose file changed since this one. For a pass that
+    rebuilds its index after its own writes (athenaeum#4197).
     """
-    locator = PageLocator(store.directory("wiki", location=location), reader=reader)
-    fresh, ordered, _reparsed = _records_reusing(locator, memo, reader)
-    memo.clear()
-    memo.update(fresh)
-    return EntityIndex.from_page_records(store, ordered, locator, location=location)
+
+    def read(locator: PageLocator) -> list[tuple[Path, PageIndexRecord]]:
+        fresh, ordered, _reparsed = _records_reusing(locator, memo, reader)
+        memo.clear()
+        memo.update(fresh)
+        return ordered
+
+    return read
 
 
 def _records_reusing(

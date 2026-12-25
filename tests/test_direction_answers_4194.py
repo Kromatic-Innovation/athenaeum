@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Direction answers are bound to the pages asked about, and an agent's answer
 is recorded as the agent's (athenaeum#4194)."""
+# ruff: noqa: F811 - an imported pytest fixture, taken as a parameter
+
 
 from __future__ import annotations
 

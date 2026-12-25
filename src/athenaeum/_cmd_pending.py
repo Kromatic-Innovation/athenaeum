@@ -467,6 +467,7 @@ def _resolve_fold_question(
         merge_id = _make_id(sources, merge_target_name)
         merges_path = wiki_dir / "_pending_merges.md"
 
+        answerer = f"agent:{pq.answered_by_agent}" if pq.answered_by_agent else "operator"
         try:
             write_pending_merge(
                 merges_path,
@@ -475,7 +476,7 @@ def _resolve_fold_question(
                 sources=sources,
                 rationale=(
                     f'Fold question {pq.id} (athenaeum#2518): '
-                    f'{"agent:" + pq.answered_by_agent if pq.answered_by_agent else "operator"} answered '
+                    f"{answerer} answered "
                     f'"{answer_token}" via ingest-answers.'
                 ),
                 # The canonical page's current text, verbatim — a fold's value

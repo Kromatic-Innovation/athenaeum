@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A held approve stays visible in the decision queue (athenaeum#4195)."""
+# ruff: noqa: F811 - an imported pytest fixture, taken as a parameter
+
 
 from __future__ import annotations
 

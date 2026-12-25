@@ -75,9 +75,9 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
+    from athenaeum.corrections import PointerMemo
     from athenaeum.entity_index_cache import PageMemo
     from athenaeum.models import EntityIndex, TokenUsage
-    from athenaeum.corrections import PointerMemo
     from athenaeum.pii_attribution import PageScans
     from athenaeum.provider import LLMBackend
 
@@ -1891,7 +1891,10 @@ def _dead_page_plan(
                 "nothing was written",
                 {},
             )
-        survivor, why = corrections.live_page(path, index=index_of())
+        index = index_of()
+        if local.probe(index.wiki_directory()).resolved != wiki:
+            return f"page {path.name} is {state} and its wiki is not the store's", {}
+        survivor, why = corrections.live_page(path, index=index)
         if survivor is None:
             return why or f"page {path.name} is {state}; nothing was written", {}
         redirects[path] = survivor
@@ -2157,15 +2160,16 @@ class _CorrectionPass:
         return self._registry
 
     def index(self) -> "EntityIndex":
-        from athenaeum.entity_index_cache import load_reusing
+        from athenaeum.entity_index_cache import reusing_records
+        from athenaeum.storage import load_entity_index
 
         if self._index is None:
             assert self._store is not None
-            self._index = load_reusing(
+            self._index = load_entity_index(
                 self._store,
-                self._page_records,
                 reader=self._content,
                 location=self._location,
+                read_records=reusing_records(self._page_records, self._content),
             )
         return self._index
 
@@ -2760,19 +2764,11 @@ def ingest_answers(
     shared = _CorrectionPass()  # athenaeum#4184: built once, for every correction
 
     def _wiki_index() -> "EntityIndex":
-        """The index of the pending file's own wiki, shared with the corrections."""
-        from athenaeum.storage import content_reader_for, load_entity_index
+        """The index of the store's wiki, shared with the corrections."""
+        from athenaeum.storage import content_reader_for
 
-        wiki_dir = pending_path.parent
-        if store.directory() == knowledge_root and store.directory("wiki") == wiki_dir:
-            shared.bind(store, None, cfg, content_reader_for(store.directory(), cfg))
-            return shared.index()
-        found = storage.resolve_store_arg(wiki_dir, "wiki_root")
-        return load_entity_index(
-            found.store,
-            reader=content_reader_for(found.store.directory(), cfg),
-            location=found.location,
-        )
+        shared.bind(store, None, cfg, content_reader_for(knowledge_root, cfg))
+        return shared.index()
 
     if report is not None:
         report.blocks_total = len(blocks)
