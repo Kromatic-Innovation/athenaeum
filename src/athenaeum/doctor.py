@@ -2455,6 +2455,17 @@ def check_access_ledgers(cache_dir: Path, config: dict[str, Any] | None) -> Chec
     size = f"{bounds.max_bytes} bytes" if bounds.max_bytes else "no size bound"
     age = f"{bounds.max_age_days:g} days" if bounds.max_age_days else "no age bound"
     own = resolve_access_own_reads(config)
+    if own == "counts":
+        # a store that writes ``audit_reads: true`` keeps a row per read
+        policy = (config or {}).get("access")
+        stores = policy.get("stores") if isinstance(policy, dict) else None
+        rows = sorted(
+            str(name)
+            for name, block in (stores.items() if isinstance(stores, dict) else ())
+            if isinstance(block, dict) and block.get("audit_reads") is True
+        )
+        if rows:
+            own = f"counts, except as rows on {', '.join(rows)} (audit_reads: true)"
     from athenaeum.access import archive_status
 
     waiting = [

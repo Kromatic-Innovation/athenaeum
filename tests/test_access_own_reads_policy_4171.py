@@ -224,6 +224,19 @@ def test_a_store_that_writes_audit_reads_false_is_as_before(tmp_path: Path) -> N
     assert [r["count"] for r in _audit(tmp_path)] == [3]
 
 
+def test_doctor_says_which_stores_keep_a_row_per_own_read(tmp_path: Path) -> None:
+    from athenaeum import doctor
+
+    cache = tmp_path / "cache"
+    plain = doctor.check_access_ledgers(cache, _config()).detail
+    assert "own reads recorded as counts" in plain and "audit_reads" not in plain
+    asked = _config(stores={"excluded": {"audit_reads": True}, "main": {"audit_reads": False}})
+    detail = doctor.check_access_ledgers(cache, asked).detail
+    assert "own reads recorded as counts, except as rows on excluded (audit_reads: true)" in detail
+    rows = _config({"own_reads": "rows"}, stores={"excluded": {"audit_reads": True}})
+    assert "own reads recorded as rows" in doctor.check_access_ledgers(cache, rows).detail
+
+
 def test_a_store_opened_without_the_policys_authorizer_writes_rows(tmp_path: Path) -> None:
     store = open_store(_config(), _knowledge(tmp_path), create=True, cache_dir=tmp_path / "cache")
     for _ in range(3):
