@@ -78,10 +78,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from athenaeum.models import parse_frontmatter, resolve_page_type
-from athenaeum.storage import BackendKeyError, dir_view, local
+from athenaeum.storage import BackendKeyError, dir_view, local, scan_checks
 
 #: The one page type this registry consults. A future consult-only class
 #: (were one ever added) would extend this, but athenaeum#1183 scopes to
@@ -127,13 +127,15 @@ class PersonRegistry:
         # A not-yet-created root lists as empty (matches EntityIndex's tolerance of
         # one, e.g. a fresh `athenaeum init` before any person page exists).
         files = dir_view(self.root).files
+        once: dict[Any, Any] = {}  # loading the registry is one scan of the pages
         for listed in files.list(recursive=False, pattern="*.md"):
             name = listed.key.name
             if name.startswith("_"):
                 continue
             fpath = self.root / name
             try:
-                raw = files.read(name)
+                with scan_checks(once):
+                    raw = files.read(name)
                 if raw is None:
                     continue
                 text = raw.decode("utf-8")

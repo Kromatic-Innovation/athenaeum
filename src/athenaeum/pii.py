@@ -6981,9 +6981,17 @@ def read_entity(
         from athenaeum.storage import require_declared_for_sensitive_read
 
         require_declared_for_sensitive_read(config)
+    record_path = None
+    stale = False
     if excluded_index is not None:
-        record_path = excluded_index.by_uid(uid)
-    else:
+        # athenaeum#4229: the index is a cache; the record it names is read again and
+        # its uid compared, and a candidate that carries another uid sends the read
+        # to the records themselves.
+        record_path = _indexed_record_for_uid(excluded_index, uid)
+        if record_path is None and _normalize_frontmatter_uid(uid):
+            with internal_listing():  # whether the index named any record at all
+                stale = bool(excluded_index.all_by_uid(_normalize_frontmatter_uid(uid)))
+    if excluded_index is None or stale:
         contacts_root = storage.records_root_for_read(
             store, config, surface_class=surface_class
         )

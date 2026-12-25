@@ -105,6 +105,7 @@ from athenaeum.storage.routing import (
     resolve,
 )
 from athenaeum.storage.screen import AdoptionReport, Classifier, RawScreening, ScreeningError
+from athenaeum.storage.wiki_dir import scan_memo
 
 __all__ = [
     "AccessDenied",
@@ -2198,7 +2199,19 @@ class StorageFacade:
             if op in ("put", "append", "answer"):
                 note_discard(targets.rule)
             return None
-        self._gate(caller, op, [loc for loc, _ in targets])
+        locations = [loc for loc, _ in targets]
+        # A keyed read inside a scan (athenaeum#4229) is decided once per location,
+        # by the rules a view's read follows. No other operation is remembered.
+        once = scan_memo() if op == "read" else None
+        if once is not None:
+            locations = [n for n in locations if (caller, op, self._serial, n) not in once]
+        self._gate(caller, op, locations)  # a refusal raises, so none is remembered
+        if once is not None:
+            once.update(
+                ((caller, op, self._serial, n), caller)
+                for n in locations
+                if not self._counts_read(caller, op, n)
+            )
         return caller, targets
 
     # -- keyed operations -------------------------------------------------------

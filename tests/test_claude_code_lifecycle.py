@@ -13,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -737,6 +738,7 @@ def test_session_start_says_the_decision_log_needs_attention(
         assert "athenaeum access log verify" in notice
         assert _start("resume", monkeypatch, capsys) == ""
         assert _start("compact", monkeypatch, capsys) == ""
+        assert _start("clear", monkeypatch, capsys) == ""
     finally:
         log.chmod(0o600)
 
@@ -744,10 +746,7 @@ def test_session_start_says_the_decision_log_needs_attention(
 def test_a_held_decision_log_lock_does_not_hold_the_session_up(
     kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from athenaeum import config
-
     _decision_log(cache)
-    monkeypatch.setattr(config, "resolve_hook_budget_seconds", lambda *_a: 1)
     held = subprocess.Popen(
         [
             sys.executable,
@@ -765,10 +764,36 @@ def test_a_held_decision_log_lock_does_not_hold_the_session_up(
         assert held.stdout is not None and held.stdout.readline().strip() == b"held"
         began = time.monotonic()
         assert _start("startup", monkeypatch, capsys) == ""
-        assert time.monotonic() - began < 15
+        assert time.monotonic() - began < 5
     finally:
         held.kill()
         held.wait()
+
+
+def test_a_payload_that_never_ends_does_not_hold_the_session_up(
+    kroot: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _unsealed(_decision_log(cache))
+    monkeypatch.setattr(lc, "spawn_rebuild", lambda *a: None)
+    read_end, write_end = os.pipe()  # the writer never closes
+    stdin = os.fdopen(read_end, encoding="utf-8")
+    monkeypatch.setattr(sys, "stdin", stdin)
+    # Should the hook not bound its read, the writer closes and the test fails on time.
+    closer = threading.Timer(8, os.close, (write_end,))
+    closer.start()
+    try:
+        began = time.monotonic()
+        rc, out, _err = _run(["index-check"], capsys)
+
+        assert rc == 0
+        assert time.monotonic() - began < 5
+        assert "the access decision log" in json.loads(out)["systemMessage"]
+    finally:
+        if closer.is_alive():
+            closer.cancel()
+            os.close(write_end)
+        closer.join()
+        stdin.close()
 
 
 def test_session_start_says_nothing_of_a_sound_decision_log(

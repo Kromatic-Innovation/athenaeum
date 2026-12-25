@@ -156,8 +156,9 @@ still the only user:
 - **Your own batch reads are counted, not listed.** The reads the command line, a
   scheduled job and the nightly run make for themselves are written as a count per
   location and operation. Your remote sign-in, hooks, a local MCP client, every
-  refusal and every write get a row each. To have a row for each of your own
-  reads too, set `access_ledgers: {own_reads: rows}`, or write
+  refusal and every write get a row each. A look through many pages or records
+  to find the ones to answer with is one row, and each one returned has its own.
+  To have rows for your own reads too, in place of counts, set `access_ledgers: {own_reads: rows}`, or write
   `audit_reads: true` on a store.
 - **Your own local work does not depend on that log.** If a row cannot be written,
   the owner working from this machine keeps the answer and a warning says so

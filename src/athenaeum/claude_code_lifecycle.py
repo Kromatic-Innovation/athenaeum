@@ -186,12 +186,12 @@ def _session_start_output(text: str) -> str:
     )
 
 
-def _read_stdin_json() -> dict[str, Any]:
+def _read_stdin_json(limit: int = -1) -> dict[str, Any]:
     """The hook's stdin payload, or ``{}`` when there is none or it is not JSON."""
     try:
         if sys.stdin is None or sys.stdin.isatty():
             return {}
-        payload = json.loads(sys.stdin.read() or "{}")
+        payload = json.loads(sys.stdin.read(limit) or "{}")
     except (OSError, ValueError):
         return {}
     return payload if isinstance(payload, dict) else {}
@@ -740,24 +740,42 @@ def raw_path_refusal() -> str | None:
     return raw_root_refusal("`rebuild` KNOWLEDGE_RAW_PATH", Path(raw), _knowledge_root())
 
 
+#: Seconds session start waits for the decision log's lock, and for its own stdin.
+_NOTICE_WAIT_SEC = 1
+#: The most of a hook payload session start reads.
+_PAYLOAD_LIMIT = 1 << 20
+
+
+def _starts_a_session() -> bool:
+    """Whether this SessionStart is a new session: not a resume, a compaction or a clear.
+
+    A payload that does not arrive in time counts as a new session.
+    """
+    from athenaeum.claude_code_adapter import _HookTimeoutExceeded, _run_within_timeout
+
+    try:
+        payload = _run_within_timeout(_NOTICE_WAIT_SEC, _read_stdin_json, _PAYLOAD_LIMIT)
+    except _HookTimeoutExceeded:
+        return True
+    return payload.get("source") not in ("resume", "compact", "clear")
+
+
 def access_log_warning() -> str:
     """Why the access decision log needs attention, or ``""``.
 
     A hook's stderr is discarded, so the warning the log raises there never reaches
     the session. Reads the head record and the rows after it, not the whole chain,
     and never raises: a session starts whatever the log is like. The status takes the
-    log's lock, so it runs inside the hook budget and says nothing when that runs out.
+    log's lock, so it waits a second for it and says nothing when another process still
+    holds it.
     """
     try:
         from athenaeum.access import log_status
         from athenaeum.claude_code_adapter import _HookTimeoutExceeded, _run_within_timeout
-        from athenaeum.config import resolve_hook_budget_seconds
 
         cache_dir = _cache_dir()
         try:
-            status = _run_within_timeout(
-                resolve_hook_budget_seconds(None), log_status, cache_dir=cache_dir
-            )
+            status = _run_within_timeout(_NOTICE_WAIT_SEC, log_status, cache_dir=cache_dir)
         except _HookTimeoutExceeded:
             return ""
         if status.torn and status.state != "broken":
@@ -794,8 +812,8 @@ def cmd_index_check(_args: argparse.Namespace) -> int:
         print(_store_failure("index check", exc, warning))
         return 0
     notice = access_log_warning()
-    # SessionStart also fires when a session is resumed or compacted: once is enough.
-    if notice and _read_stdin_json().get("source") not in ("resume", "compact"):
+    # SessionStart also fires on resume, compaction and clear: once is enough.
+    if notice and _starts_a_session():
         from athenaeum.claude_code_adapter import store_failure_output
 
         print(store_failure_output(notice, warning or None, "SessionStart"))

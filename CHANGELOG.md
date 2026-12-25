@@ -199,6 +199,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - The `calibration_summary` MCP tool answers again. It handed its reader a folder path where a store is expected and failed on every call.
 - The `serve --profile remote` help and the remote guide no longer suggest that `raise_decision` and `set_capture_rule` work for every signed-in caller. Under an `access:` policy both write into the wiki and need `compile`, so the single-owner recipe refuses them. No right changed.
 - The access-migration guide tells a knowledge directory kept in git to ignore `principals.yaml` before creating it, because the librarian's snapshot would commit it, and says that the registry's issuer must match the token's exactly, trailing slash included.
+- A look-up that finds nothing no longer writes rows for every page. `read_entity` with an unknown uid, the first read of a page whose file name lacks its uid, and `recall`'s scoring and ranking of its candidates are each one decision for a location; each page returned keeps its own row. With `own_reads: rows` or `audit_reads: true` the owner also gets one row for a scan, where there was one for each record.
+- A served `read_entity` answers as before when the erasure key cannot be loaded, and never creates a key. It loads the key only after a record changed, and reads the record the index names to check its uid before using it.
+- The SessionStart hook waits a second at most for the decision log and for its own input, and no longer repeats its access notice after `/clear`.
 - The SessionStart `index-check` hook now says when the access decision log is unwritable, unsealed or has stopped recording. The warning was only written to stderr, which hooks discard. It is shown once a session and never blocks it.
 - Reading one entity no longer takes seconds on a large store once the record index exists. The records are examined with one `stat` each, and only the changed ones are read again, so an edit, an erasure, a move or a `git checkout` is still seen by the next read. The first read with no index still parses every record, and a surface that holds a symlink is still listed file by file (athenaeum#4229).
 - A read during which the access decision log stops taking rows is now refused. It could answer with no results, or with fewer, because whatever was refused part way through was skipped. A list of entity classes built that way is no longer kept for the life of the server (athenaeum#4229).
@@ -242,6 +245,22 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A trigger evaluation that raises now writes its cause to stderr and exits 1,
   in both `ingest --evaluate-only` (which printed it only on stdout) and
   `ingest --if-triggered` (athenaeum#4161).
+- Two lists of the same items in different orders no longer raise a
+  contradiction question when the order carries no conflict (athenaeum#4158).
+  The comparator reads both lists from the pages, at the place the model
+  quoted, and asks the model whether either page means the order, whether both
+  order the same thing, and whether they disagree about anything else. The
+  question is dropped only on an explicit answer that shows no conflict; for a
+  numbered list that means the two orders are of different things. Numbered
+  lists under identical text, and numbers that do not count from 1, are queued
+  without asking. Flat bulleted lists are no longer dropped on their shape
+  alone, so two pages ordering the steps of one procedure differently now raise
+  the question. A dropped pair is compared again once either page changes. A
+  conflict the model does not show is asked about at most twice for the same
+  pages: a misquoted one is then queued, and one with no stated claims is set
+  aside until a page changes. A failed second call records nothing, automatic
+  supersession never acts on a dropped or unlocated conflict, and
+  `recompare --apply` records the drop instead of a contradiction.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date

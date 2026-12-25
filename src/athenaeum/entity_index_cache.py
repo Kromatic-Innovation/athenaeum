@@ -80,7 +80,7 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from athenaeum.models import ContentReader, EntityIndex, PageIndexRecord
-from athenaeum.storage import PageLocator, dir_view, local
+from athenaeum.storage import PageLocator, dir_view, local, scan_checks
 from athenaeum.storage import load_entity_index as _scan_entity_index
 
 
@@ -238,6 +238,7 @@ def load_with_stats(
     fresh: dict[str, tuple[_Stamp, PageIndexRecord | None]] = {}
     ordered: list[tuple[Path, PageIndexRecord]] = []
     reparsed = 0
+    once: dict[Any, Any] = {}  # the pages to re-parse are one scan of the wiki
     for key, fpath in locator.iter_pages():
         stamp = _stamp(fpath)
         if stamp is None:
@@ -253,9 +254,10 @@ def load_with_stats(
             # ``parsed[0]`` (the PageIndexRecord) below -- never ``meta`` --
             # so it is safe to opt into the selective parse EntityIndex's
             # own ``_load`` uses, unlike callers that unpack ``meta`` too.
-            parsed = EntityIndex.read_page_record(
-                fpath, reader=reader, keys=EntityIndex._INDEX_KEYS
-            )
+            with scan_checks(once):
+                parsed = EntityIndex.read_page_record(
+                    fpath, reader=reader, keys=EntityIndex._INDEX_KEYS
+                )
             record = parsed[0] if parsed is not None else None
             reparsed += 1
         fresh[key] = (stamp, record)
@@ -317,8 +319,10 @@ def page_by_uid_filename(
     if view.meta(f"{uid}.md") is not None:
         candidates.append(wiki_root / f"{uid}.md")
     verified: list[Path] = []
+    once: dict[Any, Any] = {}  # the caller reads the page it takes again, as a read of its own
     for fpath in candidates:
-        parsed = EntityIndex.read_page_record(fpath, reader=reader)
+        with scan_checks(once):
+            parsed = EntityIndex.read_page_record(fpath, reader=reader)
         if parsed is not None and parsed[0].uid == uid:
             verified.append(fpath)
     return verified[0] if len(verified) == 1 else None

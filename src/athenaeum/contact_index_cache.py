@@ -218,9 +218,16 @@ def _record_key(contacts_root: Path, record_path: Path) -> str:
 
 
 def _read_cache(
-    cache_dir: Path, contacts_root: Path, key_fingerprint: str
+    cache_dir: Path,
+    contacts_root: Path,
+    key_fingerprint: str | None,
+    found: list[str] | None = None,
 ) -> dict[str, tuple[_Stamp, _CachedRecord]] | None:
-    """Parse the cache file, or ``None`` when missing, malformed, or built under a different key."""
+    """Parse the cache file, or ``None`` when missing, malformed, or built under a different key.
+
+    With *key_fingerprint* ``None`` the key is not compared, and the fingerprint the file
+    was written under is appended to *found*; only its uids may be used that way.
+    """
     path = cache_path(contacts_root, cache_dir)
     try:
         raw = json.loads(_area(cache_dir).read(_cache_name(contacts_root)).decode("utf-8"))
@@ -233,9 +240,11 @@ def _read_cache(
         if (
             raw["format"] != CACHE_FORMAT
             or raw["contacts_root"] != str(_resolved(contacts_root))
-            or raw["key_fingerprint"] != key_fingerprint
+            or (key_fingerprint is not None and raw["key_fingerprint"] != key_fingerprint)
         ):
             return None
+        if found is not None:
+            found.append(str(raw["key_fingerprint"]))
         records: dict[str, tuple[_Stamp, _CachedRecord]] = {}
         for rel, entry in raw["records"].items():
             stamp_raw, uid_raw, hmacs_raw = entry
@@ -292,7 +301,7 @@ def _write_cache(
         return False
 
 
-def _build_record(fpath: Path, key: bytes) -> _CachedRecord:
+def _build_record(fpath: Path, key: bytes | None) -> _CachedRecord:
     """Read *fpath* fresh and reduce it to what the cache keeps: uid + HMAC digests.
 
     Reads exactly the fields :class:`~athenaeum.pii.ExcludedRecordIndex._index_record`
@@ -306,12 +315,12 @@ def _build_record(fpath: Path, key: bytes) -> _CachedRecord:
     uid = pii._normalize_frontmatter_uid(meta.get("uid")) or None
     digests: list[str] = []
     seen: set[str] = set()
-    for identifier in pii.identifiers_on_record(meta):
+    for identifier in pii.identifiers_on_record(meta) if key is not None else ():
         normalized = pii.normalize_identifier(identifier)
         if not normalized or normalized in seen:
             continue
         seen.add(normalized)
-        digests.append(erasure_content_hash(normalized, key=key))
+        digests.append(erasure_content_hash(normalized, key=key or b""))
     return _CachedRecord(uid=uid, identifier_hmacs=tuple(digests))
 
 
@@ -340,7 +349,7 @@ class CachedExcludedRecordIndex(pii.ExcludedRecordIndex):
         contacts_root: Path,
         by_uid: dict[str, list[Path]],
         by_digest: dict[str, list[Path]],
-        erasure_key: bytes,
+        erasure_key: bytes | None,
     ) -> None:
         super().__init__(contacts_root)
         self._loaded = True  # the cache already did the scan.
@@ -371,6 +380,8 @@ class CachedExcludedRecordIndex(pii.ExcludedRecordIndex):
         key = pii.normalize_identifier(identifier)
         if not key:
             return []
+        if self._erasure_key is None:
+            raise RuntimeError("an index loaded for uid lookups answers no identifier")
         digest = erasure_content_hash(key, key=self._erasure_key)
         cached = list(self._cached_digest.get(digest) or ())
         extra = [p for p in (self._by_identifier.get(key) or ()) if p not in cached]
@@ -413,18 +424,91 @@ def _load_key(cache_dir: Path, key_source: ErasureKeySource | None) -> bytes:
     return source.load_or_create()
 
 
+def _load_for_uids(
+    contacts_root: Path, cache_dir: Path, key_source: ErasureKeySource
+) -> tuple[pii.ExcludedRecordIndex, LoadStats] | bytes:
+    """The index a uid lookup needs (athenaeum#4229); it never creates an erasure key.
+
+    A uid is kept in the cache as it is, so over unchanged records no key is loaded.
+    After a change the key already held, if any, is returned for the caller to refresh
+    the cache with. With none held, the cache is written with uids only, under no key;
+    a later identifier lookup rebuilds it. A source that fails leaves the file alone.
+    """
+    found: list[str] = []
+    cached = _read_cache(cache_dir, contacts_root, None, found)
+    old = cached or {}
+    present: list[tuple[Path, str, _Stamp]] = [
+        (fpath, rel, stamp)
+        for fpath, rel, stamp in _examined(contacts_root)
+        if stamp is not None
+    ]
+    changed = [p for p in present if p[1] not in old or old[p[1]][0] != p[2]]
+    removed = len(set(old) - {rel for _, rel, _ in present})
+
+    failed = False
+    if cached is None or changed or removed:
+        try:
+            held = key_source.load()
+        except (OSError, ErasureKeyError, ValueError) as exc:
+            log.warning("contact index cache: erasure key unavailable (%s)", exc)
+            held, failed = None, True
+        if held is not None:
+            return held
+
+    once: dict[Any, Any] = {}
+    fresh: dict[str, tuple[_Stamp, _CachedRecord]] = {}
+    by_uid: dict[str, list[Path]] = {}
+    reparsed = 0
+    for fpath, rel, stamp in present:
+        prior = old.get(rel)
+        if prior is not None and prior[0] == stamp:
+            uid = prior[1].uid
+        else:
+            with scan_checks(once):
+                uid = _build_record(fpath, None).uid
+            reparsed += 1
+        fresh[rel] = (stamp, _CachedRecord(uid=uid, identifier_hmacs=()))
+        if uid:
+            by_uid.setdefault(uid, []).append(fpath)
+    wrote = False
+    if not failed and (cached is None or changed or removed):
+        wrote = _write_cache(cache_dir, contacts_root, "", fresh)
+    index = CachedExcludedRecordIndex(contacts_root, by_uid, {}, None)
+    return index, LoadStats(
+        records=len(fresh),
+        reparsed=reparsed,
+        removed=removed,
+        cache_was_valid=cached is not None,
+        wrote=wrote,
+        key_unavailable=failed,
+    )
+
+
 def load_with_stats(
-    contacts_root: Path, cache_dir: Path, *, key_source: ErasureKeySource | None = None
+    contacts_root: Path,
+    cache_dir: Path,
+    *,
+    key_source: ErasureKeySource | None = None,
+    uid_only: bool = False,
 ) -> tuple[pii.ExcludedRecordIndex, LoadStats]:
     """Build an :class:`~athenaeum.pii.ExcludedRecordIndex` over *contacts_root*.
 
     Re-parses only records whose ``stat`` changed since the last call. *key_source* is the
     configured erasure key source (:func:`athenaeum.erasure.key_source_from_config`); with
-    none the key is the local file in *cache_dir*.
+    none the key is the local file in *cache_dir*. *uid_only* is for a read that looks up
+    a uid: see :func:`_load_for_uids`. Its index answers no identifier unless a key was
+    loaded to refresh it.
     """
     contacts_root = Path(contacts_root)
+    held: bytes | None = None
+    if uid_only:
+        source = key_source if key_source is not None else LocalFileKeySource(cache_dir=cache_dir)
+        answered = _load_for_uids(contacts_root, cache_dir, source)
+        if not isinstance(answered, bytes):
+            return answered
+        held = answered
     try:
-        key = _load_key(cache_dir, key_source)
+        key = held if held is not None else _load_key(cache_dir, key_source)
     # ValueError covers UnicodeDecodeError, which `load_or_create_erasure_key`
     # lets escape on a key file holding non-UTF-8 bytes; without it the
     # documented fall-back-to-uncached never happens (Seer review on PR
@@ -512,6 +596,12 @@ def invalidate_with_key_source(
     absence, since the live directory listing it re-globs every time no
     longer lists a deleted file.
     """
+    found: list[str] = []
+    uids_only = _read_cache(cache_dir, contacts_root, None, found)
+    if uids_only is not None and found == [""]:  # written under no key: no key needed
+        if uids_only.pop(_record_key(contacts_root, record_path), None) is None:
+            return False
+        return _write_cache(cache_dir, contacts_root, "", uids_only)
     try:
         key = _load_key(cache_dir, key_source)
     # ValueError (hence UnicodeDecodeError) as above. Here it matters for

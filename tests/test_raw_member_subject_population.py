@@ -42,6 +42,7 @@ from athenaeum.verdicts import (
     page_id_for_path,
     select_stale_for_changed_page,
 )
+from tests.conflict_fakes import conflict_client
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -589,7 +590,7 @@ class TestReleaseAndHoldPaths:
         b = _write_raw(
             tmp_path, "scope-a", "feedback_two.md", name="beta", body="the deploy process is Y"
         )
-        client = _fake_client(ContentRelation.CONFLICTING)
+        client = conflict_client(json.dumps({"content_relation": ContentRelation.CONFLICTING}))
         config = {"librarian": {}}
 
         am_a = AutoMemoryFile(
