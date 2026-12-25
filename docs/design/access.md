@@ -937,6 +937,11 @@ carry an advisory (the scan has one such row and each thing returned has its
 own), and under `own_reads: rows` and `audit_reads: true`, which keep rows where
 there would be counts.
 
+A served read or handle look-up asks the caller's `read` right on the location that
+holds contact records before it looks anything up (`docs/guides/remote.md`,
+"Identifier look-ups follow the contact-details right"), so that question has a row
+of its own.
+
 ### Segments, bounds and archives
 
 A ledger is its active file, at the path it has always had, plus closed segments.

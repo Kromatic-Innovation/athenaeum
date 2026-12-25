@@ -257,7 +257,8 @@ class TestPerVault:
         payload = json.loads(_read(served, None, "alex", "person"))
         assert payload["contact"] == {}
         assert payload["contact_included"] is False
-        assert payload["redactions"]
+        assert payload["contact_details_withheld"] is True
+        assert payload["redactions"] == []
         assert not any(v in json.dumps(payload) for v in ALL_VALUES)
         assert not any(v in _recall(served, None) for v in ALL_VALUES)
 
@@ -426,7 +427,11 @@ class TestAuditLog:
     ) -> None:
         served.call(ALICE, "read_entity", uid="alex", entity_class="person")
         served.call(ALICE, "recall", query="shared widgets")
-        assert served.records() == []
+        # Whether the read may say anything about a record is itself asked of the vault
+        # (athenaeum#4229); no record is opened for a value.
+        assert [(r["location"], r["outcome"]) for r in served.records()] == [
+            ("vault_a", "granted")
+        ]
 
 
 class TestHelpers:
@@ -539,8 +544,9 @@ class TestInternalListingsDisposition:
         assert granted["do_not_email"]["marked"] is True
         for principal in (BOB, NOBODY, None):
             denied = json.loads(_read(served, principal, "alex", "person"))
-            assert denied["do_not_email"] == granted["do_not_email"]
-            assert denied["contact"] == {} and denied["redactions"]
+            assert denied["do_not_email"]["marked"] is True
+            assert denied["do_not_email"]["reason"] is None
+            assert denied["contact"] == {} and denied["redactions"] == []
             assert not any(v in json.dumps(denied) for v in ALL_VALUES)
 
     def test_a_request_principal_calling_the_store_directly_is_still_refused(

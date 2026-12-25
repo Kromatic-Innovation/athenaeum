@@ -145,9 +145,10 @@ def test_a_remote_read_of_one_person_does_not_grow_with_the_store(
 
     assert (error, many_error) == (False, False), text
     assert (len(many), len(many_audit)) == (len(few), len(few_audit))
-    # the listing, the look-up of the record, the check of its uid, and the read of it
-    assert [r["resource"] for r in many].count(f"loc:{EXCLUDED}") == 4
-    assert [r["location"] for r in many_audit].count(EXCLUDED) == 4
+    # whether the caller may read the records, the listing, the look-up of the record,
+    # the check of its uid, and the read of it
+    assert [r["resource"] for r in many].count(f"loc:{EXCLUDED}") == 5
+    assert [r["location"] for r in many_audit].count(EXCLUDED) == 5
 
 
 def test_a_remote_listing_of_people_does_not_grow_with_the_store(
@@ -444,7 +445,7 @@ def test_an_unusable_erasure_key_does_not_change_what_a_read_answers(
     many, _, (many_error, _) = read(MANY)
 
     assert (error, many_error) == (False, False), text
-    assert "p001-contact" in text
+    assert "Person 1" in text
     assert len(many) == len(few)
 
 
@@ -623,7 +624,7 @@ def test_a_read_creates_no_erasure_key(
     error, text = _call(app, issuer, "read_entity", uid="p001", entity_class="person")
 
     assert error is False, text
-    assert "p001-contact" in text
+    assert "Person 1" in text
     assert not _key_file(tmp_path).exists()
 
 
