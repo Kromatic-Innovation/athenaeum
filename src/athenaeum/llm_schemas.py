@@ -109,7 +109,6 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, RootModel, ValidationError, model_validator
-from pydantic_core import PydanticCustomError
 
 log = logging.getLogger(__name__)
 
@@ -449,7 +448,7 @@ class Tier2Entity(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: Optional[str] = None
+    name: str
     candidate_uid: Optional[str | int] = None
     entity_type: Optional[str] = None
     access: Optional[str] = None
@@ -462,12 +461,13 @@ class Tier2Entity(BaseModel):
     category: Optional[str] = None
     confidence: Optional[str] = None
 
-    @model_validator(mode="after")
-    def _name_or_candidate_uid(self) -> Tier2Entity:
-        if self.name is None and self.candidate_uid is None:
-            # the built-in "missing" type, so the mismatch keeps its class
-            raise PydanticCustomError("missing", "name: Field required")
-        return self
+    @model_validator(mode="before")
+    @classmethod
+    def _hint_needs_no_name(cls, data: Any) -> Any:
+        # a copy: the payload the site parses is never changed
+        if isinstance(data, dict) and data.get("candidate_uid") is not None:
+            return {"name": "", **data}
+        return data
 
 
 class Tier2ClassifyResponse(RootModel[list[Tier2Entity]]):
