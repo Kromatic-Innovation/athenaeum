@@ -6431,10 +6431,14 @@ def _record_model_wait(ledger: dict[str, dict[str, Any]], raw: Any) -> None:
 
 
 def _create_name_texts(index: Any, entity_types: "Sequence[str]") -> list[str]:
-    """Every text the create-name check compares a new name of those types with."""
+    """Every text the create-name check compares a new name of those types with.
+
+    ``reference`` is one of them whether or not it is declared: a classification
+    of an unknown type is filed as that (athenaeum#4190).
+    """
     return [
         normalize_name(name)
-        for entity_type in entity_types
+        for entity_type in dict.fromkeys([*entity_types, "reference"])
         for _uid, name, _path in index.pages_of_type(entity_type)
     ]
 

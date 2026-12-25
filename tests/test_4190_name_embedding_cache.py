@@ -39,6 +39,7 @@ from athenaeum.librarian import (
     EXIT_GRACEFUL_PARTIAL,
     EXIT_LIBRARIAN_REFUSAL,
     _clear_model_waits,
+    _create_name_texts,
     _model_waits,
     _record_model_wait,
     _record_stuck_failure,
@@ -1563,3 +1564,11 @@ def test_no_pending_correction_means_no_entity_index(tmp_path: Path) -> None:
         )
 
     assert summary["batches_processed"] == 0
+
+
+def test_the_reference_fallback_is_embedded_ahead_though_undeclared() -> None:
+    pages = {"person": [("u1", "Alpha", None)], "reference": [("u2", "Delta Note", None)]}
+    index = SimpleNamespace(pages_of_type=lambda kind: pages.get(kind, []))
+
+    assert _create_name_texts(index, ["person"]) == ["alpha", "delta note"]
+    assert _create_name_texts(index, ["reference", "person"]) == ["delta note", "alpha"]
