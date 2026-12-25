@@ -4,10 +4,11 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from athenaeum import decisions, storage
+from athenaeum import answers, decisions, storage
 from athenaeum.answers import ingest_answers
 from athenaeum.pending_merges import parse_pending_merges, resolve_merge
 from athenaeum.storage import load_config
@@ -300,3 +301,30 @@ def test_a_notice_to_re_submit_does_not_read_a_file_of_no_store(tmp_path: Path) 
 
     assert "is not a file of this store" in pending.read_text(encoding="utf-8")
     assert not (root / "raw" / "question-answers").exists()
+
+
+@pytest.mark.parametrize(
+    "answer", ["forget_a", "deprecate: old", "the build takes five minutes"]
+)
+def test_a_folder_swapped_after_the_check_is_not_written_through(
+    answer: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    own = _page(root / "raw" / "sessions" / "note.md")
+    other = _page(tmp_path / "elsewhere" / "note.md")
+    before = other.read_text(encoding="utf-8")
+    real = answers._writeback_source
+    swapped: list[bool] = []
+
+    def swap_then_write(*args: Any, **kwargs: Any) -> int:
+        own.parent.rename(tmp_path / "moved")
+        own.parent.symlink_to(other.parent)
+        swapped.append(True)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(answers, "_writeback_source", swap_then_write)
+
+    _answer(root, "sessions/note.md", answer)
+
+    assert swapped == [True]
+    assert other.read_text(encoding="utf-8") == before

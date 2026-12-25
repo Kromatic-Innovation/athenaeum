@@ -21,6 +21,7 @@ Layering: the storage seam (tier 3). It must not import an access module.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import errno
@@ -38,7 +39,8 @@ import stat
 import threading
 import weakref
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -1440,6 +1442,35 @@ def question_may_act_on(
     except (_paths.PathRefused, OSError):
         return False
     return any(names is not None for names in found)
+
+
+#: ``absolute path -> real path`` of the files a question was checked against.
+_CHECKED: ContextVar[Mapping[str, str]] = ContextVar("athenaeum_checked_files", default={})
+
+
+def remember_checked(found: dict[str, str], path: str | os.PathLike[str]) -> None:
+    """Record in *found* the real path *path* is being checked at."""
+    found[os.path.abspath(path)] = os.path.realpath(path)
+
+
+@contextlib.contextmanager
+def checked_files(found: Mapping[str, str]) -> Iterator[None]:
+    """Hold each file of *found* to the real path it was checked at."""
+    token = _CHECKED.set(found)
+    try:
+        yield
+    finally:
+        _CHECKED.reset(token)
+
+
+def refuse_if_moved(path: str | os.PathLike[str]) -> None:
+    """Raise :class:`ConflictError` when *path* no longer is the file that was checked.
+
+    Called right before a write or a delete. A path nothing was checked for passes.
+    """
+    pinned = _CHECKED.get().get(os.path.abspath(path))
+    if pinned is not None and os.path.realpath(path) != pinned:
+        raise ConflictError(f"{os.fspath(path)} moved since it was checked")
 
 
 def _detached_facade(directory: Path, layout: Mapping[str, NamespaceLayout]) -> StorageFacade:

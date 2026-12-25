@@ -9593,7 +9593,11 @@ def _reresolve_open_questions_impl(
                     confidence,
                 )
                 if action in ENACTING_ACTIONS:
-                    enact_resolution(proposal, member_paths)
+                    checked: dict[str, str] = {}
+                    for member in member_paths:
+                        storage.remember_checked(checked, member)
+                    with storage.checked_files(checked):
+                        enact_resolution(proposal, member_paths)
             block = applied
         else:
             log.info(

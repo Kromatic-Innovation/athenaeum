@@ -149,6 +149,7 @@ def _read_versioned(path: Path) -> tuple[str | None, str | None]:
 
 def _write_text(path: Path, text: str, *, expect: Any = storage.ANY) -> str:
     """Write *text* to *path* atomically (parents are created); returns the new version."""
+    storage.refuse_if_moved(path)
     return _files_of(path).put(path.name, text.encode("utf-8"), expect=expect)
 
 
@@ -2952,12 +2953,12 @@ def ingest_answers(
     # answer store's, and the one that holds the pending file.
     own_stores = [root_store, store]
     pending_store: storage.Resolved | None = None
-    refused: TypeError | None = None
+    wiki_refused: TypeError | None = None
     try:
         pending_store = storage.resolve_store_arg(pending_path.parent, "wiki_root")
         own_stores.append(pending_store.store)
     except TypeError as exc:
-        refused = exc  # a folder inside a store's location: the field branch raises
+        wiki_refused = exc  # a folder inside a store's location: the field branch raises
 
     def _may_act(path: Path) -> bool:
         return any(storage.question_may_act_on(s, path, config=cfg) for s in own_stores)
@@ -3133,12 +3134,14 @@ def ingest_answers(
         # and is re-applied here on its next run.
         reingest_outcome: tuple[str, str] | None = None
         foreign: str | None = None
+        checked: dict[str, str] = {}
         acts_on_files = writeback_class in ("source", "reingest")
         if acts_on_files and existing_state != "waived" and _answer_body(pq):
             refs = _block_source_refs(pq)
             if writeback_class == "reingest":
                 refs = [pq.source, *refs]  # read even when a compiled page is named
             for path in _resolve_source_files(refs, source_roots):
+                storage.remember_checked(checked, path)
                 if not _may_act(path):
                     foreign = (
                         f"{path} is not a file of this store, and a question acts "
@@ -3178,6 +3181,7 @@ def ingest_answers(
                         index_of=_wiki_index,
                     )
                 for survivor in redirects.values():
+                    storage.remember_checked(checked, survivor)
                     if not _may_act(survivor):
                         dead_hold = (
                             f"{survivor} is not a file of this store, and a question "
@@ -3194,7 +3198,7 @@ def ingest_answers(
                 # the location in it. A folder no store owns has no knowledge root of its
                 # own, so the run's knowledge root is used.
                 if pending_store is None:
-                    raise refused or TypeError(str(pending_path))
+                    raise wiki_refused or TypeError(str(pending_path))
                 wiki_res = pending_store
                 if wiki_res.store._detached is None:
                     field_correction_outcome = _apply_field_correction(
@@ -3534,14 +3538,15 @@ def ingest_answers(
             writes_wiki = shared.indexes_any(
                 _resolve_source_files(_block_source_refs(pq), source_roots)
             )
-            edited = _writeback_source(
-                pq,
-                source_roots,
-                client=client,
-                config=config,
-                usage=usage,
-                redirects=redirects,
-            )
+            with storage.checked_files(checked):
+                edited = _writeback_source(
+                    pq,
+                    source_roots,
+                    client=client,
+                    config=config,
+                    usage=usage,
+                    redirects=redirects,
+                )
             if report is not None:
                 report.files_written += edited
             # On an attempt, not on ``edited``: a write-back that raised
