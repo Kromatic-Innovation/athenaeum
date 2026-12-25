@@ -387,7 +387,7 @@ def _merge_proposer(
         # page at all, so the empty fallback is unreachable.
         fold_target = resolve_target_page(owner_name, store) or owner_page
         draft_merged_body = _read_page_text(fold_target) if fold_target is not None else ""
-        return write_pending_merge(
+        block = write_pending_merge(
             wiki_dir / "_pending_merges.md",
             merge_target_name=owner_name,
             display_name=owner_name,
@@ -402,8 +402,17 @@ def _merge_proposer(
             write_kind=None,  # derived (athenaeum#748) — never taken from the caller
             store=store,
         )
+        if not block:
+            # athenaeum#4154: a tombstoned source queues nothing; say so rather
+            # than close the suspect with no proposal filed.
+            raise _NothingFiled("no merge proposal filed: a source page is a tombstone")
+        return block
 
     return _propose
+
+
+class _NothingFiled(Exception):
+    """The merge proposer queued nothing for this placement (athenaeum#4154)."""
 
 
 def _cmd_place(args: argparse.Namespace) -> int:
@@ -537,6 +546,9 @@ def _cmd_place(args: argparse.Namespace) -> int:
                 else None
             ),
         )
+    except _NothingFiled as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     finally:
         lock.release()
 

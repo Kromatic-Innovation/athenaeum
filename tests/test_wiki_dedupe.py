@@ -9,10 +9,14 @@ the suite is deterministic and dependency-free.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
+
+from tests.conflict_fakes import conflict_client
 
 
 def _wiki_store(wiki: Path) -> Any:
@@ -156,13 +160,7 @@ _COMPARATOR_CONFIG = {"librarian": {}}
 def _fake_llm_client(payload_json: str):
     """A MagicMock mirroring the Anthropic SDK's ``messages.create`` response
     shape — the same convention ``tests/test_comparator.py`` uses."""
-    from unittest.mock import MagicMock
-
-    client = MagicMock()
-    response = MagicMock()
-    response.content = [MagicMock(text=payload_json)]
-    client.messages.create.return_value = response
-    return client
+    return conflict_client(payload_json)
 
 
 def _content_payload(relation: str, *, passages: list[str] | None = None) -> str:
@@ -1577,7 +1575,7 @@ class TestAthenaeum2080ConfidenceFloor:
         text = page.read_text()
         page.write_text(text.replace("---\n", "---\nstatus: folded\nfolded_into: low-y\n", 1))
         before = self._queue_artifacts(knowledge_root)
-        client = _fake_llm_client(_content_payload("conflicting", passages=["p"]))
+        client = _fake_llm_client(_content_payload("conflicting"))
         runs = [self._run(knowledge_root, config=low, client=client) for _ in range(2)]
         assert runs == [[], []]
         assert client.messages.create.call_count == 1
@@ -1833,3 +1831,85 @@ class TestGate2CallsCountAgainstTheRunBudget:
         # must still agree — ``add`` delegates to ``add_tokens``, so this is
         # an addition to the accounting, never a substitution.
         assert usage.succeeded_calls == gate2_calls
+
+
+def test_an_unsubstantiated_conflict_is_not_queued_and_is_counted(tmp_path: Path) -> None:
+    """athenaeum#4158: ``conflicting`` with no statement of why is dropped, and
+    the pair is left to be compared again."""
+    from athenaeum.storage.runlock import RunLock
+    from athenaeum.verdicts import get_verdict_status
+    from athenaeum.wiki_dedupe import propose_wiki_page_merges
+
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    coords = "subject: locks\nclaimed_scope: engineering\nvalid_from: '2026-01-01'\n"
+    for name in ("page-a", "page-b"):
+        (root / "wiki" / f"{name}.md").write_text(
+            f"---\nname: {name}\ntype: concept\n{coords}---\n\nRule {name}.\n", encoding="utf-8"
+        )
+    reply = {"content_relation": "conflicting", "claim_a": "", "conflicting_passages": []}
+    response = MagicMock(content=[MagicMock(text=json.dumps(reply))])
+    client = MagicMock()
+    client.messages.create.return_value = response
+    stop: dict[str, Any] = {}
+    with RunLock(root) as lock:
+        propose_wiki_page_merges(
+            _store(root),
+            config={"librarian": {"wiki_dedupe_min_body_chars": 0}},
+            threshold=0.8,
+            embedding_provider=lambda texts: [[1.0, 0.0] for _ in texts],
+            client=client,
+            lock=lock,
+            out_stop=stop,
+        )
+
+    assert stop["conflicts_dropped"] == 1
+    assert get_verdict_status(_store(root), "page-a+page-b")["fresh"] is False
+    assert not (root / "wiki" / "_pending_questions.md").exists()
+
+
+@pytest.mark.parametrize(
+    ("body_a", "body_b", "queued"),
+    [
+        (
+            "- Release a lock only when you own it.\n- Refresh a lock before it expires.",
+            "- Refresh a lock before it expires.\n- Release a lock only when you own it.",
+            False,
+        ),
+        ("Deploys must run on Friday.", "Deploys must not run on Friday.", True),
+    ],
+)
+def test_only_an_actual_incompatibility_is_queued_as_principled(
+    tmp_path: Path, body_a: str, body_b: str, queued: bool
+) -> None:
+    """athenaeum#4158, through the pass that raises the questions."""
+    from athenaeum.storage.runlock import RunLock
+    from athenaeum.verdicts import lookup_pair
+    from athenaeum.wiki_dedupe import propose_wiki_page_merges
+
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    coords = "subject: locks\nclaimed_scope: engineering\nvalid_from: '2026-01-01'\n"
+    for name, body in (("page-a", body_a), ("page-b", body_b)):
+        (root / "wiki" / f"{name}.md").write_text(
+            f"---\nname: {name}\ntype: concept\n{coords}---\n\n{body}\n", encoding="utf-8"
+        )
+    client = _fake_llm_client(_content_payload("conflicting"))
+    with RunLock(root) as lock:
+        propose_wiki_page_merges(
+            _store(root),
+            config={"librarian": {"wiki_dedupe_min_body_chars": 0}},
+            threshold=0.8,
+            embedding_provider=lambda texts: [[1.0, 0.0] for _ in texts],
+            client=client,
+            lock=lock,
+        )
+
+    client.messages.create.assert_called_once()
+    entry = lookup_pair(_store(root), "page-a+page-b")
+    assert entry is not None
+    assert entry.verdict == ("contradiction" if queued else "distinct")
+    pending = root / "wiki" / "_pending_questions.md"
+    text = pending.read_text(encoding="utf-8") if pending.exists() else ""
+    assert ("**Conflict type**: principled" in text) is queued
+    assert bool(text) is queued

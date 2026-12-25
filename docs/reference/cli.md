@@ -60,7 +60,7 @@ The `athenaeum-witness` console script is not documented here: it comes from the
 - [`athenaeum decisions provenance`](#athenaeum-decisions-provenance) (command) — List EXECUTED merges from `wiki/_merge_provenance.jsonl` — which source pages each merge relied on.
 - [`athenaeum decisions raise-confirmation`](#athenaeum-decisions-raise-confirmation) (command) — File a NEW agent-raised 'implemented X without Y, confirm?' item into the pending-decisions queue — the CLI counterpart of the MCP raise_decision tool's kind="confirmation" path.
 - [`athenaeum decisions recompare`](#athenaeum-decisions-recompare) (command) — Re-run the five-verdict comparator over every unresolved merge proposal and record a verdict per source pair in the verdict ledger. Dry-run by default; --apply writes to the LEDGER only — this command never approves, rejects, or archives a proposal, and PII-hazard proposals always route to a human regardless of verdict. --apply acquires the run lock and exits 75 if another process already holds it.
-- [`athenaeum decisions revalidate`](#athenaeum-decisions-revalidate) (command) — Re-validate existing unresolved merge proposals against the CURRENT suppression gate and archive stale ones. Dry-run by default; pass --apply to write.
+- [`athenaeum decisions revalidate`](#athenaeum-decisions-revalidate) (command) — Re-validate existing unresolved merge proposals against the CURRENT suppression gate and archive stale ones, and retire coordinate items and comparator questions that name a tombstone. Dry-run by default; pass --apply to write. With queue items to retire, --apply exits 75 and changes nothing while another run holds the lock.
 - [`athenaeum decisions review`](#athenaeum-decisions-review) (command) — Interactive terminal loop over the digest's actionable decisions: numbered options, recommended first, skip/quit; answers are recorded with channel cli/tty and the shown fingerprint. Needs a TTY on stdin (exit 2 otherwise).
 - [`athenaeum decisions revoke-merge-rejection`](#athenaeum-decisions-revoke-merge-rejection) (command) — Revoke a merge_rejected_with link between two pages — the explicit operator action that reverses a prior `resolve_merge(reject)` ruling. Dry-run by default; --apply to write.
 - [`athenaeum decisions scan-retractions`](#athenaeum-decisions-scan-retractions) (command) — Flag any completed merge that relied on a now-retracted source for human review. Idempotent; never unmerges.
@@ -648,7 +648,7 @@ Subcommands:
 - `athenaeum decisions provenance` — List EXECUTED merges from `wiki/_merge_provenance.jsonl` — which source pages each merge relied on.
 - `athenaeum decisions raise-confirmation` — File a NEW agent-raised 'implemented X without Y, confirm?' item into the pending-decisions queue — the CLI counterpart of the MCP raise_decision tool's kind="confirmation" path.
 - `athenaeum decisions recompare` — Re-run the five-verdict comparator over every unresolved merge proposal and record a verdict per source pair in the verdict ledger. Dry-run by default; --apply writes to the LEDGER only — this command never approves, rejects, or archives a proposal, and PII-hazard proposals always route to a human regardless of verdict. --apply acquires the run lock and exits 75 if another process already holds it.
-- `athenaeum decisions revalidate` — Re-validate existing unresolved merge proposals against the CURRENT suppression gate and archive stale ones. Dry-run by default; pass --apply to write.
+- `athenaeum decisions revalidate` — Re-validate existing unresolved merge proposals against the CURRENT suppression gate and archive stale ones, and retire coordinate items and comparator questions that name a tombstone. Dry-run by default; pass --apply to write. With queue items to retire, --apply exits 75 and changes nothing while another run holds the lock.
 - `athenaeum decisions review` — Interactive terminal loop over the digest's actionable decisions: numbered options, recommended first, skip/quit; answers are recorded with channel cli/tty and the shown fingerprint. Needs a TTY on stdin (exit 2 otherwise).
 - `athenaeum decisions revoke-merge-rejection` — Revoke a merge_rejected_with link between two pages — the explicit operator action that reverses a prior `resolve_merge(reject)` ruling. Dry-run by default; --apply to write.
 - `athenaeum decisions scan-retractions` — Flag any completed merge that relied on a now-retracted source for human review. Idempotent; never unmerges.
@@ -818,11 +818,11 @@ Re-run the five-verdict comparator over every unresolved merge proposal and reco
 
 ## `athenaeum decisions revalidate`
 
-Re-validate existing unresolved merge proposals against the CURRENT suppression gate and archive stale ones. Dry-run by default; pass --apply to write.
+Re-validate existing unresolved merge proposals against the CURRENT suppression gate and archive stale ones, and retire coordinate items and comparator questions that name a tombstone. Dry-run by default; pass --apply to write. With queue items to retire, --apply exits 75 and changes nothing while another run holds the lock.
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
-| `--apply` | off (flag absent) | — | Archive proposals the current gate would suppress. Default: dry-run — report only, write nothing. |
+| `--apply` | off (flag absent) | — | Archive proposals the current gate would suppress, and the queue items that name a tombstone. Default: dry-run — report only, write nothing. |
 | `--json` | off (flag absent) | — | Emit machine-readable JSON instead of plain text. |
 | `--path` | `~/knowledge` | — | Knowledge directory (default: ~/knowledge) |
 

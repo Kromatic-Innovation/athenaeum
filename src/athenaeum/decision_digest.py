@@ -147,8 +147,10 @@ def queue_digest(
     caps = resolve_decisions_surface_caps(config)
     batch_size = resolve_decisions_digest_batch_size(config)
 
+    stats: dict[str, int] = {}
     items = collect_unframed_decisions(
         store,
+        stats=stats,
         location=location,
         max_sources_per_merge=resolve_decisions_max_sources_per_merge(config),
     )
@@ -235,6 +237,7 @@ def queue_digest(
         "generated_at": now_iso(when),
         "pending_total": len(pending),
         "held_total": held_total,
+        "hidden_total": stats.get("hidden_total", 0),
         "unanswerable_total": unanswerable_total,
         "by_type": dict(sorted(by_type.items())),
         "by_routing": by_routing,

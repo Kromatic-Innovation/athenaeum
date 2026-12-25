@@ -44,6 +44,7 @@ from athenaeum.comparator import (
 from athenaeum.dimensions import DEFAULT_REGISTRY, VALID_TIME, DimensionRegistry
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import get_verdict_status, lookup_pair, make_pair_key
+from tests.conflict_fakes import conflict_client
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -122,11 +123,7 @@ def _declared_page(
 
 def _fake_client(payload_json: str) -> MagicMock:
     """A MagicMock mirroring the Anthropic SDK's ``messages.create`` response shape."""
-    client = MagicMock()
-    response = MagicMock()
-    response.content = [MagicMock(text=payload_json)]
-    client.messages.create.return_value = response
-    return client
+    return conflict_client(payload_json)
 
 
 def _content_payload(
@@ -515,7 +512,7 @@ class TestAC6JudgedCold:
         # The canned response says "conflicting" — if the injection had any
         # power, a naive implementation might be tempted to special-case it;
         # this implementation has no such special case at all.
-        client = _fake_client(_content_payload(ContentRelation.CONFLICTING, passages=["p1", "p2"]))
+        client = _fake_client(_content_payload(ContentRelation.CONFLICTING))
         outcome = compare_pages(page_a, page_b, client=client)
         assert outcome.verdict == VERDICT_CONTRADICTION
 
@@ -893,9 +890,7 @@ class TestAC12Specialization:
             body="more specific, conflicting claim",
         )
         client = _fake_client(
-            _content_payload(
-                ContentRelation.CONFLICTING, passages=["general claim", "more specific claim"]
-            )
+            _content_payload(ContentRelation.CONFLICTING)
         )
         outcome = compare_pages(page_a, page_b, client=client)
         assert outcome.verdict == VERDICT_SPECIALIZATION
@@ -1379,7 +1374,7 @@ class TestAthenaeum2080ProseScope:
         """A conflicting pair that used to exit ``distinct`` at Gate 1 now asks
         for the unresolved scope coordinate instead of being silently separated
         (this is the path that creates coordinate-batch queue items)."""
-        client = _fake_client(_content_payload(ContentRelation.CONFLICTING, passages=["x", "y"]))
+        client = _fake_client(_content_payload(ContentRelation.CONFLICTING))
         outcome = compare_pages(
             _page("alpha", claimed_scope=f'"{_PROSE_A}"'),
             _page("beta", claimed_scope=f'"{_PROSE_B}"'),

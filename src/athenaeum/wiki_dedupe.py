@@ -167,6 +167,9 @@ from athenaeum.clusters import (
     resolve_cluster_threshold,
 )
 from athenaeum.comparator import (
+    COEXIST_SEPARATOR,
+    CONFLICT_UNSUBSTANTIATED,
+    VERDICT_DISTINCT,
     VERDICT_DUPLICATE,
     VERDICT_UNDERDETERMINED,
     ComparatorPage,
@@ -209,7 +212,12 @@ from athenaeum.storage import (
 )
 from athenaeum.store_boundary import locator_for, same_surface, surface_name_of
 from athenaeum.vecmath import cosine, mean_pool
-from athenaeum.verdict_effects import FOLD_EVIDENCE_DIRNAME, queue_coordinate_batch
+from athenaeum.verdict_effects import (
+    CONFLICT_DROPPED_ACTION,
+    FOLD_EVIDENCE_DIRNAME,
+    queue_coordinate_batch,
+)
+from athenaeum.verdicts import mark_pairs_stale
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from athenaeum.provider import LLMBackend
@@ -1305,6 +1313,7 @@ def propose_wiki_page_merges(
         if _n_members >= 2:
             total_pairs += _n_members * (_n_members - 1) // 2
     pairs_examined = 0
+    conflicts_dropped = 0  # athenaeum#4158
     stop_reason = STOP_REASON_COMPLETED
 
     def _publish_stop() -> None:
@@ -1317,6 +1326,8 @@ def propose_wiki_page_merges(
         out_stop["reason"] = stop_reason
         out_stop["pairs_examined"] = pairs_examined
         out_stop["pairs_remaining"] = max(total_pairs - pairs_examined, 0)
+        if conflicts_dropped:
+            out_stop["conflicts_dropped"] = conflicts_dropped
 
     def _exhausted() -> str | None:
         """The run-level budget/deadline check applied BETWEEN pairs (issue
@@ -1832,6 +1843,28 @@ def propose_wiki_page_merges(
                     # fold sees the earlier rejection too.
                     earlier_ruling=earlier_ruling,
                 )
+                if effect.action == CONFLICT_DROPPED_ACTION:
+                    # athenaeum#4158: the ledger must not keep a contradiction
+                    # nobody showed. A demonstrated non-conflict coexists; an
+                    # unshown one is compared again.
+                    conflicts_dropped += 1
+                    if outcome.dropped_conflict == CONFLICT_UNSUBSTANTIATED:
+                        mark_pairs_stale(
+                            store, {record["pair"]: CONFLICT_UNSUBSTANTIATED}, lock=lock
+                        )
+                    else:
+                        ledger_outcome(
+                            store,
+                            page_a,
+                            page_b,
+                            replace(
+                                outcome,
+                                verdict=VERDICT_DISTINCT,
+                                separator=[COEXIST_SEPARATOR],
+                            ),
+                            lock=lock,
+                        )
+                        record["verdict"] = VERDICT_DISTINCT
                 if effect.action == "coordinate-pending" and coordinate_members:
                     coordinate_members[-1]["cluster_id"] = cluster.cluster_id
                 results.append(
