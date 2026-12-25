@@ -3814,8 +3814,8 @@ _MERGE_PROPORTION_RULES = """
 
 #: athenaeum#4227: an escalation is believed only when it quotes both sides.
 _ESCALATE_QUOTE_RULE = """
-When you return `ESCALATE:`, put these two lines directly after the description,
-before any `---` line:
+When you return `ESCALATE:`, put these two lines directly after the description
+and end the reply there, with no page text:
 PAGE_QUOTE: <one sentence or line copied exactly from the existing page>
 NEW_QUOTE: <one sentence or line copied exactly from the new observation>
 The two quotes must be the statements that cannot both stand. If you cannot
@@ -3888,8 +3888,7 @@ Contradictions and escalation:
 - Contextual difference (opinions, preferences): capture both with context.
 - Principled tension (values, axioms): flag for human review. In that case
   do NOT return JSON — return a plain-text response starting with exactly
-  `ESCALATE:` followed by a description of the conflict (optionally followed
-  by a `---` separator and the full merged body)."""
+  `ESCALATE:` followed by a description of the conflict."""
     + _ESCALATE_QUOTE_RULE
 )
 
@@ -4108,7 +4107,7 @@ return the updated body content (no frontmatter) on the following line(s).
 Merge the new observation into the existing page. If you detect a
 principled contradiction that needs human review, follow the
 `ADDS_NEW_CLAIM:` line with exactly `ESCALATE:` followed by a description of
-the conflict, then provide the merged body below a `---` separator.
+the conflict.
 """ + _ESCALATE_QUOTE_RULE + "\n" + data_only_clause(
     "user_document", "existing_page"
 )
@@ -6584,7 +6583,7 @@ def parse_merge_ops_response(
         )
         returned = "\n\n".join(part for part in (preamble, body) if part)
         if returned:
-            returned = _scrub_prose_compile_body(
+            kept = _scrub_prose_compile_body(
                 returned,
                 subject_uid=action.existing_uid or "",
                 target_name=action.name,
@@ -6592,7 +6591,7 @@ def parse_merge_ops_response(
                 source_ref=source_ref,
                 attribution_context=attribution_context,
             )
-            _keep_unapplied_text(escalation, returned or "")
+            _keep_unapplied_text(escalation, kept or "")
         return None, escalation, False
 
     obj = extract_json_object(stripped)

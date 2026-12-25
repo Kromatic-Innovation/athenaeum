@@ -314,7 +314,8 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   is a whole line or bullet, or at least 10 characters of whole words. An
   `ESCALATE:` line further down a reply is now found, and text ahead of it is
   queued instead of written. Where only the start of a raw file was compared,
-  the queued block now carries the whole file.
+  the queued block now carries the whole file. The merge
+  prompts no longer ask for a merged body after an escalation.
 - `scripts/replay_push_merge.py` now takes `delivered` and `seen` as page uids, filenames or filenames with a subdirectory in its input rows, and counts and lists an id that names no page (athenaeum#4048).
 - A triggered ingest with a backlog no longer spends its whole limit on wiki scans and exits `3` having compiled nothing. The entity tier's window was counted from the start of the run while the scans ran ahead of it, so on a large store it had closed before the first file was claimed, with a third of the limit unspent; signal mining then ran well past the deadline because its loop never checked it. The `librarian-run-degraded` line now lists the seconds each phase took (`phase_secs=`) (athenaeum#4159).
 - A page whose `valid_from` or `valid_until` is written as an unquoted YAML date

@@ -115,7 +115,11 @@ src/athenaeum/tiers.py::MERGE_TEMPLATE_FULL
 src/athenaeum/tiers.py::MERGE_TEMPLATE_FULL_APPEND
 # athenaeum#4227: the quote rule sent with every merge prompt, and the check of it
 src/athenaeum/tiers.py::_ESCALATE_QUOTE_RULE
-src/athenaeum/tiers.py::_ESCALATE_QUOTE_RE
+src/athenaeum/tiers.py::_ESCALATE_LINE_RE
+src/athenaeum/tiers.py::_ESCALATE_BODY_SEPARATOR_RE
+src/athenaeum/tiers.py::_find_escalation
+src/athenaeum/tiers.py::_take_quotes
+src/athenaeum/tiers.py::_quoted_from
 src/athenaeum/tiers.py::_ESCALATE_BODY_SEPARATOR_RE
 src/athenaeum/tiers.py::_model_escalation
 src/athenaeum/tiers.py::_comparable

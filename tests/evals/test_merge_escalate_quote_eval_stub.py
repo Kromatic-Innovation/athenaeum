@@ -47,7 +47,7 @@ def _quoting(params: dict[str, Any]) -> str:
     user = params["messages"][0]["content"]
     for pair in (*CONFLICTS.values(), *APPEND_CONFLICTS.values()):
         if pair.observation in user:
-            page = _side(user, "existing page", pair.page_phrase)
+            page = _side(user, "<existing_page>", pair.page_phrase)
             new = _side(user, "## New observation", pair.new_phrase)
             return f"**ESCALATE:** disputed\nPAGE_QUOTE: {page}\nNEW_QUOTE: {new}"
     return "ESCALATE: disputed"
