@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Shared wiring for the repeated-trial screen evals (athenaeum#4156, #4158).
+"""Shared wiring for the repeated-trial screen evals (athenaeum#4156, athenaeum#4158).
 
 One wrapper that keeps the model's raw answer and counts its tokens, and one
 report. The tokens go to a session of their own: these evals repeat every pair,
