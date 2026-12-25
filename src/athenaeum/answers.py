@@ -2950,14 +2950,14 @@ def ingest_answers(
 
     # A question acts only on files of its own store: the knowledge root's, the
     # answer store's, and the one that holds the pending file.
-    def _pending_store() -> storage.Resolved:
-        return storage.resolve_store_arg(pending_path.parent, "wiki_root")
-
     own_stores = [root_store, store]
+    pending_store: storage.Resolved | None = None
+    refused: TypeError | None = None
     try:
-        own_stores.append(_pending_store().store)
-    except TypeError:
-        pass  # a folder inside a store's location: the field branch refuses it
+        pending_store = storage.resolve_store_arg(pending_path.parent, "wiki_root")
+        own_stores.append(pending_store.store)
+    except TypeError as exc:
+        refused = exc  # a folder inside a store's location: the field branch raises
 
     def _may_act(path: Path) -> bool:
         return any(storage.question_may_act_on(s, path, config=cfg) for s in own_stores)
@@ -3193,7 +3193,9 @@ def ingest_answers(
                 # The pending file's folder names the wiki: the store that holds it, and
                 # the location in it. A folder no store owns has no knowledge root of its
                 # own, so the run's knowledge root is used.
-                wiki_res = _pending_store()
+                if pending_store is None:
+                    raise refused or TypeError(str(pending_path))
+                wiki_res = pending_store
                 if wiki_res.store._detached is None:
                     field_correction_outcome = _apply_field_correction(
                         pq,
