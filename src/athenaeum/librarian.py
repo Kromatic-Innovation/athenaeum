@@ -89,7 +89,7 @@ import signal
 import sys
 import time
 from collections import Counter
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
@@ -139,6 +139,7 @@ from athenaeum.compile_routing import (
     resolve_correspondent_page,
     resolved_correspondent_uid,
 )
+from athenaeum.compiled_exempt import load_exempt
 from athenaeum.config import (
     DEFAULT_KNOWLEDGE_ROOT as _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE,
 )
@@ -161,6 +162,7 @@ from athenaeum.config import (
     resolve_dimension_proposals_enabled,
     resolve_drop_action,
     resolve_drop_log,
+    resolve_ephemeral_scopes,
     resolve_extra_intake_roots,
     resolve_full_compile_every_days,
     resolve_heartbeat_interval,
@@ -170,6 +172,7 @@ from athenaeum.config import (
     resolve_max_api_calls,
     resolve_max_files,
     resolve_model_rates,
+    resolve_operational_markers,
     resolve_owner_bridge_memory_types,
     resolve_page_recompile_mode,
     resolve_person_registry_root,
@@ -218,6 +221,16 @@ from athenaeum.intake_audit import (
     run_intake_audit,
 )
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
+from athenaeum.intake_waiting import (
+    NOT_AUTO_MEMORY,
+    OWNER_AUTO_MEMORY,
+    OWNER_ENTITY,
+    OWNER_STORE_INTAKE,
+    POLICY_EXCLUDED,
+    classify_waiting,
+    held_raw_refs,
+    never_claimable_auto_memory,
+)
 from athenaeum.logconf import run_id_var
 from athenaeum.merge import (
     RunDeadlineExceeded,
@@ -304,6 +317,7 @@ from athenaeum.relevance_policy import (
     filter_relevance_never,
     gate_raw_content,
     load_relevance_policy,
+    policy_hash_token,
 )
 from athenaeum.rule_proposals import (
     _get_rule_proposals_model,
@@ -320,6 +334,7 @@ from athenaeum.run_summary_log import (  # issue athenaeum#1102: canonical home 
     REASON_SKIPPED_INTERVAL,
     REGRESSION_ALERT_PREFIX,
     RUN_SUMMARY_PREFIX,
+    SCAN_SPENT_FIELD,
     SCAN_STORE_FIELD,
     STALL_ALERT_PREFIX,
     STALL_FIELD,
@@ -346,6 +361,7 @@ from athenaeum.sensitivity_routing import (
     refuse_unrouted_value_classes,
 )
 from athenaeum.storage import (
+    STORE_RAW_DIRNAME,
     BackendError,
     DiscardedPlacement,
     FilesystemStore,  # noqa: F401 — FilesystemStore kept importable: existing tests patch librarian.FilesystemStore (athenaeum#2614)
@@ -9480,8 +9496,13 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
             ("page-recompile", 0.0, {"reason": "deadline-tripped", "mode": mode})
         )
         return
+    # athenaeum#4159: page recompile is maintenance, not intake. A triggered tick
+    # runs it at most once per maintenance interval; the nightly run always does.
+    if _skip_maintenance_scan(ctx, "page-recompile"):
+        return
 
     _start = time.monotonic()
+    calls_before = ctx.usage.api_calls
     try:
         from athenaeum.page_recompile_nightly import (
             PAGE_RECOMPILE_KNOB,
@@ -9520,15 +9541,28 @@ def _run_page_recompile_phase(ctx: RunContext) -> None:
         # (`log.exception` re-raises nothing, so BLE001 does not fire on a
         # bare `except Exception:` that logs the traceback).
         log.exception("page-recompile phase failed; continuing run")
-        ctx.run_profile.append(
-            ("page-recompile", time.monotonic() - _start, {"reason": "failed"})
-        )
+        # A pass that failed after spending still counts toward the interval.
+        failed: dict[str, Any] = {"reason": "failed"}
+        if ctx.usage.api_calls > calls_before:
+            failed.update({SCAN_SPENT_FIELD: 1, **_scan_inputs(ctx)})
+        ctx.run_profile.append(("page-recompile", time.monotonic() - _start, failed))
         return
 
     ctx.page_recompile_summary = summary.to_dict()
-    ctx.run_profile.append(
-        ("page-recompile", time.monotonic() - _start, summary.as_profile_fields())
+    fields = summary.as_profile_fields()
+    # A pass that achieved nothing because no call answered, or because its
+    # budget allowed none, is not the day's pass.
+    nothing_done = not (summary.planned or summary.applied) and (
+        (summary.invalid and summary.unreachable >= summary.invalid)
+        or (not summary.invalid and summary.skipped_budget)
     )
+    if not nothing_done and (
+        fields.get("reason") != "deadline-tripped" or summary.api_calls
+    ):
+        # athenaeum#4159: a pass that ran, or spent before stopping, counts
+        # toward the maintenance interval.
+        fields.update({SCAN_SPENT_FIELD: 1, **_scan_inputs(ctx)})
+    ctx.run_profile.append(("page-recompile", time.monotonic() - _start, fields))
 
 
 def _run_signal_mining_phase(ctx: RunContext) -> None:
@@ -10159,6 +10193,12 @@ def _run_store_intake_phase(ctx: RunContext) -> None:
     except Exception as exc:  # noqa: BLE001 - a store's intake never stops the run
         log.warning("store intake phase failed (%s)", type(exc).__name__)
         return
+    out_run_stats = getattr(ctx, "out_run_stats", None)  # a partial context has none
+    if out_run_stats is not None:
+        # athenaeum#4159: what `ingest` may stamp; a deferred file stays waiting.
+        out_run_stats["store_intake_settled"] = sorted(
+            f"raw/{STORE_RAW_DIRNAME}/{name}" for name in report.settled
+        )
     if report.files_read:
         log.info(
             "store intake: %d file(s) read, %d handled, %d misaddressed, %d nonconforming, "
@@ -13726,6 +13766,8 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
         reader=ctx.content_reader(),
     )
     if not auto_memory_files:
+        if ctx.out_run_stats is not None and not ctx.dry_run:
+            ctx.out_run_stats["auto_memory_compiled"] = {}
         return None
 
     # Issue athenaeum#968 part 2: the never-ingest class gate. A no-op (returns
@@ -13801,6 +13843,8 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             ctx.never_ingest_summary["by_class"],
         )
     if not auto_memory_files:
+        if ctx.out_run_stats is not None and not ctx.dry_run:
+            ctx.out_run_stats["auto_memory_compiled"] = {}
         return None
 
     # Issue athenaeum#753: durable transcript-receipt ledger. OFF by default
@@ -13941,6 +13985,16 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
     _merge_stats: dict = {}  # issue athenaeum#464
     _embedder_counts: dict[str, int] = {}  # issue athenaeum#1279
     _auto_memory_start = time.monotonic()  # issue athenaeum#464
+    # athenaeum#4159: what `ingest` may stamp, hashed after the passes above
+    # have rewritten frontmatter and before the retire pass removes files.
+    compiled_snapshot = None
+    if ctx.out_run_stats is not None and not ctx.dry_run:
+        try:
+            compiled_snapshot = _auto_memory_hash_snapshot(
+                auto_memory_files, _knowledge_store(ctx)
+            )
+        except Exception as exc:  # noqa: BLE001 — stamp input must not break the run
+            log.warning("auto-memory hash snapshot failed (non-fatal): %s", exc)
     try:
         ctx.merged_entries = _compile_auto_memory(
             auto_memory_files,
@@ -14003,6 +14057,8 @@ def _run_auto_memory_phase(ctx: RunContext) -> int | None:
             )
         )
         return ctx.stop_on_deadline(exc.phase)
+    if compiled_snapshot is not None and ctx.out_run_stats is not None:
+        ctx.out_run_stats["auto_memory_compiled"] = compiled_snapshot
     ctx.run_profile.append(
         (
             "auto-memory",
@@ -15881,6 +15937,11 @@ class IngestResult:
     #: ``--raw`` ingest was asked to compile. ``None`` on every other ingest, so
     #: their summary is byte-identical to before.
     file_outcomes: list[dict[str, Any]] | None = None
+    #: Issue athenaeum#4159: ``{owner: count}`` of counted files still waiting
+    #: after this call, and ``{reason: count}`` of files left out of the count
+    #: because no phase will compile them. Omitted from the summary when empty.
+    waiting: dict[str, int] | None = None
+    set_aside: dict[str, int] | None = None
     #: Issue athenaeum#3399: ``{phase: {"wall_s", "cpu_s"}}`` for each librarian
     #: phase the compile ran. ``None`` when no compile ran (a no-op or a
     #: dry-run preview), so those summaries stay byte-identical to before.
@@ -15901,6 +15962,10 @@ class IngestResult:
             data["session"] = self.session
         if self.file_outcomes is not None:
             data["files"] = [dict(o) for o in self.file_outcomes]
+        if self.waiting:
+            data["waiting"] = dict(self.waiting)
+        if self.set_aside:
+            data["set_aside"] = dict(self.set_aside)
         if self.phase_durations is not None:
             data["phase_durations"] = {k: dict(v) for k, v in self.phase_durations.items()}
         return data
@@ -16130,7 +16195,19 @@ def _ingest_raw_targets(
         for rel in processed:
             stamp[rel] = before[rel]
         stamp_stats = {k: v for k, v in stamp_stats.items() if k in stamp}
-        _write_ingest_manifest(manifest_path, stamp, stats=stamp_stats)
+        _write_ingest_manifest(
+            manifest_path,
+            stamp,
+            stats=stamp_stats,
+            set_aside={
+                k: v
+                for k, v in _load_reported_set_aside(manifest_path).items()
+                if k not in processed
+            },
+            excluded={
+                k: v for k, v in _load_excluded(manifest_path).items() if k not in processed
+            },
+        )
     return IngestResult(
         mode="targeted",
         new_or_changed=len(files),
@@ -16318,6 +16395,8 @@ def _write_ingest_manifest(
     path: Path,
     hashes: dict[str, str],
     stats: dict[str, tuple[int, int]] | None = None,
+    set_aside: dict[str, str] | None = None,
+    excluded: dict[str, str] | None = None,
 ) -> None:
     """Atomically write the ingest stamp manifest (temp file + rename).
 
@@ -16329,6 +16408,10 @@ def _write_ingest_manifest(
     payload: dict[str, Any] = {"version": version, "hashes": hashes}
     if stats is not None:
         payload["stats"] = {k: [v[0], v[1]] for k, v in stats.items()}
+    if set_aside:
+        payload["set_aside"] = set_aside  # athenaeum#4159: already reported
+    if excluded:
+        payload["excluded"] = excluded  # athenaeum#4159: content and policy digests
     _write_state(path, payload)
 
 
@@ -16541,6 +16624,124 @@ def _write_timestamp_stamp(path: Path, at: datetime) -> None:
     _write_state(path, payload)
 
 
+def _load_reported_set_aside(path: Path) -> dict[str, str]:
+    """``rel -> reason`` for set-aside files the stamp has already reported."""
+    data = _read_state(path)
+    rows = data.get("set_aside") if isinstance(data, dict) else None
+    return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
+
+
+def _load_excluded(path: Path) -> dict[str, str]:
+    """``rel -> content:policy`` for files the current policy left out."""
+    data = _read_state(path)
+    rows = data.get("excluded") if isinstance(data, dict) else None
+    return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
+
+
+#: Names one ``ingest-set-aside`` log line prints before it only counts.
+_SET_ASIDE_LOG_NAMES = 10
+
+
+def _policy_digest(
+    config: dict[str, object], authority_manifest: bytes, relevance_token: str | None
+) -> str:
+    """Changes when anything that can exclude an auto-memory file does
+    (athenaeum#4159): the config, the never-ingest classes or the relevance policy."""
+    try:
+        rendered = json.dumps(config, sort_keys=True, default=str)
+    except (TypeError, ValueError):  # mixed-type keys cannot be sorted
+        rendered = repr(config)
+    parts = (
+        rendered,
+        repr(sorted(resolve_ephemeral_scopes(config))),
+        repr(sorted(resolve_operational_markers(config))),
+        hashlib.sha256(authority_manifest).hexdigest(),
+        relevance_token or "",
+    )
+    return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def _report_set_aside(set_aside: dict[str, str], reported: dict[str, str]) -> None:
+    """Log each newly set-aside raw file once, grouped by reason (athenaeum#4159)."""
+    new: dict[str, list[str]] = {}
+    for rel, reason in sorted(set_aside.items()):
+        if reported.get(rel) != reason:
+            new.setdefault(reason, []).append(rel)
+    for reason, rels in new.items():
+        names = ",".join(rels[:_SET_ASIDE_LOG_NAMES])
+        if len(rels) > _SET_ASIDE_LOG_NAMES:
+            names += f" (+{len(rels) - _SET_ASIDE_LOG_NAMES} more)"
+        log.warning(
+            "ingest-set-aside reason=%s count=%d files=%s -- not compiled as things "
+            "stand and not counted as waiting; every name is in the ingest stamp "
+            "manifest under set_aside (athenaeum#4159)",
+            reason,
+            len(rels),
+            names,
+        )
+
+
+def _classify_ingest_backlog(
+    raw_at: "_storage.Resolved",
+    store: _storage.StorageFacade,
+    *,
+    wiki_at: "_storage.Resolved",
+    config: dict[str, object],
+    reader: ContentReader,
+    extra_roots: Sequence[Path],
+    files: dict[str, tuple[Path, tuple[str, ...]]],
+) -> tuple[dict[str, str], dict[str, str], list[Path]]:
+    """``(rel -> owner, rel -> set-aside reason, pending *.jsonl paths)``.
+
+    Fails open: if the classification cannot be made, every file in *rels*
+    stays counted and owned by the entity tier.
+    """
+    try:
+        raws = discover_raw_files(
+            raw_at.store,
+            config,
+            reader=reader,
+            location=raw_at.location,
+        )
+        held = held_raw_refs(
+            wiki_at.store,
+            raws,
+            stuck_threshold=librarian_stuck_file_threshold(config),
+            location=wiki_at.location,
+        )
+        pending, set_aside = classify_waiting(
+            files,
+            claimable={_resolved(r.path): r.ref for r in raws},
+            held=held,
+            extra_roots=extra_roots,
+            exempt_refs=load_exempt(store),
+        )
+        # The hash snapshot lists ``*.md`` only; a ``*.jsonl`` record the
+        # entity tier will claim must keep the run from reading as a no-op.
+        jsonl = [
+            r.path for r in raws if r.path.suffix.lower() == ".jsonl" and r.ref not in held
+        ]
+    except (_storage.AccessDenied, _storage_local.LocalRefusal, _storage.BackendKeyError):
+        raise
+    except (OSError, ValueError, TypeError) as exc:
+        log.warning("ingest: could not classify waiting files (%s)", exc)
+        return {rel: OWNER_ENTITY for rel in files}, {}, []
+    return pending, set_aside, jsonl
+
+
+def _merge_set_aside(
+    reported: dict[str, str],
+    set_aside: dict[str, str],
+    *,
+    present: Collection[str],
+    classified: Collection[str],
+) -> dict[str, str]:
+    """The set-aside rows to keep: this call's, plus earlier rows for files that
+    are still on disk and that this call did not look at (athenaeum#4159)."""
+    kept = {k: v for k, v in reported.items() if k in present and k not in classified}
+    return {**kept, **set_aside}
+
+
 def ingest(
     raw_store: _storage.StoreArg = _MISSING,
     wiki_store: _storage.StoreArg = _MISSING,
@@ -16663,7 +16864,52 @@ def ingest(
     baseline = stored or {}
     added = [k for k in before if k not in baseline]
     changed = [k for k, h in before.items() if k in baseline and baseline[k] != h]
-    new_or_changed = len(added) + len(changed)
+    # athenaeum#4159: a file no phase will compile is not waiting work.
+    raw_base = _resolved(raw_root)
+    located: dict[str, tuple[Path, tuple[str, ...]]] = {}
+    for rel in (*added, *changed):
+        path = _resolved(knowledge_root / rel)
+        inside = path.is_relative_to(raw_base)
+        located[rel] = (path, path.relative_to(raw_base).parts if inside else ())
+    pending, found_aside, jsonl = _classify_ingest_backlog(
+        raw_at,
+        snapshot_store,
+        wiki_at=_root_res(_fwd(wiki_store, wiki_root), "wiki_root"),
+        config=config,
+        reader=content_reader_for(knowledge_root, config),
+        extra_roots=resolve_extra_intake_roots(knowledge_root, config=config),
+        files=located,
+    )
+    reported = _load_reported_set_aside(manifest_path)
+    reported_excluded = _load_excluded(manifest_path)
+    # A file the policy left out stays out until it or the policy changes.
+    wiki_at = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
+    authority = resolve_authority_manifest_path(knowledge_root, config)
+    policy = _policy_digest(
+        config,
+        _read_bytes(authority) if authority is not None and _path_is_file(authority) else b"",
+        policy_hash_token(wiki_at.store, location=wiki_at.location),
+    )
+    excluded: dict[str, str] = {}
+    for rel, owner in list(pending.items()):
+        key = f"{before[rel]}:{policy}"
+        if owner == OWNER_AUTO_MEMORY and reported_excluded.get(rel) == key:
+            del pending[rel]
+            found_aside[rel] = POLICY_EXCLUDED
+            excluded[rel] = key
+    set_aside = _merge_set_aside(
+        reported, found_aside, present=before_all, classified=located
+    )
+    excluded = _merge_set_aside(
+        reported_excluded, excluded, present=before_all, classified=located
+    )
+    jsonl_paths = list(jsonl)
+    added = [k for k in added if k in pending]
+    changed = [k for k in changed if k in pending]
+    new_or_changed = len(added) + len(changed) + (len(jsonl) if session is None else 0)
+
+    def _counts(values: Iterable[str]) -> dict[str, int] | None:
+        return dict(sorted(Counter(values).items())) or None
 
     # Issue athenaeum#370: a dry-run is a pure manifest-diff PREVIEW — report the delta
     # counts WITHOUT invoking the heavy compile (no clustering, no merge, no
@@ -16679,6 +16925,10 @@ def ingest(
             exit_code=0,
             duration_ms=int((time.monotonic() - start) * 1000),
             session=session,
+            waiting=_counts(
+                [*pending.values(), *([OWNER_ENTITY] * len(jsonl if session is None else []))]
+            ),
+            set_aside=_counts(set_aside.values()),
         )
 
     # Incremental fast no-op: a prior stamp exists and nothing is new/changed.
@@ -16687,6 +16937,15 @@ def ingest(
     # files as "seen" (they were never compiled). The stamp only grows when a
     # real compile runs and actually processes every pending file.
     if incremental and stored is not None and new_or_changed == 0:
+        if set_aside != reported or excluded != reported_excluded:
+            _write_ingest_manifest(
+                manifest_path,
+                stored,
+                stats=stored_stats,
+                set_aside=set_aside,
+                excluded=excluded,
+            )
+            _report_set_aside(set_aside, reported)
         return IngestResult(
             mode=mode,
             new_or_changed=0,
@@ -16695,6 +16954,7 @@ def ingest(
             exit_code=0,
             duration_ms=int((time.monotonic() - start) * 1000),
             session=session,
+            set_aside=_counts(set_aside.values()),
         )
 
     # Issue athenaeum#370 PR2: thread the auto-memory delta into ``run`` so the cluster +
@@ -16785,12 +17045,72 @@ def ingest(
     # leaves the stamp entirely untouched.
     beyond_window = int(run_stats.get("beyond_window", 0) or 0)
     run_deferred = run_stats.get("deferred_refs") or []
-    remaining = len(before_all) - len(processed)
+    # athenaeum#4159: stamp what a non-entity phase of this run handled and left
+    # on disk -- auto-memory once its compile finished, a store's intake once
+    # its dispatch ran. A phase that did not get there reports nothing.
+    am_compiled = run_stats.get("auto_memory_compiled")
+    if am_compiled is not None:
+        # A symlinked knowledge root: the phase may have keyed a file by the
+        # resolved path, which is this same stamp key once made relative.
+        real_root = _resolved(knowledge_root)
+        am_compiled = {
+            Path(k).relative_to(real_root).as_posix()
+            if Path(k).is_absolute() and Path(k).is_relative_to(real_root)
+            else k: v
+            for k, v in am_compiled.items()
+        }
+    store_settled = set(run_stats.get("store_intake_settled") or ())
+    extra_roots = [_resolved(r) for r in indexed_roots]
+    handled: dict[str, str] = {}
+    aside: dict[str, str] = {}
+    for rel, owner in pending.items():
+        if rel in processed:
+            continue
+        if owner == OWNER_AUTO_MEMORY and am_compiled is not None:
+            if rel in am_compiled:
+                handled[rel] = am_compiled[rel]
+            elif never_claimable_auto_memory(located[rel][0], extra_roots):
+                handled[rel] = before_all[rel]  # stamped, and said so
+                aside[rel] = NOT_AUTO_MEMORY
+            else:
+                # Left out by current config or policy: never stamped.
+                aside[rel] = POLICY_EXCLUDED
+                excluded[rel] = f"{after_all.get(rel, before_all[rel])}:{policy}"
+        elif owner == OWNER_STORE_INTAKE and rel in store_settled:
+            handled[rel] = before_all[rel]
+    # Only a run that got somewhere records, so only it reports.
+    recorded = not dry_run and exit_code in (0, EXIT_GRACEFUL_PARTIAL)
+    if recorded:
+        set_aside = {**set_aside, **aside}
+    else:
+        new_or_changed += sum(1 for r in found_aside if reported.get(r) != found_aside[r])
+        set_aside = {k: v for k, v in reported.items() if k in before_all}
+    # One file, one place: what this run set aside is not also new or changed.
+    new_or_changed -= sum(1 for r in aside if r in added or r in changed) if recorded else 0
+    still = [
+        o for r, o in pending.items() if r not in processed and r not in handled and r not in aside
+    ]
+    remaining = len(still)
+    if session is None:
+        still += [OWNER_ENTITY for p in jsonl_paths if _path_exists(p)]
+    waiting = _counts(still)
+    if recorded and exit_code == EXIT_GRACEFUL_PARTIAL:
+        _write_ingest_manifest(
+            manifest_path,
+            {**(stored or {}), **handled},
+            stats=dict(stored_stats),
+            set_aside=set_aside,
+            excluded=excluded,
+        )
     if exit_code == 0 and not dry_run:
         stamp = dict(stored or {})
         stamp_stats = dict(stored_stats)
         for rel in processed:
             stamp[rel] = before_all[rel]
+            if rel in before_all_stats:
+                stamp_stats[rel] = before_all_stats[rel]
+        for rel, digest in handled.items():
+            stamp[rel] = digest
             if rel in before_all_stats:
                 stamp_stats[rel] = before_all_stats[rel]
         # A stat row without a matching hash row is inert for the athenaeum#370
@@ -16799,8 +17119,20 @@ def ingest(
         # Nothing drained and a stamp already exists → the stamp is unchanged;
         # skip the rewrite. With no stamp at all, write even an empty one so the
         # "a prior successful ingest exists" signal is recorded exactly as before.
-        if processed or stored is None:
-            _write_ingest_manifest(manifest_path, stamp, stats=stamp_stats)
+        if (
+            processed
+            or handled
+            or stored is None
+            or set_aside != reported
+            or excluded != reported_excluded
+        ):
+            _write_ingest_manifest(
+                manifest_path,
+                stamp,
+                stats=stamp_stats,
+                set_aside=set_aside,
+                excluded=excluded,
+            )
         if remaining:
             log.info(
                 "ingest: stamped %d compiled file(s); %d file(s) left uncompiled "
@@ -16812,6 +17144,8 @@ def ingest(
                 len(run_deferred),
             )
 
+    if recorded:
+        _report_set_aside(set_aside, reported)
     return IngestResult(
         mode=mode,
         new_or_changed=new_or_changed,
@@ -16821,6 +17155,8 @@ def ingest(
         duration_ms=int((time.monotonic() - start) * 1000),
         session=session,
         phase_durations=run_stats.get("phase_durations"),
+        waiting=waiting,
+        set_aside=_counts(set_aside.values()),
     )
 
 

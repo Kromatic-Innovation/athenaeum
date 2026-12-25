@@ -78,7 +78,7 @@ import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -417,6 +417,58 @@ class RecompilePlan:
             "verify_attempted": self.verify_attempted,
             "valid": self.valid,
         }
+
+
+def plan_from_record(record: Mapping[str, Any]) -> RecompilePlan:
+    """Reconstruct a :class:`RecompilePlan` from its ``to_dict()`` shape
+    (the ledger's own on-disk record), the inverse of
+    :meth:`RecompilePlan.to_dict`."""
+    raw_dispositions = record.get("dispositions") or []
+    dispositions = tuple(
+        (str(d.get("unit") or ""), str(d.get("disposition") or ""))
+        for d in raw_dispositions
+        if isinstance(d, dict)
+    )
+    raw_groups = record.get("groups") or []
+    groups = tuple(
+        PlanGroup(
+            key=str(g.get("key") or ""),
+            name=str(g.get("name") or ""),
+            description=str(g.get("description") or ""),
+            confidence=float(g.get("confidence") or 0.0),
+        )
+        for g in raw_groups
+        if isinstance(g, dict)
+    )
+    raw_merges = record.get("merges") or []
+    merges = tuple(
+        MergedSection(
+            group=str(m.get("group") or ""),
+            text=str(m.get("text") or ""),
+            unit_ids=tuple(m.get("units") or ()),
+        )
+        for m in raw_merges
+        if isinstance(m, dict)
+    )
+    raw_issues = record.get("issues") or []
+    issues = tuple(
+        PlanIssue(code=str(i.get("code") or ""), detail=str(i.get("detail") or ""))
+        for i in raw_issues
+        if isinstance(i, dict)
+    )
+    return RecompilePlan(
+        uid=str(record.get("uid") or ""),
+        content_hash=str(record.get("content_hash") or ""),
+        dispositions=dispositions,
+        groups=groups,
+        merges=merges,
+        page_actions=tuple(record.get("page_actions") or ()),
+        summary=str(record.get("summary") or ""),
+        scope=str(record.get("scope") or ""),
+        issues=issues,
+        verified=record.get("verified"),
+        verify_attempted=bool(record.get("verify_attempted") or False),
+    )
 
 
 def split_disposition(disposition: str) -> tuple[str, str]:
@@ -1200,6 +1252,23 @@ UNDO_KIND = "undo"
 #: forbids.
 APPLY_REFUSAL_KIND = "apply-refused"
 
+#: Record kind for a planning attempt that got an answer and no usable plan
+#: (athenaeum#4159), and the bound on such attempts over the same bytes.
+PLAN_FAILURE_KIND = "plan-failed"
+MAX_PLAN_ATTEMPTS = 2
+#: Bump when the planner's own code changes what it would accept, so pages
+#: suppressed under the old behaviour are planned again.
+PLANNER_VERSION = "1"
+#: A verify call that never answered (athenaeum#4159): the plan is kept and only
+#: verify is retried, this long after the failure, doubling each time. After
+#: :data:`MAX_TRANSPORT_ATTEMPTS` failures it is tried once per cool-down.
+MAX_TRANSPORT_ATTEMPTS = 5
+TRANSPORT_BACKOFF_SECONDS = 3600
+TRANSPORT_COOLDOWN_SECONDS = 7 * 24 * 3600
+#: Why a model call gave nothing: it never answered, or its answer was unusable.
+ATTEMPT_TRANSPORT = "transport"
+ATTEMPT_UNUSABLE = "unusable"
+
 
 def default_page_recompile_ledger_path(
     store: StorageFacade, *, location: str | None = None
@@ -1259,6 +1328,7 @@ def append_plan_record(
     ledger_path: Path | None = None,
     now: datetime | None = None,
     location: str | None = None,
+    attempt: str = "",
 ) -> str:
     """Append *plan* as a shadow record and return its plan id (AC11).
 
@@ -1276,7 +1346,11 @@ def append_plan_record(
         "id": plan_id,
         "ts": now_iso(now),
         "plan": plan.to_dict(),
+        # Beside the plan, not in it: the plan id must not move with the planner.
+        "planner": planner_fingerprint(),
     }
+    if attempt:
+        record["attempt"] = attempt
     _append_record(target, record)
     return plan_id
 
@@ -1409,6 +1483,51 @@ def undone_page_skip_reason(
     return reason
 
 
+def planner_fingerprint() -> str:
+    """Which planner drafted a plan: the three prompts and :data:`PLANNER_VERSION`."""
+    parts = (
+        PLANNER_VERSION,
+        PAGE_RECOMPILE_LABEL_SYSTEM,
+        PAGE_RECOMPILE_PLAN_SYSTEM,
+        PAGE_RECOMPILE_VERIFY_SYSTEM,
+    )
+    return hashlib.sha256("\x00".join(parts).encode("utf-8")).hexdigest()[:16]
+
+
+def record_plan_failure(
+    store: StorageFacade,
+    *,
+    uid: str,
+    content_hash: str,
+    reason: str,
+    ledger_path: Path | None = None,
+    location: str | None = None,
+) -> None:
+    """Append an attempt that asked a model and got no usable plan (athenaeum#4159).
+
+    :func:`invalid_plan_skip_reason` stops planning these bytes after
+    :data:`MAX_PLAN_ATTEMPTS` of them under the same planner. A transport
+    failure is never recorded here: an outage must not suppress a page.
+    """
+    target = (
+        ledger_path
+        if ledger_path is not None
+        else default_page_recompile_ledger_path(store, location=location)
+    )
+    _append_record(
+        target,
+        {
+            "v": PAGE_RECOMPILE_LEDGER_VERSION,
+            "kind": PLAN_FAILURE_KIND,
+            "ts": now_iso(),
+            "uid": uid,
+            "content_hash": content_hash,
+            "planner": planner_fingerprint(),
+            "reason": reason,
+        },
+    )
+
+
 def invalid_plan_skip_reason(
     store: StorageFacade,
     *,
@@ -1459,18 +1578,42 @@ def invalid_plan_skip_reason(
     the one that governs.
     """
     current = page_content_hash(body)
+    planner = planner_fingerprint()
     reason = ""
+    failures = 0
+    unreached = 0
+    last_unreached = ""
     for record in read_page_recompile_ledger(
         store, ledger_path=ledger_path, location=location
     ):
         kind = record.get("kind")
-        if kind == PLAN_KIND:
+        # A record from before athenaeum#4159 names no planner and still holds.
+        same_planner = record.get("planner", planner) == planner
+        if kind == PLAN_FAILURE_KIND:
+            if (
+                record.get("uid") == uid
+                and record.get("content_hash") == current
+                and same_planner
+            ):
+                failures += 1
+        elif kind == PLAN_KIND:
             plan_dict = record.get("plan")
             if not isinstance(plan_dict, dict) or plan_dict.get("uid") != uid:
                 continue
             pinned = plan_dict.get("content_hash")
             hash_matches = isinstance(pinned, str) and pinned and pinned == current
-            if hash_matches and plan_dict.get("valid") is False:
+            attempt = record.get("attempt")
+            if attempt:
+                # The verify pass gave no verdict: not a finding about the
+                # page, so it is retried, and only a real answer counts.
+                if hash_matches and same_planner:
+                    if attempt == ATTEMPT_UNUSABLE:
+                        failures += 1
+                    else:
+                        unreached += 1
+                        last_unreached = str(record.get("ts") or "")
+                continue
+            if hash_matches and same_planner and plan_dict.get("valid") is False:
                 reason = (
                     f"a page-recompile plan ({record.get('id') or 'unknown'}) for "
                     "this page failed validation and it has not changed since; "
@@ -1491,7 +1634,74 @@ def invalid_plan_skip_reason(
                 )
             else:
                 reason = ""
+    if not reason and failures >= MAX_PLAN_ATTEMPTS:
+        reason = (
+            f"{failures} planning attempts over this page's current content returned "
+            "no usable plan; it is skipped until its content hash or the planner changes"
+        )
+    if not reason and unreached:
+        reason = _verify_wait_reason(unreached, last_unreached)
     return reason
+
+
+def _verify_wait_reason(unreached: int, last: str) -> str:
+    """Why verify is not retried yet after *unreached* calls got no answer."""
+    delay = TRANSPORT_COOLDOWN_SECONDS
+    if unreached < MAX_TRANSPORT_ATTEMPTS:
+        delay = min(TRANSPORT_BACKOFF_SECONDS * 2 ** (unreached - 1), delay)
+    try:
+        when = datetime.fromisoformat(last.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if (datetime.now(timezone.utc) - when).total_seconds() >= delay:
+        return ""
+    return (
+        f"the verify call for this page's plan got no answer {unreached} time(s); "
+        "it is retried after a wait"
+    )
+
+
+def unanswered_verify_plan(
+    store: StorageFacade,
+    *,
+    uid: str,
+    content_hash: str,
+    ledger_path: Path | None = None,
+    location: str | None = None,
+) -> tuple[RecompilePlan | None, int]:
+    """The recorded plan for these bytes and this planner that still lacks a
+    verify answer, and how many of its verify calls got none."""
+    planner = planner_fingerprint()
+    found: dict[str, Any] | None = None
+    unreached = 0
+    for record in read_page_recompile_ledger(
+        store, ledger_path=ledger_path, location=location
+    ):
+        if record.get("kind") != PLAN_KIND or record.get("planner") != planner:
+            continue
+        plan = record.get("plan")
+        if not isinstance(plan, dict):
+            continue
+        if plan.get("uid") != uid or plan.get("content_hash") != content_hash:
+            continue
+        attempt = record.get("attempt")
+        if not attempt:
+            found, unreached = None, 0  # it got its answer
+            continue
+        found = plan
+        unreached += attempt == ATTEMPT_TRANSPORT
+    if found is None:
+        return None, 0
+    stored = plan_from_record(found)
+    return (
+        replace(
+            stored,
+            issues=tuple(i for i in stored.issues if i.code != VERIFY_UNUSABLE_CODE),
+            verified=None,
+            verify_attempted=False,
+        ),
+        unreached,
+    )
 
 
 def read_label_cache(
@@ -1559,6 +1769,7 @@ def _call_model(
     config: dict[str, Any] | None,
     usage: TokenUsage | None,
     description: str,
+    problems: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """One model call, with retry, usage attribution (AC12) and JSON extraction.
 
@@ -1581,6 +1792,8 @@ def _call_model(
         )
     except Exception as exc:  # noqa: BLE001 -- shadow pass, never raises (see docstring)
         log.warning("page_recompile_plan: %s call failed (%s)", description, exc)
+        if problems is not None:
+            problems.append(ATTEMPT_TRANSPORT)
         return None
 
     if usage is not None and hasattr(response, "usage"):
@@ -1600,10 +1813,14 @@ def _call_model(
         raw_text = response_text(response)
     except (AttributeError, IndexError, ValueError):
         log.warning("page_recompile_plan: malformed %s response", description)
+        if problems is not None:
+            problems.append(ATTEMPT_UNUSABLE)
         return None
     payload = extract_json_object(raw_text)
     if not isinstance(payload, dict):
         log.warning("page_recompile_plan: no JSON object in %s response", description)
+        if problems is not None:
+            problems.append(ATTEMPT_UNUSABLE)
         return None
     return payload
 
@@ -1781,6 +1998,7 @@ def propose_plan(
     body: str,
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
+    problems: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """Ask the ``page_recompile`` knob for groups, routing and the summary (AC2)."""
     if client is None:
@@ -1800,6 +2018,7 @@ def propose_plan(
         config=config,
         usage=usage,
         description="page_recompile_plan",
+        problems=problems,
     )
 
 
@@ -1851,6 +2070,7 @@ def verify_summary(
     *,
     config: dict[str, Any] | None = None,
     usage: TokenUsage | None = None,
+    problems: list[str] | None = None,
 ) -> RecompilePlan:
     """Check each summary sentence on the ``verify`` knob (AC9).
 
@@ -1889,6 +2109,7 @@ def verify_summary(
         config=config,
         usage=usage,
         description="page_recompile_verify",
+        problems=problems,
     )
     if payload is None:
         return _unusable_verify(plan, "the verify call returned no usable response")
@@ -1955,6 +2176,11 @@ class PlanRunResult:
     shortlist: tuple[PageCandidate, ...] = ()
     usage: TokenUsage = field(default_factory=TokenUsage)
     error: str = ""
+    #: A model call this attempt needed never answered (athenaeum#4159).
+    unreachable: bool = False
+    #: Verify has now gone unanswered :data:`MAX_TRANSPORT_ATTEMPTS` times; set
+    #: on the attempt that reached it, so a run reports it once.
+    verify_capped: bool = False
 
 
 def plan_page(
@@ -2070,6 +2296,28 @@ def plan_page(
     if not segment.units:
         return PlanRunResult(plan=None, usage=usage, error="page has no units to plan")
 
+    if verify and client is not None:
+        stored, unreached = unanswered_verify_plan(
+            store,
+            uid=uid,
+            content_hash=page_content_hash(body),
+            ledger_path=ledger_path,
+            location=location,
+        )
+        if stored is not None:
+            return _verify_and_record(
+                stored,
+                segment,
+                client,
+                store=store,
+                config=config,
+                usage=usage,
+                ledger_path=ledger_path,
+                record=record,
+                location=location,
+                unreached=unreached,
+            )
+
     labels = label_units(
         segment.units,
         client,
@@ -2081,6 +2329,7 @@ def plan_page(
         location=location,
     )
     shortlist = build_page_shortlist(labels.values(), page_index, self_uid=uid)
+    problems: list[str] = []
     payload = propose_plan(
         segment,
         labels,
@@ -2091,10 +2340,25 @@ def plan_page(
         body=body,
         config=config,
         usage=usage,
+        problems=problems,
     )
     if payload is None:
+        if record and ATTEMPT_UNUSABLE in problems:
+            record_plan_failure(
+                store,
+                uid=uid,
+                content_hash=page_content_hash(body),
+                reason="no usable plan",
+                ledger_path=ledger_path,
+                location=location,
+            )
         return PlanRunResult(
-            plan=None, labels=labels, shortlist=shortlist, usage=usage, error="no plan returned"
+            plan=None,
+            labels=labels,
+            shortlist=shortlist,
+            usage=usage,
+            error="no plan returned",
+            unreachable=ATTEMPT_TRANSPORT in problems,
         )
 
     plan = validate_plan(
@@ -2112,24 +2376,73 @@ def plan_page(
     # :func:`resolve_standalone_groups` for why this is the planner's job
     # and not the applier's.
     plan = resolve_standalone_groups(plan, page_index)
-    if verify and plan.summary:
-        plan = verify_summary(plan, segment, client, config=config, usage=usage)
+    return _verify_and_record(
+        plan,
+        segment,
+        client if verify else None,
+        store=store,
+        config=config,
+        usage=usage,
+        ledger_path=ledger_path,
+        record=record,
+        location=location,
+        labels=labels,
+        shortlist=shortlist,
+    )
+
+
+def _verify_and_record(
+    plan: RecompilePlan,
+    segment: SegmentResult,
+    client: Any,
+    *,
+    store: StorageFacade,
+    config: dict[str, Any] | None,
+    usage: TokenUsage,
+    ledger_path: Path | None,
+    record: bool,
+    location: str | None,
+    unreached: int = 0,
+    labels: dict[str, UnitLabel] | None = None,
+    shortlist: tuple[PageCandidate, ...] = (),
+) -> PlanRunResult:
+    """Verify *plan* (when a *client* is given), append it, and report it."""
+    problems: list[str] = []
+    if client is not None and plan.summary:
+        plan = verify_summary(
+            plan, segment, client, config=config, usage=usage, problems=problems
+        )
+
+    # athenaeum#4159: a plan invalid only because verify gave no verdict is a
+    # failed attempt, not a finding about the page.
+    attempt = ""
+    if plan.issues and all(issue.code == VERIFY_UNUSABLE_CODE for issue in plan.issues):
+        attempt = ATTEMPT_TRANSPORT if ATTEMPT_TRANSPORT in problems else ATTEMPT_UNUSABLE
 
     plan_id = ""
     if record:
         plan_id = append_plan_record(
-            plan, store, ledger_path=ledger_path, location=location
+            plan, store, ledger_path=ledger_path, location=location, attempt=attempt
         )
     else:
         plan_id = plan.plan_id()
     return PlanRunResult(
-        plan=plan, plan_id=plan_id, labels=labels, shortlist=shortlist, usage=usage
+        plan=plan,
+        plan_id=plan_id,
+        labels=labels or {},
+        shortlist=shortlist,
+        usage=usage,
+        unreachable=attempt == ATTEMPT_TRANSPORT,
+        verify_capped=attempt == ATTEMPT_TRANSPORT
+        and unreached + 1 == MAX_TRANSPORT_ATTEMPTS,
     )
 
 
 __all__ = [
     "ALIAS_MOVE_VERB",
     "APPLY_REFUSAL_KIND",
+    "ATTEMPT_TRANSPORT",
+    "ATTEMPT_UNUSABLE",
     "ARG_DISPOSITIONS",
     "BARE_DISPOSITIONS",
     "LABEL_CHUNK_UNITS",
@@ -2141,6 +2454,10 @@ __all__ = [
     "PAGE_RECOMPILE_LEDGER_VERSION",
     "PAGE_RECOMPILE_PLAN_SYSTEM",
     "PAGE_RECOMPILE_VERIFY_SYSTEM",
+    "MAX_PLAN_ATTEMPTS",
+    "MAX_TRANSPORT_ATTEMPTS",
+    "PLANNER_VERSION",
+    "PLAN_FAILURE_KIND",
     "PLAN_KIND",
     "PLAN_KNOB",
     "SCOPE_CROSS_PAGE",
@@ -2176,7 +2493,11 @@ __all__ = [
     "page_content_hash",
     "parse_alias_move",
     "parse_shared_subject",
+    "plan_from_record",
     "plan_page",
+    "planner_fingerprint",
+    "record_plan_failure",
+    "unanswered_verify_plan",
     "propose_plan",
     "read_label_cache",
     "read_page_recompile_ledger",

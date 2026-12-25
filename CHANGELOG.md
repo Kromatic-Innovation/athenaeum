@@ -123,6 +123,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - **BREAKING:** a receipt `Sealer` is handed a `transcript_receipts.ReceiptPartition` (the store, the month and the location that hold the partition) where it was handed the partition's file path (athenaeum#3919). `Sealer.seal(partition, start_line, end_line, lines)` and `Sealer.verify(partition, ...)` take it, as do `receipt_sealers.read_range` and the built-in sealers; `partition.name` is the file name a seal's payload commits to, so existing seals still verify. `receipt_sealers.AnchoringSealer` no longer takes `wiki_root=`: it writes its records through the partition's store. `transcript_receipts.ledger_wiki_arg` is removed.
 - A librarian run compiles raw intake before it scans the wiki: the name-collision, qualified-name and wiki-dedup passes now run after the entity tier and auto-memory instead of ahead of them (a `--merge-only` or `--cluster-only` run, which has no entity tier, keeps the old order). The entity tier's share of the limit (`librarian.entity_runtime_share`) is now at least that share of the time left when it starts, so time an earlier phase used no longer closes its window With `librarian.name_collision_automerge` on, the folds of exact and empty duplicates still happen before the compile, in a `name-collision-automerge` phase; the full scan follows after it. Whatever the scans and later phases write is committed by the same run's finalize (athenaeum#4159).
 - The run deadline (`max_runtime`) now stops every phase after the compile, not only the entity tier and auto-memory: no later phase starts once it has passed, signal mining and the name scans check it inside their loops and log a `librarian-heartbeat` line each minute while they work, and a run stopped this way goes through finalize and exits `75`. Such a run used to exit `0`. A run that compiled nothing because the call budget, a spend ceiling or the entity tier's share refused it still exits `3` (athenaeum#4159).
+- A triggered `athenaeum ingest --if-triggered` run runs page recompile at
+  most once per `librarian.maintenance_scan_interval_hours`; the nightly run
+  is unchanged (athenaeum#4159).
 - A triggered `athenaeum ingest --if-triggered` run no longer re-runs every proposal-only scan on each tick. Name collisions, qualified names, wiki dedup, signal mining and tier-movement proposals are skipped when they completed a pass over the same store within `librarian.maintenance_scan_interval_hours` (default `24`; `reason=skipped-interval` in the run summary; `0` turns the skip off). A pass that stopped early, a dry run, and a pass over another store do not count. `athenaeum run` still runs all of them. The run summary gains `signal-mining` and `tier-movement-proposals` segments, and a completed scan's segment carries `store=` (athenaeum#4159).
 - The shape-rule and field-correction passes together may use at most `librarian.pre_entity_runtime_share` of `max_runtime` (default `0.3`, and never more than half of the entity tier's own window), whatever their own `runtime_share` settings say. Shares that sum past it are held to it and the run logs one warning; they are not refused. An `ingest` that found no new or changed raw file is not held to it (athenaeum#4159).
 - **BREAKING:** read-only commands and dry runs open the knowledge root's store the way writing commands do, through `storage.facade_for`, so a storage configuration that cannot be opened now stops them with `StorageConfigError` instead of being bypassed (athenaeum#4109, athenaeum#3919). This covers `status`, `spend`, `recall` (except with a `--cache-dir` inside the knowledge root, which still reads the paths without opening a store), `resolve-handles`, `convergence`, `viewer`, `verdicts`, `axiom list`, `measure coordinate-coverage`, `recovery-yield`, `relevance-policy`, `fold-lint`, `uid-collision-lint`, `audit --stale`, `authority`, `claims`, `dedupe persons --find`, `decisions propose-fold`, the read-only `recompile` subcommands, `registry`, and the dry runs of `description backfill`, `memory-class`, `decay-sweep` and `recover-parked`. Fix or remove the `storage:` section of `athenaeum.yaml` to run them; an `athenaeum.yaml` that is not valid YAML still loads as no configuration.
@@ -214,6 +217,23 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   its own. Fold questions share one page listing, taken again only for a page it
   does not hold. The summary ends with a `Timing:` line, and without `--quiet` a
   progress line is printed to stderr at least once a minute (athenaeum#4184).
+- `athenaeum ingest` no longer counts a raw file that no phase will compile
+  as waiting. The summary counts it under `set_aside` by reason
+  (`no-source-directory`, `nested-too-deep`, `compiled-exempt`,
+  `unsupported-format`, `unclaimed`, `stuck`, `never-ingest`,
+  `not-auto-memory`, `not-store-intake`, `policy-excluded`) and the log names it
+  once; `athenaeum status` and `athenaeum doctor` show the counts. A
+  `policy-excluded` file (left out by ephemeral scopes, never-ingest classes or
+  the relevance policy) is counted again when one of those changes. A held
+  file also leaves the backlog triggers. Auto-memory and store intake are
+  recorded as handled once their phase has run, and what is still waiting is
+  counted by owner under `waiting`. A waiting `*.jsonl` record now counts, so
+  it cannot leave a run reading as a no-op (athenaeum#4159).
+- Page recompile no longer asks a model about the same unchanged page run
+  after run when the answer is unusable: after two such answers the page is
+  skipped until its content or the planner changes. A provider outage does
+  not count; when only the verify call got no answer, the recorded plan is
+  reused and verify is retried with a growing wait (athenaeum#4159).
 - `storage.facade_for` no longer raises `TypeError` for a configuration whose mapping keys mix types (YAML reads keys such as `yes` or `1` as non-strings); its retained-store fingerprint now keeps such keys apart from their string spellings (athenaeum#3919).
 - A field correction addressed to a folded page is applied to the surviving page of the same
   type instead of the dead one. One addressed to a superseded or retired page, or whose fold

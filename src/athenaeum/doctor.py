@@ -1328,6 +1328,23 @@ def check_last_compile(cache_dir: Path) -> CheckResult:
     return CheckResult(name="last_compile", status="ok", detail=detail)
 
 
+def check_ingest_set_aside(cache_dir: Path) -> CheckResult:
+    """Raw files ``ingest`` will not compile as things stand (athenaeum#4159),
+    counted by reason. Always ``"ok"``: setting one aside is not a broken link.
+    """
+    from athenaeum.intake_waiting import set_aside_summary
+
+    counts, names_in = set_aside_summary(cache_dir)
+    if not counts:
+        return CheckResult(name="ingest_set_aside", status="ok", detail="no raw files set aside")
+    listed = ", ".join(f"{reason}={n}" for reason, n in counts.items())
+    return CheckResult(
+        name="ingest_set_aside",
+        status="ok",
+        detail=f"raw files set aside: {listed}; names in {names_in}",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Check 8: schedule state -- scheduled or not (issue athenaeum#2304 AC4).
 # ---------------------------------------------------------------------------
@@ -2499,6 +2516,7 @@ def run_checks(
         check_index_rebuild(resolved_cache_dir),
         check_vector_health(resolved_cache_dir),
         check_last_compile(resolved_cache_dir),
+        check_ingest_set_aside(resolved_cache_dir),
         check_schedule_state(home=home),
         check_interval_schedule_state(home=home),
         check_service_unit_flags(home=home, cli_parser=cli_parser),

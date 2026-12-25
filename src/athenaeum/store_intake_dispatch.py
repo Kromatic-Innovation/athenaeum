@@ -296,6 +296,14 @@ class DispatchReport:
     unhandled: int = 0
     deferred: int = 0  #: not final this run (store not mounted, or a handler refused/failed)
     skipped: int = 0  #: already final in the ledger
+    #: ``<store_id>/<file>`` read this pass, and those with a part not final yet.
+    read: set[str] = field(default_factory=set)
+    unsettled: set[str] = field(default_factory=set)
+
+    @property
+    def settled(self) -> set[str]:
+        """Files read this pass with nothing left to retry (athenaeum#4159)."""
+        return self.read - self.unsettled
 
 
 # -- the walk ----------------------------------------------------------------
@@ -400,6 +408,7 @@ def dispatch_store_intake(
                 log.warning("store intake: cannot read %s (%s)", path.name, type(exc).__name__)
                 continue
             report.files_read += 1
+            report.read.add(f"{store_id}/{rel}")
             sha = hashlib.sha256(data).hexdigest()
             file_key = _key(store_id, sha, None)
             if file_key in final:
@@ -496,6 +505,7 @@ def _defer(
 ) -> None:
     """Note a non-final outcome once; it is read again next run."""
     report.deferred += 1
+    report.unsettled.add(f"{store_id}/{rel}")
     k = _key(store_id, sha, message_id)
     if last.get(k) == outcome:
         return

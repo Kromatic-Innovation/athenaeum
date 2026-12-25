@@ -217,6 +217,7 @@ from athenaeum.page_recompile_plan import (
     page_content_hash,
     parse_alias_move,
     parse_shared_subject,
+    plan_from_record,
     read_page_recompile_ledger,
     split_disposition,
     split_summary_sentences,
@@ -2159,58 +2160,6 @@ def compute_apply(
 # ---------------------------------------------------------------------------
 
 
-def _plan_from_record(record: Mapping[str, Any]) -> RecompilePlan:
-    """Reconstruct a :class:`RecompilePlan` from its ``to_dict()`` shape
-    (the ledger's own on-disk record), the inverse of
-    :meth:`RecompilePlan.to_dict`."""
-    raw_dispositions = record.get("dispositions") or []
-    dispositions = tuple(
-        (str(d.get("unit") or ""), str(d.get("disposition") or ""))
-        for d in raw_dispositions
-        if isinstance(d, dict)
-    )
-    raw_groups = record.get("groups") or []
-    groups = tuple(
-        PlanGroup(
-            key=str(g.get("key") or ""),
-            name=str(g.get("name") or ""),
-            description=str(g.get("description") or ""),
-            confidence=float(g.get("confidence") or 0.0),
-        )
-        for g in raw_groups
-        if isinstance(g, dict)
-    )
-    raw_merges = record.get("merges") or []
-    merges = tuple(
-        MergedSection(
-            group=str(m.get("group") or ""),
-            text=str(m.get("text") or ""),
-            unit_ids=tuple(m.get("units") or ()),
-        )
-        for m in raw_merges
-        if isinstance(m, dict)
-    )
-    raw_issues = record.get("issues") or []
-    issues = tuple(
-        PlanIssue(code=str(i.get("code") or ""), detail=str(i.get("detail") or ""))
-        for i in raw_issues
-        if isinstance(i, dict)
-    )
-    return RecompilePlan(
-        uid=str(record.get("uid") or ""),
-        content_hash=str(record.get("content_hash") or ""),
-        dispositions=dispositions,
-        groups=groups,
-        merges=merges,
-        page_actions=tuple(record.get("page_actions") or ()),
-        summary=str(record.get("summary") or ""),
-        scope=str(record.get("scope") or ""),
-        issues=issues,
-        verified=record.get("verified"),
-        verify_attempted=bool(record.get("verify_attempted") or False),
-    )
-
-
 def _load_plan_for_apply(
     store: StorageFacade,
     *,
@@ -2235,7 +2184,7 @@ def _load_plan_for_apply(
         plan_dict = record.get("plan")
         if not isinstance(plan_dict, dict):
             return None, plan_id, f"plan record {plan_id} is malformed"
-        return _plan_from_record(plan_dict), plan_id, ""
+        return plan_from_record(plan_dict), plan_id, ""
 
     if not uid:
         return None, "", "either --uid or --plan is required"
@@ -2254,7 +2203,7 @@ def _load_plan_for_apply(
         match_id = str(record.get("id") or "")
     if match is None:
         return None, "", f"no valid plan recorded for uid {uid}"
-    return _plan_from_record(match), match_id, ""
+    return plan_from_record(match), match_id, ""
 
 
 @dataclass
