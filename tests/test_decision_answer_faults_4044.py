@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Four faults in reading, applying and announcing decision answers (athenaeum#4044)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tests.test_answer_rebinding_4194 import _file_answer, _only
+from tests.test_comparator_question_answers import (
+    _direction,
+    _ingest,
+    _meta,
+    kb,  # noqa: F401 - fixture
+)
+
+BAD_FILES = {
+    "invalid utf-8": b"---\ndecision_id: abc\ndecision_type: question\nverdict: \xff\xfe\n---\n",
+    "list-valued decision_type": (
+        b"---\ndecision_id: abc\ndecision_type: [question]\nverdict: A\n---\n"
+    ),
+}
+
+
+@pytest.mark.parametrize("content", BAD_FILES.values(), ids=BAD_FILES)
+def test_one_bad_answer_file_does_not_stop_the_pass(
+    kb: Path, capsys: pytest.CaptureFixture[str], content: bytes
+) -> None:
+    a, _b = _direction(kb)
+    answers = kb / "raw" / "answers"
+    answers.mkdir(parents=True, exist_ok=True)
+    bad = answers / "20200101T000000Z-question-abc.md"
+    bad.write_bytes(content)
+    _file_answer(kb, _only(kb).id, "A")
+
+    report = _ingest(kb, capsys)
+
+    assert "malformed" in str(report)
+    assert _meta(a)["refines"] == ["alpha-page"]
+    assert bad.read_bytes() == content
