@@ -75,7 +75,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
-    from athenaeum.models import TokenUsage
+    from athenaeum.models import EntityIndex, TokenUsage
     from athenaeum.provider import LLMBackend
 
 from athenaeum import storage
@@ -612,6 +612,11 @@ def _synthesize_checkbox_block(lines: list[str]) -> list[str] | None:
     return [lines[0], f"- [ ] {question}", *lines[1:]]
 
 
+def _stamp() -> str:
+    """Local timestamp for the bare stderr warnings below (athenaeum#4159)."""
+    return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
 def _parse_block(
     block_text: str, *, quiet: bool = False, block_index: int | None = None
 ) -> PendingQuestion | None:
@@ -662,7 +667,7 @@ def _parse_block(
             )
             if not quiet:
                 print(
-                    f"[warn] skipping pending-question {location} with malformed "
+                    f"{_stamp()} [warn] skipping pending-question {location} with malformed "
                     f"header: {lines[0][:80]!r}",
                     file=sys.stderr,
                 )
@@ -695,7 +700,7 @@ def _parse_block(
                 lines[0][:80],
             )
             print(
-                f"[warn] skipping pending-question block without `- [ ]` line: "
+                f"{_stamp()} [warn] skipping pending-question block without `- [ ]` line: "
                 f"{lines[0][:80]!r}",
                 file=sys.stderr,
             )
@@ -706,7 +711,7 @@ def _parse_block(
             lines[0][:80],
         )
         print(
-            f"[warn] recovering pending-question block without `- [ ]` line "
+            f"{_stamp()} [warn] recovering pending-question block without `- [ ]` line "
             f"(synthesized checkbox from description): {lines[0][:80]!r}",
             file=sys.stderr,
         )
@@ -1148,6 +1153,29 @@ _NO_SOURCE_WRITEBACK_CONFLICT_TYPES: frozenset[str] = frozenset(
 # `tests/test_import_graph_acyclic.py`, `ALLOWED_SCCS = []`).
 _FOLD_CONFLICT_TYPE = "duplicate"
 
+# Issue athenaeum#4158: the other two refs that name no file. A comparator pair's
+# answer is applied by the injected `comparator_applier`
+# (`athenaeum.comparator_answers`); a coordinate batch was already applied by
+# `decision_answers._apply_coordinate_answer` and only needs archiving.
+_COMPARATOR_REF_PREFIX = "comparator:"
+# Mirrors `verdict_effects.COORDINATE_BATCH_PREFIX`, which this module cannot import.
+_COORDINATE_REF_PREFIX = "coordinate-batch:"
+#: How `_apply_coordinate_answer` opens the answer it records.
+_COORDINATE_APPLIED_PREFIXES = ("Coordinate(s) recorded", "dismissed (out of scope)")
+#: The stamp a run before athenaeum#4158 left on these blocks.
+_UNRESOLVED_HOLD_RE = re.compile(
+    r"^\*\*Write-back\*\*: held — no source ref resolved.*$", re.MULTILINE
+)
+
+
+def _coordinate_outcome(pq: PendingQuestion) -> tuple[str, str]:
+    if _answer_body(pq).startswith(_COORDINATE_APPLIED_PREFIXES):
+        return "applied", "the coordinate answer was applied when it was submitted"
+    return "held", (
+        "a coordinate batch takes a structured answer; submit it with "
+        "`athenaeum decisions answer`"
+    )
+
 # Issue athenaeum#2705: a `classification_failed` notice (raised by the
 # athenaeum#1126 address gate in `librarian.process_one` /
 # `batch.process_batch_run`) is raised AGAINST a raw note the librarian goes
@@ -1343,7 +1371,9 @@ def _writeback_class(pq: PendingQuestion) -> str:
     to a source), ``"fold"`` for a `duplicate`-verdict fold question (issue
     athenaeum#2518 — never a source write-back; approve/reject is handed to
     the normal merge path instead, see the ``"fold"`` branch in
-    :func:`ingest_answers`), ``"field-correction"`` / ``"schema-amendment"``
+    :func:`ingest_answers`), ``"comparator"`` / ``"coordinate"`` (issue
+    athenaeum#4158 — refs that name pages or a batch, never a file),
+    ``"field-correction"`` / ``"schema-amendment"``
     / ``"short_name_escalated"`` (issue athenaeum#2526 — already applied
     directly by :func:`athenaeum.decision_answers._apply_short_name_escalated_answer`)
     for a block whose source ref is unresolvable by design, or already
@@ -1358,6 +1388,10 @@ def _writeback_class(pq: PendingQuestion) -> str:
         return "agent"
     if pq.conflict_type == _FOLD_CONFLICT_TYPE:
         return "fold"
+    if pq.source.startswith(_COORDINATE_REF_PREFIX):
+        return "coordinate"
+    if pq.source.startswith(_COMPARATOR_REF_PREFIX):
+        return "comparator"
     if pq.conflict_type in _REINGEST_CONFLICT_TYPES:
         return "reingest"
     if pq.conflict_type in _NO_SOURCE_WRITEBACK_CONFLICT_TYPES:
@@ -1951,12 +1985,150 @@ def _writeback_compiled_page_once(
 # adding a second writer.
 
 
+class _CorrectionPass:
+    """What the field corrections of one ``ingest-answers`` pass share (athenaeum#4184).
+
+    One entity index, attribution context, registry and set of surface record
+    indexes, each built on first use, so a pass that needs none reads nothing.
+    Surface records this pass writes are re-indexed as they are written; a write
+    that changes what the entity index or the context was built from (a page's
+    uid, name, type, aliases or body) drops both, to be rebuilt on next use.
+    """
+
+    def __init__(self) -> None:
+        self._store: storage.StorageFacade | None = None
+        self._location: str | None = None
+        self._config: "dict | None" = None
+        self._content: Any = None
+        self._registry: "dict[str, Any] | None" = None
+        self.filename_only = False
+        self.invalidate()
+
+    def bind(
+        self,
+        store: storage.StorageFacade,
+        location: str | None,
+        config: "dict | None",
+        reader: Any,
+    ) -> None:
+        self._store, self._location, self._config = store, location, config
+        self._content = reader
+
+    def invalidate(self) -> None:
+        """Forget everything built from the corpus; the next use rebuilds it."""
+        from athenaeum import corrections
+
+        self._index: "EntityIndex | None" = None
+        self._context: Any = None
+        self.surfaces = corrections.SurfaceRecordIndexes()
+
+    def indexes_any(self, paths: "Iterable[Path]") -> bool:
+        """Whether any of *paths* is in the wiki the built index covers."""
+        if self._index is None:
+            return False
+        wiki = local.probe(self._index.wiki_directory()).resolved
+        return any(local.probe(p).resolved.is_relative_to(wiki) for p in paths)
+
+    def registry(self) -> "dict[str, Any]":
+        from athenaeum import corrections
+
+        if self._registry is None:
+            assert self._store is not None
+            self._registry = corrections.load_registry(self._store)
+        return self._registry
+
+    def index(self) -> "EntityIndex":
+        from athenaeum.storage import load_entity_index
+
+        if self._index is None:
+            self._index = load_entity_index(
+                self._store, reader=self._content, location=self._location
+            )
+        return self._index
+
+    def context(self) -> Any:
+        from athenaeum import pii_attribution
+
+        if self._context is None:
+            assert self._store is not None
+            self._context = pii_attribution.build_attribution_context(
+                self._store,
+                self._config,
+                excluded_index=self.surfaces.contacts(self._store, self._config),
+                entity_index=self.index(),
+            )
+        return self._context
+
+    def lookup(self, store: Any, uid: str, location: str | None) -> "EntityIndex | None":
+        """The :func:`~athenaeum.entity_index_cache.sharing_entity_index` lookup."""
+        from athenaeum.entity_index_cache import page_by_uid_filename
+        from athenaeum.models import EntityIndex
+        from athenaeum.storage import entity_index_of
+
+        assert self._store is not None
+        default = (None, storage.DEFAULT_ADAPTER_NAME)
+        if store is not self._store or (
+            location != self._location
+            and not (location in default and self._location in default)
+        ):
+            return None
+        if self.filename_only and self._index is None:
+            # A rejected correction is not a reason to index the corpus.
+            reader = self._content
+            page = page_by_uid_filename(
+                self._store, uid, reader=reader, location=self._location
+            )
+            parsed = (
+                EntityIndex.read_page_record(page, reader=reader) if page is not None else None
+            )
+            if page is not None and parsed is not None:
+                return entity_index_of(
+                    self._store, [(page, parsed[0])], location=self._location
+                )
+        return self.index()
+
+    def page_state(self, path: Path) -> "tuple[object, str] | None":
+        """What the index and the context take from the page at *path*."""
+        from athenaeum.models import EntityIndex, decode_text, parse_frontmatter
+
+        reader = self._content
+        parsed = EntityIndex.read_page_record(path, reader=reader)
+        if parsed is None:
+            return None
+        _, body = parse_frontmatter(decode_text(reader.read(path)))
+        return parsed[0], body.strip()
+
+
 def _apply_field_correction(
     pq: PendingQuestion,
     store: storage.StorageFacade,
     *,
     location: str | None = None,
     config: "dict | None",
+    shared: _CorrectionPass | None = None,
+) -> tuple[str, str]:
+    """:func:`_apply_one_field_correction` against the pass's *shared* state."""
+    from athenaeum.entity_index_cache import sharing_entity_index
+    from athenaeum.storage import content_reader_for
+
+    # The knowledge root is the store's (athenaeum#3919).
+    reader = content_reader_for(store.directory(), config)
+    shared = shared or _CorrectionPass()
+    shared.bind(store, location, config, reader)
+    shared.filename_only = False
+    with sharing_entity_index(shared.lookup):
+        return _apply_one_field_correction(
+            pq, store, location=location, config=config, shared=shared
+        )
+
+
+def _apply_one_field_correction(
+    pq: PendingQuestion,
+    store: storage.StorageFacade,
+    *,
+    location: str | None,
+    config: "dict | None",
+    shared: _CorrectionPass,
 ) -> tuple[str, str]:
     """Ratify or reject one answered field-correction block.
 
@@ -1975,11 +2147,9 @@ def _apply_field_correction(
     further validation: nothing is written either way.
     """
     from athenaeum import corrections
-    from athenaeum.storage import content_reader_for, load_entity_index
 
     # The knowledge root is the store's; the wiki is its wiki at *location*, so a wiki
     # that is a surface of the store still works.
-    knowledge_root = store.directory()
     knowledge_arg = store
     answer_token = _parse_correction_answer(pq)
     if answer_token is None:
@@ -1992,6 +2162,7 @@ def _apply_field_correction(
     if answer_token == "reject":
         if parsed.value_ref is not None:
             # athenaeum#3180: the question is resolved; its pending value goes.
+            shared.filename_only = True
             try:
                 corrections.drop_pending_value(parsed, knowledge_arg, config)
             except Exception as exc:  # noqa: BLE001 — held, retried next run
@@ -2010,12 +2181,7 @@ def _apply_field_correction(
         if isinstance(resolved, str):
             return "held", resolved
         parsed = resolved
-    index = load_entity_index(
-        store,
-        reader=content_reader_for(knowledge_root, config),
-        location=location,
-    )
-    registry_entities = corrections.load_registry(knowledge_arg)
+    registry_entities = shared.registry()
     # Issue athenaeum#1850: the ratified write is attributed to the OPERATOR,
     # never to the original proposer's `Source:` text (kept only as
     # provenance prose in the archive stamp below) — this is the exact
@@ -2039,16 +2205,26 @@ def _apply_field_correction(
         "submitter": None,
         "defaults": {},
     }
-    # Issue athenaeum#2210: the attribution seam, built fresh for this one
-    # ratified correction — reusing the `index` just built above. The
-    # child-C indexes (athenaeum#2215) are memoized against that SAME
-    # `index` object's identity (`pii_attribution._cached_child_c_indexes`),
-    # so this still costs no second entity scan per correction.
-    from athenaeum import pii_attribution
+    # athenaeum#4184: resolve the target before anything that reads the corpus.
+    # A target the registry alone rules out needs no index, and only a target
+    # that resolves needs the attribution context (athenaeum#2210) -- a ratified
+    # correction to any other is held before the seam is reached.
+    if corrections.target_needs_index(parsed.target, registry_entities):
+        index = shared.index()
+    else:
+        from athenaeum.storage import entity_index_of
 
-    attribution_context = pii_attribution.build_attribution_context(
-        store, config, entity_index=index
+        index = entity_index_of(store, location=location)
+    resolution = corrections.resolve_target_for_apply(
+        parsed.target,
+        index=index,
+        registry_entities=registry_entities,
+        store=store,
+        config=config,
+        excluded_index=shared.surfaces.contacts(store, config),
     )
+    page = resolution.path if resolution.kind == "existing" else None
+    before = shared.page_state(page) if page is not None else None
     result = corrections.process_correction_record(
         raw_record,
         envelope,
@@ -2057,8 +2233,11 @@ def _apply_field_correction(
         registry_entities=registry_entities,
         config=config,
         ratified_source=ratified_source,
-        attribution_context=attribution_context,
+        attribution_context=shared.context() if page is not None else None,
+        surface_indexes=shared.surfaces,
     )
+    if page is not None and shared.page_state(page) != before:
+        shared.invalidate()
     if result.disposition in ("applied", "routed-elsewhere", "recorded-as-prose", "noop"):
         if parsed.value_ref is not None:
             try:
@@ -2120,6 +2299,8 @@ class IngestAnswersReport:
             blocks archived this run whose answer could not be applied
             because neither a retained copy nor the source raw note exists.
             Reported here (and logged as a warning) instead of held.
+        blocks_total: athenaeum#4184 -- blocks the pass read, for progress.
+        blocks_done: athenaeum#4184 -- blocks the pass has finished with.
         erasure_refused: athenaeum#3526 -- answered blocks left pending this run
             because they re-ingest an off-corpus recall and no off-corpus
             location is configured (the answer is never written to the ordinary
@@ -2127,6 +2308,8 @@ class IngestAnswersReport:
     """
 
     files_written: int = 0
+    blocks_total: int = 0
+    blocks_done: int = 0
     held: int = 0
     waived: int = 0
     archived_no_writeback: dict[str, int] = field(default_factory=dict)
@@ -2138,6 +2321,13 @@ class IngestAnswersReport:
     reingested: int = 0
     reingest_dismissed: int = 0
     unrecoverable: int = 0
+    #: athenaeum#4158: comparator rulings applied, coordinate blocks archived, and
+    #: one "<id>: <why>" for each of either that is still held.
+    comparator_applied: int = 0
+    coordinates_archived: int = 0
+    #: One "<id> (<pages>): <effect>" per comparator ruling applied.
+    rulings_applied: list[str] = field(default_factory=list)
+    could_not_apply: list[str] = field(default_factory=list)
     erasure_refused: int = 0
 
 
@@ -2247,6 +2437,7 @@ def ingest_answers(
     quiet: bool = False,
     report: IngestAnswersReport | None = None,
     fold_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
+    comparator_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
     edit: Any = None,
 ) -> int:
     """Parse resolved items from ``pending_path``, write raw intake, archive.
@@ -2314,6 +2505,10 @@ def ingest_answers(
             fold question instead of crashing, so a caller that does not
             thread this through degrades safely rather than silently
             dropping the answer.
+
+        comparator_applier: Issue athenaeum#4158 — the same seam for a comparator
+            pair's ``principled`` / ``ambiguous`` question; returns
+            ``("applied" | "held", detail)``. ``None`` holds the block.
 
         edit: Issue athenaeum#3295 — who the ``[x]`` edits are attributed to when
             they did not happen on this machine: the
@@ -2433,7 +2628,13 @@ def ingest_answers(
 
         _corrections.refuse_removed_sensitive_fields(config)
 
+    shared = _CorrectionPass()  # athenaeum#4184: built once, for every correction
+    if report is not None:
+        report.blocks_total = len(blocks)
+
     for block_index, block_text in enumerate(blocks, start=1):
+        if report is not None:
+            report.blocks_done = block_index - 1
         pq = _parse_block(block_text, quiet=quiet, block_index=block_index)
         if pq is None:
             # Malformed — preserve as-is in the primary file so the human
@@ -2489,6 +2690,9 @@ def ingest_answers(
         # whether this run needs to write anything) so a fold's
         # folded/refused/rejected/held status is known up front.
         fold_outcome: tuple[str, str] | None = None
+        # Issue athenaeum#4158: ("applied" | "held", detail) for a comparator
+        # pair or a coordinate batch.
+        ruling_outcome: tuple[str, str] | None = None
         # Issue athenaeum#2705: the classification_failed twin -- never
         # held. A block an earlier run stamped `held — no source ref
         # resolved` (before this class existed) has existing_state "held"
@@ -2523,7 +2727,9 @@ def ingest_answers(
                 and store.directory("wiki") == pending_path.parent
             ):
                 # The pending file sits in the store's own wiki: the store alone says so.
-                field_correction_outcome = _apply_field_correction(pq, store, config=config)
+                field_correction_outcome = _apply_field_correction(
+                    pq, store, config=config, shared=shared
+                )
             else:
                 # The pending file's folder names the wiki: the store that holds it, and
                 # the location in it. A folder no store owns has no knowledge root of its
@@ -2531,11 +2737,15 @@ def ingest_answers(
                 wiki_res = storage.resolve_store_arg(pending_path.parent, "wiki_root")
                 if wiki_res.store._detached is None:
                     field_correction_outcome = _apply_field_correction(
-                        pq, wiki_res.store, location=wiki_res.location, config=config
+                        pq,
+                        wiki_res.store,
+                        location=wiki_res.location,
+                        config=config,
+                        shared=shared,
                     )
                 else:
                     field_correction_outcome = _apply_field_correction(
-                        pq, root_store, config=config
+                        pq, root_store, config=config, shared=shared
                     )
             if field_correction_outcome[0] == "held":
                 will_hold = True
@@ -2548,8 +2758,23 @@ def ingest_answers(
                 )
             else:
                 fold_outcome = fold_applier(pq)
+                # Whatever the outcome: a refusal or an error can follow a
+                # partial write (athenaeum#4184).
+                shared.invalidate()
             if fold_outcome[0] == "held":
                 will_hold = True
+
+        elif writeback_class in ("comparator", "coordinate") and existing_state != "waived":
+            if writeback_class == "coordinate":
+                ruling_outcome = _coordinate_outcome(pq)
+            elif comparator_applier is None:
+                ruling_outcome = ("held", "no comparator applier wired into this run")
+            else:
+                ruling_outcome = comparator_applier(pq)
+            if ruling_outcome[0] == "held":
+                will_hold = True
+                if report is not None:
+                    report.could_not_apply.append(f"{pq.id}: {ruling_outcome[1]}")
 
         if will_hold and existing_state == "held":
             # Still unresolved/unactionable, nothing changed this run: no
@@ -2559,6 +2784,14 @@ def ingest_answers(
             # field-correction block that still cannot act, including
             # keeping the FIRST held line even when this run's reason text
             # differs from what produced it).
+            # Issue athenaeum#4158: a "no source ref resolved" stamp on a ref
+            # that never could resolve is replaced once with the real reason.
+            if ruling_outcome is not None and _UNRESOLVED_HOLD_RE.search(pq.raw_block):
+                line = f"**Write-back**: held — {ruling_outcome[1]} as of {iso_ts}"
+                restamped = _UNRESOLVED_HOLD_RE.sub(lambda _: line, pq.raw_block)
+                held_rewrites[pq.raw_block] = restamped
+                primary_dirty = True
+                pq = replace(pq, raw_block=restamped)
             unanswered.append(pq)
             if report is not None:
                 report.held += 1
@@ -2686,6 +2919,21 @@ def ingest_answers(
                         report.folds_rejected += 1
                     else:
                         report.folds_refused += 1
+        elif writeback_class in ("comparator", "coordinate"):
+            skip_writeback = True
+            if existing_state == "waived":
+                if report is not None:
+                    report.waived += 1
+            elif not will_hold:
+                assert ruling_outcome is not None
+                outcome, detail = ruling_outcome
+                archive_status_line = f"**Write-back**: {outcome} — {detail}"
+                if report is not None:
+                    if writeback_class == "comparator":
+                        report.comparator_applied += 1
+                        report.rulings_applied.append(f"{pq.id} ({pq.entity}): {detail}")
+                    else:
+                        report.coordinates_archived += 1
         elif writeback_class == "reingest":
             # Issue athenaeum#2705: applied above by `_apply_reingest_answer`
             # (never via _writeback_source -- the raw note it would annotate
@@ -2757,6 +3005,11 @@ def ingest_answers(
                     '"approve" or "reject", or change "held" to "waived" to '
                     "archive without a write"
                 )
+            elif ruling_outcome is not None:
+                held_line = (
+                    f"**Write-back**: held — {ruling_outcome[1]} as of {iso_ts}; "
+                    'change "held" to "waived" to archive without applying it'
+                )
             else:
                 held_line = (
                     "**Write-back**: held — no source ref resolved ("
@@ -2782,11 +3035,19 @@ def ingest_answers(
         if skip_writeback:
             edited = 0
         else:
+            # athenaeum#4184: looked up first, as an enacted verdict can delete one.
+            writes_wiki = shared.indexes_any(
+                _resolve_source_files(_block_source_refs(pq), source_roots)
+            )
             edited = _writeback_source(
                 pq, source_roots, client=client, config=config, usage=usage
             )
             if report is not None:
                 report.files_written += edited
+            # On an attempt, not on ``edited``: a write-back that raised
+            # part-way returns 0.
+            if writes_wiki:
+                shared.invalidate()  # a later correction reads the page as it is now
         if edited:
             log.info(
                 "answers: wrote ratified verdict back to %d source file(s) "
@@ -2851,8 +3112,14 @@ def ingest_answers(
                 pair_text=_answer_pair_text,
             )
 
+        archived_pq = pq
+        if ruling_outcome is not None:
+            # athenaeum#4158: the archive states what happened, not the old hold.
+            archived_pq = replace(
+                pq, raw_block=_UNRESOLVED_HOLD_RE.sub("", pq.raw_block).rstrip("\n") + "\n"
+            )
         archived_new.append(
-            _render_archive_block(pq, iso_ts, status_line=archive_status_line)
+            _render_archive_block(archived_pq, iso_ts, status_line=archive_status_line)
         )
         _archived_entities.append(pq.entity)
         _archived_raw_blocks.append(pq.raw_block)

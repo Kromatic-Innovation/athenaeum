@@ -155,7 +155,7 @@ from athenaeum.entity_resolution import (
     SubjectPage,
     resolve_same_subject,
 )
-from athenaeum.models import AutoMemoryFile, parse_frontmatter, render_frontmatter
+from athenaeum.models import _FM_RE, AutoMemoryFile, parse_frontmatter, render_frontmatter
 from athenaeum.search import embed_texts
 from athenaeum.storage import (
     AccessDenied,
@@ -273,11 +273,6 @@ _RAW_MEMORY_TYPE_PREFIXES: tuple[str, ...] = (
     "recall",
 )
 
-#: Same shape as ``memory_class_backfill._FRONTMATTER_RE`` /
-#: ``page_description._FRONTMATTER_RE`` — re-declared per that established
-#: per-module convention (each ``insert_<field>`` sidecar owns its own
-#: regex) rather than a new shared import.
-_FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
 
 #: Parses the numeric suffix back out of a minted id (``"subject-000007"``
 #: -> ``7``) -- the inverse of :meth:`SubjectRegistry.mint`'s
@@ -932,7 +927,7 @@ def insert_subject(text: str, subject: str) -> str | None:
     through ``yaml.dump`` (not an f-string) so a subject id that happens to
     look numeric is still quoted correctly.
     """
-    match = _FRONTMATTER_RE.match(text)
+    match = _FM_RE.match(text)
     if match is None:
         return None
     end = match.end(1)

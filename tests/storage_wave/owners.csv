@@ -209,6 +209,7 @@ wb27-cli-ledgers,tests/test_axiom_governance.py
 wx-shared,tests/test_backfill_github_releases.py
 wb08-corrections,tests/test_backfill_sources.py
 wb24-metrics,tests/test_backlog_price_sheet.py
+wb23-spend-batch,tests/test_batch_deadline_4159.py
 wb23-spend-batch,tests/test_batch_mode.py
 wb23-spend-batch,tests/test_batch_state.py
 wb02-pii,tests/test_bounce_contract.py
@@ -276,8 +277,10 @@ wb17-recall-surfaces,tests/test_cmd_viewer.py
 wa2-models,tests/test_code_artifact_entities_680.py
 wb05-mcp-memory,tests/test_codex_adapter.py
 wb10-merge-dedupe,tests/test_comparator.py
+wb10-merge-dedupe,tests/test_comparator_conflict_check.py
 wb10-merge-dedupe,tests/test_comparator_merge_class_scope.py
 wb10-merge-dedupe,tests/test_comparator_phase2_integration.py
+wb10-merge-dedupe,tests/test_comparator_question_answers.py
 wb10-merge-dedupe,tests/test_compile_as_of.py
 wb21-storage-ops,tests/test_compile_routing_1949.py
 wa1-config,tests/test_config.py
@@ -341,6 +344,7 @@ wb07-decisions-verdicts,tests/test_decisions_answer_coordinate_cli.py
 wb07-decisions-verdicts,tests/test_decisions_cli.py
 wb07-decisions-verdicts,tests/test_decisions_cli_open_store_3854.py
 wb07-decisions-verdicts,tests/test_decisions_core.py
+wb07-decisions-verdicts,tests/test_decisions_listing_cost.py
 wb07-decisions-verdicts,tests/test_decisions_migration.py
 wb07-decisions-verdicts,tests/test_decisions_moved_merges_cli.py
 wb07-decisions-verdicts,tests/test_decisions_pagination.py
@@ -414,6 +418,7 @@ wb18-relevance-rules,tests/test_field_constraints.py
 wb06-answers,tests/test_fingerprint_cache.py
 wx-shared,tests/test_fix_hint_paths.py
 wx-shared,tests/test_floors_ci_wiring.py
+wb04-pending-merges,tests/test_fold_bodyless_page_4151.py
 wb11-fold-repair,tests/test_fold_graph_lint.py
 wa2-models,tests/test_fold_question_answers.py
 wb29-uncovered-modules,tests/test_fold_stub_3619.py
@@ -423,6 +428,7 @@ wb11-fold-repair,tests/test_fold_target_repair.py
 wb24-metrics,tests/test_follow_through.py
 wa2-models,tests/test_freetext_writeback.py
 wa2-models,tests/test_frontmatter_edit.py
+wb19-sync-federation,tests/test_frontmatter_one_definition_4151.py
 wb16-search-index,tests/test_fts5_schema_version.py
 wb05-mcp-memory,tests/test_gate_store_is_the_root_3919.py
 wa1-config,tests/test_generated_docs_parity.py
@@ -448,6 +454,7 @@ wb16-search-index,tests/test_index_rebuild_marker.py
 wb16-search-index,tests/test_index_separable_by_surface.py
 wb16-search-index,tests/test_indexed_surfaces.py
 wb14-intake,tests/test_inferred_provenance_stamping.py
+wb03-pii-attribution,tests/test_ingest_answers_pass_4184.py
 wl1-wl3-librarian,tests/test_ingest_reindex.py
 wa1-config,tests/test_init.py
 wa1-config,tests/test_init_destination_and_hooks_notice.py
@@ -628,6 +635,7 @@ wb09-retire-erasure,tests/test_quarantine_release_3540.py
 wb09-retire-erasure,tests/test_quarantine_retry_2075.py
 wb09-retire-erasure,tests/test_quarantine_store_parity.py
 wb29-uncovered-modules,tests/test_query_topics.py
+wb07-decisions-verdicts,tests/test_queue_tombstones.py
 wb26-ops-health,tests/test_quiesce.py
 wb26-ops-health,tests/test_quiesce_single_writer.py
 wb20-raise-witness,tests/test_raise_acceptance.py
@@ -725,6 +733,8 @@ wx-shared,tests/test_run_tests_runner.py
 wl1-wl3-librarian,tests/test_runlock.py
 wb27-cli-ledgers,tests/test_runlock_contention.py
 wb25-ops-host,tests/test_schedule.py
+wb25-ops-host,tests/test_schedule_interval.py
+wb25-ops-host,tests/test_schedule_trigger_entry_point.py
 wb27-cli-ledgers,tests/test_schema_amendment_proposals.py
 wa2-models,tests/test_schema_fragment_hardening.py
 wa1-config,tests/test_schema_migrate.py

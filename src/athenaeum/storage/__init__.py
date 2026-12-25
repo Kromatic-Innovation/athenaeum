@@ -98,6 +98,7 @@ __all__ = [
     "legacy_multi_destination_routes",
     "known_backing_stores",
     "load_config",
+    "entity_index_of",
     "load_entity_index",
     "load_schema_list",
     "local",
@@ -303,6 +304,7 @@ _LOADING_NAMES = frozenset(
     {
         "PageLocator",
         "load_config",
+        "entity_index_of",
         "load_entity_index",
         "load_schema_list",
     }

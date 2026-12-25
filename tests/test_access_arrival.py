@@ -11,6 +11,7 @@ import base64
 import contextlib
 import gc
 import json
+import re
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -79,6 +80,48 @@ def signed_block(text: str) -> dict[str, Any]:
     label = source.read_label(text)
     assert label is not None
     return label["signed"]
+
+
+# -- a label an older release stacked on a note (athenaeum#4151) ---------------------------
+
+NOTE_ENDING_AT_DELIMITER = b"---\nname: x\n---"
+
+
+def legacy_stacked_item(monkeypatch: pytest.MonkeyPatch) -> str:
+    """What the older stamper wrote: it required a line break after the closing delimiter."""
+    old = re.compile(r"\A---\s*\r?\n(.*?)\r?\n---\s*\r?\n", re.DOTALL)
+    with monkeypatch.context() as patch:
+        patch.setattr(source, "_FM_RE", old)
+        text = stamp(body=NOTE_ENDING_AT_DELIMITER.decode())
+    assert text.endswith("\n---\n\n" + NOTE_ENDING_AT_DELIMITER.decode())
+    return text
+
+
+def test_a_stacked_label_an_older_release_signed_still_verifies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = legacy_stacked_item(monkeypatch)
+
+    assert source.verify_label(text)
+    assert check(text).verdict is arrival.Verdict.ACCEPTED
+
+
+def test_a_rewrite_of_a_stacked_item_does_not_stack_and_still_verifies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = legacy_stacked_item(monkeypatch).encode()
+
+    out = source.stamper(POLICY, None).carry(ctx(), Ref("raw", "a.md"), old, old).decode()
+
+    assert out.startswith("---\nname: x\nathenaeum_source:")
+    assert source.verify_label(out)
+
+
+def test_an_edited_stacked_item_does_not_verify(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = legacy_stacked_item(monkeypatch).replace("name: x", "name: y")
+
+    assert not source.verify_label(text)
+    assert check(text).verdict is arrival.Verdict.QUARANTINED
 
 
 # -- signing on write ----------------------------------------------------------------------

@@ -139,10 +139,24 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - **BREAKING:** `athenaeum recall` refuses a `--cache-dir` (or `ATHENAEUM_CACHE_DIR`) inside the knowledge root, with one line on stderr and exit 1, as `athenaeum run` and `athenaeum storage migrate` already refuse a cache dir inside the root (athenaeum#3919). It reads through the root's store, and a store refuses a machine-local index inside its location; recall used to fall back to reading the folders directly in that case. Move the cache dir outside the knowledge root.
 - `athenaeum spend` given a knowledge root that does not exist reads the outstanding batch reservations from the cache dir's ledger alone, with no store (athenaeum#3919). Its output is unchanged.
 - Two internal checks that run before a store exists take the knowledge folder rather than a store (athenaeum#3919): `init.check_copy_destination(dest, knowledge_dir, *, what=...)`, which `athenaeum init` runs before it creates the store, and `layout_migrate.cache_dir_inside_store_message(knowledge_dir)`, which `athenaeum run` and `athenaeum storage migrate` run before they open one. Neither is in an `__all__`.
+- `athenaeum run --batch-mode` now checks the run deadline between files while applying batch results, not only while waiting for a batch. A trip writes the run summary and exits `75`; results already collected are applied by a later run without being paid for again (athenaeum#4159).
+- A SIGTERM or SIGINT received after the run deadline clock starts now writes a `librarian-run-summary` line with `reason=interrupted` before the run exits `124` (athenaeum#4159).
+- The run log gains `phase startup_checks`, `phase lock_wait` and `phase startup` lines, the summary line gains `pre_deadline_secs=`, and the pending-question warnings on stderr carry a timestamp (athenaeum#4159).
 - The librarian's per-file compile (`librarian.process_one`) and its Tier-3 writer read the knowledge root through the store they run under, the one they open over the wiki's parent, instead of turning that folder back into a store (athenaeum#3919): the per-file attribution context, the address-named-page check for a wiki given as a bare folder, a new page's destination and the correspondent's contact record. That is the same store as before. `process_one` takes a new keyword-only `knowledge_store=` to name that store; it is not in an `__all__`.
 
 ### Added
 
+- `athenaeum ingest --evaluate-only` is the documented entry point for trigger
+  evaluation: its JSON line now also carries `backlog_files`, `backlog_bytes`
+  and `seconds_since_last_run`, and tests pin its keys and exit codes
+  (athenaeum#4161).
+- `athenaeum schedule install --interval` installs a second unit that runs
+  `athenaeum ingest --if-triggered` every 30 minutes (`--every-minutes`,
+  `--unit-name`, `--key-command`, `--max-runtime`), on launchd, systemd and
+  cron. `schedule remove` removes it (`--interval` for it alone), and
+  `athenaeum doctor` reports it as `interval_schedule`. `ingest --if-triggered`
+  gains `--key-command` and `--key-from-cache`, read only when a trigger fired
+  (athenaeum#4163).
 - `store_decisions.open_store_scope(root, config)` gives the block the store it holds (`with open_store_scope(root) as store:`); it used to give `None` (athenaeum#3919).
 - `storage.location_of(store, folder, namespace)` names the location of an open store that a folder stands for: `DEFAULT_ADAPTER_NAME` for the store's `wiki/` (`raw/`) folder, or a surface's name for that surface's root under `"wiki"` (a surface holds pages only, so it is never a raw location) (athenaeum#3919). The folder is compared by identity and only the given store is searched; any other folder raises `TypeError`. Commands use it to turn a `--wiki-root` into a location of the store they opened.
 - `storage.find_undo_for_path(store, path)` lists the undo entries of a file named by its path, and `storage.put_undo_for_path(..., refuse_outside=True)` raises `ValueError` for a path no namespace of the store owns instead of copying it by path (athenaeum#3919).
@@ -151,11 +165,33 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 ### Fixed
 
 - The live-API merge eval calls `tier3_merge` with a store again: it still passed the removed `wiki_root=` keyword (athenaeum#3919), so its per-type guidance cases failed with a `TypeError`. Normal CI now runs that eval's call against a fake client and checks the keywords every `-m eval` module passes to athenaeum callables, so a removed parameter no longer waits for a paid dispatch to show up. Tests only.
+- Folding a page with no body no longer makes the surviving page unreadable (athenaeum#4151). Frontmatter whose closing `---` ends the file now parses. A fold ends the draft with a line break, and refuses (`fold_unreadable_frontmatter`, nothing written) a draft that opens with `---` but does not read as one frontmatter block. `decisions unfold` takes the unfolded page off the surviving page's `aliases:`, and restores the surviving page from its pre-image once every folded page is unfolded, within the undo window and only when nothing else edited it (folds made from this release on). New `athenaeum repair --stacked-frontmatter` (dry run by default) repairs pages already left with a stacked block. Every module now shares one definition of where frontmatter ends, so the maintenance passes, `decisions propose-fold` and the source label handle a page that ends at its closing `---` instead of skipping it. A fold now carries each folded page's own `aliases:` onto the surviving page, and unfold takes them back. A source label an older release stacked on such a note still verifies. A single-string `aliases:` value is carried by a fold like a one-item list, and aliases in non-Latin scripts are no longer treated as equal to each other.
 - A batch-mode run no longer embeds every existing page name of a type each time it checks a new name of that type. With no model to confirm a match the answer was always "no match", and the work cost about a minute per new name at a few thousand pages (athenaeum#4159). The `degraded=no-confirmer` warning is no longer written by this path.
+- A batch run stopped part-way through applying results no longer discards them, and counts the files it finished (athenaeum#4159).
+- Releasing an expired pending-batch lease no longer drops the context a tier-3 batch needs to be applied (athenaeum#4159).
+- Files applied from an earlier run's batch are no longer left out of a batch run's totals when it also processes new files (athenaeum#4159).
 - On a single-user install, an unwritable access-decision log is warned about once per process, naming `athenaeum access log verify`, and the count of lost decisions is reported at exit, instead of one warning per decision. Allow and deny answers are unchanged, and the log still needs recovery (athenaeum#4159, athenaeum#4160).
+- `athenaeum schedule install` on the cron backend now stops, writing nothing,
+  when `crontab -l` fails for any reason other than "no crontab for user"; it
+  used to replace the whole crontab with its one line (athenaeum#4163).
+- A trigger evaluation that raises now writes its cause to stderr and exits 1,
+  in both `ingest --evaluate-only` (which printed it only on stdout) and
+  `ingest --if-triggered` (athenaeum#4161).
 - The push guard no longer refuses a push because an unpushed commit only deletes a held path; a deletion sends no content to the remote, so a retired raw file that is back on disk unscreened no longer blocks every later push. A commit that adds or changes a held path is still refused, even when a later commit deletes it (athenaeum#4134).
+- `athenaeum ingest-answers` builds the entity index and the attribution
+  context once per pass instead of once per field correction, and only when a
+  correction's target needs them; they are rebuilt only after the same pass
+  changes a page's identity or body, answers a fold question, or writes back
+  into the wiki. A held correction no longer costs a read of the whole wiki of
+  its own. Fold questions share one page listing, taken again only for a page it
+  does not hold. The summary ends with a `Timing:` line, and without `--quiet` a
+  progress line is printed to stderr at least once a minute (athenaeum#4184).
 - `storage.facade_for` no longer raises `TypeError` for a configuration whose mapping keys mix types (YAML reads keys such as `yes` or `1` as non-strings); its retained-store fingerprint now keeps such keys apart from their string spellings (athenaeum#3919).
+- The comparator no longer queues a contradiction question for a conflict that is not shown: the model is asked to state both claims and why both cannot be true and to quote each page, the same flat bulleted items reordered are not a conflict, and the `wiki-dedup` run summary counts the pairs dropped as `conflicts_dropped`. The prompt half of this change is not measured against a live model (athenaeum#4158).
+- An answered comparator question (`principled` or `ambiguous`) is now applied instead of being held as `no source ref resolved`: "no conflict" records a ruling that holds while both pages are unchanged, "A supersedes B" retires a side through the supersession path, and "A" or "B" writes `refines:`. An answer is applied only when it is one line, the quoted passages are still on their pages and neither page is pii-flagged; each applied ruling is listed in the run output. Answered coordinate blocks are archived, blocks already held are applied on the next `ingest-answers` run (or the run says why not), and a question with a source no applier knows is refused when raised (athenaeum#4158).
 - The librarian's wiki-page dedup pass now has its own time limit, `librarian.wiki_dedup_runtime_share` (default `0.25` of `max_runtime`, counted from the start of that pass), so a large dedup backlog can no longer use the whole run and leave the entity and auto-memory phases skipped every night; the run summary reports `reason=phase-limit` for wiki-dedup when this limit stopped it, and `reason=deadline` only when the run deadline did (athenaeum#4135).
+- `athenaeum decisions list`, the `list_pending_decisions` and `queue_digest` MCP tools and everything else that builds the decision queue list the wiki directory once per resolver instead of twice per pending question, so their cost no longer grows with pending questions times wiki size (athenaeum#4162).
+- The decision queue no longer asks about pages that have already been folded. `coordinate` items and comparator-raised fold and contradiction questions with no live pair are never listed, and `athenaeum decisions revalidate --apply` and the nightly run archive them with a reason naming the fold, trimming only the settled pairs from a batch that still has a live one. No merge proposal is written, screened or sampled for audit when a source is a tombstone, answering a fold question about tombstones writes nothing, and `athenaeum retire --mode tombstone` now withdraws the comparator questions that name the pages it retires (athenaeum#4154).
 
 ## [0.36.0] - 2026-12-19
 

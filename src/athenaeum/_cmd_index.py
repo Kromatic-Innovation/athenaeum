@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -294,8 +295,27 @@ def add_index_subparsers(subparsers: argparse._SubParsersAction) -> None:
         "--if-triggered, which compiles on a fire). Reads the exact same reasoning-trigger "
         "stamp --if-triggered completion writes. Exit codes: 2 = a trigger fired, 0 = none "
         "fired, 1 = an error occurred evaluating (mirrors this repo's dry-run-found-something "
-        "ternary, e.g. `athenaeum decay-sweep`/`athenaeum repair`). Cannot be combined with "
-        "--if-triggered.",
+        "ternary, e.g. `athenaeum decay-sweep`/`athenaeum repair`). Prints one JSON line with "
+        "fired, trigger, backlog_files, backlog_bytes and seconds_since_last_run; a failed "
+        "evaluation also writes its cause to stderr. This is the supported entry point for an "
+        "external scheduler: read the JSON `fired` field, since a usage error also exits 2. "
+        "Cannot be combined with --if-triggered.",
+    )
+    key_group = ingest_parser.add_argument_group(
+        "key source for a scheduled --if-triggered tick (athenaeum#4163)",
+        "Read only when a trigger fired and ANTHROPIC_API_KEY is not already set.",
+    )
+    key_source = key_group.add_mutually_exclusive_group()
+    key_source.add_argument(
+        "--key-command",
+        metavar="COMMAND",
+        default=None,
+        help="Run COMMAND (no shell) and use its output as the API key.",
+    )
+    key_source.add_argument(
+        "--key-from-cache",
+        action="store_true",
+        help="Use the ANTHROPIC_API_KEY cached in <cache-dir>/config.env.",
     )
     ingest_parser.add_argument(
         "--verbose",
@@ -843,7 +863,25 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         )
         return 1
 
-    cfg = load_config(knowledge_root)
+    if (
+        getattr(args, "key_command", None) or getattr(args, "key_from_cache", False)
+    ) and not getattr(args, "if_triggered", False):
+        print(
+            "error: --key-command and --key-from-cache require --if-triggered",
+            file=sys.stderr,
+        )
+        return 1
+
+    from athenaeum.storage import LockHeld, UndeclaredVaultDataError
+
+    try:
+        cfg = load_config(knowledge_root)
+    except (LockHeld, UndeclaredVaultDataError):
+        raise  # cli.main gives these their own exit codes (75 and 2)
+    except Exception as exc:
+        if not getattr(args, "if_triggered", False):
+            raise
+        return _trigger_evaluation_failed("if-triggered", exc)
 
     # Issue athenaeum#909: on-demand (no --if-triggered, the pre-existing default
     # behaviour, UNCHANGED) always compiles. With --if-triggered, evaluate the
@@ -860,8 +898,15 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     run_type: str | None = None
     if getattr(args, "if_triggered", False):
         # athenaeum#3919: the store (the root's own raw intake) is what the evaluation reads.
-        trigger_store = facade_for(knowledge_root, cfg)
-        decision, quiesce_state = _evaluate_ingest_trigger(trigger_store, cfg, args.cache_dir)
+        try:
+            trigger_store = facade_for(knowledge_root, cfg)
+            decision, quiesce_state, _facts = _evaluate_ingest_trigger(
+                trigger_store, cfg, args.cache_dir
+            )
+        except (DisabledError, LockHeld, UndeclaredVaultDataError):
+            raise
+        except Exception as exc:  # noqa: BLE001 — a scheduled tick must say why
+            return _trigger_evaluation_failed("if-triggered", exc)
         trigger_reason = decision.reason
         # Issue athenaeum#3406: a trigger that fired cannot compile anything once
         # today's spend already meets a per-day limit -- the run would take the
@@ -924,7 +969,20 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         # else (same precedence as every other librarian run type).
         run_type = librarian_run_type(cfg, default=RUN_TYPE_LIBRARIAN_TRIGGERED)
 
-    from athenaeum.storage import LockHeld
+    # athenaeum#4163: a scheduled tick reads the LLM key only here, after a
+    # trigger fired, and before the lock so a slow key command never holds it.
+    tick_key: str | None = None
+    key_command = getattr(args, "key_command", None)
+    if (key_command or getattr(args, "key_from_cache", False)) and not os.environ.get(
+        "ANTHROPIC_API_KEY"
+    ):
+        from athenaeum.schedule_interval import KeyResolutionError, resolve_tick_key
+
+        try:
+            tick_key = resolve_tick_key(args.cache_dir, key_command)
+        except KeyResolutionError as exc:
+            print(f"athenaeum ingest: error: {exc}", file=sys.stderr)
+            return 1
 
     # Issue athenaeum#309 single-flight: a real compile mutates wiki/ and shares the
     # nightly-run lock. A --dry-run reads only, so it does not take the lock.
@@ -934,6 +992,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         if isinstance(lock, int):
             return lock
     try:
+        if tick_key is not None:
+            os.environ["ANTHROPIC_API_KEY"] = tick_key
         result = ingest(
             raw_store=raw_root,
             wiki_store=wiki_root,
@@ -985,6 +1045,8 @@ def cmd_ingest(args: argparse.Namespace) -> int:
         )
         return 1
     finally:
+        if tick_key is not None:
+            os.environ.pop("ANTHROPIC_API_KEY", None)
         if lock is not None and not isinstance(lock, int):
             lock.release()
 
@@ -1011,7 +1073,7 @@ def _evaluate_ingest_trigger(
     store: StorageFacade,
     config: dict[str, Any],
     cache_dir: Path | None,
-) -> "tuple[TriggerDecision, QuiesceState | None]":
+) -> "tuple[TriggerDecision, QuiesceState | None, dict[str, int | None]]":
     """Gather live state and evaluate the reasoning-tier triggers (issue athenaeum#909).
 
     The ONLY I/O :func:`athenaeum.reasoning_triggers.evaluate_triggers` itself
@@ -1031,6 +1093,7 @@ def _evaluate_ingest_trigger(
     read (``None`` when nothing is quiesced) — the decision alone only names
     the reason ``"quiesced"``, not who holds the sentinel or when it expires,
     and :func:`cmd_ingest`'s no-op summary (and its log line) needs both.
+    The third element is the gathered facts ``--evaluate-only`` reports.
     """
     from datetime import datetime, timezone
 
@@ -1063,7 +1126,30 @@ def _evaluate_ingest_trigger(
         config=config,
         quiesce=quiesce_state,
     )
-    return decision, quiesce_state
+    facts = {
+        "backlog_files": backlog_files,
+        "backlog_bytes": backlog_bytes,
+        "seconds_since_last_run": (
+            None if since_last_run is None else int(since_last_run.total_seconds())
+        ),
+    }
+    return decision, quiesce_state, facts
+
+
+def _trigger_evaluation_failed(mode: str, exc: Exception) -> int:
+    """A failed evaluation: the JSON error line on stdout, the cause on stderr, exit 1.
+
+    A scheduled caller that keeps only one of the two streams still sees why
+    (athenaeum#4161).
+    """
+    import json
+
+    error = f"{type(exc).__name__}: {exc}"
+    print(
+        json.dumps({"command": "ingest", "mode": mode, "error": error, "exit_code": 1})
+    )
+    print(f"athenaeum ingest: error: trigger evaluation failed: {error}", file=sys.stderr)
+    return 1
 
 
 def _cmd_ingest_evaluate_only(args: argparse.Namespace, store: StorageFacade) -> int:
@@ -1112,19 +1198,9 @@ def _cmd_ingest_evaluate_only(args: argparse.Namespace, store: StorageFacade) ->
         # "quiesced" when applicable, issue athenaeum#1898), never
         # holder/expiry detail — see this function's own docstring.
         # athenaeum#3919: the store's own raw intake, not a path.
-        decision, _quiesce_state = _evaluate_ingest_trigger(store, cfg, args.cache_dir)
+        decision, _quiesce_state, facts = _evaluate_ingest_trigger(store, cfg, args.cache_dir)
     except Exception as exc:  # noqa: BLE001 — surface a clean JSON error line
-        print(
-            json.dumps(
-                {
-                    "command": "ingest",
-                    "mode": "evaluate-only",
-                    "error": f"{type(exc).__name__}: {exc}",
-                    "exit_code": 1,
-                }
-            )
-        )
-        return 1
+        return _trigger_evaluation_failed("evaluate-only", exc)
 
     exit_code = 2 if decision.fired else 0
     print(
@@ -1134,6 +1210,7 @@ def _cmd_ingest_evaluate_only(args: argparse.Namespace, store: StorageFacade) ->
                 "mode": "evaluate-only",
                 "fired": decision.fired,
                 "trigger": decision.reason,
+                **facts,
                 "exit_code": exit_code,
             }
         )

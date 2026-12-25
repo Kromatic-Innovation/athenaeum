@@ -61,6 +61,7 @@ from athenaeum.pending_merges import (
     WithdrawnMergeProposal,
     withdraw_pending_merges_for_retired_pages,
 )
+from athenaeum.queue_tombstones import PageStates, is_pair_item, withdraw_items
 from athenaeum.relevance_policy import RelevancePolicyError
 from athenaeum.retire_pages import (
     RetireCandidate,
@@ -278,8 +279,20 @@ def _pending_items(
     names = {n for p in retired for n in _names_of(p)}
     closable: list[tuple[str, str]] = []
     left: list[str] = []
+    states = PageStates(storage.dir_view(path.parent), retiring=ids)
     for pq in parse_pending_questions(path):
         if pq.answered:
+            continue
+        if pq.source.startswith("comparator:"):
+            # athenaeum#4154: a comparator question names its pages in the pair
+            # key, not in the entity (which is the two titles joined).
+            pair = pq.source.removeprefix("comparator:").strip()
+            if any(i in ids for i in pair.split("+", 1)):
+                why = states.settled(pair)
+                if why is not None:
+                    closable.append((pq.id, why))
+                else:
+                    left.append(f"{pq.id}: question also names a live page; left pending")
             continue
         members = parse_coordinate_batch_members(pq.description)
         if members:
@@ -453,7 +466,25 @@ def apply_tombstone_retirement(
     pages = [p for p in _scan(storage.dir_view(wiki_dir)) if p.path in set(paths)]
     closable, _left = _pending_items(wiki_dir, pages)
     pending = wiki_dir / "_pending_questions.md"
+    # athenaeum#4154: a comparator question or coordinate batch is archived
+    # unanswered. Answering it would send it to the fold applier or to source
+    # write-back, neither of which can read "withdrawn".
+    pair_ids = (
+        {q.id for q in parse_pending_questions(pending) if is_pair_item(q)}
+        if closable
+        else set()
+    )
+    moved = withdraw_items(
+        storage.dir_view(wiki_dir),
+        {i: f"withdrawn: {why}; retired: {reason}" for i, why in closable if i in pair_ids},
+    )
+    report.withdrawn_items.extend(moved)
+    if moved:
+        archive = wiki_dir / "_pending_questions_archive.md"
+        extra.append(_rel(kdir, archive))
     for item_id, why in closable:
+        if item_id in pair_ids:
+            continue
         res = resolve_by_id(pending, item_id, f"withdrawn: {why}; retired: {reason}")
         if res.get("ok"):
             report.withdrawn_items.append(item_id)

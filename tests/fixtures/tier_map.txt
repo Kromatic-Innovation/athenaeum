@@ -157,6 +157,7 @@ cluster_comparator 6 routines
 clusters 6 routines
 codex_adapter 8 surfaces
 comparator 6 routines
+comparator_answers 6 routines
 compile_routing 6 routines
 compiled_exempt 2 policy
 config 1 settings
@@ -301,6 +302,7 @@ push_used_scoring 7 orchestration
 quarantine 4 records
 query_topics 5 recall
 queue_text 4 records
+queue_tombstones 6 routines
 quiesce 1 settings
 raise_acceptance 6 routines
 raise_acceptance_ledger 4 records
@@ -349,6 +351,7 @@ run_overrides 1 settings
 run_settings 1 settings
 run_summary_log 4 records
 schedule 7 orchestration
+schedule_interval 7 orchestration
 schema 0 foundation
 schema_amendment_proposals 6 routines
 schema_migrate 6 routines
@@ -434,6 +437,7 @@ text_overlap 0 foundation
 tier_movement_proposals 6 routines
 tiers 6 routines
 tombstone_repair 6 routines
+tombstone_sources 4 records
 transcript_receipts 4 records
 transcript_verify 0 foundation
 triage 7 orchestration

@@ -35,7 +35,7 @@ keeps meaning exactly what coreutils `timeout` means by it: the process was
 killed from outside.
 
 **The contract going forward:** `124` is returned *only* by athenaeum's
-signal handler (`_commit_partial_and_exit` in `src/athenaeum/librarian.py`),
+signal handler (`_install_interrupt_guard` in `src/athenaeum/librarian.py`),
 reacting to a delivered SIGTERM/SIGINT. Every internal deadline-check path —
 `RunContext.stop_on_deadline`, the entity-loop `deadline_tripped` finalize
 branch, and every `RunDeadlineExceeded` catch site — returns `75`
@@ -239,6 +239,42 @@ spent on the next one:
 
 A run that stops this way still exits `75` (`EXIT_GRACEFUL_PARTIAL`) with
 partial progress committed, exactly as the table above describes.
+
+## The run deadline in batch mode (issue athenaeum#4159)
+
+`--max-runtime` starts counting after the run's set-up. The startup checks, the
+run-lock wait, the preconditions and the git pull are logged as their own
+`phase <name> done:` lines, do not count toward the deadline, and are reported
+on the summary line as `pre_deadline_secs=`.
+
+With `--batch-mode` the deadline is checked while waiting on a batch and between
+files while parsing and writing its results. Each of those loops handles one file
+before it first checks, so a trip is bounded by one file's work per loop, plus the
+assembly and submit of the tier-3 requests for files already classified. A
+single very slow file is not interrupted.
+
+A trip commits what is finished, writes the run summary (`reason=deadline`) and
+exits `75`. Results that were collected but not applied stay on a pending-batch
+handle, and a later run applies them without submitting the same requests
+again. If only the entity phase's runtime share is spent, the loops stop the
+same way, later phases still run and the exit code is not `75`.
+
+An entity-share stop reports `reason=batch-in-flight` on the entity segment
+and exits `0`.
+
+Results a later run applies from such a handle were booked and settled by the
+run that first read them. The later run's per-run spend ceiling does not see
+their cost. Its per-day ceiling sees it only through the earlier run's
+spend-ledger row, for the day that row was written; a run that was hard-killed
+wrote no row.
+
+A delivered SIGTERM or SIGINT still exits `124`. Once the deadline clock has
+started, the run writes its summary first, with `reason=interrupted` and the
+signal number; during the entity phase it then commits partial progress. A
+signal that arrives during set-up writes no summary.
+
+The entity runtime share does not bound how many files a batch claims: every
+file in the `--max-files` window is submitted together.
 
 ## `athenaeum entity`
 
