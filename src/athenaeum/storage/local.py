@@ -650,6 +650,8 @@ register_kind(
     relpath="wiki-dedupe-embeddings.sqlite",
     apis=("sqlite",),
 )
+# Vectors of page names, keyed by hash (athenaeum#4190). Private: derived from names.
+register_kind("name_embeddings", private=True, relpath="name-embeddings.sqlite", apis=("sqlite",))
 register_kind("wiki_vectors", private=False, relpath="wiki-vectors", shape="dir", apis=("handoff",))
 register_kind(
     "contact_index", private=True, relpath="contact-index", shape="dir", apis=("area", "handoff")

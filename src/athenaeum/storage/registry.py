@@ -2591,6 +2591,19 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         ),
     ),
     ArtifactDeclaration(
+        name="name-embeddings",
+        persistence_class="derived",
+        operational_scope=None,
+        location="cache dir",
+        source_ref="storage.local kind name_embeddings (athenaeum#4190): vectors of "
+        "page names keyed by hash, rebuilt when missing",
+        face="local",
+        kind="name_embeddings",
+        anchor="cache",
+        path="name-embeddings.sqlite",
+        private=True,
+    ),
+    ArtifactDeclaration(
         name="contact-index",
         persistence_class="derived",
         operational_scope=None,
