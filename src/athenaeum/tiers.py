@@ -9075,9 +9075,13 @@ def _block_has_proposal(raw_block: str) -> bool:
 
     Either the optional ``**Proposed resolution**:`` block (advisory, kept
     open) or the auto-applied ``**Auto-resolved**: true`` marker (block flipped
-    to ``[x]``). Idempotency hinge: such blocks are NEVER re-resolved.
+    to ``[x]``). Idempotency hinge: such blocks are NEVER re-resolved. Only a
+    line of the block's own counts, not one quoted in it.
     """
-    return _PROPOSAL_MARKER in raw_block or _AUTO_RESOLVED_MARKER_TEXT in raw_block
+    return any(
+        line.startswith((_PROPOSAL_MARKER, _AUTO_RESOLVED_MARKER_TEXT))
+        for line in outside_fences(raw_block).splitlines()
+    )
 
 
 def _member_refs_from_block(pq: Any) -> list[str]:
@@ -9145,14 +9149,16 @@ NOTICE_CLASS_CONFLICT_TYPES = OVERSIZE_ESCALATION_CONFLICT_TYPES | frozenset(
 
 #: The full-echo refusal (athenaeum#1180) was filed as ``principled`` -- the
 #: same type as a genuine contradiction -- so it is recognised by its text.
-_FULL_ECHO_REFUSAL_MARKER = "full-echo merge refused"
+_FULL_ECHO_REFUSAL_PREFIX = "Tier 3 full-echo merge refused"
 
 
 def is_notice_class_block(pq: "PendingQuestion") -> bool:
     """True for a pending block that is a refusal/park NOTICE (athenaeum#2078)."""
     if pq.conflict_type in NOTICE_CLASS_CONFLICT_TYPES:
         return True
-    return pq.conflict_type == "principled" and _FULL_ECHO_REFUSAL_MARKER in pq.description
+    return pq.conflict_type == "principled" and pq.description.startswith(
+        _FULL_ECHO_REFUSAL_PREFIX
+    )
 
 
 def archive_pending_blocks(

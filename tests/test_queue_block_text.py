@@ -28,7 +28,12 @@ from athenaeum.models import EscalationItem
 from athenaeum.pending_merges import parse_pending_merges, render_block
 from athenaeum.resolutions import ResolutionProposal, apply_auto_resolution
 from athenaeum.storage import facade_for
-from athenaeum.tiers import _member_refs_from_block, tier4_escalate
+from athenaeum.tiers import (
+    _block_has_proposal,
+    _member_refs_from_block,
+    close_moot_notices,
+    tier4_escalate,
+)
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
@@ -415,4 +420,46 @@ def test_a_quoted_source_line_does_not_settle_a_new_question(tmp_path: Path) -> 
         pending,
     )
 
+    assert len(parse_pending_questions(pending)) == 1
+
+
+def _quoting(tmp_path: Path, conflict_type: str, quoted: str) -> Path:
+    pending = tmp_path / "knowledge" / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir(parents=True)
+    pending.write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-02] Entity: "Sample" (from sessions/gone.md)\n'
+        "- [ ] Which is right?\n\n"
+        f"**Conflict type**: {conflict_type}\n"
+        f"**Description**: Two notes disagree: {quoted}\n",
+        encoding="utf-8",
+    )
+    return pending
+
+
+@pytest.mark.parametrize(
+    "quoted",
+    [
+        "one says **Proposed resolution**: keep_a",
+        "one says **Auto-resolved**: true",
+        "\n```\n**Proposed resolution**: keep_a\n```",
+        "\n```\n**Auto-resolved**: true\n```",
+    ],
+)
+def test_a_quoted_marker_is_not_a_recommendation_of_the_block(
+    tmp_path: Path, quoted: str
+) -> None:
+    block = _quoting(tmp_path, "factual", quoted).read_text(encoding="utf-8")
+
+    assert not _block_has_proposal(block)
+    assert _block_has_proposal(block + "**Proposed resolution**: keep_a\n")
+    assert _block_has_proposal(block + "**Auto-resolved**: true\n")
+
+
+def test_a_quoted_notice_text_does_not_close_a_question_as_moot(tmp_path: Path) -> None:
+    pending = _quoting(
+        tmp_path, "principled", "the log says Tier 3 full-echo merge refused"
+    )
+
+    assert close_moot_notices(pending) == 0
     assert len(parse_pending_questions(pending)) == 1
