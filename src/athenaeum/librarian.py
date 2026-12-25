@@ -17330,8 +17330,8 @@ def ingest(
     On a nonzero compile the stamp manifest is left UNTOUCHED so the next run
     retries; a ``dry_run`` never stamps.
 
-    ``poll_due`` (athenaeum#4192) says a batch is due for a poll: with no file
-    this run could take, :func:`run` only collects the pending batches.
+    ``poll_due`` (athenaeum#4192) says a due batch is the only reason to run:
+    :func:`run` then only collects the pending batches.
 
     Issue athenaeum#895: the stamp advances PER FILE. A clean run records a content
     hash for exactly the raw files it drained from the intake queue (compiled or
@@ -17490,15 +17490,9 @@ def ingest(
     # files as "seen" (they were never compiled). The stamp only grows when a
     # real compile runs and actually processes every pending file.
     nothing_new = incremental and stored is not None and new_or_changed == 0
-    poll_only = poll_due and (
-        nothing_new
-        or not _split_raws_by_takeable(
-            raw_at,
-            wiki_at,
-            config=config,
-            reader=content_reader_for(knowledge_root, config),
-        )[0]
-    )
+    # athenaeum#4192: a tick whose only reason is a due batch just collects it;
+    # new files wait for a trigger of their own.
+    poll_only = poll_due
     if stored is not None and nothing_new and not poll_only:
         if set_aside != reported or excluded != reported_excluded:
             _write_ingest_manifest(
