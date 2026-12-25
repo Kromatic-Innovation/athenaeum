@@ -1585,22 +1585,20 @@ def _mark_collected_handle(
 
 @dataclass
 class ExcludedIndexCache:
-    """The excluded-record index one run's address lookups share (athenaeum#4191).
+    """The excluded-record indexes one run's address lookups share (athenaeum#4191).
 
-    Built on first need. The index itself scans the surface only on its first
-    lookup, and a writer handed it registers what it writes.
+    One per contacts surface, built on first need. An index scans its surface
+    only on its first lookup, and a writer handed it registers what it writes.
     """
 
-    index: "ExcludedRecordIndex | None" = None
+    indexes: "dict[Path, ExcludedRecordIndex]" = field(default_factory=dict)
 
     def get(
         self, store: storage.StorageFacade, config: dict[str, object] | None
     ) -> "ExcludedRecordIndex":
-        if self.index is None:
-            self.index = prepare_excluded_index(
-                store, config=cast("dict[str, Any] | None", config), cache_dir=None
-            )
-        return self.index
+        settings = cast("dict[str, Any] | None", config)
+        built = prepare_excluded_index(store, config=settings, cache_dir=None)
+        return self.indexes.setdefault(built.contacts_root, built)
 
 
 def process_batch_run(
@@ -2796,8 +2794,12 @@ def process_batch_run(
     # function's five tier-3 call sites below so the prose-compile scrub
     # (design `attribution-verification.md` §10.2) runs on this transport's
     # output exactly as it does on the synchronous one.
+    # athenaeum#4191: the attribution checks read the run's index too.
     attribution_context = build_attribution_context(
-        parent_store, resolved_config, entity_index=index
+        parent_store,
+        resolved_config,
+        entity_index=index,
+        excluded_index=excluded_indexes.get(parent_store, resolved_config),
     )
     deferred_now: list[str] = []
     sync_merges_started = False
@@ -3176,10 +3178,7 @@ def process_batch_run(
                     store=wiki_res.store,
                     location=wiki_res.location,
                     config=resolved_config,
-                    excluded_index=excluded_indexes.get(
-                        parent_store if root_store is None else wiki_res.store,
-                        resolved_config,
-                    )
+                    excluded_index=excluded_indexes.get(wiki_res.store, resolved_config)
                     if correspondent_from_raw(st.raw).address
                     else None,
                 ),

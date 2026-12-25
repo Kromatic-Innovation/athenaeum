@@ -110,6 +110,21 @@ def test_repeated_failures_are_named_and_raised_once(
     assert _questions(root).count(f'Entity: "batch {batch_id}"') == 1
 
 
+def test_the_decision_is_filed_by_a_run_given_plain_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, client, _real, calls = _stuck_batch(tmp_path, monkeypatch)
+    monkeypatch.setattr(client.batches, "retrieve", _failing_retrieve(calls))
+    monkeypatch.setenv("ATHENAEUM_BATCH_FAILURE_REPORT_AFTER", "1")
+    _expire_backoff()
+
+    librarian.run(
+        raw_store=root / "raw", wiki_store=root / "wiki", store=root, batch_mode=True
+    )
+
+    assert f'Entity: "batch {_handle().batch_id}"' in _questions(root)
+
+
 def test_a_running_batch_is_no_failure_and_is_collected_when_it_ends(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

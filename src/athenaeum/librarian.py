@@ -11684,12 +11684,16 @@ def _raise_failing_batches(ctx: "RunContext") -> None:
         try:
             raised = raise_pending_question(
                 ctx.wiki_root / "_pending_questions.md",
-                f"Pending batch {handle.batch_id} keeps failing. Should it be given up?",
+                f"Pending batch {handle.batch_id} keeps failing. Has someone "
+                "looked into why?",
                 f"{handle.failed_attempts} attempts to collect it have failed, the "
                 f"last with {handle.last_failure}. It was submitted "
                 f"{handle.submitted_at} and holds {len(handle.refs)} request(s); "
-                "their files are not compiled while it is kept. It is retried with "
-                "backoff and retired when the retention window ends.",
+                "their files are not compiled while it is kept. Answering this "
+                "changes nothing by itself. The batch is retried with backoff and "
+                "retired when the retention window ends. Removing its entry from "
+                "pending_batches.json in the cache directory frees its files "
+                "sooner, and they are then submitted and billed again.",
                 entity=f"batch {handle.batch_id}",
                 source="librarian",
             )
@@ -11790,8 +11794,9 @@ def _run_pending_batch_collect_phase(ctx: "RunContext") -> None:
             excluded_indexes=_batch_excluded_indexes(ctx),
             on_file_done=ctx.batch_file_counter(),
         )
+        # Inside the store scope: it writes a wiki file.
+        _raise_failing_batches(ctx)
 
-    _raise_failing_batches(ctx)
     ctx.total_created = _base[0] + outcome.created
     ctx.total_updated = _base[1] + outcome.updated
     ctx.total_escalated = _base[2] + outcome.escalated

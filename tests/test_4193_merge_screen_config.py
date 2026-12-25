@@ -7,11 +7,12 @@ import hashlib
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from athenaeum import reasoning_tiers, wiki_dedupe
+from athenaeum import librarian, reasoning_tiers, wiki_dedupe
 from athenaeum.reasoning_tiers import (
     T1_SCREEN_VERSION,
     load_authority_manifest_for_pipeline,
@@ -164,3 +165,16 @@ def test_a_tombstone_drop_has_its_own_action_and_logs_no_reject(
     assert [r["action"] for r in results] == ["tombstone-dropped"]
     assert client.messages.create.call_count == 1  # Gate 2 only
     assert not _log_path(root).exists()
+
+
+def test_a_new_screen_version_reopens_the_dedup_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = SimpleNamespace(_wiki_inputs="same-wiki")
+    before = librarian._phase_inputs(ctx, "wiki-dedup")
+    other = librarian._phase_inputs(ctx, "signal-mining")
+
+    monkeypatch.setattr(reasoning_tiers, "T1_SCREEN_VERSION", T1_SCREEN_VERSION + 1)
+
+    assert librarian._phase_inputs(ctx, "wiki-dedup") != before
+    assert librarian._phase_inputs(ctx, "signal-mining") == other
