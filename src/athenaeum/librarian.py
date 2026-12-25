@@ -5824,6 +5824,7 @@ def _record_stuck_failure(
         }
     entry["failures"] = int(entry.get("failures", 0)) + 1
     entry.pop("waits", None)
+    entry.pop("faults", None)
     entry["last_failed"] = now_str
     entry["last_error"] = error
     if error_detail is not None:
@@ -5845,14 +5846,15 @@ _BATCH_REQUEST_ERROR = "BatchRequestError:"
 
 def _record_request_errors(
     ctx: "RunContext",
-    errors: dict[str, tuple[Any, str, str]],
+    errors: dict[str, tuple[Any, str, str, bool]],
     done_refs: Iterable[str],
 ) -> None:
     """Put the files a batch errored into the stuck ledger (athenaeum#4222).
 
     Every error makes the file wait, longer each time in a row. Only one about
-    the request itself counts toward setting it aside. A file that compiled
-    loses its entry.
+    the request itself counts toward setting it aside, and none does when every
+    request of its batch errored alike: those are counted in ``faults``, for a
+    person to look at. A file that compiled loses its entry.
     """
     from athenaeum.batch import is_about_the_request
 
@@ -5864,11 +5866,11 @@ def _record_request_errors(
     if not errors and not cleared:
         return
     threshold = librarian_stuck_file_threshold(ctx.config)
-    for ref, (raw, error_type, message) in errors.items():
+    for ref, (raw, error_type, message, fault) in errors.items():
         previous = dict(ledger.get(ref) or {})  # a copy: the call below mutates
         if not previous or previous.get("hash") != _stuck_content_hash(raw):
             previous = {}
-        about = is_about_the_request(error_type, message)
+        about = not fault and is_about_the_request(error_type, message)
         crossed = _record_stuck_failure(
             ledger,
             raw,
@@ -5882,6 +5884,9 @@ def _record_request_errors(
         if not about:
             entry["failures"] = int(previous.get("failures", 0))
         entry["waits"] = int(previous.get("waits", 0)) + 1
+        entry.pop("faults", None)
+        if fault:
+            entry["faults"] = int(previous.get("faults", 0)) + 1
         if entry["failures"] < threshold:
             ctx.request_error_waiting.add(ref)
         if crossed is not None:
@@ -11818,6 +11823,14 @@ def _in_flight_handles(ctx: "RunContext") -> dict[str, object]:
         fields["orphan_held"] = len(ctx.orphaned_refs)
     if ctx.request_error_waiting:
         fields["request_error_waiting"] = len(ctx.request_error_waiting)
+    ledger_wiki = _wiki_res_or_none(ctx)
+    if ledger_wiki is not None:
+        stalled = stuck_ledger_mod.request_errors_needing_a_person(
+            _load_stuck_ledger(*ledger_wiki),
+            resolve_batch_failure_report_after(ctx.config),
+        )
+        if stalled:
+            fields["request_error_needs_person"] = len(stalled)
     handles = batch_state.load(batch_state.resolve_cache_dir()).values()
     held = ",".join(
         f"{h.batch_id}:{h.runs_in_flight}@{h.submitted_at}"

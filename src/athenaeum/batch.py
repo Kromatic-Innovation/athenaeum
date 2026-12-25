@@ -1049,6 +1049,15 @@ class BatchResults(dict[str, Any]):
             getattr(results, "errors", {})
         )
 
+    @property
+    def fault(self) -> str:
+        """The error type all of a batch of two or more errored with, else ``""``.
+
+        That points at the configuration or the provider, not at the files.
+        """
+        types = {self.errors.get(cid, ("",))[0] for cid in self}
+        return types.pop() if len(self) >= 2 and len(types) == 1 else ""
+
 
 def collect_batch_results(
     client: anthropic.Anthropic,
@@ -1124,6 +1133,15 @@ def collect_batch_results(
         raise BatchExecutionError(
             f"batch results failed ({description}): {exc}"
         ) from exc
+    if results.fault:
+        log.warning(
+            "every request of batch %s errored with %s (%s, model %s): taken as a "
+            "configuration or provider fault, so its files wait and are not set aside",
+            batch_id,
+            results.fault,
+            description,
+            ", ".join(sorted({m for m in model_by_cid.values() if m})) or "unknown",
+        )
     counts = [
         dict(zip(("model", *BATCH_COUNT_KEYS), (model, *totals)))
         for model, totals in by_model.items()
@@ -1238,7 +1256,8 @@ def _note_request_error(
     """Record why the provider errored *st*'s request *cid*, if it did."""
     error = getattr(results, "errors", {}).get(cid)
     if error is not None:
-        result.request_errors[st.raw.ref] = (st.raw, *error)
+        fault = bool(getattr(results, "fault", ""))
+        result.request_errors[st.raw.ref] = (st.raw, *error, fault)
 
 
 @dataclass
@@ -1356,9 +1375,11 @@ class BatchRunResult:
     #: Writes refused because the page lives on a ``read_only`` surface
     #: (athenaeum#2621); the raw file is retained, never deleted.
     read_only_refused: int = 0
-    #: athenaeum#4222: ``ref -> (raw, error type, message)`` per file whose
-    #: request the provider errored.
-    request_errors: dict[str, tuple[RawFile, str, str]] = field(default_factory=dict)
+    #: athenaeum#4222: ``ref -> (raw, error type, message, whole batch)`` per
+    #: file whose request the provider errored.
+    request_errors: dict[str, tuple[RawFile, str, str, bool]] = field(
+        default_factory=dict
+    )
     failed_refs: list[str] = field(default_factory=list)
     deferred_refs: list[str] = field(default_factory=list)
     #: Issue athenaeum#1144: files whose batch was still in flight when the run's
@@ -3513,9 +3534,11 @@ class BatchCollectResult:
     #: claim — the athenaeum#470 backlog-drain advisor must see them.
     collected_refs: list[str] = field(default_factory=list)
     #: Refs whose application failed; raw stays on disk, re-claimed next run.
-    #: athenaeum#4222: ``ref -> (raw, error type, message)`` per file whose
-    #: request the provider errored.
-    request_errors: dict[str, tuple[RawFile, str, str]] = field(default_factory=dict)
+    #: athenaeum#4222: ``ref -> (raw, error type, message, whole batch)`` per
+    #: file whose request the provider errored.
+    request_errors: dict[str, tuple[RawFile, str, str, bool]] = field(
+        default_factory=dict
+    )
     failed_refs: list[str] = field(default_factory=list)
     #: Refs still held by a batch that had not ended at collect time, plus any
     #: whose collect pipelined into a NEW batch that then spilled (athenaeum#1144).

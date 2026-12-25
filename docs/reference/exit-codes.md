@@ -284,7 +284,11 @@ that answers "still running" ends this. After
 could not be restored are counted as `orphan_held`.
 Files waiting after a batch request error are counted as
 `request_error_waiting`; one set aside is reported as stuck instead. A tick
-with no other trigger fires (`retry-due`) once such a wait ends.
+with no other trigger fires (`retry-due`) once such a wait ends. When every
+request of a batch of two or more errors with the same type, its files wait but
+are not set aside; after `librarian.batch_failure_report_after` such errors in a
+row the segment counts them as `request_error_needs_person`, and
+`athenaeum doctor` warns.
 
 A triggered `ingest` tick that exits `0` or `75` advances the trigger stamp if
 it compiled something or no file is left that a tick could take now. A tick

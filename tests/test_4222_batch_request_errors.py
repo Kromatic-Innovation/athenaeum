@@ -15,6 +15,7 @@ import pytest
 
 from athenaeum import librarian, stuck_ledger
 from athenaeum.cli import main
+from athenaeum.doctor import check_batch_request_errors
 from athenaeum.storage import facade_for
 from tests.test_4188_batch_money_gaps import _slow_batches, _summary
 from tests.test_4188_batch_orphan_spend import _quick_polls
@@ -185,6 +186,8 @@ def test_the_wait_grows_then_the_file_is_set_aside_with_the_error_type(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     root, client = _setup_batch(tmp_path, monkeypatch)
+    for extra in _raws(root)[1:]:
+        extra.unlink()  # a batch of one request counts toward setting aside
     _erroring(client, monkeypatch)
     threshold = librarian.librarian_stuck_file_threshold({})
 
@@ -196,7 +199,7 @@ def test_the_wait_grows_then_the_file_is_set_aside_with_the_error_type(
             _run(root)  # still waiting
         assert len(client.batches.submitted) == attempt
         line = _summary(caplog)
-        assert ("request_error_waiting=5" in line) is (attempt < threshold)
+        assert ("request_error_waiting=1" in line) is (attempt < threshold)
         _end_waits(root)
 
     _run(root)
@@ -289,3 +292,96 @@ def test_a_file_that_compiles_loses_its_entry(
     assert _run(root) == 0
 
     assert _raws(root) == [] and _ledger(root) == {}
+
+
+def _attempts(root: Path, count: int) -> None:
+    for _ in range(count):
+        _run(root)
+        _end_waits(root)
+
+
+def _failures(root: Path) -> set[tuple[int, bool, int]]:
+    return {
+        (e["failures"], e["escalated"], e.get("faults", 0))
+        for e in _ledger(root).values()
+    }
+
+
+def test_a_wrong_write_model_sets_nothing_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    _erroring(client, monkeypatch, stage="t3-")
+    attempts = librarian.librarian_stuck_file_threshold({}) + 2
+
+    with caplog.at_level(logging.WARNING):
+        _attempts(root, attempts)
+
+    assert len(_raws(root)) == 5
+    assert _failures(root) == {(0, False, attempts)}
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("every request of batch")
+    ]
+    assert len(warnings) == attempts  # one per write batch, none for classify
+    assert all("invalid_request_error" in w and "model claude" in w for w in warnings)
+
+
+@pytest.mark.parametrize("two_types", [False, True], ids=["some-succeed", "two-types"])
+def test_a_mixed_batch_counts_toward_setting_aside(
+    two_types: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    _erroring(client, monkeypatch, only="" if two_types else "WidgetC")
+    if two_types:
+        every = client.batches.results
+
+        def results(batch_id: str) -> Any:
+            for n, entry in enumerate(every(batch_id)):
+                if n == 0:
+                    entry.result.error.error.type = "request_too_large"
+                yield entry
+
+        monkeypatch.setattr(client.batches, "results", results)
+
+    _run(root)
+
+    assert _failures(root) == {(1, False, 0)}
+    assert len(_ledger(root)) == (5 if two_types else 1)
+
+
+def test_files_compile_on_the_run_after_the_fault_is_fixed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    real = client.batches.results
+    _erroring(client, monkeypatch, stage="t3-")
+    _attempts(root, 4)
+    monkeypatch.setattr(client.batches, "results", real)
+
+    assert _run(root) == 0
+
+    assert _raws(root) == [] and _ledger(root) == {}
+
+
+def test_files_that_keep_failing_as_whole_batches_are_reported_not_set_aside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    root, client = _setup_batch(tmp_path, monkeypatch)
+    _erroring(client, monkeypatch)
+    store = facade_for(root, {})
+    _attempts(root, 4)
+    assert check_batch_request_errors(store, {}).status == "ok"
+
+    with caplog.at_level(logging.INFO):
+        _run(root)
+
+    assert "request_error_needs_person=5" in _summary(caplog)
+    check = check_batch_request_errors(store, {})
+    assert check.status == "warn" and check.detail.startswith("5 raw file(s)")
+    assert len(_raws(root)) == 5
+    _end_waits(root)
+    before = len(client.batches.submitted)
+    _run(root)
+    assert len(client.batches.submitted) == before + 1  # still retried
