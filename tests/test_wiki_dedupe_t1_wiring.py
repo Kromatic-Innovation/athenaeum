@@ -51,9 +51,10 @@ def _client(t1_verdict: str = "pass_up") -> MagicMock:
     well-formed shape for "reject" to exercise the reject path this file's
     tests are actually about.
     """
-    t1_payload: dict[str, str] = {"verdict": t1_verdict, "reason": "fixture"}
+    t1_payload: dict[str, object] = {"verdict": t1_verdict, "reason": "fixture"}
     if t1_verdict == "reject":
         t1_payload["reason_code"] = "different_entities"
+        t1_payload["same_entity"] = False
     client = MagicMock()
     client.messages.create.side_effect = [
         _resp(_content_payload("equivalent")),
