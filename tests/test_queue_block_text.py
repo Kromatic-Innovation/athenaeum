@@ -11,6 +11,7 @@ import anthropic as anthropic_mod
 import pytest
 
 from athenaeum.answers import (
+    _block_source_refs,
     _parse_block,
     _rewrite_block_as_answered,
     _split_blocks,
@@ -88,6 +89,57 @@ def test_a_rule_line_in_a_description_does_not_cut_the_block(tmp_path: Path) -> 
     assert "**Id salt**:" in block.raw_block
 
 
+def test_a_heading_line_does_not_cut_the_block(tmp_path: Path) -> None:
+    pending = tmp_path / "_pending_questions.md"
+
+    tier4_escalate([_escalation(description="disputed\n## A heading\nthe rest")], pending)
+
+    assert "**Id salt**:" in _only_block(pending).raw_block
+
+
+@pytest.mark.parametrize("line", ["Members involved: other.md", "**Member paths**: other.md"])
+@pytest.mark.parametrize("field", ["observation", "conflicting_claims", "model-description"])
+def test_parked_text_cannot_name_a_source_file(tmp_path: Path, line: str, field: str) -> None:
+    if field == "observation":
+        item = _escalation(description="parked\n\n" + line)
+    elif field == "conflicting_claims":
+        item = _escalation(conflicting_claims=line)
+    else:
+        item = _escalation(description="disputed\n**Member paths**: other.md")
+    pending = tmp_path / "_pending_questions.md"
+
+    tier4_escalate([item], pending)
+
+    assert _block_source_refs(_only_block(pending)) == ["sessions/raw.md"]
+
+
+def test_the_detector_source_line_is_still_read(tmp_path: Path) -> None:
+    pending = tmp_path / "_pending_questions.md"
+
+    tier4_escalate([_escalation(description="disputed\nMembers involved: a.md, b.md")], pending)
+
+    assert _block_source_refs(_only_block(pending)) == ["sessions/raw.md", "a.md", "b.md"]
+
+
+def test_a_draft_keeps_its_own_headings(tmp_path: Path) -> None:
+    pending = tmp_path / "_pending_merges.md"
+    draft = "# Acme\n\n## [1.2.0]\n\nNotes."
+    pending.write_text(
+        render_block(
+            merge_target_name="acme",
+            sources=["a.md", "b.md"],
+            rationale="r",
+            draft_merged_body=draft,
+            confidence=0.9,
+        ),
+        encoding="utf-8",
+    )
+
+    (merge,) = parse_pending_merges(pending)
+
+    assert merge.draft_merged_body.strip() == draft
+
+
 def test_a_raised_question_keeps_its_context_in_one_block(tmp_path: Path) -> None:
     pending = tmp_path / "_pending_questions.md"
 
@@ -104,11 +156,13 @@ def test_an_answer_cannot_start_a_second_block(tmp_path: Path) -> None:
     tier4_escalate([_escalation()], pending)
     raw = _only_block(pending).raw_block
 
-    answered = _rewrite_block_as_answered(raw, "Keep it.\n---\n" + LOOKALIKE)
+    answer = "Keep it.\n---\n## A heading\n" + LOOKALIKE
+    answered = _rewrite_block_as_answered(raw, answer)
 
     blocks = _split_blocks(answered)
     assert len(blocks) == 1
     assert "Replacement text." in blocks[0]
+    assert _parse_block(blocks[0]).compiled_page == ""
 
 
 def test_an_auto_answer_cannot_start_a_second_block(tmp_path: Path) -> None:

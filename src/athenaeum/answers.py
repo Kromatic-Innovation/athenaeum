@@ -95,6 +95,7 @@ from athenaeum.sidecar_blocks import (
     escape_block_headers,
     escape_block_text,
     one_line,
+    outside_fences,
     split_blocks,
 )
 from athenaeum.storage import local
@@ -1260,7 +1261,7 @@ def _parse_verdict(answer_body: str) -> tuple[str | None, str]:
 def _extract_member_path_refs(raw_block: str) -> list[str]:
     """Return explicit ``**Member paths**:`` refs from a pending block."""
     refs: list[str] = []
-    for m in _MEMBER_PATHS_RE.finditer(raw_block):
+    for m in _MEMBER_PATHS_RE.finditer(outside_fences(raw_block)):
         for part in m.group("payload").split(","):
             part = part.strip()
             if part:
@@ -1278,7 +1279,7 @@ def _extract_members_involved_refs(raw_block: str) -> list[str]:
     and the source contradiction is never edited.
     """
     refs: list[str] = []
-    for m in _MEMBERS_INVOLVED_RE.finditer(raw_block):
+    for m in _MEMBERS_INVOLVED_RE.finditer(outside_fences(raw_block)):
         for part in m.group("payload").split(","):
             part = part.strip()
             if part:

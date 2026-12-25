@@ -145,7 +145,7 @@ from athenaeum.models import (
     tombstone_target,
 )
 from athenaeum.page_relations import RelationError, set_relation
-from athenaeum.sidecar_blocks import escape_block_headers, escape_block_text, one_line
+from athenaeum.sidecar_blocks import escape_block_text, escape_draft_text, one_line
 
 if TYPE_CHECKING:
     # Annotation-only (issue athenaeum#1627) — the real import stays local to
@@ -1160,7 +1160,7 @@ def render_block(
         parts.append(f"- {src}")
     parts.append(f"**Confidence**: {confidence:.2f}")
     parts.append("**Draft**:")
-    draft_merged_body = escape_block_headers(draft_merged_body)
+    draft_merged_body = escape_draft_text(draft_merged_body)
     fence = _outer_draft_fence(draft_merged_body)
     parts.append(f"{fence}markdown")
     parts.append(draft_merged_body.rstrip("\n"))
