@@ -370,12 +370,11 @@ def _newest_first(log: Segments) -> Iterator[tuple[bool, local.Ledger]]:
 
 def _tail(
     chain: str, cache_dir: Path | str | None
-) -> tuple[tuple[int, str], str | None, bool, bool]:
-    """The newest row's ``(seq, hash)``, its ``prev`` (``None`` when empty),
-    whether a torn line was passed to reach it, and whether a line of the active
-    file that is neither was."""
+) -> tuple[tuple[int, str], str | None, bool]:
+    """The newest row's ``(seq, hash)``, its ``prev`` (``None`` when empty), and
+    whether a line that is not one whole row was passed to reach it."""
     log = Segments(cache_dir, chain)
-    torn = unknown = False
+    torn = False
     for active, ledger in _newest_first(log):
         for line in ledger.iter_lines_reversed():
             if not line:
@@ -387,10 +386,9 @@ def _tail(
                 if row is not None and isinstance(row.get("seq"), int):
                     prev = row.get("prev")
                     found = (row["seq"], _hash(row)), prev if isinstance(prev, str) else None
-                    return (*found, torn, unknown)
-                unknown = unknown or active
+                    return (*found, torn)
     seq, digest = log.manifest()["start"]
-    return (seq, digest), None, torn, unknown
+    return (seq, digest), None, torn
 
 
 def _torn_behind_newest(chain: str, cache_dir: Path | str | None) -> bool:
@@ -497,14 +495,18 @@ _TALLY_LOCK = threading.RLock()
 
 _BEHIND = "the access decision log is unsealed: its head record is behind the newest row"
 _NO_CHAIN = "a row after the head record does not chain from its predecessor"
-_UNKNOWN_LINE = "a line of the log is neither a row nor what a cut-off write leaves"
 _BROKEN_ROWS = "a row of the active file does not chain from the one before it"
+_STRAY = (
+    "a line of the log is neither a row nor what a cut-off write leaves; "
+    "run `athenaeum access log reseal` to see the repair"
+)
 _RESEAL_RESOURCE = "access-log:reseal"
 _REPAIR_RESOURCE = "access-log:repair"
 #: How every canonical row starts: where a row can be found again inside a damaged line.
 _ROW_START = f'{{"{sorted(FIELDS)[0]}":'
 TORN = (
-    "a write was cut off and left a torn line; run `athenaeum access log reseal` to see the repair"
+    "a torn line, or a line that is not a row, is in the log; "
+    "run `athenaeum access log reseal` to see the repair"
 )
 _UNSEALED_TORN = f"the access decision log is unsealed: {TORN}"
 #: What a person can do when the torn line was a row the head record had sealed.
@@ -526,12 +528,18 @@ def _count(key: str, n: int = 1) -> None:
         _TALLY[key] += n
 
 
+def _is_row(value: object) -> bool:
+    """Whether a decoded value is a row, altered or not: an object with a ``seq``."""
+    return isinstance(value, dict) and isinstance(value.get("seq"), int)
+
+
 def _split(line: bytes) -> tuple[list[bytes], list[bytes]]:
-    """*line* as ``(complete JSON objects, other pieces)``, each in order. A row is
-    found again after a fragment by the text every row starts with."""
+    """*line* as ``(rows, other pieces)``, each in order. A row is found again after
+    a fragment by the text every row starts with. An object with no ``seq`` is no
+    row."""
     text = line.decode("latin-1")  # one character per byte, so slices stay exact
     decoder = json.JSONDecoder()
-    objects: list[bytes] = []
+    rows: list[bytes] = []
     other: list[bytes] = []
     at = 0
     while at < len(text):
@@ -540,9 +548,9 @@ def _split(line: bytes) -> tuple[list[bytes], list[bytes]]:
         except (ValueError, RecursionError):
             value, end = None, text.find(_ROW_START, at + 1)
             end = len(text) if end < 0 else end
-        (objects if isinstance(value, dict) else other).append(text[at:end].encode("latin-1"))
+        (rows if _is_row(value) else other).append(text[at:end].encode("latin-1"))
         at = end
-    return objects, other
+    return rows, other
 
 
 def _is_fragment(piece: bytes) -> bool:
@@ -553,34 +561,50 @@ def _is_fragment(piece: bytes) -> bool:
 
 
 def _row_lines(line: bytes) -> list[bytes]:
-    """The rows on *line*: itself, or what a cut-off write left of it dropped. A line
-    holding anything else is returned as it is, for the strict readers to refuse."""
+    """The rows on *line*: itself, or those found on it. Anything else on the line
+    (a cut-off write, a stray byte) is no row; a repair removes it and nothing is
+    sealed past it."""
     if line.startswith(b"{") and line.endswith(b"}"):
         try:
-            if isinstance(json.loads(line), dict):
+            if _is_row(json.loads(line)):
                 return [line]
         except (ValueError, RecursionError):
             pass
-    objects, other = _split(line)
-    return objects if all(map(_is_fragment, other)) else [line]
+    return _split(line)[0]
 
 
 def read_rows(chain: str, *, cache_dir: Path | str | None = None) -> list[dict[str, Any]]:
-    """Every row in *chain*'s active file, oldest first. A torn line costs no row:
-    a row joined to a fragment is read. ``ValueError`` for a line that is neither a
-    row nor what a cut-off write leaves."""
+    """Every row in *chain*'s active file, oldest first. A torn line costs no other
+    row: a row joined to a fragment is read, and the fragments passed over are
+    counted in one warning. ``ValueError`` for a line that is neither a row nor what
+    a cut-off write leaves."""
     led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
     rows: list[dict[str, Any]] = []
+    cut = 0
     for line in led.iter_lines_from(0):
         if _unknown(line):
             raise ValueError("a line of the access decision log is not a row")
-        rows.extend(json.loads(row) for row in _split(line)[0])
+        found, other = _split(line)
+        cut += len(other)
+        rows.extend(json.loads(row) for row in found)
+    if cut:
+        _LOGGER.warning(
+            "%d cut-off row(s) in the access decision log %s were not read", cut, chain
+        )
     return rows
 
 
 def _unknown(line: bytes) -> bool:
-    """Whether *line* is neither rows nor what a cut-off write leaves."""
-    return any(_strict_row(piece) is None and not _is_fragment(piece) for piece in _row_lines(line))
+    """Whether *line* holds anything but canonical rows and what a cut-off write
+    leaves."""
+    rows, other = _split(line)
+    return any(_strict_row(row) is None for row in rows) or not all(map(_is_fragment, other))
+
+
+def _stray(line: bytes) -> bool:
+    """Whether *line* holds anything a cut-off write does not leave. Appends go on
+    past it, but :func:`verify_chain` does not accept it until a re-seal removes it."""
+    return _row_lines(line) != [line] and not all(map(_is_fragment, _split(line)[1]))
 
 
 def _strict_row(line: bytes) -> dict[str, Any] | None:
@@ -893,11 +917,9 @@ def _check_tail(
     Writes nothing.
     """
     led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
-    actual, pending, passed, unknown = _tail(chain, cache_dir)
+    actual, pending, passed = _tail(chain, cache_dir)
     record = _record(chain, cache_dir)
     torn = passed or _head_torn(chain, cache_dir)
-    if unknown:
-        return actual, record, _UNKNOWN_LINE, torn
     if not torn and record is not None and actual[0] == record[0] + 1:
         torn = _torn_behind_newest(chain, cache_dir)
     if record is None or record[0] < 0 or actual[0] < record[0] + 2:
@@ -1292,7 +1314,7 @@ def _segment_rows(
             continue
         pieces = _row_lines(raw)
         # a torn line is tolerated only as the segment's last line
-        if cut or (pieces and _split(raw)[1] and pieces != [raw]):
+        if cut or _stray(raw) or (pieces and _split(raw)[1] and pieces != [raw]):
             return rows, seq + 1
         cut = not pieces
         for line in pieces:
@@ -1764,7 +1786,11 @@ def _walk_chain(
             why = f"{why} (after seq {sealed}, the last sealed row)"
         return result(False, seq, why)
 
-    for raw in (p for whole in lines if whole for p in _row_lines(whole)):
+    for whole, raw in ((w, p) for w in lines if w for p in (_row_lines(w) or [b""])):
+        if _stray(whole):
+            return bad(last + 1, _STRAY)
+        if not raw:  # nothing but what a cut-off write left
+            continue
         line = raw.decode("utf-8", errors="replace")
         expected = last + 1
         try:

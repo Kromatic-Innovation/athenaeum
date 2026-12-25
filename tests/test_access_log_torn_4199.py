@@ -242,10 +242,11 @@ def test_a_complete_row_that_does_not_chain_is_not_removed(cache: Path) -> None:
     assert _file(cache).read_bytes() == before and not _removed(cache)
 
 
-def test_a_complete_object_that_is_no_row_is_not_removed(cache: Path) -> None:
-    before = _tear(cache, b'{"a":1}' + FRAGMENT)
-    assert not reseal_chain(cache_dir=cache, apply=True).ok
-    assert _file(cache).read_bytes() == before
+def test_an_object_with_no_seq_is_removed_with_the_fragment(cache: Path) -> None:
+    _tear(cache, b'{"a":1}' + FRAGMENT)
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert _removed(cache) == [b'{"a":1}' + FRAGMENT]
+    assert [r["seq"] for r in _rows(cache)] == [1, 2, 3, 4] and verify_chain(cache_dir=cache).ok
 
 
 @pytest.mark.parametrize("joined", [False, True], ids=["own-line", "joined"])
@@ -624,20 +625,40 @@ def test_a_reseal_never_takes_a_row_out_of_the_sealed_part(cache: Path, damage: 
     _assert_reseal_refused(cache, before)
 
 
-@pytest.mark.parametrize(
-    "tail", [b"garbage", b"garbage\n", b"123", b"{}", b'{"act_authorship":null}\n']
-)
-def test_a_line_that_is_neither_a_row_nor_a_fragment_stops_appends(
-    cache: Path, tail: bytes
-) -> None:
+STRAY = {
+    "garbage": b"garbage",
+    "number": b"123\n",
+    "object": b"{}",
+    "space": b" ",
+    "crlf": b"\r\n",
+    "nuls-then-a-row-end": b'\x00\x00\x00ed"}',
+}
+
+
+@pytest.mark.parametrize("tail", STRAY.values(), ids=STRAY)
+def test_a_stray_line_stops_no_append_and_is_never_sealed_past(cache: Path, tail: bytes) -> None:
     before = _tear(cache, tail)
+    for seq in (3, 4, 5):
+        assert _record_past(cache)["seq"] == seq
+        assert log_status(cache_dir=cache).state == "unsealed"
+    assert log_status(cache_dir=cache, use_cursor=False).state == "unsealed"
+    assert _file(cache).read_bytes().startswith(before) and _head_seq(cache) == 2
+    remote = _record_past(cache, channel="http", principal="person:bob")
+    assert (remote["outcome"], remote["reason"]) == ("denied", "audit-unwritable")
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and result.bad_seq == 3 and "neither a row nor" in str(result.problem)
+    assert main(["access", "log", "verify", "--cache-dir", str(cache)]) == 1
+    assert "not a row" in check_access_log(cache).detail
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    assert _removed(cache) and _row(cache)["seq"] == 9  # two rows record the repair
+    assert verify_chain(cache_dir=cache).ok and not verify_chain(cache_dir=cache).torn
+
+
+def test_a_row_with_a_stray_carriage_return_is_not_sealed_past(cache: Path) -> None:
     for _ in range(2):
-        with pytest.raises(AuditUnwritable, match="neither a row nor") as info:
-            _row(cache)
-        assert not isinstance(info.value, AuditUnsealed)
-    assert _file(cache).read_bytes() == before
-    _assert_broken(cache)
-    _assert_reseal_refused(cache, before)
+        _row(cache)
+    _file(cache).write_bytes(_file(cache).read_bytes()[:-1] + b"\r\n")
+    assert _record_past(cache)["seq"] == 3 and _head_seq(cache) == 2
 
 
 @pytest.mark.parametrize("tail", [b'{"act_a\x00\x00', b"\x00\x00\x00", b'{"a\x00'])
@@ -974,3 +995,29 @@ def test_a_blank_line_is_no_damage_to_any_reader(cache: Path) -> None:
     _row(cache)
     result = verify_chain(cache_dir=cache)
     assert (result.ok, result.torn, result.sealed) == (True, False, 3)
+
+
+def test_the_pair_log_reader_counts_the_cut_off_rows(
+    cache: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _tear(cache)
+    _record_past(cache)
+    with caplog.at_level(logging.WARNING):
+        assert [r["seq"] for r in audit_mod.read_rows("main", cache_dir=cache)] == [1, 2, 3]
+    assert "1 cut-off row(s)" in caplog.text
+
+
+def test_a_stray_line_behind_sealed_rows_stays_broken(cache: Path) -> None:
+    for _ in range(3):
+        _row(cache)
+    first, rest = _file(cache).read_bytes().split(b"\n", 1)
+    _file(cache).write_bytes(first + b"\ngarbage\n" + rest)
+    assert not verify_chain(cache_dir=cache).ok
+
+
+def test_a_stray_last_line_of_a_closed_segment_is_refused() -> None:
+    row = {"seq": 1, "prev": audit_mod.GENESIS}
+    line = audit_mod._canonical(row).encode("ascii")
+    entry = {"last_seq": 1, "last_hash": audit_mod._hash(row)}
+    assert audit_mod._segment_rows([line], 0, audit_mod.GENESIS, entry) == (1, None)
+    assert audit_mod._segment_rows([line, b"garbage"], 0, audit_mod.GENESIS, entry)[1] == 2
