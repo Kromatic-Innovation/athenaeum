@@ -856,6 +856,7 @@ def cmd_ingest_answers(args: argparse.Namespace) -> int:
                 comparator_applier=lambda pq: apply_comparator_answer(
                     pq, store, pending_path=pending_path, lock=lock, pages=fold_pages
                 ),
+                on_names_changed=fold_pages.forget_owners,
                 answer_files=lambda decision_id: answer_file_names(store, decision_id),
         comparator_stamper=lambda pq: direction_pages_as_asked(
                     pq, pending_path=pending_path, pages=fold_pages

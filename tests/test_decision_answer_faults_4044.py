@@ -4,11 +4,12 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from athenaeum import comparator_answers, storage
+from athenaeum import _cmd_pending, comparator_answers, storage
 from athenaeum.answers import parse_pending_questions
 from athenaeum.cli import main as cli_main
 from athenaeum.comparator import CompareOutcome
@@ -22,6 +23,8 @@ from tests.test_comparator_question_answers import (
     _raise,
     kb,  # noqa: F401 - fixture
 )
+from tests.test_ingest_answers_pass_4184 import CONFIG, _block, _seed
+from tests.test_ingest_answers_pass_4184 import _pending as _queue
 
 BAD_FILES = {
     "invalid utf-8": b"---\ndecision_id: abc\ndecision_type: question\nverdict: \xff\xfe\n---\n",
@@ -144,3 +147,20 @@ def test_two_renamed_links_share_one_reading_of_the_wiki(
     assert len(builds) == 1
     for general, specific in pairs:
         assert _meta(general)["refines"] == [specific.stem]
+
+
+def test_an_applied_field_correction_drops_the_link_owner_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "knowledge"
+    wiki = _seed(root, pages=2)
+    _queue(wiki, [_block(1, {"uid": "p1"})])
+    (root / "athenaeum.yaml").write_text(json.dumps(CONFIG), encoding="utf-8")
+    dropped: list[int] = []
+    monkeypatch.setattr(
+        _cmd_pending._FoldPageLookup, "forget_owners", lambda self: dropped.append(1)
+    )
+
+    cli_main(["ingest-answers", "--path", str(root)])
+
+    assert dropped == [1]

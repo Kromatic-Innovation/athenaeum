@@ -2817,6 +2817,7 @@ def ingest_answers(
     report: IngestAnswersReport | None = None,
     fold_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
     comparator_applier: "Callable[[PendingQuestion], tuple[str, str]] | None" = None,
+    on_names_changed: "Callable[[], None] | None" = None,
     answer_files: "Callable[[str], list[str]] | None" = None,
     comparator_stamper: "Callable[[PendingQuestion], str] | None" = None,
     edit: Any = None,
@@ -2887,6 +2888,8 @@ def ingest_answers(
             thread this through degrades safely rather than silently
             dropping the answer.
 
+        on_names_changed: called after a field correction is applied, since it
+            can add a page or change which names a page answers to.
         comparator_applier: Issue athenaeum#4158 — the same seam for a comparator
             pair's ``principled`` / ``ambiguous`` question; returns
             ``("applied" | "held", detail)``. ``None`` holds the block.
@@ -3181,6 +3184,8 @@ def ingest_answers(
                     )
             if field_correction_outcome[0] == "held":
                 will_hold = True
+            elif on_names_changed is not None:
+                on_names_changed()
         elif writeback_class == "fold" and existing_state != "waived":
             if fold_applier is None:
                 fold_outcome = (

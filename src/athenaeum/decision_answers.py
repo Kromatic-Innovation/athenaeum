@@ -1695,8 +1695,8 @@ def _apply_question_answer(
             pending_write=True,
             error_code=None,
             message=(
-                "question marked answered; nothing is written to pages yet. The next "
-                "`ingest-answers` pass writes it, or holds it for a correction"
+                "question marked answered; `ingest-answers` writes it to pages, "
+                "or holds it for a correction"
             ),
         )
     return DecisionAnswerOutcome(

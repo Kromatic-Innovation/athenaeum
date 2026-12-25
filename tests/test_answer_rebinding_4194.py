@@ -247,7 +247,7 @@ def test_a_fold_answer_names_who_answered_in_the_merge_record(
     assert ("an unidentified answerer answered" in records) is (kind == "unknown")
 
 
-@pytest.mark.parametrize("kind", ["agent", "human"])
+@pytest.mark.parametrize("kind", ["agent", "human", "unknown"])
 def test_an_enacted_side_names_who_chose_it(
     kb: Path, capsys: pytest.CaptureFixture[str], kind: str
 ) -> None:
@@ -262,6 +262,7 @@ def test_an_enacted_side_names_who_chose_it(
     )
     assert ("agent:triage-bot answer to question" in written) is (kind == "agent")
     assert ("operator answer to question" in written) is (kind == "human")
+    assert ("unidentified answerer's answer" in written) is (kind == "unknown")
 
 
 # --- what a question is about --------------------------------------------------

@@ -593,6 +593,8 @@ def _apply(
         reason=(
             f"agent:{pq.answered_by_agent} answer to question {pq.id}"
             if pq.answered_by_agent
+            else f"unidentified answerer's answer to question {pq.id}"
+            if pq.answerer_unknown
             else f"operator answer to question {pq.id}"
         ),
     )

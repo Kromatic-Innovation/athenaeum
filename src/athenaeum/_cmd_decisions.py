@@ -558,11 +558,10 @@ def _cmd_review(args: argparse.Namespace, *, input_fn: Any = None) -> int:
     knowledge_root = _resolve_knowledge_root(args)
     store = facade_for(knowledge_root)
     config = load_config(knowledge_root)
-    actionable_ids = [
-        str(i["id"]) for i in queue_digest(store, config=config)["actionable_now"]
-    ]
+    digest = queue_digest(store, config=config)
+    actionable_ids = [str(i["id"]) for i in digest["actionable_now"]]
     if not actionable_ids:
-        print("No decisions need you")
+        print(digest["headline"])
         return 0
     by_id = {
         str(d.get("id")): d
@@ -994,8 +993,8 @@ def _cmd_answer(args: argparse.Namespace) -> int:
     if not answerer_id or answerer_kind != "human":
         # Issue athenaeum#2523's placeholder. Dropped only for a named human
         # answerer, whose id becomes the actor: an answerer of unknown kind
-        # keeps it, so a merge it decides is still stamped human-originated
-        # rather than as a pipeline decision.
+        # keeps it, so a merge it decides is stamped `unknown:unattributed`
+        # (athenaeum#4044) rather than as a pipeline decision.
         record_kwargs["actor"] = "unattributed"
 
     knowledge_root = _resolve_knowledge_root(args)
@@ -1113,6 +1112,7 @@ def _cmd_answer(args: argparse.Namespace) -> int:
                     "apply_status": result.status,
                     "applied": result.status == "applied",
                     "deferred": result.deferred,
+                    "pending_write": bool(result.outcome and result.outcome.pending_write),
                     "error_code": result.error_code,
                     "message": result.message,
                 }
