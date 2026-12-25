@@ -2316,6 +2316,19 @@ ARTIFACT_REGISTRY: tuple[ArtifactDeclaration, ...] = (
         private=True,
     ),
     ArtifactDeclaration(
+        name="access-decision-cursor",
+        persistence_class="operational",
+        operational_scope="machine-local",
+        location="cache dir",
+        source_ref="storage.local kind access_decision_cursor (athenaeum#4160): the seq, byte "
+        "offset and hash of the last unsealed row checked, per chain; no content",
+        face="local",
+        kind="access_decision_cursor",
+        anchor="cache",
+        path="access-decisions/{key}.cursor.json",
+        private=True,
+    ),
+    ArtifactDeclaration(
         name="access-notices",
         persistence_class="operational",
         operational_scope="machine-local",

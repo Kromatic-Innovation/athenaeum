@@ -2118,6 +2118,41 @@ def check_storage_layout(
     return CheckResult(name, "ok", f"layout version {plan.stamped} (current)")
 
 
+def check_access_log(cache_dir: Path) -> CheckResult:
+    """The access decision log: WARN when unsealed, FAIL when it refuses appends.
+
+    Reads the head record and every row after it, ignoring the saved append cursor,
+    and holds the writers' lock while it does. A sealed log costs one row however
+    large it is. ``athenaeum access log verify`` walks the whole chain
+    (athenaeum#4160).
+    """
+    from athenaeum.access import UNSEALED_CAUTION, log_status
+
+    status = log_status(cache_dir=cache_dir, use_cursor=False)
+    if status.state == "broken":
+        return CheckResult(
+            "access_log",
+            "fail",
+            f"the access decision log is broken: {status.problem}",
+            fix="run `athenaeum access log verify` to find the row",
+        )
+    if status.state == "unsealed":
+        return CheckResult(
+            "access_log",
+            "warn",
+            f"the access decision log is unsealed: sealed through seq {status.sealed}, "
+            f"{status.unsealed} unsealed row(s) after it",
+            fix=f"{UNSEALED_CAUTION} `athenaeum access log reseal` lists them; "
+            "`athenaeum access log reseal --apply` seals them",
+        )
+    return CheckResult(
+        "access_log",
+        "ok",
+        "the head record matches the newest rows (`athenaeum access log verify` walks "
+        "the whole chain)",
+    )
+
+
 def run_checks(
     store: StorageFacade,
     *,
@@ -2178,6 +2213,7 @@ def run_checks(
         check_quarantined_journals(store),
         check_deferred_journals(store),
         check_storage_layout(store, resolved_cache_dir),
+        check_access_log(resolved_cache_dir),
     ]
 
 

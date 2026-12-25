@@ -143,9 +143,11 @@ convention of picking a small distinct code (`1`) for a generic "something
 didn't fully succeed" condition and reserving specific codes (`75`, `124`)
 only where a consumer needs to distinguish causes.
 
-**`3` is, however, independently reused by three other, unrelated command
+**`3` is, however, independently reused by four other, unrelated command
 contracts** — the same shape of coincidental small-integer collision as the
 `75`/`EXIT_LOCK_HELD` collision documented above, not a design relationship:
+`EXIT_UNSEALED` (`athenaeum access log verify` and `export-head`, an intact but
+unsealed decision log, athenaeum#4160),
 `athenaeum.surface_divergence.EXIT_DIVERGED` (`athenaeum surface-divergence`,
 see "`athenaeum surface-divergence`" below), `athenaeum subject-population`'s
 own stopped-at-ceiling code (`src/athenaeum/_cmd_subject_population.py`, see
@@ -154,7 +156,7 @@ own stopped-at-ceiling code (`src/athenaeum/_cmd_subject_population.py`, see
 return the literal value `3` for a meaning that has nothing to do with
 `EXIT_LIBRARIAN_REFUSAL` and shares no call path with `run()`. A caller
 keying off `rc == 3` alone, without also knowing which command it ran,
-cannot tell any of these four apart.
+cannot tell any of these five apart.
 
 Within `run()`'s own cascade, `3` is distinguishable from `75` (wall-clock
 deadline — already non-zero and already resumable regardless of files

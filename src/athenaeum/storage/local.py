@@ -473,6 +473,14 @@ register_kind(
     relpath="access-decisions/{key}.head.json",
     apis=("state",),
 )
+# Where appends last checked an unsealed chain to: one small JSON value per chain
+# (athenaeum#4160). A hint that saves re-reading, never a trust anchor.
+register_kind(
+    "access_decision_cursor",
+    private=True,
+    relpath="access-decisions/{key}.cursor.json",
+    apis=("state",),
+)
 register_kind(
     "access_decision_lock", private=True, relpath="access-decisions.lock", apis=("lock",)
 )
@@ -1649,6 +1657,17 @@ class Ledger:
         the whole of it. Tolerant like ``read(tolerant=True)``: a torn or stray line is
         skipped. ``[]``-equivalent (yields nothing) when the ledger does not exist.
         """
+        for line in self.iter_lines_reversed(block_size=block_size):
+            row = _tolerant_row(line)
+            if row is not None:
+                yield row
+
+    def iter_lines_reversed(self, *, block_size: int = 65536) -> Iterator[bytes]:
+        """Raw lines newest first, without their newline, read from the END in blocks.
+
+        Nothing is skipped or parsed (a trailing newline yields one empty line), so a
+        caller that must reject a torn or stray line sees it.
+        """
         try:
             fh = self._path.open("rb")
         except FileNotFoundError:
@@ -1664,10 +1683,29 @@ class Ledger:
                 lines = chunk.split(b"\n")
                 # lines[0] may be the tail of a line that starts in an earlier block.
                 carry = lines[0] if pos > 0 else b""
-                for line in reversed(lines[1:] if pos > 0 else lines):
-                    row = _tolerant_row(line)
-                    if row is not None:
-                        yield row
+                yield from reversed(lines[1:] if pos > 0 else lines)
+
+    def size(self) -> int:
+        """The ledger's length in bytes; ``0`` when it does not exist."""
+        try:
+            return self._path.stat().st_size
+        except FileNotFoundError:
+            return 0
+
+    def iter_lines_from(self, offset: int) -> Iterator[bytes]:
+        """Raw lines oldest first from byte *offset*, without their newline.
+
+        Nothing is skipped or parsed. Yields nothing when the ledger does not exist or
+        *offset* is at or past its end.
+        """
+        try:
+            fh = self._path.open("rb")
+        except FileNotFoundError:
+            return
+        with fh:
+            fh.seek(offset)
+            for line in fh:
+                yield line.removesuffix(b"\n")
 
     def read_all(self) -> str:
         """The ledger's text, byte for byte (undecodable bytes replaced); ``""`` when absent."""
