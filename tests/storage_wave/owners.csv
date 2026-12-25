@@ -322,6 +322,7 @@ wb08-corrections,tests/test_corrections.py
 wb08-corrections,tests/test_corrections_opaque_refs.py
 wb08-corrections,tests/test_corrections_pending_value_ref.py
 wb08-corrections,tests/test_corrections_route_by_storage.py
+wb08-corrections,tests/test_corrections_tombstone_target_4196.py
 wb08-corrections,tests/test_corrections_withheld_value.py
 wl1-wl3-librarian,tests/test_correspondent_contact_record.py
 wl1-wl3-librarian,tests/test_create_name_gate_1173.py
