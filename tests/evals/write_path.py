@@ -73,6 +73,7 @@ import yaml
 from athenaeum.intake import AUTO_MEMORY_FILE_RE
 from athenaeum.librarian import EXIT_GRACEFUL_PARTIAL, EXIT_LIBRARIAN_REFUSAL
 from athenaeum.librarian import run as librarian_run
+from athenaeum.storage import close_facade, load_config, open_facade
 from tests.evals.corpus import ObservationStream
 from tests.evals.harness import EvalSession
 from tests.evals.north_star_report import WriteCost
@@ -371,6 +372,16 @@ def _count_raw_files(raw_root: Path) -> int:
     return sum(1 for path in raw_root.rglob("*.md") if path.is_file())
 
 
+def _run_over_opened_store(knowledge_root: Path, run_options: dict[str, Any]) -> int:
+    """:func:`athenaeum.librarian.run` over the opened store of *knowledge_root*,
+    with its own config (athenaeum#4201)."""
+    store = open_facade(load_config(knowledge_root), knowledge_root)
+    try:
+        return librarian_run(raw_store=store, wiki_store=store, store=store, **run_options)
+    finally:
+        close_facade(store)
+
+
 def compile_observation_stream(
     stream: ObservationStream,
     knowledge_root: Path,
@@ -453,12 +464,7 @@ def compile_observation_stream(
 
     with _dummy_api_key_if_unset():
         with patch("anthropic.Anthropic", lambda **kwargs: tracking):
-            exit_code = librarian_run(
-                raw_store=knowledge_root / "raw",
-                wiki_store=knowledge_root / "wiki",
-                store=knowledge_root,
-                **run_options,
-            )
+            exit_code = _run_over_opened_store(knowledge_root, run_options)
 
     if exit_code in (1, EXIT_LIBRARIAN_REFUSAL):
         raise LibrarianCompileError(
@@ -599,12 +605,7 @@ def compile_native_memory_files(
 
     with _dummy_api_key_if_unset():
         with patch("anthropic.Anthropic", lambda **kwargs: tracking):
-            exit_code = librarian_run(
-                raw_store=knowledge_root / "raw",
-                wiki_store=knowledge_root / "wiki",
-                store=knowledge_root,
-                **run_options,
-            )
+            exit_code = _run_over_opened_store(knowledge_root, run_options)
 
     if exit_code in (1, EXIT_LIBRARIAN_REFUSAL):
         raise LibrarianCompileError(

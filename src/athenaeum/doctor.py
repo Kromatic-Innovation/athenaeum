@@ -1358,11 +1358,12 @@ def check_schedule_state(
     """Whether a recurring ``athenaeum run`` schedule is installed, and
     which platform's generator applies (issue athenaeum#2304 AC4).
 
-    Always ``"ok"`` -- reports BOTH the scheduled and the unscheduled state
-    (an unscheduled install is a normal, common state, not a broken one;
-    real-host verification that an installed schedule actually FIRES is
-    athenaeum#2366, out of scope here). ``"skip"`` only for a platform with
-    no generator (Windows). Delegates entirely to
+    ``"ok"`` for both the scheduled and the unscheduled state (an unscheduled
+    install is a normal, common state, not a broken one; real-host verification
+    that an installed schedule actually FIRES is athenaeum#2366, out of scope
+    here). ``"warn"`` when the state is unknown because the crontab cannot be
+    read (athenaeum#4200). ``"skip"`` only for a platform with no generator
+    (Windows). Delegates entirely to
     :func:`athenaeum.schedule.status`, which is itself read-only.
     ``platform_override`` mirrors that function's own injection, for tests.
     """
@@ -1371,6 +1372,8 @@ def check_schedule_state(
     result = schedule.status(home=home, platform_override=platform_override)
     if result.platform is None:
         return CheckResult(name="schedule", status="skip", detail=result.detail)
+    if result.scheduled is None:
+        return CheckResult(name="schedule", status="warn", detail=result.detail)
     if result.scheduled:
         return CheckResult(name="schedule", status="ok", detail=f"scheduled: {result.detail}")
     return CheckResult(

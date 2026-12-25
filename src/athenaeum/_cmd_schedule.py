@@ -21,8 +21,8 @@ Exit codes:
 
     0 -- success.
     1 -- ``install`` refused (no key source, issue athenaeum#2304 AC3, or an
-         unsupported platform) OR the platform loader reported a non-zero
-         exit.
+         unsupported platform), the crontab could not be read (athenaeum#4200),
+         OR the platform loader reported a non-zero exit.
 
 Factoring rule (L5 presentation): a self-contained CLI subcommand lives in
 its own ``_cmd_<name>.py`` and registers via ``add_<name>_subparser`` — see
@@ -281,6 +281,14 @@ def _install_interval(args: argparse.Namespace, store: Any, config: dict[str, An
     return 0
 
 
+def _print_write_failure(result: Any) -> None:
+    print(
+        "athenaeum schedule remove: error: the crontab could not be written "
+        f"(exit {result.loader_returncode}): {result.loader_output}",
+        file=sys.stderr,
+    )
+
+
 def _cmd_remove(args: argparse.Namespace) -> int:
     from athenaeum import schedule, schedule_interval
 
@@ -291,7 +299,10 @@ def _cmd_remove(args: argparse.Namespace) -> int:
     except (schedule.CrontabReadError, schedule_interval.IntervalScheduleError) as exc:
         print(f"athenaeum schedule remove: error: {exc}", file=sys.stderr)
         interval_rc = 1
-    if interval is not None:
+    if interval is not None and interval.platform == "cron" and interval.loader_returncode:
+        _print_write_failure(interval)
+        interval_rc = 1
+    elif interval is not None:
         print(f"athenaeum schedule remove: {interval.platform} interval schedule removed")
         for path in (*interval.removed_paths, *interval.removed_logs):
             print(f"  deleted {path}")
@@ -313,7 +324,7 @@ def _cmd_remove(args: argparse.Namespace) -> int:
             platform_override=args.backend,
             keep_logs=args.keep_logs,
         )
-    except schedule.UnsupportedPlatformError as exc:
+    except (schedule.UnsupportedPlatformError, schedule.CrontabReadError) as exc:
         print(f"athenaeum schedule remove: error: {exc}", file=sys.stderr)
         return 1
 
@@ -321,6 +332,10 @@ def _cmd_remove(args: argparse.Namespace) -> int:
         if interval is None and not interval_rc:
             print(f"athenaeum schedule remove: no {result.platform} schedule was installed")
         return interval_rc
+
+    if result.platform == "cron" and result.loader_returncode:
+        _print_write_failure(result)
+        return 1
 
     where = ", ".join(str(p) for p in result.removed_paths) or "crontab entry"
     print(f"athenaeum schedule remove: {result.platform} schedule removed ({where})")
