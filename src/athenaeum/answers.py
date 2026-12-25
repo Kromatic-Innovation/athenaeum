@@ -627,6 +627,53 @@ def mint_unique_block_id(
     return salt, candidate
 
 
+def is_quoted_heading(block: str) -> bool:
+    """Whether *block* is page text under its own ``## `` heading, not a question.
+
+    Old writers put page text into a question unfenced, so a heading in it cuts the
+    block (athenaeum#4248). Only a piece that is clearly no question counts: not
+    ``## [...]``, no ``Entity:``, and no checkbox or ``**Description**:`` line.
+    """
+    lines = block.split("\n")
+    header = lines[0]
+    if not header.startswith("## ") or header[3:].lstrip().startswith("["):
+        return False
+    if "Entity:" in header:
+        return False
+    return not any(
+        _CHECKBOX_RE.match(line.strip()) or line.strip().startswith("**Description**:")
+        for line in lines[1:]
+    )
+
+
+def join_question_blocks(parts: list[str]) -> str:
+    """*parts* (the file's title, then its blocks) as the file's text.
+
+    Page text under its own heading is written back below the block it follows, with
+    no divider between, so the two are never separated.
+    """
+    text = parts[0]
+    for part in parts[1:]:
+        text += ("\n\n" if is_quoted_heading(part) else "\n\n---\n\n") + part
+    return text + "\n"
+
+
+def _report_quoted_headings(blocks: list[str]) -> None:
+    """One warning for a file's quoted headings, however many it holds."""
+    headings = [b.split("\n", 1)[0] for b in blocks if is_quoted_heading(b)]
+    if not headings:
+        return
+    key = hashlib.sha256("\n".join(headings).encode("utf-8")).hexdigest()[:12]
+    if key in _MALFORMED_BLOCK_WARNED:
+        return
+    _MALFORMED_BLOCK_WARNED.add(key)
+    log.warning(
+        "pending_questions: %d heading(s) inside question text are not question "
+        "headers; kept as written",
+        len(headings),
+    )
+
+
 def _split_blocks(text: str) -> list[str]:
     """Split ``_pending_questions.md`` text into per-question blocks.
 
@@ -648,13 +695,15 @@ def _split_blocks(text: str) -> list[str]:
     fence-opener (a human answer may fence with any language, not just
     ```markdown), so the two sidecar splitters cannot diverge again.
     """
-    return split_blocks(
+    blocks = split_blocks(
         text,
         block_header_re=_ANY_H2_RE,
         fence_open_re=GENERIC_FENCE_OPEN_RE,
         recovery_header_re=_HEADER_RE,
         context="pending_questions",
     )
+    _report_quoted_headings(blocks)
+    return blocks
 
 
 def _synthesize_checkbox_block(lines: list[str]) -> list[str] | None:
@@ -730,6 +779,8 @@ def _parse_block(
 
     header_match = _HEADER_RE.match(lines[0])
     if not header_match:
+        if is_quoted_heading(block_text):
+            return None  # counted once per file by `_split_blocks`
         # Issue athenaeum#2516: the pending-questions file is parsed many
         # times over the life of one process (e.g. a long-lived MCP server
         # answering repeated `decisions count`/`decisions list` calls) — one
@@ -2789,7 +2840,7 @@ def _rewrite_primary_after_conflict(
             if original in archived:
                 continue
             kept.append(held_rewrites.get(original, block if pq is None else pq.raw_block))
-        body = "\n\n---\n\n".join(["# Pending Questions", *kept]) + "\n"
+        body = join_question_blocks(["# Pending Questions", *kept])
         try:
             _write_text(pending_path, body, expect=version)
         except storage.ConflictError:
@@ -3644,7 +3695,7 @@ def ingest_answers(
     primary_parts = ["# Pending Questions"]
     for pq in unanswered:
         primary_parts.append(pq.raw_block)
-    primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
+    primary_body = join_question_blocks(primary_parts)
     try:
         _write_text(pending_path, primary_body, expect=pending_version)
     except storage.ConflictError:
@@ -4215,7 +4266,7 @@ def resolve_by_id(
             }
 
         primary_parts = ["# Pending Questions", *rewritten_blocks]
-        primary_body = "\n\n---\n\n".join(primary_parts) + "\n"
+        primary_body = join_question_blocks(primary_parts)
         try:
             _write_text(pending_path, primary_body, expect=version)
         except storage.ConflictError:

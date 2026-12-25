@@ -674,6 +674,7 @@ wb07-decisions-verdicts,tests/test_queue_block_text.py
 wb07-decisions-verdicts,tests/test_queue_tombstones.py
 wb26-ops-health,tests/test_quiesce.py
 wb26-ops-health,tests/test_quiesce_single_writer.py
+wb06-answers,tests/test_quoted_headings_4248.py
 wb20-raise-witness,tests/test_raise_acceptance.py
 wb20-raise-witness,tests/test_raise_acceptance_ledger.py
 wb06-answers,tests/test_raise_decision.py
