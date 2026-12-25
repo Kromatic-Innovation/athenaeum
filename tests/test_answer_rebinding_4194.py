@@ -313,7 +313,7 @@ def test_a_link_renamed_by_a_fold_in_the_same_pass_does_not_hold_the_answer(
     kb: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     x, y = _write(kb, "xold", "Text."), _write(kb, "ynew", "Text.")
-    c, d = _write(kb, "ccc", "See [[xold]]."), _write(kb, "ddd", "D.")
+    c, d = _write(kb, "ccc", "See [[ynew]]."), _write(kb, "ddd", "D.")
     _git(kb)
     _raise(kb, x, y, CompareOutcome(verdict="duplicate"))
     _raise(kb, c, d, CompareOutcome(verdict="specialization", separator=["scope"]))
@@ -323,8 +323,8 @@ def test_a_link_renamed_by_a_fold_in_the_same_pass_does_not_hold_the_answer(
 
     _ingest(kb, capsys)
 
-    survivor = "ynew" if "status: folded" in x.read_text(encoding="utf-8") else "xold"
-    assert f"[[{survivor}]]" in c.read_text(encoding="utf-8")
+    assert "status: folded" in y.read_text(encoding="utf-8")
+    assert "[[xold]]" in c.read_text(encoding="utf-8")  # renamed by the fold
     assert _meta(c)["refines"] == ["ddd"]
     assert parse_pending_questions(_pending(kb)) == []
 
@@ -480,3 +480,23 @@ def test_an_enacting_verdict_on_a_source_names_who_ratified_it(
 
     [rationale] = rationales
     assert rationale.startswith("answered by agent:triage-bot") is (kind == "agent")
+
+
+def test_an_answer_tagged_by_earlier_triage_is_the_agents(
+    kb: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _direction(kb)
+    pq = _only(kb)
+    assert resolve_by_id(_pending(kb), pq.id, "A (decided_by: agent:triage-bot)")["ok"]
+
+    _ingest(kb, capsys)
+
+    assert _verdict(kb).decided_by == "agent:triage-bot"
+
+
+def test_an_agent_id_with_a_line_break_stays_on_one_line(kb: Path) -> None:
+    _direction(kb)
+    assert resolve_by_id(_pending(kb), _only(kb).id, "A", agent="triage\nbot")["ok"]
+
+    pq = _only(kb)
+    assert (pq.answered_by_agent, pq.answer_lines) == ("triage bot", ["A"])
