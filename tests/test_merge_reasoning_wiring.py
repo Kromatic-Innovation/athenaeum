@@ -205,7 +205,7 @@ class TestT1ScreenDecision:
         ]
         client = _mock_client(
             '{"verdict": "reject", "reason": "different entities", '
-            '"reason_code": "different_entities"}'
+            '"reason_code": "different_entities", "same_entity": false}'
         )
         dropped, _ = _screen(
             tmp_path, member_paths=paths, client=client, usage=None
