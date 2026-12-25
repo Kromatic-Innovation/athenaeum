@@ -698,7 +698,7 @@ def cmd_spend(args: argparse.Namespace) -> int:
     # can answer "what have I committed?" without hand-tracing the reservation
     # ledger. Additive and best-effort, exactly like the budget window above.
     try:
-        outstanding = spend.outstanding_reservations(
+        outstanding = spend.counted_reservations(
             reservation_store,
             cache_dir=_resolved(resolve_cache_dir(args.cache_dir)),
         )

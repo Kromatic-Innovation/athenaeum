@@ -432,11 +432,9 @@ def run_drain(
             # files failed): log it and keep draining — the zero-progress guard
             # above terminates the loop once only-undrainable files remain.
             # Issue athenaeum#897: this drain loop forces max_runtime=0 and
-            # install_signal_handlers=False on every window, so neither
-            # EXIT_GRACEFUL_PARTIAL nor EXIT_EXTERNAL_KILL (124) can actually
-            # be returned here today — kept for defensive parity with
-            # `run()`'s general exit-code contract (docs/reference/exit-codes.md) should
-            # a future caller thread those flags through.
+            # install_signal_handlers=False on every window, so no deadline trip
+            # or external kill reaches it. EXIT_GRACEFUL_PARTIAL can still come
+            # back from a window whose batch poll failed (athenaeum#4188).
             log.warning(
                 "athenaeum drain: window %d run exited %d but made progress "
                 "(%d → %d); continuing.",

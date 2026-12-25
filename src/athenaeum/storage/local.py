@@ -622,6 +622,15 @@ register_kind("config", private=False, relpath="athenaeum.yaml", anchor="root", 
 # The per-installation screened ledger of raw intake (athenaeum#3239): one
 # ``<digest>.json`` per knowledge root, at the path it has always had.
 register_kind("raw_screened", private=True, relpath="raw-screened", shape="dir", apis=("area",))
+# Held around "is this batch already in the spend ledger?" plus the append
+# (athenaeum#4188); it sits beside whichever ledger file is in use.
+register_kind(
+    "spend_ledger_lock",
+    private=False,
+    relpath="spend.jsonl.lock",
+    apis=("lock",),
+    overridable=True,
+)
 register_kind(
     "spend_ledger",
     private=False,
