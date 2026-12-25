@@ -976,9 +976,8 @@ def test_an_unsealed_chain_is_not_archived(cache: Path, monkeypatch: pytest.Monk
     closed = len(_closed(cache))
     access.archive_due(cache_dir=cache, bounds=ledger_bounds.Bounds(max_bytes=1, max_age_days=0))
     assert len(_closed(cache)) == closed
-    assert not (cache / "access-decision-archive").exists() or not list(
-        (cache / "access-decision-archive").glob("*.gz")
-    )
+    # refused before compressing: the archive directory is never made
+    assert not (cache / "access-decision-archive").exists()
 
 
 def test_a_chain_unsealed_while_a_segment_was_compressed_is_not_archived(
