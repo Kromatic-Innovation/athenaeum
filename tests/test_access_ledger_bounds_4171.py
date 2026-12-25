@@ -1,0 +1,660 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Per-run read counts and bounded, segmented access ledgers (athenaeum#4171).
+
+Every ledger here is built with the real writers in a temporary directory. The
+upgrade case builds the layout the previous writer left: an active file and a head
+record, no manifest and no segments.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import logging
+import os
+import subprocess
+import sys
+import time
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from athenaeum import access, doctor
+from athenaeum.access import (
+    Reason,
+    Right,
+    append_decision,
+    export_head,
+    reseal_chain,
+    verify_archives,
+    verify_chain,
+)
+from athenaeum.access import audit as audit_mod
+from athenaeum.cli import main
+from athenaeum.request_context import RequestContext, acting_as, internal_listing
+from athenaeum.storage import DEFAULT_ADAPTER_NAME, ledger_bounds, local
+from athenaeum.storage.authz import AccessDenied
+from athenaeum.storage.facade import open_store
+
+MAIN = DEFAULT_ADAPTER_NAME
+OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
+VAULT: dict[str, Any] = {
+    "backend": "memory",
+    "surface_root": "vault",
+    "sensitive": True,
+    "corpus_policy": OFF,
+}
+CLI = RequestContext.system("cli")
+LIBRARIAN = RequestContext.system("librarian")
+
+
+def _config(ledgers: dict[str, Any] | None = None, **extra: Any) -> dict[str, Any]:
+    config: dict[str, Any] = {
+        "storage": {"history": "none", "adapters": {"vault": dict(VAULT)}},
+        **extra,
+    }
+    if ledgers is not None:
+        config["access_ledgers"] = ledgers
+    return config
+
+
+@pytest.fixture
+def cache(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return tmp_path_factory.mktemp("bounds-cache")
+
+
+def _decisions(cache: Path) -> list[dict[str, Any]]:
+    log = ledger_bounds.Segments(cache, "main")
+    return [json.loads(line) for line in log.iter_lines() if line]
+
+
+def _audit_rows(cache: Path) -> list[dict[str, Any]]:
+    log = ledger_bounds.Segments(cache)
+    return [json.loads(line) for line in log.iter_lines() if line]
+
+
+def _gate(tmp_path: Path, cache: Path, config: dict[str, Any]) -> access.AccessAuthorizer:
+    root = tmp_path / "knowledge"
+    root.mkdir(exist_ok=True)
+    return access.authorizer(config, root, cache_dir=cache)
+
+
+def _store(tmp_path: Path, cache: Path, config: dict[str, Any]) -> Any:
+    root = tmp_path / "knowledge"
+    return open_store(
+        config,
+        root,
+        create=True,
+        cache_dir=cache,
+        authorizer=access.authorizer(config, root, cache_dir=cache),
+    )
+
+
+def _row(cache: Path, bounds: ledger_bounds.Bounds | None = None, **over: Any) -> Any:
+    fields: dict[str, Any] = {
+        "right": Right.WRITE,
+        "outcome": "granted",
+        "reason": Reason.GRANTED,
+        "principal": "person:alice",
+        "kind": "person",
+        "resource": "loc:vault",
+        "channel": "cli",
+    }
+    fields.update(over)
+    return append_decision(cache_dir=cache, bounds=bounds, **fields)
+
+
+#: Rotates after a few rows (a row is about 500 bytes) and archives nothing.
+ROTATE = ledger_bounds.Bounds(max_bytes=10**9, max_age_days=0)
+SMALL = ledger_bounds.Bounds(max_bytes=16_000, max_age_days=0)
+
+
+def _segmented(cache: Path, rows: int, bounds: ledger_bounds.Bounds) -> None:
+    for _ in range(rows):
+        _row(cache, bounds)
+
+
+def _closed(cache: Path) -> list[dict[str, Any]]:
+    return [entry for entry, _ in ledger_bounds.Segments(cache, "main").closed()]
+
+
+def _rotating(monkeypatch: pytest.MonkeyPatch, size: int = 1500) -> None:
+    monkeypatch.setattr(ledger_bounds.Bounds, "segment_bytes", property(lambda self: size))
+
+
+# -- counts -----------------------------------------------------------------
+
+
+def test_own_granted_reads_are_one_summary_row_per_location_and_operation(
+    tmp_path: Path, cache: Path
+) -> None:
+    store = _store(tmp_path, cache, _config())
+    with acting_as(CLI):
+        for _ in range(7):
+            store._gate(CLI, "read", ["vault"])
+        for _ in range(3):
+            store._gate(CLI, "list", ["vault"])
+    assert _decisions(cache) == [] and _audit_rows(cache) == []
+    assert ledger_bounds.pending() == 20  # 10 reads, each counted in both ledgers
+    ledger_bounds.flush()
+
+    audit = {r["op"]: r for r in _audit_rows(cache)}
+    assert {op: (r["count"], r["location"], r["principal"]) for op, r in audit.items()} == {
+        "read": (7, "vault", "system:cli"),
+        "list": (3, "vault", "system:cli"),
+    }
+    decisions = _decisions(cache)
+    assert sorted(r["reason_ref"].split("/since:")[0] for r in decisions) == [
+        "own-reads/op:list/count:3",
+        "own-reads/op:read/count:7",
+    ]
+    assert {(r["outcome"], r["right"], r["resource"]) for r in decisions} == {
+        ("granted", "read", "loc:vault")
+    }
+    assert verify_chain(cache_dir=cache).ok
+
+
+def test_a_denial_and_another_principals_read_still_have_their_own_rows(
+    tmp_path: Path, cache: Path
+) -> None:
+    store = _store(tmp_path, cache, _config())
+    hook = RequestContext.system("hook")
+    stranger = RequestContext(principal=("iss", "bob"), kind="agent", channel="http")
+    store._gate(CLI, "read", ["vault"])
+    for _ in range(2):
+        store._gate(hook, "read", ["vault"])
+    for _ in range(2):
+        with pytest.raises(AccessDenied):
+            store._gate(stranger, "read", ["vault"])
+
+    audit = _audit_rows(cache)
+    assert [(r["principal"], r["outcome"]) for r in audit] == [
+        ("system:hook", "granted"),
+        ("system:hook", "granted"),
+        ("iss/bob", "denied"),
+        ("iss/bob", "denied"),
+    ]
+    assert [r["outcome"] for r in _decisions(cache)] == ["granted", "granted", "denied", "denied"]
+    assert all("count" not in r for r in audit)
+
+
+def test_writes_are_rows(tmp_path: Path, cache: Path) -> None:
+    store = _store(tmp_path, cache, _config())
+    store._gate(CLI, "put", ["vault"])
+    assert [r["op"] for r in _audit_rows(cache)] == ["put"]
+    assert [r["right"] for r in _decisions(cache)] == ["compile"]
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        RequestContext.system("hook"),
+        RequestContext.system("hand-edit"),
+        RequestContext.system("serve"),
+        RequestContext(principal="system:cli", transport="mcp"),
+        RequestContext(principal="system:cli", transport="system", on_behalf_of="p"),
+        RequestContext(principal="system:cli", transport="system", request_id="r1"),
+        access.context.stdio("client"),
+    ],
+)
+def test_who_is_not_the_engine(caller: RequestContext) -> None:
+    assert not ledger_bounds.is_own_read(caller, "read")
+
+
+def test_who_is_the_engine() -> None:
+    for name in ("cli", "librarian", "scheduled"):
+        assert ledger_bounds.is_own_read(RequestContext.system(name), "read")
+        assert not ledger_bounds.is_own_read(RequestContext.system(name), "put")
+    with internal_listing() as caller:
+        assert ledger_bounds.is_own_read(caller, "list")
+
+
+def test_a_multi_user_install_writes_every_read(tmp_path: Path, cache: Path) -> None:
+    block = {
+        "version": 2,
+        "operator": "person:ada",
+        "stores": {"main": {"location": MAIN}},
+        "grants": [{"to": "owner", "rights": ["read"], "on": "main"}],
+    }
+    config = _config({"own_reads": "counts"}, access=block)
+    store = _store(tmp_path, cache, config)
+    for _ in range(3):
+        store._gate(CLI, "read", [MAIN])
+        store._ledger_settings()
+    assert store._ledger_settings()[1] is False
+    assert len(_decisions(cache)) == 3 and ledger_bounds.pending() == 0
+
+
+def test_rows_can_be_asked_for_on_a_single_user_install(tmp_path: Path, cache: Path) -> None:
+    store = _store(tmp_path, cache, _config({"own_reads": "rows"}))
+    for _ in range(3):
+        store._gate(CLI, "read", ["vault"])
+    assert len(_audit_rows(cache)) == 3 and len(_decisions(cache)) == 3
+
+
+def test_counting_a_read_opens_no_file_and_takes_no_ledger_lock(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _store(tmp_path, cache, _config())
+    store._gate(CLI, "read", ["vault"])  # the window's writability probe
+    touched: list[str] = []
+
+    def spy(name: str, real: Any) -> Any:
+        def call(*a: Any, **k: Any) -> Any:
+            touched.append(name)
+            return real(*a, **k)
+
+        return call
+
+    for name in ("_open_checked", "_append_bytes", "lock", "try_lock", "_write_atomic"):
+        monkeypatch.setattr(local, name, spy(name, getattr(local, name)))
+    monkeypatch.setattr(os, "fsync", spy("fsync", os.fsync))
+    for _ in range(50):
+        store._gate(CLI, "read", ["vault"])
+    assert touched == []
+    assert ledger_bounds.pending() == 102
+
+
+def test_an_unwritable_audit_ledger_still_fails_the_read(tmp_path: Path, cache: Path) -> None:
+    store = _store(tmp_path, cache, _config())
+    (cache / "access-audit.jsonl").mkdir(parents=True)
+    with pytest.raises(OSError):
+        store._gate(CLI, "read", ["vault"])
+
+
+def test_a_failed_flush_keeps_the_count_and_goes_back_to_rows(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = _store(tmp_path, cache, _config())
+    store._gate(CLI, "read", ["vault"])
+
+    def full(*a: Any, **k: Any) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(local, "_append_bytes", full)
+        with caplog.at_level(logging.WARNING):
+            assert ledger_bounds.flush() == 0
+    assert ledger_bounds.pending() == 2
+    store._gate(CLI, "read", ["vault"])  # written as a row again
+    assert [r.get("count") for r in _audit_rows(cache)] == [None]
+    ledger_bounds.flush()
+    assert [r.get("count") for r in _audit_rows(cache)] == [None, 1]
+
+
+def test_a_long_lived_process_flushes_on_a_budget_and_on_a_timer(
+    tmp_path: Path, cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ledger_bounds, "FLUSH_BUDGET", 10)
+    store = _store(tmp_path, cache, _config())
+    for _ in range(5):
+        store._gate(CLI, "read", ["vault"])
+    assert [r["count"] for r in _audit_rows(cache)] == [5]
+
+    monkeypatch.setattr(ledger_bounds, "FLUSH_SECONDS", 0.05)
+    store._gate(CLI, "read", ["vault"])  # no further call: the timer writes it
+    deadline = time.monotonic() + 10
+    while len(_audit_rows(cache)) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert [r["count"] for r in _audit_rows(cache)] == [5, 1]
+
+
+def test_flush_does_nothing_while_this_thread_holds_a_ledger_lock(cache: Path) -> None:
+    wrote: list[int] = []
+    ledger_bounds.count(("x",), lambda n, since: wrote.append(n))
+    with ledger_bounds.busy():
+        assert ledger_bounds.flush() == 0
+    assert ledger_bounds.flush() == 1 and wrote == [1]
+
+
+def test_the_run_report_writes_the_counts(tmp_path: Path, cache: Path) -> None:
+    store = _store(tmp_path, cache, _config())
+    store._gate(LIBRARIAN, "read", ["vault"])
+    access.run_log_report(cache_dir=cache)
+    assert [(r["principal"], r["count"]) for r in _audit_rows(cache)] == [
+        ("system:librarian", 1)
+    ]
+
+
+_CHILD = """
+import os, signal, sys, time
+from athenaeum.request_context import RequestContext
+from tests.test_access_ledger_bounds_4171 import _config, _store
+from pathlib import Path
+
+tmp, cache, how = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+store = _store(tmp, cache, _config())
+if how == "interrupt":
+    def handler(signum, frame):
+        sys.exit(124)
+    signal.signal(signal.SIGTERM, handler)
+for _ in range(4):
+    store._gate(RequestContext.system("cli"), "read", ["vault"])
+if how == "interrupt":
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(5)
+"""
+
+
+@pytest.mark.parametrize(("how", "code"), [("exit", 0), ("interrupt", 124)])
+def test_counts_are_written_at_exit_and_after_an_interrupt(
+    tmp_path: Path, cache: Path, how: str, code: int
+) -> None:
+    repo = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(repo / "src"), str(repo)])}
+    done = subprocess.run(
+        [sys.executable, "-c", _CHILD, str(tmp_path), str(cache), how],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == code, done.stderr
+    assert [r["count"] for r in _audit_rows(cache)] == [4]
+    assert [r["reason_ref"].split("/since:")[0] for r in _decisions(cache)] == [
+        "own-reads/op:read/count:4"
+    ]
+
+
+# -- allow and deny are the same with counting on and off ----------------------
+
+
+def _break(cache: Path, state: str) -> None:
+    for _ in range(3):
+        _row(cache)
+    path = cache / "access-decisions" / "main.jsonl"
+    head = cache / "access-decisions" / "main.head.json"
+    if state == "unsealed":
+        value = json.loads(head.read_text())
+        first = json.loads(path.read_text().splitlines()[0])
+        value.update(seq=1, hash=audit_mod._hash(first))
+        head.write_text(json.dumps(value))
+    elif state == "broken":
+        path.write_text(path.read_text().replace("person:alice", "person:mallory", 1) + "junk\n")
+    elif state == "unwritable":
+        path.unlink()
+        path.mkdir()
+
+
+@pytest.mark.parametrize("multi", [False, True])
+@pytest.mark.parametrize("state", ["sealed", "unsealed", "broken", "unwritable"])
+def test_counting_changes_no_decision(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, state: str, multi: bool
+) -> None:
+    block = {
+        "version": 2,
+        "operator": "person:ada",
+        "stores": {"main": {"location": MAIN}, "v": {"location": "vault"}},
+        "grants": [{"to": "owner", "rights": ["read", "compile"], "on": "v"}],
+    }
+    answers = []
+    for own_reads in ("rows", "counts"):
+        cache = tmp_path_factory.mktemp("decide")
+        _break(cache, state)
+        config = _config({"own_reads": own_reads}, **({"access": block} if multi else {}))
+        gate = _gate(tmp_path, cache, config)
+        callers = [CLI, LIBRARIAN, RequestContext.system("hook"), RequestContext.system("serve")]
+        answers.append(
+            [
+                (d.allowed, d.reason)
+                for caller in callers
+                for op in ("read", "list", "put")
+                for location in (MAIN, "vault")
+                for d in [gate.check(caller, op, location)]
+            ]
+        )
+        ledger_bounds._reset()
+    assert answers[0] == answers[1]
+
+
+# -- segments ---------------------------------------------------------------
+
+
+def test_rotation_keeps_verify_reseal_and_export_head_working(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 16, ROTATE)
+    assert len(_closed(cache)) >= 3
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and (result.rows, result.start_seq) == (16, 0)
+    assert export_head(cache_dir=cache) == result.head
+    assert reseal_chain(cache_dir=cache).rows == 0
+    assert [r["seq"] for r in _decisions(cache)] == list(range(1, 17))
+
+
+def test_rotation_never_splits_an_unsealed_stretch(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 3, ledger_bounds.Bounds(max_bytes=10**9, max_age_days=0))
+    closed = len(_closed(cache))
+
+    def boom(self: Any, *a: Any, **k: Any) -> str:
+        raise OSError("crash")
+
+    with monkeypatch.context() as m:
+        m.setattr(local.State, "put", boom)
+        for _ in range(2):
+            with pytest.raises(access.AuditUnwritable):
+                _row(cache, ROTATE, stands_unsealed=True)
+    for _ in range(8):
+        with pytest.raises(access.AuditUnsealed):
+            _row(cache, ROTATE, stands_unsealed=True)
+    assert len(_closed(cache)) == closed
+    found = verify_chain(cache_dir=cache)
+    assert found.ok and found.unsealed == 10
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    _row(cache, ROTATE)
+    assert len(_closed(cache)) == closed + 1 and verify_chain(cache_dir=cache).ok
+
+
+def test_right_after_a_rotation_the_active_file_is_empty_and_the_log_works(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch, 1)  # every append closes the file before it
+    _segmented(cache, 3, ROTATE)
+    (cache / "access-decisions" / "main.jsonl").unlink()  # an append that never landed
+    path = cache / "access-decisions" / "main.head.json"
+    last = _decisions(cache)[-1]
+    path.write_text(json.dumps({"seq": 2, "hash": audit_mod._hash(last)}))
+    assert ledger_bounds.Segments(cache, "main").active().size() == 0
+    assert verify_chain(cache_dir=cache).rows == 2
+    assert _row(cache)["seq"] == 3
+    assert access.log_status(cache_dir=cache, use_cursor=False).state == "sealed"
+
+
+@pytest.mark.parametrize("which", [1, -1])
+def test_a_deleted_segment_fails_verify(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, which: int
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 16, ROTATE)
+    assert len(_closed(cache)) >= 3
+    entry = _closed(cache)[which]
+    ledger_bounds.Segments(cache, "main").segment(entry["name"]).path.unlink()
+    assert not verify_chain(cache_dir=cache).ok
+    assert main(["access", "log", "verify", "--cache-dir", str(cache)]) == 1
+
+
+def test_an_edited_row_in_a_closed_segment_fails_verify(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 16, ROTATE)
+    assert len(_closed(cache)) >= 3
+    entry = _closed(cache)[0]
+    path = ledger_bounds.Segments(cache, "main").segment(entry["name"]).path
+    path.write_text(path.read_text().replace("person:alice", "person:malry", 1))
+    assert not verify_chain(cache_dir=cache).ok
+
+
+def test_deleting_the_oldest_segment_and_editing_the_manifest_fails_verify(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 16, ROTATE)
+    assert len(_closed(cache)) >= 3
+    log = ledger_bounds.Segments(cache, "main")
+    manifest = log.manifest()
+    gone = manifest["segments"].pop(0)
+    manifest["start"] = [gone["last_seq"], gone["last_hash"]]
+    log.save(manifest)
+    log.segment(gone["name"]).path.unlink()
+    result = verify_chain(cache_dir=cache)
+    assert not result.ok and "no row records removing" in result.problem
+
+
+@pytest.mark.parametrize("mode", ["archive", "drop"])
+def test_at_the_bound_the_oldest_segment_leaves_and_verify_reports_the_beginning(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    _rotating(monkeypatch)
+    bounds = ledger_bounds.Bounds(max_bytes=5000, max_age_days=0, at_limit=mode)
+    _segmented(cache, 30, bounds)
+    log = ledger_bounds.Segments(cache, "main")
+    assert log.live_bytes() <= 5000 + 2000
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and result.start_seq > 0
+    assert main(["access", "log", "verify", "--cache-dir", str(cache), "--archived"]) == 0
+    out = capsys.readouterr().out
+    assert f"retained chain begins at seq {result.start_seq + 1}" in out
+    packed = sorted((cache / "access-decision-archive").glob("*.gz"))
+    archived = verify_archives(cache_dir=cache)
+    assert archived.ok
+    if mode == "drop":
+        assert not packed and archived.dropped and not archived.segments
+    else:
+        assert packed and archived.segments == len(packed)
+        assert archived.rows == result.start_seq
+        with gzip.open(packed[0], "rt") as fh:
+            assert json.loads(fh.readline())["seq"] == 1
+
+
+def test_an_altered_or_missing_archive_fails_its_own_check(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 30, ledger_bounds.Bounds(max_bytes=5000, max_age_days=0))
+    packed = sorted((cache / "access-decision-archive").glob("*.gz"))[0]
+    original = packed.read_bytes()
+    text = gzip.decompress(original)
+    packed.write_bytes(gzip.compress(text.replace(b"person:alice", b"person:malry", 1)))
+    assert not verify_archives(cache_dir=cache).ok
+    lines = text.splitlines(keepends=True)
+    packed.write_bytes(gzip.compress(b"".join(lines[:-1])))
+    assert not verify_archives(cache_dir=cache).ok
+    packed.unlink()
+    assert "is not there" in verify_archives(cache_dir=cache).problem
+    assert verify_chain(cache_dir=cache).ok  # the live chain is judged on its own
+
+
+@pytest.mark.parametrize("step", ["compress_to", "append_line", "put", "remove"])
+def test_an_archive_interrupted_at_any_step_leaves_a_log_that_verifies(
+    cache: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    _rotating(monkeypatch)
+    _segmented(cache, 12, ROTATE)
+    bounds = ledger_bounds.Bounds(max_bytes=2000, max_age_days=0)
+    owner = local.State if step == "put" else local.Ledger
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise OSError("crash")
+
+    with monkeypatch.context() as m:
+        m.setattr(owner, step, boom)
+        with pytest.raises(OSError):
+            access.archive_due(cache_dir=cache, bounds=bounds)
+    assert verify_chain(cache_dir=cache).ok
+    access.archive_due(cache_dir=cache, bounds=bounds)
+    _row(cache)
+    assert verify_chain(cache_dir=cache).ok and verify_archives(cache_dir=cache).ok
+
+
+def test_a_failing_rotation_or_archive_changes_no_append(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rotating(monkeypatch, 1)
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise OSError("crash")
+
+    monkeypatch.setattr(local.Ledger, "move_to", boom)
+    for _ in range(3):
+        _row(cache, SMALL)
+    assert verify_chain(cache_dir=cache).rows == 3
+
+
+def test_a_segment_past_its_age_is_archived(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bounds = ledger_bounds.Bounds(max_bytes=10**9, max_age_days=8)
+    _segmented(cache, 2, bounds)
+    assert not _closed(cache)
+    real = ledger_bounds._now
+    monkeypatch.setattr(ledger_bounds, "_now", lambda: real() + timedelta(days=3))
+    _row(cache, bounds)  # the first row is older than a quarter of the age: close
+    assert len(_closed(cache)) == 1
+    monkeypatch.setattr(ledger_bounds, "_now", lambda: real() + timedelta(days=20))
+    ledger_bounds._CHECKED.clear()
+    _row(cache, bounds)
+    assert verify_chain(cache_dir=cache).start_seq >= 3
+    assert verify_archives(cache_dir=cache).ok
+
+
+def test_the_audit_ledger_is_bounded_too(cache: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _rotating(monkeypatch, 300)
+    bounds = ledger_bounds.Bounds(max_bytes=1000, max_age_days=0)
+    for n in range(40):
+        ledger_bounds.append_audit(
+            {"at": "2026-01-01T00:00:00+00:00", "n": n}, cache_dir=cache, bounds=bounds
+        )
+    log = ledger_bounds.Segments(cache)
+    assert log.live_bytes() <= 1000 + 400
+    packed = sorted((cache / "access-audit-archive").glob("*.gz"))
+    archived = [
+        json.loads(line)["n"]
+        for path in packed
+        for line in gzip.decompress(path.read_bytes()).splitlines()
+    ]
+    assert archived + [r["n"] for r in _audit_rows(cache)] == list(range(40))
+
+
+def test_an_existing_unsegmented_ledger_becomes_the_first_segment_unchanged(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for _ in range(5):
+        _row(cache)  # no bounds: exactly what the previous writer left
+    active = cache / "access-decisions" / "main.jsonl"
+    assert not (cache / "access-decisions" / "main.manifest.json").exists()
+    before = active.read_bytes()
+    assert verify_chain(cache_dir=cache).rows == 5
+    _rotating(monkeypatch)
+    _row(cache, ROTATE)
+    entry = _closed(cache)[0]
+    segment = ledger_bounds.Segments(cache, "main").segment(entry["name"]).path
+    assert segment.read_bytes().startswith(before)
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and (result.rows, result.start_seq) == (6, 0)
+
+
+def test_doctor_reports_each_ledgers_size_and_bound(tmp_path: Path, cache: Path) -> None:
+    store = _store(tmp_path, cache, _config({"own_reads": "rows"}))
+    store._gate(CLI, "read", ["vault"])
+    result = doctor.check_access_ledgers(cache, _config())
+    live = (cache / "access-decisions" / "main.jsonl").stat().st_size
+    assert result.status == "ok"
+    assert f"decision log {live} bytes live" in result.detail
+    assert "audit ledger" in result.detail and "268435456 bytes and 90 days" in result.detail
+    assert "archives the oldest segment" in result.detail
+    over = doctor.check_access_ledgers(cache, _config({"max_bytes": 1}))
+    assert over.status == "warn"
+
+
+def test_bound_settings() -> None:
+    read = ledger_bounds.Bounds.from_config
+    assert read(None) == ledger_bounds.Bounds()
+    assert read(
+        {"access_ledgers": {"max_bytes": 0, "max_age_days": "x", "at_limit": "drop"}}
+    ) == ledger_bounds.Bounds(max_bytes=0, max_age_days=90, at_limit="drop")

@@ -56,6 +56,14 @@ chain; :func:`verify_chain` makes the same comparison. The record lives beside t
 log, so an attacker who can rewrite both is only caught by an external anchor
 (:func:`export_head`, ``verify --expect-head``).
 
+**Segments** (athenaeum#4171). A chain is its active file, at
+``access-decisions/<chain>.jsonl``, plus closed segments listed in a manifest
+(:mod:`athenaeum.storage.ledger_bounds`). An append given ``bounds`` closes the
+active file once it is full or old, only while the chain is sealed, so an unsealed
+stretch always sits in the active file. A segment past a bound is archived
+(compressed) or dropped, and a row in the chain records the seq and hash it ended
+at: :func:`verify_chain` accepts a chain that begins after seq 1 only with that row.
+
 **Unsealed rows** (athenaeum#4160). One row past the record (a crash between the line
 and the record) is healed by the next append. Two or more, all chaining from the
 record's hash, make the log *unsealed*: it keeps accepting rows, each chained to the
@@ -72,8 +80,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -81,7 +91,13 @@ from typing import Any
 
 from athenaeum.access.vocab import Authorship, Channel, PrincipalKind, Reason, Right
 from athenaeum.clock import now_iso
-from athenaeum.storage import local
+from athenaeum.storage import (
+    Bounds,
+    Segments,
+    flush_counts,
+    holding_ledger_lock,
+    local,
+)
 
 __all__ = [
     "AuditRefused",
@@ -100,14 +116,18 @@ __all__ = [
     "Reseal",
     "UNSEALED_CAUTION",
     "append_decision",
+    "archive_due",
     "export_head",
     "log_decision",
     "log_status",
     "reseal_chain",
     "run_log_report",
     "should_log",
+    "verify_archives",
     "verify_chain",
 ]
+
+_LOGGER = logging.getLogger(__name__)
 
 #: The chain used when none is named.
 DEFAULT_CHAIN = "main"
@@ -325,13 +345,14 @@ def _tail_problem(
 
 def _tail(chain: str, cache_dir: Path | str | None) -> tuple[tuple[int, str], str | None]:
     """The newest row's ``(seq, hash)`` and its ``prev`` (``None`` when empty)."""
-    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
-    for row in led.iter_reversed():
+    log = Segments(cache_dir, chain)
+    for row in log.iter_reversed():
         seq = row.get("seq")
         if isinstance(seq, int):
             prev = row.get("prev")
             return (seq, _hash(row)), prev if isinstance(prev, str) else None
-    return (0, GENESIS), None
+    seq, digest = log.manifest()["start"]
+    return (seq, digest), None
 
 
 #: ``(seq, hash, byte offset)`` of the newest row an unsealed append checked.
@@ -378,7 +399,7 @@ def _strict_row(line: bytes) -> dict[str, Any] | None:
 
 
 def _walk_back(
-    led: local.Ledger, anchor: tuple[int, str], seen: dict[str, Any] | None = None
+    led: Segments, anchor: tuple[int, str], seen: dict[str, Any] | None = None
 ) -> tuple[int, str] | None:
     """The tail ``(seq, hash)`` when every row after *anchor* chains from it, else ``None``.
 
@@ -534,7 +555,7 @@ def _check_tail(
     for cursor in sorted(filter(None, found), reverse=True) if use_cursor else ():
         if tail is None and cursor[0] <= actual[0]:
             tail = _walk_forward(led, cursor)
-    tail = tail or _walk_back(led, record)
+    tail = tail or _walk_back(Segments(cache_dir, chain), record)
     if tail is None:
         _CURSORS.pop(key, None)
         _UNCHAINED[key] = end
@@ -575,8 +596,12 @@ def append_decision(
     chain: str = DEFAULT_CHAIN,
     cache_dir: Path | str | None = None,
     stands_unsealed: bool = False,
+    bounds: Bounds | None = None,
 ) -> dict[str, Any]:
     """Append one decision row to *chain* and return it. Always writes.
+
+    With *bounds* the chain is also rotated and archived (athenaeum#4171); neither
+    can fail the append or change the row.
 
     Raises :class:`AuditRefused` (an :class:`AuditUnwritable` and a
     :class:`ValueError`) for a field that is not a vocabulary member or an
@@ -621,8 +646,9 @@ def append_decision(
         "channel": _member("channel", Channel, channel, required=False),
         "reason_ref": _identifier("reason_ref", reason_ref),
     }
+    rotated = False
     try:
-        with local.lock("access_decision_lock", cache_dir=cache_dir):
+        with holding_ledger_lock(), local.lock("access_decision_lock", cache_dir=cache_dir):
             (seq, prev), record, problem = _check_tail(chain, cache_dir)
             if problem is not None:
                 if problem == _NO_CHAIN and record is not None:
@@ -632,6 +658,10 @@ def append_decision(
                         _put_sidecar(chain, cache_dir, _broken_value(record, prev, size))
                 raise AuditUnwritable(f"the access decision log is unwritable: {problem}")
             unsealed = _unsealed_rows((seq, prev), record) >= 2
+            # athenaeum#4171: a full or old file is closed only while sealed, and
+            # before the new row, so a segment's age is its last row's.
+            if bounds is not None and record == (seq, prev):
+                rotated = _rotate_if_due(chain, cache_dir, bounds, record)
             if unsealed and not stands_unsealed and outcome == "granted":
                 body.update(outcome="denied", reason=Reason.AUDIT_UNWRITABLE.value, grant=None)
             row = {"seq": seq + 1, "prev": prev, **body}
@@ -662,7 +692,168 @@ def append_decision(
         raise AuditUnwritable(
             f"the access decision log is unwritable: {type(exc).__name__}"
         ) from exc
+    if bounds is not None:
+        _archive_after_append(chain, cache_dir, bounds, rotated)
     return row
+
+
+# -- bounds (athenaeum#4171) -------------------------------------------------
+
+_ARCHIVE_RESOURCE = "access-log:archive"
+
+
+def _witness(seq: int, digest: str) -> str:
+    """What the row recording a removed segment says about where it ended."""
+    return f"through:{seq}/hash:{digest}"
+
+
+def _rotate_if_due(
+    chain: str,
+    cache_dir: Path | str | None,
+    bounds: Bounds,
+    tail: tuple[int, str],
+) -> bool:
+    """Close the active file when it is due. Call under the lock, with *tail* sealed."""
+    try:
+        log = Segments(cache_dir, chain)
+        if not log.due_rotation(bounds, "ts"):
+            return False
+        first = _strict_row(next(iter(log.active().iter_lines_from(0)), b""))
+        newest = next(log.active().iter_reversed(), None)
+        if first is None or newest is None:
+            return False
+        log.rotate(
+            {
+                "name": log.name(first["seq"]),
+                "first_seq": first["seq"],
+                "start_hash": first["prev"],
+                "last_seq": tail[0],
+                "last_hash": tail[1],
+                "newest": newest["ts"],
+            }
+        )
+        _CURSORS.pop((str(cache_dir), chain), None)
+        _UNCHAINED.pop((str(cache_dir), chain), None)
+        local.state("access_decision_cursor", cache_dir=cache_dir, key=chain).delete()
+    except Exception as exc:  # noqa: BLE001 - the row is sealed; rotation waits
+        _LOGGER.warning("access decision log not rotated: %s", type(exc).__name__)
+        return False
+    return True
+
+
+def _maintenance_row(tail: tuple[int, str], **fields: Any) -> dict[str, Any]:
+    """A row recording maintenance, not a decision: the decision fields are null."""
+    row: dict[str, Any] = dict.fromkeys(FIELDS)
+    row.update(seq=tail[0] + 1, prev=tail[1], ts=now_iso(), channel=Channel.CLI.value)
+    row.update(fields)
+    return row
+
+
+def archive_due(
+    chain: str = DEFAULT_CHAIN,
+    *,
+    cache_dir: Path | str | None = None,
+    bounds: Bounds,
+) -> None:
+    """Archive (or drop) every segment of *chain* that a bound has reached.
+
+    Compression runs outside the append lock. For each segment a row recording where
+    it ended is appended and sealed first, and the file is removed only after that.
+    An unsealed or broken chain is left as it is.
+    """
+    _check_chain(chain)
+    log = Segments(cache_dir, chain)
+    lock = local.try_lock("access_ledger_archive_lock", cache_dir=cache_dir)
+    with holding_ledger_lock(), lock as mine:
+        while mine and (entry := log.due_archive(bounds)) is not None:
+            if bounds.at_limit != "drop":
+                log.compress(entry)
+            with local.lock("access_decision_lock", cache_dir=cache_dir):
+                tail, record, problem = _check_tail(chain, cache_dir)
+                if problem is not None or tail != record:
+                    return
+                row = _maintenance_row(
+                    tail,
+                    resource=_ARCHIVE_RESOURCE,
+                    reason_ref=_witness(entry["last_seq"], entry["last_hash"]),
+                )
+                log.active().append_line(_canonical(row) + "\n")
+                _save_head(chain, cache_dir, row)
+                log.retire(entry, bounds.at_limit)
+
+
+def _archive_after_append(
+    chain: str, cache_dir: Path | str | None, bounds: Bounds, rotated: bool
+) -> None:
+    try:
+        log = Segments(cache_dir, chain)
+        if log.check_due(rotated=rotated, clock=time.monotonic()):
+            archive_due(chain, cache_dir=cache_dir, bounds=bounds)
+    except Exception as exc:  # noqa: BLE001 - the decision stands whatever this does
+        _LOGGER.warning("access decision log not archived: %s", type(exc).__name__)
+
+
+@dataclass(frozen=True)
+class ArchiveVerification:
+    """The result of :func:`verify_archives`: how many archived segments and rows
+    hold, or the first ``problem``."""
+
+    chain: str
+    ok: bool
+    segments: int = 0
+    rows: int = 0
+    dropped: int = 0
+    problem: str | None = None
+
+
+def verify_archives(
+    chain: str = DEFAULT_CHAIN, *, cache_dir: Path | str | None = None
+) -> ArchiveVerification:
+    """Check every archived segment of *chain* against what was recorded for it.
+
+    Each must walk from the anchor before it to the seq and hash saved when it was
+    archived, each must follow the one before (from genesis), and the last must end
+    where the live chain begins. A dropped segment has no file; its anchors are
+    still checked. The live chain is :func:`verify_chain`'s.
+    """
+    _check_chain(chain)
+    log = Segments(cache_dir, chain)
+    segments = rows = dropped = 0
+
+    def result(ok: bool, why: str | None = None) -> ArchiveVerification:
+        return ArchiveVerification(chain, ok, segments, rows, dropped, why)
+
+    try:
+        with local.lock("access_decision_lock", cache_dir=cache_dir):
+            manifest = log.manifest()
+        seq, digest = 0, GENESIS
+        for entry in manifest["archives"]:
+            name = entry["name"]
+            if (entry["first_seq"], entry["start_hash"]) != (seq + 1, digest):
+                return result(False, f"archive {name} does not follow the one before it")
+            if entry.get("mode") == "drop":
+                seq, digest = entry["last_seq"], entry["last_hash"]
+                dropped += 1
+                continue
+            packed = log.archive(name)
+            if not packed.present():
+                return result(False, f"archive {name} is not there")
+            for line in packed.iter_gzip_lines():
+                row = _strict_row(line)
+                if row is None or (row["seq"], row["prev"]) != (seq + 1, digest):
+                    return result(False, f"archive {name} breaks at seq {seq + 1}")
+                seq, digest = row["seq"], _hash(row)
+                rows += 1
+            if (seq, digest) != (entry["last_seq"], entry["last_hash"]):
+                return result(
+                    False, f"archive {name} does not end where it did when it was archived"
+                )
+            segments += 1
+        if [seq, digest] != manifest["start"]:
+            return result(False, "the archives do not reach the start of the live chain")
+    except Exception as exc:  # noqa: BLE001 - a verification reports, it never crashes
+        return result(False, f"the archive cannot be read: {type(exc).__name__}")
+    return result(True)
 
 
 def log_decision(
@@ -710,6 +901,10 @@ class ChainVerification:
     sealed: int = 0
     unsealed: int = 0
     sealed_head: str = GENESIS
+    #: ``seq`` and hash of the row before the oldest retained one: ``0`` and
+    #: genesis until a segment has been archived or dropped.
+    start_seq: int = 0
+    start_hash: str = GENESIS
 
 
 def verify_chain(
@@ -730,23 +925,50 @@ def verify_chain(
     more rows are unsealed.
     """
     _check_chain(chain)
-    led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
-    # Read the log and its head record under the append lock, so a concurrent
-    # append (row, then record) is never seen half done as a removed tail.
-    with local.lock("access_decision_lock", cache_dir=cache_dir):
-        text = led.read_all()
-        record = _record(chain, cache_dir)
+    log = Segments(cache_dir, chain)
+    # The rows and the head record are read under the append lock, so a concurrent
+    # append or rotation is never seen half done.
+    with holding_ledger_lock(), local.lock("access_decision_lock", cache_dir=cache_dir):
+        try:
+            start_seq, start_hash = log.manifest()["start"]
+        except (OSError, ValueError):
+            return ChainVerification(
+                chain, False, 0, GENESIS, 1, "the segment manifest cannot be read"
+            )
+        return _walk_chain(chain, cache_dir, log, (start_seq, start_hash), expect_head)
+
+
+def _walk_chain(
+    chain: str,
+    cache_dir: Path | str | None,
+    log: Segments,
+    start: tuple[int, str],
+    expect_head: str | None,
+) -> ChainVerification:
+    """:func:`verify_chain` from the *start* anchor. Call under the append lock."""
+    record = _record(chain, cache_dir)
     sealed = max(record[0], 0) if record is not None else 0
-    prev = GENESIS
-    count = 0
-    at_record = GENESIS
+    start_seq, prev = start
+    last = start_seq
+    at_record = start[1] if record is not None and record[0] == start_seq else GENESIS
+    witnessed = start_seq == 0
 
     def result(
         ok: bool, seq: int | None = None, why: str | None = None
     ) -> ChainVerification:
-        unsealed = max(count - sealed, 0) if record is not None else 0
+        unsealed = max(last - sealed, 0) if record is not None else 0
         return ChainVerification(
-            chain, ok, count, prev, seq, why, sealed, unsealed, at_record
+            chain,
+            ok,
+            last - start_seq,
+            prev,
+            seq,
+            why,
+            sealed,
+            unsealed,
+            at_record,
+            start_seq,
+            start[1],
         )
 
     def bad(seq: int, why: str) -> ChainVerification:
@@ -754,18 +976,17 @@ def verify_chain(
             why = f"{why} (after seq {sealed}, the last sealed row)"
         return result(False, seq, why)
 
-    for line in text.split("\n"):
-        if not line:
+    for raw in log.iter_lines():
+        if not raw:
             continue
-        expected = count + 1
+        line = raw.decode("utf-8", errors="replace")
+        expected = last + 1
         try:
             row = json.loads(line)
         except ValueError:
-            return bad(expected, "line is not JSON")
-        if not isinstance(row, dict):
-            return bad(expected, "line is not a row")
-        if tuple(sorted(row)) != tuple(sorted(FIELDS)):
-            return bad(expected, "row fields are not the decision-log fields")
+            return bad(expected, "not a JSON line")
+        if not isinstance(row, dict) or set(row) != set(FIELDS):
+            return bad(expected, "row does not have the decision-log fields")
         if row["seq"] != expected:
             return bad(expected, f"expected seq {expected}, found {row['seq']!r}")
         if row["prev"] != prev:
@@ -773,16 +994,18 @@ def verify_chain(
         if line != _canonical(row):
             return bad(expected, "row is not in canonical form")
         prev = _hash(row)
-        count += 1
-        if record is not None and count == record[0]:
+        last = expected
+        if record is not None and last == record[0]:
             at_record = prev
+        if not witnessed and row["resource"] == _ARCHIVE_RESOURCE and row["outcome"] is None:
+            witnessed = row["reason_ref"] == _witness(*start)
     if record is None:
-        if count:
-            return result(False, count, "the head record is missing")
-    elif count < record[0]:
+        if last:
+            return result(False, last, "the head record is missing")
+    elif last < record[0]:
         return result(
             False,
-            count + 1,
+            last + 1,
             "the log is shorter than its head record: the tail was removed",
         )
     elif at_record != record[1]:
@@ -791,9 +1014,15 @@ def verify_chain(
             max(sealed, 1),
             "the row the head record names does not match it: the log was changed",
         )
-    anchored = at_record if record is not None and count - sealed >= 2 else prev
+    if not witnessed:
+        return result(
+            False,
+            start_seq + 1,
+            f"the log begins at seq {start_seq + 1} and no row records removing what came before",
+        )
+    anchored = at_record if record is not None and last - sealed >= 2 else prev
     if expect_head is not None and expect_head != anchored:
-        return result(False, count + 1, "head does not match the expected head")
+        return result(False, last + 1, "head does not match the expected head")
     return result(True)
 
 
@@ -826,13 +1055,13 @@ def log_status(
     """
     _check_chain(chain)
     try:
-        led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
+        led = Segments(cache_dir, chain)
         if (
             next(led.iter_lines_reversed(), None) is None
             and _record(chain, cache_dir) is None
         ):
             return LogStatus("sealed")
-        with local.lock("access_decision_lock", cache_dir=cache_dir):
+        with holding_ledger_lock(), local.lock("access_decision_lock", cache_dir=cache_dir):
             tail, record, problem = _check_tail(chain, cache_dir, use_cursor=use_cursor)
     except Exception as exc:  # noqa: BLE001 - a status reports, it never crashes
         return LogStatus("broken", problem=f"it cannot be read: {type(exc).__name__}")
@@ -846,8 +1075,10 @@ def log_status(
 def run_log_report(*, cache_dir: Path | str | None = None) -> dict[str, object] | None:
     """What a run summary says about the log, or ``None`` when there is nothing to say.
 
-    The two counts are those since the previous report in this process.
+    The two counts are those since the previous report in this process. Counted
+    reads not yet written are written first (athenaeum#4171).
     """
+    flush_counts()
     with _TALLY_LOCK:
         counted = {key: _TALLY[key] - _REPORTED[key] for key in _TALLY}
         _REPORTED.update(_TALLY)
@@ -914,13 +1145,13 @@ def reseal_chain(
     if status.state == "sealed" and status.unsealed == 0:
         return Reseal(chain, True)
     try:
-        with local.lock("access_decision_lock", cache_dir=cache_dir):
+        with holding_ledger_lock(), local.lock("access_decision_lock", cache_dir=cache_dir):
             led = local.ledger("access_decision_log", cache_dir=cache_dir, key=chain)
             record = _record(chain, cache_dir)
             if record is None or record[0] < 0:
                 return Reseal(chain, False, problem="the head record is missing or unreadable")
             seen: dict[str, Any] = {}
-            tail = _walk_back(led, record, seen)
+            tail = _walk_back(Segments(cache_dir, chain), record, seen)
             if tail is None:
                 actual, _ = _tail(chain, cache_dir)
                 why = (
@@ -945,15 +1176,8 @@ def reseal_chain(
             note = f"reseal/rows:{rows}/seq:{found.first_seq}-{found.last_seq}"
             if found.supersedes is not None:
                 note += f"/supersedes:{found.supersedes}"
-            marker: dict[str, Any] = dict.fromkeys(FIELDS)
-            marker.update(
-                seq=tail[0] + 1,
-                prev=tail[1],
-                ts=now_iso(),
-                principal=who,
-                resource=_RESEAL_RESOURCE,
-                channel=Channel.CLI.value,
-                reason_ref=note,
+            marker = _maintenance_row(
+                tail, principal=who, resource=_RESEAL_RESOURCE, reason_ref=note
             )
             led.append_line(_canonical(marker) + "\n")
             _save_head(chain, cache_dir, marker)

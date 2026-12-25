@@ -111,12 +111,14 @@ if TYPE_CHECKING:
         LogStatus,
         Reseal,
         append_decision,
+        archive_due,
         export_head,
         log_decision,
         log_status,
         reseal_chain,
         run_log_report,
         should_log,
+        verify_archives,
         verify_chain,
     )
     from athenaeum.access.authorization import AccessAuthorizer, authorizer, authorizing
@@ -238,10 +240,12 @@ __all__ = [
     "reseal_chain",
     "run_log_report",
     "append_decision",
+    "archive_due",
     "export_head",
     "log_decision",
     "should_log",
     "verify_chain",
+    "verify_archives",
     "compile_policy",
     "load_policy",
     "acts",
@@ -302,10 +306,12 @@ _AUDIT_NAMES = frozenset(
         "ChainBroken",
         "ChainVerification",
         "append_decision",
+        "archive_due",
         "export_head",
         "log_decision",
         "should_log",
         "verify_chain",
+        "verify_archives",
     }
 )
 

@@ -2153,6 +2153,38 @@ def check_access_log(cache_dir: Path) -> CheckResult:
     )
 
 
+def check_access_ledgers(cache_dir: Path, config: dict[str, Any] | None) -> CheckResult:
+    """Each access ledger's live and archived size, and the bound in force (athenaeum#4171).
+
+    WARN when a ledger is over its size bound: segments leave it only while the
+    decision log is sealed and as rows are appended.
+    """
+    from athenaeum.config import resolve_access_own_reads
+    from athenaeum.storage import Bounds, Segments
+
+    bounds = Bounds.from_config(config)
+    parts = []
+    over = False
+    for label, chain in (("decision log", "main"), ("audit ledger", None)):
+        log = Segments(cache_dir, chain)
+        try:
+            live, archived = log.live_bytes(), log.archived_bytes()
+        except (OSError, ValueError) as exc:
+            return CheckResult(
+                "access_ledgers", "warn", f"the access {label} cannot be sized: {exc}"
+            )
+        over = over or bool(bounds.max_bytes and live > bounds.max_bytes)
+        parts.append(f"{label} {live} bytes live, {archived} archived")
+    size = f"{bounds.max_bytes} bytes" if bounds.max_bytes else "no size bound"
+    age = f"{bounds.max_age_days:g} days" if bounds.max_age_days else "no age bound"
+    own = resolve_access_own_reads(config)
+    detail = (
+        f"{'; '.join(parts)}. Each ledger keeps {size} and {age}, then "
+        f"{bounds.at_limit}s the oldest segment; own reads recorded as {own}"
+    )
+    return CheckResult("access_ledgers", "warn" if over else "ok", detail)
+
+
 def run_checks(
     store: StorageFacade,
     *,
@@ -2214,6 +2246,7 @@ def run_checks(
         check_deferred_journals(store),
         check_storage_layout(store, resolved_cache_dir),
         check_access_log(resolved_cache_dir),
+        check_access_ledgers(resolved_cache_dir, config),
     ]
 
 

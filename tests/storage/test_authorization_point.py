@@ -157,7 +157,8 @@ def test_the_default_stamper_is_a_no_op_and_an_injected_one_is_called(tmp_path: 
 def test_audit_is_written_before_a_sensitive_read_and_its_failure_fails_the_read(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    store = facade(tmp_path, VAULT_CONFIG)
+    # athenaeum#4171: this asserts a row per read, so ask for rows, not per-run counts.
+    store = facade(tmp_path, {**VAULT_CONFIG, "access_ledgers": {"own_reads": "rows"}})
     store.pages.put("s.md", b"secret", page_type="secret")
     events: list[str] = []
     owner = acting_as(Caller.system("cli"))

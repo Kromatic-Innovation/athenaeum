@@ -127,6 +127,8 @@ def test_models_store_reads_are_gated_and_audited(tmp_path: Path) -> None:
 
     authz = Recording()
     config = {
+        # athenaeum#4171: this asserts a row per read, so ask for rows, not per-run counts.
+        "access_ledgers": {"own_reads": "rows"},
         "storage": {
             "history": "none",
             "adapters": {

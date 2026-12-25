@@ -41,6 +41,11 @@ or one outside the corpus). Any other read is logged when the store's
 ``audit_reads`` says so; it defaults to true under an ``access:`` block and to
 false for a single-user install, whose ordinary reads stay unlogged.
 
+On a single-user install the engine's own granted reads that would be logged are
+counted and written as one summary row per location and operation
+(:mod:`athenaeum.storage.ledger_bounds`, athenaeum#4171). Every other decision is
+a row of its own, as before.
+
 The module is named ``authorization`` so that its name does not shadow the
 facade function ``athenaeum.access.authorizer``, which lives here.
 
@@ -64,22 +69,31 @@ from typing import Any
 
 from athenaeum.access import admin
 from athenaeum.access.audit import (
+    DEFAULT_CHAIN,
     UNSEALED_CAUTION,
     AuditUnsealed,
     AuditUnwritable,
+    append_decision,
     log_decision,
+    should_log,
 )
 from athenaeum.access.decision import LOCAL_CHANNELS, AccessContext, decide
 from athenaeum.access.policy import Policy, PolicyError, load_policy
 from athenaeum.access.principals import PrincipalRegistry, PrincipalsError
 from athenaeum.access.source import stamper
 from athenaeum.access.vocab import Authorship, Channel, IdentityProof, PrincipalKind, Reason, Right
+from athenaeum.config import resolve_access_own_reads
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import (
     DEFAULT_ADAPTER_NAME,
+    Bounds,
     DefaultAuthorizer,
+    Segments,
     StorageAdapter,
     available_adapters,
+    count_read,
+    flush_counts,
+    is_own_read,
     using_authorizer,
     using_stamper,
 )
@@ -132,6 +146,8 @@ def _report_unlogged() -> None:
 
 
 atexit.register(_report_unlogged)
+# Registered after it, so it runs before it: a flush that cannot write is reported.
+atexit.register(flush_counts)
 
 #: ``(caller, location) -> bool``: the per-caller vault read predicate, as storage takes it.
 VaultReadCheck = Callable[[RequestContext, str], bool]
@@ -289,6 +305,8 @@ class AccessAuthorizer:
             except PolicyError as exc:
                 policy = exc
         self.policy: Policy | PolicyError = policy
+        self._bounds = Bounds.from_config(config)
+        self._counts = resolve_access_own_reads(config) == "counts"
         self._principals = principals
         self._principals_loaded = principals is not None
 
@@ -471,6 +489,7 @@ class AccessAuthorizer:
             resource=resource,
             advisories=advisories,
             reason_ref=reason_ref,
+            op=op,
         )
 
     def _with_break_glass(
@@ -708,6 +727,7 @@ class AccessAuthorizer:
         resource: str | None = None,
         advisories: tuple[str, ...] = (),
         reason_ref: str | None = None,
+        op: str | None = None,
     ) -> Decision:
         try:
             self._log(
@@ -721,6 +741,7 @@ class AccessAuthorizer:
                 resource,
                 advisories,
                 reason_ref,
+                op,
             )
         except AuditUnwritable as exc:
             if self.single_user:
@@ -761,6 +782,7 @@ class AccessAuthorizer:
         resource: str | None = None,
         advisories: tuple[str, ...] = (),
         reason_ref: str | None = None,
+        op: str | None = None,
     ) -> None:
         adapter = self._adapters.get(location)
         sensitive = bool(adapter is not None and adapter.sensitive)
@@ -773,36 +795,83 @@ class AccessAuthorizer:
             channel: Channel | None = resolved.ctx.channel
         else:
             channel = _member(Channel, caller.channel, None)
+        audit_reads = bool(advisories) or self._audit_reads(store)
+        fields: dict[str, Any] = {
+            "right": right,
+            "outcome": "granted" if decision.allowed else "denied",
+            "reason": reason,
+            "principal": _key(principal) if isinstance(principal, tuple) else _ident(principal),
+            "identity_key": _key(caller.identity_key),
+            "kind": kind,
+            "on_behalf_of": _key(caller.on_behalf_of),
+            "host": _ident(resolved.ctx.host if resolved is not None else caller.host),
+            "resource": _ident(resource or f"loc:{location}", 256),
+            "store_id": _ident(store or location),
+            "request_id": _ident(caller.request_id),
+            "policy_version": policy.version_hash if isinstance(policy, Policy) else None,
+            "grant": _ident(grant),
+            "act_authorship": (
+                _member(Authorship, caller.act_authorship, Authorship.UNKNOWN)
+                if right in Right.ACTS
+                else None
+            ),
+            "channel": channel,
+        }
+        # athenaeum#4171: the engine's own granted reads are counted, not written one
+        # by one. Single-user only: under an ``access:`` block a read is refused when
+        # its row cannot be written, which a count cannot do.
+        if (
+            op is not None
+            and self._counts
+            and self.single_user
+            and decision.allowed
+            and right is Right.READ
+            and reason is Reason.GRANTED
+            and not advisories
+            and reason_ref is None
+            and is_own_read(caller, op)
+            and should_log(
+                right, "granted", vault=vault, sensitive=sensitive, audit_reads=audit_reads
+            )
+        ):
+            self._count(op, fields)
+            return
         log_decision(
             vault=vault,
             sensitive=sensitive,
             # a decision that carried an advisory is always written: the log is
             # where a host condition that stdio could not enforce is recorded
-            audit_reads=bool(advisories) or self._audit_reads(store),
+            audit_reads=audit_reads,
             reason_ref=reason_ref or (advisories[0] if advisories else None),
-            right=right,
-            outcome="granted" if decision.allowed else "denied",
-            reason=reason,
-            principal=_key(principal) if isinstance(principal, tuple) else _ident(principal),
-            identity_key=_key(caller.identity_key),
-            kind=kind,
-            on_behalf_of=_key(caller.on_behalf_of),
-            host=_ident(resolved.ctx.host if resolved is not None else caller.host),
-            resource=_ident(resource or f"loc:{location}", 256),
-            store_id=_ident(store or location),
-            request_id=_ident(caller.request_id),
-            policy_version=policy.version_hash if isinstance(policy, Policy) else None,
-            grant=_ident(grant),
-            act_authorship=(
-                _member(Authorship, caller.act_authorship, Authorship.UNKNOWN)
-                if right in Right.ACTS
-                else None
-            ),
-            channel=channel,
             cache_dir=self._cache_dir,
             # a single-user install keeps its answer, so the row says what it was
             stands_unsealed=self.single_user,
+            bounds=self._bounds,
+            **fields,
         )
+
+    def _count(self, op: str, fields: dict[str, Any]) -> None:
+        """Count one read of the run: one summary row per distinct *fields* and *op*."""
+        ledger = Segments(self._cache_dir, DEFAULT_CHAIN)
+        cache_root, bounds = ledger.id[1], self._bounds
+
+        def write(count: int, since: str) -> None:
+            try:
+                append_decision(
+                    **fields,
+                    reason_ref=f"own-reads/op:{op}/count:{count}/since:{since}",
+                    cache_dir=cache_root,
+                    stands_unsealed=True,
+                    bounds=bounds,
+                )
+            except AuditUnsealed as exc:  # the row is on disk
+                _warn_unlogged(cache_root, exc)
+            except AuditUnwritable as exc:
+                _warn_unlogged(cache_root, exc)
+                raise
+
+        key = tuple(str(fields[name]) for name in sorted(fields))
+        count_read((ledger.id, op, *key), write)
 
 
 def _base_reason(text: str | None) -> Reason:

@@ -293,6 +293,7 @@ Walk a chain; exit 1 and name the seq where it first breaks if a row was edited 
 
 | Flag | Default | Choices | Help |
 |---|---|---|---|
+| `--archived` | off (flag absent) | — | Also check every archived segment against the seq and hash recorded when it was archived. |
 | `--cache-dir` | — | — | Cache directory the log lives under (default: ATHENAEUM_CACHE_DIR or ~/.cache/athenaeum). |
 | `--chain` | `main` | — | Chain name (default: main). A cross-queue pair keeps its own chain. |
 | `--expect-head` | — | — | A head hash saved earlier; also fails if the tail was changed or dropped. On an unsealed chain it is compared with the sealed head. |

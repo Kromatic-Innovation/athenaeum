@@ -360,9 +360,9 @@ def test_a_single_user_install_answers_exactly_as_today(tmp_path: Path) -> None:
 def test_a_single_user_install_logs_writes_and_vault_reads_but_not_page_reads(
     tmp_path: Path,
 ) -> None:
-    authz = access.authorizer(
-        _config(policy=False, vault=True), tmp_path, cache_dir=tmp_path / "cache"
-    )
+    # athenaeum#4171: this asserts a row per read, so ask for rows, not per-run counts.
+    config = {**_config(policy=False, vault=True), "access_ledgers": {"own_reads": "rows"}}
+    authz = access.authorizer(config, tmp_path, cache_dir=tmp_path / "cache")
     cli = access.context.cli()
     authz.check(cli, "read", MAIN)
     assert _rows(tmp_path) == []

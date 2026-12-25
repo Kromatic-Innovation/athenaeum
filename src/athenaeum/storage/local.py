@@ -76,6 +76,7 @@ import builtins
 import errno
 import fcntl
 import fnmatch
+import gzip
 import hashlib
 import importlib
 import importlib.metadata
@@ -456,6 +457,48 @@ register_kind(
     override_env="ATHENAEUM_SERVE_AUDIT_LOG",
 )
 register_kind("access_audit", private=True, relpath="access-audit.jsonl", apis=("ledger",))
+# Closed segments, their manifest and compressed archives of the two access ledgers
+# (athenaeum#4171). A ledger's active file keeps the path it has always had.
+register_kind(
+    "access_audit_segment",
+    private=True,
+    relpath="access-audit-segments/{key}.jsonl",
+    apis=("ledger",),
+)
+register_kind(
+    "access_audit_manifest", private=True, relpath="access-audit.manifest.json", apis=("state",)
+)
+register_kind(
+    "access_audit_archive",
+    private=True,
+    relpath="access-audit-archive/{key}.jsonl.gz",
+    apis=("ledger",),
+)
+register_kind("access_audit_lock", private=True, relpath="access-audit.lock", apis=("lock",))
+register_kind(
+    "access_decision_segment",
+    private=True,
+    relpath="access-decision-segments/{key}.jsonl",
+    apis=("ledger",),
+)
+register_kind(
+    "access_decision_manifest",
+    private=True,
+    relpath="access-decisions/{key}.manifest.json",
+    apis=("state",),
+)
+register_kind(
+    "access_decision_archive",
+    private=True,
+    relpath="access-decision-archive/{key}.jsonl.gz",
+    apis=("ledger",),
+)
+register_kind(
+    "access_ledger_archive_lock",
+    private=True,
+    relpath="access-ledger-archive.lock",
+    apis=("lock",),
+)
 # The hash-chained access decision log (athenaeum#3291), one file per chain. A separate kind
 # from ``access_audit``: the facade appends unchained rows there, and one unchained row would
 # break the chain walk. Rows hold identifiers and vocabulary values, never content.
@@ -1496,6 +1539,10 @@ class State:
         self._path = path
         self._anchor = anchor
 
+    @property
+    def path(self) -> Path:
+        return self._path
+
     def get(self) -> StateValue | None:
         """The current value and version, or ``None`` when nothing is stored."""
         try:
@@ -1713,6 +1760,48 @@ class Ledger:
             return self._path.read_bytes().decode("utf-8", errors="replace")
         except FileNotFoundError:
             return ""
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def present(self) -> bool:
+        """Whether the ledger's file is there."""
+        return self._path.exists()
+
+    def move_to(self, dest: Ledger) -> None:
+        """Rename this ledger's file to *dest*'s, byte for byte (athenaeum#4171)."""
+        _guard(self._k, self._path)
+        _prepare_file(dest._k, dest._path, dest._anchor)
+        os.replace(self._path, dest._path)
+
+    def compress_to(self, dest: Ledger) -> None:
+        """Write this ledger gzip-compressed to *dest*, atomically (athenaeum#4171)."""
+        _prepare_file(dest._k, dest._path, dest._anchor)
+        tmp = dest._path.with_name(f".{dest._path.name}.{os.getpid()}.{uuid.uuid4().hex}")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        fd = _open_checked(tmp, flags, _file_mode(dest._k.private), guard=_guard_label(dest._k))
+        try:
+            with os.fdopen(fd, "wb") as raw, self._path.open("rb") as src:
+                with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as packed:
+                    shutil.copyfileobj(src, packed)
+                raw.flush()
+                os.fsync(raw.fileno())
+            os.replace(tmp, dest._path)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def iter_gzip_lines(self) -> Iterator[bytes]:
+        """Raw lines of a compressed ledger, oldest first, without their newline."""
+        with gzip.open(self._path, "rb") as fh:
+            for line in fh:
+                yield line.removesuffix(b"\n")
+
+    def remove(self) -> None:
+        """Delete the ledger's file; a missing one is not an error."""
+        _guard(self._k, self._path)
+        self._path.unlink(missing_ok=True)
 
     def ensure_writable(self) -> bool:
         """Create the ledger if absent (opened for append, then closed); ``False`` on ``OSError``.
@@ -2203,6 +2292,24 @@ def lock(
     path = _locate(k, cache_dir, override=override)
     _prepare_file(k, path, _anchor(k, path, cache_dir))
     return _FileLock(path, k.private, guard=_guard_label(k))
+
+
+@contextmanager
+def try_lock(name: str, *, cache_dir: Path | str | None = None) -> Iterator[bool]:
+    """:func:`lock` without waiting: yields whether the lock was taken."""
+    k = _need(name, "lock", shape="file", what="lock")
+    path = _locate(k, cache_dir)
+    _prepare_file(k, path, _anchor(k, path, cache_dir))
+    fd = _open_checked(path, os.O_RDWR | os.O_CREAT, _file_mode(k.private), guard=_guard_label(k))
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+    finally:
+        os.close(fd)
 
 
 # ---------------------------------------------------------------------------

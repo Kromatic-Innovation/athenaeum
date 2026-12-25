@@ -523,6 +523,8 @@ def test_the_vault_read_join_is_gated_and_audited_by_the_facade(tmp_path: Path) 
     cfg["sensitivity"] = {
         "classes": {"pii": {"recognizers": [], "read_policy": {"access": "open"}}}
     }
+    # athenaeum#4171: this asserts a row per read, so ask for rows, not per-run counts.
+    cfg["access_ledgers"] = {"own_reads": "rows"}
     store = facade(tmp_path, cfg, classifier=SentinelClassifier())
     with acting_as(Caller.system("cli")):
         store.raw.put("sessions/note.md", NOTE.encode())

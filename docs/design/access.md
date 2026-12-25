@@ -790,6 +790,91 @@ writers' lock while it does. An append does not re-read rows behind the cursor,
 so a row changed there is found by those three, not by the next append (nor by
 the run summary, which asks what the next append would).
 
+## 13. Access ledger growth: per-run counts, segments and archives
+
+Two machine-local ledgers record access: `access-audit.jsonl` (one row per
+operation on a sensitive location) and the decision log
+(`access-decisions/<chain>.jsonl`). A read of a sensitive location appears in
+both. athenaeum#4171 bounds both.
+
+### The engine's own reads are counted
+
+On an install with no `access:` block, a **granted read by the engine itself** is
+not written as a row. The engine itself is a system caller named `cli`,
+`scheduled` or `librarian` with no request id, no client, no session and no person
+it acts for. It is counted in memory and written as one summary row per location
+and operation:
+
+- `access-audit.jsonl`: the usual fields plus `count` and `since`; `at` is when the
+  summary was written.
+- the decision log: an ordinary chained row whose `reason_ref` is
+  `own-reads/op:<op>/count:<n>/since:<time>`.
+
+Recorded one by one, as before: every refusal, every write and act, every
+break-glass read, every decision carrying an advisory, and every other caller
+(`hook`, `hand-edit`, `serve`, `unattributed`, and every HTTP or MCP request).
+
+**What a count does not record:** the time and order of the individual reads. A
+summary says how many reads happened between `since` and the time it was written.
+
+Counts are written after 10,000 counted reads, 60 seconds after the first pending
+one (so an idle server writes them too), when the librarian reports its run and
+when the process exits. A process killed without running its exit handlers (a
+hard kill, or a `SIGTERM` outside a librarian run) loses the counts it had not
+written: at most 60 seconds' worth. If a summary row cannot be written the count
+is kept and tried again, and reads go back to one row each.
+
+A ledger that cannot be opened is found at the first counted read of each window.
+One that becomes unwritable later in the window is found when the counts are
+written.
+
+**Under an `access:` block every read is a row**, and `own_reads` has no effect
+there. Such an install refuses a read whose row cannot be written; a count would
+grant it.
+
+### Segments, bounds and archives
+
+A ledger is its active file, at the path it has always had, plus closed segments.
+The active file is closed once it reaches one eighth of the size bound or its
+first row is a quarter of the age bound old. A ledger written by an earlier
+release becomes the first segment unchanged.
+
+Defaults, per ledger (the decision log: per chain), under `access_ledgers:`:
+
+| Setting | Default | |
+|---|---|---|
+| `max_bytes` | 268435456 (256 MiB) | live bytes; `0` for no size bound |
+| `max_age_days` | 90 | `0` for no age bound |
+| `at_limit` | `archive` | or `drop` |
+
+At a bound the oldest segment is compressed into the archive
+(`access-decision-archive/`, `access-audit-archive/`) and its live file removed.
+With `at_limit: drop` it is deleted. A segment leaves for age when its newest row
+is older than `max_age_days`, so in a busy ledger a row stays live for about that
+long and at most a quarter longer; the size bound can take it sooner. Bounds are
+applied by appends (and looked at hourly in a long-running process), so an idle
+ledger is not touched until the next row. The
+archive itself is not bounded; `athenaeum doctor` reports its size. The first
+archive of a very large existing ledger compresses it in the appending process,
+once.
+
+For the decision log:
+
+- Before a segment is removed, a row `resource: access-log:archive` with
+  `reason_ref: through:<seq>/hash:<hash>` is appended and sealed.
+  `athenaeum access log verify` walks every retained segment, reports the seq the
+  retained chain begins at, and exits 1 when it begins after seq 1 without that
+  row, or when a segment in the middle is missing.
+- `verify --archived` also checks each archive against the seq and hash recorded
+  when it was made, and that the archives follow one another up to the live chain.
+- A segment is closed or removed only while the log is sealed. An unsealed stretch
+  stays in the active file, however large, until it is re-sealed (section 12).
+
+The tamper-evidence limit is the one in section 12: whoever can rewrite the log
+and its head record can rewrite what they hold, and that includes writing an
+archive row. With `drop`, the removed rows can no longer be checked; only where
+they ended is recorded. The `access_audit` ledger is not chained, before or after.
+
 ## What is out of scope
 
 Signed human-authorship evidence, witnessed approvals, trusted-assistant

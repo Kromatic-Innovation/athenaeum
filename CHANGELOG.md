@@ -136,6 +136,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - A SIGTERM or SIGINT received after the run deadline clock starts now writes a `librarian-run-summary` line with `reason=interrupted` before the run exits `124` (athenaeum#4159).
 - The run log gains `phase startup_checks`, `phase lock_wait` and `phase startup` lines, the summary line gains `pre_deadline_secs=`, and the pending-question warnings on stderr carry a timestamp (athenaeum#4159).
 - The librarian's per-file compile (`librarian.process_one`) and its Tier-3 writer read the knowledge root through the store they run under, the one they open over the wiki's parent, instead of turning that folder back into a store (athenaeum#3919): the per-file attribution context, the address-named-page check for a wiki given as a bare folder, a new page's destination and the correspondent's contact record. That is the same store as before. `process_one` takes a new keyword-only `knowledge_store=` to name that store; it is not in an `__all__`.
+- On an install with no `access:` block, the engine's own granted reads (`system:cli`, `system:scheduled`, `system:librarian`) are recorded as one summary row per location and operation per run, with a count, instead of one row per read. Refusals, writes and every other caller's reads are still one row each; `access_ledgers.own_reads: rows` restores the old behaviour (athenaeum#4171).
 
 ### Added
 
@@ -155,6 +156,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 - `storage.find_undo_for_path(store, path)` lists the undo entries of a file named by its path, and `storage.put_undo_for_path(..., refuse_outside=True)` raises `ValueError` for a path no namespace of the store owns instead of copying it by path (athenaeum#3919).
 - `athenaeum.storage.owns_path(store, path)` answers whether a store has a place for an operator-named path, and `storage.place_file` takes `store=` to write through a store the caller opened (athenaeum#3919).
 - `athenaeum access log reseal` (dry run unless `--apply`) seals decision-log rows recorded after the head record and records that it did. `verify` and `export-head` exit 3 for an intact but unsealed chain (`export-head` prints only the sealed head), `athenaeum doctor` reports the log, and the run summary carries an `access-log` entry (athenaeum#4160).
+- Both access ledgers are bounded and segmented: each keeps 256 MiB and 90 days of rows by default, then compresses its oldest segment into an archive (`access_ledgers.at_limit: drop` deletes it instead). `athenaeum access log verify` walks every retained segment and reports where the retained chain begins, `verify --archived` checks the archives, and `athenaeum doctor` reports each ledger's size and bound (athenaeum#4171).
 
 ### Fixed
 

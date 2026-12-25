@@ -74,6 +74,63 @@ confers a right. Precedence, highest first:
 Does not check the explicit forms for existence: a missing file is an empty
 registry. No seed in ``_DEFAULTS``.
 
+## `access_ledgers`
+
+### `resolve_access_at_limit`
+
+- **YAML path:** `access_ledgers.at_limit`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `'archive'`
+- **Precedence:** `athenaeum.yaml` > code default
+
+What happens to the oldest segment of an access ledger at a bound.
+
+Reads ``access_ledgers.at_limit``: ``archive`` (compress and move it to the
+archive) or ``drop`` (delete it). Any other value means ``archive``.
+
+### `resolve_access_max_age_days`
+
+- **YAML path:** `access_ledgers.max_age_days`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `90.0`
+- **Precedence:** `athenaeum.yaml` > code default
+
+The age past which a segment of an access ledger leaves it.
+
+Reads ``access_ledgers.max_age_days``. ``0`` switches the age bound off; a
+value that is not a non-negative number keeps the default.
+
+### `resolve_access_max_bytes`
+
+- **YAML path:** `access_ledgers.max_bytes`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `268435456`
+- **Precedence:** `athenaeum.yaml` > code default
+
+The most live bytes each access ledger keeps before its oldest segment leaves.
+
+Reads ``access_ledgers.max_bytes``. ``0`` switches the size bound off; a value
+that is not a non-negative number keeps the default.
+
+### `resolve_access_own_reads`
+
+- **YAML path:** `access_ledgers.own_reads`
+- **Environment variable:** —
+- **CLI flag:** —
+- **Default:** `'counts'`
+- **Precedence:** `athenaeum.yaml` > code default
+
+How the engine's own granted reads are recorded in the access ledgers.
+
+Reads ``access_ledgers.own_reads``: ``counts`` (one summary row per location
+and operation per run) or ``rows`` (one row per read). An install with an
+``access:`` block always records rows: under one a read is refused when its
+row cannot be written, which a count cannot do. Any other value means
+``counts``.
+
 ## `audit`
 
 ### `resolve_audit_date_fill`

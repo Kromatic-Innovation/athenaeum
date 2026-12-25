@@ -65,10 +65,27 @@ def _chain_args(parser: argparse.ArgumentParser) -> None:
 EXIT_UNSEALED = 3
 
 
+def _verify_archived(args: argparse.Namespace) -> int:
+    """Exit 0 when every archived segment holds; 1 when one does not."""
+    from athenaeum.access import verify_archives
+
+    result = verify_archives(args.chain, cache_dir=args.cache_dir)
+    if not result.ok:
+        print(f"chain {result.chain}: archive BROKEN: {result.problem}", file=sys.stderr)
+        return 1
+    dropped = f", {result.dropped} dropped segment(s)" if result.dropped else ""
+    print(
+        f"chain {result.chain}: archives ok, {result.segments} segment(s), "
+        f"{result.rows} row(s){dropped}"
+    )
+    return 0
+
+
 def cmd_access_log_verify(args: argparse.Namespace) -> int:
     """Exit 0 sealed; 3 intact but unsealed; 1 broken; 2 for a bad chain name.
 
-    One row past the head record is exit 0: the next append seals it.
+    One row past the head record is exit 0: the next append seals it. With
+    ``--archived`` the archived segments are checked as well.
     """
     from athenaeum.access import UNSEALED_CAUTION, verify_chain
 
@@ -83,6 +100,15 @@ def cmd_access_log_verify(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    if args.archived:
+        archived = _verify_archived(args)
+        if archived:
+            return archived
+    if result.start_seq:
+        print(
+            f"chain {result.chain}: the retained chain begins at seq {result.start_seq + 1} "
+            f"(after {result.start_hash})"
+        )
     if result.unsealed >= 2:
         print(
             f"chain {result.chain}: UNSEALED: sealed through seq {result.sealed}; "
@@ -515,6 +541,12 @@ def add_access_subparser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="A head hash saved earlier; also fails if the tail was changed or dropped. "
         "On an unsealed chain it is compared with the sealed head.",
+    )
+    verify.add_argument(
+        "--archived",
+        action="store_true",
+        help="Also check every archived segment against the seq and hash recorded when it "
+        "was archived.",
     )
     verify.set_defaults(func=cmd_access_log_verify)
     reseal = actions.add_parser(
