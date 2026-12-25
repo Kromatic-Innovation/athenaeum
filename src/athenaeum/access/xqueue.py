@@ -419,7 +419,8 @@ def read_pair_log(
     """The pair's activity rows, for a reader of both stores. The read is itself logged."""
     _, decision = _item_for(ctx, pair, cache_dir)
     _log(pair, Right.READ, decision, ctx=ctx, reason_ref="log", cache_dir=cache_dir)
-    return list(local.ledger("access_decision_log", cache_dir=cache_dir, key=pair).read())
+    log = local.ledger("access_decision_log", cache_dir=cache_dir, key=pair)
+    return list(log.read(tolerant=True))
 
 
 def unanswerable_pairs(

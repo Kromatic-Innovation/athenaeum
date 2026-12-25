@@ -750,24 +750,36 @@ record; `verify` walks the whole chain.
 
 There is no automatic re-seal: moving the head record is an explicit act.
 
-### A torn final line
+### A torn line
 
-A write cut off part way leaves a last line that is not a row. Appends are refused
-while it is there, so nothing is joined to it; `verify` and `athenaeum doctor`
-name it. `athenaeum access log reseal` shows what it would remove, and `--apply`
-copies those bytes to `access-decisions/<chain>.<hash>.removed`, replaces the log
-with its complete rows, and appends a row (`resource: access-log:repair`, the byte
-count in `reason_ref`, the hash of the removed bytes in `store_id`). The same
-covers a line an older release wrote by joining the next row to the fragment.
+A write cut off part way leaves a line that is not a row. Recording goes on: the
+next row starts on a new line. The head record is not moved past the fragment, so
+every row after it is unsealed and is treated exactly as after an unsealed gap,
+with the same one warning. The head record notes the torn line, `verify` exits 3
+and names it, and `athenaeum doctor` warns. Nothing is rotated or archived until
+the repair.
 
-A complete row is never removed: one that does not chain makes the repair refuse,
-as does a log that would end before its head record without the torn bytes. Rows
-that were unsealed stay unsealed until the re-seal that the same `--apply` then
-performs. A last row that is complete and only lacks its newline is a row; the
-next append puts the newline in. The other append-only files in the cache
-directory get the same newline, so a fragment there no longer swallows the
-record after it; files written inside a knowledge store do not. A segment an
-older release had already closed with a torn line in it is reported, not repaired.
+`athenaeum access log reseal` lists the rows it would accept and the bytes it
+would remove. `--apply` copies those bytes to
+`access-decisions/<chain>.<hash>.removed`, replaces the log with its complete
+rows, appends a row recording that (`resource: access-log:repair`, the byte count
+in `reason_ref`, the hash of the removed bytes in `store_id`), and then re-seals,
+which appends its own row. This also covers a line an older release wrote by
+joining the next row to the fragment. A complete row that only lacks its newline
+is a row.
+
+A complete row is never removed, and one that does not chain makes the repair
+refuse. It also refuses when the torn line was a row the head record had already
+sealed: the log is then shorter than its head record, and appends are refused as
+they are for any removed tail. No command continues such a chain. To start a new
+one, move the chain's files (`access-decisions/<chain>.jsonl` and
+`.head.json`, and any manifest, segments and archives) aside by hand and keep
+them.
+
+A closed segment that holds a torn line, which an older release could leave, is
+not changed. Its rows chain, and `verify` and `reseal` note it and carry on. The
+other append-only files in the cache directory also start a new line after a
+fragment; files written inside a knowledge store do not.
 
 ### What an unsealed stretch does to tamper evidence
 

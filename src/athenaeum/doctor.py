@@ -2407,14 +2407,14 @@ def check_access_log(cache_dir: Path) -> CheckResult:
     from athenaeum.access.audit import TORN
 
     status = log_status(cache_dir=cache_dir, use_cursor=False)
-    if status.problem == TORN:
+    if status.torn and status.state != "broken":
         return CheckResult(
             "access_log",
-            "fail",
-            "the access decision log has a torn final line: a write was cut off, and "
-            "appends are refused",
-            fix="`athenaeum access log reseal` shows what would be removed; "
-            "`athenaeum access log reseal --apply` repairs it and keeps the removed bytes",
+            "warn",
+            f"the access decision log is unsealed: {TORN}. It keeps recording; "
+            f"{status.unsealed} unsealed row(s) after seq {status.sealed}",
+            fix=f"{UNSEALED_CAUTION} `athenaeum access log reseal` shows what would be "
+            "removed and sealed; `athenaeum access log reseal --apply` does it",
         )
     if status.state == "broken":
         return CheckResult(

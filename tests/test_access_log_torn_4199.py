@@ -13,12 +13,14 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from athenaeum.access import (
+    AuditUnsealed,
     AuditUnwritable,
     Reason,
     Right,
@@ -100,15 +102,50 @@ def _join(cache: Path, fragment: bytes = FRAGMENT) -> None:
     )
 
 
-def test_an_append_is_refused_and_nothing_is_joined_to_the_fragment(cache: Path) -> None:
+def _record_past(cache: Path, **over: Any) -> dict[str, Any]:
+    """One append to a torn log: the row is written and said to be unsealed."""
+    with pytest.raises(AuditUnsealed, match="access log reseal") as info:
+        _row(cache, **over)
+    return info.value.row
+
+
+def test_recording_goes_on_on_a_new_line_and_nothing_is_sealed(cache: Path) -> None:
     before = _tear(cache)
-    for _ in range(2):
-        with pytest.raises(AuditUnwritable, match="access log reseal"):
-            _row(cache)
-    assert _file(cache).read_bytes() == before
-    assert log_status(cache_dir=cache).state == "broken"
+    for seq in (3, 4, 5):
+        assert _record_past(cache)["seq"] == seq
+    assert _file(cache).read_bytes().startswith(before + b"\n")
+    assert _head_seq(cache) == 2
+    status = log_status(cache_dir=cache)
+    assert (status.state, status.torn, status.unsealed) == ("unsealed", True, 3)
     result = verify_chain(cache_dir=cache)
-    assert not result.ok and result.bad_seq == 3 and "torn" in str(result.problem)
+    assert result.ok and result.torn and (result.sealed, result.unsealed) == (2, 3)
+    assert main(["access", "log", "verify", "--cache-dir", str(cache)]) == 3
+
+
+def test_every_later_row_is_kept_by_the_repair(cache: Path) -> None:
+    _tear(cache)
+    written = [_record_past(cache) for _ in range(3)]
+    dry = reseal_chain(cache_dir=cache)
+    assert (dry.rows, dry.first_seq, dry.last_seq) == (3, 3, 5)
+    assert dry.first is not None and dry.first["seq"] == 3
+    done = reseal_chain(cache_dir=cache, apply=True)
+    assert done.ok and done.applied and done.rows == 4
+    rows = _rows(cache)
+    assert rows[2:5] == written
+    assert [r["resource"] for r in rows[5:]] == ["access-log:repair", "access-log:reseal"]
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and not result.torn and result.unsealed == 0 and _head_seq(cache) == 7
+    assert _row(cache)["seq"] == 8
+
+
+def test_two_cut_off_writes_are_both_removed(cache: Path) -> None:
+    _tear(cache)
+    _record_past(cache)
+    with _file(cache).open("ab") as fh:
+        fh.write(b"{")
+    _record_past(cache)
+    assert reseal_chain(cache_dir=cache, apply=True).torn_bytes == len(FRAGMENT) + 1
+    assert _removed(cache) == [FRAGMENT + b"{"] and verify_chain(cache_dir=cache).ok
 
 
 def test_a_complete_row_without_its_newline_is_kept(cache: Path) -> None:
@@ -138,25 +175,26 @@ def test_the_repair_keeps_the_bytes_and_records_itself(cache: Path, tail: bytes)
     assert main(["access", "log", "reseal", "--apply", "--cache-dir", str(cache)]) == 0
     assert _removed(cache) == [tail]
     assert _file(cache).read_bytes().startswith(before[: -len(tail)])
-    marker = _rows(cache)[-1]
+    marker, sealing = _rows(cache)[-2:]
     assert marker["resource"] == "access-log:repair"
     assert marker["reason_ref"] == f"repair/bytes:{len(tail)}"
     assert marker["store_id"] == f"removed:sha256:{hashlib.sha256(tail).hexdigest()}"
-    assert marker["outcome"] is None and _head_seq(cache) == 3
-    assert _row(cache)["seq"] == 4
+    assert marker["outcome"] is None and sealing["resource"] == "access-log:reseal"
+    assert _head_seq(cache) == 4 and _row(cache)["seq"] == 5
     result = verify_chain(cache_dir=cache)
-    assert result.ok and (result.rows, result.unsealed) == (4, 0)
+    assert result.ok and (result.rows, result.unsealed) == (5, 0)
 
 
-def test_the_line_the_older_writer_joined_is_split(cache: Path) -> None:
+@pytest.mark.parametrize("after", [0, 2], ids=["last-line", "rows-after"])
+def test_the_line_the_older_writer_joined_is_split(cache: Path, after: int) -> None:
     _join(cache)
     joined = _line(cache, 2)[len(FRAGMENT) :]
-    with pytest.raises(AuditUnwritable, match="torn"):
-        _row(cache)
+    written = [_record_past(cache) for _ in range(after)]
     done = reseal_chain(cache_dir=cache, apply=True)
     assert done.ok and done.applied and done.torn_bytes == len(FRAGMENT)
     assert _line(cache, 2) == joined and _removed(cache) == [FRAGMENT]
-    assert _row(cache)["seq"] == 5 and verify_chain(cache_dir=cache).ok
+    assert _rows(cache)[3 : 3 + after] == written
+    assert _row(cache)["seq"] == 6 + after and verify_chain(cache_dir=cache).ok
 
 
 def test_two_complete_rows_on_one_line_are_split_and_nothing_is_removed(cache: Path) -> None:
@@ -174,16 +212,17 @@ def test_a_fragment_after_a_row_that_lacks_its_newline_keeps_the_row(cache: Path
         _row(cache)
     _file(cache).write_bytes(_file(cache).read_bytes()[:-1] + FRAGMENT)
     assert reseal_chain(cache_dir=cache, apply=True).applied
-    assert [r["seq"] for r in _rows(cache)] == [1, 2, 3]
+    assert [r["seq"] for r in _rows(cache)] == [1, 2, 3, 4]
     assert _removed(cache) == [FRAGMENT] and verify_chain(cache_dir=cache).ok
 
 
-def test_a_first_append_that_was_cut_off_is_repaired(cache: Path) -> None:
+@pytest.mark.parametrize("appends", [0, 2])
+def test_a_first_append_that_was_cut_off_is_repaired(cache: Path, appends: int) -> None:
     _tear(cache, rows=0)
-    with pytest.raises(AuditUnwritable, match="torn"):
-        _row(cache)
+    for _ in range(appends):
+        _record_past(cache)
     assert reseal_chain(cache_dir=cache, apply=True).applied
-    assert _row(cache)["seq"] == 2 and verify_chain(cache_dir=cache).ok
+    assert _row(cache)["seq"] == appends + 3 and verify_chain(cache_dir=cache).ok
 
 
 def test_a_complete_row_that_does_not_chain_is_not_removed(cache: Path) -> None:
@@ -203,15 +242,29 @@ def test_a_complete_object_that_is_no_row_is_not_removed(cache: Path) -> None:
     assert _file(cache).read_bytes() == before
 
 
-def test_a_repair_that_would_leave_the_log_short_is_refused(cache: Path) -> None:
+def test_a_repair_does_not_stand_in_for_a_missing_head_record(cache: Path) -> None:
+    before = _tear(cache)
+    (cache / "access-decisions" / "main.head.json").unlink()
+    done = reseal_chain(cache_dir=cache, apply=True)
+    assert not done.ok and done.problem == "the head record is missing"
+    assert _file(cache).read_bytes() == before
+
+
+def test_a_torn_sealed_row_is_refused_and_says_what_to_do(cache: Path) -> None:
     for _ in range(3):
         _row(cache)
     last = _line(cache, 2)
     _file(cache).write_bytes(_file(cache).read_bytes()[: -len(last) - 1] + last[:40])
     before = _file(cache).read_bytes()
+    with pytest.raises(AuditUnwritable):
+        _row(cache)
     done = reseal_chain(cache_dir=cache, apply=True)
-    assert not done.ok and "shorter" in str(done.problem)
+    assert not done.ok and "aside by hand" in str(done.problem)
     assert _file(cache).read_bytes() == before and _head_seq(cache) == 3
+    # what the message says to do works: the next append starts a new chain
+    for path in (_file(cache), cache / "access-decisions" / "main.head.json"):
+        path.rename(path.with_name(f"old-{path.name}"))
+    assert _row(cache)["seq"] == 1 and verify_chain(cache_dir=cache).ok
 
 
 def test_unsealed_rows_and_a_torn_line_are_both_dealt_with(
@@ -248,13 +301,13 @@ def test_a_stop_at_each_step_of_the_repair_is_safe(
         raise OSError("stopped")
 
     with monkeypatch.context() as m:
-        if step == "head":  # the save after the log was replaced
+        if step == "head":  # the save that seals, after the log was replaced
             m.setattr(
                 audit_mod,
                 "_save_head",
                 lambda chain, where, row, **k: (
                     stop()
-                    if row.get("resource") == "access-log:repair"
+                    if row.get("resource") == "access-log:reseal"
                     else real_save(chain, where, row, **k)
                 ),
             )
@@ -269,13 +322,15 @@ def test_a_stop_at_each_step_of_the_repair_is_safe(
             )
         with pytest.raises(AuditUnwritable):
             reseal_chain(cache_dir=cache, apply=True)
-    if step == "head":
-        assert _rows(cache)[-1]["resource"] == "access-log:repair" and _head_seq(cache) == rows
-    else:
+    if step != "head":
         assert _file(cache).read_bytes() == before
-        assert reseal_chain(cache_dir=cache, apply=True).applied
+    elif rows:
+        assert _head_seq(cache) == rows
+    assert reseal_chain(cache_dir=cache, apply=True).applied
     assert _removed(cache) == [FRAGMENT]
-    assert _row(cache)["seq"] == rows + 2 and verify_chain(cache_dir=cache).ok
+    _row(cache)
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and not result.torn and result.unsealed == 0
 
 
 def test_a_reader_holding_the_old_file_reads_it_whole(cache: Path) -> None:
@@ -290,21 +345,63 @@ def test_verify_in_another_process_after_a_repair(cache: Path) -> None:
     command = [sys.executable, "-m", "athenaeum.cli", "access", "log", "verify"]
     command += ["--cache-dir", str(cache)]
     env = dict(os.environ)
-    assert subprocess.run(command, env=env, capture_output=True).returncode == 1
+    assert subprocess.run(command, env=env, capture_output=True).returncode == 3
     assert reseal_chain(cache_dir=cache, apply=True).applied
     done = subprocess.run(command, env=env, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
 
 
+def test_another_process_appends_and_verifies_while_the_repair_runs(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tear(cache)
+    script = (
+        "import sys\n"
+        "from athenaeum.access import append_decision, verify_chain\n"
+        "print('ready', flush=True)\n"
+        "if sys.argv[2] == 'append':\n"
+        "    append_decision(cache_dir=sys.argv[1], right='write', outcome='granted',"
+        " reason='granted', principal='person:bob', kind='person', resource='p/x',"
+        " channel='cli')\n"
+        "else:\n"
+        "    assert verify_chain(cache_dir=sys.argv[1]).ok\n"
+    )
+    real = local.Ledger.rewrite
+    others: list[subprocess.Popen[str]] = []
+
+    def rewrite(led: Any, data: bytes, **kw: Any) -> None:
+        if led.path.suffix == ".jsonl":
+            for what in ("append", "verify"):
+                command = [sys.executable, "-c", script, str(cache), what]
+                other = subprocess.Popen(
+                    command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+                )
+                assert other.stdout is not None and other.stdout.readline() == "ready\n"
+                others.append(other)
+            time.sleep(0.5)
+            assert [other.poll() for other in others] == [None, None]  # both wait
+        real(led, data, **kw)
+
+    monkeypatch.setattr(local.Ledger, "rewrite", rewrite)
+    assert reseal_chain(cache_dir=cache, apply=True).applied
+    for other in others:
+        _, errors = other.communicate(timeout=60)
+        assert other.returncode == 0, errors
+    assert _rows(cache)[-1]["principal"] == "person:bob"
+    result = verify_chain(cache_dir=cache)
+    assert result.ok and result.unsealed <= 1
+
+
 def test_a_torn_log_is_not_rotated_or_archived(cache: Path) -> None:
     bounds = Bounds(max_bytes=600, max_age_days=0, at_limit="archive")
-    before = _tear(cache)
-    with pytest.raises(AuditUnwritable):
-        _row(cache, bounds=bounds)
+    _tear(cache)
+    for _ in range(2):
+        _record_past(cache, bounds=bounds)
     audit_mod.run_archive(cache_dir=cache, bounds=bounds)
-    assert _file(cache).read_bytes() == before and not Segments(cache, "main").closed()
+    assert not Segments(cache, "main").closed()
     assert reseal_chain(cache_dir=cache, apply=True).applied
     _row(cache, bounds=bounds)
+    assert Segments(cache, "main").closed() or Segments(cache, "main").manifest()["archives"]
     assert verify_chain(cache_dir=cache).ok
 
 
@@ -325,11 +422,13 @@ def test_a_fragment_alone_in_a_just_rotated_log(cache: Path) -> None:
     )
     _tear(cache, rows=0)
     assert reseal_chain(cache_dir=cache, apply=True).applied
-    assert [r["seq"] for r in _rows(cache)] == [3] and verify_chain(cache_dir=cache).ok
+    assert [r["seq"] for r in _rows(cache)] == [3, 4] and verify_chain(cache_dir=cache).ok
 
 
 @pytest.mark.parametrize("cut", [True, False], ids=["fragment", "only-no-newline"])
-def test_a_closed_segment_that_ends_in_a_fragment_is_reported(cache: Path, cut: bool) -> None:
+def test_a_closed_segment_that_ends_in_a_fragment_is_information(
+    cache: Path, capsys: pytest.CaptureFixture[str], cut: bool
+) -> None:
     for _ in range(2):
         _row(cache)
     rows = _rows(cache)
@@ -347,25 +446,27 @@ def test_a_closed_segment_that_ends_in_a_fragment_is_reported(cache: Path, cut: 
     segment = log.closed()[0][1].path
     segment.write_bytes(segment.read_bytes() + FRAGMENT if cut else segment.read_bytes()[:-1])
     before = segment.read_bytes()
-    done = reseal_chain(cache_dir=cache, apply=True)
-    assert done.ok is not cut and segment.read_bytes() == before
-    assert (log.name(1) in str(done.problem)) is cut
+    _row(cache)
+    for action in (["reseal", "--apply"], ["verify"]):
+        assert main(["access", "log", *action, "--cache-dir", str(cache)]) == 0
+        assert capsys.readouterr().out.count(f"segment {log.name(1)} holds") == int(cut)
+    assert segment.read_bytes() == before
 
 
 def test_doctor_names_a_torn_line(cache: Path) -> None:
     _tear(cache)
     result = check_access_log(cache)
-    assert result.status == "fail" and "torn final line" in result.detail
+    assert result.status == "warn" and "torn line" in result.detail
     assert "athenaeum access log reseal --apply" in str(result.fix)
 
 
 def test_doctor_names_a_joined_line(cache: Path) -> None:
     _join(cache)
-    assert "torn final line" in check_access_log(cache).detail
+    assert "torn line" in check_access_log(cache).detail
 
 
 @pytest.mark.parametrize("multi", [False, True], ids=["single-user", "multi-user"])
-def test_the_owner_goes_on_and_anyone_else_is_refused(
+def test_callers_are_treated_as_on_any_unsealed_log(
     cache: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture, multi: bool
 ) -> None:
     root = tmp_path / "knowledge"
@@ -381,16 +482,16 @@ def test_the_owner_goes_on_and_anyone_else_is_refused(
         ],
     }
     gate = authz.authorizer({"access": access} if multi else {}, root, cache_dir=cache)
-    before = _tear(cache)
+    _tear(cache)
     with caplog.at_level(logging.WARNING, logger=authz.__name__):
         for _ in range(2):
             owner = gate.check(RequestContext.system("cli"), "put", DEFAULT_ADAPTER_NAME)
             assert owner.allowed
     assert len(caplog.records) == 1 and "access log reseal" in caplog.records[0].getMessage()
+    assert len(_file(cache).read_bytes().splitlines()) == 5
     if multi:
         other = gate.check(RequestContext.system("serve"), "read", DEFAULT_ADAPTER_NAME)
-        assert not other.allowed
-    assert _file(cache).read_bytes() == before
+        assert not other.allowed and other.reason == "audit-unwritable"
 
 
 @pytest.mark.parametrize("name", ["spend_ledger", "audit_log"])
