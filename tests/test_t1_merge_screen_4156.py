@@ -21,7 +21,9 @@ from athenaeum.reasoning_screens import t1_screen_rejects_merge_proposal
 from athenaeum.reasoning_tiers import (
     REJECT_REASON_OTHER,
     T1_SYSTEM_PROMPT,
+    ReasoningProposal,
     read_reasoning_tier_decisions,
+    run_t1_tier,
 )
 
 _CONFIG = {"librarian": {"audit_sample_rate_t1_rejects": 1.0}}
@@ -212,17 +214,21 @@ class TestSameEntityNeverRejects:
     @pytest.mark.parametrize(
         "extra", ["status: folded\n", "status: retired\n", "folded_into: example-widget\n"]
     )
-    def test_tombstone_source_still_rejects(
+    def test_tier_lets_a_tombstone_reject_stand(
         self, tmp_path: Path, store: Any, extra: str
     ) -> None:
+        # The screen drops tombstones before the tier (athenaeum#4154), so this
+        # calls the tier directly: the guard itself must not undo such a reject.
         paths = [
             _page(tmp_path, "a.md", uid="uid-a"),
             _page(tmp_path, "b.md", uid="uid-b", extra=extra),
         ]
-        assert _screen(store, paths, _reject(True)) is True
-        record = _logged(store)
-        assert record["decision"] == "reject"
-        assert record["reason_code"] == REJECT_REASON_OTHER
+        proposal = ReasoningProposal(
+            proposal_id="p1", merge_target_name="Example Widget", sources=tuple(paths)
+        )
+        decision = run_t1_tier(proposal, client=_reject(True))
+        assert decision.verdict == "reject"
+        assert decision.reason_code == REJECT_REASON_OTHER
 
     def test_reject_without_same_entity_is_passed_up(
         self, tmp_path: Path, store: Any
@@ -239,15 +245,15 @@ class TestAuditRecordKeepsSourceState:
     def test_ids_and_tombstone_state_are_recorded(
         self, tmp_path: Path, store: Any
     ) -> None:
-        live = _page(tmp_path, "a.md", uid="uid-a")
-        folded = _page(tmp_path, "b.md", uid="uid-b", extra="status: folded\n")
+        first = _page(tmp_path, "a.md", uid="uid-a")
+        second = _page(tmp_path, "b.md", uid="uid-b")
         gone = str(tmp_path / "wiki" / "gone.md")
         client = _reject(False, code="different_entities")
-        assert _screen(store, [live, folded, gone], client) is True
+        assert _screen(store, [first, second, gone], client) is True
         (audit,) = _audits(store)
         assert audit["source_states"] == [
-            {"path": live, "uid": "uid-a", "tombstone": False},
-            {"path": folded, "uid": "uid-b", "tombstone": True},
+            {"path": first, "uid": "uid-a", "tombstone": False},
+            {"path": second, "uid": "uid-b", "tombstone": False},
             {"path": gone, "uid": None, "tombstone": None},
         ]
 
@@ -261,14 +267,14 @@ class TestAuditRecordKeepsSourceState:
         client = _reject(False, code="different_entities")
         response = client.messages.create.return_value
 
-        def fold_during_call(**_: Any) -> Any:
-            _page(tmp_path, "b.md", uid="uid-b", extra="status: folded\n")
+        def rewrite_during_call(**_: Any) -> Any:
+            _page(tmp_path, "b.md", uid="uid-rewritten")
             return response
 
-        client.messages.create.side_effect = fold_during_call
+        client.messages.create.side_effect = rewrite_during_call
         assert _screen(store, paths, client) is True
         (audit,) = _audits(store)
-        assert [s["tombstone"] for s in audit["source_states"]] == [False, False]
+        assert [s["uid"] for s in audit["source_states"]] == ["uid-a", "uid-b"]
 
 
 class TestPromptWording:
