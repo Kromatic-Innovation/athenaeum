@@ -171,6 +171,7 @@ wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_ledger_bounds_4171.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
 wb19-sync-federation,tests/test_access_log.py
+wb19-sync-federation,tests/test_access_log_torn_4199.py
 wb19-sync-federation,tests/test_access_log_unsealed_4160.py
 wb19-sync-federation,tests/test_access_migrate.py
 wb19-sync-federation,tests/test_access_one_decider.py
