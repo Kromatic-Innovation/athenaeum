@@ -188,7 +188,10 @@ def test_a_dimension_answer_after_a_fragment_takes_effect(
     kinds = [r["kind"] for r in dimension_proposals.read_dimension_proposals_ledger(store)]
     assert kinds == ["proposal", verdict]
     assert dimension_proposals.list_pending_dimension_proposals(store) == []
-    assert len(load_config(root).get("dimensions") or []) == int(verdict == "approve")
+    dimensions = load_config(root).get("dimensions", [])
+    assert [d["origin"] for d in dimensions] == (
+        [f"proposed:{decision}"] if verdict == "approve" else []
+    )
     assert FRAGMENT + b"\n" in ledger.read_bytes()
 
 
@@ -262,3 +265,21 @@ def test_a_reader_of_a_fixed_name_passes_a_fragment(store: Any, reader: str) -> 
     if name:
         dir_view(store.directory("wiki")).files.put(name, LINES)
     read(store)
+
+
+@pytest.mark.parametrize(
+    ("partition", "lines"),
+    [(ROW, 1), (ROW + FRAGMENT, 2), (FRAGMENT, 1)],
+    ids=["terminated", "after-a-row", "alone"],
+)
+def test_the_receipt_line_count_includes_a_fragment(
+    store: Any, partition: bytes, lines: int
+) -> None:
+    """A seal range counts physical lines, and the next append ends the fragment."""
+    name = f"{transcript_receipts.RECEIPTS_DIRNAME}/2026-12.jsonl"
+    dir_view(store.directory("wiki")).files.put(name, partition)
+    run = transcript_receipts.ReceiptRun(store)
+    transcript_receipts.append_ledger_bytes(store, name, ROW)
+    path = store.directory("wiki") / name
+    assert path.read_bytes().count(b"\n") == lines + 1
+    assert run._line_counts[path] == lines
