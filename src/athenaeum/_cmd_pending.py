@@ -162,25 +162,22 @@ def _page_names_by_id(view: Any) -> dict[str, str]:
 class _FoldPageLookup:
     """The page listing the fold questions of one pass share (athenaeum#4184).
 
-    One listing, taken at the first fold question, serves the pass. The pass can
-    create or delete pages after it, so a page that is not listed, or is listed
-    but gone, is looked for in a new listing when the wiki folder has changed
-    since the last one. One lookup serves one wiki.
+    One listing, taken at the first fold question, serves every page it holds.
+    The pass can create or delete pages afterwards, so an id it does not hold,
+    or holds under a file that is gone, is looked for in a new listing. Pages
+    nest, so no stat of the wiki folder could say that nothing changed. One
+    lookup serves one wiki.
     """
 
     def __init__(self) -> None:
         self._names: dict[str, str] | None = None
-        self._stamp: int | None = None
 
-    def name_of(self, view: Any, page_id: str, stamp: int | None) -> str | None:
-        """The file name of *page_id*; *stamp* is the wiki folder's modified time."""
+    def name_of(self, view: Any, page_id: str) -> str | None:
         if self._names is not None:
             name = self._names.get(page_id)
             if name is not None and view.pages.meta(name) is not None:
                 return name
-            if stamp == self._stamp:
-                return None  # no entry added or removed since it was listed
-        self._names, self._stamp = _page_names_by_id(view), stamp
+        self._names = _page_names_by_id(view)
         return self._names.get(page_id)
 
 
@@ -344,8 +341,7 @@ def _resolve_fold_question(
 
         lookup = pages or _FoldPageLookup()
         listing = storage.dir_view(wiki_dir)
-        stamp = storage.local.probe(wiki_dir).mtime_ns
-        names = [lookup.name_of(listing, i, stamp) for i in (id_a, id_b)]
+        names = [lookup.name_of(listing, i) for i in (id_a, id_b)]
         path_a, path_b = (None if n is None else wiki_dir / n for n in names)
         if path_a is None or path_b is None:
             missing = id_a if path_a is None else id_b

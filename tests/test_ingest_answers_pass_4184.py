@@ -281,60 +281,54 @@ def _fold_block(n: int, pair: str) -> str:
 def test_fold_questions_list_the_wiki_once_per_pass(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pages_listing = type(storage.dir_view(tmp_path).pages)
-    real_list = pages_listing.list
-    seen: list[bool] = []
+    listed: list[bool] = []
+    real = _cmd_pending._page_names_by_id
 
-    def counted(self: Any, *args: Any, **kwargs: Any) -> Any:
-        seen.append(True)
-        return real_list(self, *args, **kwargs)
+    def counted(view: Any) -> Any:
+        listed.append(True)
+        return real(view)
 
-    monkeypatch.setattr(pages_listing, "list", counted)
+    monkeypatch.setattr(_cmd_pending, "_page_names_by_id", counted)
     listings = {}
     for questions in (1, 3):
         root = tmp_path / f"folds{questions}"
         wiki = _seed(root, pages=4)
-        _pending(
-            wiki,
-            [_fold_block(n, f"missing-{n}+p1-person-1") for n in range(questions)],
+        # A canonical page with no name is held after both pages are found.
+        for side in ("noname-a", "noname-b"):
+            (wiki / f"{side}.md").write_text(f"---\nuid: {side}\n---\n", encoding="utf-8")
+        pending = _pending(
+            wiki, [_fold_block(n, "noname-a+noname-b") for n in range(questions)]
         )
-        before = len(seen)
+        before = len(listed)
         assert main(["ingest-answers", "--path", str(root)]) == 0
-        listings[questions] = len(seen) - before
+        listings[questions] = len(listed) - before
+        assert "no usable name" in pending.read_text(encoding="utf-8")
 
-    assert listings[1] >= 1
-    assert listings[3] == listings[1]
-
-
-def _stamp(wiki: Path) -> int | None:
-    return storage.local.probe(wiki).mtime_ns
+    assert listings == {1: 1, 3: 1}
 
 
-@pytest.mark.parametrize("change", ["twin_deleted", "created", "created_other_name"])
+@pytest.mark.parametrize("change", ["twin_deleted", "created", "created_nested"])
 def test_fold_lookup_sees_pages_changed_after_the_listing(
     tmp_path: Path, change: str
 ) -> None:
     wiki = _seed(tmp_path, pages=2)
+    (wiki / "sub").mkdir()
     (wiki / "Foo Bar.md").write_text(_page("f1", "Foo Bar"), encoding="utf-8")
     (wiki / "foo-bar.md").write_text(_page("f2", "Foo Bar Two"), encoding="utf-8")
     view = storage.dir_view(wiki)
     lookup = _cmd_pending._FoldPageLookup()
-    assert lookup.name_of(view, "foo-bar", _stamp(wiki)) == "Foo Bar.md"
-    assert lookup.name_of(view, "new-page", _stamp(wiki)) is None
-    # The clock of a coarse filesystem may not move between two writes.
-    before = _stamp(wiki)
+    assert lookup.name_of(view, "foo-bar") == "Foo Bar.md"
+    assert lookup.name_of(view, "new-page") is None
 
     if change == "twin_deleted":
         (wiki / "Foo Bar.md").unlink()
         page_id, expected = "foo-bar", "foo-bar.md"
     else:
-        name = "new-page.md" if change == "created" else "New Page.md"
-        (wiki / name).write_text(_page("n1", "New Page"), encoding="utf-8")
-        page_id, expected = "new-page", name
-    after = _stamp(wiki)
-    assert before is not None and after is not None
+        expected = "New Page.md" if change == "created" else "sub/New Page.md"
+        (wiki / expected).write_text(_page("n1", "New Page"), encoding="utf-8")
+        page_id = "new-page"
 
-    assert lookup.name_of(view, page_id, max(after, before + 1)) == expected
+    assert lookup.name_of(view, page_id) == expected
 
 
 @pytest.mark.parametrize("outcome", ["folded", "refused", "held"])

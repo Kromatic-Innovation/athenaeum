@@ -152,9 +152,9 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
   correction's target needs them; they are rebuilt only after the same pass
   changes a page's identity or body, answers a fold question, or writes back
   into the wiki. A held correction no longer costs a read of the whole wiki of
-  its own. Fold questions share one page listing, taken again only when the wiki
-  folder changes. The summary ends with a `Timing:` line, and without `--quiet`
-  a progress line is printed to stderr at least once a minute (athenaeum#4184).
+  its own. Fold questions share one page listing, taken again only for a page it
+  does not hold. The summary ends with a `Timing:` line, and without `--quiet` a
+  progress line is printed to stderr at least once a minute (athenaeum#4184).
 - `storage.facade_for` no longer raises `TypeError` for a configuration whose mapping keys mix types (YAML reads keys such as `yes` or `1` as non-strings); its retained-store fingerprint now keeps such keys apart from their string spellings (athenaeum#3919).
 - The librarian's wiki-page dedup pass now has its own time limit, `librarian.wiki_dedup_runtime_share` (default `0.25` of `max_runtime`, counted from the start of that pass), so a large dedup backlog can no longer use the whole run and leave the entity and auto-memory phases skipped every night; the run summary reports `reason=phase-limit` for wiki-dedup when this limit stopped it, and `reason=deadline` only when the run deadline did (athenaeum#4135).
 
