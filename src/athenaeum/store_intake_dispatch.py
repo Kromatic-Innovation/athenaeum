@@ -171,7 +171,6 @@ def _handle_raise(ctx: MessageContext, msg: RaiseMessage, record: dict[str, Any]
         ctx.store,
         record,
         target_store_id=ctx.store_id,
-        target_root=ctx.target_root,
         store=ctx.store,
         location=ctx.location,
         mounts=dict(ctx.mounts),

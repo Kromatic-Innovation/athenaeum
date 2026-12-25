@@ -181,7 +181,7 @@ class Env:
     def raise_and_accept(self, raise_id: str = RID, mid: str | None = None) -> None:
         out = submit_raise(
             self.store, self.msg(raise_id=raise_id, message_id=mid or _mid(0)),
-            target_store_id=TARGET, target_root=self.root, store=self.store,
+            target_store_id=TARGET, mounts={TARGET: self.root}, asserter=COMPILER, store=self.store,
             location="install_raw",
         )
         assert out.status == "asked", out
@@ -224,7 +224,8 @@ class RetractEnv(Env):
 
     def apply_retract(self, record: object, location: str = "install_raw") -> Outcome:
         return rr.apply_retract(
-            self.store, record, target_store_id=TARGET, target_root=self.root,
+            self.store, record, target_store_id=TARGET,
+            mounts={TARGET: self.root}, asserter=COMPILER,
             store=self.store, location=location,
         )
 
@@ -249,7 +250,8 @@ def env(tmp_path: Path) -> RetractEnv:
 def waiting(tmp_path: Path) -> RetractEnv:
     e = RetractEnv(tmp_path)
     out = submit_raise(
-        e.store, e.msg(), target_store_id=TARGET, target_root=e.root, store=e.store,
+        e.store, e.msg(), target_store_id=TARGET, mounts={TARGET: e.root}, asserter=COMPILER,
+        store=e.store,
         location="install_raw",
     )
     assert out.status == "asked"
@@ -588,10 +590,14 @@ def test_apply_retract_and_submit_raise_without_a_record_raise_type_error(
     env: RetractEnv,
 ) -> None:
     with pytest.raises(TypeError, match="record"):
-        rr.apply_retract(env.store, target_store_id=TARGET, target_root=env.root, store=env.store,
+        rr.apply_retract(env.store, target_store_id=TARGET,
+            mounts={TARGET: env.root}, asserter=COMPILER,
+        store=env.store,
                          location="install_raw")
     with pytest.raises(TypeError, match="record"):
-        submit_raise(env.store, target_store_id=TARGET, target_root=env.root, store=env.store,
+        submit_raise(env.store, target_store_id=TARGET,
+            mounts={TARGET: env.root}, asserter=COMPILER,
+        store=env.store,
                      location="install_raw")
 
 
@@ -601,8 +607,10 @@ def test_apply_retract_and_submit_raise_without_a_queue_store_raise_type_error(
     """athenaeum#3919 wave 2: the queue is a store's; there is no path to fall back to."""
     record = env.retract_msg()
     with pytest.raises(TypeError, match="queue_store"):
-        rr.apply_retract(None, record, target_store_id=TARGET, target_root=env.root,
+        rr.apply_retract(None, record, target_store_id=TARGET,
+            mounts={TARGET: env.root}, asserter=COMPILER,
                          store=env.store, location="install_raw")
     with pytest.raises(TypeError, match="queue_store"):
-        submit_raise(None, record, target_store_id=TARGET, target_root=env.root,
+        submit_raise(None, record, target_store_id=TARGET,
+            mounts={TARGET: env.root}, asserter=COMPILER,
                      store=env.store, location="install_raw")
