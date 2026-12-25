@@ -371,6 +371,7 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
         lock = _acquire_or_exit(store, args, config)
         if isinstance(lock, int):
             return lock
+    stop: dict[str, Any] = {}
     try:
         results = propose_wiki_page_merges(
             store,
@@ -379,6 +380,7 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
             dry_run=args.dry_run,
             client=client,
             lock=None if isinstance(lock, int) else lock,
+            out_stop=stop,
         )
     finally:
         if lock is not None and not isinstance(lock, int):
@@ -391,6 +393,11 @@ def _cmd_dedupe_wiki_pages(args: argparse.Namespace) -> int:
     for r in results:
         action = r.get("action", "preview")
         print(f"  - {r['pair']}: verdict={r['verdict']} action={action}")
+    if stop.get("reason", "completed") != "completed":
+        print(
+            f"Stopped early ({stop['reason']}): "
+            f"{stop.get('pairs_remaining', 0)} pair(s) not examined."
+        )
     return 0
 
 

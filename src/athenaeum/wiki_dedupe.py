@@ -149,7 +149,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from athenaeum import access, storage
+from athenaeum import access, spend, storage
 from athenaeum.authority import is_pointer_stub
 from athenaeum.auto_apply import enact_verdict_effect
 from athenaeum.cluster_comparator import (
@@ -245,6 +245,7 @@ EmbeddingProvider = Callable[[list[str]], "list[list[float]] | None"]
 STOP_REASON_COMPLETED = "completed"
 STOP_REASON_BUDGET = "budget"
 STOP_REASON_DEADLINE = "deadline"
+STOP_REASON_SPEND = "spend-ceiling"  # athenaeum#4228
 
 # Issue athenaeum#1032: one-time WARNING flag — ``_resolve_wiki_embeddings`` can be
 # called many times across a run (once per ``find_wiki_page_clusters`` /
@@ -1196,6 +1197,7 @@ def propose_wiki_page_merges(
     deadline: float | None = None,
     out_stop: dict[str, Any] | None = None,
     cache_dir: Path | None = None,
+    provider: str | None = None,
 ) -> list[dict[str, Any]]:
     """Compare candidate duplicate wiki pages via the five-verdict comparator.
 
@@ -1266,6 +1268,10 @@ def propose_wiki_page_merges(
         cache_dir: Optional cache directory (issue athenaeum#3399) holding the
             per-page embedding cache; ``None`` (the default) embeds every page
             every call, as before.
+        provider: The LLM provider *client* talks to, which picks the unit of
+            the spend ceiling (athenaeum#4228); ``None`` resolves the
+            ``classify`` knob. The loop stops between pairs with
+            :data:`STOP_REASON_SPEND` once a ceiling is reached.
 
     Stopping early is RESUMABLE and decides nothing by force (issue
     athenaeum#2132 AC1): the pairs not reached are simply not examined this
@@ -1301,6 +1307,18 @@ def propose_wiki_page_merges(
     wiki = store
     if not local.probe(wiki_root).is_dir:
         return []
+
+    # athenaeum#4228: the spend ceiling counts this pass's calls even when the
+    # caller keeps no run-level figure of its own.
+    usage = usage if usage is not None else TokenUsage()
+    if provider is None:
+        from athenaeum.provider import ProviderConfigError, resolve_provider
+
+        try:
+            provider = resolve_provider(resolved_config, knob="classify")
+        except ProviderConfigError:
+            provider = "anthropic"  # no client either way, so nothing is spent
+    spend_checked_at = -1  # ``usage.api_calls`` at the last ceiling check
 
     resolved_threshold = (
         threshold
@@ -1393,6 +1411,17 @@ def propose_wiki_page_merges(
             return STOP_REASON_BUDGET
         if deadline is not None and time.monotonic() >= deadline:
             return STOP_REASON_DEADLINE
+        # athenaeum#4228: asked again only when a call was made since the last
+        # answer, so a long run of decided pairs does not re-read the ledger.
+        nonlocal spend_checked_at
+        if usage.api_calls != spend_checked_at:
+            spend_checked_at = usage.api_calls
+            ceiling = spend.ceiling_tripped(
+                usage, provider=provider, config=resolved_config, store=store
+            )
+            if ceiling is not None:
+                log.error("Spend ceiling reached (%s) — stopping early", ceiling)
+                return STOP_REASON_SPEND
         return None
 
     # Issue athenaeum#398: this pass (athenaeum#290) is one of the post-compile dark zones —
@@ -1519,7 +1548,6 @@ def propose_wiki_page_merges(
     t1_manifest: Any = None
     t1_known_rejects: set[str] = set()
     if resolve_reasoning_tier_auditing_enabled(resolved_config):
-        from athenaeum.provider import ProviderConfigError, resolve_provider
         from athenaeum.reasoning_tiers import (
             T1_TIER_NAME,
             load_authority_manifest_for_pipeline,

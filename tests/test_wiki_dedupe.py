@@ -1917,3 +1917,73 @@ def test_only_an_actual_incompatibility_is_queued_as_principled(
     text = pending.read_text(encoding="utf-8") if pending.exists() else ""
     assert ("**Conflict type**: principled" in text) is queued
     assert bool(text) is queued
+
+
+def _billed_client(payload: str, input_tokens: int = 1_000_000) -> MagicMock:
+    """A backend whose every call reports *input_tokens* billed input tokens."""
+    from types import SimpleNamespace
+
+    response = MagicMock()
+    response.content = [MagicMock(text=payload)]
+    response.usage = SimpleNamespace(
+        input_tokens=input_tokens,
+        output_tokens=0,
+        cache_creation_input_tokens=0,
+        cache_read_input_tokens=0,
+    )
+    client = MagicMock()
+    client.messages.create.return_value = response
+    return client
+
+
+def _four_identical_pages(tmp_path: Path) -> Path:
+    root = tmp_path / "knowledge"
+    for name in ("page-a", "page-b", "page-c", "page-d"):
+        _write_page(root / "wiki", f"{name}.md", body=_BODY_A)
+    return root
+
+
+def _ceiling_config(max_usd: float) -> dict[str, Any]:
+    return {
+        "librarian": {"wiki_dedupe_min_body_chars": 0},
+        "spend": {"max_usd_per_run": max_usd},
+    }
+
+
+_COMPATIBLE = json.dumps({"content_relation": "compatible"})
+
+
+@pytest.mark.parametrize("shared_usage", [True, False])
+def test_the_pair_loop_stops_at_the_spend_ceiling(
+    tmp_path: Path, shared_usage: bool
+) -> None:
+    """athenaeum#4228: six pairs, a ceiling the first call passes."""
+    from athenaeum.models import TokenUsage
+
+    root = _four_identical_pages(tmp_path)
+    client = _billed_client(_COMPATIBLE)
+    stop: dict[str, Any] = {}
+    kw: dict[str, Any] = {"usage": TokenUsage()} if shared_usage else {}
+
+    _run_pass(
+        root, config=_ceiling_config(0.01), client=client, out_stop=stop, **kw
+    )
+
+    assert client.messages.create.call_count == 1
+    assert stop["reason"] == "spend-ceiling"
+    assert stop["pairs_examined"] == 1
+    assert stop["pairs_remaining"] == 5
+
+
+def test_pairs_left_at_the_spend_ceiling_are_decided_by_a_later_run(
+    tmp_path: Path,
+) -> None:
+    root = _four_identical_pages(tmp_path)
+    client = _billed_client(_COMPATIBLE)
+    _run_pass(root, config=_ceiling_config(0.01), client=client)
+
+    stop: dict[str, Any] = {}
+    _run_pass(root, config=_ceiling_config(1000.0), client=client, out_stop=stop)
+
+    assert client.messages.create.call_count == 6
+    assert stop["reason"] == "completed"

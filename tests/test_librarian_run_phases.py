@@ -2200,3 +2200,25 @@ class TestWikiDedupPhaseLimit:
         )
         _run_wiki_dedup_phase(ctx)
         assert ctx.run_profile[0][2]["reason"] == "budget"
+
+
+def test_a_wiki_dedup_spend_ceiling_stop_is_marked_degraded(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """athenaeum#4228: the same marker other spend-ceiling refusals log."""
+    wiki_root = tmp_path / "wiki"
+    wiki_root.mkdir()
+    ctx = _make_ctx(tmp_path, wiki_root=wiki_root)
+
+    def _stopped(*_a: object, out_stop: dict, **_kw: object) -> list:
+        out_stop.update(reason="spend-ceiling", pairs_examined=1, pairs_remaining=5)
+        return []
+
+    with (
+        patch("athenaeum.wiki_dedupe.propose_wiki_page_merges", side_effect=_stopped),
+        caplog.at_level(logging.ERROR),
+    ):
+        _run_wiki_dedup_phase(ctx)
+
+    assert "librarian-run-degraded reason=spend-ceiling phase=wiki-dedup" in caplog.text
+    assert ctx.run_profile[0][2]["reason"] == "spend-ceiling"

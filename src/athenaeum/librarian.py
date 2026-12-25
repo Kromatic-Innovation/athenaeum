@@ -11160,6 +11160,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             # Gate 2, where `content_relation` returns UNAVAILABLE and the
             # pair reports no verdict rather than a fabricated one.
             _client = None
+            _provider = None
             try:
                 _provider = resolve_provider(
                     ctx.config, knob="classify", default=ctx.provider
@@ -11219,6 +11220,7 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
                     deadline=_dedup_deadline,
                     out_stop=_wiki_dedup_stop,
                     cache_dir=_resolve_cache_dir(ctx.cache_dir),
+                    provider=_provider,
                 )
             ctx.wiki_dedup_comparator_summary = {
                 "gate2_calls": ctx.usage.api_calls - _gate2_calls_before,
@@ -11252,6 +11254,9 @@ def _run_wiki_dedup_phase(ctx: RunContext) -> int | None:
             for _key in ("pairs_examined", "pairs_remaining", "conflicts_dropped"):
                 if _key in _wiki_dedup_stop:
                     _fields[_key] = _wiki_dedup_stop[_key]
+            if _dedup_reason == "spend-ceiling":
+                # athenaeum#4228: the marker other spend-ceiling refusals log.
+                log.error("librarian-run-degraded reason=spend-ceiling phase=wiki-dedup")
             if _dedup_reason == "completed":
                 _fields.update(_dedup_inputs)
             ctx.run_profile.append(
