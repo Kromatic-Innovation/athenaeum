@@ -77,7 +77,7 @@ def _run(
     client = _FakeClient(respond)
     monkeypatch.setattr(anthropic_mod, "Anthropic", lambda **_kw: client)
     store = _store_over(root)
-    assert run(raw_store=store, wiki_store=store, store=store, batch_mode=batch) == 0
+    assert run(store, batch_mode=batch) == 0
     return root, merged
 
 
