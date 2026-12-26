@@ -1238,6 +1238,24 @@ def write_default_config(knowledge_dir: Path, *, history: str = "git") -> Path:
     return config_path
 
 
+def _resolve_extra_intake_entries(config: dict[str, Any] | None) -> list[str]:
+    """``recall.extra_intake_roots`` as a list of its non-blank strings."""
+    recall_cfg = (config or {}).get("recall") or {}
+    entries = recall_cfg.get("extra_intake_roots") or []
+    if not isinstance(entries, list):
+        return []
+    return [item for item in entries if isinstance(item, str) and item.strip()]
+
+
+def extra_intake_entries(config: dict[str, Any] | None) -> list[str]:
+    """The ``recall.extra_intake_roots`` entries as written, blank ones left out.
+
+    :func:`resolve_extra_intake_roots` returns where they lead; this returns what
+    the configuration calls them, which is what ``access: drops:`` goes by.
+    """
+    return _resolve_extra_intake_entries(config)
+
+
 def resolve_extra_intake_roots(
     knowledge_dir: Path,
     config: dict[str, Any] | None = None,
@@ -1262,15 +1280,8 @@ def resolve_extra_intake_roots(
     if config is None:
         config = _load_config_from_disk(knowledge_dir)
 
-    recall_cfg = config.get("recall") or {}
-    raw_roots = recall_cfg.get("extra_intake_roots") or []
-    if not isinstance(raw_roots, list):
-        return []
-
     resolved: list[Path] = []
-    for item in raw_roots:
-        if not isinstance(item, str) or not item.strip():
-            continue
+    for item in _resolve_extra_intake_entries(config):
         candidate = Path(item)
         if not candidate.is_absolute():
             candidate = knowledge_dir / candidate
