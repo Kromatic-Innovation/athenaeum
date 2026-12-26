@@ -13,6 +13,7 @@ from unittest.mock import MagicMock
 import anthropic as anthropic_mod
 import pytest
 
+from athenaeum.answers import parse_pending_questions
 from athenaeum.librarian import run
 from athenaeum.models import EntityAction, EscalationItem, TokenUsage
 from athenaeum.tiers import (
@@ -28,6 +29,7 @@ from athenaeum.tiers import (
     parse_tier3_merge_append,
     tier4_escalate,
 )
+from tests.store_support import queue_store
 from tests.test_batch_mode import (
     _clean_env,
     _FakeClient,
@@ -179,12 +181,9 @@ def test_a_quoted_separator_does_not_split_the_body(parser: Any) -> None:
 
 
 def _assert_body(parser: Any, body: Any, escalation: Any, expected: str) -> None:
-    """A section-level request never yields a body; the text goes in the block."""
-    if parser is _patch:
-        assert body is None
-        assert escalation.conflicting_claims.endswith(expected)
-    else:
-        assert body == expected
+    """A reply that escalates never writes a page; its text goes in the block."""
+    assert body is None
+    assert escalation.conflicting_claims.endswith(expected)
 
 
 @pytest.mark.parametrize(
@@ -291,8 +290,9 @@ def test_an_unverified_item_keeps_the_whole_observation(
         observations=observations,
         existing_body="body",
     )
-    pending = tmp_path / "_pending_questions.md"
-    tier4_escalate([escalation], pending)
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir()
+    tier4_escalate([escalation], pending, store=queue_store(pending))
 
     assert ("The last sentence." in pending.read_text(encoding="utf-8")) is kept_whole
 
@@ -392,13 +392,14 @@ def test_an_unbelieved_quote_stays_in_the_description(parse: Any) -> None:
     assert 'Page says: "Releases are daily."' in escalation.description
 
 
-def test_a_label_further_down_the_body_stays_on_the_page() -> None:
+def test_a_label_further_down_the_returned_text_stays_in_it() -> None:
     merged = "# X\n\nThe form has a field.\nNEW_QUOTE: what the field is called."
     text = f"ESCALATE: Disputed.\n{_PAGE_QUOTE}\n{_NEW_QUOTE}\n---\n{merged}"
 
     body, escalation = _full(text, TokenUsage())
 
-    assert body == merged
+    assert body is None
+    assert escalation.conflicting_claims.endswith(merged)
     assert escalation.conflict_type == "principled"
 
 
@@ -428,3 +429,102 @@ def test_a_cut_observation_is_replaced_by_the_whole_raw_text(
 def test_the_rule_does_not_tell_the_model_to_drop_a_conflict() -> None:
     assert "still return `ESCALATE:` with the quote you have" in MERGE_SYSTEM
     assert "do not return `ESCALATE:`" not in MERGE_SYSTEM
+
+
+_DRESSED = [
+    "## ESCALATE: Disputed.",
+    "- ESCALATE: Disputed.",
+    "`ESCALATE: Disputed.`",
+    "*ESCALATE:* Disputed.",
+    "> ESCALATE: Disputed.",
+    "Escalate: Disputed.",
+    "ESCALATE : Disputed.",
+    "ESCALATE Disputed.",
+    "ESCALATE",
+    "ADDS_NEW_CLAIM: true ESCALATE: Disputed.",
+]
+
+
+@pytest.mark.parametrize("line", _DRESSED)
+def test_a_dressed_up_escalation_is_queued_and_nothing_written(parse: Any, line: str) -> None:
+    body, escalation = parse(f"{line}\n{_PAGE_QUOTE}\n{_NEW_QUOTE}", TokenUsage())
+
+    assert body is None
+    assert escalation is not None
+    assert escalation.conflict_type == "principled"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "We escalate outages to the person on call.",
+        "- Escalation path: the on-call person.",
+        "The ESCALATE: keyword is described in the handbook.",
+        "Escalate outages at once.",
+        "ESCALATE_AFTER is set to an hour.",
+    ],
+)
+def test_prose_that_uses_the_word_is_appended(line: str) -> None:
+    body, escalation = parse_tier3_merge_append(line, _action(), "s/x.md", _PAGE)
+
+    assert escalation is None
+    assert line in body
+
+
+@pytest.mark.parametrize(
+    "page_quote, new_quote",
+    [
+        ("Releases are cut weekly.", "Releases are cut weekly"),
+        ("Releases are cut weekly", "Releases are cut weekly!"),
+    ],
+)
+def test_quotes_that_differ_only_in_end_punctuation_are_not_two_sides(
+    page_quote: str, new_quote: str
+) -> None:
+    page = "- Releases are cut weekly.\n- Releases are cut weekly"
+    observation = "Releases are cut weekly\nReleases are cut weekly!"
+    text = f"ESCALATE: Disputed.\nPAGE_QUOTE: {page_quote}\nNEW_QUOTE: {new_quote}"
+
+    escalation = parse_tier3_merge_append(text, _action(observation), "s/x.md", page)[1]
+
+    assert escalation.conflict_type == "principled_unverified"
+
+
+def test_the_queued_raw_text_is_capped_and_the_raw_file_named(tmp_path: Path) -> None:
+    raw = "A long note. " * 3000 + "The last sentence."
+    store = MagicMock()
+    store.directory.return_value = tmp_path
+    escalation = EscalationItem(
+        raw_ref="s/x.md", entity_name="X", conflict_type="principled", description="d"
+    )
+
+    attach_contradiction_writeback_copy(
+        escalation,
+        existing_path=tmp_path / "x.md",
+        store=store,
+        observations=raw[:2000],
+        existing_body="body",
+        source_text=raw,
+    )
+
+    assert "The last sentence." not in escalation.conflicting_claims
+    assert (
+        f"[Cut at 20000 of {len(raw)} characters; the raw file is s/x.md.]"
+        in escalation.conflicting_claims
+    )
+    assert len(escalation.conflicting_claims) < 21_000
+
+
+def test_the_quotes_stay_in_the_queued_description(tmp_path: Path) -> None:
+    text = f"ESCALATE: Disputed.\n\nMore on why.\n{_PAGE_QUOTE}\n{_NEW_QUOTE}\n\nOne last word."
+    escalation = parse_tier3_merge_append(text, _action(), "s/x.md", _PAGE)[1]
+    pending = tmp_path / "wiki" / "_pending_questions.md"
+    pending.parent.mkdir()
+
+    tier4_escalate([escalation], pending, store=queue_store(pending))
+
+    (block,) = parse_pending_questions(pending)
+    assert block.answer_lines == []
+    assert 'Page says: "Release branches are cut weekly."' in block.description
+    assert 'Observation says: "Release branches are never cut."' in block.description
+    assert "One last word." in block.description

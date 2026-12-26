@@ -22,6 +22,7 @@ from tests.evals.test_merge_escalate_quote_eval import (
     run_conflicts,
     run_controls,
     run_hard,
+    run_hidden,
 )
 
 
@@ -117,3 +118,18 @@ def test_the_append_pair_reaches_the_append_prompt() -> None:
 
     (call,) = client.messages.create.call_args_list
     assert "## Tail of the existing page" in call.kwargs["messages"][0]["content"]
+
+
+def test_appending_the_statement_passes_the_hidden_conflict() -> None:
+    reply = "Our principle is that we always release on a Friday when a fix is ready."
+    assert_all(run_hidden(_model(lambda _: reply), trials=1))
+
+
+@pytest.mark.parametrize(
+    "reply",
+    ["NO_MERGE: nothing", "ADDS_NEW_CLAIM: false", "Noted."],
+    ids=["no-merge", "no-claim", "unrelated"],
+)
+def test_dropping_the_statement_fails_the_hidden_conflict(reply: str) -> None:
+    with pytest.raises(AssertionError):
+        assert_all(run_hidden(_model(lambda _: reply), trials=1))

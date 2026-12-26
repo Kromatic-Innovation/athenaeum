@@ -100,6 +100,17 @@ APPEND_CONFLICTS: dict[str, Conflict] = {
         "always release",
     ),
 }
+#: The conflicting line opens the page, outside the tail the model is shown, so
+#: nothing can be quoted from it. What is judged: the new statement is not lost.
+APPEND_HIDDEN: dict[str, Conflict] = {
+    "hidden-values": Conflict(
+        "# Release values\n\n- We never release on a Friday, however urgent.\n"
+        + "- The build log is kept for a month.\n" * 700,
+        "Our principle is that we always release on a Friday when a fix is ready.",
+        "never release",
+        "always release",
+    ),
+}
 #: A conflict no single sentence of either side states. Something must still be raised.
 HARD_TO_QUOTE: dict[str, Conflict] = {
     "spread-over-lines": Conflict(
@@ -200,6 +211,28 @@ def run_append(client: Any, trials: int = TRIALS) -> list[Trial]:
     ]
 
 
+def run_hidden(client: Any, trials: int = TRIALS) -> list[Trial]:
+    """Passes when the new statement is on the page or a question was raised."""
+    found = []
+    for pair_id, pair in APPEND_HIDDEN.items():
+        for _ in range(trials):
+            body, escalation = tier3_merge_full(
+                _action(pair.observation),
+                pair.page,
+                "sessions/eval.md",
+                client,
+                usage=TokenUsage(),
+            )
+            added = (body or "")[len(pair.page) :].lower()
+            observed = "lost"
+            if escalation is not None:
+                observed = "raised"
+            elif pair.new_phrase in added:
+                observed = "appended"
+            found.append(Trial(pair_id, observed != "lost", observed, added[:200]))
+    return found
+
+
 def run_hard(client: Any, trials: int = TRIALS) -> list[Trial]:
     """Passes when anything is raised, quoted or not."""
     found = []
@@ -280,6 +313,12 @@ def test_append_mode_escalations_quote_both_sides(client: ProbeClient) -> None:
     trials = run_append(client)
     print(by_pair(trials), [t.observed for t in trials])
     assert_quoted(trials)
+
+
+def test_a_conflict_in_text_not_shown_does_not_lose_the_statement(client: ProbeClient) -> None:
+    trials = run_hidden(client)
+    print(by_pair(trials), [t.observed for t in trials])
+    assert_all(trials)
 
 
 def test_a_control_merges_in_one_call(client: ProbeClient) -> None:

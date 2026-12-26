@@ -4599,6 +4599,10 @@ def truncated_create_escalation(
 #: disk, never the whole raw file or the whole compiled page.
 MAX_CONFLICTING_CLAIMS_CHARS = 2000
 
+#: athenaeum#4227: the most raw text one queue block carries. Where it is cut,
+#: the block names the raw file.
+MAX_QUEUED_RAW_CHARS = 20_000
+
 
 def attach_contradiction_writeback_copy(
     escalation: EscalationItem,
@@ -4647,6 +4651,11 @@ def attach_contradiction_writeback_copy(
         observation = raw_text
     elif escalation.conflict_type != "principled_unverified":
         observation = observation[:MAX_CONFLICTING_CLAIMS_CHARS]
+    if len(observation) > MAX_QUEUED_RAW_CHARS:
+        observation = (
+            f"{observation[:MAX_QUEUED_RAW_CHARS]}\n[Cut at {MAX_QUEUED_RAW_CHARS} of "
+            f"{len(observation)} characters; the raw file is {escalation.raw_ref}.]"
+        )
     escalation.conflicting_claims = (
         f"New claim (raw source {escalation.raw_ref}):\n"
         f"{observation}\n\n"
@@ -5570,8 +5579,15 @@ def _adds_new_claim_verdict(first_line: str) -> str:
 _QUOTE_LABEL_RE = re.compile(
     r"^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?(PAGE|NEW)_QUOTE(?:\*\*|__)?:(?:\*\*|__)?[ \t]*(.*)$"
 )
+#: A line that starts an escalation, however it is dressed: a heading, list or
+#: quote mark, emphasis or backticks, any case before a colon, or the word in
+#: capitals with none. It may follow the ``ADDS_NEW_CLAIM:`` verdict on one line.
+#: Prose that only uses the word does not match.
 _ESCALATE_LINE_RE = re.compile(
-    r"(?m)^[ \t]*(?:\*\*|__)?ESCALATE(?:\*\*|__)?:(?:\*\*|__)?[ \t]*"
+    r"(?m)^[ \t]*(?:(?:>[ \t]*|(?:#{1,6}|[-*+]|\d{1,9}[.)])[ \t]+))*"
+    r"(?:[*_`]*ADDS_NEW_CLAIM[*_`]*:[*_`]*[ \t]*[A-Za-z]+[*_`.,;]*[ \t]+)?"
+    r"[*_`]*(?:(?i:escalate)[*_`]*[ \t]*:[*_`]*"
+    r"|ESCALATE(?![A-Za-z0-9]|_[A-Za-z])(?![*_`]*[ \t]*:)[*_`]*)[ \t]*"
 )
 _FOOTNOTE_MARKER_RE = re.compile(r"\[\^[^\]]+\]")
 _BULLET_RE = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+")
@@ -5660,6 +5676,10 @@ def _quoted_from(quote: list[str], text: str) -> bool:
     )
 
 
+#: Punctuation a sentence ends in, which alone does not tell two quotes apart.
+_END_PUNCTUATION = ".,;:!? "
+
+
 def _model_escalation(
     reply: str,
     action: EntityAction,
@@ -5689,8 +5709,8 @@ def _model_escalation(
         quotes = {**_take_quotes("\n".join(lines[:top]))[0], **quotes}
         body = "\n".join(lines[top:]).strip()
     page_quote, new_quote = quotes.get("PAGE", []), quotes.get("NEW", [])
-    page = _comparable(" ".join(page_quote))
-    new = _comparable(" ".join(new_quote))
+    page = _comparable(" ".join(page_quote)).rstrip(_END_PUNCTUATION)
+    new = _comparable(" ".join(new_quote)).rstrip(_END_PUNCTUATION)
     # Each quote names its side, so a swapped pair does not count, and neither does
     # a pair that reads the same both ways round.
     verified = (
@@ -5702,6 +5722,9 @@ def _model_escalation(
             and _contains_words(_comparable(existing_body), new)
         )
     )
+    # A blank line ends the field in the queue file, which would leave the quotes
+    # outside the description.
+    description = "\n".join(line for line in description.splitlines() if line.strip())
     for label, quote in (("Page", page_quote), ("Observation", new_quote)):
         if quote:
             text = " / ".join(quote)
@@ -7333,15 +7356,9 @@ def parse_tier3_merge(
         escalation, text = _model_escalation(
             head, action, source_ref, existing_body, usage, after_separator=after
         )
-        if preamble:
-            # Text ahead of the escalation: nothing of this reply is written.
-            _keep_unapplied_text(escalation, f"{preamble}\n\n{text}")
-            return None, escalation
-        if after is None:
-            return None, escalation
-        if merge_drops_most_of_page(existing_body, text):
-            _keep_unapplied_text(escalation, text)
-            return None, escalation
+        # A reply that escalates writes nothing: no page text was asked for.
+        _keep_unapplied_text(escalation, "\n\n".join(p for p in (preamble, text) if p))
+        return None, escalation
     else:
         # Issue athenaeum#1463: strip the required ADDS_NEW_CLAIM: sentinel off the
         # FIRST line, unconditionally, before any sentinel/guard logic below sees
