@@ -862,11 +862,15 @@ Each line carries: a UTC timestamp; the caller's `sub`, client id (`azp` or
 `client_id`) and `jti` when the token carries one; the tool name (`null` for a
 refusal that never reached a tool); a SHA-256 digest of the call's canonicalised
 arguments; the outcome (`ok`, `refused` or `error`); the result count; and the page
-uids that came back. `request_id` is the call's id, the same one its rows in the
+uids that came back. A `read_entity` that gave no page (refused, failed or not
+found, the last with the reason `not_found` or `not_answered`) names the uid that
+was asked for in `requested_uid`, when it has the form of a minted uid. Queue listings
+name pages by name or file, so they record a uid only where an item carries one.
+`request_id` is the call's id, the same one its rows in the
 access decision log carry, so the two files join; it is `null` for a refusal that
 never reached a tool. A call the access policy refuses is `refused` with the reason
-`not_permitted`, whether it was refused before the tool ran or inside it. **No token, no argument text and no page body is ever written —
-only the digest and the uids.** What this buys you and what it does not:
+`not_permitted`, whether it was refused before the tool ran or inside it. **No token, no page body and, apart from that uid, no argument
+text is ever written — only the digest and the uids.** What this buys you and what it does not:
 
 - **You can tell WHICH pages a caller read, never WHAT was in them.** A `recall` hit
   shows up as a `uid` in `page_uids`; the page's title, tags and body stay off this

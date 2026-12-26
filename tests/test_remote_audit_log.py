@@ -38,6 +38,7 @@ import pytest
 
 from athenaeum.audit_log import (
     append_audit_record,
+    build_audit_record,
     canonical_argument_digest,
     resolve_audit_log_file,
 )
@@ -713,3 +714,48 @@ class TestAuditWriteFailureIsFailClosed:
         assert status == 401
         assert challenge.startswith("Bearer")
         assert audit_log_path.read_text() == ""
+
+
+# -- which page a read was of -------------------------------------------------
+
+
+def test_a_read_of_one_page_is_recorded_with_its_uid(
+    tmp_path: Path, corpus: Path, issuer: _FakeIssuer
+) -> None:
+    (corpus / "wiki" / "ab12cd34-gadget.md").write_text(
+        "---\nuid: ab12cd34\ntype: concept\nname: Gadget\naccess: open\n---\n\n"
+        "See **Uid:** ffff0000 elsewhere.\n",
+        encoding="utf-8",
+    )
+    audit_log_path = tmp_path / "audit.jsonl"
+    token = issuer.mint(scope=DEFAULT_READ_SCOPE)
+    for uid in ("ab12cd34", "0000beef", "ada-lovelace"):
+        _call_tool(
+            corpus,
+            issuer,
+            _serve_auth(),
+            audit_log_path,
+            token,
+            "read_entity",
+            {"uid": uid, "entity_class": "concept"},
+        )
+
+    found, missing, odd = _read_records(audit_log_path)
+
+    assert (found["page_uids"], found["result_count"]) == (["ab12cd34"], 1)
+    assert "requested_uid" not in found
+    assert (missing["page_uids"], missing["result_count"]) == ([], 0)
+    assert (missing["reason"], missing["requested_uid"]) == ("not_found", "0000beef")
+    assert odd["reason"] == "not_found"
+    assert "requested_uid" not in odd
+    assert "ada-lovelace" not in audit_log_path.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("outcome", ["refused", "error"])
+def test_a_read_that_gave_no_page_names_the_one_asked_for(outcome: str) -> None:
+    record = build_audit_record(
+        tool_name="read_entity", outcome=outcome, args=(), kwargs={"uid": "ab12cd34"}
+    )
+
+    assert record["requested_uid"] == "ab12cd34"
+    assert record["page_uids"] == []

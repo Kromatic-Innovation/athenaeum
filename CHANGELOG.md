@@ -205,6 +205,7 @@ entries. Up to 0.33.0 it was bundled inside the athenaeum wheel under the name
 
 ### Fixed
 
+- The remote audit log now records the page a `read_entity` returned in `page_uids`; a successful read wrote an empty list. A read that was refused, failed or found nothing names the uid asked for in `requested_uid`.
 - The owner's local work (command line, hooks, scheduled runs, a local MCP server) is no longer refused when an access ledger cannot be opened or written; the lost rows are counted, warned about once and shown by `doctor`. A remote caller is still refused (athenaeum#4160).
 - A linked folder under `raw/` that `storage.intake_roots` does not declare no longer ends `ingest`; it is read and named in a warning.
 - With more than one principal in the `access:` policy, files that local programs drop under `raw/` were all held, and one of them ended the run. `access: drops:` now says whose they are, and a held file is left alone, counted and reported instead. A file behind a link is never labelled, so a linked folder under `raw/`, or a linked or outside extra intake root, that `access: drops:` does not give to the owner is not compiled and nothing in it is removed. An extra intake root is judged by its own name, not by `auto-memory` (athenaeum#3293, athenaeum#4305).
