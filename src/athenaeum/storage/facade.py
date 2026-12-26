@@ -1540,7 +1540,7 @@ _CHECKED: ContextVar[CheckedFiles | None] = ContextVar("athenaeum_checked_files"
 def _where(path: str | os.PathLike[str]) -> str:
     """Where *path* leads now, to tell later whether it moved. No containment is
     decided from it (that is :mod:`athenaeum.storage.paths`)."""
-    return os.fspath(local.probe(path).resolved)
+    return os.fspath(local.probe(os.fspath(path)).resolved)
 
 
 def remember_checked(found: dict[str, str], path: str | os.PathLike[str]) -> None:
