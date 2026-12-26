@@ -254,11 +254,13 @@ from athenaeum.models import (
     RawFileTooLargeError,
     TokenUsage,
     WikiEntity,
+    blank_identity_pages,
     configure_model_rates,
     parse_access,
     parse_frontmatter,
     parse_frontmatter_selective,
     render_frontmatter,
+    reset_blank_identity_pages,
 )
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
 from athenaeum.name_embeddings import (
@@ -12061,6 +12063,8 @@ def _name_cache_fields(ctx: "RunContext") -> dict[str, str]:
         fields["name_model_down"] = str(len(ctx.name_model_refs))
     if ctx.names_not_compared:
         fields["names_not_compared"] = str(ctx.names_not_compared)
+    if blank_identity_pages():
+        fields["pages_skipped_blank_identity"] = str(blank_identity_pages())
     if ctx.name_cache_unavailable:
         fields["name_cache"] = f"unavailable:{ctx.name_cache_unavailable.split(':')[0]}"
     return fields
@@ -16549,6 +16553,7 @@ def _run_pipeline(
     reset_t1_census()
     # athenaeum#3168: the per-rule discard counters are run-scoped, same reasoning.
     reset_discard_counts()
+    reset_blank_identity_pages()
     reset_vault_page_counts()
 
     # Issue athenaeum#546: run() is now the ORDERED SEQUENCE of named phase calls over

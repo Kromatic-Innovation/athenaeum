@@ -768,6 +768,34 @@ def parse_frontmatter_selective(
     return meta, body
 
 
+#: Pages left out because an identity field is there with no value.
+_BLANK_IDENTITY_PAGES: set[Path] = set()
+
+
+def has_blank_identity(path: Path, meta: dict) -> bool:
+    """Whether *meta* has ``uid:`` with no value, or ``aliases:`` that is no list.
+
+    Such a page is skipped with a warning and counted: it cannot be indexed, and
+    one page must not stop a run.
+    """
+    aliases = meta.get("aliases", [])
+    if meta.get("uid", "") is not None and isinstance(aliases, Iterable):
+        return False
+    if path not in _BLANK_IDENTITY_PAGES:
+        log.warning("skipping %s: uid: or aliases: has no value", path)
+        _BLANK_IDENTITY_PAGES.add(path)
+    return True
+
+
+def blank_identity_pages() -> int:
+    """Pages skipped by :func:`has_blank_identity` since the last reset."""
+    return len(_BLANK_IDENTITY_PAGES)
+
+
+def reset_blank_identity_pages() -> None:
+    _BLANK_IDENTITY_PAGES.clear()
+
+
 def resolve_page_type(meta: dict[str, object] | None) -> str:
     """Return a page's entity class (``type:``), with a documented precedence.
 
@@ -3888,6 +3916,8 @@ class EntityIndex:
         uid_raw = meta.get("uid", "")
         name_raw = meta.get("name", "")
         if not name_raw:
+            return None
+        if has_blank_identity(fpath, meta):
             return None
         # meta is dict[str, object] (arbitrary YAML-scalar values), but
         # uid/name are coerced to str at the frontmatter boundary (see
