@@ -42,6 +42,7 @@ from athenaeum._cli_shared import (
     _no_history_declared,
     _refuse_external_wiki_root,
     _resolve_knowledge_root,
+    wiki_root_location,
 )
 
 if TYPE_CHECKING:
@@ -114,7 +115,12 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
     refused_wiki = _refuse_external_wiki_root("pii-restore", args.wiki_root, knowledge_root)
     if refused_wiki is not None:
         return refused_wiki
-    if _no_history_declared(storage.facade_for(knowledge_root), "pii-restore"):
+    store = storage.facade_for(knowledge_root)
+    if args.wiki_root is not None and (
+        wiki_root_location("pii-restore", store, args.wiki_root) is None
+    ):
+        return 1
+    if _no_history_declared(store, "pii-restore"):
         return 0
     wiki_probe = local.probe((args.wiki_root or (knowledge_root / "wiki")).expanduser())
     wiki_root = wiki_probe.resolved

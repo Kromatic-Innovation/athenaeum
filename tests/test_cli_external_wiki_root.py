@@ -157,8 +157,8 @@ def test_wiki_root_alone_is_refused_for_repair_and_dedupe(
     "command,want_rc,message",
     [
         ("drain", 1, "is not the wiki/ folder of the store"),
-        ("dedupe-persons", 1, "is not a store's wiki/ folder"),
-        ("surface-divergence", 2, "wiki surface is not a wiki root"),
+        ("dedupe-persons", 1, "is not the wiki/ folder of the store"),
+        ("surface-divergence", 2, "is not the wiki/ folder of the store"),
     ],
 )
 def test_wiki_root_inside_the_root_but_no_location_of_its_store_is_refused(
@@ -190,3 +190,65 @@ def test_wiki_root_inside_the_root_but_no_location_of_its_store_is_refused(
     assert "mywiki" in err
     assert _MESSAGE not in err
     assert _snapshot(wiki, mywiki) == before
+
+
+def _tree(root: Path) -> list[str]:
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+
+
+_EVERY_COMMAND = [*_COMMANDS, "repair-bounce-fold", "repair-contact-records", "repair-backfill"]
+
+
+@pytest.mark.parametrize("folder", ["mywiki", "x/wiki"])
+@pytest.mark.parametrize("command", _EVERY_COMMAND)
+def test_every_command_refuses_a_folder_that_is_no_location_of_its_store(
+    command: str,
+    folder: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Neither the store's ``wiki/`` nor a surface root: one message, nothing written."""
+    from athenaeum.surface_divergence import EXIT_SURFACE_UNREADABLE
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-used")
+    root, _wiki, _outside = _layout(tmp_path)
+    other = root / folder
+    other.mkdir(parents=True)
+    modes = {
+        "repair-bounce-fold": "--bounce-fold",
+        "repair-contact-records": "--contact-records",
+        "repair-backfill": "--backfill-sources",
+    }
+    if command in modes:
+        argv = ["repair", modes[command], "--knowledge-root", str(root), "--wiki-root", str(other)]
+    else:
+        argv = _argv(command, root, other)
+    before = _tree(root)
+
+    rc = main(argv)
+
+    err = capsys.readouterr().err
+    assert rc == (EXIT_SURFACE_UNREADABLE if command == "surface-divergence" else 1), err
+    assert "--wiki-root:" in err
+    assert "is not the wiki/ folder of the store" in err
+    assert _tree(root) == before
+
+
+def test_dedupe_persons_does_not_open_a_store_on_a_surface_parent(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A surface named ``wiki`` is a location, but not the store's own wiki."""
+    root, _wiki, _outside = _layout(tmp_path)
+    surface = root / "x" / "wiki"
+    surface.mkdir(parents=True)
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  history: none\n  adapters:\n    shared:\n"
+        "      backing_store: markdown\n      surface_root: x/wiki\n",
+        encoding="utf-8",
+    )
+    before = _tree(root)
+
+    assert main(_argv("dedupe-persons", root, surface)) == 1
+    assert "is not a store's wiki/ folder" in capsys.readouterr().err
+    assert _tree(root) == before

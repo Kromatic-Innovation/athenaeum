@@ -26,8 +26,10 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _refuse_external_wiki_root,
     exit_when_compile_disabled,
+    wiki_root_location,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
+from athenaeum.storage import DEFAULT_ADAPTER_NAME
 from athenaeum.storage import local as _local_storage
 
 if TYPE_CHECKING:
@@ -190,11 +192,23 @@ def cmd_dedupe(args: argparse.Namespace) -> int:
     wiki_root = _local_storage.probe(
         (args.wiki_root or Path("~/knowledge/wiki")).expanduser()
     ).resolved
+    # athenaeum#3919: an explicit --wiki-root names a location of the --knowledge-root
+    # store, checked before a store is opened on its parent.
+    location: str | None = None
+    if args.wiki_root is not None:
+        from athenaeum.storage import facade_for
+
+        named = _local_storage.probe(args.knowledge_root.expanduser()).resolved
+        location = wiki_root_location("dedupe persons", facade_for(named), args.wiki_root)
+        if location is None:
+            return 1
+
     # athenaeum#3919: the store opened below is the one at ``wiki_root.parent``, and the
     # merge reads and writes that store's own wiki. A folder with another name (after
     # symlinks are resolved, so a default wiki linked elsewhere too) is not its wiki,
     # and no store is made over a bare folder any more.
-    if wiki_root.name != "wiki":
+    # A surface is not the store's own wiki either, whatever its folder is named.
+    if wiki_root.name != "wiki" or location not in (None, DEFAULT_ADAPTER_NAME):
         print(
             f"error: `dedupe persons` wiki folder {wiki_root} is not a store's wiki/ "
             "folder: pass --wiki-root <knowledge-root>/wiki.",

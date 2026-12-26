@@ -203,6 +203,6 @@ def test_a_wiki_root_that_is_not_the_stores_wiki_is_refused(tmp_path: Path, caps
     rc = _run(root, "--wiki-root", str(other), "--apply")
 
     assert rc == 1
-    assert "is not the store's wiki" in capsys.readouterr().err
+    assert "is not the wiki/ folder of the store" in capsys.readouterr().err
     assert (root / "wiki" / "renamed-page-new-name.md").read_text() == before
     assert MARKER in (other / "page.md").read_text()

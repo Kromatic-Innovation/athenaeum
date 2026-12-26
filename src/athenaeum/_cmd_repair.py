@@ -41,6 +41,7 @@ from athenaeum._cli_shared import (
     _add_lock_args,
     _refuse_external_wiki_root,
     _resolve_knowledge_root,
+    wiki_root_location,
 )
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 from athenaeum.storage import facade_for, local
@@ -237,7 +238,7 @@ def _repair_wiki_store(
     store's own wiki. ``--apply`` takes the run lock. Returns the exit code when the
     folder is missing or refused, or the lock is held.
     """
-    from athenaeum.storage import load_config, location_of
+    from athenaeum.storage import load_config
 
     # ``cmd_repair`` refuses a --wiki-root without --knowledge-root; a direct caller that
     # gives only the wiki means the root it sits in.
@@ -253,10 +254,8 @@ def _repair_wiki_store(
     store = facade_for(knowledge_root, cfg)
     location: str | None = None
     if args.wiki_root is not None:
-        try:
-            location = location_of(store, args.wiki_root.expanduser(), "wiki")
-        except TypeError as exc:
-            print(f"error: `repair` --wiki-root: {exc}", file=sys.stderr)
+        location = wiki_root_location("repair", store, args.wiki_root)
+        if location is None:
             return 1
     if not args.apply:
         return store, location, None
@@ -293,6 +292,11 @@ def cmd_repair(args: argparse.Namespace) -> int:
     )
     if refused_wiki is not None:
         return refused_wiki
+    # athenaeum#3919: also checked once, for the modes that never read the wiki.
+    if getattr(args, "wiki_root", None) is not None:
+        store = facade_for(local.probe(args.knowledge_root.expanduser()).resolved)
+        if wiki_root_location("repair", store, args.wiki_root) is None:
+            return 1
 
     # Source-backfill (issue athenaeum#328) reads the scope-indexed auto-memory tree, not
     # the wiki, so it branches BEFORE the wiki_root resolution below.

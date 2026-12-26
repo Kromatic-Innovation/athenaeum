@@ -72,6 +72,12 @@ command line, or by editing the file on the machine that holds the store). Revie
 values on a multi-principal install that carry a `user:` or `witnessed:` source
 and were not written by you.
 
+## I want to upgrade to 0.37.0
+
+**If you pass `--wiki-root`.** It must name the store's `wiki/` folder or the root of a
+surface declared in `athenaeum.yaml`. Every command refuses any other folder before it
+does anything.
+
 ## I want to upgrade to 0.36.0
 
 Run `athenaeum doctor` after the upgrade, then work through each section below that

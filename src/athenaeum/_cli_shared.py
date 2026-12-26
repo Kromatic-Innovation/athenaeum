@@ -123,6 +123,20 @@ def _refuse_external_wiki_root(
     )
 
 
+def wiki_root_location(command: str, store: storage.StorageFacade, folder: Path) -> str | None:
+    """The location of *store* that a ``--wiki-root`` *folder* names, or ``None``.
+
+    A command accepts the store's ``wiki/`` folder or the root of one of its surfaces
+    (athenaeum#3919). Any other folder prints why and gives ``None``. Call it right after
+    the store opens, before any work.
+    """
+    try:
+        return storage.location_of(store, Path(folder).expanduser(), "wiki")
+    except TypeError as exc:
+        print(f"error: `{command}` --wiki-root: {exc}", file=sys.stderr)
+        return None
+
+
 class RawRootOutsideStore(ValueError):
     """A raw intake folder named outside ``<knowledge-root>/raw`` (athenaeum#3919)."""
 
