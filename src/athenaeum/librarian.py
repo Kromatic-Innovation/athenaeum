@@ -430,10 +430,14 @@ from athenaeum.tiers import (
     capped_claim_escalations,
     first_names,
     gate_create_name_classifications,
+    hint_claim_cap,
+    join_claims,
+    late_person_claims,
     left_out_escalations,
     note_excerpt,
     parked,
     partition_code_artifact_classifications,
+    person_aliases,
     refuse_merge_that_drops_page,
     resolve_address_named_classifications,
     schema_fragment_state,
@@ -4405,6 +4409,33 @@ def process_one(
         )
         result.degraded += t2_stats.degraded
         result.truncated += t2_stats.truncated  # issue athenaeum#476
+        late_left: dict[str, list[tuple[int, str]]] = {}
+        if hint_set.candidates and not (t2_stats.degraded or t2_stats.truncated):
+            # athenaeum#4303: the classifier read only the start of a long note.
+            late_stats = Tier2ParseStats()
+            late, late_left = late_person_claims(
+                raw,
+                hint_set.candidates,
+                person_aliases(person_registry, hint_set.uids),
+                matched_names,
+                valid_types,
+                valid_tags,
+                valid_access,
+                client,
+                store=_wres.store,
+                location=_wres.location,
+                usage=usage,
+                config=config,
+                stats=late_stats,
+                relevance_policy=relevance_policy,
+            )
+            classified = join_claims(classified, late)
+            result.degraded += late_stats.degraded
+            result.truncated += late_stats.truncated
+            t2_stats.degraded += late_stats.degraded
+            t2_stats.truncated += late_stats.truncated
+            t2_stats.unwritten.extend(late_stats.unwritten)
+            t2_stats.hint_drops.update(late_stats.hint_drops)
         if t2_stats.degraded or t2_stats.truncated:
             # athenaeum#4292: what the note said is unknown, so it is kept. The
             # failure count and back-off bound how often it is paid for again.
@@ -4565,7 +4596,7 @@ def process_one(
         # Issue athenaeum#2653: the owner's claim is exempt from that cap.
         _claimed = list(classified)
         classified, _capped_uids = cap_hint_claims(
-            classified, hint_set.owner_uid, raw.ref
+            classified, hint_set.owner_uid, raw.ref, cap=hint_claim_cap(raw.content)
         )
         address_escalations.extend(capped_claim_escalations(_claimed, classified, raw.ref))
         address_escalations.extend(
@@ -4628,7 +4659,7 @@ def process_one(
                 if _rd.existing_uid in hint_decisions:
                     hint_decisions[_rd.existing_uid] = ("classify", "dropped")
 
-        address_escalations.extend(left_out_escalations(actions, left_out, raw.ref))
+        address_escalations.extend(left_out_escalations(actions, left_out, raw.ref, late_left))
 
         if not actions:
             log.info("  No actions needed for %s", raw.ref)

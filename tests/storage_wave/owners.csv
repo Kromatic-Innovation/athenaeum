@@ -36,6 +36,7 @@ wx-shared,tests/evals/test_hook_byte_equivalence_1912.py
 wx-shared,tests/evals/test_hook_index_cache_1834.py
 wb16-search-index,tests/evals/test_hook_term_parity_1912.py
 wx-shared,tests/evals/test_host_config_cli.py
+wa2-models,tests/evals/test_late_people_eval.py
 wx-shared,tests/evals/test_live_eval_markers.py
 wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval.py
 wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval_stub.py
@@ -184,6 +185,7 @@ wb06-answers,tests/test_4242_words_and_ticks.py
 wb06-answers,tests/test_4259_persons_waiting_answer.py
 wa2-models,tests/test_4282_update_without_uid.py
 wa2-models,tests/test_4292_long_notes.py
+wb23-spend-batch,tests/test_4303_late_people.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
