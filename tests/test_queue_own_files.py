@@ -928,3 +928,32 @@ def test_an_answer_to_a_linked_source_changes_the_file_the_link_leads_to(
 
     assert link.is_symlink()
     assert "deprecated" in real.read_text(encoding="utf-8")
+
+
+def test_a_rejection_is_not_recorded_on_a_file_outside_the_store(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    other = _page(tmp_path / "elsewhere" / "note.md")
+    good = [root / "wiki" / "one.md", root / "wiki" / "two.md"]
+    for page in good:
+        page.write_text(f"---\nname: {page.stem}\n---\nbody\n", encoding="utf-8")
+    merges = root / "wiki" / "_pending_merges.md"
+    merges.write_text(
+        "# Pending Merges\n\n"
+        + render_block(
+            merge_target_name="one",
+            sources=[str(other), str(good[0]), str(good[1]), "a\\b.md"],
+            rationale="r",
+            draft_merged_body="d",
+            confidence=0.9,
+            created_at="2026-01-02",
+        ),
+        encoding="utf-8",
+    )
+    (pm,) = parse_pending_merges(merges)
+    before = other.read_text(encoding="utf-8")
+
+    assert resolve_merge(merges, pm.id, "reject", store=_open(root))["ok"]
+
+    assert other.read_text(encoding="utf-8") == before
+    assert "merge_rejected_with:\n- two\n" in good[0].read_text(encoding="utf-8")
+    assert "merge_rejected_with:\n- one\n" in good[1].read_text(encoding="utf-8")

@@ -11,7 +11,7 @@ import pytest
 
 from athenaeum.cli import main
 from athenaeum.decision_digest import queue_digest
-from athenaeum.decisions import list_pending_decisions, merge_to_decision
+from athenaeum.decisions import list_pending_decisions, merge_to_decision, source_info
 from athenaeum.pending_merges import PendingMerge, parse_pending_merges, render_block
 from athenaeum.storage import facade_for, load_config, roots_more_private_than
 
@@ -339,3 +339,13 @@ def test_next_passes_over_an_item_not_offered_while_another_is_open(
     assert capsys.readouterr().out == (
         "No decision to offer: 1 pending, not offered (see `decisions list`).\n"
     )
+
+
+def test_an_unopened_source_says_so_and_stays_marked_private(tmp_path: Path) -> None:
+    page = _page(tmp_path / "secret.md", "Secret plan", "Do not show this.")
+
+    info = source_info(page, may_read=lambda s: False, hidden=lambda p: True)
+
+    assert info["private"] is True
+    assert info["problem"] == "not opened: it is not one of the store's own files"
+    assert info["gist"] == "" and info["title"] != "Secret plan"

@@ -303,7 +303,8 @@ def source_info(
     answerable question, just without the page's own words.
 
     athenaeum#4239: ``problem`` (only then) is ``"file not found"`` or ``"file
-    could not be read"``. *resolve* finds the file a stored source names; without
+    could not be read"``, or says the file is not one of the store's own and was
+    not opened. *resolve* finds the file a stored source names; without
     it only an absolute path is ever called missing. A file *hidden* answers
     true for is named by its path alone (``private``).
     """
@@ -316,7 +317,9 @@ def source_info(
         allowed = may_read is None or may_read(str(path))
         raw = storage.dir_view(path.parent).pages.read(path.name) if allowed else None
         text = raw.decode("utf-8") if raw is not None else None
-        if allowed and raw is None and (resolve is not None or path.is_absolute()):
+        if not allowed:
+            problem = "not opened: it is not one of the store's own files"
+        elif raw is None and (resolve is not None or path.is_absolute()):
             problem = "file not found"
     except (OSError, UnicodeDecodeError, storage.BackendKeyError, storage.local.LocalRefusal):
         text = None

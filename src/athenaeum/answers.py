@@ -3209,6 +3209,15 @@ def ingest_answers(
         reingest_outcome: tuple[str, str] | None = None
         foreign: str | None = None
         checked: dict[str, str] = {}
+        # A heading in an old question's unfenced text cuts the block there, so an
+        # answer written below it is not part of this block. With no answer above
+        # it, archiving would leave that answer behind in the queue file.
+        stranded = (
+            existing_state != "waived"
+            and not _answer_body(pq)
+            and block_index < len(blocks)
+            and is_quoted_heading(blocks[block_index])
+        )
         acts_on_files = writeback_class in ("source", "reingest")
         if acts_on_files and existing_state != "waived" and _answer_body(pq):
             refs = _block_source_refs(pq)
@@ -3222,7 +3231,12 @@ def ingest_answers(
                         "written to it"
                     )
                     break
-        if writeback_class == "reingest" and existing_state != "waived" and not foreign:
+        if (
+            writeback_class == "reingest"
+            and existing_state != "waived"
+            and not foreign
+            and not stranded
+        ):
             reingest_outcome = _apply_reingest_answer(
                 pq,
                 store,
@@ -3239,7 +3253,12 @@ def ingest_answers(
                     pq.id,
                     reingest_outcome[1],
                 )
-        if foreign is not None:
+        if stranded:
+            will_hold, dead_hold = True, (
+                "no answer stands above a heading inside the question's text, and one "
+                "written below it would be left behind; write the answer above that heading"
+            )
+        elif foreign is not None:
             will_hold, dead_hold = True, foreign
         elif writeback_class == "source" and existing_state != "waived":
             hold_body = _answer_body(pq)

@@ -149,3 +149,21 @@ def test_every_rewrite_keeps_the_text_under_its_question(pending: Path, rewrite)
 def test_what_may_be_a_question_is_not_taken_for_quoted_text(block: str) -> None:
     assert not is_quoted_heading(block)
     assert join_question_blocks(["# Pending Questions", block]).count("---") == 1
+
+
+def test_an_answer_below_a_quoted_heading_holds_the_question(pending: Path) -> None:
+    text = "# Pending Questions\n\n" + _question("Acme", box="x", tail=TAIL) + "\n\nyes\n"
+    pending.write_text(text, encoding="utf-8")
+    store = open_test_store(pending.parent.parent)
+
+    assert ingest_answers(pending, store, config={}) == 0
+
+    held = pending.read_text(encoding="utf-8")
+    assert "**Write-back**: held — no answer stands above a heading" in held
+    assert held.rstrip("\n").endswith("quoted.md\n\nyes")
+    assert not (pending.parent / "_pending_questions_archive.md").exists()
+    assert ingest_answers(pending, store, config={}) == 0
+    assert pending.read_text(encoding="utf-8") == held
+
+    pending.write_text(held.replace("held", "waived", 1), encoding="utf-8")
+    assert ingest_answers(pending, store, config={}) == 1
