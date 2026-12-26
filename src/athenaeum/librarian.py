@@ -421,6 +421,8 @@ from athenaeum.tiers import (
     Tier2ParseStats,
     attach_contradiction_writeback_copy,
     gate_create_name_classifications,
+    left_out_escalations,
+    note_excerpt,
     partition_code_artifact_classifications,
     refuse_merge_that_drops_page,
     resolve_address_named_classifications,
@@ -4169,7 +4171,7 @@ def process_one(
                 tags=[],
                 access="",
                 existing_uid=uid_bind_value,
-                observations=raw.content[:2000],
+                observations=note_excerpt(raw.content, bound_name or file_name)[0],
             )
         else:
             # AC2: the uid names no existing page -- fall back to today's
@@ -4520,7 +4522,9 @@ def process_one(
 
         # Every match is an update, a page with no uid included: one that cannot
         # be told apart is escalated, never dropped (athenaeum#4282).
+        left_out: dict[str, str] = {}
         for name, uid_or_name, _fpath in matched:
+            excerpt, left_out[name] = note_excerpt(raw.content, name)
             actions.append(
                 EntityAction(
                     kind="update",
@@ -4529,7 +4533,7 @@ def process_one(
                     tags=[],
                     access="",
                     existing_uid=uid_or_name,
-                    observations=raw.content[:2000],
+                    observations=excerpt,
                 )
             )
 
@@ -4550,6 +4554,8 @@ def process_one(
             for _rd in _rel_update_drops:
                 if _rd.existing_uid in hint_decisions:
                     hint_decisions[_rd.existing_uid] = ("classify", "dropped")
+
+        address_escalations.extend(left_out_escalations(actions, left_out, raw.ref))
 
         if not actions:
             log.info("  No actions needed for %s", raw.ref)

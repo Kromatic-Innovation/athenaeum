@@ -165,6 +165,8 @@ from athenaeum.tiers import (
     check_page_size_gate,
     existing_body_needs_full_echo,
     gate_create_name_classifications,
+    left_out_escalations,
+    note_excerpt,
     parse_merge_ops_response,
     parse_tier2_entities,
     partition_code_artifact_classifications,
@@ -2550,7 +2552,9 @@ def process_batch_run(
                     observations=c.observations or st.raw.content[:2000],
                 )
             )
+        left_out: dict[str, str] = {}
         for name, uid_or_name, _fpath in st.matched:
+            excerpt, left_out[name] = note_excerpt(st.raw.content, name)
             st.actions.append(
                 EntityAction(
                     kind="update",
@@ -2559,7 +2563,7 @@ def process_batch_run(
                     tags=[],
                     access="",
                     existing_uid=uid_or_name,
-                    observations=st.raw.content[:2000],
+                    observations=excerpt,
                 )
             )
         # Issue athenaeum#2647: the Tier-3 relevance gate (updates onto a covered
@@ -2575,6 +2579,9 @@ def process_batch_run(
                 discarded=_discarded_types,
             )
             _rel_drops.extend(_rel_update_drops)
+        st.address_escalations.extend(
+            left_out_escalations(st.actions, left_out, st.raw.ref)
+        )
         if _rel_drops and resolve_drop_log(config):
             # No per-file drop loop on this transport: record here. Everything
             # removed -> one whole-raw row (as the sync transport's ``_is_drop``

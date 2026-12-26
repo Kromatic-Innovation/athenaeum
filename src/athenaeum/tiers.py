@@ -202,7 +202,7 @@ from athenaeum.schema_text import (  # noqa: F401
 )
 from athenaeum.search import embed_texts
 from athenaeum.sidecar_blocks import escape_block_text, one_line, outside_fences
-from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local
+from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local, note_discard
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
     TYPE_GUIDANCE_PROMPT,
@@ -4217,7 +4217,7 @@ def tier3_create_params(
         access=action.access,
         source_ref=source_ref,
         observations=fence_untrusted(
-            action.observations, tag="user_document", max_chars=3000
+            action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
         entity_template_section=tmpl_section,
         type_guidance_section=render_type_guidance_section(
@@ -4255,6 +4255,81 @@ def tier3_create_params(
 #: text — the escalation is the only surviving copy of the claim, so this is
 #: deliberately generous rather than a log-prefix-sized peek.
 MAX_PARKED_OBSERVATION_CHARS = 2000
+
+#: The most of a note one merge is given (athenaeum#4292).
+NOTE_EXCERPT_CHARS = 6000
+#: The most of the passages left out that a question carries.
+MAX_LEFT_OUT_CHARS = 20_000
+_NOTE_BLOCK_CHARS = 1000
+_GAP = "[...]"
+
+
+def note_excerpt(content: str, name: str) -> tuple[str, str]:
+    """``(what a merge into the page *name* is given, what it names the page in and lost)``.
+
+    A note of at most :data:`NOTE_EXCERPT_CHARS` is given whole. A longer one is
+    given as its start, the passages that name the page and their neighbours, up to
+    that many characters; passages naming the page that did not fit come back second.
+    """
+    if len(content) <= NOTE_EXCERPT_CHARS:
+        return content, ""
+    blocks = [
+        part[at : at + _NOTE_BLOCK_CHARS]
+        for part in re.split(r"\n\s*\n", content)
+        if part.strip()
+        for at in range(0, len(part), _NOTE_BLOCK_CHARS)
+    ]
+    named_re = re.compile(r"\b" + re.escape(name) + r"\b", re.IGNORECASE)
+    named = [i for i, block in enumerate(blocks) if name and named_re.search(block)]
+    if not named:
+        return content[:NOTE_EXCERPT_CHARS], content[NOTE_EXCERPT_CHARS:]
+    near = [j for i in named for j in (i - 1, i + 1) if 0 <= j < len(blocks)]
+    taken: set[int] = set()
+    used = 0
+    for i in [0, *named, *near]:
+        cost = len(blocks[i]) + len(_GAP) + 4
+        if i not in taken and used + cost <= NOTE_EXCERPT_CHARS:
+            taken.add(i)
+            used += cost
+    parts: list[str] = []
+    last = -1
+    for i in sorted(taken):
+        if i != last + 1:
+            parts.append(_GAP)
+        parts.append(blocks[i])
+        last = i
+    if last != len(blocks) - 1:
+        parts.append(_GAP)
+    return "\n\n".join(parts), "\n\n".join(blocks[i] for i in named if i not in taken)
+
+
+def left_out_escalations(
+    actions: Sequence[EntityAction], left_out: Mapping[str, str], source_ref: str
+) -> list[EscalationItem]:
+    """A question for each update whose page did not get every passage naming it."""
+    raised: list[EscalationItem] = []
+    for action in actions:
+        rest = left_out.get(action.name, "") if action.kind == "update" else ""
+        if not rest:
+            continue
+        note_discard("long_note_passages_left_out")
+        cut = len(rest) > MAX_LEFT_OUT_CHARS
+        raised.append(
+            EscalationItem(
+                raw_ref=source_ref,
+                entity_name=action.name,
+                conflict_type="principled",
+                description=(
+                    "A long note names this page in more places than one merge is given. "
+                    "The page got the rest; the passages below were not sent to it. "
+                    "Answering this question writes nothing to a page: a person must add "
+                    "what matters by hand."
+                    + (f" They are cut here; the whole note was raw/{source_ref}." if cut else "")
+                    + f"\n\n{rest[:MAX_LEFT_OUT_CHARS]}"
+                ),
+            )
+        )
+    return raised
 
 #: Stable, greppable marker logged (WARNING) whenever a Tier-3 create
 #: response is cut off at ``max_tokens`` before emitting any text block
@@ -5429,7 +5504,7 @@ def tier3_merge_params(
         ),
         source_ref=source_ref,
         observations=fence_untrusted(
-            action.observations, tag="user_document", max_chars=3000
+            action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
         type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
     )
@@ -5486,7 +5561,7 @@ def tier3_merge_full_params(
         ),
         source_ref=source_ref,
         observations=fence_untrusted(
-            action.observations, tag="user_document", max_chars=3000
+            action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
         type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
     )
@@ -5540,7 +5615,7 @@ def tier3_merge_append_params(
         total_chars=len(existing_body),
         source_ref=source_ref,
         observations=fence_untrusted(
-            action.observations, tag="user_document", max_chars=3000
+            action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
         type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
     )
