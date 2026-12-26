@@ -79,7 +79,7 @@ import json
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -516,6 +516,35 @@ def _from_a_person(answer: DecisionAnswer) -> bool:
     return not answer.answerer or answer.answerer_kind == ANSWERER_HUMAN
 
 
+_NAME_TIME_RE = re.compile(r"^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z")
+
+
+def _moment(text: str) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+def _given_since(answer: DecisionAnswer, raised: str) -> bool:
+    """Whether *answer* is no older than a question raised at *raised*.
+
+    A file that records no time has the one in its name. Where only the date the
+    question was raised is known, it is a local date, so a day of slack is allowed
+    for an answer stamped in UTC.
+    """
+    named = _NAME_TIME_RE.match(answer.path.name)
+    fallback = "{}-{}-{}T{}:{}:{}Z".format(*named.groups()) if named else ""
+    given = _moment(answer.resolved_at or fallback)
+    asked = _moment(raised)
+    if given is None or asked is None:
+        return given is not None
+    if len(raised) == len("YYYY-MM-DD"):
+        return given.date() >= asked.date() - timedelta(days=1)
+    return given >= asked
+
+
 def _can_apply(
     store: StorageFacade,
     answer: DecisionAnswer,
@@ -536,8 +565,7 @@ def _can_apply(
     pq = next((q for q in questions if q.id == answer.decision_id and not q.answered), None)
     if pq is None or answer_predates_reopening(pq, answer.path.name, answer.resolved_at):
         return False
-    raised = pq.raised_at or pq.created_at
-    if answer.resolved_at[: len(raised)] < raised:
+    if not _given_since(answer, pq.raised_at or pq.created_at):
         return False
     candidates = widen_candidates(pq.description)
     if candidates and match_widen_candidate(answer.verdict, candidates) is None:
@@ -4243,13 +4271,10 @@ def _apply_loaded_answer(
 
         questions = parse_pending_questions(pending_questions_path)
         queue = live if live is not None else LiveQueue(store, config, location=location)
-        waiting = [
-            person
-            for person in persons
-            if _can_apply(store, person, questions, queue, config=config, location=location)
-        ]
-        if waiting:
-            name = waiting[-1].path.name
+        # Only the person's newest answer: an older one was replaced by it.
+        newest = persons[-1]
+        if _can_apply(store, newest, questions, queue, config=config, location=location):
+            name = newest.path.name
             return DecisionAnswerOutcome(
                 path=path,
                 decision_id=answer.decision_id,
@@ -4486,6 +4511,7 @@ def apply_decision_answer_file(
                 others.append((other, _load_decision_answer(other)))
             except MalformedDecisionAnswer:
                 continue
+        others.sort(key=lambda entry: _answer_order_key(*entry))
     outcome = _apply_loaded_answer(
         store,
         path,
@@ -4917,7 +4943,9 @@ def apply_decision_answers(
                 p.path for p in persons if p.path.name == outcome.waiting_file
             )
         else:
-            newest_answer_for[decision_id] = other_path
+            # Another's file decides only if it was applied; refused for a reason
+            # of its own, it leaves the person's newest to be tried.
+            newest_answer_for[decision_id] = other_path if outcome.applied else persons[-1].path
             _count(report, outcome, live)
     person_applied: set[str] = set()
 
