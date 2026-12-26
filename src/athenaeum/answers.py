@@ -149,6 +149,7 @@ def _read_versioned(path: Path) -> tuple[str | None, str | None]:
 
 def _write_text(path: Path, text: str, *, expect: Any = storage.ANY) -> str:
     """Write *text* to *path* atomically (parents are created); returns the new version."""
+    storage.refuse_if_moved(path)
     return _files_of(path).put(path.name, text.encode("utf-8"), expect=expect)
 
 
@@ -1510,14 +1511,19 @@ def _resolve_source_files(refs: list[str], roots: list[Path]) -> list[Path]:
             continue
         candidate = Path(ref)
         resolved: Path | None = None
-        if candidate.is_absolute() and _file_present(candidate):
-            resolved = candidate
-        else:
-            for root in roots:
-                trial = root / ref
-                if _file_present(trial):
-                    resolved = trial
-                    break
+        try:
+            if candidate.is_absolute() and local.probe(candidate).is_file:
+                resolved = candidate
+            else:
+                for root in roots:
+                    trial = root / ref
+                    if local.probe(trial).is_file:
+                        resolved = trial
+                        break
+        except (storage.AccessDenied, local.LocalRefusal, storage.BackendKeyError):
+            raise
+        except (OSError, ValueError):
+            resolved = None  # a name the system cannot hold names no file
         if resolved is None:
             log.warning("answers: source ref did not resolve: %r", ref)
             continue
@@ -3015,6 +3021,9 @@ def ingest_answers(
     except Exception:  # noqa: BLE001 -- extra intake roots are best-effort; defaults suffice
         pass
 
+    # A question acts only on files of its own store. Read once for the pass.
+    _may_act = storage.own_files(store, config=cfg)
+
     # athenaeum#3295: the checkbox answers are the recorded actor's, not the
     # librarian's; with no right to approve, none of them is applied.
     from athenaeum import access as _access
@@ -3185,7 +3194,22 @@ def ingest_answers(
         # resolved` (before this class existed) has existing_state "held"
         # and is re-applied here on its next run.
         reingest_outcome: tuple[str, str] | None = None
-        if writeback_class == "reingest" and existing_state != "waived":
+        foreign: str | None = None
+        checked: dict[str, str] = {}
+        acts_on_files = writeback_class in ("source", "reingest")
+        if acts_on_files and existing_state != "waived" and _answer_body(pq):
+            refs = _block_source_refs(pq)
+            if writeback_class == "reingest":
+                refs = [pq.source, *refs]  # read even when a compiled page is named
+            for path in _resolve_source_files(refs, source_roots):
+                storage.remember_checked(checked, path)
+                if not _may_act(path):
+                    foreign = (
+                        f"{path} is not a file a question may change; nothing was "
+                        "written to it"
+                    )
+                    break
+        if writeback_class == "reingest" and existing_state != "waived" and not foreign:
             reingest_outcome = _apply_reingest_answer(
                 pq,
                 store,
@@ -3202,7 +3226,9 @@ def ingest_answers(
                     pq.id,
                     reingest_outcome[1],
                 )
-        if writeback_class == "source" and existing_state != "waived":
+        if foreign is not None:
+            will_hold, dead_hold = True, foreign
+        elif writeback_class == "source" and existing_state != "waived":
             hold_body = _answer_body(pq)
             hold_refs = _block_source_refs(pq)
             if hold_body and not _resolve_source_files(hold_refs, source_roots):
@@ -3215,6 +3241,13 @@ def ingest_answers(
                         wiki_dir=pending_path.parent,
                         index_of=_wiki_index,
                     )
+                for survivor in redirects.values():
+                    storage.remember_checked(checked, survivor)
+                    if not _may_act(survivor):
+                        dead_hold = (
+                            f"{survivor} is not a file a question may change; nothing "
+                            "was written to it"
+                        )
                 will_hold = dead_hold is not None
         elif writeback_class == "field-correction" and existing_state != "waived":
             if in_store_wiki:
@@ -3469,12 +3502,12 @@ def ingest_answers(
         elif writeback_class == "reingest":
             # Issue athenaeum#2705: applied above by `_apply_reingest_answer`
             # (never via _writeback_source -- the raw note it would annotate
-            # is consumed by design). Never "held".
+            # is consumed by design). Held only when it names another file.
             skip_writeback = True
             if existing_state == "waived":
                 if report is not None:
                     report.waived += 1
-            else:
+            elif not will_hold:
                 assert reingest_outcome is not None
                 outcome, detail = reingest_outcome
                 archive_status_line = f"**Write-back**: {outcome} — {one_line(detail)}"
@@ -3570,20 +3603,40 @@ def ingest_answers(
             writes_wiki = shared.indexes_any(
                 _resolve_source_files(_block_source_refs(pq), source_roots)
             )
-            edited = _writeback_source(
-                pq,
-                source_roots,
-                client=client,
-                config=config,
-                usage=usage,
-                redirects=redirects,
-            )
+            with storage.checked_files(checked) as seen:
+                edited = _writeback_source(
+                    pq,
+                    source_roots,
+                    client=client,
+                    config=config,
+                    usage=usage,
+                    redirects=redirects,
+                )
             if report is not None:
                 report.files_written += edited
             # On an attempt, not on ``edited``: a write-back that raised
             # part-way returns 0.
             if writes_wiki:
                 shared.invalidate()  # a later correction reads the page as it is now
+            if seen.moved:
+                # A write refused because its file moved: the answer is not applied,
+                # so the question stays open rather than being archived.
+                if existing_state == "held":
+                    unanswered.append(pq)
+                else:
+                    held_line = (
+                        f"**Write-back**: held — {seen.moved[0]} moved since it was "
+                        f'checked as of {iso_ts}; change "held" to "waived" to archive '
+                        "without a write"
+                    )
+                    held_line = f"{one_line(held_line)}\n{_NOTED_PREFIX} {_answer_digest(pq)}"
+                    new_raw_block = pq.raw_block.rstrip("\n") + "\n\n" + held_line + "\n"
+                    unanswered.append(replace(pq, raw_block=new_raw_block))
+                    held_rewrites[pq.raw_block] = new_raw_block
+                    primary_dirty = True
+                if report is not None:
+                    report.held += 1
+                continue
         if edited:
             log.info(
                 "answers: wrote ratified verdict back to %d source file(s) "

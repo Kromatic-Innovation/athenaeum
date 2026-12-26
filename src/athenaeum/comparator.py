@@ -169,7 +169,7 @@ import re
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Callable, cast
 
 from athenaeum import storage
 from athenaeum._retry import TransientAPIError, with_retry
@@ -826,6 +826,13 @@ CONFLICT_UNSUBSTANTIATED = "conflict-unsubstantiated"
 
 _MARKUP_RE = re.compile(r"[*_`\"\u201c\u201d]")
 _LIST_ITEM_RE = re.compile(r"^\s*(?:(?P<bullet>[-*+])|(?P<number>\d+)[.)])\s+(?P<item>.+)$")
+_LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+", re.MULTILINE)
+#: A passage that is nothing but a list marker quotes nothing.
+_ONLY_MARKER_RE = re.compile(r"[-*+]|\d{1,9}[.)]")
+#: A thematic break: the text on its two sides is not one passage.
+_RULE_LINE_RE = re.compile(
+    r"^[ \t]{0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$", re.M
+)
 #: One emphasis marker pair around a whole list item.
 _WRAPPING_EMPHASIS_RE = re.compile(r"^(\*{1,3}|_{1,3})((?:(?!\1).)+)\1$")
 
@@ -872,13 +879,74 @@ def _normalize_quote(text: str) -> str:
     return " ".join(_MARKUP_RE.sub("", text).split()).lower()
 
 
+def _joined_lines(body: str) -> list[str]:
+    """Each line of a page as a quote compares it, its list marker taken off.
+
+    A marker is one only outside a code fence, at the start of a list or after
+    another item: a wrapped sentence may start a line with a number."""
+    out: list[str] = []
+    fenced = in_list = numbered = False
+    count = 0  # the last number at the margin
+    before = ""
+    for line in body.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        marker = None if fenced else _LIST_MARKER_RE.match(line)
+        kind = marker is not None and marker.group().strip()[0].isdigit()
+        if marker and in_list and before.strip() and kind != numbered and not line[0].isspace():
+            marker = None  # a wrapped sentence: "10. Above" inside a bullet
+        number = int(marker.group().strip()[:-1]) if marker is not None and kind else 0
+        if marker and in_list and before.strip() and kind and numbered and not line[0].isspace():
+            if number not in (count, count + 1):
+                marker = None  # a wrapped sentence: "10. Above" inside item 1
+        if marker and (in_list or not before.strip() or before.rstrip().endswith(":")):
+            if not line[0].isspace():
+                numbered, count = kind, number
+            line, in_list = line[marker.end() :], True
+        elif line.strip() and not line.startswith((" ", "\t")):
+            in_list = False
+        out.append(_normalize_quote(line))
+        before = line
+    return out
+
+
+def _quote_in(passage: str, body: str) -> bool:
+    """True when *passage* is on the page as written, or as its lines read with
+    their list markers taken off. Lines must follow one another: a skipped,
+    moved or added one is not a quote, and nothing is read across a rule line."""
+    wanted = _normalize_quote(passage)
+    if not wanted or _ONLY_MARKER_RE.fullmatch(wanted):
+        return False
+    return any(
+        wanted in _normalize_quote(part)
+        or bool(_whole_lines_matching(_joined_lines(part), wanted))
+        for part in _RULE_LINE_RE.split(body)
+    )
+
+
+def _whole_lines_matching(lines: list[str], wanted: str) -> set[int]:
+    """The run of whole *lines* that reads *wanted*; empty unless there is one."""
+    kept = [(number, line) for number, line in enumerate(lines) if line]
+    found: list[set[int]] = []
+    for first in range(len(kept)):
+        text = ""
+        for last in range(first, len(kept)):
+            text = f"{text} {kept[last][1]}".strip()
+            if text == wanted:
+                found.append({number for number, _ in kept[first : last + 1]})
+            if not wanted.startswith(text):
+                break
+    return found[0] if wanted and len(found) == 1 else set()
+
+
 def passages_located(passages: list[str], body_a: str, body_b: str) -> bool:
     """True when the two passages are one on each page, listed in either order."""
     if len(passages) != 2:
         return False
-    first, second = (_normalize_quote(passage) for passage in passages)
-    a, b = _normalize_quote(body_a), _normalize_quote(body_b)
-    return (first in a and second in b) or (first in b and second in a)
+    first, second = passages
+    return (_quote_in(first, body_a) and _quote_in(second, body_b)) or (
+        _quote_in(first, body_b) and _quote_in(second, body_a)
+    )
 
 
 def _claims_missing(content: ContentRelationResult) -> bool:
@@ -959,19 +1027,31 @@ def _list_blocks(lines: list[str]) -> list[_ListBlock]:
 def _lines_quoted(lines: list[str], quote: str) -> set[int]:
     """The lines of a page that *quote* covers, wholly or in part. Empty when
     it is not there exactly once."""
+    covered = _lines_matching(lines, quote, _normalize_quote)
+    if covered is None:
+        covered = _whole_lines_matching(_joined_lines("\n".join(lines)), _normalize_quote(quote))
+    return covered or set()
+
+
+def _lines_matching(
+    lines: list[str], quote: str, normalise: Callable[[str], str]
+) -> set[int] | None:
+    """:func:`_lines_quoted` under one reading; None when it is not found."""
     pieces: list[str] = []
     spans: list[tuple[int, int, int]] = []
     position = 0
     for number, line in enumerate(lines):
-        piece = _normalize_quote(line)
+        piece = normalise(line)
         if not piece:
             continue
         pieces.append(piece)
         spans.append((position, position + len(piece), number))
         position += len(piece) + 1
-    text, wanted = " ".join(pieces), _normalize_quote(quote)
+    text, wanted = " ".join(pieces), normalise(quote)
     start = text.find(wanted)
-    if not wanted or start < 0 or text.find(wanted, start + 1) >= 0:
+    if not wanted or start < 0:
+        return None
+    if text.find(wanted, start + 1) >= 0:
         return set()
     end = start + len(wanted)
     return {number for first, last, number in spans if first < end and last > start}

@@ -41,6 +41,7 @@ Requires the ``mcp`` extra: ``pip install athenaeum[mcp]``
 from __future__ import annotations
 
 import contextlib
+import contextvars as _contextvars
 import functools
 import inspect
 import json
@@ -881,6 +882,93 @@ def _required_store(store: object, function: str) -> storage.StorageFacade:
 #: The whole answer a remote caller gets for anything it may not do.
 REMOTE_NOT_PERMITTED = "athenaeum: not-permitted"
 
+#: What a remote caller is told of a failure nobody wrote a message for
+#: (athenaeum#4229): its text may name a path on this disk, so it is only logged.
+REMOTE_TOOL_FAILED = "athenaeum: the call failed; the server's log has the detail"
+
+#: Whether the tool call in progress came over HTTP.
+_REMOTE_CALL: _contextvars.ContextVar[bool] = _contextvars.ContextVar(
+    "athenaeum_remote_call", default=False
+)
+
+
+def _failure_detail(exc: BaseException) -> str:
+    """``": <exc>"`` for a local caller, ``""`` for a remote one (athenaeum#4229)."""
+    if _REMOTE_CALL.get():
+        log.error("a remote call failed: %s", exc, exc_info=exc)
+        return ""
+    return f": {exc}"
+
+
+#: The tools whose answers are the store's own words, never rewritten. Each words
+#: its own answers about the server's disk.
+_CONTENT_TOOLS = frozenset({"recall", "read_entity", "enumerate_entities"})
+
+
+def _root_pattern(root: str) -> re.Pattern[str]:
+    """*root* where it stands as a path of its own, as itself or as a ``file://`` link.
+
+    No path or word character stands before it (a line break written as a JSON
+    escape does not count), and only ``/``, white space, a quote or the end follows,
+    perhaps after punctuation that closes a sentence or a bracket. A longer name that
+    merely contains it is some other place.
+    """
+    before = r"(?:(?<![\w])file://|(?<![\w./\\~-])|(?<=\\[ntr]))"
+    after = r"""(?:(?P<slash>/)|(?=[.,:;!?)\]>]*(?:[\s"'`\\]|$)))"""
+    return re.compile(before + re.escape(root) + after)
+
+
+def _sent_lines(value: Any) -> set[str]:
+    """Every line of every string in *value*, a call's arguments."""
+    if isinstance(value, str):
+        return {line.strip() for line in value.splitlines() if line.strip()}
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        return {line for item in value for line in _sent_lines(item)}
+    return set()
+
+
+def _without_server_paths(
+    value: Any, roots: Sequence[tuple[str, str]], sent: Sequence[str] = ()
+) -> Any:
+    """*value* with each root of *roots* replaced, in every string it holds.
+
+    A line of *sent*, what the caller put in this very call, comes back as it was.
+    """
+    if isinstance(value, str):
+        for number, line in enumerate(sent):
+            value = value.replace(line, f"\x00{number}\x00")
+        for root, shown in roots:
+            value = _root_pattern(root).sub(
+                lambda m: shown if m["slash"] else shown.rstrip("/") or ".", value
+            )
+        for number, line in enumerate(sent):
+            value = value.replace(f"\x00{number}\x00", line)
+        return value
+    if isinstance(value, dict):
+        return {k: _without_server_paths(v, roots, sent) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_server_paths(v, roots, sent) for v in value]
+    return value
+
+
+def _is_unexpected_failure(exc: BaseException) -> bool:
+    """Whether *exc* is a failure nobody wrote a message for.
+
+    A ``ToolError`` the server raised itself, a refused scope, an unknown tool and an
+    argument that does not validate are messages. FastMCP wraps anything else a tool
+    raised in a ``ToolError`` caused by it.
+    """
+    from fastmcp.exceptions import FastMCPError, NotFoundError, ToolError
+    from pydantic import ValidationError
+
+    if isinstance(exc, ToolError):
+        cause = exc.__cause__
+        return cause is not None and not isinstance(cause, FastMCPError)
+    return not isinstance(exc, (FastMCPError, NotFoundError, ValidationError))
+
+
 #: What a call whose audit line cannot be written answers: no path, no detail.
 AUDIT_LOG_UNWRITABLE = "athenaeum: the call could not be recorded"
 
@@ -1058,7 +1146,8 @@ def recall_search(
     top_k = min(top_k, _MAX_TOP_K)
 
     if not local.probe(wiki_path).is_dir:
-        return f"Wiki directory not found at {wiki_path}."
+        where = "" if _REMOTE_CALL.get() else f" at {wiki_path}"
+        return f"Wiki directory not found{where}."
 
     # Issue athenaeum#907: a handle-shaped query (an address, or a registry
     # handle framed as a question) answers by exact reverse lookup rather than
@@ -1216,7 +1305,11 @@ def entity_read(
             reader=content_reader_for(knowledge_path, store_config),
         )
     except AmbiguousPageUidError as exc:
-        return json.dumps({"ok": False, "error": str(exc)}, indent=2)
+        error = str(exc)
+        if _REMOTE_CALL.get():  # athenaeum#4229: the text names files on this disk
+            log.error("a remote call failed: %s", exc)
+            error = f"uid {uid!r} resolves to pages on more than one indexed surface"
+        return json.dumps({"ok": False, "error": error}, indent=2)
     page_path = entity_index.get_by_uid(uid)
     if page_path is None:
         # athenaeum#1394: EntityIndex only scans `wiki_root`, so a `type:
@@ -1241,6 +1334,11 @@ def entity_read(
     _vault_page = pii.vault_page_holder(knowledge_store, config, uid) if page_path is None else None
     _vault_read = _vault_page is not None
     if page_path is None and not _vault_read:
+        wiki_folder = knowledge_path / "wiki"
+        if not local.probe(wiki_folder).is_dir:
+            where = "" if _REMOTE_CALL.get() else f" at {wiki_folder}"
+            error = f"Wiki directory not found{where}."
+            return json.dumps({"ok": False, "error": error}, indent=2)
         return json.dumps(
             {"ok": False, "error": f"{not_found_label} not found: uid={uid!r}"}, indent=2
         )
@@ -2319,7 +2417,7 @@ def _recall_via_backend(
         # athenaeum#489: a degraded/unavailable index must surface as an explicit,
         # actionable error — never as silently-wrong flat-scored hits.
         return (
-            f"recall index unavailable: {exc} "
+            f"recall index unavailable{_failure_detail(exc) or '.'} "
             "Rebuild it with `athenaeum reindex` and retry."
         )
 
@@ -3462,7 +3560,7 @@ def remember_write(
             screen_note_for_intake,
         )
     except Exception as exc:  # noqa: BLE001 - any import-time failure must fail closed
-        return f"Error: value routing unavailable, nothing was written: {exc}"
+        return f"Error: value routing unavailable, nothing was written{_failure_detail(exc)}"
 
     try:
         screened_content = screen_note_for_intake(
@@ -3471,7 +3569,7 @@ def remember_write(
             knowledge_root=store_root,
         )
     except SensitivityRoutingError as exc:
-        return f"Error: value routing failed, nothing was written: {exc}"
+        return f"Error: value routing failed, nothing was written{_failure_detail(exc)}"
 
     replaced_notes: list[str] = []
     # athenaeum#3293: the engine writes `athenaeum_source`; a caller's own is dropped, and
@@ -4811,11 +4909,13 @@ def create_server(
                 failure = exc
             token = _PRINCIPAL_ERROR.set(failure)
             caller = _request_context(context, principal)
+            remote = _REMOTE_CALL.set(_over_http())
             try:
                 with _acting_as(caller), _access.authorizing():
                     _refuse_remote_without_right(context, caller)
                     try:
-                        return await call_next(context)
+                        result = await call_next(context)
+                        return _as_answered(context, result)
                     except Exception as exc:
                         # The framework wraps what a tool raised; a refusal is
                         # found in the chain. Its text names a location and a
@@ -4824,9 +4924,49 @@ def create_server(
                             from fastmcp.exceptions import ToolError
 
                             raise ToolError(REMOTE_NOT_PERMITTED) from None
+                        # athenaeum#4229: the one place a failure nobody wrote a
+                        # message for is kept from a remote caller, for every tool.
+                        if _over_http() and _is_unexpected_failure(exc) and not _is_refusal(exc):
+                            from fastmcp.exceptions import ToolError
+
+                            # FastMCP has logged the traceback already.
+                            log.error(
+                                "tool %r failed for a remote caller: %s",
+                                getattr(context.message, "name", None),
+                                exc,
+                            )
+                            raise ToolError(REMOTE_TOOL_FAILED) from None
                         raise
             finally:
+                _REMOTE_CALL.reset(remote)
                 _PRINCIPAL_ERROR.reset(token)
+
+    def _as_answered(context: Any, result: Any) -> Any:
+        """*result* as sent: a remote caller is shown no path on this disk (athenaeum#4229)."""
+        if not _over_http() or getattr(context.message, "name", None) in _CONTENT_TOOLS:
+            return result
+        roots: list[tuple[str, str]] = []
+        # athenaeum#4229: the cache folder in use, the default one when none was given.
+        for root, shown in ((_knowledge_root, ""), (_enumerate_cache_dir, "<cache>/")):
+            found = {str(Path(root)), str(local.probe(root).resolved)}
+            roots.extend((text, shown) for text in found if text not in (".", "/"))
+        roots.sort(key=lambda item: len(item[0]), reverse=True)
+        # What the caller sent comes back unchanged, also as JSON writes it.
+        sent = {
+            form
+            for line in _sent_lines(getattr(context.message, "arguments", None))
+            if any(root in line for root, _shown in roots)
+            for form in (line, json.dumps(line)[1:-1], json.dumps(line, ensure_ascii=False)[1:-1])
+        }
+        kept = sorted(sent, key=len, reverse=True)
+        for block in result.content:
+            if isinstance(getattr(block, "text", None), str):
+                block.text = _without_server_paths(block.text, roots, kept)
+        if result.structured_content is not None:
+            result.structured_content = _without_server_paths(
+                result.structured_content, roots, kept
+            )
+        return result
 
     def _is_refusal(exc: BaseException | None) -> bool:
         """Whether *exc*, or anything it was raised from, is the store refusing the caller."""
