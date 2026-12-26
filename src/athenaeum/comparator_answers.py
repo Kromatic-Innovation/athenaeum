@@ -90,7 +90,7 @@ _PASSAGES_RE = re.compile(
 # purpose: an answer outside it is held, never guessed at. An answer that writes
 # to a page must be the whole line, so "A supersedes B only for contractors"
 # retires nothing.
-_NO_CONFLICT_RE = re.compile(r"^(?:no|not a) (?:conflict|contradiction)(?:$|\s*[.,;:(!])")
+_NO_CONFLICT_RE = re.compile(r"^(?:no|not a) (?:conflict|contradiction)[.!]?$")
 _SUPERSEDES_RE = re.compile(r"^(?:side )?([ab]) supersedes (?:side )?([ab])[.!]?$")
 _DIRECTION_RE = re.compile(
     r"^(?:side )?([ab])(?: is (?:the )?(?:more )?specific(?: claim| side)?"

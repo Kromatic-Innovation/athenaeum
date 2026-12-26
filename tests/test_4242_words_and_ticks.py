@@ -12,7 +12,7 @@ import pytest
 
 from athenaeum import _cmd_pending, answers, storage
 from athenaeum.answers import parse_pending_questions
-from athenaeum.comparator_answers import _opening_form, moot_reason
+from athenaeum.comparator_answers import _NO_CONFLICT_RE, _opening_form, moot_reason
 from athenaeum.decision_answers import write_decision_answer
 from tests.test_4242_answers_get_applied import _root
 from tests.test_4242_ingest_applies_answers import _ingest, home  # noqa: F401
@@ -68,7 +68,9 @@ def test_an_unmistakable_opening_is_read(said: str, means: str) -> None:
     ],
 )
 def test_anything_that_could_turn_it_round_is_not_read(said: str) -> None:
-    assert _read(said, direction=True) not in FORMS or said.strip().lower() in FORMS
+    read = _read(said, direction=True)
+    assert not _NO_CONFLICT_RE.match(read)
+    assert read not in FORMS or said.strip().lower() in FORMS
 
 
 @pytest.mark.parametrize(
