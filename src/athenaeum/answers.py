@@ -69,7 +69,6 @@ import re
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from functools import partial
@@ -97,6 +96,7 @@ from athenaeum.fingerprint import (
     record_resolution,
 )
 from athenaeum.pagination import paginate
+from athenaeum.pass_memo import kept, latest, one_pass, reading
 from athenaeum.sidecar_blocks import (
     FENCE_CLOSE_RE,
     GENERIC_FENCE_OPEN_RE,
@@ -698,13 +698,8 @@ def _report_quoted_headings(blocks: list[str]) -> None:
 
 
 def _split_blocks(text: str) -> list[str]:
-    """:func:`_split_blocks_text`, remembered for the pass when one is running."""
-    memo = _SPLIT_TEXTS.get()
-    if memo is None:
-        return _split_blocks_text(text)
-    if text not in memo:
-        memo[text] = _split_blocks_text(text)
-    return list(memo[text])
+    """:func:`_split_blocks_text`, once for each text an answer pass still holds."""
+    return list(latest("question blocks", text, lambda: _split_blocks_text(text)))
 
 
 def _split_blocks_text(text: str) -> list[str]:
@@ -782,43 +777,39 @@ def _stamp() -> str:
     return datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
-#: One pass's split files, by their exact text.
-_SPLIT_TEXTS: "ContextVar[dict[str, list[str]] | None]" = ContextVar(
-    "athenaeum_split_texts", default=None
-)
-
-#: One pass's parsed blocks, by their exact text.
-_PARSED_BLOCKS: "ContextVar[dict[str, PendingQuestion | None] | None]" = ContextVar(
-    "athenaeum_parsed_blocks", default=None
-)
-
-
 @contextmanager
 def parsing_each_block_once() -> Iterator[None]:
-    """Within this context a file text already split, or a block parsed, is not redone.
+    """Within this context a file text the pass still holds is not split or parsed again.
 
     Each decision answer reads the whole pending file, so without this a pass
-    costs answers times blocks (athenaeum#4242).
+    costs answers times blocks (athenaeum#4242). Only the latest texts of each
+    file are held, and nothing once the context ends. Outside it, as in a
+    server answering a call, everything is parsed each time.
     """
-    token = _PARSED_BLOCKS.set({})
-    split_token = _SPLIT_TEXTS.set({})
-    try:
+    with one_pass():
         yield
-    finally:
-        _SPLIT_TEXTS.reset(split_token)
-        _PARSED_BLOCKS.reset(token)
+
+
+def _parsed_blocks(text: str) -> dict[str, PendingQuestion | None]:
+    """Every block of *text* parsed, by the block's own text."""
+
+    def parse() -> dict[str, PendingQuestion | None]:
+        return {
+            b: _parse_block(b, block_index=index)
+            for index, b in enumerate(_split_blocks(text), start=1)
+        }
+
+    return latest("questions", text, parse)
 
 
 def _parse_block(
     block_text: str, *, quiet: bool = False, block_index: int | None = None
 ) -> PendingQuestion | None:
-    """:func:`_parse_block_text`, remembered for the pass when one is running."""
-    memo = _PARSED_BLOCKS.get()
-    if memo is None:
-        return _parse_block_text(block_text, quiet=quiet, block_index=block_index)
-    if block_text not in memo:
-        memo[block_text] = _parse_block_text(block_text, quiet=quiet, block_index=block_index)
-    return memo[block_text]  # no caller changes a parsed block in place
+    """:func:`_parse_block_text`, unless a text the pass holds has this block."""
+    for parsed in kept("questions"):
+        if block_text in parsed:
+            return parsed[block_text]  # no caller changes a parsed block in place
+    return _parse_block_text(block_text, quiet=quiet, block_index=block_index)
 
 
 def _parse_block_text(
@@ -1231,14 +1222,15 @@ def parse_pending_questions(pending_path: Path) -> list[PendingQuestion]:
     Malformed blocks are logged and skipped — a corrupt single block cannot
     poison the rest of the file.
     """
-    text = _read_text(pending_path)
-    if text is None:
-        return []
-    return [
-        pq
-        for idx, b in enumerate(_split_blocks(text), start=1)
-        if (pq := _parse_block(b, block_index=idx)) is not None
-    ]
+    with reading(str(pending_path)):
+        text = _read_text(pending_path)
+        return [] if text is None else parse_pending_questions_text(text)
+
+
+def parse_pending_questions_text(text: str) -> list[PendingQuestion]:
+    """:func:`parse_pending_questions` for a caller that already holds the text."""
+    parsed = _parsed_blocks(text)
+    return [pq for b in _split_blocks(text) if (pq := parsed[b]) is not None]
 
 
 # ---------------------------------------------------------------------------

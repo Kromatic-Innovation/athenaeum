@@ -75,6 +75,7 @@ this module cheap to import when only the render path is needed (e.g. from
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -699,6 +700,8 @@ class ApplyReport:
     applied: int = 0
     skipped: int = 0
     stopped: bool = False
+    #: ``{file name: signature}`` of the files refused for good, when asked for.
+    settled: dict[str, str] = field(default_factory=dict)
     outcomes: list[DecisionAnswerOutcome] = field(default_factory=list)
 
 
@@ -4724,6 +4727,69 @@ def write_and_apply_decision_answer(
     )
 
 
+# Refusals nothing but the queue block or the other answers for that decision
+# could lift, for the types whose item is a queue block. The others are judged
+# against a ledger or another queue, so they are always judged again.
+_FINAL_REFUSALS = frozenset(
+    {"superseded", "already_resolved", "already_answered", "id_not_found"}
+)
+_QUEUE_JUDGED_TYPES = frozenset({"question", "merge"})
+
+
+def _is_final(outcome: DecisionAnswerOutcome) -> bool:
+    # Only where the queue block is what the refusal was judged against.
+    return (
+        not outcome.applied
+        and outcome.decision_type in _QUEUE_JUDGED_TYPES
+        and outcome.error_code in _FINAL_REFUSALS
+    )
+
+
+def _settled_signatures(
+    store: StorageFacade,
+    loaded: "list[tuple[Path, DecisionAnswer | None, Any]]",
+    *,
+    location: str | None,
+) -> "Callable[[Path, DecisionAnswer], str]":
+    """What a refusal of an answer file depends on, as one digest.
+
+    The file itself, the other answers for its decision, and every queue block
+    of that decision's id (or that there is none).
+    """
+    from athenaeum.answers import parse_pending_questions_text
+    from athenaeum.pending_merges import parse_pending_merges_text
+
+    def queued(name: str) -> str:
+        try:
+            data = store.queue.read(name, location=location)
+        except storage.NotFoundError:
+            return ""
+        # Line ends as a text read of the file gives them.
+        return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+    # Every block of an id: which of two an answer goes to is the applier's affair.
+    state: dict[tuple[str, str], list[str]] = {}
+    for pq in parse_pending_questions_text(queued("_pending_questions.md")):
+        state.setdefault(("question", pq.id), []).append(pq.raw_block)
+    for pm in parse_pending_merges_text(queued("_pending_merges.md")):
+        state.setdefault(("merge", pm.id), []).append(repr(pm))
+    siblings: dict[str, list[str]] = {}
+    for path, answer, _error in loaded:
+        if answer is not None:
+            who = json.dumps(answer.answerer, sort_keys=True, default=str)
+            siblings.setdefault(answer.decision_id, []).append(f"{path.name} {who}")
+
+    def signature(path: Path, answer: DecisionAnswer) -> str:
+        parts = [
+            _read_text(path),
+            "\n".join(sorted(siblings.get(answer.decision_id, []))),
+            *state.get((answer.decision_type, answer.decision_id), ["absent"]),
+        ]
+        return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:24]
+
+    return signature
+
+
 def _count(report: ApplyReport, outcome: DecisionAnswerOutcome, live: "LiveQueue") -> None:
     """Add one walk outcome to *report* and log it."""
     if outcome.quiet:
@@ -4754,6 +4820,7 @@ def apply_decision_answers(
     usage: "TokenUsage | None" = None,
     should_stop: "Callable[[], bool] | None" = None,
     skip: frozenset[str] = frozenset(),
+    settled: "Mapping[str, str] | None" = None,
 ) -> ApplyReport:
     """Apply every pending decision-answer file at tier 0.
 
@@ -4906,6 +4973,11 @@ def apply_decision_answers(
     # Issue athenaeum#2530: one live queue for the whole walk, rebuilt only
     # after an answer actually changes state.
     live = LiveQueue(store, config, location=location)
+    # athenaeum#4242: what a file refused for good was judged against, as it
+    # stands before anything here is applied.
+    signature = (
+        _settled_signatures(store, loaded, location=location) if settled is not None else None
+    )
 
     def _dispatch(
         path: Path, answer: DecisionAnswer, persons: list[DecisionAnswer] | None = None
@@ -4976,6 +5048,9 @@ def apply_decision_answers(
         if path in tried:
             continue
 
+        if signature and settled is not None and settled.get(path.name) == signature(path, answer):
+            report.settled[path.name] = settled[path.name]
+            continue
         if path.name in skip:
             continue  # athenaeum#4242: an earlier limited pass dealt with it
         if should_stop is not None and should_stop():
@@ -5014,8 +5089,19 @@ def apply_decision_answers(
     for decision_id, (path, answer, refusal) in held_back.items():
         # The person's was applied, or was refused in this pass. A pass that ran
         # out of time has not tried it, so the other's goes on waiting.
-        settled = decision_id in person_applied or report.stopped
-        _count(report, refusal if settled else _dispatch(path, answer), live)
+        keep_refusal = decision_id in person_applied or report.stopped
+        _count(report, refusal if keep_refusal else _dispatch(path, answer), live)
+
+    if signature:
+        parsed_for = {path: answer for path, answer, _error in loaded}
+        # Recorded only when this pass left what it was judged against as it was.
+        after = _settled_signatures(store, loaded, location=location)
+        for outcome in report.outcomes:
+            answer = parsed_for.get(outcome.path)
+            if answer is not None and _is_final(outcome):
+                judged = signature(outcome.path, answer)
+                if after(outcome.path, answer) == judged:
+                    report.settled[outcome.path.name] = judged
 
     return report
 

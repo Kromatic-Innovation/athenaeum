@@ -23,6 +23,7 @@ the mode is experimental.
 Entries under `[Unreleased]` follow seven conventions, so a release section
 can be read in a minute:
 
+- An `ingest-answers` or `ingest` answer pass over a store with many old answers is several times quicker: the pending-merges files and `athenaeum.yaml` are parsed once per text instead of once per answer, and the daily retry no longer re-judges a file refused for good (superseded, already resolved or answered, or naming a question or proposal that is not queued) while the file, the other answers for that decision and its queue block are unchanged (athenaeum#4242).
 - Within each heading, behaviour changes come first. Docs and measurement
   entries open with `Docs:` and follow them as a trailing group, so the
   upgrade-relevant lines are found first.
