@@ -95,7 +95,7 @@ from athenaeum.config import (
     resolve_page_size_threshold_chars,
 )
 from athenaeum.identity_resolution import carries_email_shape, prepare_excluded_index
-from athenaeum.intake import tier0_passthrough
+from athenaeum.intake import Tier0Outcome, tier0_passthrough
 from athenaeum.intake_destination import destination_for_new_entity, vault_page_exists
 from athenaeum.logconf import run_id_var
 from athenaeum.models import (
@@ -1798,14 +1798,14 @@ def process_batch_run(
     location: str | None = None,
     knowledge_store: storage.StorageFacade | None = None,
     excluded_indexes: ExcludedIndexCache | None = None,
-    bounce_mark: "Callable[[RawFile], object] | None" = None,
+    tier0_marks: "Callable[[RawFile], Tier0Outcome | None] | None" = None,
 ) -> BatchRunResult:
     """Process the intake window through the Batch API phases (issue athenaeum#236).
 
-    ``bounce_mark`` is the synchronous transport's Tier 0 bounce mark
-    (:func:`athenaeum.librarian.tier0_bounce_mark`), handed in because this module
-    does not import the librarian. A file it answers for is done with no model call
-    (athenaeum#765).
+    ``tier0_marks`` is the synchronous transport's Tier 0 steps after the
+    structured upsert (:func:`athenaeum.librarian.tier0_marks`), handed in because
+    this module does not import the librarian. A file it answers for is done with
+    no model call (athenaeum#4298).
 
     ``audit_hook`` (issue athenaeum#1627): called as ``audit_hook(uid, path,
     meta, body)`` for a merge's TARGET page immediately before the merge
@@ -2113,16 +2113,22 @@ def process_batch_run(
                 st.done = True
                 continue
 
-            # athenaeum#765: the hard-bounce mark, as the synchronous path runs it.
-            if bounce_mark is not None:
+            # athenaeum#4298: the other Tier 0 steps, as the synchronous path runs them.
+            if tier0_marks is not None:
                 try:
-                    marked = bounce_mark(raw) is not None
+                    marked = tier0_marks(raw)
                 except Exception:  # one file's failure, as in the synchronous loop
                     log.exception("Failed to process %s", raw.ref)
                     st.failed = True
                     continue
-                if marked:
-                    log.info("  T0 bounce-mark: %s marked non-deliverable", raw.ref)
+                if marked is not None:
+                    if marked.refusal is not None:
+                        log.warning("  Refused (read-only surface): %s", marked.refusal)
+                        result.read_only_refused += 1
+                        st.skipped.append("read-only-surface")
+                        st.retain_raw = True
+                    elif marked.uid:
+                        st.updated_uids.append(marked.uid)
                     st.done = True
                     continue
 
