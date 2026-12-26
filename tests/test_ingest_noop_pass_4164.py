@@ -50,20 +50,23 @@ def _blocks() -> list[str]:
     """1,000 blocks: 250 answered and held, none newly answerable."""
     held: list[str] = []
     for n in range(100):
-        # Naming a page keeps it held; without one a lost note is closed (athenaeum#4242).
-        block = _question(n, f"notes/missing-{n}.md", answer="the second is right")
-        named = f"**Compiled page**: notes/missing-{n}.md\n**Conflict type**"
-        held.append(block.replace("**Conflict type**", named, 1))
+        held.append(_question(n, f"notes/missing-{n}.md", answer="the second is right"))
     for n in range(50):
         held.append(_block(n, {"uid": f"dead{n}"}))
-    # athenaeum#4242: an unknown answer is asked once more before it is held, and
-    # a fold with a page gone is closed: these have been asked, and name two pages.
-    mark = "**Superseded answer**: x -- not applied: not one of the accepted words\n"
-    for n in range(100):
-        pair = f"p{n}-person-{n}+p{n + 100}-person-{n + 100}"
-        conflict = "duplicate" if n < 50 else "principled"
-        block = _question(n, f"comparator:{pair}", conflict=conflict, answer="maybe")
-        held.append(block.replace("**Conflict type**", mark + "**Conflict type**", 1))
+    for n in range(50):
+        held.append(_fold_block(n, f"p{n}-person-{n}+gone-{n}"))
+    for n in range(50):
+        held.append(
+            _question(
+                n, f"comparator:p{n}-person-{n}+p{n + 60}-person-{n + 60}", answer="maybe"
+            ).replace(
+                "**Conflict type**",
+                # athenaeum#4242: already asked again, so this one is held.
+                "**Superseded answer**: x -- not applied: not one of the accepted words\n"
+                "**Conflict type**",
+                1,
+            )
+        )
     open_blocks = [_question(n, f"notes/open-{n}.md") for n in range(250, 1000)]
     return held + open_blocks
 

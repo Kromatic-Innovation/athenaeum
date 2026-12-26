@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -697,6 +698,7 @@ class ApplyReport:
 
     applied: int = 0
     skipped: int = 0
+    stopped: bool = False
     outcomes: list[DecisionAnswerOutcome] = field(default_factory=list)
 
 
@@ -3950,7 +3952,8 @@ def _apply_coordinate_answer(
             recompared.append(
                 f"{pair_key}: not yet decided "
                 f"({result.get('reason') or 'Gate 2 unavailable at tier 0'}); "
-                "coordinate written, awaiting the next LLM-backed comparator pass"
+                "coordinate written; an LLM-backed comparator pass that reaches the "
+                "pair decides it"
             )
 
     answer_summary = "; ".join(recompared)
@@ -4749,6 +4752,7 @@ def apply_decision_answers(
     lock: "RunLock | None" = None,
     client: "LLMBackend | None" = None,
     usage: "TokenUsage | None" = None,
+    should_stop: "Callable[[], bool] | None" = None,
 ) -> ApplyReport:
     """Apply every pending decision-answer file at tier 0.
 
@@ -4935,6 +4939,9 @@ def apply_decision_answers(
         persons = _persons_answers(answers, decision_id)
         if not persons:
             continue
+        if should_stop is not None and should_stop():
+            report.stopped = True  # athenaeum#4242
+            break
         outcome = _dispatch(other_path, other, persons)
         tried.add(other_path)
         if outcome.waiting_file:
@@ -4971,6 +4978,10 @@ def apply_decision_answers(
         if path in tried:
             continue
 
+        if should_stop is not None and should_stop():
+            report.stopped = True  # athenaeum#4242: the rest wait for the next pass
+            break
+
         winner = newest_answer_for[answer.decision_id]
         if answer.decision_type == "audit" and _from_a_person(answer):
             winner = newest_person_audit[answer.decision_id]
@@ -5001,8 +5012,10 @@ def apply_decision_answers(
         _count(report, outcome, live)
 
     for decision_id, (path, answer, refusal) in held_back.items():
-        # The person's was applied, or was refused in this pass.
-        _count(report, refusal if decision_id in person_applied else _dispatch(path, answer), live)
+        # The person's was applied, or was refused in this pass. A pass that ran
+        # out of time has not tried it, so the other's goes on waiting.
+        settled = decision_id in person_applied or report.stopped
+        _count(report, refusal if settled else _dispatch(path, answer), live)
 
     return report
 

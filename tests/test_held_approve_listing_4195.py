@@ -25,7 +25,7 @@ def _held_approve(kb: Path, capsys: pytest.CaptureFixture[str]) -> tuple[Path, s
     _raise(kb, a, b, CompareOutcome(verdict="duplicate"))
     [pq] = parse_pending_questions(_pending(kb))
     assert resolve_by_id(_pending(kb), pq.id, "approve")["ok"]
-    b.rename(b.parent / "gone.md")  # still named, so not gone (athenaeum#4242)
+    b.rename(kb / "gone.md")
     _ingest(kb, capsys)
     return b, pq.id
 
@@ -90,7 +90,7 @@ def test_it_leaves_the_list_once_applied_rejected_or_waived(
     import subprocess
 
     missing, _ = _held_approve(kb, capsys)
-    (missing.parent / "gone.md").rename(missing)
+    (kb / "gone.md").rename(missing)
     pending = _pending(kb)
     text = pending.read_text(encoding="utf-8")
     if way_out == "applied":

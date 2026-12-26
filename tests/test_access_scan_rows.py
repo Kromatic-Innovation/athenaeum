@@ -789,6 +789,39 @@ def _audited(tmp_path: Path, issuer: _FakeIssuer, tool: str, **args: Any) -> Any
 _READ = {"uid": "p001", "entity_class": "person"}
 
 
+def test_an_unwritable_audit_log_tells_a_permitted_caller_nothing_of_this_disk(
+    tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
+) -> None:
+    log = tmp_path / "remote-audit.jsonl"
+    app = _server(tmp_path, _people(tmp_path, FEW), issuer, audit_log_path=log)
+    log.mkdir()  # nothing can be appended to it
+
+    error, text = _call(app, issuer, "read_entity", **_READ)
+
+    assert (error, text) == (True, "athenaeum: the call could not be recorded")
+
+
+def test_a_refusal_the_audit_log_cannot_take_is_still_answered_as_one(
+    tmp_path: Path,
+    issuer: _FakeIssuer,
+    _no_ambient_serve_auth_env: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = _person_config()
+    config["access"]["roles"]["remote"] = ["read"]  # holds write nowhere
+    monkeypatch.setitem(globals(), "_person_config", lambda: config)
+    log = tmp_path / "remote-audit.jsonl"
+    app = _server(tmp_path, _people(tmp_path, FEW), issuer, audit_log_path=log)
+    log.mkdir()  # nothing can be appended to it
+
+    decisions, _, (error, text) = _rows_of(
+        tmp_path, lambda: _call(app, issuer, "remember", content="A note.")
+    )
+
+    assert error is True
+    assert text == "athenaeum: not-permitted"
+    assert [r["outcome"] for r in decisions].count("denied") == 1
+
 def test_an_audit_line_carries_the_request_id_of_its_decision_rows(
     tmp_path: Path, issuer: _FakeIssuer, _no_ambient_serve_auth_env: Any
 ) -> None:

@@ -19,7 +19,7 @@ from athenaeum.decision_answers import (
     write_and_apply_decision_answer,
     write_decision_answer,
 )
-from athenaeum.decision_framing import WIDEN_CANDIDATES_LABEL
+from athenaeum.decision_framing import WIDEN_CANDIDATES_LABEL, widen_candidates
 from athenaeum.triage import _answer_waiting
 from tests.test_comparator_question_answers import (  # noqa: F401
     _direction,
@@ -251,9 +251,10 @@ def test_an_answer_outside_the_offered_values_protects_nothing(kb: Path) -> None
     path = _pending(kb)
     text = path.read_text(encoding="utf-8")
     offered = f'{WIDEN_CANDIDATES_LABEL} ["B", "C"]'
-    start = text.index("**Description**:")
-    end = text.index("\n", start)
-    path.write_text(f"{text[:end]} {offered}{text[end:]}", encoding="utf-8")
+    end = text.index("\n", text.index('Answer with "'))
+    path.write_text(f"{text[:end]}\n{offered}{text[end:]}", encoding="utf-8")
+    [pq] = parse_pending_questions(path)
+    assert widen_candidates(pq.description) == ["B", "C"]
     _answer_file(kb, "A", PERSON, at=_now(), stamp="20260101T000001Z")
     _answer_file(kb, "B", AGENT, at=_now(1), stamp="20260101T000002Z")
 
@@ -315,3 +316,17 @@ def test_a_persons_older_waiting_answer_still_stops_the_triage_lane(kb: Path) ->
     blocked, error = _answer_waiting(storage.facade_for(kb), _open_id(kb), "question", None)
 
     assert (blocked, error) == (True, None)
+
+
+def test_a_pass_out_of_time_leaves_the_agents_answer_waiting(kb: Path) -> None:
+    _direction(kb)
+    _answer_file(kb, "A", PERSON, at=_now(), stamp="20260101T000001Z")
+    _answer_file(kb, "B", AGENT, at=_now(1), stamp="20260101T000002Z")
+    asked = iter([False])
+
+    report = apply_decision_answers(
+        storage.facade_for(kb), should_stop=lambda: next(asked, True)
+    )
+
+    assert report.stopped
+    assert _answered(kb) == ""

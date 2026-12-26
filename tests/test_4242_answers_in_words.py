@@ -10,6 +10,7 @@ import pytest
 
 from athenaeum.answers import parse_pending_questions
 from athenaeum.comparator import CompareOutcome
+from tests.test_4242_answers_get_applied import _later
 from tests.test_comparator_question_answers import (  # noqa: F401
     _answer,
     _archive,
@@ -75,7 +76,7 @@ def test_anything_else_is_asked_again_once_then_held(
     [again] = _open(kb)
     text = _pending(kb).read_text(encoding="utf-8")
     assert said in text
-    assert 'Answer "no conflict" or "A"' in text
+    assert 'answer "no conflict" or "A"' in text
     _answer(kb, said)
     _ingest(kb, capsys)
 
@@ -86,16 +87,16 @@ def test_anything_else_is_asked_again_once_then_held(
 
 def test_moot_closes_the_question(kb: Path, capsys: pytest.CaptureFixture[str]) -> None:
     _direction(kb)
-    _answer(kb, "moot: both were rewritten")
+    _answer(kb, "moot because both were rewritten")
 
     _ingest(kb, capsys)
 
     assert "**Write-back**: closed — answered moot: both were rewritten" in _archive(kb)
 
 
-@pytest.mark.parametrize("said", ["approve", "moot: one page no longer exists", "whatever"])
-def test_a_fold_with_a_page_gone_is_closed_whatever_it_says(
-    kb: Path, capsys: pytest.CaptureFixture[str], said: str
+@pytest.mark.parametrize("said", ["approve", "moot because one page is gone", "whatever"])
+def test_a_fold_with_a_page_gone_is_held_then_closed_whatever_it_says(
+    kb: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, said: str
 ) -> None:
     a, b = _pair(kb)
     _raise(kb, a, b, CompareOutcome(verdict="duplicate"))
@@ -103,8 +104,11 @@ def test_a_fold_with_a_page_gone_is_closed_whatever_it_says(
     b.unlink()
 
     _ingest(kb, capsys)
+    assert "seen missing since" in _pending(kb).read_text(encoding="utf-8")
+    _later(monkeypatch, 25)
+    _ingest(kb, capsys)
 
-    assert "no longer exists" in _archive(kb)
+    assert "has been missing since" in _archive(kb)
     assert _open(kb) == []
 
 

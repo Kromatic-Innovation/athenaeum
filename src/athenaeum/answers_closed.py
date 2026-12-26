@@ -31,6 +31,7 @@ def record_closed_answer(
     storage.append_file(
         wiki_dir / ANSWERS_CLOSED_LEDGER_FILENAME,
         (json.dumps(row, sort_keys=True) + "\n").encode("utf-8"),
+        whole_lines=True,
     )
 
 

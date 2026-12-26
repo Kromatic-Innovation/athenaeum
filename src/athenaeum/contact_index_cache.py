@@ -434,7 +434,10 @@ def _load_for_uids(
     A uid is kept in the cache as it is, so over unchanged records no key is loaded.
     After a change the key already held, if any, is returned for the caller to refresh
     the cache with. With none held, the cache is written with uids only, under no key;
-    a later identifier lookup rebuilds it. A source that fails leaves the file alone.
+    a later identifier lookup rebuilds it. A source that fails leaves a cache that holds
+    digests alone. A missing or damaged cache, one in another format and one already
+    holding uids only have nothing to keep and are written all the same, so that an
+    unchanged surface asks for no key.
     """
     found: list[str] = []
     cached = _read_cache(cache_dir, contacts_root, None, found)
@@ -473,7 +476,7 @@ def _load_for_uids(
         if uid:
             by_uid.setdefault(uid, []).append(fpath)
     wrote = False
-    if not failed and (cached is None or changed or removed):
+    if cached is None or ((changed or removed) and (not failed or found == [""])):
         wrote = _write_cache(cache_dir, contacts_root, "", fresh)
     index = CachedExcludedRecordIndex(contacts_root, by_uid, {}, None)
     return index, LoadStats(

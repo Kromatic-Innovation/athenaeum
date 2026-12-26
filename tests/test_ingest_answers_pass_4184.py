@@ -170,14 +170,6 @@ class TestOneIndexPerPass:
         assert counts.child_builds == 0
 
 
-def _superseded(wiki: Path, count: int) -> None:
-    """Pages the ``gone`` targets name: superseded, so a correction stays held."""
-    for n in range(count):
-        (wiki / f"gone-{n}-page.md").write_text(
-            _page(f"gone-{n}", f"Nobody Atall{n}", "superseded_by: nobody\n"), encoding="utf-8"
-        )
-
-
 def _gone_handle(n: int) -> dict[str, Any]:
     return {"type": "person", "handle": {HANDLE_KEY: f"gone-{n}"}}
 
@@ -198,8 +190,6 @@ def test_held_blocks_cost_no_corpus_read_each(
     for held in (1, 10):
         root = tmp_path / f"held{held}"
         wiki = _seed(root)
-        if "handle" not in target(0):
-            _superseded(wiki, held)
         _pending(wiki, [_block(n, target(n)) for n in range(held)])
         with monkeypatch.context() as patched:
             counts = _Counts(patched, facade_io_counts)
@@ -239,10 +229,6 @@ def test_held_block_applies_on_the_first_pass_after_its_target_resolves(
     wiki = _seed(tmp_path, pages=3)
     target = _gone_handle(1) if shape == "handle" else {"uid": "gone-1"}
     _pending(wiki, [_block(1, target)])
-    if shape == "uid":
-        (wiki / "p9-person-9.md").write_text(
-            _page("gone-1", "Person Number9", "superseded_by: nobody\n"), encoding="utf-8"
-        )
     assert _run(tmp_path).held == 1
 
     (wiki / "p9-person-9.md").write_text(

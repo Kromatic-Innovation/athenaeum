@@ -4,13 +4,13 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from athenaeum import storage
-from athenaeum.answers import parse_pending_questions
+from athenaeum import answers, storage
+from athenaeum.answers import IngestAnswersReport, parse_pending_questions
 from athenaeum.cli import main
 from athenaeum.decision_digest import queue_digest
 from athenaeum.decision_notify import NotifySettings, maybe_notify
@@ -30,10 +30,26 @@ def _note_block(answer: str, *, body: str = PASSAGES, extra: str = "") -> str:
     )
 
 
+def _later(monkeypatch: pytest.MonkeyPatch, hours: float) -> None:
+    """From here on the passes read a clock *hours* ahead."""
+    at = datetime.now(timezone.utc) + timedelta(hours=hours)
+    stamp = at.strftime("%Y-%m-%dT%H:%M:%SZ")
+    monkeypatch.setattr(answers, "now_iso", lambda *_a, **_k: stamp)
+
+
+def _seen_twice(root: Path, monkeypatch: pytest.MonkeyPatch) -> IngestAnswersReport:
+    """Two passes a day and more apart: what is missing both times is gone."""
+    first = _run(root)
+    assert (first.reingested, first.closed) == (0, [])
+    _later(monkeypatch, 25)
+    return _run(root)
+
+
 def _root(tmp_path: Path) -> tuple[Path, Path]:
     root = tmp_path / "knowledge"
     wiki = _seed(root, pages=3)
     (root / "raw" / "sessions").mkdir()
+    (root / "raw" / "sessions" / "other.md").write_text("x\n", encoding="utf-8")
     return root, wiki
 
 
@@ -64,11 +80,13 @@ def _again(root: Path) -> None:
     assert _snapshot(root) == before
 
 
-def test_a_lost_note_is_resubmitted_once_with_the_stored_text(tmp_path: Path) -> None:
+def test_a_lost_note_is_resubmitted_once_with_the_stored_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root, wiki = _root(tmp_path)
     _pending(wiki, [_note_block("The rockets one is current.")])
 
-    report = _run(root)
+    report = _seen_twice(root, monkeypatch)
 
     [note] = _resubmitted(root)
     text = note.read_text(encoding="utf-8")
@@ -88,13 +106,17 @@ def test_a_lost_note_is_resubmitted_once_with_the_stored_text(tmp_path: Path) ->
         ("human", "A human answered"),
     ],
 )
-def test_the_resubmitted_note_says_who_answered(tmp_path: Path, kind: str, says: str) -> None:
+def test_the_resubmitted_note_says_who_answered(
+    tmp_path: Path, kind: str, says: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root, wiki = _root(tmp_path)
     path = _pending(wiki, [_note_block("").replace("- [x]", "- [ ]")])
     [pq] = parse_pending_questions(path)
     argv = ["decisions", "answer", "--id", pq.id, "--type", "question", "--path", str(root)]
     argv += ["--answer", json.dumps({"verdict": "The rockets one."})]
     assert main([*argv, "--answerer-id", "bot", "--answerer-kind", kind]) == 0
+    assert main(["ingest-answers", "--path", str(root)]) == 0
+    _later(monkeypatch, 25)
     assert main(["ingest-answers", "--path", str(root)]) == 0
 
     [note] = _resubmitted(root)
@@ -111,11 +133,11 @@ def test_the_resubmitted_note_says_who_answered(tmp_path: Path, kind: str, says:
 )
 def test_a_lost_note_with_nothing_to_apply_is_closed_and_listed(
     tmp_path: Path, answer: str, body: str, why: str
-) -> None:
+, monkeypatch: pytest.MonkeyPatch) -> None:
     root, wiki = _root(tmp_path)
     _pending(wiki, [_note_block(answer, body=body)])
 
-    report = _run(root)
+    report = _seen_twice(root, monkeypatch)
 
     assert _resubmitted(root) == []
     [closed] = report.closed
@@ -142,27 +164,29 @@ def test_a_note_that_cannot_be_read_stays_held(tmp_path: Path) -> None:
     assert (report.held, report.closed, report.reingested) == (1, [], 0)
 
 
-def test_a_legacy_held_block_is_settled(tmp_path: Path) -> None:
+def test_a_legacy_held_block_is_settled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, wiki = _root(tmp_path)
     held = "\n**Write-back**: held — no source ref resolved (sessions/gone.md) as of 2026-04-21\n"
     _pending(wiki, [_note_block("The rockets one.") + held])
 
-    report = _run(root)
+    report = _seen_twice(root, monkeypatch)
 
     assert report.reingested == 1
     assert "held —" not in _archive(wiki)
     _again(root)
 
 
-def test_a_correction_to_a_deleted_page_is_closed(tmp_path: Path) -> None:
+def test_a_correction_to_a_deleted_page_is_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     root, wiki = _root(tmp_path)
     (wiki / "p1-person-1.md").unlink()
     _pending(wiki, [_block(1, {"uid": "p1"})])
 
-    report = _run(root)
+    report = _seen_twice(root, monkeypatch)
 
     [closed] = report.closed
-    assert "no longer exists (p1)" in closed
+    assert "no longer exists: the page p1 has been missing since" in closed
     _again(root)
 
 
@@ -202,10 +226,10 @@ def test_a_correction_stays_held_while_a_page_cannot_be_read(tmp_path: Path) -> 
     assert report.held == 1
 
 
-def test_a_closed_answer_is_announced_once(tmp_path: Path) -> None:
+def test_a_closed_answer_is_announced_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root, wiki = _root(tmp_path)
     _pending(wiki, [_note_block("yes")])
-    _run(root)
+    _seen_twice(root, monkeypatch)
     sent = tmp_path / "sent.json"
     settings = NotifySettings(
         attention="push",
