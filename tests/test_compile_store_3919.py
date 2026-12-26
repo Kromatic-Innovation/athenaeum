@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,7 +13,14 @@ from unittest.mock import MagicMock
 import pytest
 
 from athenaeum import access, storage
-from athenaeum.librarian import _apply_tier3_results, _compile_store, process_one, run
+from athenaeum.config import DEFAULT_CLASSIFY_MODEL
+from athenaeum.librarian import (
+    RawFileOverBudgetError,
+    _apply_tier3_results,
+    _compile_store,
+    process_one,
+    run,
+)
 from athenaeum.models import EscalationItem, ProcessingResult, RawFile, TokenUsage
 from athenaeum.storage import AccessDenied, StorageFacade, location_of
 from tests.store_support import wiki_index
@@ -314,3 +322,168 @@ def test_run_refuses_a_surface_not_directly_under_the_root_once(
     assert compiled == []
     assert stats.get("stuck_files", []) == []
     assert not list(root.rglob("*stuck*"))
+
+
+_SURFACE_CONFIG = (
+    "storage:\n  history: none\n  mapping:\n    pii: excluded\n  routes:\n"
+    "    - page_type: person\n      fields: [emails, phones, former_emails, alt_emails]\n"
+    "      to: [excluded]\n  adapters:\n"
+    "    shared:\n      backing_store: markdown\n      surface_root: shared\n"
+)
+_CONTACT_RECORD = (
+    "---\nuid: '19052'\nname: Alex Example\npii: true\nemails:\n  - alex@example.org\n---\n\nx\n"
+)
+_BOUNCE_NOTE = (
+    "---\nobserved_at: 2026-08-05\nsource: script:bounce-relay\n---\n\n"
+    "alex@example.org hard-bounced. Diagnostic: 550 5.1.1 user unknown.\n"
+)
+
+
+def _responder(params: dict[str, Any]) -> str:
+    """The scripted responses, plus one declined address-named entity."""
+    text = params["messages"][0]["content"]
+    if "ADDRESSED" in text and params["model"] == DEFAULT_CLASSIFY_MODEL:
+        return json.dumps(
+            [
+                {
+                    "name": "someone@example.org",
+                    "entity_type": "concept",
+                    "tags": [],
+                    "access": "internal",
+                    "observations": "ADDRESSED",
+                }
+            ]
+        )
+    return _scripted_responder(params)
+
+
+@pytest.mark.usefixtures("_no_embedder")
+@pytest.mark.parametrize("batch_mode", [False, True], ids=["live", "batch"])
+def test_run_into_a_surface_puts_each_kind_of_write_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch_mode: bool
+) -> None:
+    """With a surface directly under the root, an update and the questions land in the
+    surface, a new page where its type is routed (the default wiki), and a bounce note
+    creates no second contact record beside the one that lists the address."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-fake-api-key-not-real")
+    # A run defers name-gated files without an embedder; no other page is near any name.
+    monkeypatch.setattr(
+        "athenaeum.entity_resolution.embed_texts", lambda texts: [[1.0, 0.0] for _ in texts]
+    )
+    client = _FakeClient(_responder)
+    monkeypatch.setattr("anthropic.Anthropic", lambda *a, **k: client)
+    root = _root(tmp_path)
+    surface = root / "shared"
+    surface.mkdir()
+    (root / "athenaeum.yaml").write_text(_SURFACE_CONFIG, encoding="utf-8")
+    existing = surface / "u1-gizmo.md"
+    existing.write_text(
+        "---\nuid: u1\nname: Gizmo Project\ntype: concept\naccess: internal\n---\n\nOld.\n",
+        encoding="utf-8",
+    )
+    record = root / "excluded" / "alex-example.md"
+    record.parent.mkdir()
+    record.write_text(_CONTACT_RECORD, encoding="utf-8")
+    sessions = root / "raw" / "sessions"
+    sessions.mkdir(parents=True)
+    for stamp, body in (
+        ("20261201T000000Z-aaaa0001", _BOUNCE_NOTE),
+        ("20261201T000000Z-aaaa0002", "Standalone fact about WidgetA gadget.\n"),
+        ("20261201T000000Z-aaaa0003", "ADDRESSED fact.\n"),
+        ("20261201T000000Z-aaaa0004", "Standalone news about Gizmo Project.\n"),
+    ):
+        (sessions / f"{stamp}.md").write_text(body, encoding="utf-8")
+
+    code = run(
+        raw_store=root / "raw",
+        wiki_store=surface,
+        store=root,
+        batch_mode=batch_mode,
+    )
+
+    assert code == 0
+    assert bool(client.batches.submitted) is batch_mode
+    assert [p.name for p in record.parent.glob("*.md")] == [record.name]
+    # The batch transport has no Tier 0 bounce mark; it leaves the record as it was.
+    assert ("550 5.1.1" in record.read_text(encoding="utf-8")) is not batch_mode
+    assert "Merged note from" in existing.read_text(encoding="utf-8")
+    assert list((root / "wiki").glob("*widgeta*.md"))
+    assert not list(surface.glob("*widgeta*.md"))
+    assert "someone@" in (surface / "_pending_questions.md").read_text("utf-8")
+    assert not (root / "wiki" / "_pending_questions.md").exists()
+    assert not (root / "wiki" / "u1-gizmo.md").exists()
+
+
+_PATHS = {
+    "no-actions": ["someone@example.org"],
+    "over-budget": ["someone@example.org", "WidgetA", "WidgetB"],
+    "complete": ["someone@example.org", "WidgetA"],
+}
+
+
+@pytest.mark.usefixtures("_no_embedder")
+@pytest.mark.parametrize("path", list(_PATHS))
+def test_each_tier3_write_of_process_one_goes_to_the_named_surface(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """Every way out of ``process_one`` that writes passes its ``wiki_location`` on."""
+    monkeypatch.setattr(
+        "athenaeum.entity_resolution.embed_texts", lambda texts: [[1.0, 0.0] for _ in texts]
+    )
+    root = _root(tmp_path)
+    surface = root / "shared"
+    surface.mkdir()
+    config = {
+        "storage": {
+            "history": "none",
+            "adapters": {"shared": {"backing_store": "markdown", "surface_root": "shared"}},
+        }
+    }
+
+    def _names(params: dict[str, Any]) -> str:
+        if params["model"] != DEFAULT_CLASSIFY_MODEL:
+            return _scripted_responder(params)
+        return json.dumps(
+            [
+                {
+                    "name": name,
+                    "entity_type": "concept",
+                    "tags": [],
+                    "access": "internal",
+                    "observations": f"Facts about {name}.",
+                }
+                for name in _PATHS[path]
+            ]
+        )
+
+    note = root / "raw" / "s" / "a.md"
+    note.parent.mkdir(parents=True)
+    note.write_text("A note.\n", encoding="utf-8")
+    store = storage.open_facade(config, root)
+    try:
+        reader = store.content_reader()
+        raw = RawFile(path=note, source="s", timestamp="", uuid8="", reader=reader)
+        outcome = (
+            pytest.raises(RawFileOverBudgetError)
+            if path == "over-budget"
+            else contextlib.nullcontext()
+        )
+        with outcome:
+            process_one(
+                raw,
+                storage.load_entity_index(store, reader=reader, location="shared"),
+                store,
+                _FakeClient(_names),
+                ["concept"],
+                [],
+                ["internal"],
+                usage=TokenUsage(),
+                config=config,
+                wiki_location="shared",
+                max_api_calls_for_file=1 if path == "over-budget" else None,
+            )
+    finally:
+        storage.close_facade(store)
+
+    assert "someone@" in (surface / "_pending_questions.md").read_text("utf-8")
+    assert not (root / "wiki" / "_pending_questions.md").exists()
