@@ -191,6 +191,10 @@ def test_http_values_follow_the_vault_grant(
     assert _has(out["recall"], PERSON_VALUES) is person
     assert _has(out["recall"], VENDOR_VALUES) is vendor
     assert _has(out["handle"], PERSON_VALUES) is person
+    # a refusal is an answer without the values, never a failed call
+    assert "Alex Widget" in out["recall"] and "Acme Gadget" in out["recall"]
+    assert json.loads(out["person"])["contact_included"] is person
+    assert json.loads(out["vendor"])["contact_included"] is vendor
     if not person:
         assert _none(out["person"], PERSON_VALUES)
         assert _none(out["recall"], PERSON_VALUES)
@@ -340,3 +344,52 @@ def test_serve_sensitive_reads_off_withholds(
     for name in ("recall", "handle", "person", "vendor"):
         assert _none(out[name], ALL_VALUES), name
     assert CONTACT_VALUE not in out["enumerate"]
+
+
+@pytest.mark.parametrize(
+    ("yaml_text", "env"),
+    [
+        ("storage:\n  history: nonsense\n", None),
+        ("storage:\n  adapters:\n    x:\n      backing_store: nope\n", None),
+        ("", ("KNOWLEDGE_WIKI_PATH", "outside")),
+        ("", ("KNOWLEDGE_RAW_PATH", "knowledge/raw/sub")),
+    ],
+    ids=["history", "adapter", "wiki-outside", "raw-below"],
+)
+def test_serve_refuses_what_its_store_cannot_be(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    yaml_text: str,
+    env: tuple[str, str] | None,
+) -> None:
+    import athenaeum.mcp_server as mcp_mod
+
+    root = tmp_path / "knowledge"
+    for folder in (root / "wiki", root / "raw" / "sub", tmp_path / "outside"):
+        folder.mkdir(parents=True)
+    (root / "athenaeum.yaml").write_text(yaml_text, encoding="utf-8")
+    if env is not None:
+        monkeypatch.setenv(env[0], str(tmp_path / env[1]))
+    built: list[Any] = []
+    monkeypatch.setattr(mcp_mod, "create_server", lambda *a, **k: built.append(a))
+
+    assert main(["serve", "--path", str(root), "--cache-dir", str(tmp_path / "cache")]) == 1
+
+    captured = capsys.readouterr()
+    assert "[storage] cannot serve" in captured.err
+    assert captured.out == ""
+    assert built == []
+
+
+def test_serve_still_takes_a_linked_raw_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "knowledge"
+    (root / "wiki").mkdir(parents=True)
+    (tmp_path / "raw-elsewhere").mkdir()
+    (root / "raw").symlink_to(tmp_path / "raw-elsewhere")
+    server = _served_by_the_command(
+        monkeypatch, ["serve", "--path", str(root), "--cache-dir", str(tmp_path / "cache")]
+    )
+    assert server is not None

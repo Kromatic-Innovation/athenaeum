@@ -3944,8 +3944,11 @@ def create_server(
 
     Args:
         store: The open store of the knowledge root. The server takes its root from
-            it and opens its own store there, with the per-caller vault check; no
-            tool reads through *store*. A path raises :class:`TypeError`.
+            it and opens its own store there, with the per-caller vault check, and
+            every tool reads pages and records through that one. *store* itself is
+            used only by ``remember``, to refresh the search index and to shorten the
+            path in its reply, so those keep the caller's own rights. A path raises
+            :class:`TypeError`.
         wiki_location: The location of that store that holds the wiki. ``None`` is
             its default wiki.
         search_backend: Search backend: ``"keyword"``, ``"fts5"``, or ``"vector"``.
@@ -4106,9 +4109,10 @@ def create_server(
         # audience was pinned.
         class_read_policy_unrestricted=True,
     )
-    # athenaeum#3919: every tool reads and writes through this server store, never the
-    # caller's *store*, which has no per-caller vault check. ``_wiki_location`` names
-    # the location that holds the wiki (``None``: the default one).
+    # athenaeum#3919: the tools read and write through this server store, not the
+    # caller's *store*, which has no per-caller vault check; only ``remember``'s index
+    # refresh and reply path still take *store*. ``_wiki_location`` names the location
+    # that holds the wiki (``None``: the default one).
     _wiki_store_arg: StorageFacade = _server_store
     _wiki_location = wiki_location
     wiki_path = _server_store.directory("wiki", location=wiki_location)

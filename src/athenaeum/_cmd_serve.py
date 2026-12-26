@@ -376,6 +376,12 @@ def _non_loopback_bind_refusal(host: str, *, authenticated: bool = False) -> str
     return message
 
 
+def _refuse_storage(target: Path, reason: object) -> int:
+    """Say on stderr why *target*'s storage cannot be served; stdout is the protocol."""
+    print(f"[storage] cannot serve {target}: {reason}", file=sys.stderr)
+    return 1
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     from athenaeum.audit_log import resolve_audit_log_file
     from athenaeum.config import (
@@ -517,9 +523,13 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # ATHENAEUM_CACHE_DIR (and --cache-dir) are honoured — previously hardcoded,
     # so recall served a stale/empty index when the compiler wrote elsewhere.
     cache_dir = resolve_cache_dir(getattr(args, "cache_dir", None))
+    from athenaeum.config import StorageConfigError
     from athenaeum.storage import resolve_indexed_surfaces
 
-    indexed_roots = resolve_indexed_surfaces(target, cfg)
+    try:
+        indexed_roots = resolve_indexed_surfaces(target, cfg)
+    except StorageConfigError as exc:
+        return _refuse_storage(target, exc)
 
     # Issue athenaeum#2603: the per-call remote audit log. Resolved whenever
     # *serve_auth* is set (the stdio branch above has already nulled it out
@@ -582,7 +592,6 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # refuses to start without an access: policy and an explicit
     # contact_details choice. Before binding, like every refusal above.
     from athenaeum import access
-    from athenaeum.config import StorageConfigError
     from athenaeum.storage import facade_for, location_of
 
     # athenaeum#3919: the store this server runs on, opened from its own settings.
@@ -590,11 +599,15 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # is no location of that store, stop the command here, before anything is served.
     try:
         store = facade_for(target, cfg)
-        location_of(store, raw_root, "raw")
         wiki_location = location_of(store, wiki_root, "wiki")
     except (StorageConfigError, TypeError) as exc:
-        print(f"[storage] cannot serve {target}: {exc}", file=sys.stderr)
-        return 1
+        return _refuse_storage(target, exc)
+    # A store files into its own ``raw/`` only. Both folders are resolved, so a
+    # ``raw/`` that is itself a link is served as before.
+    if local.probe(raw_root).resolved != local.probe(target / "raw").resolved:
+        return _refuse_storage(
+            target, f"KNOWLEDGE_RAW_PATH {raw_root} is not {target / 'raw'}"
+        )
 
     startup_refusal = access.startup_refusal(
         cfg,
