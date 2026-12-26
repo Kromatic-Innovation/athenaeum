@@ -46,3 +46,47 @@ def once(key: Hashable, compute: Callable[[], _Result]) -> _Result:
     if key not in memo:
         memo[key] = compute()
     return memo[key]
+
+
+# A file that each answer rewrites has a new text every time, so what is worked
+# out from a large text is kept for the latest texts only, file by file.
+_SLOT: ContextVar[str] = ContextVar("athenaeum_pass_memo_slot", default="")
+#: Texts kept per file, and for texts no file is named for.
+_KEPT = 2
+
+
+@contextmanager
+def reading(path: str) -> Iterator[None]:
+    """Within this context the texts :func:`latest` keeps belong to *path*."""
+    token = _SLOT.set(path)
+    try:
+        yield
+    finally:
+        _SLOT.reset(token)
+
+
+def latest(kind: str, text: str, compute: Callable[[], _Result]) -> _Result:
+    """:func:`once` for a large text: only the latest few per file are kept."""
+    memo = _MEMO.get()
+    if memo is None:
+        return compute()
+    slots = memo.setdefault(("latest", kind), {})
+    mine = slots.setdefault(_SLOT.get(), {})
+    for held in slots.values():
+        if text in held:
+            value = held[text]
+            break
+    else:
+        value = compute()
+    mine.pop(text, None)
+    mine[text] = value
+    while len(mine) > _KEPT:
+        del mine[next(iter(mine))]
+    return value
+
+
+def kept(kind: str) -> list[Any]:
+    """What is held for the texts of *kind*, most recent per file last."""
+    memo = _MEMO.get()
+    slots = memo.get(("latest", kind), {}) if memo is not None else {}
+    return [value for held in slots.values() for value in held.values()]

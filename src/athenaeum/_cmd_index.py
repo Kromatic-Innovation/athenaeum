@@ -1426,6 +1426,10 @@ def _apply_answers(
     skip_files = before.stamp.get("files") or [] if current else []
     if not unfinished and before.stale:
         skip_files = []
+    # What an earlier pass recorded as refused for good, if it is well formed.
+    refused = before.stamp.get("settled")
+    if not (isinstance(refused, dict) and all(isinstance(v, str) for v in refused.values())):
+        refused = {}
     stopped: list[bool] = []
     asked: set[str] = set()
 
@@ -1460,7 +1464,7 @@ def _apply_answers(
             cache_dir=cache_dir,
             # athenaeum#4242: a file refused for good is not judged again while
             # what it was judged against is the same.
-            settled=before.stamp.get("settled") or {} if current else {},
+            settled=refused if current else {},
         )
     except Exception as exc:
         logging.getLogger(__name__).warning("ingest: answer pass failed: %s", exc, exc_info=True)
@@ -1479,7 +1483,7 @@ def _apply_answers(
         "unfinished": bool(stopped),
         # A pass that stopped has not looked at everything: keep what it did not reach.
         "settled": {
-            **((before.stamp.get("settled") or {}) if current and stopped else {}),
+            **(refused if current and stopped else {}),
             **decisions.settled,
         },
         "present": before.present,

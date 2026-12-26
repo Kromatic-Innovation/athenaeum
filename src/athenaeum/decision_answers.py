@@ -4727,19 +4727,21 @@ def write_and_apply_decision_answer(
     )
 
 
-# Refusals nothing but the queue or the other answers for that decision could
-# lift. A ledger-backed type may gain its item later, so only its own are listed.
-_FINAL_REFUSALS = frozenset({"superseded", "already_resolved", "already_answered"})
-_FINAL_WHEN_QUEUED_TYPES = frozenset({"question", "merge"})
+# Refusals nothing but the queue block or the other answers for that decision
+# could lift, for the types whose item is a queue block. The others are judged
+# against a ledger or another queue, so they are always judged again.
+_FINAL_REFUSALS = frozenset(
+    {"superseded", "already_resolved", "already_answered", "id_not_found"}
+)
+_QUEUE_JUDGED_TYPES = frozenset({"question", "merge"})
 
 
 def _is_final(outcome: DecisionAnswerOutcome) -> bool:
-    if outcome.applied:
-        return False
-    if outcome.error_code in _FINAL_REFUSALS:
-        return True
+    # Only where the queue block is what the refusal was judged against.
     return (
-        outcome.error_code == "id_not_found" and outcome.decision_type in _FINAL_WHEN_QUEUED_TYPES
+        not outcome.applied
+        and outcome.decision_type in _QUEUE_JUDGED_TYPES
+        and outcome.error_code in _FINAL_REFUSALS
     )
 
 
@@ -4762,15 +4764,17 @@ def _settled_signatures(
     questions = wiki / "_pending_questions.md"
     if _file_present(questions):
         for pq in parse_pending_questions(questions):
-            state["question", pq.id] = pq.raw_block
+            # The first of two blocks with one id is the one an answer goes to.
+            state.setdefault(("question", pq.id), pq.raw_block)
     merges = wiki / "_pending_merges.md"
     if _file_present(merges):
         for pm in parse_pending_merges(merges):
-            state["merge", pm.id] = repr(pm)
+            state.setdefault(("merge", pm.id), repr(pm))
     siblings: dict[str, list[str]] = {}
     for path, answer, _error in loaded:
         if answer is not None:
-            siblings.setdefault(answer.decision_id, []).append(path.name)
+            who = json.dumps(answer.answerer, sort_keys=True, default=str)
+            siblings.setdefault(answer.decision_id, []).append(f"{path.name} {who}")
 
     def signature(path: Path, answer: DecisionAnswer) -> str:
         parts = [
@@ -5087,10 +5091,14 @@ def apply_decision_answers(
 
     if signature:
         parsed_for = {path: answer for path, answer, _error in loaded}
+        # Recorded only when this pass left what it was judged against as it was.
+        after = _settled_signatures(store, loaded, location=location)
         for outcome in report.outcomes:
             answer = parsed_for.get(outcome.path)
             if answer is not None and _is_final(outcome):
-                report.settled[outcome.path.name] = signature(outcome.path, answer)
+                judged = signature(outcome.path, answer)
+                if after(outcome.path, answer) == judged:
+                    report.settled[outcome.path.name] = judged
 
     return report
 

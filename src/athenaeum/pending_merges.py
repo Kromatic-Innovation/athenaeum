@@ -87,7 +87,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Literal, ParamSpec
+from typing import TYPE_CHECKING, Any, Callable, Literal, ParamSpec, cast
 
 from athenaeum.answers import (
     _answer_body,
@@ -147,7 +147,7 @@ from athenaeum.page_relations import RelationError, set_relation
 # < imported_layer), and comparator.py never imports pending_merges (or
 # anything that transitively does), so this introduces no cycle either --
 # see tests/test_import_graph_acyclic.py, which this change keeps green.
-from athenaeum.pass_memo import once
+from athenaeum.pass_memo import kept, latest, reading
 from athenaeum.sidecar_blocks import escape_block_text, escape_draft_text, one_line
 
 if TYPE_CHECKING:
@@ -1149,7 +1149,7 @@ def render_block(
 
 def _split_blocks(text: str) -> list[str]:
     """:func:`_split_blocks_text`, done once per text within an answer pass."""
-    return list(once(("merge blocks", text), lambda: _split_blocks_text(text)))
+    return list(latest("merge blocks", text, lambda: _split_blocks_text(text)))
 
 
 def _split_blocks_text(text: str) -> list[str]:
@@ -1344,8 +1344,12 @@ def _archive_trailer(
 
 def _parse_block(block_text: str) -> PendingMerge | None:
     """:func:`_parse_block_text`, done once per block within an answer pass."""
-    # No caller changes a parsed proposal in place, so the object is shared.
-    return once(("merge", block_text), lambda: _parse_block_text(block_text))
+    # A block of a file the pass still holds is not parsed again. No caller
+    # changes a parsed proposal in place, so the object is shared.
+    for parsed in kept("merges"):
+        if block_text in parsed:
+            return cast("PendingMerge | None", parsed[block_text])
+    return _parse_block_text(block_text)
 
 
 def _parse_block_text(block_text: str) -> PendingMerge | None:
@@ -1530,12 +1534,9 @@ def parse_pending_merges_text(text: str) -> list[PendingMerge]:
     hold the text (athenaeum#2929: the record merge reads two versions of the
     file from a store and has no path to hand).
     """
-    return list(
-        once(
-            ("merges", text),
-            lambda: [pm for b in _split_blocks(text) if (pm := _parse_block(b)) is not None],
-        )
-    )
+    blocks = _split_blocks(text)
+    parsed = latest("merges", text, lambda: {b: _parse_block(b) for b in blocks})
+    return [pm for b in blocks if (pm := parsed[b]) is not None]
 
 
 def unparsed_pending_merge_block_count(text: str) -> int:
@@ -1562,7 +1563,8 @@ def parse_pending_merges(merges_path: Path) -> list[PendingMerge]:
     """Parse ``_pending_merges.md`` into :class:`PendingMerge` objects."""
     if not _file_present(merges_path):
         return []
-    return parse_pending_merges_text(_read_text(merges_path))
+    with reading(str(merges_path)):
+        return parse_pending_merges_text(_read_text(merges_path))
 
 
 def write_pending_merge(
