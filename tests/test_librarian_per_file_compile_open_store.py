@@ -25,7 +25,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from athenaeum import batch_state
+from athenaeum import batch_state, storage
 from athenaeum import librarian as librarian_mod
 from athenaeum.librarian import (
     RunContext,
@@ -633,3 +633,41 @@ class TestBatchKnowledgeScope3919:
             assert got.directory().resolve() == elsewhere.resolve()
             assert got in facade_mod._OPEN_FACADES
         assert got not in facade_mod._OPEN_FACADES
+
+
+# --- athenaeum#3919: the run's helpers read the context's stores ------------------------
+
+
+_RUN_HELPERS = (
+    librarian_mod._wiki_res,
+    librarian_mod._raw_res,
+    librarian_mod._knowledge_store,
+)
+
+
+@pytest.mark.parametrize("helper", _RUN_HELPERS, ids=lambda h: h.__name__)
+def test_a_context_without_the_run_stores_is_refused(
+    tmp_path: Path, helper: Callable[[Any], Any]
+) -> None:
+    """No folder fallback: a context with only its root folders raises, it is not
+    turned into a store over the folder."""
+    knowledge = tmp_path / "knowledge"
+    ctx = librarian_mod.RunContext.__new__(librarian_mod.RunContext)
+    ctx.knowledge_root = knowledge
+    ctx.wiki_root = knowledge / "wiki"
+    ctx.raw_root = knowledge / "raw"
+    ctx.knowledge_res = ctx.wiki_res = ctx.raw_res = None
+    with pytest.raises(TypeError, match="the run context has no"):
+        helper(ctx)
+
+
+def test_the_run_helpers_return_the_context_stores(tmp_path: Path) -> None:
+    """With the fields run() sets, each helper hands back that store and location."""
+    store = facade_over(tmp_path / "knowledge")
+    ctx = librarian_mod.RunContext.__new__(librarian_mod.RunContext)
+    ctx.knowledge_res = storage.Resolved(store, None)
+    ctx.wiki_res = storage.Resolved(store, "surface-a")
+    ctx.raw_res = storage.Resolved(store, storage.DEFAULT_ADAPTER_NAME)
+    assert librarian_mod._knowledge_store(ctx) is store
+    assert librarian_mod._wiki_res(ctx) is ctx.wiki_res
+    assert librarian_mod._raw_res(ctx) is ctx.raw_res

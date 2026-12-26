@@ -7858,10 +7858,11 @@ class RunContext:
     audit_on_touch_client: Any = None
     audit_on_touch_client_resolved: bool = False
     audit_on_touch_model: str = ""
-    #: athenaeum#3919: what ``run()``'s three root arguments resolved to (store and
-    #: location), kept so a phase hands a callee the store instead of the directory.
-    #: ``None`` (a ``RunContext`` built without them) keeps every call on the path; see
-    #: :func:`_knowledge_arg`, :func:`_wiki_arg`, :func:`_raw_res`.
+    #: athenaeum#3919: the run's store and the locations of its wiki and raw intake, so
+    #: a phase hands a callee the store instead of the directory. :func:`run` always sets
+    #: them. On a ``RunContext`` built without them, :func:`_wiki_res`, :func:`_raw_res`
+    #: and :func:`_knowledge_store` raise ``TypeError``; :func:`_knowledge_arg` and
+    #: :func:`_wiki_arg` still hand the directory.
     knowledge_res: _storage.Resolved | None = None
     wiki_res: _storage.Resolved | None = None
     raw_res: _storage.Resolved | None = None
