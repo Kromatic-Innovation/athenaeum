@@ -207,41 +207,43 @@ def test_every_part_of_a_long_question_is_written(
 
 
 @pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
-def test_a_list_of_attendees_raises_no_question(
+def test_a_fact_in_the_paragraph_before_a_list_of_names_reaches_the_question(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
 ) -> None:
     names = list(_PEOPLE.values())[:_FOURTEEN]
-    note = "Attendees: " + ", ".join(names[:-1]) + "; " + names[-1] + "\n"
+    note = "Resigned today:\n\n" + "\n".join(f"- {name}" for name in names) + "\n"
 
-    root, merged = _run(tmp_path, monkeypatch, _FOURTEEN, batch, note=note)
+    root, _merged = _run(tmp_path, monkeypatch, _FOURTEEN, batch, note=note)
 
-    assert not merged
-    assert not (root / "wiki" / "_pending_questions.md").exists()
+    assert "Resigned today:" in _asked(root)
 
 
-@pytest.mark.parametrize(
-    ("text", "asks"),
-    [
-        ("Attendees: Quillon Vastrade, Mirela Okonvar", False),
-        ("## Participants\n\n- Quillon Vastrade\n- Mirela Okonvar\n", False),
-        ("1. Quillon Vastrade\n2) QV Nickname | Mirela Okonvar & Ana Brellis", False),
-        ("Attendees: Quillon Vastrade, Mirela Okonvar resigned", True),
-        ("Absent: Quillon Vastrade, Mirela Okonvar", True),
-        ("Quillon Vastrade and Mirela Okonvar", True),
-        ("Attendees: Quillon Vastrade (chair)", True),
-        ("Attendees: Quillon Vastrade, 40%", True),
-    ],
-)
-def test_only_a_list_of_names_is_left_unasked(text: str, asks: bool) -> None:
+@pytest.mark.parametrize("batch", [False, True], ids=["live", "batch"])
+def test_a_fact_in_the_paragraph_after_a_name_reaches_the_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    *names, last = list(_PEOPLE.values())[:_FOURTEEN]
+    said = [f"{name}\n\nItem {i} is settled." for i, name in enumerate(names)]
+    note = "\n\n".join([*said, f"{last}\n\nI am leaving in May."])
+
+    root, _merged = _run(tmp_path, monkeypatch, _FOURTEEN, batch, note=note)
+
+    assert "I am leaving in May." in _asked(root)
+
+
+def test_a_loose_list_is_passed_over_to_the_text_on_each_side() -> None:
+    content = "Resigned today:\n\n- Ana Brellis\n\n1. Quillon Vastrade\n\nEnd of May."
+
     _kept, asked = tiers.hold_past_cap(
         [_update("u", "Quillon Vastrade")],
-        text,
+        content,
         [("u", "Quillon Vastrade")],
-        {"u": ("QV Nickname",)},
-        ["Mirela Okonvar", "Ana Brellis"],
+        {},
+        ["Ana Brellis"],
     )
 
-    assert bool(asked) is asks
+    said = "".join(text for _at, text in asked["Quillon Vastrade"])
+    assert said == content
 
 
 def test_two_people_past_the_cap_with_one_name_keep_both_passages() -> None:

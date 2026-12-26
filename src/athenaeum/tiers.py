@@ -4700,15 +4700,38 @@ def past_cap_updates(
 _ROSTER_LABEL = re.compile(
     r"(?im)^[\s#>*-]*(?:attendees|participants|present|invitees|guests)\b\**\s*(?::|$)"
 )
+#: A list number at the start of a line, or a time.
+_NUMBERING = re.compile(r"(?m)^\s*\d+[.)]|\b\d{1,2}(?::\d{2}){1,2}\b")
 
 
 def _only_names(text: str, names: Iterable[str]) -> bool:
-    """Whether *text* holds no word but *names* and the label over a list of them."""
+    """Whether *text* holds no word but *names*, numbering and a list's label."""
     text = _ROSTER_LABEL.sub(" ", text)
     for name in sorted({unicodedata.normalize("NFC", n) for n in names}, key=len, reverse=True):
         if name.strip():
             text = re.sub(rf"(?i)(?<!\w){re.escape(name)}(?!\w)", " ", text)
-    return re.search(r"\w", re.sub(r"(?m)^\s*\d+[.)]", " ", text)) is None
+    return re.search(r"\w", _NUMBERING.sub(" ", text)) is None
+
+
+def _with_surroundings(found: set[int], texts: list[str], names: Sequence[str]) -> set[int]:
+    """*found*, and around each piece of it that says nothing, the text next to it.
+
+    athenaeum#4307: what is said about a person can stand in the paragraph before or
+    after the one with the name. Pieces that only name people are passed over, up to
+    the first on each side that says something.
+    """
+    around = set(found)
+    for i in found:
+        if not _only_names(texts[i], names):
+            continue
+        for step in (-1, 1):
+            at = i + step
+            while 0 <= at < len(texts):
+                around.add(at)
+                if not _only_names(texts[at], names):
+                    break
+                at += step
+    return around
 
 
 def hold_past_cap(
@@ -4722,8 +4745,9 @@ def hold_past_cap(
 
     A person past the hint cap is matched by name only, so the note was never
     checked for what it says about them. Their update is not written; the
-    passages naming them go into a question instead. There is none to ask when
-    those passages only list people: *past_cap*, the *checked* names, *aliases*.
+    passages naming them go into a question instead. *checked* names the people
+    who were checked, so that a passage listing people is told from one that says
+    something.
     """
     names = dict(past_cap)
     held = [a for a in actions if a.kind == "update" and a.existing_uid in names]
@@ -4732,6 +4756,8 @@ def hold_past_cap(
     content = unicodedata.normalize("NFC", content)
     pieces = _note_pieces(content)
     firsts = Counter(name.split()[0].lower() for _uid, name in past_cap if name.split())
+    texts = [content[start:end] for start, end in pieces]
+    listed = [*names.values(), *checked, *(a for also in aliases.values() for a in also)]
     asked: dict[str, list[tuple[int, str]]] = {}
     for action in held:
         name = names[str(action.existing_uid)]
@@ -4745,15 +4771,9 @@ def hold_past_cap(
             )
             found |= mentions | sections
         # Matched some other way: the whole note, so that nothing is lost.
-        asked.setdefault(name, []).extend(
-            [(pieces[i][0], content[pieces[i][0] : pieces[i][1]]) for i in sorted(found)]
-            or [(0, content)]
-        )
-    kept = [a for a in actions if a not in held]
-    listed = [*names.values(), *checked, *(a for also in aliases.values() for a in also)]
-    if all(_only_names(text, listed) for rest in asked.values() for _at, text in rest):
-        return kept, {}
-    return kept, asked
+        about = _with_surroundings(found, texts, listed) if found else range(len(pieces))
+        asked.setdefault(name, []).extend((pieces[i][0], texts[i]) for i in sorted(about))
+    return [a for a in actions if a not in held], asked
 
 
 def left_out_escalations(
