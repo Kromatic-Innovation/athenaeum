@@ -592,16 +592,51 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # refuses to start without an access: policy and an explicit
     # contact_details choice. Before binding, like every refusal above.
     from athenaeum import access
-    from athenaeum.storage import facade_for, location_of
+    from athenaeum.storage import (
+        DEFAULT_ADAPTER_NAME,
+        BackendKeyError,
+        location_of,
+        open_facade,
+    )
+    from athenaeum.vault_grant import caller_vault_read_check
 
+    wiki_folder = target / "wiki"
+    linked_wiki = (
+        local.probe(wiki_folder).is_symlink
+        and local.probe(wiki_root).resolved == local.probe(wiki_folder).resolved
+    )
+    linked_reason = f"{wiki_folder} is a link; serve needs a real folder there"
     # athenaeum#3919: the store this server runs on, opened from its own settings.
     # Bad storage settings, and a KNOWLEDGE_RAW_PATH / KNOWLEDGE_WIKI_PATH folder that
     # is no location of that store, stop the command here, before anything is served.
+    #
+    # athenaeum#4276: this store stays open while the server runs, and every open
+    # store over a root is asked about a vault read, so it carries the server's own
+    # per-caller check. One without a check refuses everybody; one that allows
+    # everything would let ``remember``, which uses this store, past the grant.
     try:
-        store = facade_for(target, cfg)
+        store = open_facade(
+            cfg,
+            target,
+            cache_dir=cache_dir,
+            vault_read_allowed=caller_vault_read_check(
+                enforce=serve_auth is not None,
+                config=cfg,
+                store=lambda: store,
+            ),
+        )
         wiki_location = location_of(store, wiki_root, "wiki")
-    except (StorageConfigError, TypeError) as exc:
+    except StorageConfigError as exc:
         return _refuse_storage(target, exc)
+    except TypeError as exc:
+        return _refuse_storage(target, linked_reason if linked_wiki else exc)
+    # The server reads the schema and names pages from the wiki's parent folder, so a
+    # surface elsewhere cannot be served (athenaeum#3919).
+    probed_parent = local.probe(wiki_root.parent).resolved
+    if wiki_location != DEFAULT_ADAPTER_NAME and probed_parent != local.probe(target).resolved:
+        return _refuse_storage(
+            target, f"the wiki surface {wiki_root} is not directly under the knowledge root"
+        )
     # A store files into its own ``raw/`` only. Both folders are resolved, so a
     # ``raw/`` that is itself a link is served as before.
     if local.probe(raw_root).resolved != local.probe(target / "raw").resolved:
@@ -699,6 +734,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     except RemotePolicyError as exc:
         print(f"[remote-policy] invalid configuration: {exc}", file=sys.stderr)
         return 1
+    except BackendKeyError as exc:
+        return _refuse_storage(target, linked_reason if linked_wiki else exc)
     try:
         if transport == "http":
             # A bare IPv6 literal needs bracketing to be a valid URL

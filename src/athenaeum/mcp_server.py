@@ -50,6 +50,7 @@ import re
 import threading
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -3423,6 +3424,24 @@ def _corpus_relative_saved_reply(
     return f"Saved to {shown.as_posix()}{sep}{rest}"
 
 
+def _is_operator() -> bool:
+    """Whether the ambient caller is already the command-line operator."""
+    from athenaeum.request_context import current_caller
+
+    caller = current_caller()
+    return caller is not None and caller.system_name == "cli"
+
+
+def _acting_as_the_operator() -> "AbstractContextManager[Any]":
+    """Run a block as the operator: the engine reading its own files, keeping the request id."""
+    from athenaeum import access
+    from athenaeum.request_context import acting_as, current_caller
+
+    outer = current_caller()
+    request_id = (outer.request_id if outer is not None else None) or "served-request"
+    return acting_as(access.context.cli(request_id=request_id))
+
+
 def _audit_relevance_override(
     store: storage.StorageFacade,
     final_content: str,
@@ -3439,6 +3458,7 @@ def _audit_relevance_override(
     ``None``. An absent or invalid policy file means nothing can match.
     """
     from athenaeum.relevance_policy import (
+        EXPLICIT_REMEMBER_KEY,
         RelevancePolicyError,
         gate_raw_content,
         load_relevance_policy,
@@ -3446,7 +3466,17 @@ def _audit_relevance_override(
     from athenaeum.relevance_policy_edit import record_override
 
     try:
-        policy = load_relevance_policy(store, location=location)
+        try:
+            policy = load_relevance_policy(store, location=location)
+        except storage.AccessDenied:
+            # The sender may write and not read. The override still happens at compile,
+            # so it is audited as the engine's own act, as the operator.
+            if EXPLICIT_REMEMBER_KEY not in final_content or _is_operator():
+                raise
+            with _acting_as_the_operator():
+                return _audit_relevance_override(
+                    store, final_content, transport, location=location
+                )
     except (RelevancePolicyError, OSError):
         return None
     if not policy.rules:
@@ -3952,7 +3982,8 @@ def create_server(
             path in its reply, so those keep the caller's own rights. A path raises
             :class:`TypeError`.
         wiki_location: The location of that store that holds the wiki. ``None`` is
-            its default wiki.
+            its default wiki. A location outside the corpus is a vault: reads of
+            it as a wiki are refused.
         search_backend: Search backend: ``"keyword"``, ``"fts5"``, or ``"vector"``.
         cache_dir: Directory for search index files (fts5/vector backends).
         indexed_roots: Additional intake roots that were indexed alongside
@@ -4090,11 +4121,17 @@ def create_server(
 
     # The check is handed to the store it reads (``_server_store``, opened just below), so
     # it is given that store through a function called per check (athenaeum#3919).
-    _server_vault_read = caller_vault_read_check(
+    _grant_check = caller_vault_read_check(
         enforce=serve_auth is not None,
         config=_store_config,
         store=lambda: _server_store,
     )
+
+    def _server_vault_read(caller: Any, vault: str) -> bool:
+        # A wiki outside the corpus is a vault, and a server is not a way to read one as a
+        # wiki: a request that reads it is refused, whatever it holds (athenaeum#3919).
+        return vault != wiki_location and _grant_check(caller, vault)
+
     # athenaeum#3292: the access module is the server store's authorizer.
     _server_store = open_facade(
         _store_config,
@@ -5712,7 +5749,7 @@ def create_server(
         pending_path = wiki_path / "_pending_questions.md"
         all_items = list_unanswered(pending_path)
         page = paginate(all_items, offset=offset, limit=limit)
-        return {**page, "items": mark_question_items(page["items"])}
+        return _queue_for_remote({**page, "items": mark_question_items(page["items"])})
 
     @_register_tool(annotations=_ADJUDICATION_TOOL_ANNOTATIONS)
     def resolve_question(
@@ -6031,11 +6068,13 @@ def create_server(
 
         merges_path = wiki_path / "_pending_merges.md"
         config = load_config(_knowledge_root)
-        return mark_merge_items(
-            _list_pending_merges(
-                merges_path,
-                config=config,
-                full_body=full_body,
+        return _queue_for_remote(
+            mark_merge_items(
+                _list_pending_merges(
+                    merges_path,
+                    config=config,
+                    full_body=full_body,
+                )
             )
         )
 
@@ -6176,16 +6215,18 @@ def create_server(
             if sensitive
             else None
         )
-        return mark_decision_items(
-            list_pending_decisions_page(
-                _wiki_store_arg,
-                location=_wiki_location,
-                max_sources_per_merge=max_sources_per_merge,
-                max_item_context_tokens=max_item_context_tokens,
-                offset=offset,
-                limit=limit,
-                include_sensitive=sensitive,
-                vault_read_allowed=vault_gate,
+        return _queue_for_remote(
+            mark_decision_items(
+                list_pending_decisions_page(
+                    _wiki_store_arg,
+                    location=_wiki_location,
+                    max_sources_per_merge=max_sources_per_merge,
+                    max_item_context_tokens=max_item_context_tokens,
+                    offset=offset,
+                    limit=limit,
+                    include_sensitive=sensitive,
+                    vault_read_allowed=vault_gate,
+                )
             )
         )
 
@@ -6286,6 +6327,52 @@ def create_server(
         if not isinstance(payload, (dict, list)) or not walk(payload):
             return rendered
         return json.dumps(payload, indent=2)
+
+    def _queue_for_remote(listing: Any) -> Any:
+        """*listing* (a queue listing) without the server's paths, for a remote caller.
+
+        A queue holds whatever paths its writers gave it. A path under the knowledge
+        root is shown relative to it and any other by its file name, wherever it
+        appears, the text of an item included. A local caller, and an install with no
+        ``access:`` policy, get the listing as it is.
+        """
+        caller = _current_caller()
+        if caller is None or not _answers_remote_uniformly(caller):
+            return listing
+        roots = [str(_knowledge_root), str(local.probe(_knowledge_root).resolved)]
+        prefixes = sorted({root.rstrip("/") + "/" for root in roots}, key=len, reverse=True)
+        named: dict[str, str] = {}
+
+        def collect(node: Any, key: str) -> None:
+            if isinstance(node, dict):
+                for name, value in node.items():
+                    collect(value, str(name))
+            elif isinstance(node, list):
+                for value in node:
+                    collect(value, key)
+            elif (
+                isinstance(node, str)
+                and (key in ("path", "source", "sources", "ref") or key.endswith("_path"))
+                and node.startswith("/")
+                and "\n" not in node
+            ):
+                inside = next((p for p in prefixes if node.startswith(p)), None)
+                named[node] = node[len(inside) :] if inside else Path(node).name
+
+        def shown(node: Any) -> Any:
+            if isinstance(node, dict):
+                return {name: shown(value) for name, value in node.items()}
+            if isinstance(node, list):
+                return [shown(value) for value in node]
+            if isinstance(node, str):
+                for full in sorted(named, key=len, reverse=True):
+                    node = node.replace(full, named[full])
+                for prefix in prefixes:
+                    node = node.replace(prefix, "")
+            return node
+
+        collect(listing, "")
+        return shown(listing)
 
     def _read_entity_as_served(
         uid: str,
