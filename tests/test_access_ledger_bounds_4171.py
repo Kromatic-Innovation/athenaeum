@@ -269,11 +269,14 @@ def test_counting_a_read_opens_no_file_and_takes_no_ledger_lock(
     assert ledger_bounds.pending() == 102
 
 
-def test_an_unwritable_audit_ledger_still_fails_the_read(tmp_path: Path, cache: Path) -> None:
+def test_an_unwritable_audit_ledger_does_not_fail_the_owners_read(
+    tmp_path: Path, cache: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     store = _store(tmp_path, cache, _config())
     (cache / "access-audit.jsonl").mkdir(parents=True)
-    with pytest.raises(OSError):
-        store._gate(CLI, "read", ["vault"])
+    with caplog.at_level(logging.WARNING):
+        store._gate(CLI, "read", ["vault"])  # the owner at the command line goes on
+    assert "access audit ledger not written" in caplog.text
 
 
 def test_a_failed_flush_keeps_the_count_and_goes_back_to_rows(

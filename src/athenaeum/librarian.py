@@ -261,11 +261,13 @@ from athenaeum.models import (
     RawFileTooLargeError,
     TokenUsage,
     WikiEntity,
+    blank_identity_pages,
     configure_model_rates,
     parse_access,
     parse_frontmatter,
     parse_frontmatter_selective,
     render_frontmatter,
+    reset_blank_identity_pages,
 )
 from athenaeum.name_embeddings import KIND as NAME_VECTOR_KIND
 from athenaeum.name_embeddings import (
@@ -423,9 +425,19 @@ from athenaeum.tiers import (
     TIER2_ADDRESS_RESOLVED_MARKER,
     TIER2_ADDRESS_UNRESOLVED_MARKER,
     Tier2ParseStats,
+    UnreadableClassificationError,
     attach_contradiction_writeback_copy,
+    capped_claim_escalations,
+    first_names,
     gate_create_name_classifications,
+    hint_claim_cap,
+    join_claims,
+    late_person_claims,
+    left_out_escalations,
+    note_excerpt,
+    parked,
     partition_code_artifact_classifications,
+    person_aliases,
     refuse_merge_that_drops_page,
     resolve_address_named_classifications,
     schema_fragment_state,
@@ -434,6 +446,7 @@ from athenaeum.tiers import (
     tier3_derive_actions,
     tier4_escalate,
     type_guidance_state,
+    unwritten_claim_escalation,
 )
 from athenaeum.wiki_write_guard import guard_entity_write_type, resolve_admitted_wiki_types
 
@@ -3421,6 +3434,7 @@ def _apply_tier3_results(
                     f"person page other than the correspondent's "
                     f"({_route.correspondent_uid}), whose own page received no "
                     "write at all. Reasons: " + "; ".join(_route.reasons)
+                    + f"\n\nThe note:\n\n{parked(raw.content, raw.ref)}"
                 ),
             )
         )
@@ -4185,8 +4199,11 @@ def process_one(
                 tags=[],
                 access="",
                 existing_uid=uid_bind_value,
-                observations=raw.content[:2000],
+                observations="",
             )
+            _excerpt, _left = note_excerpt(raw.content, bound_name or file_name)
+            uid_bound_action.observations = _excerpt
+            uid_left_out = {uid_bound_action.name: _left}
         else:
             # AC2: the uid names no existing page -- fall back to today's
             # name resolution below, and record the miss so the run summary
@@ -4208,7 +4225,7 @@ def process_one(
     hint_decisions: dict[str, tuple[str, str]]
     if uid_bound_action is not None:
         actions = [uid_bound_action]
-        address_escalations = []
+        address_escalations = left_out_escalations(actions, uid_left_out, raw.ref)
         hint_decisions = {}
     else:
         # --- Tier 0 (person-registry consult): resolve a mention of an
@@ -4308,11 +4325,7 @@ def process_one(
         result.matched = len(matched)
 
         for name, uid_or_name, fpath in matched:
-            if index.has_entity_format(fpath):
-                log.info("  T1 match (entity format): %s → %s", name, fpath.name)
-            else:
-                log.info("  T1 match (old format, skip): %s → %s", name, fpath.name)
-                result.skipped.append(name)
+            log.info("  T1 match: %s → %s", name, fpath.name)
 
         if dry_run:
             log.info(
@@ -4363,6 +4376,37 @@ def process_one(
         )
         result.degraded += t2_stats.degraded
         result.truncated += t2_stats.truncated  # issue athenaeum#476
+        late_left: dict[str, list[tuple[int, str]]] = {}
+        if hint_set.candidates and not (t2_stats.degraded or t2_stats.truncated):
+            # athenaeum#4303: the classifier read only the start of a long note.
+            late_stats = Tier2ParseStats()
+            late, late_left = late_person_claims(
+                raw,
+                hint_set.candidates,
+                person_aliases(person_registry, hint_set.uids),
+                matched_names,
+                valid_types,
+                valid_tags,
+                valid_access,
+                client,
+                store=_wres.store,
+                location=_wres.location,
+                usage=usage,
+                config=config,
+                stats=late_stats,
+                relevance_policy=relevance_policy,
+            )
+            classified = join_claims(classified, late)
+            result.degraded += late_stats.degraded
+            result.truncated += late_stats.truncated
+            t2_stats.degraded += late_stats.degraded
+            t2_stats.truncated += late_stats.truncated
+            t2_stats.unwritten.extend(late_stats.unwritten)
+            t2_stats.hint_drops.update(late_stats.hint_drops)
+        if t2_stats.degraded or t2_stats.truncated:
+            # athenaeum#4292: what the note said is unknown, so it is kept. The
+            # failure count and back-off bound how often it is paid for again.
+            raise UnreadableClassificationError(t2_stats.degraded, t2_stats.truncated)
         log.info("  T2 classified %d new entities", len(classified))
         if _owner_only:
             # Issue athenaeum#2690: deterministic owner-only scope, before tier 3.
@@ -4446,7 +4490,7 @@ def process_one(
                         "address that resolves to no known entity (reason: "
                         f"{_reason}); no address-named page was created "
                         "(athenaeum#1126). The statement text follows so the "
-                        f"fact is not lost:\n\n{raw.content[:2000]}"
+                        f"fact is not lost:\n\n{parked(raw.content, raw.ref)}"
                     ),
                 )
             )
@@ -4517,8 +4561,14 @@ def process_one(
         # `athenaeum.intake` for why this cap moved here rather than being
         # removed.
         # Issue athenaeum#2653: the owner's claim is exempt from that cap.
+        _claimed = list(classified)
         classified, _capped_uids = cap_hint_claims(
-            classified, hint_set.owner_uid, raw.ref
+            classified, hint_set.owner_uid, raw.ref, cap=hint_claim_cap(raw.content)
+        )
+        address_escalations.extend(capped_claim_escalations(_claimed, classified, raw.ref))
+        address_escalations.extend(
+            unwritten_claim_escalation(name, raw.ref, why, text.strip() or raw.content)
+            for name, text, why in t2_stats.unwritten
         )
         for _capped_uid in _capped_uids:
             hint_decisions[_capped_uid] = ("classify", "dropped")
@@ -4538,19 +4588,25 @@ def process_one(
                 )
             )
 
-        for name, uid_or_name, fpath in matched:
-            if index.has_entity_format(fpath):
-                actions.append(
-                    EntityAction(
-                        kind="update",
-                        name=name,
-                        entity_type="",
-                        tags=[],
-                        access="",
-                        existing_uid=uid_or_name,
-                        observations=raw.content[:2000],
-                    )
+        # Every match is an update, a page with no uid included: one that cannot
+        # be told apart is escalated, never dropped (athenaeum#4282).
+        left_out: dict[str, list[tuple[int, str]]] = {}
+        _firsts = first_names(matched, index)
+        for name, uid_or_name, _fpath in matched:
+            excerpt, left_out[name] = note_excerpt(
+                raw.content, name, first_name=_firsts.get(name, "")
+            )
+            actions.append(
+                EntityAction(
+                    kind="update",
+                    name=name,
+                    entity_type="",
+                    tags=[],
+                    access="",
+                    existing_uid=uid_or_name,
+                    observations=excerpt,
                 )
+            )
 
         # Issue athenaeum#2647: a fact landing on an EXISTING page is judged by
         # that page's own type/tags/uid -- the Tier-3 relevance gate, shared
@@ -4569,6 +4625,8 @@ def process_one(
             for _rd in _rel_update_drops:
                 if _rd.existing_uid in hint_decisions:
                     hint_decisions[_rd.existing_uid] = ("classify", "dropped")
+
+        address_escalations.extend(left_out_escalations(actions, left_out, raw.ref, late_left))
 
         if not actions:
             log.info("  No actions needed for %s", raw.ref)
@@ -8142,6 +8200,21 @@ class RunContext:
         if self.summary_emitted:
             return
         self.summary_emitted = True
+        # athenaeum#3293: the dropped files left alone, each named once a run.
+        try:
+            held = _knowledge_store(self).raw.held(self.config)
+            if held:
+                log.warning(
+                    "librarian-held-drops count=%d files=%s -- left in place: access: "
+                    "drops: names nobody for them",
+                    len(held),
+                    ",".join(held),
+                )
+                self.run_profile.append(
+                    ("held-drops", 0.0, {"reason": "completed", "held_drops": len(held)})
+                )
+        except Exception as exc:  # noqa: BLE001 — a count must not fail a run
+            log.warning("run-summary: held drops not counted: %s", type(exc).__name__)
         # Issue athenaeum#1620 (AC3): append the run-scoped T1-screened vs.
         # written-unscreened census as its own phase entry, BEFORE
         # `_render_run_summary` below — `run_profile` is exactly the shared
@@ -12311,6 +12384,8 @@ def _name_cache_fields(ctx: "RunContext") -> dict[str, str]:
         fields["name_model_down"] = str(len(ctx.name_model_refs))
     if ctx.names_not_compared:
         fields["names_not_compared"] = str(ctx.names_not_compared)
+    if blank_identity_pages():
+        fields["pages_with_unusable_identity"] = str(blank_identity_pages())
     if ctx.name_cache_unavailable:
         fields["name_cache"] = f"unavailable:{ctx.name_cache_unavailable.split(':')[0]}"
     return fields
@@ -13637,6 +13712,9 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                                 exc,
                             )
                             entity_heartbeat.tick(raw.ref, error=1)
+                            if isinstance(exc, UnreadableClassificationError):
+                                ctx.total_degraded += exc.degraded
+                                ctx.total_truncated += exc.truncated
                             ctx.failed_files.append(raw.ref)
                             ctx.note_outcome(raw, "failed", type(exc).__name__)
                             # Issue athenaeum#1177: named for the all-calls-failed exit
@@ -16863,6 +16941,7 @@ def _run_pipeline(
     reset_t1_census()
     # athenaeum#3168: the per-rule discard counters are run-scoped, same reasoning.
     reset_discard_counts()
+    reset_blank_identity_pages()
     reset_vault_page_counts()
 
     # Issue athenaeum#546: run() is now the ORDERED SEQUENCE of named phase calls over

@@ -40,9 +40,11 @@ Rules:
   reserved values (``key-signed``, ``confirmed``, ``witnessed``) are never produced.
 * A drop (a file an outside program put in the raw tree, adopted by the engine) is
   attributed to the install's owner on a single-principal install. On a
-  multi-principal install a drop is attributed to the service mapped to its intake
-  root; the policy has no such mapping yet, so :meth:`AccessStamper.holds_drop` holds
-  every dropped item in quarantine: the storage facade leaves it unadopted where it is.
+  multi-principal install it is attributed to whoever ``access: drops:`` names for its
+  intake folder; one the policy does not name is held by
+  :meth:`AccessStamper.holds_drop`: the storage facade leaves it unadopted where it is.
+  A dropped file that already carries a label naming somebody else is given to nobody,
+  so a note written through a server cannot become the owner's by being adopted again.
 
 Which items are stamped: ``.md`` notes (the label is a frontmatter key, inserted as
 the last key without touching another byte) and ``.jsonl`` files (the label is a key
@@ -309,18 +311,24 @@ class AccessStamper:
     def holds_drop(self, context: RequestContext, ref: Any) -> bool:
         """Whether the dropped file *ref* is held in quarantine instead of adopted.
 
-        On a multi-principal install a drop is attributed to the service mapped to its
-        intake root, and the policy has no such mapping yet, so every dropped intake
-        item is held: it stays unadopted where it is until someone attributes it. A
+        On a multi-principal install a dropped intake item whose folder
+        ``access: drops:`` does not name is held: it stays unadopted where it is. A
         single-principal install attributes every drop to its owner and holds none.
         """
         name = str(getattr(ref, "name", ""))
         base = name.rpartition("/")[2]
         item = not base.startswith("_") and base.endswith((".md", ".jsonl"))
-        held = item and context.transport == "file-drop" and not self._single_owner
-        if held:
-            _LOGGER.warning("dropped file %s is held in quarantine: no principal is mapped", name)
-        return held
+        if not item or context.transport != "file-drop" or self._single_owner:
+            return False
+        policy = self._policy
+        return not isinstance(policy, Policy) or policy.drop_principal(name) is None
+
+    def labels_drop_apart(self, name: str) -> bool:
+        """Whether the drop *name* belongs to someone other than the owner."""
+        policy = self._policy
+        if not isinstance(policy, Policy) or policy.is_single_owner:
+            return False
+        return policy.drop_principal(name) not in (None, "owner")
 
     def carry(self, context: RequestContext, ref: Any, data: bytes, stored: bytes) -> bytes:
         """*data* as a rewrite of the item whose stored bytes are *stored*.
@@ -370,13 +378,21 @@ class AccessStamper:
                 LABEL_KEY,
                 name,
             )
-        label = self._label(context, ref, clean, jsonl)
+        earlier = read_label(text, jsonl=jsonl) if had else None
+        label = self._label(context, ref, clean, jsonl, earlier)
         out = _insert_jsonl(clean, label) if jsonl else _insert_markdown(clean, label)
         return out.encode("utf-8")
 
-    def _label(self, context: RequestContext, ref: Any, clean: str, jsonl: bool) -> dict[str, Any]:
+    def _label(
+        self,
+        context: RequestContext,
+        ref: Any,
+        clean: str,
+        jsonl: bool,
+        earlier: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         location = getattr(ref, "location", None) or DEFAULT_ADAPTER_NAME
-        who = self._who(context, location, str(getattr(ref, "name", "")))
+        who = self._who(context, location, str(getattr(ref, "name", "")), earlier)
         declared = {} if jsonl else declared_claims(parse_frontmatter(clean)[0])
         originator = None
         if declared.get("asserter"):
@@ -416,7 +432,42 @@ class AccessStamper:
         policy = self._policy
         return isinstance(policy, Policy) and policy.stores.get(store_id, {}).get("held") is True
 
-    def _who(self, context: RequestContext, location: str, name: str) -> dict[str, Any]:
+    def _drop_who(
+        self, name: str, earlier: dict[str, Any] | None, out: dict[str, Any]
+    ) -> dict[str, Any]:
+        """*out* filled in for a dropped file, from ``drops:`` and never from the file.
+
+        *earlier* is the label the file's bytes carried. It is only ever a reason to
+        give the file to nobody: a claim in it is not believed.
+        """
+        directory = name.partition("/")[0] if "/" in name else DEFAULT_ADAPTER_NAME
+        out["store_id"] = f"intake:{_token(directory) or 'unknown'}"
+        owner = self._operator()
+        if self._single_owner:
+            out.update(submitter=owner, asserter_principal=owner)
+            return out
+        policy = self._policy
+        target = policy.drop_principal(name) if isinstance(policy, Policy) else None
+        # A label with no submitter is what "given to nobody" writes: believing it
+        # were the owner's would hand the file over at its next adoption.
+        ours = (owner, _LIBRARIAN_ID, target)
+        theirs = earlier is not None and earlier.get("submitter") not in ours
+        if target == "owner" and not theirs:
+            out.update(submitter=owner, asserter_principal=owner)
+            return out
+        # Not the owner's: what it calls a user's claim ranks as an agent's.
+        out["authorship"] = Authorship.DECLARED
+        if target is not None and target != "owner" and not theirs:
+            out.update(submitter=target, asserter_principal=target)
+        return out
+
+    def _who(
+        self,
+        context: RequestContext,
+        location: str,
+        name: str,
+        earlier: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Who submitted the item and how well that is known, from its caller."""
         system = context.system_name if context.transport == "system" else None
         out: dict[str, Any] = {
@@ -429,13 +480,7 @@ class AccessStamper:
             "authorship": Authorship.UNKNOWN,
         }
         if context.transport == "file-drop":
-            directory = name.partition("/")[0] if "/" in name else DEFAULT_ADAPTER_NAME
-            out["store_id"] = f"intake:{_token(directory) or 'unknown'}"
-            if self._single_owner:
-                owner = self._operator()
-                out["submitter"] = owner
-                out["asserter_principal"] = owner
-            return out
+            return self._drop_who(name, earlier, out)
         if system is not None:
             out["transport"] = context.channel or system
             if system in _OPERATOR:

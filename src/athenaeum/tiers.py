@@ -44,12 +44,16 @@ one-directional (acyclic) top layer.
 
 from __future__ import annotations
 
+import bisect
+import copy
 import hashlib
 import json
 import logging
 import re
 import textwrap
 import time
+import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -57,6 +61,8 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Callable,
+    Iterable,
+    Mapping,
     NamedTuple,
     Protocol,
     Sequence,
@@ -144,6 +150,7 @@ from athenaeum.json_utils import (
     scan_json_objects,
 )
 from athenaeum.models import (
+    GENERATED_PAGE_TYPES,
     SURFACE_TIER2_TRUNCATION_RETRY,
     SURFACE_TIER3_FULL_ECHO_FALLBACK,
     AutoMemoryFile,
@@ -168,6 +175,7 @@ from athenaeum.page_description import (
     derive_description_from_body,
     split_description_line,
 )
+from athenaeum.person_hints import PERSON_HINT_MAX_CANDIDATES
 from athenaeum.pii_attribution import AttributionContext, scrub_compiled_contact_tokens
 from athenaeum.progress import PhaseHeartbeat
 from athenaeum.prompt_safety import (
@@ -202,7 +210,7 @@ from athenaeum.schema_text import (  # noqa: F401
 )
 from athenaeum.search import embed_texts
 from athenaeum.sidecar_blocks import escape_block_text, one_line, outside_fences
-from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local
+from athenaeum.storage import ANY, BackendKeyError, ConflictError, dir_view, local, note_discard
 from athenaeum.type_guidance import (  # noqa: F401  (re-exported: existing import paths)
     TYPE_GUIDANCE_PREFIX,
     TYPE_GUIDANCE_PROMPT,
@@ -743,6 +751,11 @@ def tier1_programmatic_match(
         uid_or_name = entry[0]
         fpath = entry[1]
         entry_type = getattr(entry, "type", None)
+        # athenaeum#4282: a generated page is rebuilt from its sources, so it
+        # takes no notes. Left out here, before the classifier is told to skip
+        # the names that matched.
+        if entry_type in GENERATED_PAGE_TYPES:
+            continue
         if name_key in content_lower:
             # Verify it's a word boundary match (not a substring)
             pattern = re.compile(r"\b" + re.escape(name_key) + r"\b", re.IGNORECASE)
@@ -2423,7 +2436,7 @@ def gate_create_name_classifications(
                         "and could not pick a single winner, so folding this "
                         "observation into any one of them is not a safe "
                         "disambiguation. No page was created; the observation "
-                        f"follows so the fact is not lost:\n\n{raw_content[:2000]}"
+                        f"follows so the fact is not lost:\n\n{parked(raw_content, raw_ref)}"
                     ),
                 )
             )
@@ -2446,7 +2459,7 @@ def gate_create_name_classifications(
                         f"athenaeum#1406): {exc.reason}. The retired page's "
                         f"content is preserved at {exc.demoted_to}. No page "
                         "was created; the observation follows so the fact "
-                        f"is not lost:\n\n{raw_content[:2000]}"
+                        f"is not lost:\n\n{parked(raw_content, raw_ref)}"
                     ),
                 )
             )
@@ -2484,7 +2497,7 @@ def gate_create_name_classifications(
                             "so folding this observation into it is not a "
                             "safe disambiguation. No page was created; the "
                             "observation follows so the fact is not lost:"
-                            f"\n\n{raw_content[:2000]}"
+                            f"\n\n{parked(raw_content, raw_ref)}"
                         ),
                     )
                 )
@@ -2517,7 +2530,7 @@ def gate_create_name_classifications(
                         "prior junk mints (\"develop\", \"ready\", \"claim\", "
                         "\"cwc\", \"yml\") that were never useful as index "
                         "keys. No page was created; the observation follows "
-                        f"so the fact is not lost:\n\n{raw_content[:2000]}"
+                        f"so the fact is not lost:\n\n{parked(raw_content, raw_ref)}"
                     ),
                 )
             )
@@ -2745,6 +2758,11 @@ Rules:
 - If the raw text is purely procedural (build logs, error traces, CI output)
   with no entity-worthy content, return an empty array."""
 )
+
+#: How much of a note the classifier reads.
+CLASSIFY_CONTENT_CHARS = 4000
+#: The most of a note the second call for hinted people is given (athenaeum#4303).
+LATE_PEOPLE_CHARS = 8000
 
 CLASSIFY_USER_TEMPLATE = """## Raw observation
 {content}
@@ -2991,6 +3009,7 @@ def tier2_request_params(
     location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
+    content_chars: int = CLASSIFY_CONTENT_CHARS,
 ) -> dict[str, Any]:
     """Build the Messages API kwargs for one Tier-2 classification call.
 
@@ -3014,7 +3033,7 @@ def tier2_request_params(
             obs_filter = f"\n## Observation filter (what to capture)\n{obs_text}\n"
 
     user_msg = CLASSIFY_USER_TEMPLATE.format(
-        content=fence_untrusted(raw.content, tag="user_document", max_chars=4000),
+        content=fence_untrusted(raw.content, tag="user_document", max_chars=content_chars),
         matched_names=", ".join(matched_names) if matched_names else "(none)",
         valid_types=", ".join(valid_types),
         valid_tags=", ".join(valid_tags),
@@ -3076,6 +3095,7 @@ def tier2_classify(
     location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
+    content_chars: int = CLASSIFY_CONTENT_CHARS,
 ) -> list[ClassifiedEntity]:
     """Use a fast LLM to classify entities in the raw text.
 
@@ -3121,6 +3141,7 @@ def tier2_classify(
         config=config,
         person_candidates=person_candidates,
         relevance_policy=relevance_policy,
+        content_chars=content_chars,
     )
 
     response = _timed_llm_call(
@@ -3189,6 +3210,7 @@ def tier2_classify(
             owner=owner,
             person_candidates=person_candidates,
             relevance_policy=relevance_policy,
+            content_chars=content_chars,
         )
         if not retry_stats.degraded and not retry_stats.truncated:
             # Recovered — clear the truncation recorded on the first attempt so
@@ -3200,6 +3222,7 @@ def tier2_classify(
             )
             stats.truncated -= 1
             stats.repaired += retry_stats.repaired
+            stats.unwritten = retry_stats.unwritten
             entities = retry_entities
 
     # athenaeum#472 step 2: a NON-truncation parse failure (a bare control character
@@ -3258,6 +3281,7 @@ def tier2_classify(
             )
             stats.degraded -= 1
             stats.repaired += retry_stats.repaired
+            stats.unwritten = retry_stats.unwritten
             entities = retry_entities
 
     return entities
@@ -3324,6 +3348,8 @@ class Tier2ParseStats:
     degraded: int = 0
     truncated: int = 0
     hint_drops: dict[str, str] = field(default_factory=dict)
+    #: ``(name, text, why)`` of what the answer said that no page will get.
+    unwritten: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 def _parse_relevance_category(
@@ -3523,6 +3549,14 @@ def parse_tier2_entities(
                     ref,
                     _hint_uid,
                 )
+                if stats is not None and str(item.get("observations", "")).strip():
+                    stats.unwritten.append(
+                        (
+                            _hint_uid,
+                            str(item["observations"]),
+                            "the classifier named a person who was not offered to it",
+                        )
+                    )
                 continue
             _claim = str(item.get("observations", "")).strip()
             if not _claim:
@@ -3534,6 +3568,14 @@ def parse_tier2_entities(
                 )
                 if stats is not None:
                     stats.hint_drops[_hint_uid] = "dropped"
+                    stats.unwritten.append(
+                        (
+                            str(_candidate["name"]),
+                            "",
+                            "the classifier spoke of this person with no claim; see the "
+                            f"note raw/{ref}",
+                        )
+                    )
                 continue
             # athenaeum#2654: the hint answer carries the same category and
             # confidence pair as an ordinary item.
@@ -3555,6 +3597,10 @@ def parse_tier2_entities(
             continue
 
         if not item.get("name"):
+            _said = str(item.get("observations", "")).strip()
+            log.warning("tier2-classify-item-without-name ref=%s — not written", ref)
+            if stats is not None and _said:
+                stats.unwritten.append(("(no name)", _said, "the classifier gave no name"))
             continue
         if _PLACEHOLDER_LABEL_RE.match(str(item["name"]).strip()):
             log.warning(
@@ -3580,6 +3626,13 @@ def parse_tier2_entities(
             )
             if stats is not None:
                 stats.hint_drops[person_candidate_names_lower[_name_key]] = "dropped"
+                stats.unwritten.append(
+                    (
+                        str(item["name"]),
+                        str(item.get("observations", "")),
+                        "the classifier gave a name where it had to give the person's id",
+                    )
+                )
             continue
         entity_type = item.get("entity_type", "reference")
         if entity_type not in valid_types:
@@ -3632,6 +3685,7 @@ def tier2_reclassify_larger_budget(
     location: str | None = None,
     person_candidates: "list[dict[str, str]] | None" = None,
     relevance_policy: "RelevancePolicy | None" = None,
+    content_chars: int = CLASSIFY_CONTENT_CHARS,
 ) -> tuple[list[ClassifiedEntity], Tier2ParseStats]:
     """Re-run one Tier-2 classify with the LARGER retry budget (issue athenaeum#476).
 
@@ -3678,6 +3732,7 @@ def tier2_reclassify_larger_budget(
         config=config,
         person_candidates=person_candidates,
         relevance_policy=relevance_policy,
+        content_chars=content_chars,
     )
     params["max_tokens"] = resolve_max_tokens(
         "classify_retry",
@@ -4224,7 +4279,7 @@ def tier3_create_params(
         access=action.access,
         source_ref=source_ref,
         observations=fence_untrusted(
-            action.observations, tag="user_document", max_chars=3000
+            action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
         entity_template_section=tmpl_section,
         type_guidance_section=render_type_guidance_section(
@@ -4261,7 +4316,401 @@ def tier3_create_params(
 #: athenaeum#1615 name-collision create suppression uses for the same parked
 #: text — the escalation is the only surviving copy of the claim, so this is
 #: deliberately generous rather than a log-prefix-sized peek.
-MAX_PARKED_OBSERVATION_CHARS = 2000
+MAX_PARKED_OBSERVATION_CHARS = 20_000
+
+#: The most of a note one merge is given (athenaeum#4292).
+NOTE_EXCERPT_CHARS = 6000
+PREAMBLE_ONLY_WHY = "the model answered with planning text and no page"
+_NOTE_BLOCK_CHARS = 1000
+#: How much of the start of a long note a merge is always given.
+_NOTE_HEAD_CHARS = 2000
+_GAP = "[...]"
+
+
+def note_excerpt(
+    content: str, name: str, *, first_name: str = ""
+) -> tuple[str, list[tuple[int, str]]]:
+    """``(what a merge into the page *name* is given, passages naming it that did not fit)``.
+
+    A note of at most :data:`NOTE_EXCERPT_CHARS` is given whole. A longer one is
+    given as its first :data:`_NOTE_HEAD_CHARS` characters, the passages that name
+    the page (a section under a heading that names it, and, with *first_name*, a
+    passage using it after the name was written in full), then whatever is nearest
+    to them, up to that many characters. Text is cut only at whitespace and shown as
+    the note has it, with ``[...]`` where something is skipped. The second value
+    holds ``(position, text)`` of each naming passage left out.
+    """
+    if len(content) <= NOTE_EXCERPT_CHARS:
+        return content, []
+    content = unicodedata.normalize("NFC", content)
+    pieces = _note_pieces(content)
+    mentions, sections = _naming_pieces(content, pieces, name, first_name)
+    named = mentions | sections
+    head_end = min(_cut_after(content, _NOTE_HEAD_CHARS), _NOTE_HEAD_CHARS + _NOTE_BLOCK_CHARS)
+    taken = {i for i, (start, _end) in enumerate(pieces) if start < head_end}
+    used = sum(pieces[i][1] - pieces[i][0] for i in taken)
+    smallest = min(end - start for start, end in pieces) + len(_GAP) + 4
+
+    def take(i: int) -> None:
+        nonlocal used
+        cost = pieces[i][1] - pieces[i][0] + len(_GAP) + 4
+        if i not in taken and used + cost <= NOTE_EXCERPT_CHARS:
+            taken.add(i)
+            used += cost
+
+    # Passages with the name first, then the rest of a section it heads, then what
+    # is nearest to them.
+    for i in [*sorted(mentions), *sorted(sections - mentions)]:
+        take(i)
+    for i in _nearest_first(len(pieces), sorted(mentions) or sorted(named) or [max(taken)]):
+        if used + smallest > NOTE_EXCERPT_CHARS:
+            break
+        take(i)
+    parts: list[str] = []
+    last = -1
+    for i in sorted(taken):
+        if i != last + 1:
+            parts.append(f"\n\n{_GAP}\n\n")
+        parts.append(content[pieces[i][0] : pieces[i][1]])
+        last = i
+    if last != len(pieces) - 1:
+        parts.append(f"\n\n{_GAP}")
+    lost = named - taken if named else {i for i in range(len(pieces)) if i not in taken}
+    left = [(pieces[i][0], content[pieces[i][0] : pieces[i][1]]) for i in sorted(lost)]
+    return "".join(parts), left
+
+
+def _cut_after(content: str, at: int) -> int:
+    """The first position at or after *at* where a cut falls between words."""
+    space = re.compile(r"\s").search(content, at)
+    return len(content) if space is None else space.end()
+
+
+def _note_pieces(content: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of the pieces of *content*, which cover it in order.
+
+    A paragraph longer than a piece is cut at whitespace, never inside a word or a
+    number. A run with no whitespace longer than a piece (encoded data, text
+    written without spaces) is cut at the piece size, so no piece is ever too long
+    for the merge to be given.
+    """
+    ends = [m.end() for m in re.finditer(r"\n[ \t]*\n\s*", content)] + [len(content)]
+    pieces: list[tuple[int, int]] = []
+    start = 0
+    for end in ends:
+        while start < end:
+            stop = end
+            if end - start > _NOTE_BLOCK_CHARS:
+                spaces = [
+                    m.end()
+                    for m in re.finditer(r"\s", content[start : start + _NOTE_BLOCK_CHARS])
+                ]
+                stop = start + (spaces[-1] if spaces else _NOTE_BLOCK_CHARS)
+            pieces.append((start, stop))
+            start = stop
+    return pieces
+
+
+def _naming_pieces(
+    content: str, pieces: list[tuple[int, int]], name: str, first_name: str
+) -> tuple[set[int], set[int]]:
+    """The pieces that contain the name, and those of a section whose heading does."""
+    words = unicodedata.normalize("NFC", name).split()
+    if not words:
+        return set(), set()
+    # The name is looked for in the whole note, so a line break or a cut inside it
+    # does not hide it.
+    full = r"\b" + r"\s+".join(re.escape(w) for w in words) + r"\b"
+    spans = [m.span() for m in re.finditer(full, content, re.IGNORECASE)]
+    if spans and first_name:
+        first = r"\b" + re.escape(unicodedata.normalize("NFC", first_name)) + r"\b"
+        after = spans[0][1]
+        following = re.compile(r"[ \t\n]+([^\W\d_][\w'\u2019-]+)")
+        for m in re.compile(first, re.IGNORECASE).finditer(content, after):
+            surname = following.match(content, m.end())
+            # The same first name with another surname is another person.
+            if surname and surname[1][0].isupper() and surname[1].lower() != words[-1].lower():
+                continue
+            spans.append(m.span())
+    sections: list[tuple[int, int]] = []
+    for heading in re.finditer(r"(?m)^(#{1,6})[ \t]+.*$", content):
+        if not re.search(full, heading.group(0), re.IGNORECASE):
+            continue
+        level = len(heading.group(1))
+        nxt = re.compile(rf"(?m)^#{{1,{level}}}[ \t]+").search(content, heading.end())
+        sections.append((heading.start(), nxt.start() if nxt else len(content)))
+    starts = [start for start, _end in pieces]
+
+    def covering(found: list[tuple[int, int]]) -> set[int]:
+        return {
+            i
+            for begin, stop in found
+            for i in range(bisect.bisect_right(starts, begin) - 1, bisect.bisect_left(starts, stop))
+        }
+
+    return covering(spans), covering(sections)
+
+
+def _nearest_first(count: int, anchors: list[int]) -> list[int]:
+    """Every piece number, by distance from *anchors*; after one before the one in front."""
+
+    def key(i: int) -> tuple[int, int, int]:
+        at = bisect.bisect_right(anchors, i)
+        behind = i - anchors[at - 1] if at else count
+        ahead = anchors[at] - i if at < len(anchors) else count
+        return (behind, 0, i) if behind <= ahead else (ahead, 1, i)
+
+    return sorted(range(count), key=key)
+
+def first_names(matched: Sequence[tuple[str, str, Path]], index: Any) -> dict[str, str]:
+    """``matched name -> first name``, for person pages whose first name no other shares."""
+    firsts: dict[str, set[Path]] = {}
+    for name, _uid, path in matched:
+        words = name.split()
+        if words:
+            firsts.setdefault(words[0].lower(), set()).add(path)
+    found: dict[str, str] = {}
+    for name, _uid, _path in matched:
+        words = name.split()
+        entry = index.lookup(name)
+        if len(words) > 1 and entry is not None and entry.type == "person":
+            if len(firsts[words[0].lower()]) == 1:
+                found[name] = words[0]
+    return found
+
+def parked(text: str, source_ref: str) -> str:
+    """*text* as a question carries it: cut at the limit, saying so and naming the note."""
+    if len(text) <= MAX_PARKED_OBSERVATION_CHARS:
+        return text
+    note_discard("question_text_cut")
+    return (
+        f"{text[:MAX_PARKED_OBSERVATION_CHARS]}\n\n[cut here; the whole note was "
+        f"raw/{source_ref}]"
+    )
+
+
+def unwritten_claim_escalation(
+    name: str, source_ref: str, why: str, text: str
+) -> EscalationItem:
+    """The question for something a note said that reached no page (athenaeum#4292)."""
+    return EscalationItem(
+        raw_ref=source_ref,
+        entity_name=name,
+        conflict_type="principled",
+        description=(
+            f"Nothing was written: {why}. Answering this question writes nothing to a "
+            "page: a person must add what matters by hand.\n\n"
+            f"{parked(text.strip(), source_ref)}"
+        ),
+    )
+
+
+def capped_claim_escalations(
+    before: Sequence[ClassifiedEntity], after: Sequence[ClassifiedEntity], source_ref: str
+) -> list[EscalationItem]:
+    """A question for each hint claim the per-file cap left out."""
+    return [
+        unwritten_claim_escalation(
+            c.name, source_ref, "the note made more claims than one file may", c.observations
+        )
+        for c in before
+        if c.from_person_hint and c not in after
+    ]
+
+
+class UnreadableClassificationError(RuntimeError):
+    """The classifier's answer could not be read, also on the retry (athenaeum#4292)."""
+
+    def __init__(self, degraded: int, truncated: int) -> None:
+        super().__init__("the classifier's answer could not be read; the note is kept")
+        self.degraded = degraded
+        self.truncated = truncated
+
+
+def late_person_passages(
+    content: str, people: Sequence[tuple[str, str, Sequence[str]]]
+) -> tuple[str, list[str], dict[str, list[tuple[int, str]]]]:
+    """``(passages, uids they are about, passages left out by name)`` (athenaeum#4303).
+
+    *people* is ``(uid, name, aliases)`` of the hinted people. A passage counts
+    when it names one of them and reaches past what the classifier reads. People
+    take turns, one passage each with the one after it, so that one person named
+    everywhere does not use up :data:`LATE_PEOPLE_CHARS`.
+    """
+    if len(content) <= CLASSIFY_CONTENT_CHARS:
+        return "", [], {}
+    content = unicodedata.normalize("NFC", content)
+    pieces = _note_pieces(content)
+    firsts = Counter(name.split()[0].lower() for _uid, name, _a in people if name.split())
+    wanted: dict[str, tuple[str, list[int]]] = {}
+    for uid, name, aliases in people:
+        words = name.split()
+        first = words[0] if len(words) > 1 and firsts[words[0].lower()] == 1 else ""
+        found: set[int] = set()
+        for called in (name, *(a for a in aliases if len(a) >= 3)):
+            mentions, sections = _naming_pieces(
+                content, pieces, called, first if called == name else ""
+            )
+            found |= mentions | sections
+        late = sorted(i for i in found if pieces[i][1] > CLASSIFY_CONTENT_CHARS)
+        if late:
+            wanted[uid] = (name, late)
+    taken: set[int] = set()
+    used = 0
+
+    def take(i: int) -> bool:
+        nonlocal used
+        if i in taken:
+            return True
+        cost = pieces[i][1] - pieces[i][0] + len(_GAP) + 4
+        if used + cost > LATE_PEOPLE_CHARS:
+            return False
+        taken.add(i)
+        used += cost
+        return True
+
+    for turn in range(max((len(late) for _n, late in wanted.values()), default=0)):
+        for _name, late in wanted.values():
+            if turn < len(late) and take(late[turn]) and late[turn] + 1 < len(pieces):
+                take(late[turn] + 1)
+    parts: list[str] = []
+    last = -1
+    for i in sorted(taken):
+        if parts and i != last + 1:
+            parts.append(f"\n\n{_GAP}\n\n")
+        parts.append(content[pieces[i][0] : pieces[i][1]])
+        last = i
+    left = {
+        name: [(pieces[i][0], content[pieces[i][0] : pieces[i][1]]) for i in late if i not in taken]
+        for name, late in wanted.values()
+    }
+    return "".join(parts), list(wanted), {n: rest for n, rest in left.items() if rest}
+
+
+def person_aliases(registry: Any, uids: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """``uid -> aliases`` of the hinted people the registry knows."""
+    if registry is None:
+        return {}
+    entries = {uid: registry.get_by_uid(uid) for uid in uids}
+    return {uid: entry.aliases for uid, entry in entries.items() if entry is not None}
+
+
+def hint_claim_cap(content: str) -> int | None:
+    """The most claims about people one note writes; ``None`` for the usual cap.
+
+    athenaeum#4303: the usual cap was set for what the classifier reads at once. A
+    longer note is read in two calls, so it may write one claim for each person who
+    can be hinted.
+    """
+    if len(content) <= CLASSIFY_CONTENT_CHARS:
+        return None
+    return PERSON_HINT_MAX_CANDIDATES
+
+
+def late_person_claims(
+    raw: RawFile,
+    candidates: "list[dict[str, str]]",
+    aliases: Mapping[str, Sequence[str]],
+    matched_names: list[str],
+    valid_types: list[str],
+    valid_tags: list[str],
+    valid_access: list[str],
+    client: LLMBackend,
+    *,
+    store: storage.StorageFacade | None,
+    location: str | None,
+    usage: TokenUsage | None,
+    config: dict[str, Any] | None,
+    stats: "Tier2ParseStats",
+    relevance_policy: "RelevancePolicy | None",
+) -> tuple[list[ClassifiedEntity], dict[str, list[tuple[int, str]]]]:
+    """Claims about hinted people from past what the classifier reads (athenaeum#4303).
+
+    At most one more classify call for the note, made only when there are such
+    passages, with the same request as the first over those passages. Only claims
+    about the people asked about are returned: a new entity found here is not
+    created. Also returns the passages that did not fit, by name.
+    """
+    people = [(c["uid"], c["name"], aliases.get(c["uid"], ())) for c in candidates]
+    passages, uids, left = late_person_passages(raw.content, people)
+    if not uids:
+        return [], left
+    late = copy.copy(raw)
+    late._content = passages
+    found = tier2_classify(
+        late,
+        matched_names,
+        valid_types,
+        valid_tags,
+        valid_access,
+        client,
+        store=store,
+        location=location,
+        usage=usage,
+        config=config,
+        stats=stats,
+        person_candidates=[c for c in candidates if c["uid"] in uids],
+        relevance_policy=relevance_policy,
+        content_chars=LATE_PEOPLE_CHARS + 1000,
+    )
+    return [c for c in found if c.from_person_hint], left
+
+
+def join_claims(
+    first: list[ClassifiedEntity], late: Sequence[ClassifiedEntity]
+) -> list[ClassifiedEntity]:
+    """One claim per person: what the second call adds joins the first's."""
+    by_uid = {c.existing_uid: c for c in first if c.from_person_hint}
+    for claim in late:
+        said = by_uid.get(claim.existing_uid)
+        if said is None:
+            first.append(claim)
+            by_uid[claim.existing_uid] = claim
+        elif claim.observations not in said.observations:
+            said.observations = f"{said.observations}\n{claim.observations}"
+    return first
+
+
+def left_out_escalations(
+    actions: Sequence[EntityAction],
+    left_out: Mapping[str, list[tuple[int, str]]],
+    source_ref: str,
+    people: Mapping[str, list[tuple[int, str]]] | None = None,
+) -> list[EscalationItem]:
+    """At most one question for a note, when passages naming its pages did not fit.
+
+    It lists the pages and carries each left-out passage once.
+    """
+    pages: list[str] = []
+    passages: dict[int, str] = {}
+    for action in actions:
+        rest = left_out.get(action.name, []) if action.kind == "update" else []
+        if not rest:
+            continue
+        pages.append(action.name)
+        passages.update(rest)
+    for name, rest in (people or {}).items():
+        if name not in pages:
+            pages.append(name)
+        passages.update(rest)
+    if not pages:
+        return []
+    note_discard("long_note_passages_left_out")
+    text = "\n\n".join(passages[at].strip() for at in sorted(passages))
+    return [
+        EscalationItem(
+            raw_ref=source_ref,
+            entity_name=pages[0],
+            conflict_type="principled",
+            description=(
+                "A long note names these pages in more places than a merge is given: "
+                f"{', '.join(pages)}. Each got the rest; the passages below did not all "
+                "reach them. Answering this question writes nothing to a page: a person "
+                f"must add what matters by hand.\n\n{parked(text, source_ref)}"
+            ),
+        )
+    ]
+
 
 #: Stable, greppable marker logged (WARNING) whenever a Tier-3 create
 #: response is cut off at ``max_tokens`` before emitting any text block
@@ -4552,8 +5001,31 @@ def tier3_entity_from_text(
     )
 
 
+def unwritten_update_escalation(
+    action: EntityAction, source_ref: str, note: str
+) -> EscalationItem:
+    """The escalation for an update whose page cannot be found or read (athenaeum#4282).
+
+    The raw file is removed once its pass returns, so this carries the whole note:
+    it is the only copy left.
+    """
+    log.warning("No page to update for %s; escalating the note from %s", action.name, source_ref)
+    return EscalationItem(
+        raw_ref=source_ref,
+        entity_name=action.name,
+        conflict_type="principled",
+        description=(
+            f"The page this note updates ({action.existing_uid or 'no id'}) could not be "
+            "found or read, or more than one page carries that name, so nothing was "
+            "written. Answering this question writes nothing to a page: a person must add "
+            "the note to the right page by hand. The note follows in full:\n\n"
+            f"{note.strip()}"
+        ),
+    )
+
+
 def truncated_create_escalation(
-    action: EntityAction, source_ref: str
+    action: EntityAction, source_ref: str, *, why: str = ""
 ) -> EscalationItem:
     """The escalation recorded for a truncated Tier-3 create (athenaeum#2112).
 
@@ -4573,10 +5045,14 @@ def truncated_create_escalation(
     ``action.observations`` is exactly what the create prompt was given, so
     it is the right unit here rather than the whole raw file.
     """
+    if why:
+        return unwritten_claim_escalation(
+            action.name, source_ref, why, action.observations or ""
+        )
     observation = (action.observations or "").strip()
-    parked = (
+    carried = (
         f" The observation follows so the fact is not "
-        f"lost:\n\n{observation[:MAX_PARKED_OBSERVATION_CHARS]}"
+        f"lost:\n\n{parked(observation, source_ref)}"
         if observation
         else ""
     )
@@ -4588,7 +5064,7 @@ def truncated_create_escalation(
             "Tier 3 create response was truncated (max_tokens) before "
             "emitting any page content; refusing to persist an empty page. "
             "Entity left unwritten pending human review (issue "
-            f"athenaeum#2112).{parked}"
+            f"athenaeum#2112).{carried}"
         ),
     )
 
@@ -5431,7 +5907,7 @@ def tier3_merge_params(
         ),
         source_ref=source_ref,
         observations=fence_untrusted(
-            action.observations, tag="user_document", max_chars=3000
+            action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
         type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
     )
@@ -5488,7 +5964,7 @@ def tier3_merge_full_params(
         ),
         source_ref=source_ref,
         observations=fence_untrusted(
-            action.observations, tag="user_document", max_chars=3000
+            action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
         type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
     )
@@ -5542,7 +6018,7 @@ def tier3_merge_append_params(
         total_chars=len(existing_body),
         source_ref=source_ref,
         observations=fence_untrusted(
-            action.observations, tag="user_document", max_chars=3000
+            action.observations, tag="user_document", max_chars=NOTE_EXCERPT_CHARS + 1000
         ),
         type_guidance_section=_merge_type_guidance_section(store, target_type, location=location),
     )
@@ -6946,6 +7422,7 @@ def tier3_merge(
                 usage.person_hint_decisions.append(
                     (action.existing_uid, "write_merge", "dropped")
                 )
+            action.unwritten_why = "the page needs a full rewrite, which a person page never gets"
             return None, None
         return tier3_merge_full(
             action,
@@ -7037,6 +7514,7 @@ def tier3_merge(
             usage.person_hint_decisions.append(
                 (action.existing_uid, "write_merge", "dropped")
             )
+        action.unwritten_why = "the merge needed a full rewrite, which a person page never gets"
         return None, None
 
     return tier3_merge_full(
@@ -7910,7 +8388,7 @@ def check_page_size_gate(
                     f"and has been demoted to a log at {dest} (issue "
                     f"athenaeum#1248). The new observation from {source_ref} "
                     "was not merged this run; it follows so it is not lost:"
-                    f"\n\n{action.observations[:2000]}"
+                    f"\n\n{parked(action.observations, source_ref)}"
                 ),
             )
         # No librarian.preserved_log_dir configured, or the move failed --
@@ -8118,6 +8596,9 @@ def tier3_derive_actions(
                         raw.ref,
                         action.name,
                     )
+                    escalations.append(
+                        truncated_create_escalation(action, raw.ref, why=PREAMBLE_ONLY_WHY)
+                    )
                 except TruncatedCreateResponseError:
                     # Issue athenaeum#2112: a thinking-only max_tokens create
                     # response. Caught HERE, scoped to this one create — same
@@ -8133,11 +8614,11 @@ def tier3_derive_actions(
                     new_entities.append(new_entity)
 
             elif action.kind == "update" and action.existing_uid:
-                existing_path = index.get_by_uid(action.existing_uid)
+                existing_path = index.page_for_update(action.existing_uid)
 
                 text = None if existing_path is None else _read_page_text(existing_path)
                 if existing_path is None or text is None:
-                    log.warning("Could not find existing page for uid %s", action.existing_uid)
+                    escalations.append(unwritten_update_escalation(action, raw.ref, raw.content))
                     continue
 
                 meta, existing_body = parse_frontmatter(text)
@@ -8195,6 +8676,12 @@ def tier3_derive_actions(
                     # too, since "" (unlike None) wrongly trips D3.
                     target_type=resolve_page_type(meta) or None,
                 )
+                if updated_body is None and action.unwritten_why:
+                    escalations.append(
+                        unwritten_claim_escalation(
+                            action.name, raw.ref, action.unwritten_why, action.observations
+                        )
+                    )
                 if esc:
                     # Issue athenaeum#2519: stamp the durable write-back copy
                     # (compiled page + conflicting claims) BEFORE this

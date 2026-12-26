@@ -76,12 +76,15 @@ module — nothing in this module can make an LLM call even by accident.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from athenaeum.models import PageIndexRecord, parse_frontmatter, resolve_page_type
+from athenaeum.models import PageIndexRecord, identity_of, parse_frontmatter, resolve_page_type
 from athenaeum.storage import BackendKeyError, dir_view, local, scan_checks
+
+log = logging.getLogger(__name__)
 
 #: The one page type this registry consults. A future consult-only class
 #: (were one ever added) would extend this, but athenaeum#1183 scopes to
@@ -141,6 +144,8 @@ class PersonRegistry:
     def _load(self) -> None:
         # A not-yet-created root lists as empty (matches EntityIndex's tolerance of
         # one, e.g. a fresh `athenaeum init` before any person page exists).
+        if not dir_view(self.root).present():
+            log.warning("person registry folder %s does not exist: 0 people", self.root)
         files = dir_view(self.root).files
         once: dict[Any, Any] = {}  # loading the registry is one scan of the pages
         for listed in files.list(recursive=False, pattern="*.md"):
@@ -161,17 +166,12 @@ class PersonRegistry:
                 continue
             if resolve_page_type(meta) != PERSON_TYPE:
                 continue
-            uid_raw = meta.get("uid", "")
             name_raw = meta.get("name", "")
+            uid_raw, listed = identity_of(fpath, meta)
             if not uid_raw or not name_raw:
                 continue
-            assert isinstance(uid_raw, str)
             assert isinstance(name_raw, str)
-            aliases_raw = meta.get("aliases", [])
-            assert isinstance(aliases_raw, Iterable)
-            aliases = tuple(alias for alias in aliases_raw if alias)
-            for alias in aliases:
-                assert isinstance(alias, str)
+            aliases = tuple(listed)
 
             entry = PersonRegistryEntry(uid=uid_raw, path=fpath, name=name_raw, aliases=aliases)
             self._by_uid[uid_raw] = entry

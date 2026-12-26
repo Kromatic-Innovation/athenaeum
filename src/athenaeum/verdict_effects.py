@@ -817,7 +817,8 @@ def _apply_specialization(
                 f"strict containment on {outcome.separator} but could not "
                 "determine direction from the recorded coordinates.\n"
                 f"Side A: {page_a.id}\nSide B: {page_b.id}\n"
-                'Answer with "A", "B" (the more specific side) or "no conflict".'
+                'Answer with only "A", "B" (the more specific side) or "no conflict"; '
+                'a reason may follow only as "because" and one plain sentence.'
             ),
         )
         return EffectResult(

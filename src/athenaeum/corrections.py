@@ -3053,7 +3053,11 @@ class BatchOutcome:
 
 
 def find_correction_batches(
-    store: StorageFacade, *, location: str | None = None, raw_folder: str | None = None
+    store: StorageFacade,
+    *,
+    location: str | None = None,
+    raw_folder: str | None = None,
+    leave_held: dict[str, Any] | None = None,
 ) -> list[tuple[Path, str, dict[str, Any]]]:
     """Walk ``raw/<source>/`` for `.jsonl` files whose first line is a valid
     batch envelope (§3.1) — the mirror image of `intake.discover_raw_files`'s
@@ -3070,8 +3074,14 @@ def find_correction_batches(
     it; the store's default raw intake when omitted). A caller holding a raw folder
     resolves it first with ``storage.resolve_store_arg(<folder>, "raw_root")``
     (athenaeum#3919).
+
+    With *leave_held*, the run's config, a dropped batch no principal is named for is
+    not returned (athenaeum#3293): the caller would apply it and then fail to write it.
     """
     candidates: list[tuple[Path, str, dict[str, Any]]] = []
+    held: set[str] = set()
+    if leave_held is not None and location in (None, storage.DEFAULT_ADAPTER_NAME):
+        held = set(store.raw.held(leave_held))
     raw_dir = store.directory("raw", location=location)
     files = dir_view(raw_dir).files
     for source in sorted(files.dirs()):
@@ -3080,6 +3090,8 @@ def find_correction_batches(
         for name in sorted(
             meta.key.name for meta in files.list(f"{source}/", recursive=False, pattern="*.jsonl")
         ):
+            if name in held:
+                continue
             try:
                 data = files.read(name)
                 if data is None:
@@ -5044,7 +5056,7 @@ def run_correction_phase(
     )
 
     batches = find_correction_batches(
-        raw_store, location=raw_location, raw_folder=raw_folder
+        raw_store, location=raw_location, raw_folder=raw_folder, leave_held=config or {}
     )
     if callable(index):
         # athenaeum#4190: building it reads every page, so not for nothing.

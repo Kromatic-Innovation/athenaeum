@@ -1307,7 +1307,9 @@ class TestTier3DeriveActionsPreambleRejectionIsPerAction:
         assert [e.name for e in new_entities] == ["WidgetGood"]
         assert pending_updates == []
         assert updated_uids == []
-        assert escalations == []
+        # athenaeum#4292: the skipped page's observation is put to a person.
+        assert len(escalations) == 1
+        assert "planning text and no page" in escalations[0].description
         assert usage.preamble_rejected == 1
         assert usage.preamble_stripped == 0
 

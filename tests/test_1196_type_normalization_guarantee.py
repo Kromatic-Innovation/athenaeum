@@ -429,7 +429,9 @@ class TestAC2MergeCannotIntroduceForeignType:
         assert new_entities == []
         assert pending_updates == []
         assert updated_uids == []
-        assert escalations == []
+        # athenaeum#4282: nothing is written, and the note is not lost.
+        assert [e.entity_name for e in escalations] == ["Ghost Page"]
+        assert "does not exist." in escalations[0].description
         # No LLM call was made either -- the missing-target check is BEFORE
         # any client.messages.create call in the update branch.
         assert write_client.calls == []

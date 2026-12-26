@@ -43,7 +43,7 @@ import pytest
 import yaml
 
 from athenaeum.models import EntityAction, TokenUsage
-from athenaeum.tiers import DEFAULT_WRITE_MODEL, tier3_merge
+from athenaeum.tiers import DEFAULT_WRITE_MODEL, note_excerpt, tier3_merge
 from tests.evals.harness import (
     EVAL_DATA_ROOT,
     LAYER_MERGE,
@@ -79,7 +79,7 @@ MERGE_FLOOR = 7  # >= 7/9
 # about_record case is an over-correction guard that passes either way). So the
 # class the rule exists for must pass as a class: every tangential_record case.
 # Per-class precedent: ``test_recall_eval.test_recall_floors_by_backend_and_class``.
-MERGE_CLASS_FLOORS: dict[str, int] = {"tangential_record": 2}
+MERGE_CLASS_FLOORS: dict[str, int] = {"tangential_record": 2, "long_note": 1}
 
 #: Layer label for the guidance-off twin of each type-guidance pair (issue
 #: athenaeum#2715). Not in the harness's summary tuple, so it never feeds a
@@ -93,14 +93,19 @@ def _load_cases() -> list[dict[str, Any]]:
 
 
 def _make_action(case: dict[str, Any]) -> EntityAction:
+    name = str(case.get("page_name", case["id"]))
+    # athenaeum#4292: a long note reaches the merge as the librarian cuts it.
+    observation = (
+        note_excerpt(str(case["note"]), name)[0] if "note" in case else str(case["observation"])
+    )
     return EntityAction(
         kind="update",
-        name=case["id"],
+        name=name,
         entity_type=str(case.get("entity_type", "reference")),
         tags=[],
         access="internal",
         existing_uid="eval0001",
-        observations=str(case["observation"]),
+        observations=observation,
     )
 
 
@@ -156,6 +161,10 @@ def _score_case(
     for substr in expected.get("must_include_substrings", []):
         if substr.lower() not in haystack:
             reasons.append(f"missing expected substring {substr!r}")
+
+    any_of = expected.get("any_of_substrings", [])
+    if any_of and not any(substr.lower() in haystack for substr in any_of):
+        reasons.append(f"missing any of {any_of!r}")
 
     for substr, max_count in (expected.get("max_occurrences") or {}).items():
         count = haystack.count(substr.lower())

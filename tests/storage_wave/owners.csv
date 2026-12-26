@@ -36,6 +36,7 @@ wx-shared,tests/evals/test_hook_byte_equivalence_1912.py
 wx-shared,tests/evals/test_hook_index_cache_1834.py
 wb16-search-index,tests/evals/test_hook_term_parity_1912.py
 wx-shared,tests/evals/test_host_config_cli.py
+wa2-models,tests/evals/test_late_people_eval.py
 wx-shared,tests/evals/test_live_eval_markers.py
 wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval.py
 wb10-merge-dedupe,tests/evals/test_merge_escalate_quote_eval_stub.py
@@ -166,6 +167,7 @@ wb23-spend-batch,tests/test_4188_batch_money_gaps.py
 wb23-spend-batch,tests/test_4188_batch_orphan_spend.py
 wb23-spend-batch,tests/test_4189_batch_backoff.py
 wl1-wl3-librarian,tests/test_4190_name_embedding_cache.py
+wa2-models,tests/test_4190_registry_faults.py
 wb23-spend-batch,tests/test_4191_batch_excluded_index.py
 wb23-spend-batch,tests/test_4192_batch_poll_tick.py
 wb23-spend-batch,tests/test_4192_deadline_tick_stamp.py
@@ -175,10 +177,15 @@ wb27-cli-ledgers,tests/test_4238_count_and_tier_report.py
 wb04-pending-merges,tests/test_4239_merge_question_names.py
 wb06-answers,tests/test_4242_answers_get_applied.py
 wb06-answers,tests/test_4242_answers_in_words.py
+wb06-answers,tests/test_4242_follow_ups.py
 wb06-answers,tests/test_4242_gone_needs_proof.py
 wb07-decisions-verdicts,tests/test_4242_ingest_applies_answers.py
 wb06-answers,tests/test_4242_pass_cost.py
 wb06-answers,tests/test_4242_words_and_ticks.py
+wb06-answers,tests/test_4259_persons_waiting_answer.py
+wa2-models,tests/test_4282_update_without_uid.py
+wa2-models,tests/test_4292_long_notes.py
+wb23-spend-batch,tests/test_4303_late_people.py
 wb19-sync-federation,tests/test_access.py
 wb19-sync-federation,tests/test_access_acts.py
 wb19-sync-federation,tests/test_access_arrival.py
@@ -193,6 +200,7 @@ wb19-sync-federation,tests/test_access_identifier_lookups.py
 wb19-sync-federation,tests/test_access_install_key.py
 wb19-sync-federation,tests/test_access_ledger_bounds_4171.py
 wb19-sync-federation,tests/test_access_levels_single_definition.py
+wb19-sync-federation,tests/test_access_local_drops.py
 wb19-sync-federation,tests/test_access_log.py
 wb19-sync-federation,tests/test_access_log_head_note_4253.py
 wb19-sync-federation,tests/test_access_log_torn_4199.py

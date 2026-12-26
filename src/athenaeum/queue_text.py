@@ -31,9 +31,16 @@ __all__ = [
     "mark_question_items",
 ]
 
-_QUESTION_FIELDS = ("question", "description", "entity")
+_QUESTION_FIELDS = ("question", "description", "entity", "previous_answer")
 _MERGE_FIELDS = ("merge_target_name", "rationale", "draft_merged_body")
-_DECISION_PAYLOAD_FIELDS = ("question", "description", "rationale", "entity", "merge_target_name")
+_DECISION_PAYLOAD_FIELDS = (
+    "question",
+    "description",
+    "rationale",
+    "entity",
+    "merge_target_name",
+    "previous_answer",
+)
 
 
 def _texts(source: Mapping[str, Any], fields: Iterable[str]) -> dict[str, str]:
