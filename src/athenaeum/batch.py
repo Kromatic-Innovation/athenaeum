@@ -168,12 +168,15 @@ from athenaeum.tiers import (
     existing_body_needs_full_echo,
     first_names,
     gate_create_name_classifications,
+    join_claims,
+    late_person_claims,
     left_out_escalations,
     note_excerpt,
     parked,
     parse_merge_ops_response,
     parse_tier2_entities,
     partition_code_artifact_classifications,
+    person_aliases,
     refuse_merge_that_drops_page,
     resolve_address_named_classifications,
     stamp_merge_provenance,
@@ -2321,6 +2324,7 @@ def process_batch_run(
     parsed_any = False
     parse_tripped = False
     for st in [] if _t3_seeded else states:
+        late_left: dict[str, list[tuple[int, str]]] = {}
         if st.failed or st.done or st.deferred or st.in_flight:
             continue
         if parsed_any and (parse_tripped or _expired()):
@@ -2436,6 +2440,39 @@ def process_batch_run(
                 )
                 st.failed = True
                 continue
+            if st.hint_set.candidates:
+                # athenaeum#4303: as the sync transport, one live call, like the
+                # truncation retry above.
+                late_stats = Tier2ParseStats()
+                late, late_left = late_person_claims(
+                    st.raw,
+                    st.hint_set.candidates,
+                    person_aliases(person_registry, st.hint_set.uids),
+                    [matched for matched, _, _ in st.matched],
+                    valid_types,
+                    valid_tags,
+                    valid_access,
+                    AnthropicBatchClientBackend(client),
+                    store=store,
+                    location=location,
+                    usage=usage,
+                    config=config,
+                    stats=late_stats,
+                    relevance_policy=relevance_policy,
+                )
+                classified = join_claims(classified, late)
+                result.degraded += late_stats.degraded
+                result.truncated += late_stats.truncated
+                if late_stats.degraded or late_stats.truncated:
+                    result.request_errors[st.raw.ref] = (
+                        st.raw,
+                        UNREADABLE_CLASSIFICATION,
+                        "the classifier's answer could not be read",
+                        "",
+                    )
+                    st.failed = True
+                    continue
+                t2_stats.unwritten.extend(late_stats.unwritten)
             st.address_escalations.extend(
                 unwritten_claim_escalation(
                     name, st.raw.ref, why, text.strip() or st.raw.content
@@ -2643,7 +2680,7 @@ def process_batch_run(
             )
             _rel_drops.extend(_rel_update_drops)
         st.address_escalations.extend(
-            left_out_escalations(st.actions, left_out, st.raw.ref)
+            left_out_escalations(st.actions, left_out, st.raw.ref, late_left)
         )
         if _rel_drops and resolve_drop_log(config):
             # No per-file drop loop on this transport: record here. Everything
