@@ -4,7 +4,6 @@ intake,discover_shape_rule_extra_intake_files,as_store,1
 librarian,_knowledge_store,as_store,1
 librarian,_raw_res,resolve_store_arg,1
 librarian,_root_arg,resolve_store_arg,3
-librarian,_root_res,resolve_store_arg,1
 librarian,_wiki_res,resolve_store_arg,1
 raw_screening,install_raw_hold,param:store,1
 raw_screening,install_raw_hold,resolve_store_arg,1

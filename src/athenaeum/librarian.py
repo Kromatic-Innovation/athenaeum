@@ -508,30 +508,6 @@ def _located(store: Any, location: str | None) -> "_storage.Resolved | None":
 _DEFAULT_LOCATIONS = (None, _storage.DEFAULT_ADAPTER_NAME)
 
 
-def _root_res(store: Any, kind: str) -> Any:
-    """The ``Resolved`` behind :func:`_root_arg`'s directory, ``None`` with none given.
-
-    athenaeum#3919: a caller that keeps it can pass a callee the store (or, for a
-    surface, the directory) instead of the directory alone.
-    """
-    if store is _MISSING or store is None:
-        return None
-    return _storage.resolve_store_arg(store, kind)
-
-
-def _fwd(store: Any, fallback: Any = None) -> Any:
-    """The argument a converted function was given for its root, as it was given.
-
-    athenaeum#3919: forwarded to a callee of the same kind, a store stays a store and a
-    path stays the path, so the callee resolves exactly what this function did. With
-    no argument given, *fallback* (the directory the function settled on, such as its
-    parameter's default) is forwarded.
-    """
-    if store is _MISSING or store is None:
-        return fallback
-    return store
-
-
 def _knowledge_arg(ctx: Any) -> Any:
     """What a phase hands a ``knowledge_root`` callee: the run's store, else the path.
 
@@ -783,8 +759,6 @@ def _remove_raw_with_undo(
 # used directly as real filesystem paths (function defaults below), so they must
 # be expanded here rather than left in tilde form.
 DEFAULT_KNOWLEDGE_ROOT = _DEFAULT_KNOWLEDGE_ROOT_TEMPLATE.expanduser()
-DEFAULT_RAW_ROOT = DEFAULT_KNOWLEDGE_ROOT / "raw"
-DEFAULT_WIKI_ROOT = DEFAULT_KNOWLEDGE_ROOT / "wiki"
 
 # Run-level API call budget.
 # Raised 200 -> 800 (issue athenaeum#220): the 2026-06-11 nightly observed 404 calls
@@ -17142,9 +17116,8 @@ def _run_pipeline(
         # Same contract as the merge-only early return above: a clean
         # cluster-only run must not preserve a stale deferred manifest.
         if not dry_run:
-            _clear_stale_deferred_manifest(
-                wiki_res.store, location=wiki_res.location, raw_folder=raw_folder
-            )
+            _w, _l = wiki_res.store, wiki_res.location
+            _clear_stale_deferred_manifest(_w, location=_l, raw_folder=raw_folder)
             _sweep_pending_batch_leases()
         # Resolved to a concrete bool by ``_resolve_run_config`` above (athenaeum#546:
         # narrows ``bool | None`` — never fires for a valid run).
