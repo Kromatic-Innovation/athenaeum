@@ -171,6 +171,10 @@ def cmd_drain(args: argparse.Namespace) -> int:
 
     # Backlog + up-front cost estimate.
     # athenaeum#3919: the store's own raw namespace when --raw-root is the default one.
+    # A folder inside raw/ limits the drain to it; the intake stays <knowledge-root>/raw.
+    raw_folder = _local_storage.subfolder_of(raw_root, knowledge_root / "raw")
+    if raw_folder is not None:
+        raw_root = knowledge_root / "raw"
     raw_is_default = raw_root == knowledge_root / "raw"
     if raw_is_default:
         backlog_store, backlog_location = facade_for(knowledge_root, config), None
@@ -182,6 +186,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
             config,
             reader=content_reader_for(raw_root.parent, config),
             location=backlog_location,
+            raw_folder=raw_folder,
         )
     )
     if backlog == 0:
@@ -252,6 +257,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
             store=knowledge_store,
             raw_store=raw_store,
             raw_location=raw_location,
+            raw_folder=raw_folder,
             wiki_store=knowledge_store,
             wiki_location=wiki_location,
             max_usd=args.max_usd,

@@ -1204,6 +1204,44 @@ class _Pages:
         rule = (_is_hidden_page, _everything) if hidden else (_is_page, _descend_page_dirs)
         return _rekeyed(self._view._listing(_checked_prefix(prefix), *rule), _PAGES)
 
+    def stamps(self) -> dict[str, tuple[int, int, int, int]] | None:
+        """``(mtime_ns, ctime_ns, size, inode)`` of every page ``list(hidden=True)`` names.
+
+        One ``stat`` per file and nothing read, for a caller that only asks whether
+        anything changed. Gated as the listing is. ``None`` when a ``stat`` alone cannot
+        answer (a symlink, or a view that is not a directory): the caller lists instead.
+        """
+        # Held for the whole walk, as in ``_listing``: it asks the facades that are alive.
+        alive: list[Any] = []
+        access = self._view._access("list", "", directory=True, alive=alive)
+        if isinstance(access.engine, _Memory):
+            return None
+        descends = self._view._guarded(_everything, access)
+        found: dict[str, tuple[int, int, int, int]] = {}
+        targets = [""]
+        while targets:
+            directory = targets.pop()
+            try:
+                with os.scandir(os.path.join(self._view._root, directory)) as entries:
+                    for entry in entries:
+                        name = f"{directory}/{entry.name}" if directory else entry.name
+                        if entry.name == ".git":
+                            continue
+                        if entry.is_symlink():
+                            return None
+                        if entry.is_dir(follow_symlinks=False):
+                            if descends(name):
+                                targets.append(name)
+                        elif _is_hidden_page(name) and entry.is_file(follow_symlinks=False):
+                            try:
+                                st = entry.stat(follow_symlinks=False)
+                            except FileNotFoundError:
+                                continue  # erased since it was listed: only this one is gone
+                            found[name] = (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+        return found
+
     def read(self, name: str) -> bytes | None:
         """The page's bytes, or ``None`` when there is no such page."""
         _page_name(name)
