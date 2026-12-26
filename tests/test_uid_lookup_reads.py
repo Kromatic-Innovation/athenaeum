@@ -33,6 +33,9 @@ class _Index:
     def get_by_uid(self, uid: str) -> Path:
         return self.page
 
+    def pages_by_uid(self, uid: str) -> list[Path]:
+        return [self.page]
+
 
 @pytest.fixture()
 def reads(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
@@ -104,13 +107,50 @@ def test_a_page_in_a_subfolder_of_the_records_root_is_still_its_record(
     assert read is not None and read.contact_record_path == nested
 
 
+def test_a_page_outside_the_records_root_is_not_taken_as_a_record(
+    tmp_path: Path, store: StorageFacade
+) -> None:
+    outside = tmp_path / "elsewhere" / "u1.md"
+    outside.parent.mkdir(parents=True)
+    (tmp_path / "wiki").mkdir()
+    outside.write_text(
+        "---\nuid: u1\nname: Outside Entry\ntype: person\nemails:\n  - a@example.org\n---\n",
+        encoding="utf-8",
+    )
+    read = pii.read_entity(
+        store,
+        None,
+        "u1",
+        reader=content_reader_for(tmp_path, None),
+        surface_class="person",
+        entity_index=_Index(outside),
+    )
+    assert read is not None and read.contact_record_path is None
+
+
+@pytest.mark.parametrize("marked", ["a-first.md", "b-second.md"])
+def test_a_second_page_with_the_uid_is_read_for_the_mark_and_the_warning(
+    tmp_path: Path, store: StorageFacade, marked: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    for filename in ("a-first.md", "b-second.md"):
+        mark = "do_not_email: true\n" if filename == marked else ""
+        (wiki / filename).write_text(
+            f"---\nuid: u1\nname: {filename}\ntype: person\n{mark}---\n", encoding="utf-8"
+        )
+    cache = tmp_path.with_name(tmp_path.name + "-cache")
+    out = json.loads(entity_read(store, "u1", page_class="person", cache_dir=cache))
+    assert out["do_not_email"]["marked"] is True
+    assert "resolves to 2 contact records" in caplog.text
+
+
 def test_a_held_read_entity_does_not_hold_up_recall(
     tmp_path: Path, store: StorageFacade, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from fastmcp import Client
 
-    wiki = _wiki(tmp_path, "company")
-    (tmp_path / "raw").mkdir(exist_ok=True)
+    _wiki(tmp_path, "company")
     started, release = threading.Event(), threading.Event()
 
     def held(*args: Any, **kwargs: Any) -> str:
@@ -120,8 +160,7 @@ def test_a_held_read_entity_does_not_hold_up_recall(
 
     monkeypatch.setattr(mcp_server, "entity_read", held)
     server = create_server(
-        store=tmp_path / "raw",
-        wiki_store=wiki,
+        store,
         cache_dir=tmp_path.with_name(tmp_path.name + "-cache"),
         search_backend="keyword",
     )

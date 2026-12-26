@@ -7011,6 +7011,7 @@ def read_entity(
         )
     record_path = None
     stale = False
+    others: list[Path] = []
     if excluded_index is not None:
         # athenaeum#4229: the index is a cache; the record it names is read again and
         # its uid compared, and a candidate that carries another uid sends the read
@@ -7035,9 +7036,20 @@ def read_entity(
             # The records are the pages themselves, so the one that could be this
             # uid's is the page already found: reading the rest of the wiki to
             # find it again costs a parse of every page.
-            page = entity_index.get_by_uid(uid)
-            if page is not None and contacts_root in page.parents:
-                record_path = page
+            pages = [
+                p for p in entity_index.pages_by_uid(uid) if contacts_root in p.parents
+            ]
+            if pages:
+                record_path, others = pages[0], pages[1:]
+            if others:
+                log.warning(
+                    "uid %r resolves to %d contact records; annotating the first "
+                    "(%s). See resolve_contact_record's docstring for the same "
+                    "shared-value posture.",
+                    _normalize_frontmatter_uid(uid),
+                    len(pages),
+                    pages[0].name,
+                )
     contact_records = {} if record_path is None else {str(uid).strip(): record_path}
     read = _entity_read_from_indexes(
         uid,
@@ -7050,6 +7062,14 @@ def read_entity(
     )
     if read is None:
         return _vault_page_read(uid, store, include_excluded, config)
+    # A second page under the same uid may carry the do-not-email mark.
+    for other in others:
+        if read.do_not_email.marked:
+            break
+        with internal_listing():
+            mark = do_not_email_state(read_bounce_record(other))
+        if mark.marked:
+            read = replace(read, do_not_email=mark)
     return read
 
 

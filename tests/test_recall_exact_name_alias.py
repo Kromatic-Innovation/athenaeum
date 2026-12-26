@@ -8,6 +8,7 @@ page, not what any embedder ranks.
 
 from __future__ import annotations
 
+import unicodedata
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,6 +17,8 @@ import pytest
 from athenaeum import search
 from athenaeum.cli import main
 from athenaeum.mcp_server import recall_search
+from athenaeum.models import parse_frontmatter
+from athenaeum.recall_overflow import unmatched_name_terms
 from athenaeum.search import FTS5Backend, promote_exact_name_hits, reciprocal_rank_fusion
 
 if TYPE_CHECKING:
@@ -144,3 +147,87 @@ def test_cli_recall_puts_the_alias_page_first(
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].split("\t")[1] == _TARGET
     assert len(lines) == 2
+
+
+def _built(tmp_path: Path, store: StorageFacade, pages: dict[str, str]) -> Path:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir(exist_ok=True)
+    for filename, frontmatter in pages.items():
+        _page(wiki, filename, frontmatter)
+    built = tmp_path.with_name(tmp_path.name + "-cache")
+    FTS5Backend().build_index(store, built)
+    return built
+
+
+def _promoted(cache: Path, tmp_path: Path, query: str, hits: list, **kwargs: object) -> list:
+    def read(filename: str) -> dict:
+        return parse_frontmatter((tmp_path / "wiki" / filename).read_text(encoding="utf-8"))[0]
+
+    out = promote_exact_name_hits(hits, query, cache, read, limit=9, **kwargs)
+    return [hit[0] for hit in out]
+
+
+def test_a_name_comes_before_an_alias(tmp_path: Path, store: StorageFacade) -> None:
+    cache = _built(
+        tmp_path,
+        store,
+        {
+            "a-alias.md": f"name: Someone Else\naliases:\n  - {_FORMER}\n",
+            "b-name.md": f"name: {_FORMER}\n",
+        },
+    )
+    hits = [("a-alias.md", "a", 1.0)]
+    assert _promoted(cache, tmp_path, _FORMER, hits) == ["b-name.md", "a-alias.md"]
+
+
+def test_pages_sharing_a_name_keep_their_ranked_order(
+    tmp_path: Path, store: StorageFacade
+) -> None:
+    names = ("a.md", "b.md", "c.md")
+    cache = _built(tmp_path, store, {n: f"name: {_FORMER}\n" for n in names})
+    hits = [("c.md", "c", 1.0), ("b.md", "b", 2.0)]
+    assert _promoted(cache, tmp_path, _FORMER, hits) == ["c.md", "b.md", "a.md"]
+
+
+def test_a_class_that_is_not_recallable_is_not_promoted(
+    tmp_path: Path, store: StorageFacade
+) -> None:
+    cache = _built(tmp_path, store, {"a.md": f"name: {_FORMER}\ntype: person\n"})
+    config = {"storage": {"mapping": {"person": "excluded"}}}
+    assert _promoted(cache, tmp_path, _FORMER, [], config=config) == []
+    assert _promoted(cache, tmp_path, _FORMER, []) == ["a.md"]
+
+
+@pytest.mark.parametrize(("page_form", "query_form"), [("NFD", "NFC"), ("NFC", "NFD")])
+def test_names_are_compared_after_nfc(
+    tmp_path: Path, store: StorageFacade, page_form: str, query_form: str
+) -> None:
+    name = "Zoë Brontë"
+    cache = _built(
+        tmp_path, store, {"a.md": f"name: {unicodedata.normalize(page_form, name)}\n"}
+    )
+    query = unicodedata.normalize(query_form, name)
+    assert _promoted(cache, tmp_path, query, []) == ["a.md"]
+    assert unmatched_name_terms(query, unicodedata.normalize(page_form, name)) == []
+
+
+@pytest.mark.parametrize(
+    ("alias", "access"),
+    [
+        ("Rosalind Varga rv@example.org", "internal"),
+        ("Rosalind Varga +1 415 555 0142", "internal"),
+        (_FORMER, "confidential"),
+    ],
+)
+def test_an_alias_not_spelled_out_still_counts_as_found(
+    tmp_path: Path, store: StorageFacade, alias: str, access: str
+) -> None:
+    cache = _built(
+        tmp_path,
+        store,
+        {"a.md": f"name: {_CURRENT}\naccess: {access}\naliases:\n  - {alias}\n"},
+    )
+    text = recall_search(store, _FORMER, search_backend="fts5", cache_dir=cache)
+    assert "a.md" in text
+    assert "Matched alias" not in text
+    assert _NO_PAGE_LINE not in text

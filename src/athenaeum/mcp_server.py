@@ -2351,7 +2351,9 @@ def _recall_via_backend(
     (issue athenaeum#1514).
     """
     wiki_path = store.directory("wiki", location=location)
+    from athenaeum import pii
     from athenaeum.dimensions import scope_relation
+    from athenaeum.models import parse_access
     from athenaeum.push_metrics import estimate_tokens
     from athenaeum.search import (
         DegradedIndexError,
@@ -2811,6 +2813,7 @@ def _recall_via_backend(
     link_names = _LinkNameIndex(
         store, resolve_locator_surfaces(wiki_path.parent, config), location=location
     )
+    found_aliases: list[str] = []
     for filename, name, score in hits:
         page_path, display_prefix = _resolve_hit_path(
             filename,
@@ -2986,8 +2989,18 @@ def _recall_via_backend(
         # adds to) and lets the budget be consistently overrun.
         # A page found by an alias shows that alias, so the caller can see why
         # it is here, and the no-page-mentions line below does not deny it.
+        # An ``access: confidential`` page, and an alias holding an address or a
+        # number, count as found but are not spelled out in a header line.
         if not unprompted:
             matched = matched_aliases(query, page_aliases(fm, config), block)
+            found_aliases.extend(matched)
+            matched = [
+                alias
+                for alias in matched
+                if parse_access(fm) != "confidential"
+                and not pii.find_inline_emails(alias)
+                and not pii.find_inline_phones(alias)
+            ]
             if matched:
                 block = block.replace(
                     "**Type:** ", f"**Matched alias:** {'; '.join(matched)}\n**Type:** ", 1
@@ -3114,7 +3127,7 @@ def _recall_via_backend(
     # agent question to answer.
     if not unprompted:
         _unmatched_line = render_unmatched_names_line(
-            unmatched_name_terms(query, "\n".join(parts))
+            unmatched_name_terms(query, "\n".join([*parts, *found_aliases]))
         )
         if _unmatched_line:
             result = f"{result}\n\n{_unmatched_line}"
