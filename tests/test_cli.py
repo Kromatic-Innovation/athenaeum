@@ -223,8 +223,8 @@ class TestServe:
         rc = main(["serve", "--path", str(knowledge_with_wiki)])
         assert rc == 0
         assert captured["search_backend"] == "vector"
-        assert captured["wiki_store"] == knowledge_with_wiki / "wiki"
-        assert captured["store"] == knowledge_with_wiki / "raw"
+        assert captured["store"].directory() == knowledge_with_wiki.resolve()
+        assert captured["wiki_location"] == DEFAULT_ADAPTER_NAME
         assert captured["cache_dir"] is not None
 
     def test_serve_defaults_to_vector_from_config_defaults(
