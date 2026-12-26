@@ -17096,6 +17096,50 @@ def resolve_raw_targets(
     return sorted(files), unmatched
 
 
+#: Keywords ``ingest`` and ``session_end`` once took, or that only ``run`` takes;
+#: their ``**run_kwargs`` would otherwise swallow them (athenaeum#3919).
+_ROOT_ARGUMENTS = (
+    "raw_store",
+    "wiki_store",
+    "raw_root",
+    "wiki_root",
+    "knowledge_root",
+    "raw_folder",
+)
+
+
+def _refuse_root_arguments(function: str, run_kwargs: dict[str, Any]) -> None:
+    """Raise ``TypeError`` for a root keyword left in *run_kwargs* (athenaeum#3919)."""
+    named = [name for name in _ROOT_ARGUMENTS if name in run_kwargs]
+    if named:
+        raise TypeError(
+            f"{function}() got an unexpected keyword argument {named[0]!r}: pass the "
+            "open store and name a location with raw_location or wiki_location "
+            "(athenaeum#3919)"
+        )
+
+
+def _run_roots(
+    store: _storage.StorageFacade,
+    raw_location: str | None,
+    wiki_location: str | None,
+) -> dict[str, Any]:
+    """What :func:`run` is handed for its three roots: the store, or a location's folder."""
+    return {
+        "raw_store": (
+            store
+            if raw_location in _DEFAULT_LOCATIONS
+            else _root_arg(store, "raw_root", location=raw_location)
+        ),
+        "wiki_store": (
+            store
+            if wiki_location in _DEFAULT_LOCATIONS
+            else _root_arg(store, "wiki_root", location=wiki_location)
+        ),
+        "store": store,
+    }
+
+
 def _ingest_raw_targets(
     raw_store: _storage.StoreArg,
     wiki_store: _storage.StoreArg,
@@ -18235,9 +18279,9 @@ def ingest(
 
 
 def reindex(
-    store: _storage.StoreArg = _MISSING,
-    wiki_store: _storage.StoreArg | None = None,
+    store: _storage.StorageFacade,
     *,
+    wiki_location: str | None = None,
     cache_dir: Path | None = None,
     config: dict[str, object] | None = None,
     backend: str | None = None,
@@ -18255,14 +18299,12 @@ def reindex(
     logged warning (the same promise the generated ``athenaeum.yaml``
     comment and ``VectorBackend.query`` already make for the query side),
     and the returned ``backend_name`` reflects the backend actually used.
+
+    *store* is the open store of the knowledge root and *wiki_location* one of its
+    locations to index as the wiki, ``None`` for the default one (athenaeum#3919). A
+    path raises :class:`TypeError`.
     """
-    knowledge_root = _root_arg(
-        store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
-    )
-    # athenaeum#3919: what the index builders are handed for the wiki -- the argument as
-    # given, else the knowledge store (its wiki is ``<root>/wiki``), else the directory.
-    wiki_arg: Any = _fwd(wiki_store)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=None)
+    wiki_at, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
     from athenaeum.config import (
         resolve_embedding_model,
         resolve_index_globs,
@@ -18270,9 +18312,6 @@ def reindex(
     )
     from athenaeum.search import build_fts5_index, build_vector_index
 
-    if wiki_root is None:
-        wiki_root = knowledge_root / "wiki"
-        wiki_arg = store if isinstance(store, _storage.StorageFacade) else wiki_root
     if config is None:
         config = load_config(knowledge_root)
     resolved_cache = _resolve_cache_dir(cache_dir)
@@ -18283,10 +18322,8 @@ def reindex(
     backend_name = backend or resolve_search_backend(config)
     # Issue athenaeum#2621: refresh read-only mounts first; a failed pull is
     # logged and the last good copy is indexed.
-    pull_read_only_surfaces(_storage.as_store(_fwd(store, knowledge_root)), config)
+    pull_read_only_surfaces(store, config)
     indexed_roots = resolve_indexed_surfaces(knowledge_root, config)
-    # The builders take a store and the location of its wiki in it.
-    wiki_at = _root_res(wiki_arg, "wiki_root")
     include_globs, exclude_globs = resolve_index_globs(config)
     full_rehash_max_age_days = resolve_reindex_full_rehash_max_age_days(
         knowledge_root, config
@@ -18368,7 +18405,7 @@ def reindex(
 
         off_corpus.build_off_corpus_index(
             config,
-            _storage.as_store(_fwd(store, knowledge_root)),
+            store,
             resolved_cache,
             incremental=build_incremental,
         )
@@ -18585,9 +18622,9 @@ def _full_rebuild_blocker(
 
 
 def _reindex_would_change(
-    store: _storage.StoreArg,
-    wiki_store: _storage.StoreArg,
+    store: _storage.StorageFacade,
     *,
+    wiki_location: str | None = None,
     cache_dir: Path | None,
     config: dict[str, object],
     backend: str | None,
@@ -18634,9 +18671,10 @@ def _reindex_would_change(
     install diffs forever against a ``vector`` manifest that is never
     written (``reindex`` writes ``fts5``'s instead), always reports a
     pending change, and the athenaeum#1456 idle fast path never fires.
+
+    *store* and *wiki_location* are :func:`reindex`'s.
     """
-    knowledge_root = _root_arg(store, "knowledge_root")
-    wiki_root = _root_arg(wiki_store, "wiki_root")
+    wiki_at, wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
     from athenaeum.config import (
         resolve_index_globs,
         resolve_reindex_full_rehash_max_age_days,
@@ -18705,8 +18743,6 @@ def _reindex_would_change(
         )
         stored = None
     prior = _scan_prior(stored) if stored is not None else None
-    # athenaeum#3919: the scan takes a store and the location of its wiki.
-    wiki_at = _root_res(_fwd(wiki_store, wiki_root), "wiki_root")
     current_hashes = {
         name: h
         for name, _p, h, _t, _m, _s in _scan_indexed_records(
@@ -18823,10 +18859,10 @@ class SessionEndResult:
 
 
 def session_end(
-    raw_store: _storage.StoreArg = _MISSING,
-    wiki_store: _storage.StoreArg = _MISSING,
-    store: _storage.StoreArg = _MISSING,
+    store: _storage.StorageFacade,
     *,
+    raw_location: str | None = None,
+    wiki_location: str | None = None,
     session: str | None = None,
     incremental: bool = True,
     cache_dir: Path | None = None,
@@ -18883,34 +18919,20 @@ def session_end(
     :func:`run` (e.g. ``install_signal_handlers``). Single-flight locking is the
     caller's responsibility — the CLI wrapper holds the run lock across both
     steps.
+
+    *store* is the open store of the knowledge root; *raw_location* and
+    *wiki_location* name a location of it to read raw intake from and to compile
+    into, ``None`` for the default ones (athenaeum#3919). A path raises
+    :class:`TypeError`.
     """
-    # athenaeum#3919: stores in, stores on -- the composition hands the steps the stores it
-    # was given; it falls back to the directories only for a caller that gave paths.
-    stores = (raw_store, wiki_store, store)
-    if all(isinstance(each, _storage.StorageFacade) for each in stores):
-        ingest_roots: dict[str, Any] = {
-            "raw_store": raw_store,
-            "wiki_store": wiki_store,
-            "store": store,
-        }
-        reindex_roots: dict[str, Any] = {"store": store, "wiki_store": wiki_store}
-    else:
-        ingest_roots = reindex_roots = {}
-    raw_root = _root_arg(raw_store, "raw_root", default=DEFAULT_RAW_ROOT)
-    wiki_root = _root_arg(wiki_store, "wiki_root", default=DEFAULT_WIKI_ROOT)
-    knowledge_root = _root_arg(
-        store, "knowledge_root", default=DEFAULT_KNOWLEDGE_ROOT
-    )
-    would_change_roots = (store, wiki_store) if reindex_roots else (knowledge_root, wiki_root)
+    _refuse_root_arguments("session_end", run_kwargs)
+    wiki_at, _wiki_root, knowledge_root = _compile_wiki(store, wiki_location)
     start = time.monotonic()
     if config is None:
         config = load_config(knowledge_root)
 
     ingest_result = ingest(
-        **(
-            ingest_roots
-            or {"raw_store": raw_root, "wiki_store": wiki_root, "store": knowledge_root}
-        ),
+        **_run_roots(store, raw_location, wiki_location),
         incremental=incremental,
         session=session,
         cache_dir=cache_dir,
@@ -18971,8 +18993,8 @@ def session_end(
     should_reindex = gate_open and compile_ran
     if gate_open and not compile_ran:
         reindex_would_change = _reindex_would_change(
-            would_change_roots[0],
-            would_change_roots[1],
+            store,
+            wiki_location=wiki_location,
             cache_dir=cache_dir,
             config=config,
             backend=backend,
@@ -19005,7 +19027,8 @@ def session_end(
         sys.stderr.flush()
         try:
             backend_name, reindex_pages = reindex(
-                **(reindex_roots or {"store": knowledge_root, "wiki_store": wiki_root}),
+                store,
+                wiki_location=wiki_location,
                 cache_dir=cache_dir,
                 config=config,
                 backend=backend,
@@ -19027,8 +19050,8 @@ def session_end(
         # WOULD touch via a manifest hash-diff (the SAME delta reindex applies)
         # WITHOUT opening chromadb or loading any embedding model.
         reindex_would_change = _reindex_would_change(
-            would_change_roots[0],
-            would_change_roots[1],
+            store,
+            wiki_location=wiki_location,
             cache_dir=cache_dir,
             config=config,
             backend=backend,
@@ -19046,13 +19069,12 @@ def session_end(
 
         # Keep the wiki's location: a surface wiki's page texts are its own,
         # not the default wiki's (athenaeum#3919).
-        reference_res = _storage.resolve_store_arg(_fwd(wiki_store, wiki_root), "wiki_root")
         push_metrics.run_reference_determination(
             session,
             cache_dir=cache_dir,
             config=config,
-            store=reference_res.store,
-            location=reference_res.location,
+            store=wiki_at.store,
+            location=wiki_at.location,
         )
 
     # Issue athenaeum#1728: stamp the live-session-guard marker for this session's
@@ -19097,7 +19119,7 @@ def session_end(
 
     liveness = push_metrics.check_sidecar_liveness(
         cache_dir=cache_dir,
-        store=_storage.resolve_store_arg(_fwd(wiki_store, wiki_root), "wiki_root").store,
+        store=store,
     )
     # athenaeum#1592: STALE is warned exactly like FAIL — a ledger that has
     # stopped advancing is the same "fail loud" case as one whose recent

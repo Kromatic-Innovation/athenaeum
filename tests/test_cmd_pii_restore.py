@@ -17,7 +17,7 @@ from athenaeum.cli import main
 from athenaeum.librarian import reindex
 from athenaeum.pii_restore import MARKER
 from athenaeum.search import query_fts5_index
-from athenaeum.storage import load_config
+from athenaeum.storage import facade_for, load_config
 from tests.test_pii_restore_tool import _build_fixture_repo
 
 
@@ -90,7 +90,7 @@ def test_apply_with_reindex_makes_restored_text_recallable(
     monkeypatch.setenv("ATHENAEUM_CACHE_DIR", str(cache))  # type: ignore[attr-defined]
 
     # Baseline: the token is unreachable before any restore.
-    reindex(root, config=load_config(root))
+    reindex(facade_for(root), config=load_config(root))
     assert query_fts5_index("801", cache, n=5) == []
 
     rc = _run(root, "--apply", "--reindex")

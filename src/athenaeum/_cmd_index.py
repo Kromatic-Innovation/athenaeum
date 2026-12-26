@@ -1578,9 +1578,7 @@ def cmd_session_end(args: argparse.Namespace) -> int:
     # nightly-run defaults (see the constants' docstrings in librarian.py).
     try:
         result = session_end(
-            raw_store=store,
-            wiki_store=store,
-            store=store,
+            store,
             incremental=incremental,
             session=args.session,
             cache_dir=args.cache_dir,

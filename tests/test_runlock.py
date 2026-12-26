@@ -19,7 +19,7 @@ from athenaeum.config import (
     resolve_lock_heartbeat_interval,
     resolve_lock_warn_stale_after,
 )
-from athenaeum.storage import runlock
+from athenaeum.storage import facade_for, runlock
 from athenaeum.storage.filestore import atomic_write_text
 from athenaeum.storage.runlock import (
     LockHeld,
@@ -795,9 +795,7 @@ class TestIngestPathHeartbeatWiring:
             calls["n"] += 1
 
         result = session_end(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             incremental=True,
             cache_dir=tmp_path / "cache",
             dry_run=False,

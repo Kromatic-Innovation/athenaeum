@@ -531,18 +531,18 @@ def refresh_index_after_run(
     store's own wiki.
     """
     from athenaeum.librarian import _reindex_would_change, reindex
-    from athenaeum.storage import load_config
+    from athenaeum.storage import load_config, location_of
 
     try:
         config = load_config(store.directory())
-        wiki_store = wiki if wiki is not None else store
+        location = None if wiki is None else location_of(store, wiki, "wiki")
         if not _reindex_would_change(
-            store, wiki_store, cache_dir=cache_dir, config=config, backend=None
+            store, wiki_location=location, cache_dir=cache_dir, config=config, backend=None
         ):
             return
         reindex(
             store,
-            wiki_store,
+            wiki_location=location,
             cache_dir=cache_dir,
             config=config,
             incremental=True,

@@ -24,6 +24,7 @@ import pytest
 
 from athenaeum.librarian import _prioritize_caller_scoped_raw, ingest, run, session_end
 from athenaeum.models import RawFile
+from athenaeum.storage import facade_for
 
 
 def _raw(path: Path, ts: str = "20240410T120000Z", *, content_reader) -> RawFile:
@@ -256,9 +257,7 @@ class TestEntryPointsThreadTheDelta:
         monkeypatch.setattr("athenaeum.librarian.reindex", lambda *a, **k: ("kw", 0))
 
         session_end(
-            raw_store=root / "raw",
-            wiki_store=root / "wiki",
-            store=root,
+            facade_for(root),
             cache_dir=tmp_path / "cache",
         )
 

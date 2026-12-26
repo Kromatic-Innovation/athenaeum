@@ -528,7 +528,9 @@ class TestPullAndPush:
         kr, repo, bare, cfg = self._mount(tmp_path)
         self._advance_remote(tmp_path, bare, "quokka", "quokkabread")
         cache = tmp_path / "cache"
-        backend, pages = librarian.reindex(kr, config=cfg, cache_dir=cache, backend="fts5")
+        backend, pages = librarian.reindex(
+            facade_for(kr), config=cfg, cache_dir=cache, backend="fts5"
+        )
         assert (repo / "quokka.md").exists()  # pulled first
         assert pages == 7  # loaf + quokka + 5 fillers
 
@@ -562,7 +564,7 @@ class TestPullAndPush:
         outcome = librarian.pull_read_only_surfaces(facade_for(kr), cfg)
         assert outcome == {"recipes": False}
         cache = tmp_path / "cache"
-        _, pages = librarian.reindex(kr, config=cfg, cache_dir=cache, backend="fts5")
+        _, pages = librarian.reindex(facade_for(kr), config=cfg, cache_dir=cache, backend="fts5")
         assert pages == 6  # loaf + 5 fillers
 
     def test_no_read_only_surface_pulls_nothing(self, tmp_path: Path) -> None:

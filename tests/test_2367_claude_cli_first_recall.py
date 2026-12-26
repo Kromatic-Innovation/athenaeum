@@ -364,9 +364,7 @@ class TestSessionEndCapsUnderClaudeCli:
 
         with _store_over(root) as store:
             result = session_end(
-                raw_store=store,
-                wiki_store=store,
-                store=store,
+                store,
                 incremental=True,
                 cache_dir=cache,
                 backend="fts5",
@@ -472,9 +470,7 @@ class TestSessionEndUnderClaudeCliEndToEnd:
 
         with _store_over(root) as store:
             result = session_end(
-                raw_store=store,
-                wiki_store=store,
-                store=store,
+                store,
                 session="sess-2367",
                 cache_dir=cache,
                 backend="fts5",
