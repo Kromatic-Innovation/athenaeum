@@ -4753,6 +4753,7 @@ def apply_decision_answers(
     client: "LLMBackend | None" = None,
     usage: "TokenUsage | None" = None,
     should_stop: "Callable[[], bool] | None" = None,
+    skip: frozenset[str] = frozenset(),
 ) -> ApplyReport:
     """Apply every pending decision-answer file at tier 0.
 
@@ -4939,9 +4940,6 @@ def apply_decision_answers(
         persons = _persons_answers(answers, decision_id)
         if not persons:
             continue
-        if should_stop is not None and should_stop():
-            report.stopped = True  # athenaeum#4242
-            break
         outcome = _dispatch(other_path, other, persons)
         tried.add(other_path)
         if outcome.waiting_file:
@@ -4978,6 +4976,8 @@ def apply_decision_answers(
         if path in tried:
             continue
 
+        if path.name in skip:
+            continue  # athenaeum#4242: an earlier limited pass dealt with it
         if should_stop is not None and should_stop():
             report.stopped = True  # athenaeum#4242: the rest wait for the next pass
             break

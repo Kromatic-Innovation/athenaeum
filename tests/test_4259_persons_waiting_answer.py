@@ -322,11 +322,7 @@ def test_a_pass_out_of_time_leaves_the_agents_answer_waiting(kb: Path) -> None:
     _direction(kb)
     _answer_file(kb, "A", PERSON, at=_now(), stamp="20260101T000001Z")
     _answer_file(kb, "B", AGENT, at=_now(1), stamp="20260101T000002Z")
-    asked = iter([False])
-
-    report = apply_decision_answers(
-        storage.facade_for(kb), should_stop=lambda: next(asked, True)
-    )
+    report = apply_decision_answers(storage.facade_for(kb), should_stop=lambda: True)
 
     assert report.stopped
     assert _answered(kb) == ""

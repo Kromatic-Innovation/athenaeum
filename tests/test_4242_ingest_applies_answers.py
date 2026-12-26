@@ -120,8 +120,9 @@ def test_the_deadline_leaves_the_rest_untouched_and_fires_again(
     (root / "athenaeum.yaml").write_text(json.dumps(CONFIG), encoding="utf-8")
     from athenaeum import _cmd_index
 
-    # The clock as `_cmd_index` alone reads it: the start, one block in time, then late.
-    readings = iter([0.0, 0.0])
+    # The clock as `_cmd_index` alone reads it: the start, then late. The first
+    # block is always dealt with.
+    readings = iter([0.0])
     clock = SimpleNamespace(monotonic=lambda: next(readings, 1e9))
     monkeypatch.setattr(_cmd_index, "time", clock)
     first = _ingest(root, capsys, "--if-triggered")

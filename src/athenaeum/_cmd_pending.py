@@ -750,6 +750,8 @@ def run_answer_pass(
     progress: "_PassProgress | None" = None,
     should_stop: "Callable[[], bool] | None" = None,
     skip_blocks: frozenset[str] = frozenset(),
+    should_stop_files: "Callable[[], bool] | None" = None,
+    skip_files: frozenset[str] = frozenset(),
 ) -> "tuple[ApplyReport, int, IngestAnswersReport]":
     """Apply decision-answer files, then answered questions, under *lock*.
 
@@ -780,7 +782,12 @@ def run_answer_pass(
         # client serves only a `coordinate` answer's scope judgement (athenaeum#2515),
         # and the lock lets a merge decision record a verdict entry (athenaeum#712).
         decision_report = apply_decision_answers(
-            store, config=cfg, lock=lock, client=classify_client, should_stop=should_stop
+            store,
+            config=cfg,
+            lock=lock,
+            client=classify_client,
+            should_stop=should_stop_files or should_stop,
+            skip=skip_files,
         )
         # athenaeum#1446: `--quiet` raises the level, and puts it back.
         answers_logger = logging.getLogger("athenaeum.answers")
