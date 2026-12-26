@@ -40,6 +40,7 @@ Requires the ``mcp`` extra: ``pip install athenaeum[mcp]``
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -4804,20 +4805,23 @@ def create_server(
             return
         from fastmcp.exceptions import ToolError
 
+        _tool_authorizer.check_act(caller, needed)  # the decision-log row of the refusal
         if audit_log_path is not None and serve_auth is not None:
             # athenaeum#4229: refused before any tool runs, so recorded here.
             from fastmcp.server.dependencies import get_access_token
 
             token = get_access_token()
-            _record_or_raise(
-                tool_name=name,
-                outcome="refused",
-                claims=token.claims if token is not None else None,
-                args=(),
-                kwargs=dict(getattr(context.message, "arguments", None) or {}),
-                reason="not_permitted",
-            )
-        _tool_authorizer.check_act(caller, needed)  # the decision-log row of the refusal
+            # The call is refused whether or not this line can be written, and the
+            # caller is told so either way; the failure is logged where it happens.
+            with contextlib.suppress(OSError, storage.local.LocalRefusal):
+                _record_or_raise(
+                    tool_name=name,
+                    outcome="refused",
+                    claims=token.claims if token is not None else None,
+                    args=(),
+                    kwargs=dict(getattr(context.message, "arguments", None) or {}),
+                    reason="not_permitted",
+                )
         raise ToolError(REMOTE_NOT_PERMITTED)
 
     _tool_authorizer = _access.authorizer(_store_config, _knowledge_root, cache_dir=cache_dir)
