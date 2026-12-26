@@ -74,6 +74,7 @@ from athenaeum.transcript_receipts import (
     partition_path,
 )
 from tests import witness_helpers
+from tests.store_support import run_roots
 
 MONTH = "2026-10"
 
@@ -1107,7 +1108,7 @@ class TestLibrarianCallSite:
         ctx.config = config
         ctx.dry_run = False
         ctx.lock = lock
-        return ctx
+        return run_roots(ctx)
 
     def test_off_by_default_does_nothing(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

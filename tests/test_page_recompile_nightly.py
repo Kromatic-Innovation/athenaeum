@@ -100,6 +100,7 @@ from athenaeum.page_recompile_queue import (
     rejected_page_skip_reason,
 )
 from athenaeum.storage import facade_for
+from tests.store_support import run_roots
 from tests.test_page_recompile_apply import _BODY, _SUMMARY, _unit_ids, _write_page
 
 
@@ -504,6 +505,7 @@ def _phase_ctx(tmp_path: Path, **config_overrides: Any) -> Any:
         heartbeat=None,
         out_run_stats=None,
     )
+    run_roots(ctx)
     ctx.config = _config(**config_overrides)
     ctx.provider = "api"
     ctx.usage = TokenUsage()

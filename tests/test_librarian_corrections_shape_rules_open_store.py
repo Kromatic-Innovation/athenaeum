@@ -35,7 +35,7 @@ from athenaeum.rules import append_shape_rule_disposition_row
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage import wiki_dir
 from tests.reader_support import facade_over
-from tests.store_support import scratch_store
+from tests.store_support import run_roots, scratch_store
 from tests.unbound_writes import UnboundWrites, record_unbound_writes, refusal_off
 
 #: The write sites of the group's rows: ``(module under src/athenaeum, function)``.
@@ -125,6 +125,7 @@ def _ctx(root: Path, config: dict[str, Any] | None, reader: Any) -> RunContext:
         heartbeat=None,
         out_run_stats=None,
     )
+    run_roots(ctx)
     ctx.config = config
     ctx.usage = TokenUsage()
     ctx.run_deadline = None

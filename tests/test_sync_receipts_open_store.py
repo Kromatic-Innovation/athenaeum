@@ -25,6 +25,7 @@ from athenaeum.sync_integrate import (
 from tests import test_receipt_anchoring as anchoring
 from tests import test_receipt_sealers as sealers
 from tests.fixtures.two_clone_harness import make_two_clone_harness
+from tests.store_support import run_roots
 from tests.test_raise_acceptance import (
     TARGET,
     _git_identity,  # noqa: F401 - autouse fixture
@@ -111,7 +112,7 @@ def _intake_ctx(kb: Kb) -> librarian.RunContext:
     ctx.knowledge_root = kb.kr
     ctx.config = kb.config
     ctx.dry_run = False
-    return ctx
+    return run_roots(ctx)
 
 
 def test_the_store_intake_phase_files_a_decision_under_an_open_store(
@@ -167,6 +168,7 @@ def test_the_nightly_anchor_writes_its_records_under_an_open_store(
     ctx.config = {"librarian": {"witness_ledger_enabled": True}}
     ctx.dry_run = False
     ctx.lock = anchoring._HeldLock()
+    run_roots(ctx)
     anchoring._append_witness_turn(ledger, prompt_digest="sha256:" + "a" * 64)
     with record_unbound_writes() as writes:
         librarian._maybe_run_nightly_anchor(ctx)

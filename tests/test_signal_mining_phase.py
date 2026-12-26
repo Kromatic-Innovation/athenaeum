@@ -14,7 +14,7 @@ from athenaeum.dimension_proposals import read_dimension_proposals_ledger
 from athenaeum.librarian import RunContext, _run_signal_mining_phase
 from athenaeum.storage.runlock import RunLock
 from athenaeum.verdicts import Basis, append_verdict, build_verdict_entry
-from tests.store_support import scratch_store
+from tests.store_support import run_roots, scratch_store
 
 _NOW = datetime(2026, 10, 7, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -62,6 +62,7 @@ def _make_ctx(tmp_path: Path, **overrides) -> RunContext:
     )
     defaults.update(overrides)
     ctx = RunContext(**defaults)
+    run_roots(ctx)
     ctx.skip_entity_tiers = ctx.cluster_only or ctx.merge_only
     ctx.config = overrides.get("config", {})
     return ctx

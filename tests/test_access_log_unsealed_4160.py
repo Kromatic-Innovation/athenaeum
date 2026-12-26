@@ -38,6 +38,7 @@ from athenaeum.access import authorization as authz
 from athenaeum.cli import main
 from athenaeum.request_context import RequestContext
 from athenaeum.storage import DEFAULT_ADAPTER_NAME, local
+from tests.store_support import run_roots
 
 RESEAL = "athenaeum access log reseal"
 
@@ -885,6 +886,7 @@ def _summary(tmp_path: Path, caplog: pytest.LogCaptureFixture, cache: Path) -> s
     ctx = librarian.RunContext(
         **{**required, **roots, "knowledge_root": tmp_path, "cache_dir": cache}
     )
+    run_roots(ctx)
     caplog.clear()
     with caplog.at_level(logging.INFO, logger="athenaeum"):
         ctx.emit_run_summary()

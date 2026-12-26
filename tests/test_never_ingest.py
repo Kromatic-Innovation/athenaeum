@@ -40,7 +40,7 @@ from athenaeum.never_ingest import (
     filter_never_ingest,
 )
 from athenaeum.request_context import RequestContext
-from tests.store_support import wiki_index
+from tests.store_support import run_roots, wiki_index
 
 
 @pytest.fixture
@@ -347,6 +347,7 @@ class TestLibrarianWiring:
             heartbeat=None,
             out_run_stats=None,
         )
+        run_roots(ctx)
         ctx.config = {"recall": {"extra_intake_roots": ["raw/auto-memory"]}}
         ctx.usage = TokenUsage()
         ctx.run_deadline = None

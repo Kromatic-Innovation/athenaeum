@@ -21,7 +21,7 @@ import pytest
 import athenaeum.librarian as librarian_mod
 from athenaeum.librarian import RunContext, TokenUsage, _run_correction_phase, run
 from athenaeum.storage import facade_for
-from tests.store_support import scratch_store
+from tests.store_support import run_roots, scratch_store
 
 
 def _git_init(root: Path) -> None:
@@ -56,6 +56,7 @@ def _make_ctx(tmp_path: Path, config: dict | None = None) -> RunContext:
         heartbeat=None,
         out_run_stats=None,
     )
+    run_roots(ctx)
     ctx.config = config
     ctx.usage = TokenUsage()
     ctx.run_deadline = None

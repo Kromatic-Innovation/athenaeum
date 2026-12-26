@@ -50,6 +50,7 @@ from athenaeum.transcript_receipts import (
     write_receipts_for_files,
 )
 from tests import witness_helpers as wh
+from tests.store_support import run_roots
 
 # ---------------------------------------------------------------------------
 # Fixture builders (mirrors tests/test_correct_authorship_gate.py's shapes)
@@ -1812,6 +1813,7 @@ def _receipts_ctx(tmp_path: Path, config: dict[str, Any], lock: RunLock) -> Any:
         heartbeat=None,
         out_run_stats=None,
     )
+    run_roots(ctx)
     ctx.config = config
     ctx.usage = TokenUsage()
     ctx.run_deadline = None

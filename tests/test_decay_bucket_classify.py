@@ -56,6 +56,7 @@ from athenaeum.librarian import (
     discover_auto_memory_files,
 )
 from athenaeum.models import MEMORY_BUCKETS, TokenUsage, parse_bucket, parse_frontmatter
+from tests.store_support import run_roots
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SRC = _REPO_ROOT / "src" / "athenaeum"
@@ -605,6 +606,7 @@ def _phase_ctx(librarian, knowledge_root: Path, wiki_root: Path, client):
         heartbeat=None,
         out_run_stats=None,
     )
+    run_roots(ctx)
     ctx.config = load_config(knowledge_root)
     ctx.classify_client = client
     return ctx

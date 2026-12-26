@@ -32,7 +32,7 @@ from athenaeum.storage import as_store
 from athenaeum.storage import facade as facade_mod
 from athenaeum.tier_movement_proposals import read_tier_movement_proposals_ledger
 from tests import unbound_writes
-from tests.store_support import scratch_store
+from tests.store_support import run_roots, scratch_store
 from tests.test_librarian_run_phases import _rule_proposal_ctx, _rule_proposals_config
 from tests.test_rule_proposals import _fake_client
 from tests.test_sibling_proposal_rail_phases import (
@@ -155,7 +155,11 @@ def test_rule_proposal_phase_appends_its_proposal_bound(tmp_path: Path) -> None:
     # The helper seeds ``tmp_path/wiki`` and ``tmp_path/raw``; a real run's roots sit under
     # the knowledge root, so make ``tmp_path`` that root.
     ctx.knowledge_root = tmp_path
+    ctx.knowledge_res = ctx.wiki_res = ctx.raw_res = None
     _settle(tmp_path)
+    # athenaeum#3919: the store run() is handed, over the new root; a detached one, so
+    # the phase still opens the first live store itself.
+    run_roots(ctx, store=as_store(tmp_path))
     with (
         record_unbound_writes() as writes,
         patch("athenaeum.librarian.build_llm_client", return_value=_fake_client()),

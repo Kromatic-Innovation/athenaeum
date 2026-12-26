@@ -548,13 +548,21 @@ def _wiki_res(ctx: Any) -> _storage.Resolved:
     """The run's wiki as the store that holds it and the location in it (athenaeum#3919).
 
     A callee that takes a store and a location reaches the run's wiki whatever it is: the
-    default wiki of a store, a surface of one, or a folder no store owns (a detached store
-    rooted at it). A run given its wiki as a store keeps that store.
+    default wiki of the store or a surface of it. :func:`run` always sets it; a context
+    without it raises :class:`TypeError` rather than turning the wiki folder into a store.
     """
-    res = getattr(ctx, "wiki_res", None)
-    if res is not None:
-        return res
-    return _storage.resolve_store_arg(ctx.wiki_root, "wiki_root")
+    return _run_res(ctx, "wiki_res")
+
+
+def _run_res(ctx: Any, name: str) -> _storage.Resolved:
+    """*ctx*'s ``knowledge_res``, ``wiki_res`` or ``raw_res``; ``TypeError`` when unset."""
+    res = getattr(ctx, name, None)
+    if res is None:
+        raise TypeError(
+            f"the run context has no {name}: build it with the run's store and locations "
+            "(athenaeum#3919)"
+        )
+    return res
 
 
 @contextlib.contextmanager
@@ -583,10 +591,7 @@ def _batch_knowledge_scope(
 
 def _raw_res(ctx: Any) -> _storage.Resolved:
     """The run's raw directory as a store and location; see :func:`_wiki_res`."""
-    res = getattr(ctx, "raw_res", None)
-    if res is not None:
-        return res
-    return _storage.resolve_store_arg(ctx.raw_root, "raw_root")
+    return _run_res(ctx, "raw_res")
 
 
 def _raw_folder(ctx: Any) -> str | None:
@@ -631,7 +636,7 @@ def _knowledge_store(ctx: Any) -> Any:
     For a callee that is handed the wiki's and the raw side's store and location apart
     from it, so the wiki need not be ``<knowledge root>/wiki``.
     """
-    return _storage.as_store(_knowledge_arg(ctx))
+    return _run_res(ctx, "knowledge_res").store
 
 
 def _wiki_store(ctx: Any) -> Any:
@@ -7853,10 +7858,11 @@ class RunContext:
     audit_on_touch_client: Any = None
     audit_on_touch_client_resolved: bool = False
     audit_on_touch_model: str = ""
-    #: athenaeum#3919: what ``run()``'s three root arguments resolved to (store and
-    #: location), kept so a phase hands a callee the store instead of the directory.
-    #: ``None`` (a ``RunContext`` built without them) keeps every call on the path; see
-    #: :func:`_knowledge_arg`, :func:`_wiki_arg`, :func:`_raw_res`.
+    #: athenaeum#3919: the run's store and the locations of its wiki and raw intake, so
+    #: a phase hands a callee the store instead of the directory. :func:`run` always sets
+    #: them. On a ``RunContext`` built without them, :func:`_wiki_res`, :func:`_raw_res`
+    #: and :func:`_knowledge_store` raise ``TypeError``; :func:`_knowledge_arg` and
+    #: :func:`_wiki_arg` still hand the directory.
     knowledge_res: _storage.Resolved | None = None
     wiki_res: _storage.Resolved | None = None
     raw_res: _storage.Resolved | None = None
