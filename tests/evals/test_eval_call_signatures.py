@@ -211,7 +211,7 @@ def test_signature_check_catches_a_removed_keyword(call: str) -> None:
 
 # athenaeum#4201: a store parameter takes a store, never a directory path.
 
-_STORE_ANNOTATION = re.compile(r"StoreArg|StorageFacade")
+_STORE_ANNOTATION = re.compile(r"StorageFacade")
 
 #: Calls whose result is a store.
 _STORE_OPENERS = frozenset(

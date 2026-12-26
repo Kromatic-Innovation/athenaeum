@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from athenaeum import librarian, pii_attribution, storage
+from tests.store_support import unopened_store
 from tests.test_attribution_escalation import (
     _TARGET_NAME,
     _TARGET_UID,
@@ -55,7 +56,7 @@ def test_attribution_phase_files_and_queues_under_an_open_store(
     with storage.acting_as(storage.Caller.system("librarian")):
         _write_page(knowledge / "wiki", uid=_TARGET_UID, name=_TARGET_NAME)
         context = pii_attribution.build_attribution_context(
-            storage.as_store(knowledge), EXCLUDED_CONFIG
+            unopened_store(knowledge), EXCLUDED_CONFIG
         )
         _write_contact_record(
             context.contacts_root, "target.md", uid=_TARGET_UID, emails=["old@example.com"]

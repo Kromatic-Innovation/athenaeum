@@ -2134,7 +2134,14 @@ def open_store(
     # athenaeum#3178: with a routing or discard rule configured and
     # librarian.hold_unscreened_raw on, whole-directory commits leave unscreened
     # raw files out. Resolved by name at call time (raw_screening imports this module).
-    importlib.import_module("athenaeum.raw_screening").install_raw_hold(config, knowledge_root)
+    # No config leaves a registered hold alone, as raw_screening.install_raw_hold does.
+    if config is not None:
+        root = Path(os.path.abspath(knowledge_root))
+        view = importlib.import_module("athenaeum.storage.wiki_dir").dir_view
+        hold = importlib.import_module("athenaeum.raw_screening").raw_hold_for(
+            lambda: view(root), config
+        )
+        importlib.import_module("athenaeum.storage.backends.git").set_raw_hold(root, hold)
     return store
 
 

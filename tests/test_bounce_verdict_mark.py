@@ -45,7 +45,7 @@ from athenaeum.librarian import (
 )
 from athenaeum.models import RawFile, parse_frontmatter
 from athenaeum.pii import contacts_surface_root, detect_bounce_verdict_fact
-from tests.store_support import wiki_index, wiki_store
+from tests.store_support import unopened_store, wiki_index, wiki_store
 
 EXCLUDED_CONFIG = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -635,7 +635,7 @@ class TestPiiSurfaceUntouched:
         # the mark must leave it with no record in it.
         excluded = wiki.parent / "excluded"
         assert not excluded.exists() or not any(excluded.rglob("*"))
-        contacts_root = contacts_surface_root(wiki.parent, EXCLUDED_CONFIG)
+        contacts_root = contacts_surface_root(unopened_store(wiki.parent), EXCLUDED_CONFIG)
         assert not contacts_root.exists() or not any(contacts_root.rglob("*"))
 
 

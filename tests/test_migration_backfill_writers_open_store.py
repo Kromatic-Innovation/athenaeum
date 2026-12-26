@@ -27,7 +27,7 @@ from athenaeum.cli import main
 from athenaeum.config import resolve_cache_dir
 from athenaeum.models import parse_frontmatter, render_frontmatter
 from athenaeum.storage import facade, local, put_undo_file
-from tests.store_support import scratch_store
+from tests.store_support import scratch_store, unopened_store
 from tests.test_fold_stub_3619 import _legacy
 from tests.test_pending_merges_pii import EMAIL, _queue_proposal, _seed_root, _write_page
 from tests.test_storage_migrate_pii import (
@@ -244,11 +244,9 @@ def test_negative_control_unbound_without_the_store(
     described from the view layer.
     """
     scenario, where = CASES[case]
-    # A command hands its store on (athenaeum#3919), so the stand-in is the store a bare
-    # path resolves to when none is open: detached, owned by no open store.
-    monkeypatch.setattr(
-        where, "facade_for", lambda root, *_a, **_k: athenaeum.storage.as_store(Path(root))
-    )
+    # A command hands its store on (athenaeum#3919), so the stand-in is a store no path
+    # lookup finds.
+    monkeypatch.setattr(where, "facade_for", lambda root, *_a, **_k: unopened_store(Path(root)))
     monkeypatch.setattr(facade, "_described", lambda: [])
     monkeypatch.setattr(facade, "_view_roots", lambda: [])
     monkeypatch.setattr(local, "store_locations", lambda: [])

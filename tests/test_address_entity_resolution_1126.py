@@ -52,16 +52,10 @@ from athenaeum.models import (
     TokenUsage,
     WikiEntity,
 )
-from athenaeum.storage import facade_for, loading, resolve_store_arg
+from athenaeum.storage import facade_for, loading
 from athenaeum.tiers import resolve_address_named_classifications, tier4_escalate
 from tests.conftest import FakeLLMClient
 from tests.store_support import wiki_index
-
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose wiki is the folder *wiki* (a detached one over it)."""
-
-    return resolve_store_arg(wiki, "wiki_root").store
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -829,7 +823,7 @@ class TestBatchTransportParity:
 
 class TestBatchEscalationStore3919:
     """athenaeum#3919: both batch escalation flushes hand ``tier4_escalate`` the run's
-    store when the wiki is that store's default one, and no store for a bare wiki path."""
+    store."""
 
     @staticmethod
     def _record(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
@@ -920,66 +914,6 @@ class TestBatchEscalationStore3919:
         assert len(client.messages.batches.submitted) == 2  # the main finalize branch
         assert [kw.get("store") for kw in seen] == [store]
         assert "ghost@example.com" in (wiki / "_pending_questions.md").read_text("utf-8")
-
-    def test_a_bare_wiki_path_passes_the_callers_parent_store(
-        self, tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        seen = self._record(monkeypatch)
-        knowledge = tmp_path / "knowledge"
-        wiki = knowledge / "wiki"
-        wiki.mkdir(parents=True)
-        raw = _raw(
-            knowledge / "raw" / "producer",
-            "A note about ghost@example.com with no other subject.\n",
-            content_reader=content_reader,
-        )
-        client = _fake_client(_classify_or_merge_responder("ghost@example.com"))
-        bare = _wiki_store(wiki)
-        parent = _store(knowledge)
-        gate_stores: list[Any] = []
-
-        def recording_gate(*args: Any, **kwargs: Any) -> Any:
-            gate_stores.append((kwargs.get("store"), kwargs.get("location")))
-            return resolve_address_named_classifications(*args, **kwargs)
-
-        monkeypatch.setattr(
-            "athenaeum.batch.resolve_address_named_classifications", recording_gate
-        )
-
-        result = self._run(raw, wiki, bare, client, content_reader, knowledge_store=parent)
-
-        assert result.escalated == 1
-        assert len(seen) == 1 and seen[0]["store"] is parent
-        assert "ghost@example.com" in (wiki / "_pending_questions.md").read_text("utf-8")
-        # athenaeum#3919: the address gate reads the knowledge root through the store
-        # the caller handed over for the wiki's parent, not a store made from the folder.
-        assert gate_stores and all(g == (parent, None) for g in gate_stores)
-
-    def test_a_bare_wiki_store_without_knowledge_store_is_refused(
-        self, tmp_path: Path, content_reader, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """athenaeum#3919: with the wiki not the default one of a store rooted at its
-        parent, there is no store to read the knowledge root through; the batch run
-        raises ``TypeError`` before it submits or writes anything."""
-        seen = self._record(monkeypatch)
-        knowledge = tmp_path / "knowledge"
-        wiki = knowledge / "wiki"
-        wiki.mkdir(parents=True)
-        raw = _raw(
-            knowledge / "raw" / "producer",
-            "A note about ghost@example.com with no other subject.\n",
-            content_reader=content_reader,
-        )
-        client = _fake_client(_classify_or_merge_responder("ghost@example.com"))
-
-        with pytest.raises(TypeError, match=r"pass knowledge_store="):
-            self._run(raw, wiki, _wiki_store(wiki), client, content_reader)
-
-        assert client.messages.batches.submitted == []
-        assert seen == []
-        assert not (wiki / "_pending_questions.md").exists()
-        assert raw.path.exists()
-
 
 # ---------------------------------------------------------------------------
 # athenaeum#2180 — entity_index threading must not change the gate's answer

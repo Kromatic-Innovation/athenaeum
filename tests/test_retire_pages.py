@@ -35,7 +35,7 @@ import pytest
 from athenaeum import cli
 from athenaeum.pending_merges import parse_pending_merges, write_pending_merge
 from athenaeum.retire_pages import apply_retirement, build_retire_report, resolve_uids
-from tests.store_support import queue_store
+from tests.store_support import queue_store, unopened_store
 
 _OPENER: Any = None
 
@@ -467,7 +467,7 @@ class TestContactRecordSettle:
         from athenaeum import pii
 
         return pii.contacts_surface_root(
-            knowledge_root, {"storage": {"mapping": {"pii": "excluded"}}}
+            unopened_store(knowledge_root), {"storage": {"mapping": {"pii": "excluded"}}}
         )
 
     def _contact_record(self, root: Path, filename: str, uid: str, email: str) -> Path:

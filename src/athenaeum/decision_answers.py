@@ -128,20 +128,6 @@ def _file_present(path: Path) -> bool:
     return _files_of(path).meta(path.name) is not None
 
 
-def _side_arg(store: StorageFacade, location: str | None, directory: Path) -> storage.StoreArg:
-    """What a caller that works on *store*'s wiki (at *location*) hands a receiver that still
-    takes a path or a store (athenaeum#3919).
-
-    The store, when *location* is its default one: the receiver reads the same directory
-    from it. A surface's root is not the store's folder, and the store alone would drop
-    that location, so the directory (*directory*, the folder *location* names) stays what
-    is passed.
-    """
-    if location in (None, storage.DEFAULT_ADAPTER_NAME):
-        return store
-    return directory
-
-
 def _answers_dir_of(store: StorageFacade) -> Path:
     """The ``answers/`` directory of the raw side of *store*."""
     return store.directory("raw") / "answers"
@@ -2935,8 +2921,6 @@ def _apply_quarantine_answer(
     was already deleted by hand (warning, closing record still written).
     The budget event is recorded by the caller, not here.
     """
-    wiki_dir = store.directory("wiki", location=location)
-    wiki_arg = _side_arg(store, location, wiki_dir)
     from athenaeum.quarantine import discard_quarantine, release_quarantine
 
     def _outcome(applied: bool, code: str | None, message: str) -> DecisionAnswerOutcome:
@@ -2963,10 +2947,10 @@ def _apply_quarantine_answer(
         return _outcome(False, "no_change", "left quarantined (no change); item stays pending")
     closer = discard_quarantine if decision == "discard" else release_quarantine
     try:
-        raw_dir = wiki_dir.parent / "raw"
         closer(
-            wiki_arg,
-            store if wiki_arg is store and store.directory("raw") == raw_dir else raw_dir,
+            store,
+            store,
+            location=location,
             quarantine_id=answer.decision_id,
             note=answer.note,
             record_budget=False,
@@ -4195,18 +4179,10 @@ def _recorded_actor_refusal(
     no attribution and its owner holds every right.
     """
     # The gate reads the store's own config: the store is the knowledge root, for its
-    # default wiki and for a surface's wiki alike (athenaeum#3919). A store over a bare
-    # wiki folder (a wiki path resolved while no store owned it) has no knowledge root
-    # and so no ``access:`` block of its own: the gate fails closed on it rather than
-    # skip the check an ``access:`` block at the real root would make.
+    # default wiki and for a surface's wiki alike (athenaeum#3919).
     from athenaeum import access
 
-    unusable = (
-        "the store is over a bare wiki folder, not a knowledge root; open the "
-        "knowledge root's store with storage.facade_for"
-        if store.directory("wiki") == store.directory()
-        else access.acts.config_unusable(store)
-    )
+    unusable = access.acts.config_unusable(store)
     if unusable is None and not access.acts.needs_attribution(config):
         return None
     if unusable is not None:

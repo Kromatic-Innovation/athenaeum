@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The test-store helper opens a real store, not a detached one (athenaeum#4116).
+"""The test-store helpers (athenaeum#4116, athenaeum#3919).
 
-``tests/store_support.py`` replaces ``as_store(<path>)`` and
-``resolve_store_arg(<path>, kind).store`` in tests. The counter-example: a store it
-opens is found by a path lookup of its root (``resolve_store_arg`` rule 2, the lookup
-``facade_for`` also makes), and a detached store over the same directory is not.
+``open_test_store`` opens a real, registered store: a path lookup of its root
+(``facade_for``) finds it. ``unopened_store`` is the counter-example, a store over the
+same directory that no lookup finds.
 """
 
 from __future__ import annotations
@@ -15,45 +14,43 @@ import pytest
 
 from athenaeum import storage
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
-from athenaeum.storage.transition import resolve_store_arg
 from tests import store_support
-from tests.store_support import StoreOpener, location_root, scratch_store
+from tests.store_support import (
+    StoreOpener,
+    _live_store_over,
+    location_root,
+    scratch_store,
+    unopened_store,
+)
 
 
-def _found_by_path(root: Path) -> storage.StorageFacade:
-    """What a path lookup of *root* finds: ``resolve_store_arg`` rule 2."""
-    return resolve_store_arg(root, "knowledge_root").store
-
-
-def test_an_opened_store_is_found_by_a_path_lookup_and_a_detached_one_is_not(
+def test_an_opened_store_is_found_by_a_path_lookup_and_an_unopened_one_is_not(
     tmp_path: Path, open_test_store: StoreOpener
 ) -> None:
     root = tmp_path / "k"
     root.mkdir()
 
-    # With no store open over it, the lookup hands back a fresh detached store each
-    # time: registered nowhere, so the next lookup cannot find it.
-    detached = _found_by_path(root)
-    assert _found_by_path(root) is not detached
+    unopened = unopened_store(root)
+    assert _live_store_over(root) is None
+    assert unopened.directory("wiki") == root / "wiki"
 
     opened = open_test_store(root)
-    assert _found_by_path(root) is opened
-    assert _found_by_path(root) is not detached
+    assert _live_store_over(root) is opened
     assert storage.facade_for(root) is opened
 
 
 def test_closing_the_store_unregisters_it(tmp_path: Path) -> None:
     with scratch_store(tmp_path) as opened:
-        assert _found_by_path(tmp_path) is opened
-    assert _found_by_path(tmp_path) is not opened
+        assert _live_store_over(tmp_path) is opened
+    assert _live_store_over(tmp_path) is not opened
 
 
 def test_the_fixture_closes_what_it_opened(tmp_path: Path) -> None:
     opener = StoreOpener()
     opened = opener(tmp_path)
-    assert _found_by_path(tmp_path) is opened
+    assert _live_store_over(tmp_path) is opened
     opener.close()
-    assert _found_by_path(tmp_path) is not opened
+    assert _live_store_over(tmp_path) is not opened
 
 
 def test_one_root_opens_one_store(tmp_path: Path, open_test_store: StoreOpener) -> None:
@@ -61,9 +58,9 @@ def test_one_root_opens_one_store(tmp_path: Path, open_test_store: StoreOpener) 
     assert open_test_store(tmp_path) is open_test_store(tmp_path / "x" / "..")
 
 
-@pytest.mark.parametrize(("name", "kind"), [("wiki", "wiki_root"), ("raw", "raw_root")])
+@pytest.mark.parametrize("name", ["wiki", "raw"])
 def test_a_wiki_or_raw_directory_stands_for_the_default_location(
-    tmp_path: Path, open_test_store: StoreOpener, name: str, kind: str
+    tmp_path: Path, open_test_store: StoreOpener, name: str
 ) -> None:
     directory = tmp_path / name
     resolved = open_test_store.for_directory(directory)
@@ -71,8 +68,7 @@ def test_a_wiki_or_raw_directory_stands_for_the_default_location(
     assert resolved.store is open_test_store(tmp_path)
     assert resolved.location == DEFAULT_ADAPTER_NAME
     assert resolved.store.directory(name) == directory
-    # The lookup the converted test used to make now finds this same store and location.
-    assert resolve_store_arg(directory, kind) == resolved  # type: ignore[arg-type]
+    assert storage.location_of(resolved.store, directory, name) == resolved.location  # type: ignore[arg-type]
 
 
 def test_any_other_directory_is_refused(tmp_path: Path) -> None:
@@ -92,6 +88,6 @@ def test_opening_writes_only_the_surface_directory(tmp_path: Path) -> None:
 def test_the_module_helper_opens_a_registered_store(tmp_path: Path) -> None:
     opened = store_support.open_test_store(tmp_path)
     try:
-        assert _found_by_path(tmp_path) is opened
+        assert _live_store_over(tmp_path) is opened
     finally:
         storage.close_facade(opened)

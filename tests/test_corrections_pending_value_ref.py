@@ -16,6 +16,7 @@ from athenaeum.decisions import list_pending_decisions
 from athenaeum.librarian import _run_correction_phase
 from athenaeum.models import parse_frontmatter
 from athenaeum.storage import content_reader_for
+from tests.store_support import root_store
 from tests.test_librarian_corrections import _batch, _make_ctx
 
 UID = "person-a"
@@ -213,35 +214,6 @@ def test_listing_redacts_by_caller_and_shows_the_value_to_an_allowed_one(
     assert VALUE not in _tree_text(tmp_path)
 
 
-def test_listing_on_a_bare_wiki_store_shows_only_the_redaction_marker(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """athenaeum#3919: the listing reads a value through the store it is given, the
-    store being the knowledge root. A store over a bare wiki folder (a wiki path resolved
-    while no store owned it) has no knowledge root and so no vault to read from: even
-    with ``include_sensitive`` the listing shows the redaction marker."""
-    from athenaeum import decisions
-    from athenaeum.storage import resolve_store_arg
-
-    bare = resolve_store_arg(tmp_path / "wiki", "wiki_root").store
-    assert bare.directory("wiki") == bare.directory() == tmp_path / "wiki"
-    seen: list[tuple[Any, bool]] = []
-
-    def views(
-        description: str, store: Any, config: Any, *, include_sensitive: bool, **_: Any
-    ) -> dict[str, str]:
-        seen.append((store, include_sensitive))
-        return {"ref-1": "<redacted: current_title value withheld>"}
-
-    monkeypatch.setattr(corrections, "description_value_views", views)
-    items = [{"payload": {"description": "Field: current_title\nValue: vault:ref-1"}}]
-
-    decisions._resolve_value_refs(items, bare, include_sensitive=True)
-
-    assert seen == [(bare, False)]
-    assert items[0]["payload"]["description"].endswith("<redacted: current_title value withheld>")
-
-
 def test_ratify_applies_the_stored_value_like_a_clear_block_and_drops_the_entry(
     tmp_path: Path,
     open_test_store: Any,
@@ -306,11 +278,12 @@ def test_remove_record_entry_is_idempotent_and_reports_a_change(tmp_path: Path) 
     _escalate(tmp_path, cfg)
     (ref,) = _entries(tmp_path)
     kwargs = {"uid": UID, "field": "current_title", "section": "pending_corrections"}
-    assert storage.remove_record_entry(tmp_path, cfg, key=ref, **kwargs) is True
+    store = root_store(tmp_path)
+    assert storage.remove_record_entry(store, cfg, key=ref, **kwargs) is True
     assert _entries(tmp_path) == {}
     vault_file = tmp_path / "vault" / f"{UID}.md"
     after = vault_file.read_text(encoding="utf-8")
-    assert storage.remove_record_entry(tmp_path, cfg, key=ref, **kwargs) is False
+    assert storage.remove_record_entry(store, cfg, key=ref, **kwargs) is False
     assert vault_file.read_text(encoding="utf-8") == after
 
 

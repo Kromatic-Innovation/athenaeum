@@ -134,8 +134,12 @@ def test_compile_with_unknown_top_level_key_exits_zero_and_warns_once(
     root = _root(tmp_path, "libarian:\n  retire: true\nsearhc_backend: fts5\n")
     _write_tier0_raw(root, "p-0001", "Alice Example", "20260101T000000Z", "aaaa0001")
 
+    # Opening the store reads the config too, unless the one `init` opened is still alive,
+    # which depends on garbage collection. Open it first and count what the run warns.
+    store = facade_for(root)
+    caplog.clear()
     with caplog.at_level(logging.WARNING):
-        rc = _run(root)
+        rc = run(store)
 
     assert rc == 0
     assert list((root / "wiki").glob("p-0001-*.md"))

@@ -4643,6 +4643,67 @@ class TestWikiContextInject:
         assert result.stdout == ""
 
 
+class TestEmbeddedPython3919:
+    """The Python inside the shell hooks (athenaeum#3919)."""
+
+    def test_every_athenaeum_name_a_shell_script_imports_exists(self) -> None:
+        """No linter or type checker reads these snippets, so a removed name shows up nowhere."""
+        import importlib
+
+        found: list[tuple[str, str, str]] = []
+        root = HOOKS_DIR.parent.parent
+        for script in sorted([*root.glob("examples/**/*.sh"), *root.glob("scripts/**/*.sh")]):
+            for module, group, line in re.findall(
+                r"^\s*from (athenaeum[\w.]*) import (?:\(([^)]*)\)|([^\n(]+))$",
+                script.read_text(encoding="utf-8"),
+                re.MULTILINE,
+            ):
+                for item in (group or line).split(","):
+                    name = item.split(" as ")[0].strip()
+                    if name and not name.startswith("$"):
+                        found.append((script.name, module, name))
+        assert ("session-start-recall.sh", "athenaeum.storage", "location_of") in found
+        missing = [f for f in found if not hasattr(importlib.import_module(f[1]), f[2])]
+        assert missing == []
+
+    def _invalid_storage(self, hook_env: dict[str, str]) -> None:
+        config = Path(hook_env["KNOWLEDGE_ROOT"]) / "athenaeum.yaml"
+        config.write_text(
+            "storage:\n  adapters:\n    x:\n      backing_store: bogus\n", encoding="utf-8"
+        )
+
+    def test_session_start_says_why_it_skipped_the_index(self, hook_env: dict[str, str]) -> None:
+        self._invalid_storage(hook_env)
+        env = {**hook_env, "ATHENAEUM_TEST_NO_AUTOFORK": "1"}
+        result = subprocess.run(
+            ["bash", str(HOOKS_DIR / "session-start-recall.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+        message = json.loads(result.stdout)["systemMessage"]
+        assert message.startswith("athenaeum: storage config invalid, index build skipped: ")
+        assert not _index_db(hook_env).exists()
+
+    def test_rebuild_refuses_and_logs_why(self, hook_env: dict[str, str]) -> None:
+        self._invalid_storage(hook_env)
+        result = subprocess.run(
+            ["bash", str(REBUILD_INDEX)],
+            env={**hook_env, "SEARCH_BACKEND": "fts5"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 1
+        logs = "".join(
+            p.read_text(encoding="utf-8")
+            for p in Path(hook_env["ATHENAEUM_CACHE_DIR"]).glob("*.log")
+        )
+        assert "rebuild: REFUSED: " in logs
+
+
 class TestRebuildIndex:
     """`rebuild-index.sh` — out-of-band SessionEnd rebuild with atomic lock."""
 

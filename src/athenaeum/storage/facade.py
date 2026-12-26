@@ -739,7 +739,7 @@ def close_facade(facade: StorageFacade) -> None:
     sees it afterwards, exactly as for a dropped one. Everything else (the
     ``_DESCRIBED`` table, retained facades) is keyed by description, not by facade, and
     a dropped facade never cleared it either. The object itself stays usable by whoever
-    still holds it, as a detached store is. Closing twice, or a store that was never
+    still holds it. Closing twice, or a store that was never
     registered, does nothing (athenaeum#4070).
     """
     _OPEN_FACADES.discard(facade)
@@ -1329,7 +1329,7 @@ def location_of(
     """The location of *store* whose *namespace* folder *folder* is (athenaeum#3919).
 
     *folder* is the ``wiki/`` (``raw/``) directory of *store*'s default location, which
-    gives ``DEFAULT_ADAPTER_NAME`` (as ``resolve_store_arg`` did for that folder), or
+    gives ``DEFAULT_ADAPTER_NAME``, or
     the root of another location of *store* whose layout holds *namespace*'s content,
     which gives that location's name. A surface holds pages at its top, so its root is
     a ``"wiki"`` location and never a ``"raw"`` one. The folder is compared by identity
@@ -1391,46 +1391,39 @@ def _own_roots(store: StorageFacade, config: dict[str, Any] | None) -> _OwnRoots
     from athenaeum.storage.routing import available_adapters
 
     home = Path(store._knowledge_root)
-    default = store._locations[DEFAULT_ADAPTER_NAME]
-    # A detached store over one wiki/ or raw/ folder holds its names at its top.
-    whole = store._detached is None or default.layout is KNOWLEDGE_ROOT_LAYOUT
-    found: list[tuple[Path, str]] = (
-        [(home / "wiki", _PAGES), (home / "raw", _RAW)] if whole else [(home, _PAGES)]
-    )
-    barred = [home / "raw" / "answers"] if whole else []
-    skipped: frozenset[str] = frozenset()
+    found: list[tuple[Path, str]] = [(home / "wiki", _PAGES), (home / "raw", _RAW)]
+    barred = [home / "raw" / "answers"]
     for name, loc in store._locations.items():
         root = loc.root if loc.root is not None else loc.token
         if root is not None and loc.adapter.sensitive:
             barred.append(Path(root))
         elif root is not None and name != DEFAULT_ADAPTER_NAME:
             found.append((Path(root), _PAGES))
-    if whole:
-        if config is None:
-            config = store._config if store._config is not None else load_config(home)
-        skipped = _screen.out_of_scope_sources(config)
-        for name, adapter in available_adapters(config).items():
-            if adapter.sensitive:
-                barred.append(adapter.resolve_root(home))
-            elif name != DEFAULT_ADAPTER_NAME:
-                found.append((adapter.resolve_root(home), _PAGES))
-        extras = resolve_extra_intake_roots(home, config)
-        declared = _intake_roots.intake_roots_in_use(config, home, store._cache_dir)
-        found += [
-            (root, _INTAKE)
-            for root in [
-                *extras,
-                *_linked_memory(home, extras),
-                *(Path(d.target) for d in declared),
-            ]
+    if config is None:
+        config = store._config if store._config is not None else load_config(home)
+    skipped = _screen.out_of_scope_sources(config)
+    for name, adapter in available_adapters(config).items():
+        if adapter.sensitive:
+            barred.append(adapter.resolve_root(home))
+        elif name != DEFAULT_ADAPTER_NAME:
+            found.append((adapter.resolve_root(home), _PAGES))
+    extras = resolve_extra_intake_roots(home, config)
+    declared = _intake_roots.intake_roots_in_use(config, home, store._cache_dir)
+    found += [
+        (root, _INTAKE)
+        for root in [
+            *extras,
+            *_linked_memory(home, extras),
+            *(Path(d.target) for d in declared),
         ]
-        # A root that holds the whole store would take its settings and history in.
-        found = [(r, kind) for r, kind in found if not _paths.is_within_path(home, r)]
+    ]
+    # A root that holds the whole store would take its settings and history in.
+    found = [(r, kind) for r, kind in found if not _paths.is_within_path(home, r)]
     return _OwnRoots(
         [os.fspath(r) for r, _ in found],
         [kind for _, kind in found],
         [os.fspath(r) for r in barred],
-        2 if whole else 0,
+        2,
         skipped,
     )
 
@@ -1628,43 +1621,32 @@ def roots_more_private_than(store: StorageFacade, *, location: str | None = None
     ]
 
 
-def _detached_facade(directory: Path, layout: Mapping[str, NamespaceLayout]) -> StorageFacade:
-    """A store whose one location is *directory*, carrying *layout* (athenaeum#3940).
+class Resolved(NamedTuple):
+    """A store and a location of it: what stands for a run's wiki or raw folder.
 
-    For the transitional store argument seam only (:mod:`athenaeum.storage.transition`).
-    It is built without :func:`open_store`'s registration path: the directory is not
-    registered with :func:`athenaeum.storage.local.register_store_location`, the facade
-    joins neither the open-facade nor the retained table, and nothing is created on
-    disk. The backend is always the files backend (no repository is made or used);
-    the authorizer and stamper are the ones :func:`open_store` would pick, so a call
-    needs the caller and the authorization a directory view over it has.
+    ``location`` is ``None`` for the whole store (a knowledge root), and the name of the
+    location (``DEFAULT_ADAPTER_NAME`` for the default wiki or raw directory, a
+    surface's name for its root) for a wiki or raw folder.
     """
-    adapter = available_adapters(None)[DEFAULT_ADAPTER_NAME]
-    authorizer: Authorizer
-    factory = current_authorizer_factory()
-    authorizer = (
-        factory(None, directory, vault_read_allowed=None, cache_dir=None)
-        if factory is not None
-        else DefaultAuthorizer(None, directory, vault_read_allowed=None)
-    )
-    stamper_factory = current_stamper_factory()
-    stamper = stamper_factory(None, directory) if stamper_factory is not None else NoStamper()
-    location = _Location(
-        DEFAULT_ADAPTER_NAME,
-        adapter,
-        FilesBackend(directory, layout, sensitive=adapter.sensitive),
-        os.fspath(directory),
-        layout,
-        "none",
-    )
-    return StorageFacade(
-        config=None,
-        knowledge_root=directory,
-        locations={DEFAULT_ADAPTER_NAME: location},
-        authorizer=authorizer,
-        stamper=stamper,
-        cache_dir=None,
-        detached=directory,
+
+    store: StorageFacade
+    location: str | None
+
+
+def as_store(store: StorageFacade) -> StorageFacade:
+    """*store* unchanged; a path raises ``TypeError`` (athenaeum#3919).
+
+    A function that takes a store takes an open one. Nothing turns a folder into a store
+    without opening it: open the knowledge root with :func:`facade_for` (what every
+    command does) or :func:`open_store`, and name a folder of it with
+    :func:`location_of`.
+    """
+    if isinstance(store, StorageFacade):
+        return store
+    raise TypeError(
+        f"as_store takes an open store, not {type(store).__name__} {store!r}: open the "
+        "knowledge root with storage.facade_for(root, config) and name one of its folders "
+        "with storage.location_of(store, folder, namespace) (athenaeum#3919)"
     )
 
 
@@ -2202,7 +2184,6 @@ class StorageFacade:
         classifier: Classifier | None = None,
         class_read_policy_unrestricted: bool = False,
         intake_roots: Sequence[_intake_roots.IntakeRoot] = (),
-        detached: Path | None = None,
     ) -> None:
         self._config = config
         self._classifier = classifier
@@ -2263,12 +2244,7 @@ class StorageFacade:
         self._serial = next(_SERIAL)
         #: How this facade was opened (set by :func:`open_store`), for :func:`_revive`.
         self._description: _Description | None = None
-        #: The directory of a detached transitional store (athenaeum#3940), else ``None``.
-        #: Such a store is never added to :data:`_OPEN_FACADES`, so no owner lookup,
-        #: ``place_file`` or ``facade_for`` can return it.
-        self._detached: Path | None = detached
-        if detached is None:
-            _OPEN_FACADES.add(self)
+        _OPEN_FACADES.add(self)
 
     # -- legacy ---------------------------------------------------------------
 
@@ -2301,8 +2277,6 @@ class StorageFacade:
           or ``<root>/raw``.
         - With another *location* (a surface): that location's root, whatever the
           namespace, because a surface holds its names at its top.
-        - A detached transitional store: its directory, or ``<directory>/<namespace>``
-          when it carries the whole knowledge-root layout.
 
         A location kept in memory (athenaeum#3517) has no folder on disk: its path is the
         token directory views classify to it, and nothing exists there.
@@ -2314,9 +2288,6 @@ class StorageFacade:
             if location is not None:
                 raise ValueError("a location names a namespace's folder: pass namespace too")
             return root
-        if self._detached is not None:
-            only = self._locations[DEFAULT_ADAPTER_NAME]
-            return root / namespace if only.layout is KNOWLEDGE_ROOT_LAYOUT else root
         if location is None or location == DEFAULT_ADAPTER_NAME:
             return root / namespace
         try:

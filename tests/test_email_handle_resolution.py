@@ -38,7 +38,7 @@ from athenaeum.corrections import (
     resolve_target_for_apply,
 )
 from athenaeum.registry import SOURCE_HANDLE_KEYS
-from tests.store_support import wiki_index
+from tests.store_support import unopened_store, wiki_index
 
 EXCLUDED_CONFIG: dict[str, object] = {"storage": {"mapping": {"pii": "excluded"}}}
 
@@ -56,7 +56,7 @@ def _write_page(
 
 
 def _write_record(knowledge: Path, filename: str, *, uid: str, emails: list[str]) -> Path:
-    root = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+    root = pii.contacts_surface_root(unopened_store(knowledge), EXCLUDED_CONFIG)
     root.mkdir(parents=True, exist_ok=True)
     listed = "".join(f"  - {address}\n" for address in emails)
     path = root / filename
@@ -187,7 +187,7 @@ class TestMatched:
     ) -> None:
         """A batch of corrections pays the surface scan once (athenaeum#883)."""
         index = pii.ExcludedRecordIndex(
-            pii.contacts_surface_root(corpus, EXCLUDED_CONFIG)
+            pii.contacts_surface_root(unopened_store(corpus), EXCLUDED_CONFIG)
         )
 
         path = _resolve(
@@ -202,7 +202,9 @@ class TestMatched:
     def test_resolution_matches_with_and_without_an_index(
         self, corpus: Path, content_reader
     ) -> None:
-        index = pii.ExcludedRecordIndex(pii.contacts_surface_root(corpus, EXCLUDED_CONFIG))
+        index = pii.ExcludedRecordIndex(
+            pii.contacts_surface_root(unopened_store(corpus), EXCLUDED_CONFIG)
+        )
         target = {"type": "person", "handle": {"email": "alex@example.org"}}
 
         assert _resolve(corpus, target, content_reader=content_reader) == _resolve(
@@ -373,7 +375,7 @@ class TestOrphanUid:
     def test_a_record_with_no_uid_is_its_own_reason(self, tmp_path: Path, content_reader) -> None:
         knowledge = tmp_path / "knowledge"
         (knowledge / "wiki").mkdir(parents=True)
-        root = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+        root = pii.contacts_surface_root(unopened_store(knowledge), EXCLUDED_CONFIG)
         root.mkdir(parents=True, exist_ok=True)
         (root / "no-uid.md").write_text(
             "---\npii: true\nemails:\n  - nouid@example.org\n---\n\nData.\n",
@@ -444,7 +446,7 @@ class TestNoEmailWrittenToWikiFrontmatter:
     def test_resolution_writes_nothing_to_the_contacts_surface(
         self, corpus: Path, content_reader
     ) -> None:
-        root = pii.contacts_surface_root(corpus, EXCLUDED_CONFIG)
+        root = pii.contacts_surface_root(unopened_store(corpus), EXCLUDED_CONFIG)
         before = {p: p.read_text(encoding="utf-8") for p in root.rglob("*.md")}
 
         _resolve(

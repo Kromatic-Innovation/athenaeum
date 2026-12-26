@@ -105,14 +105,13 @@ def cmd_surface_divergence(args: argparse.Namespace) -> int:
     if refused_wiki is not None:
         return refused_wiki
     config = load_config(knowledge_root)
-    contacts_root = args.contacts_root or records_root_for_read(
-        knowledge_root, config, surface_class=PII_ENTITY_CLASS
-    )
-
     # athenaeum#3919: the wiki is read through the root's store. An explicit --wiki-root
     # (inside the root, but not necessarily <root>/wiki) names one of that store's
     # locations: its wiki/ folder or a surface root. Any other folder is refused.
     store = facade_for(knowledge_root, config)
+    contacts_root = args.contacts_root or records_root_for_read(
+        store, config, surface_class=PII_ENTITY_CLASS
+    )
     location: str | None = None
     if args.wiki_root is not None:
         location = wiki_root_location("surface-divergence", store, args.wiki_root)

@@ -48,7 +48,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from athenaeum.search import get_backend, meets_relevance_floor  # noqa: E402
-from athenaeum.storage import resolve_store_arg  # noqa: E402
+from athenaeum.storage import facade_for  # noqa: E402
 from tests.evals.corpus import Probe, build_corpus  # noqa: E402
 from tests.evals.metrics import grade_abstention, mrr  # noqa: E402
 
@@ -275,11 +275,11 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(tempfile.mkdtemp(prefix="athenaeum-1492-sweep-"))
     wiki_root = corpus.materialize(root)
     cache_dir = root / "cache"
-    wiki = resolve_store_arg(wiki_root, "wiki_root")
-    get_backend("fts5").build_index(wiki.store, cache_dir, location=wiki.location)
+    store = facade_for(wiki_root.parent)
+    get_backend("fts5").build_index(store, cache_dir)
     # vector (athenaeum#1571): needs its own chromadb collection built once,
     # same as FTS5's own index above. keyword is scan-on-query (no index).
-    get_backend("vector").build_index(wiki.store, cache_dir, location=wiki.location)
+    get_backend("vector").build_index(store, cache_dir)
 
     probes = corpus.probes
     class_order = sorted({p.probe_class for p in probes if p.probe_class != "abstention"})

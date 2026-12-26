@@ -44,6 +44,7 @@ from athenaeum.decay_sweep import (
 )
 from athenaeum.request_context import Caller, acting_as
 from athenaeum.storage import facade_for, find_undo, restore_undo
+from tests.store_support import unopened_store
 
 
 def _root_store(root: Path) -> Any:
@@ -342,7 +343,7 @@ class TestContactRecordSettle:
             "storage:\n  mapping:\n    pii: excluded\n", encoding="utf-8"
         )
         _git_init(knowledge_root)
-        contacts_root = pii.contacts_surface_root(knowledge_root, self._config())
+        contacts_root = pii.contacts_surface_root(unopened_store(knowledge_root), self._config())
         contacts_root.mkdir(parents=True, exist_ok=True)
         record = contacts_root / "aaaa1111.md"
         record.write_text(

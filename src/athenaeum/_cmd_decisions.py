@@ -249,9 +249,7 @@ def _cmd_scan_retractions(args: argparse.Namespace) -> int:
     config = load_config(knowledge_root)
     # athenaeum#3854: the ledger append runs under the store
     store = facade_for(knowledge_root, config)
-    contacts_root = records_root_for_read(
-        knowledge_root, config, surface_class=PII_ENTITY_CLASS
-    )
+    contacts_root = records_root_for_read(store, config, surface_class=PII_ENTITY_CLASS)
     newly = scan_retraction_cascade(store, contacts_root)
     if args.json:
         sys.stdout.write(json.dumps({"flagged": len(newly), "items": newly}) + "\n")

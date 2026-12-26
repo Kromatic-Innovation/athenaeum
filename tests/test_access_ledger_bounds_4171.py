@@ -40,6 +40,7 @@ from athenaeum.request_context import RequestContext, acting_as, internal_listin
 from athenaeum.storage import DEFAULT_ADAPTER_NAME, facade_for, ledger_bounds, local
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.facade import open_store
+from tests.store_support import unopened_store
 
 MAIN = DEFAULT_ADAPTER_NAME
 OFF = {"embedded": False, "recallable": False, "merge_eligible": False}
@@ -1078,7 +1079,7 @@ def test_reads_made_by_an_mcp_tool_call_are_rows(tmp_path: Path, cache: Path) ->
     (knowledge / "wiki" / "alex.md").write_text(
         "---\nuid: alex\nname: Alex Widget\ntype: person\n---\n\nNotes.\n"
     )
-    records = pii.contacts_surface_root(knowledge, config)
+    records = pii.contacts_surface_root(unopened_store(knowledge), config)
     records.mkdir(parents=True)
     (records / "alex-contact.md").write_text(
         "---\nuid: alex\npii: true\nemails:\n  - alex@example.org\n---\n\nData.\n"

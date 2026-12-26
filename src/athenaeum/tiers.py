@@ -8290,8 +8290,7 @@ def _perform_oversize_log_demote(
 
     Returns the destination :class:`~pathlib.Path` on success. Returns
     ``None`` -- *existing_path* left completely untouched -- when
-    ``librarian.preserved_log_dir`` is not configured, when *store* is over a
-    bare wiki folder rather than a knowledge root (athenaeum#3919), or when the move
+    ``librarian.preserved_log_dir`` is not configured, or when the move
     itself could not be made (mirrors :func:`~athenaeum.rules.preserve_raw_file`'s
     own ``None`` contract exactly); the caller falls back to the
     ``review`` disposition in either case.
@@ -8311,18 +8310,6 @@ def _perform_oversize_log_demote(
     pages) still demotes, just without a record -- there is no name to guard.
     """
     from athenaeum.rules import preserve_raw_file
-
-    # athenaeum#3919: the move and the contact-record settle run against *store* as
-    # the knowledge root. A store over a bare wiki folder (its wiki is its own root)
-    # is not one, so the page is left where it is and the caller falls back to review.
-    if store.directory("wiki") == store.directory():
-        log.warning(
-            "oversize-page-gate: log_demote requested for %s but the store is over "
-            "a bare wiki folder, not a knowledge root (open the knowledge root's "
-            "store with storage.facade_for) -- falling back to review, page untouched",
-            existing_path.name,
-        )
-        return None
 
     preserved_dir = resolve_preserved_log_dir(config)
     if preserved_dir is None:

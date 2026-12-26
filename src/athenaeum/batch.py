@@ -1897,8 +1897,8 @@ def process_batch_run(
     *store* and *location* name. The address gate's identity records, the attribution
     context and a new page's destination are read through it, as the synchronous
     transport reads them through the store it opens over that folder. It is needed only
-    when the wiki is not the default wiki of a store rooted at its parent (a surface, or
-    a store over the bare wiki folder); then a call without it raises
+    when the wiki is not the default wiki of a store rooted at its parent (a surface
+    elsewhere); then a call without it raises
     :class:`TypeError`. The librarian run passes it.
 
     Issue athenaeum#4159: *deadline* is also checked between files once results

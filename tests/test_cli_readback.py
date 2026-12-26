@@ -22,7 +22,7 @@ from athenaeum import pii
 from athenaeum._cmd_query import cmd_recall
 from athenaeum.search import get_backend
 from athenaeum.storage import load_config, resolve_indexed_surfaces
-from tests.store_support import scratch_store
+from tests.store_support import scratch_store, unopened_store
 
 # The default output for the fixture query below, captured from the code as it
 # stood before ``--json`` existed. Tabs are literal.
@@ -51,7 +51,7 @@ _STORAGE_CONFIG: dict[str, object] = {
 
 
 def _write_contact(k: Path, filename: str, uid: str, email: str) -> None:
-    root = pii.contacts_surface_root(k, _STORAGE_CONFIG)
+    root = pii.contacts_surface_root(unopened_store(k), _STORAGE_CONFIG)
     root.mkdir(parents=True, exist_ok=True)
     (root / filename).write_text(
         f"---\nuid: {uid}\npii: true\nemails:\n  - {email}\n---\n\nArchival data.\n",

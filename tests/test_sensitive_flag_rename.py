@@ -29,7 +29,7 @@ from athenaeum.config import (
 from athenaeum.remote_policy import RemotePolicyError
 from athenaeum.storage import facade_for
 from athenaeum.storage.value_routing import _route_values
-from tests.store_support import root_store
+from tests.store_support import root_store, unopened_store
 
 EXCLUDED_CONFIG: dict[str, object] = {
     "storage": {
@@ -66,7 +66,7 @@ def corpus(tmp_path: Path) -> Path:
         "Alex Widget works on widget calibration.\n",
         encoding="utf-8",
     )
-    root = pii.contacts_surface_root(knowledge, EXCLUDED_CONFIG)
+    root = pii.contacts_surface_root(unopened_store(knowledge), EXCLUDED_CONFIG)
     root.mkdir(parents=True, exist_ok=True)
     (root / "alex-contact.md").write_text(
         f"---\nuid: alex\npii: true\nemails:\n  - {EMAIL}\n---\n\nArchival data.\n",

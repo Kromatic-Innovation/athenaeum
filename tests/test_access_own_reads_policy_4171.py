@@ -29,6 +29,7 @@ from athenaeum.request_context import (
 from athenaeum.storage import DEFAULT_ADAPTER_NAME, facade_for, ledger_bounds, local
 from athenaeum.storage.authz import AccessDenied
 from athenaeum.storage.facade import open_store
+from tests.store_support import unopened_store
 from tests.test_access_serve_policy import _recipe
 from tests.test_mcp_oauth_resource_server import (
     ALLOWED_SUBJECT,
@@ -375,7 +376,7 @@ def _served(tmp_path: Path, issuer: _FakeIssuer) -> Any:
     (knowledge / "wiki" / "alex.md").write_text(
         "---\nuid: alex\nname: Alex Widget\ntype: person\n---\n\nNotes.\n", encoding="utf-8"
     )
-    records = pii.contacts_surface_root(knowledge, config)
+    records = pii.contacts_surface_root(unopened_store(knowledge), config)
     records.mkdir(parents=True, exist_ok=True)
     (records / "alex-contact.md").write_text(
         "---\nuid: alex\npii: true\nemails:\n  - alex@example.org\n---\n\nData.\n",

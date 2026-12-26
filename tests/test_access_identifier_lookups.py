@@ -18,6 +18,7 @@ import pytest
 from athenaeum import access, identity_resolution, pii
 from athenaeum.config import resolve_cache_dir as _cache_dir
 from athenaeum.request_context import AccessDenied, acting_as
+from tests.store_support import unopened_store
 from tests.test_access_scan_rows import (
     EXCLUDED,
     FEW,
@@ -45,7 +46,9 @@ KNOWN, SECOND, UNKNOWN = "p1@example.org", "second.one@example.org", "nobody@exa
 def _knowledge(tmp_path: Path) -> Path:
     """Three people; the second has two addresses, one known only to the record."""
     knowledge = _people(tmp_path, FEW)
-    record = pii.contacts_surface_root(knowledge, _person_config()) / "p001-contact.md"
+    record = (
+        pii.contacts_surface_root(unopened_store(knowledge), _person_config()) / "p001-contact.md"
+    )
     record.write_text(
         "---\nuid: p001\npii: true\nemails:\n  - p1@example.org\n"
         "  - Second.One@Example.org\n---\n",
@@ -64,7 +67,7 @@ def grant_contacts(monkeypatch: pytest.MonkeyPatch, knowledge: Path) -> None:
     )
     monkeypatch.setattr(rows, "_person_config", lambda: config)
     # A served process also asks the location's own declaration (athenaeum#3176).
-    declared = pii.contacts_surface_root(knowledge, _person_config()) / "_store"
+    declared = pii.contacts_surface_root(unopened_store(knowledge), _person_config()) / "_store"
     declared.mkdir()
     reader = {"iss": ISSUER, "sub": ALLOWED_SUBJECT}
     (declared / "access.yaml").write_text(
@@ -168,7 +171,9 @@ def test_an_entity_read_says_only_that_contact_details_are_withheld(
     sensitive: bool,
 ) -> None:
     knowledge = _knowledge(tmp_path)
-    (pii.contacts_surface_root(knowledge, _person_config()) / "p002-contact.md").unlink()
+    (
+        pii.contacts_surface_root(unopened_store(knowledge), _person_config()) / "p002-contact.md"
+    ).unlink()
     app = _server(tmp_path, knowledge, issuer)
 
     def facts(uid: str) -> dict[str, Any]:
@@ -196,7 +201,9 @@ def test_an_entity_read_says_only_that_contact_details_are_withheld(
 
 
 def _marked(knowledge: Path) -> None:
-    record = pii.contacts_surface_root(knowledge, _person_config()) / "p001-contact.md"
+    record = (
+        pii.contacts_surface_root(unopened_store(knowledge), _person_config()) / "p001-contact.md"
+    )
     record.write_text(
         "---\nuid: p001\npii: true\nemails:\n  - p1@example.org\n"
         'do_not_email: "asked at p1@example.org"\n---\n',
@@ -253,7 +260,9 @@ def test_the_copy_of_a_mark_is_a_page_change_made_once(tmp_path: Path) -> None:
     knowledge = _knowledge(tmp_path)
     _marked(knowledge)
     pages = sorted((knowledge / "wiki").glob("p*.md"))
-    record = pii.contacts_surface_root(knowledge, _person_config()) / "p001-contact.md"
+    record = (
+        pii.contacts_surface_root(unopened_store(knowledge), _person_config()) / "p001-contact.md"
+    )
     kept = record.read_bytes()
 
     _copy_marks(tmp_path, knowledge)
@@ -379,7 +388,9 @@ def test_a_read_without_the_right_costs_the_same_with_and_without_a_record(
         config["access"]["roles"]["remote"] = rights
         monkeypatch.setattr(rows, "_person_config", lambda: config)
     knowledge = _knowledge(tmp_path)
-    (pii.contacts_surface_root(knowledge, _person_config()) / "p002-contact.md").unlink()
+    (
+        pii.contacts_surface_root(unopened_store(knowledge), _person_config()) / "p002-contact.md"
+    ).unlink()
     _marked(knowledge)
     app = _server(tmp_path, knowledge, issuer)
     args = {"entity_class": "person"}
@@ -401,7 +412,7 @@ def test_a_read_without_the_right_costs_the_same_with_and_without_a_record(
 
 
 def _records(knowledge: Path) -> Path:
-    return pii.contacts_surface_root(knowledge, _person_config())
+    return pii.contacts_surface_root(unopened_store(knowledge), _person_config())
 
 
 def _mark_record(knowledge: Path, uid: str, extra: str = "") -> None:

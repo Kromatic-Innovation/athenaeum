@@ -506,7 +506,7 @@ class TestRunPreconditions:
         ctx = _make_ctx(
             tmp_path,
             knowledge_root=knowledge_root,
-            wiki_root=knowledge_root / "nonexistent-wiki",
+            wiki_root=knowledge_root / "wiki",  # never made
             dry_run=False,
             cluster_only=True,
         )
@@ -2019,11 +2019,9 @@ class TestRootRouting:
         assert _load_quarantine_candidates(store, location="excluded") == ledger
         assert _load_quarantine_candidates(store) == {}
 
-    def test_the_knowledge_stores_default_wiki_and_raw_pass_the_store(
-        self, tmp_path: Path, store
-    ) -> None:
+    def test_the_knowledge_stores_default_wiki_is_the_store(self, tmp_path: Path, store) -> None:
         from athenaeum import storage
-        from athenaeum.librarian import _knowledge_arg, _wiki_arg
+        from athenaeum.librarian import _default_wiki_store
 
         default = storage.DEFAULT_ADAPTER_NAME
         ctx = _roots_ctx(
@@ -2032,14 +2030,11 @@ class TestRootRouting:
             storage.Resolved(store, default),
             storage.Resolved(store, default),
         )
-        assert _knowledge_arg(ctx) is store
-        assert _wiki_arg(ctx) is store
+        assert _default_wiki_store(ctx) is store
 
-    def test_a_surface_wiki_or_raw_falls_back_to_the_directory(
-        self, tmp_path: Path, store
-    ) -> None:
+    def test_a_surface_wiki_is_not_the_default_one(self, tmp_path: Path, store) -> None:
         from athenaeum import storage
-        from athenaeum.librarian import _wiki_arg
+        from athenaeum.librarian import _default_wiki_store
 
         ctx = _roots_ctx(
             tmp_path,
@@ -2047,13 +2042,11 @@ class TestRootRouting:
             storage.Resolved(store, "a-surface"),
             storage.Resolved(store, "a-surface"),
         )
-        assert _wiki_arg(ctx) == tmp_path / "surface-wiki"
+        assert _default_wiki_store(ctx) is None
 
-    def test_a_wiki_or_raw_of_another_store_falls_back_to_the_directory(
-        self, tmp_path: Path, store
-    ) -> None:
+    def test_a_wiki_of_another_store_is_not_the_default_one(self, tmp_path: Path, store) -> None:
         from athenaeum import storage
-        from athenaeum.librarian import _wiki_arg
+        from athenaeum.librarian import _default_wiki_store
 
         other = _other_store(tmp_path / "elsewhere")
         default = storage.DEFAULT_ADAPTER_NAME
@@ -2063,20 +2056,7 @@ class TestRootRouting:
             storage.Resolved(other, default),
             storage.Resolved(other, default),
         )
-        assert _wiki_arg(ctx) == tmp_path / "surface-wiki"
-
-    def test_a_context_without_resolved_roots_passes_the_directories(
-        self, tmp_path: Path
-    ) -> None:
-        from types import SimpleNamespace
-
-        from athenaeum.librarian import _knowledge_arg, _wiki_arg
-
-        ctx = SimpleNamespace(
-            knowledge_root=tmp_path, wiki_root=tmp_path / "wiki", raw_root=tmp_path / "raw"
-        )
-        assert _knowledge_arg(ctx) == tmp_path
-        assert _wiki_arg(ctx) == tmp_path / "wiki"
+        assert _default_wiki_store(ctx) is None
 
 
 # ---------------------------------------------------------------------------

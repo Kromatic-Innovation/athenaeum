@@ -114,7 +114,7 @@ from athenaeum.pii import (
 )
 from athenaeum.pii_verdicts import load_not_pii_allowlist
 from athenaeum.recompare import identify_pii_hazards
-from athenaeum.storage import resolve_store_arg
+from athenaeum.storage import facade_for
 from athenaeum.verdicts import VERDICT_VALUES, VerdictEntry, iter_live_entries, page_id_for_path
 
 #: Jev input-token price (output is free). Operator disposition, 2026-10-10.
@@ -230,9 +230,9 @@ class SelectionStats:
 
 
 def _wiki_store(wiki_root: Path) -> Any:
-    """The store whose wiki is the folder *wiki_root* (a detached one over it), as the
-    ledger readers take it (athenaeum#3919)."""
-    return resolve_store_arg(wiki_root, "wiki_root").store
+    """The store of the knowledge root whose ``wiki/`` is *wiki_root*, as the ledger
+    readers take it (athenaeum#3919)."""
+    return facade_for(wiki_root.parent)
 
 
 def build_allowlist(wiki_root: Path) -> list[PiiAllowlistEntry]:

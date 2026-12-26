@@ -324,22 +324,3 @@ def test_listing_at_a_surface_outside_the_root_joins_the_stores_its_store_names(
             assert [i["summary"] for i in items if i["type"] == "store-decision"] == [
                 "alpha q"
             ], location
-
-
-def test_a_store_over_a_bare_wiki_folder_lists_no_other_stores(tmp_path: Path) -> None:
-    """athenaeum#3919: a store made over a wiki folder alone (no store open on its
-    parent) has no knowledge root whose configuration names other stores, so it adds no
-    store-decision items. It used to read the configuration of the folder's parent."""
-    root = tmp_path / "knowledge"
-    _build_root(root)
-    with sd.open_store_scope(root):
-        file_decision(
-            storage.facade_for(root),
-            store_id=ALPHA,
-            question="alpha q",
-            created_at="2026-01-01T00:00:00Z",
-        )
-    bare = storage.resolve_store_arg(root / "wiki", "wiki_root").store
-    assert bare.directory("wiki") == bare.directory()
-    items = list_pending_decisions(bare)
-    assert [i for i in items if i["type"] == "store-decision"] == []

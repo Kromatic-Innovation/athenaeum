@@ -1,22 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """A real files-backed store over any directory a test names (athenaeum#4116).
 
-The store-reference rename (athenaeum#3919) ends with ``as_store(<path>)`` refusing a
-path and the detached store deleted (athenaeum#4109). A test that builds a store from a
-scratch folder with ``as_store(path)`` or ``resolve_store_arg(path, kind).store`` moves
-to a store opened here instead.
+``storage.as_store`` refuses a path (athenaeum#3919): a test that needs a store over a
+scratch folder opens one here, or builds one nobody else can find with
+:func:`unopened_store`.
 
 The store is opened the way the ``store`` fixture in ``tests/conftest.py`` opens one
 (athenaeum#3898): ``storage.open_facade({"storage": {"history": "none"}}, root,
 create=True)`` inside ``acting_as(RequestContext.system("cli"))``. The caller is ``cli``
 because ``system("test")`` is not a known system caller and is denied every write.
 
-Unlike a detached store, an opened store is registered: a lookup of its root by path
-(``resolve_store_arg(root, "knowledge_root")``, ``facade_for(root)``) finds it until it
-is closed with ``storage.close_facade``. :class:`StoreOpener` (the ``open_test_store``
+An opened store is registered: a lookup of its root by path (``facade_for(root)``) finds
+it until it is closed with ``storage.close_facade``. :class:`StoreOpener` (the ``open_test_store``
 fixture) closes every store it opened at teardown.
 
-What opening a store changes, for a test moving off a detached one:
+What opening a store changes, against :func:`unopened_store`:
 
 * ``create=True`` makes the store's surface directories, ``<root>/excluded/`` with the
   default config. It writes no marker file, and ``wiki/`` and ``raw/`` are made only by
@@ -40,9 +38,10 @@ from typing import Any
 
 from athenaeum import storage
 from athenaeum.request_context import RequestContext
-from athenaeum.storage.facade import StorageFacade
+from athenaeum.storage.backends.files import KNOWLEDGE_ROOT_LAYOUT
+from athenaeum.storage.facade import Resolved, StorageFacade
 from athenaeum.storage.routing import DEFAULT_ADAPTER_NAME
-from athenaeum.storage.transition import Resolved
+from tests.reader_support import facade_over
 
 #: The directory names that stand for a store's default location, by the old parameter.
 _LOCATION_DIRECTORIES = ("wiki", "raw")
@@ -66,6 +65,19 @@ def scratch_store(root: Path) -> Iterator[StorageFacade]:
         yield facade
     finally:
         storage.close_facade(facade)
+
+
+def unopened_store(root: Path) -> StorageFacade:
+    """A usable store over *root* that owns nothing: no lookup of a path finds it.
+
+    For a test that pins which code opens the first live store on a root: the store it
+    hands in must not be the one that binds the writes under test. It is built
+    directly over the root's own layout, with no surfaces, and closed at once
+    (``storage.close_facade`` leaves the object usable by whoever holds it).
+    """
+    facade = facade_over(root, KNOWLEDGE_ROOT_LAYOUT)
+    storage.close_facade(facade)
+    return facade
 
 
 def queue_store(queue: Path) -> StorageFacade:
@@ -115,9 +127,8 @@ class StoreOpener:
     def for_directory(self, directory: Path) -> Resolved:
         """The store over *directory*'s parent and its default location.
 
-        What ``resolve_store_arg(root / "wiki", "wiki_root")`` (or ``raw_root``) gave
-        as a detached store, as a real one: a store over ``root`` whose default location
-        keeps its wiki in ``root / "wiki"`` and its raw files in ``root / "raw"``.
+        A store over ``root``, whose default location keeps its wiki in ``root / "wiki"``
+        and its raw files in ``root / "raw"``.
         """
         return Resolved(self(location_root(directory)), DEFAULT_ADAPTER_NAME)
 
@@ -224,18 +235,19 @@ def run_roots(ctx: Any, *, store: storage.StorageFacade | None = None) -> Any:
     athenaeum#3919: the librarian's ``_wiki_res``, ``_raw_res`` and ``_knowledge_store``
     no longer turn a context's folders into stores; they read ``knowledge_res``,
     ``wiki_res`` and ``raw_res``, which ``run()`` always sets. A test that builds a
-    ``RunContext`` (or a stand-in with its root attributes) resolves each folder it has
-    here, the way those helpers did, and gets *ctx* back. A field already set is kept.
+    ``RunContext`` (or a stand-in with its root attributes) gets, for each folder it has,
+    the store the test already holds open over that root, else an :func:`unopened_store`
+    over it. Returns *ctx*. A field already set is kept.
 
     Given *store*, the fields name that store and its default locations, as ``run()``
     sets them from the store its caller hands it; a test that pins which code opens the
     first store passes one built before its recording starts. Resolution is eager, so a
     test that reassigns a root afterwards calls this again with the field cleared.
     """
-    for field, root, kind, location in (
-        ("knowledge_res", "knowledge_root", "knowledge_root", None),
-        ("wiki_res", "wiki_root", "wiki_root", storage.DEFAULT_ADAPTER_NAME),
-        ("raw_res", "raw_root", "raw_root", storage.DEFAULT_ADAPTER_NAME),
+    for field, root, location in (
+        ("knowledge_res", "knowledge_root", None),
+        ("wiki_res", "wiki_root", storage.DEFAULT_ADAPTER_NAME),
+        ("raw_res", "raw_root", storage.DEFAULT_ADAPTER_NAME),
     ):
         if getattr(ctx, field, None) is not None:
             continue
@@ -244,5 +256,7 @@ def run_roots(ctx: Any, *, store: storage.StorageFacade | None = None) -> Any:
             continue
         folder = getattr(ctx, root, None)
         if folder is not None:
-            setattr(ctx, field, storage.resolve_store_arg(folder, kind))
+            base = Path(folder) if location is None else location_root(Path(folder))
+            found = _live_store_over(base) or unopened_store(base)
+            setattr(ctx, field, storage.Resolved(found, location))
     return ctx

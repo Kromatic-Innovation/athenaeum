@@ -29,9 +29,9 @@ from athenaeum.librarian import (
     _write_stuck_ledger,
     rebuild_index,
 )
-from athenaeum.storage import as_store, wiki_dir
 from athenaeum.storage import facade as facade_mod
-from tests.store_support import scratch_store
+from athenaeum.storage import wiki_dir
+from tests.store_support import scratch_store, unopened_store
 from tests.test_audit_queue import _FakeBatchClient
 from tests.test_librarian_audit_nightly_drain_phase import _make_ctx as _drain_ctx
 from tests.test_librarian_audit_nightly_drain_phase import _page
@@ -278,7 +278,9 @@ def test_run_retire_hands_the_scopes_live_store(
 
     monkeypatch.setattr("athenaeum.retire.run_retire_pass", _record)
     _settle(kr)
-    report = _run_retire([entry], as_store(kr), config=_config(), dry_run=False, projects_root=None)
+    report = _run_retire(
+        [entry], unopened_store(kr), config=_config(), dry_run=False, projects_root=None
+    )
     assert report is not None and report.committed is True
     assert not member.exists()
     assert len(seen) == 1 and isinstance(seen[0], StorageFacade)

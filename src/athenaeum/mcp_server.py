@@ -2180,11 +2180,10 @@ def _excluded_block_for_hit(
     if not surface_read_permitted(vault_read_allowed, surface_class, config):
         return ""
 
-    knowledge_root = store.directory("wiki", location=location).parent
     index = indexes.get(surface_class)
     if index is None:
         index = pii.ExcludedRecordIndex(
-            storage.records_root_for_read(knowledge_root, config, surface_class=surface_class)
+            storage.records_root_for_read(store, config, surface_class=surface_class)
         )
         indexes[surface_class] = index
 
@@ -6728,7 +6727,7 @@ def create_server(
         knowledge_root = _knowledge_root
         config = load_config(knowledge_root)
         contacts_root = storage.records_root_for_read(
-            knowledge_root, config, surface_class=PII_ENTITY_CLASS
+            _server_store, config, surface_class=PII_ENTITY_CLASS
         )
         newly = _scan(_wiki_store_arg, contacts_root, location=_wiki_location)
         return {"flagged": len(newly), "items": newly}

@@ -142,7 +142,7 @@ def cmd_pii_restore(args: argparse.Namespace) -> int:
     contacts_root = (
         local.probe(args.contacts_root.expanduser()).resolved
         if args.contacts_root
-        else records_root_for_read(knowledge_root, config, surface_class=PII_ENTITY_CLASS)
+        else records_root_for_read(store, config, surface_class=PII_ENTITY_CLASS)
     )
 
     # Planning is read-only: it reads through the knowledge root's store.

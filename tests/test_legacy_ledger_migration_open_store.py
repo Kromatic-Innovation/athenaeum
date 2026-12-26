@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from athenaeum import batch_state, spend, storage
+from tests.store_support import unopened_store
 from tests.unbound_writes import record_unbound_writes
 
 RECORDS = (
@@ -25,13 +26,13 @@ RECORDS = (
 
 def _reservation_over_wiki(wiki_root: Path, *, cache_dir: Path) -> Path:
     """The reservation resolver takes a store: the one whose wiki is *wiki_root*."""
-    store = storage.as_store(wiki_root.parent)
+    store = unopened_store(wiki_root.parent)
     return spend.reservation_ledger_path(store, cache_dir=cache_dir)
 
 
 def _reconcile_over_wiki(wiki_root: Path, *, cache_dir: Path) -> Path:
     """The reconcile resolver takes a store: the one whose wiki is *wiki_root*."""
-    store = storage.as_store(wiki_root.parent)
+    store = unopened_store(wiki_root.parent)
     return batch_state.reconcile_ledger_path(store, cache_dir=cache_dir)
 
 

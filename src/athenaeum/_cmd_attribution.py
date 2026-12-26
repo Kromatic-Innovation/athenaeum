@@ -186,14 +186,16 @@ def _resolve_roots(
     is not the one this machine's config resolves to.
     """
     from athenaeum.pii import PII_ENTITY_CLASS
-    from athenaeum.storage import load_config, record_destination
+    from athenaeum.storage import facade_for, load_config, record_destination
 
     knowledge_root = _resolve_knowledge_root(args)
     config = load_config(knowledge_root)
     contacts_place: "Destination | Path" = (
         _local_storage.probe(args.contacts_root.expanduser()).resolved
         if getattr(args, "contacts_root", None)
-        else record_destination(knowledge_root, config, page_type=PII_ENTITY_CLASS)
+        else record_destination(
+            facade_for(knowledge_root, config), config, page_type=PII_ENTITY_CLASS
+        )
     )
     return knowledge_root, config, contacts_place
 

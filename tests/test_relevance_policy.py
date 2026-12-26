@@ -9,7 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from athenaeum import storage
 from athenaeum.cli import main
 from athenaeum.librarian import _render_run_summary
 from athenaeum.relevance_policy import (
@@ -20,6 +19,7 @@ from athenaeum.relevance_policy import (
     policy_hash_token,
     render_policy,
 )
+from tests.store_support import wiki_store
 
 TAGS = (
     "| Tag | Usage |\n|---|---|\n| active | x |\n| personal | x |\n"
@@ -428,10 +428,10 @@ def test_wiki_nested_under_an_open_store_reads_as_with_no_store_open(store, tmp_
     (wiki / "_schema" / "relevance-policy.md").write_text(
         "| Verdict | Type | Tag | Subject |\n|---|---|---|---|\n| never | | personal | |\n"
     )
-    nested = storage.resolve_store_arg(wiki, "wiki_root").store
+    nested = wiki_store(wiki)
     assert load_relevance_policy(nested).present
     assert policy_hash_token(nested) is not None
-    sibling = storage.resolve_store_arg(tmp_path / "wiki", "wiki_root").store
+    sibling = wiki_store(tmp_path / "wiki")
     assert not load_relevance_policy(sibling).present
 
 

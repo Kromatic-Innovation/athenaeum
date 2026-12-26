@@ -21,16 +21,11 @@ from athenaeum import pending_merges as pm
 from athenaeum._cmd_merges import _resolve_page_by_uid, _resolve_wiki_page
 from athenaeum.cluster_comparator import run_cluster_comparator
 from athenaeum.models import AutoMemoryFile
-from athenaeum.storage import dir_view, resolve_store_arg
+from athenaeum.storage import dir_view
 from athenaeum.storage.runlock import RunLock
-from tests.store_support import queue_store
+from tests.store_support import queue_store, unopened_store
+from tests.store_support import wiki_store as _wiki_store
 from tests.test_cluster_comparator_no_batching import _fake_client
-
-
-def _wiki_store(wiki: Path) -> Any:
-    """The store whose wiki is the folder *wiki* (a detached one over it)."""
-
-    return resolve_store_arg(wiki, "wiki_root").store
 
 
 def _am(scope_dir: Path, filename: str, body: str, content_reader: Any) -> AutoMemoryFile:
@@ -353,10 +348,11 @@ def test_record_comparison_with_no_store_open(tmp_path: Path) -> None:
     from athenaeum.verdicts import lookup_pair, make_pair_key
 
     page_a, page_b = _scoped_pair()
+    unopened = unopened_store(tmp_path)
     with RunLock(tmp_path) as lock:
-        result = record_comparison(_wiki_store(tmp_path), page_a, page_b, client=None, lock=lock)
+        result = record_comparison(unopened, page_a, page_b, client=None, lock=lock)
     assert result["ok"] is True
-    assert lookup_pair(_wiki_store(tmp_path), make_pair_key(page_a.id, page_b.id)) is not None
+    assert lookup_pair(unopened, make_pair_key(page_a.id, page_b.id)) is not None
 
 
 def test_record_comparison_memoizes_in_a_surface_ledger(store: Any, tmp_path: Path) -> None:
