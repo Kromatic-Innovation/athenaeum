@@ -138,9 +138,9 @@ def _cache_name(wiki_dir: Path) -> str:
     return f"{digest}.json"
 
 
-def _stamp(path: Path) -> _Stamp | None:
+def _stamp(path: Path, found: local.PathProbe | None = None) -> _Stamp | None:
     """What identifies this state of the file at *path*; ``None`` when it cannot be examined."""
-    found = local.probe(path)
+    found = found if found is not None else local.probe(path)
     if not found.exists:
         return None
     assert found.mtime_ns is not None and found.ctime_ns is not None
@@ -274,22 +274,50 @@ def reusing_records(
     return read
 
 
+def persisted_records(
+    cache_dir: Path, reader: ContentReader
+) -> Callable[[PageLocator], list[tuple[Path, PageIndexRecord]]]:
+    """A ``read_records`` for :func:`athenaeum.storage.load_entity_index` over the cache.
+
+    For a run that must not answer from the cache what the store would refuse
+    (athenaeum#4190): one page of each folder, and every symlinked page, is read
+    again, so the store's access check is asked as a full scan asks it.
+    """
+
+    def read(locator: PageLocator) -> list[tuple[Path, PageIndexRecord]]:
+        wiki_root = locator.wiki_root
+        cached = _read_cache(cache_dir, wiki_root)
+        fresh, ordered, _reparsed = _records_reusing(
+            locator, cached or {}, reader, check_access=True
+        )
+        if fresh != cached:
+            _write_cache(cache_dir, wiki_root, fresh)
+        return ordered
+
+    return read
+
+
 def _records_reusing(
-    locator: PageLocator, old: PageMemo, reader: ContentReader
+    locator: PageLocator, old: PageMemo, reader: ContentReader, *, check_access: bool = False
 ) -> tuple[PageMemo, list[tuple[Path, PageIndexRecord]], int]:
     """Every page *locator* visits, reading only those whose stamp changed."""
     fresh: PageMemo = {}
     ordered: list[tuple[Path, PageIndexRecord]] = []
     reparsed = 0
     once: dict[Any, Any] = {}  # the pages to re-parse are one scan of the wiki
+    checked: set[Path] = set()  # folders one page was read from (*check_access*)
     for key, fpath in locator.iter_pages():
-        stamp = _stamp(fpath)
+        found = local.probe(fpath)
+        stamp = _stamp(fpath, found)
         if stamp is None:
             # Unstat-able (a broken symlink, a race with a delete): the full
             # scan's read would fail too and skip it. Not cached, so it is
             # retried next load.
             continue
         prior = old.get(key)
+        if check_access and (fpath.parent not in checked or found.is_symlink):
+            checked.add(fpath.parent)
+            prior = None
         if prior is not None and prior[0] == stamp:
             record = prior[1]
         else:

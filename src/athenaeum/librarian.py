@@ -12363,6 +12363,7 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                 reader=ctx.content_reader(),
                 location=_index_wiki.location,
                 observe=lambda path, record: page_records.append((path, record)),
+                read_records=_cached_page_records(ctx),
             )
             log.info("Loaded %d wiki entries into index", len(index))
             # Page names are embedded once and kept across runs (athenaeum#4190).
@@ -12592,10 +12593,11 @@ def _run_entity_tier_phase(ctx: RunContext) -> None:
                     # note for the same address in one batch from resolving a stale
                     # `None` and minting a duplicate record (athenaeum#850) —
                     # `mark_bounced` registers each record it writes back onto it.
-                    excluded_index = ExcludedRecordIndex(
+                    excluded_index = _excluded_index(
+                        ctx,
                         _storage.record_destination(
                             ctx.wiki_root.parent, ctx.config, page_type=PII_ENTITY_CLASS
-                        ).root
+                        ).root,
                     )
                     # Issue athenaeum#968: the never-ingest class gate, entity tier.
                     # Loaded ONCE per run (mirrors excluded_index above) and
@@ -15893,6 +15895,38 @@ def _log_step_done(name: str, start: tuple[float, float]) -> tuple[float, float]
         time.process_time() - start[1],
     )
     return phase_clock()
+
+
+def _cached_page_records(ctx: "RunContext") -> Any:
+    """``read_records`` from the persisted entity index cache, or ``None`` for a full scan."""
+    if ctx.dry_run:
+        return None
+    from athenaeum.entity_index_cache import persisted_records
+
+    return persisted_records(_resolve_cache_dir(None), ctx.content_reader())
+
+
+def _excluded_index(ctx: "RunContext", contacts_root: Path) -> ExcludedRecordIndex:
+    """The run's contact index, from the persisted cache where that can be used.
+
+    athenaeum#4190: only records whose file changed are read again. A record that
+    is gone leaves with the listing, and addresses are kept as keyed hashes.
+    """
+    if ctx.dry_run:
+        return ExcludedRecordIndex(contacts_root)
+    from athenaeum import contact_index_cache
+    from athenaeum.erasure import key_source_from_config
+
+    cache_dir = _resolve_cache_dir(None)
+    step = phase_clock()
+    index, _stats = contact_index_cache.load_with_stats(
+        contacts_root,
+        cache_dir,
+        key_source=key_source_from_config(ctx.config, _knowledge_store(ctx), cache_dir=cache_dir),
+        check_access=True,
+    )
+    _log_slow_step("contact-index", step)
+    return index
 
 
 def _log_slow_step(name: str, start: tuple[float, float]) -> None:

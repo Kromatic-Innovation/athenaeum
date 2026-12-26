@@ -1743,3 +1743,22 @@ def test_finalize_names_each_of_its_steps(
 
     for name in ("anchor-and-push", "page-size-scan", "merge-revalidation", "backlog-advisory"):
         assert f"step finalize/{name} done: wall=" in caplog.text
+
+
+def test_a_run_keeps_and_uses_the_start_caches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: Clock
+) -> None:
+    root, _slow, raws = _cold_tick_setup(tmp_path, monkeypatch, clock, pages=3, files=2)
+    used: list[type] = []
+    real = librarian._excluded_index
+
+    def excluded(ctx: Any, contacts: Path) -> Any:
+        used.append(type(real(ctx, contacts)))
+        return real(ctx, contacts)
+
+    monkeypatch.setattr(librarian, "_excluded_index", excluded)
+
+    _compile(root, max_files=1)
+
+    assert list((tmp_path / "cache" / "entity-index").glob("*.json"))
+    assert [t.__name__ for t in used] == ["CachedExcludedRecordIndex"]

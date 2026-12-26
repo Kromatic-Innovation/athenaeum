@@ -165,9 +165,9 @@ def _cache_name(contacts_root: Path) -> str:
     return f"{digest}.json"
 
 
-def _stamp(path: Path) -> _Stamp | None:
+def _stamp(path: Path, found: local.PathProbe | None = None) -> _Stamp | None:
     """What identifies this state of the file at *path*; ``None`` when it cannot be examined."""
-    found = local.probe(path)
+    found = found if found is not None else local.probe(path)
     if not found.exists:
         return None
     assert found.mtime_ns is not None and found.ctime_ns is not None
@@ -468,6 +468,7 @@ def load_with_stats(
     *,
     key_source: ErasureKeySource | None = None,
     uid_only: bool = False,
+    check_access: bool = False,
 ) -> tuple[pii.ExcludedRecordIndex, LoadStats]:
     """Build an :class:`~athenaeum.pii.ExcludedRecordIndex` over *contacts_root*.
 
@@ -475,7 +476,8 @@ def load_with_stats(
     configured erasure key source (:func:`athenaeum.erasure.key_source_from_config`); with
     none the key is the local file in *cache_dir*. *uid_only* is for a read that looks up
     a uid: see :func:`_load_for_uids`. Its index answers no identifier unless a key was
-    loaded to refresh it.
+    loaded to refresh it. With *check_access* the first record and every symlinked
+    one are read again, so the store is asked as an uncached scan asks it.
     """
     contacts_root = Path(contacts_root)
     held: bytes | None = None
@@ -512,12 +514,15 @@ def load_with_stats(
     once: dict[Any, Any] = {}  # the records to re-parse are one scan of the surface
     for fpath in pii.iter_contact_records(contacts_root):
         rel = _record_key(contacts_root, fpath)
-        stamp = _stamp(fpath)
+        found = local.probe(fpath)
+        stamp = _stamp(fpath, found)
         if stamp is None:
             # Unstat-able (broken symlink, racing delete): the full scan's
             # read would fail too and skip it. Not cached, retried next load.
             continue
         prior = old.get(rel)
+        if check_access and (not fresh or found.is_symlink):
+            prior = None
         if prior is not None and prior[0] == stamp:
             record = prior[1]
         else:
@@ -532,7 +537,7 @@ def load_with_stats(
 
     removed = len(set(old) - set(fresh))
     wrote = False
-    if not cache_was_valid or reparsed or removed:
+    if not cache_was_valid or removed or fresh != old:
         wrote = _write_cache(cache_dir, contacts_root, fingerprint, fresh)
 
     uid_collisions = sum(1 for paths in by_uid.values() if len(paths) > 1)
