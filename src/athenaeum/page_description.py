@@ -312,10 +312,21 @@ class DescriptionReport:
         }
 
 
-def discover_wiki_pages(store: StorageFacade) -> list[Path]:
-    """Every ``.md`` page under the store's wiki, sorted, infra ledgers excluded."""
+def discover_wiki_pages(
+    store: StorageFacade, names: dict[Path, str] | None = None
+) -> list[Path]:
+    """Every ``.md`` page under the store's wiki, sorted, infra ledgers excluded.
+
+    With *names*, it is filled with each page's name below the wiki.
+    """
     wiki_path = store.directory("wiki")
-    return sorted(wiki_path / meta.key.name for meta in dir_view(wiki_path).pages.list(hidden=True))
+    found = {
+        wiki_path / meta.key.name: meta.key.name
+        for meta in dir_view(wiki_path).pages.list(hidden=True)
+    }
+    if names is not None:
+        names.update(found)
+    return sorted(found)
 
 
 def _read(path: Path) -> str | None:
@@ -921,9 +932,9 @@ def build_stale_description_report(
     in it, or that would now get another text, is not ``stale``. Writes nothing.
     """
     report = DescriptionReport()
-    wiki_path = store.directory("wiki")
-    for path in discover_wiki_pages(store):
-        page = path.relative_to(wiki_path).as_posix()
+    names: dict[Path, str] = {}
+    for path in discover_wiki_pages(store, names):
+        page = names[path]
         text = _read_exact(path)
         if text is None:
             continue

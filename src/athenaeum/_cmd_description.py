@@ -26,7 +26,7 @@ from athenaeum._cli_shared import (
 from athenaeum.config import DEFAULT_KNOWLEDGE_ROOT
 
 if TYPE_CHECKING:
-    from athenaeum.storage import RunLock
+    from athenaeum.storage import RunLock, StorageFacade
 
 
 @exit_when_compile_disabled("description")
@@ -55,7 +55,14 @@ def cmd_description(args: argparse.Namespace) -> int:
         print("error: --only is for --stale", file=sys.stderr)
         return 2
     if args.stale:
-        return _cmd_stale(args, knowledge_root, should_write)
+        from athenaeum.storage import load_config
+
+        return _cmd_stale(
+            args,
+            facade_for(knowledge_root, None),
+            load_config(knowledge_root) if should_write else None,
+            str(wiki_root),
+        )
 
     if not args.mechanical:
         from athenaeum.provider import build_llm_client
@@ -145,24 +152,39 @@ def cmd_description(args: argparse.Namespace) -> int:
             lock.release()
 
 
-def _cmd_stale(args: argparse.Namespace, knowledge_root: Path, should_write: bool) -> int:
-    """``description backfill --stale`` (athenaeum#4290). No model is asked."""
+def _cmd_stale(
+    args: argparse.Namespace,
+    store: "StorageFacade",
+    config: dict[str, Any] | None,
+    under: str,
+) -> int:
+    """``description backfill --stale`` (athenaeum#4290). No model is asked.
+
+    *config* is given when the pages are to be written, ``None`` for a dry run;
+    *under* is what the report says was scanned.
+    """
     from athenaeum.storage import AccessDenied
 
     try:
-        return _run_stale(args, knowledge_root, should_write)
+        return _run_stale(args, store, config, under)
     except AccessDenied as exc:
         print(f"error: not allowed for this caller: {exc}", file=sys.stderr)
         return 1
 
 
-def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: bool) -> int:
+def _run_stale(
+    args: argparse.Namespace,
+    store: "StorageFacade",
+    config: dict[str, Any] | None,
+    under: str,
+) -> int:
     from athenaeum.page_description import (
         apply_stale_descriptions,
         build_stale_description_report,
     )
-    from athenaeum.storage import BackendKeyError, facade_for, load_config, local, read_file
+    from athenaeum.storage import BackendKeyError, local, read_file
 
+    should_write = config is not None
     only: dict[str, str | None] | None = None
     if args.only is not None:
         path = args.only.expanduser()
@@ -191,13 +213,12 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
                 return 2
             only[name] = new or None
 
-    store = facade_for(knowledge_root, None)
     report = build_stale_description_report(
         store, include_retired=args.include_retired, limit=args.limit, only=only
     )
     lock: "RunLock | int | None" = None
     if should_write:
-        lock = _acquire_or_exit(store, args, load_config(knowledge_root))
+        lock = _acquire_or_exit(store, args, config)
         if isinstance(lock, int):
             return lock
 
@@ -247,7 +268,7 @@ def _run_stale(args: argparse.Namespace, knowledge_root: Path, should_write: boo
             payload["listed_not_written"] = [{"page": n, "why": w} for n, w in left.items()]
             sys.stdout.write(json.dumps(payload) + "\n")
             return status
-        print(f"scanned: {report.scanned} page(s) under {knowledge_root / 'wiki'}")
+        print(f"scanned: {report.scanned} page(s) under {under}")
         print(f"stale descriptions: {len(report.assignments)}")
         counts = report.counts_by_reason()
         for reason, count in counts.items():
