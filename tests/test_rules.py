@@ -42,6 +42,7 @@ from athenaeum.rules import (
     resolve_value_expr,
     run_shape_rule_phase,
 )
+from tests.store_support import run_roots
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -1464,6 +1465,7 @@ def _make_ctx(tmp_path: Path, config: dict | None = None):
         heartbeat=None,
         out_run_stats=None,
     )
+    run_roots(ctx)
     ctx.config = config
     ctx.usage = TokenUsage()
     ctx.run_deadline = None

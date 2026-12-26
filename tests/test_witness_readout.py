@@ -59,6 +59,7 @@ from athenaeum.witness_readout import (
     render_text,
 )
 from tests import witness_helpers
+from tests.store_support import run_roots
 
 MONTH = "2026-10"
 
@@ -698,7 +699,7 @@ class TestNightly:
         _ended_session_with_deficit(world["witness"], session="s-short", unwitnessed=4)
 
         monkeypatch.setenv("ATHENAEUM_WITNESS_ATTESTATION_ENABLED", "1")
-        ctx = _FakeCtx(world["wiki"])
+        ctx = run_roots(_FakeCtx(world["wiki"]))
         with caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
             _maybe_run_nightly_witness_readout(ctx)
 
@@ -720,7 +721,7 @@ class TestNightly:
         _receipt(world["store"], digest=_digest(1), witness_miss="flag-off")
         monkeypatch.setenv("ATHENAEUM_WITNESS_ATTESTATION_ENABLED", "1")
         with caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
-            _maybe_run_nightly_witness_readout(_FakeCtx(world["wiki"]))
+            _maybe_run_nightly_witness_readout(run_roots(_FakeCtx(world["wiki"])))
         assert _librarian_warnings(caplog) == []
 
     def test_gated_off_by_default_and_by_dry_run(
@@ -734,12 +735,12 @@ class TestNightly:
         _receipt(world["store"], digest=_digest(1), witness_miss="no-entry")
         monkeypatch.delenv("ATHENAEUM_WITNESS_ATTESTATION_ENABLED", raising=False)
         with caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
-            _maybe_run_nightly_witness_readout(_FakeCtx(world["wiki"]))
+            _maybe_run_nightly_witness_readout(run_roots(_FakeCtx(world["wiki"])))
         assert _librarian_records(caplog) == []
 
         monkeypatch.setenv("ATHENAEUM_WITNESS_ATTESTATION_ENABLED", "1")
         with caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
-            _maybe_run_nightly_witness_readout(_FakeCtx(world["wiki"], dry_run=True))
+            _maybe_run_nightly_witness_readout(run_roots(_FakeCtx(world["wiki"], dry_run=True)))
         assert _librarian_records(caplog) == []
 
     def test_a_failure_is_non_fatal(
@@ -757,7 +758,7 @@ class TestNightly:
         monkeypatch.setenv("ATHENAEUM_WITNESS_ATTESTATION_ENABLED", "1")
         monkeypatch.setattr(witness_readout, "build_readout", _boom)
         with caplog.at_level(logging.INFO, logger="athenaeum.librarian"):
-            librarian._maybe_run_nightly_witness_readout(_FakeCtx(world["wiki"]))
+            librarian._maybe_run_nightly_witness_readout(run_roots(_FakeCtx(world["wiki"])))
         assert any("witness readout failed (non-fatal)" in r.getMessage() for r in caplog.records)
 
     def test_the_nightly_calls_the_same_summary_the_cli_calls(self) -> None:

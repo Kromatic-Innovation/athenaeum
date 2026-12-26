@@ -218,7 +218,7 @@ def close_index_stores() -> None:
         storage.close_facade(_INDEX_STORES.pop())
 
 
-def run_roots(ctx: Any) -> Any:
+def run_roots(ctx: Any, *, store: storage.StorageFacade | None = None) -> Any:
     """Give a run context a test built itself what :func:`athenaeum.librarian.run` sets.
 
     athenaeum#3919: the librarian's ``_wiki_res``, ``_raw_res`` and ``_knowledge_store``
@@ -226,13 +226,23 @@ def run_roots(ctx: Any) -> Any:
     ``wiki_res`` and ``raw_res``, which ``run()`` always sets. A test that builds a
     ``RunContext`` (or a stand-in with its root attributes) resolves each folder it has
     here, the way those helpers did, and gets *ctx* back. A field already set is kept.
+
+    Given *store*, the fields name that store and its default locations, as ``run()``
+    sets them from the store its caller hands it; a test that pins which code opens the
+    first store passes one built before its recording starts. Resolution is eager, so a
+    test that reassigns a root afterwards calls this again with the field cleared.
     """
-    for field, root, kind in (
-        ("knowledge_res", "knowledge_root", "knowledge_root"),
-        ("wiki_res", "wiki_root", "wiki_root"),
-        ("raw_res", "raw_root", "raw_root"),
+    for field, root, kind, location in (
+        ("knowledge_res", "knowledge_root", "knowledge_root", None),
+        ("wiki_res", "wiki_root", "wiki_root", storage.DEFAULT_ADAPTER_NAME),
+        ("raw_res", "raw_root", "raw_root", storage.DEFAULT_ADAPTER_NAME),
     ):
+        if getattr(ctx, field, None) is not None:
+            continue
+        if store is not None:
+            setattr(ctx, field, storage.Resolved(store, location))
+            continue
         folder = getattr(ctx, root, None)
-        if getattr(ctx, field, None) is None and folder is not None:
+        if folder is not None:
             setattr(ctx, field, storage.resolve_store_arg(folder, kind))
     return ctx

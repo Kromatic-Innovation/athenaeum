@@ -21,6 +21,7 @@ from athenaeum.decision_notify import (
     maybe_notify,
     user_config_path,
 )
+from tests.store_support import run_roots
 
 NOW = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
 
@@ -406,7 +407,7 @@ def _finalize_ctx(tmp_path: Path, **overrides: Any) -> Any:
         config={},
     )
     defaults.update(overrides)
-    return RunContext(**defaults)
+    return run_roots(RunContext(**defaults))
 
 
 @pytest.mark.parametrize("dry_run,expected", [(False, 1), (True, 0)])

@@ -75,6 +75,7 @@ from athenaeum.transcript_receipts import (
     append_receipt,
     partition_path,
 )
+from tests.store_support import run_roots
 
 MONTH = "2026-10"
 PRIVATE_REF = "op://Agent Tools/Athenaeum Receipt Sealing Key/private key"
@@ -1071,7 +1072,7 @@ class TestLibrarianThreadsTheSelector:
             }
             run_profile: list[Any] = []
 
-        librarian_mod._write_transcript_receipts(_Ctx(), [])  # type: ignore[arg-type]
+        librarian_mod._write_transcript_receipts(run_roots(_Ctx()), [])  # type: ignore[arg-type]
 
         assert isinstance(seen.get("sealer"), SigningSealer)
 
@@ -1097,7 +1098,7 @@ class TestLibrarianThreadsTheSelector:
             config: dict[str, Any] = {"librarian": {"transcript_receipts_enabled": True}}
             run_profile: list[Any] = []
 
-        librarian_mod._write_transcript_receipts(_Ctx(), [])  # type: ignore[arg-type]
+        librarian_mod._write_transcript_receipts(run_roots(_Ctx()), [])  # type: ignore[arg-type]
 
         assert isinstance(seen.get("sealer"), NoopSealer)
 
@@ -1264,7 +1265,7 @@ class TestSeerReviewFindings:
             }
             run_profile: list[Any] = []
 
-        ctx = _Ctx()
+        ctx = run_roots(_Ctx())
         with caplog.at_level(logging.ERROR):
             librarian_mod._write_transcript_receipts(ctx, [])  # type: ignore[arg-type]
 

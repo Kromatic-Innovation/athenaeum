@@ -25,6 +25,7 @@ from typing import Any
 from unittest.mock import patch
 
 from athenaeum.librarian import RunContext, _run_audit_nightly_drain_phase
+from tests.store_support import run_roots
 
 
 def _make_ctx(tmp_path: Path, **overrides: Any) -> RunContext:
@@ -61,6 +62,7 @@ def _make_ctx(tmp_path: Path, **overrides: Any) -> RunContext:
     defaults.setdefault("config", {})
     defaults.update(overrides)
     ctx = RunContext(**defaults)
+    run_roots(ctx)
     ctx.knob_models = {"classify": "claude-haiku-4-5-20251001"}
     return ctx
 

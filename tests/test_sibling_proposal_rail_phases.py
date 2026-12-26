@@ -53,6 +53,7 @@ from athenaeum.tier_movement_proposals import (
     read_tier_movement_proposals_ledger,
 )
 from athenaeum.usage_report import ClaimUsage
+from tests.store_support import run_roots
 
 _NOW = datetime(2026, 10, 7, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -116,6 +117,7 @@ def _make_ctx(tmp_path: Path, **overrides) -> RunContext:
     )
     defaults.update(overrides)
     ctx = RunContext(**defaults)
+    run_roots(ctx)
     ctx.skip_entity_tiers = ctx.cluster_only or ctx.merge_only
     ctx.config = overrides.get("config", {})
     return ctx

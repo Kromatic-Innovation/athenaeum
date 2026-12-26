@@ -19,6 +19,7 @@ from athenaeum.drops import iter_drops
 from athenaeum.relevance_classify import CLASS_CACHE_NAME, gate_auto_memory_classes
 from athenaeum.relevance_policy import load_relevance_policy
 from athenaeum.storage import facade_for
+from tests.store_support import run_roots
 
 from .test_relevance_classify import _close_stores, _store_at  # noqa: F401  (autouse fixture)
 from .test_relevance_gate import _cache, _seed
@@ -71,6 +72,7 @@ def _ctx(root: Path):
         install_signal_handlers=False, changed_paths=None, full_compile=False,
         now=datetime.now(timezone.utc), heartbeat=None, out_run_stats=None,
     )
+    run_roots(ctx)
     ctx.config = {"recall": {"extra_intake_roots": ["raw/auto-memory"]}}
     ctx.usage = TokenUsage()
     ctx.run_deadline = None

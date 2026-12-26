@@ -206,11 +206,19 @@ def _cli_wiki_pages(root: Path, client: MagicMock) -> int:
         return main(["dedupe", "wiki-pages", "--path", str(root)])
 
 
-def _librarian_phase(root: Path, client: MagicMock, config: dict[str, Any]) -> None:
-    from athenaeum.librarian import _run_wiki_dedup_phase
+def _phase_ctx(root: Path) -> Any:
+    """The run context :func:`athenaeum.librarian.run` hands the phase, built before
+    the recording starts: ``run()`` is given its store by its caller, so the store the
+    context carries is not one the phase opens (athenaeum#3919)."""
     from tests.test_librarian_run_phases import _make_ctx
 
-    ctx = _make_ctx(root.parent, knowledge_root=root, wiki_root=root / "wiki")
+    return _make_ctx(root.parent, knowledge_root=root, wiki_root=root / "wiki")
+
+
+def _librarian_phase(ctx: Any, client: MagicMock, config: dict[str, Any]) -> None:
+    from athenaeum.librarian import _run_wiki_dedup_phase
+
+    root = ctx.knowledge_root
     ctx.config = config
     with RunLock(root) as lock:
         ctx.lock = lock
@@ -306,8 +314,9 @@ def test_librarian_phase_writes_fold_evidence_bound(tmp_path: Path) -> None:
     root = _knowledge(tmp_path)
     wiki = _duplicate_pages(root)
     _settle(root)
+    ctx = _phase_ctx(root)
     with record_unbound_writes() as writes, _store_openings() as opened:
-        _librarian_phase(root, _client("equivalent"), {})
+        _librarian_phase(ctx, _client("equivalent"), {})
     _assert_opened_by(opened, ("librarian.py", "_run_wiki_dedup_phase"))
     assert list((wiki / "_fold_evidence").glob("*.md"))  # write_fold_evidence: put
     _assert_bound(writes)
@@ -329,8 +338,9 @@ def test_librarian_phase_flags_a_queued_contradiction_bound(tmp_path: Path) -> N
     root = _knowledge(tmp_path)
     winner, loser = _supersession_pages(root)
     _settle(root)
+    ctx = _phase_ctx(root)
     with record_unbound_writes() as writes, _store_openings() as opened:
-        _librarian_phase(root, _client("conflicting", _CONTRADICTION), {})
+        _librarian_phase(ctx, _client("conflicting", _CONTRADICTION), {})
     _assert_opened_by(opened, ("librarian.py", "_run_wiki_dedup_phase"))
     for page in (winner, loser):  # _rewrite_frontmatter: put (write_contested_flag)
         assert "contradiction-flagged" in page.read_text("utf-8")
@@ -357,8 +367,9 @@ def test_librarian_phase_enacts_a_supersession_bound(tmp_path: Path) -> None:
     root = _knowledge(tmp_path)
     _winner, loser = _supersession_pages(root)
     _settle(root)
+    ctx = _phase_ctx(root)
     with record_unbound_writes() as writes, _store_openings() as opened:
-        _librarian_phase(root, _client("conflicting", _CONTRADICTION), _AUTO_ON)
+        _librarian_phase(ctx, _client("conflicting", _CONTRADICTION), _AUTO_ON)
     _assert_opened_by(opened, ("librarian.py", "_run_wiki_dedup_phase"))
     assert "superseded_by" in loser.read_text("utf-8")  # enact_supersession: put
     _assert_bound(writes)
@@ -386,8 +397,9 @@ def test_librarian_phase_logs_the_reasoning_tier_decision_bound(tmp_path: Path) 
     root = _knowledge(tmp_path)
     _duplicate_pages(root)
     _settle(root)
+    ctx = _phase_ctx(root)
     with record_unbound_writes() as writes, _store_openings() as opened:
-        _librarian_phase(root, _client("equivalent"), _T1_ON)
+        _librarian_phase(ctx, _client("equivalent"), _T1_ON)
     _assert_opened_by(opened, ("librarian.py", "_run_wiki_dedup_phase"))
     with scratch_store(root) as store:
         log = default_reasoning_tier_log_path(store)

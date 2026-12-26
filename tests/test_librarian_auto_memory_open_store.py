@@ -50,6 +50,7 @@ from athenaeum.storage import as_store, facade_for, load_config, wiki_dir
 from athenaeum.storage import facade as facade_mod
 from athenaeum.storage.runlock import RunLock
 from tests.reader_support import facade_over
+from tests.store_support import run_roots
 from tests.test_3178_raw_screen_hold import (  # noqa: F401  (the autouse fixture is imported)
     DISCARDED,
     ROUTED,
@@ -234,6 +235,7 @@ def _bridge_scenario(
         knowledge_root=env.knowledge,
         content_reader=lambda: reader,
     )
+    run_roots(ctx, store=detached)
 
     def run_() -> None:
         bridged = _bridge_owner_memories(ctx, files)  # owner_memory_bridge._stamp_routed: put
@@ -326,6 +328,11 @@ def _raw_screen_scenario(
         wiki_root=kb / "wiki",
         raw_screen=None,
     )
+    # athenaeum#3919: run()'s caller hands it a store; a detached one, so the phase
+    # still opens the first live store itself.
+    detached = facade_over(kb)
+    facade_mod._OPEN_FACADES.discard(detached)
+    run_roots(ctx, store=detached)
 
     def run_() -> None:
         _run_raw_screen_phase(ctx)  # raw_screening + sensitivity_routing.atomic_write_text

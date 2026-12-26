@@ -20,6 +20,7 @@ from athenaeum.relevance_policy import (
 )
 from athenaeum.storage import facade_for
 from tests.reader_support import reader_over
+from tests.store_support import run_roots
 from tests.test_batch_mode import (
     _open_stores,  # noqa: F401  (autouse: the batch helpers open stores under it)
     _store_over,
@@ -299,6 +300,7 @@ def test_auto_memory_phase_drops_covered_file_but_never_deletes_it(tmp_path, mon
         install_signal_handlers=False, changed_paths=None, full_compile=False,
         now=datetime.now(timezone.utc), heartbeat=None, out_run_stats=None,
     )
+    run_roots(ctx)
     ctx.config = {"recall": {"extra_intake_roots": ["raw/auto-memory"]}}
     ctx.usage = TokenUsage()
     ctx.run_deadline = None

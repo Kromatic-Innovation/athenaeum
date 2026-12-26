@@ -61,6 +61,7 @@ from athenaeum.librarian import (
 from athenaeum.provider import ProviderConfigError
 from athenaeum.run_summary_log import SCAN_INPUTS_FIELD
 from tests.conftest import FakeLLMClient, make_llm_response, make_llm_usage
+from tests.store_support import run_roots
 from tests.test_rule_proposals import (
     _NOW,
     _SMALL_CONFIG,
@@ -127,6 +128,7 @@ def _make_ctx(tmp_path: Path, **overrides) -> RunContext:
     )
     defaults.update(overrides)
     ctx = RunContext(**defaults)
+    run_roots(ctx)
     ctx.skip_entity_tiers = ctx.cluster_only or ctx.merge_only
     ctx.config = {}
     return ctx

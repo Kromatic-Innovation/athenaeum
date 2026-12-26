@@ -49,7 +49,7 @@ from athenaeum.librarian import (
 )
 from athenaeum.models import RawFile, TokenUsage, parse_claim_kind, parse_frontmatter
 from athenaeum.resolutions import propose_resolution
-from tests.store_support import wiki_index
+from tests.store_support import run_roots, wiki_index
 
 
 def _store(root: Path) -> Any:
@@ -567,6 +567,7 @@ class TestRunAutoMemoryPhaseInvokesStamping:
             heartbeat=None,
             out_run_stats=None,
         )
+        run_roots(ctx)
         from athenaeum.storage import load_config
 
         ctx.config = load_config(knowledge_root)
