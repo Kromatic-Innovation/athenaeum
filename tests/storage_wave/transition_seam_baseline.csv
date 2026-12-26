@@ -1,7 +1,6 @@
 module,function,item,count
 intake,discover_raw_files,as_store,1
 intake,discover_shape_rule_extra_intake_files,as_store,1
-librarian,_root_arg,resolve_store_arg,3
 raw_screening,install_raw_hold,param:store,1
 raw_screening,install_raw_hold,resolve_store_arg,1
 raw_screening,make_raw_hold.hold,as_store,1

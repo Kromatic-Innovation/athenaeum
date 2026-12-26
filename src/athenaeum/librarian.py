@@ -478,19 +478,18 @@ _MISSING: Any = object()
 def _root_arg(
     store: Any, kind: str, *, default: Any = _MISSING, location: str | None = None
 ) -> Any:
-    """The directory a converted root parameter's argument stands for (athenaeum#3917).
+    """The directory of *store* that a converted root parameter stands for (athenaeum#3917).
 
-    *store* is the converted parameter: a store, or the path of the directory the old
-    *kind* parameter (``knowledge_root``, ``wiki_root`` or ``raw_root``) named. It goes
-    through :func:`athenaeum.storage.resolve_store_arg`, and the directory comes back
-    from the store's :meth:`~athenaeum.storage.StorageFacade.directory`, so the
-    function's path-based body runs on the directory it was always given. With no
-    argument given, *default* (the old parameter's default) is returned when there is
-    one; otherwise ``TypeError`` is raised.
+    *store* is the converted parameter: an open store. The directory comes back from the
+    store's :meth:`~athenaeum.storage.StorageFacade.directory`, so the function's
+    path-based body runs on the directory the old *kind* parameter (``knowledge_root``,
+    ``wiki_root`` or ``raw_root``) named. With no argument given, *default* (the old
+    parameter's default) is returned when there is one; otherwise ``TypeError`` is raised.
+    A folder raises ``TypeError`` too (athenaeum#3919): pass the store, and a surface as
+    *location*.
 
-    *location* names the store's location for a ``wiki_root`` or ``raw_root`` when
-    *store* is a store (a surface; ``None`` is the default location). A function that
-    takes a store and a ``location=`` keyword resolves its directory through it.
+    *location* names the store's location for a ``wiki_root`` or ``raw_root`` (a
+    surface; ``None`` is the default location).
     """
     if store is _MISSING:
         store = None
@@ -498,26 +497,22 @@ def _root_arg(
         if default is not _MISSING:
             return default
         raise TypeError("a store is required (athenaeum#3940)")
+    if not isinstance(store, _storage.StorageFacade):
+        raise TypeError(
+            f"{kind} takes the open store, not {type(store).__name__} {store!r}: open the "
+            "knowledge root with storage.facade_for and name a surface with location= "
+            "(athenaeum#3919)"
+        )
     if kind == "knowledge_root":
-        # No location here, unlike the wiki/raw branches below. A knowledge root is the
-        # store's root whatever location resolved: ``legacy_path(res, "knowledge_root")``
-        # returned ``store._knowledge_root`` without reading the location, and
-        # ``directory()`` with no namespace refuses one.
-        return _storage.resolve_store_arg(store, "knowledge_root").store.directory()
+        # No location here, unlike the wiki/raw branches below: a knowledge root is the
+        # store's root, and ``directory()`` with no namespace refuses one.
+        return store.directory()
+    located = _storage.DEFAULT_ADAPTER_NAME if location is None else location
     if kind == "wiki_root":
-        res = _located(store, location) or _storage.resolve_store_arg(store, "wiki_root")
-        return res.store.directory("wiki", location=res.location)
+        return store.directory("wiki", location=located)
     if kind == "raw_root":
-        res = _located(store, location) or _storage.resolve_store_arg(store, "raw_root")
-        return res.store.directory("raw", location=res.location)
+        return store.directory("raw", location=located)
     raise ValueError(f"kind must be knowledge_root, wiki_root or raw_root, not {kind!r}")
-
-
-def _located(store: Any, location: str | None) -> "_storage.Resolved | None":
-    """*store* at *location*, when a store and a location were both given (athenaeum#3919)."""
-    if location is None or not isinstance(store, _storage.StorageFacade):
-        return None
-    return _storage.Resolved(store, location)
 
 
 #: The locations a store alone stands for: a surface's root needs its directory passed.

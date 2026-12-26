@@ -423,13 +423,14 @@ def apply_tombstone_retirement(
     *,
     reason: str,
     config: dict[str, Any] | None = None,
-    index_rebuilder: Callable[[Path], None] | None = None,
+    index_rebuilder: Callable[[StorageFacade], None] | None = None,
 ) -> TombstoneReport:
     """Stamp every entry of *plan*, withdraw the pending items, commit once.
 
     *index_rebuilder*, when given (the CLI passes ``librarian.rebuild_index``, which
     this lower tier cannot import), rebuilds ``wiki/_index.md`` without the retired
-    pages and its change joins the commit.
+    pages and its change joins the commit. It is handed *store*, whose default wiki
+    is the ``wiki/`` folder retired from (athenaeum#3919).
     """
     report = TombstoneReport()
     if plan.blocked:
@@ -494,7 +495,7 @@ def apply_tombstone_retirement(
         extra.append(_rel(kdir, pending))
     if index_rebuilder is not None:
         try:
-            index_rebuilder(wiki_dir)
+            index_rebuilder(store)
             extra.append(_rel(kdir, wiki_dir / "_index.md"))
         except OSError as exc:
             report.errors.append(f"wiki index rebuild failed: {exc}")
@@ -557,7 +558,7 @@ def apply_restore(
     store: StorageFacade,
     plan: TombstonePlan,
     *,
-    index_rebuilder: Callable[[Path], None] | None = None,
+    index_rebuilder: Callable[[StorageFacade], None] | None = None,
 ) -> TombstoneReport:
     """Restore every entry of *plan* byte for byte and commit once."""
     report = TombstoneReport()
@@ -578,7 +579,7 @@ def apply_restore(
     extra: list[str] = []
     if index_rebuilder is not None:
         try:
-            index_rebuilder(wiki_dir)
+            index_rebuilder(store)
             extra.append(_rel(kdir, wiki_dir / "_index.md"))
         except OSError as exc:
             report.errors.append(f"wiki index rebuild failed: {exc}")
