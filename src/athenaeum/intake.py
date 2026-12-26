@@ -50,6 +50,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any, cast
@@ -1901,6 +1902,16 @@ def check_raw_retention(
     summary["raw-oversize-file"] = len(summary["oversize_files"])
     summary["raw-oversize-source"] = len(summary["oversize_sources"])
     return summary
+
+
+@dataclass(frozen=True)
+class Tier0Outcome:
+    """What a Tier 0 step did with a file it took."""
+
+    #: The page it changed; empty when there was nothing to change on a page.
+    uid: str = ""
+    #: A read-only surface refused the write, so the file is kept.
+    refusal: Exception | None = None
 
 
 def tier0_passthrough(
