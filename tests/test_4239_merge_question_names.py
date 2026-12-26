@@ -12,8 +12,8 @@ import pytest
 from athenaeum.cli import main
 from athenaeum.decision_digest import queue_digest
 from athenaeum.decisions import list_pending_decisions, merge_to_decision
-from athenaeum.pending_merges import PendingMerge, render_block
-from athenaeum.storage import facade_for
+from athenaeum.pending_merges import PendingMerge, parse_pending_merges, render_block
+from athenaeum.storage import facade_for, load_config
 
 HEX_A = "0a1b2c3d4e5f6071"
 HEX_B = "9f8e7d6c5b4a3021"
@@ -261,3 +261,35 @@ def test_a_page_found_on_a_more_private_surface_shows_its_path_alone(
     assert ("Do not show this." in shown) is not private
     assert ("Secret plan" in shown) is not private
     assert b in shown
+
+
+def test_a_question_that_refers_to_a_merge_follows_the_merge_rule(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "knowledge"
+    other = tmp_path / "vault"
+    (root / "wiki").mkdir(parents=True)
+    a = _page(root / "wiki" / "auth.md", "Auth design", "Public auth.")
+    b = _page(other / "secret.md", "Secret plan", "Do not show this.")
+    (root / "athenaeum.yaml").write_text(
+        "storage:\n  adapters:\n    vault:\n      backing_store: markdown\n"
+        f"      surface_root: {other}\n"
+        "      corpus_policy:\n        recallable: false\n",
+        encoding="utf-8",
+    )
+    merges = root / "wiki" / "_pending_merges.md"
+    merges.write_text("# Pending Merges\n\n" + _block([a, b]), encoding="utf-8")
+    (merge,) = parse_pending_merges(merges)
+    (root / "wiki" / "_pending_questions.md").write_text(
+        "# Pending Questions\n\n"
+        '## [2026-01-02] Entity: "auth" (from sessions/x.md)\n'
+        "- [ ] Widen it?\n\n**Conflict type**: principled\n"
+        f"**Description**: A wider page was folded (proposal {merge.id}).\n",
+        encoding="utf-8",
+    )
+
+    items = list_pending_decisions(facade_for(root, load_config(root)))
+    (question,) = [i for i in items if i["type"] == "question"]
+
+    shown = json.dumps(question)
+    assert b in shown and "Secret plan" not in shown

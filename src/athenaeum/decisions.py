@@ -365,15 +365,20 @@ class SubjectResolver:
         self, store: storage.StorageFacade | None, *, location: str | None = None
     ) -> None:
         self.wiki_root: Path | None = None
+        # A page a question names is found, and withheld, as a merge's source is.
+        self._resolve: Callable[[str], Path | None] | None = None
+        self._hidden: Callable[[Path], bool] | None = None
         if store is not None:
             self.wiki_root = store.directory("wiki", location=location)
+            self._resolve = lambda s: resolve_source_path(s, store=store, location=location)
+            self._hidden = _more_private_than_wiki(store, location)
         self._merges: dict[str, list[str]] | None = None
         self._names: list[str] | None = None
         self._name_set: set[str] = set()
 
     def page(self, source: str) -> dict:
         """Subject for a page path (title from frontmatter ``name:``)."""
-        info = source_info(source)
+        info = source_info(source, resolve=self._resolve, hidden=self._hidden)
         return {
             "title": info["title"],
             "path": info["path"],
